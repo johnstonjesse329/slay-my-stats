@@ -752,8 +752,9 @@ Keep this ignored configuration and generated CDK templates private: the signing
 CloudFront function and login Lambda. Rotating it invalidates existing sessions.
 
 Visitors are redirected through Steam; a verified, allowed account receives a Secure, HttpOnly,
-host-only cookie valid for 12 hours. CloudFront checks its signature, expiry and current allowlist
-before serving pages, assets or profile data, including cached files. Upload endpoints independently
+host-only cookie valid for 30 days. Site updates reuse the session while the cookie is valid and
+the signing key and reviewer access are unchanged. CloudFront checks its signature, expiry and current
+allowlist before serving pages, assets or profile data, including cached files. Upload endpoints independently
 check the Steam account in the session or the mod's ticket, including direct Function URL calls.
 Removing an account and redeploying revokes its access. Production stays public, with its own 30-day sign-in.
 Gamma deploy smoke checks use a short-lived signed session from the same private configuration.

@@ -15,7 +15,7 @@ The cookie is `<steam id>.<expiry>.<HMAC-SHA256 of both>`, host-only, Secure, Ht
 SameSite=Lax, so other sites can neither read it nor send it on a cross-site POST.
 
 Prod: `__Host-session`, 30 days, signed with the key in Parameter Store
-(SESSION_SECRET_PARAM_NAME), any Steam account. Gamma: `__Host-gamma`, 12 hours, signed with
+(SESSION_SECRET_PARAM_NAME), any Steam account. Gamma: `__Host-gamma`, 30 days, signed with
 GAMMA_SESSION_SECRET (CloudFront's gate checks the same cookie and can't reach Parameter Store),
 and only the ALLOWED_STEAM_IDS reviewers. SESSION_SECRET (dev server only) overrides the key.
 """
@@ -30,7 +30,7 @@ import urllib.parse
 from http.cookies import CookieError, SimpleCookie
 
 PROD_SECONDS = 30 * 24 * 3600
-GAMMA_SECONDS = 12 * 3600
+GAMMA_SECONDS = 30 * 24 * 3600
 STATE_SECONDS = 600
 # Where a sign-in may return to: a path on this site, never another host ("//evil.example").
 NEXT_RE = re.compile(r"/(?![/\\])[A-Za-z0-9\-._~/%?=&+]{0,500}")

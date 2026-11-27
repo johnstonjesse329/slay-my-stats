@@ -2239,7 +2239,7 @@ def lambda_handler(event, context):
 
 def gamma_auth_handler(event, context):
     """Gamma's /auth/* (CloudFront sends /auth/upload to the ingest function instead): the
-    same Steam sign-in as prod, with gamma's 12-hour cookie and reviewer list (session.py)."""
+    same Steam sign-in as prod, with gamma's own cookie and reviewer list (session.py)."""
     import session
     return session.handle(event)
 
