@@ -939,6 +939,7 @@ function showRunCopy(run, owner, note = "", players = null) {
   renderDeckActCounts(run, players);
   renderRelicActCounts(run, players);
   renderDetailDeckRelics(run);
+  renderDetailWhatIf(run);
   for (const button of detailSectionNav.querySelectorAll("[data-section]")) {
     button.hidden = !document.getElementById(button.dataset.section).firstElementChild;
   }

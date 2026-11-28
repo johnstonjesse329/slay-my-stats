@@ -48,22 +48,22 @@ def main():
                     && !keys(['CARD.GLOW','CARD.CHILD_OF_THE_STARS']).includes('star spending')
                     && keys(['CARD.COMET','CARD.CHILD_OF_THE_STARS']).includes('star spending');
                 }''')
-                panel = page.locator('.synergy-archetype').filter(has=page.locator('.synergy-group-title', has_text=family))
+                panel = page.locator('#detail-deck-relics .synergy-archetype').filter(has=page.locator('.synergy-group-title', has_text=family))
                 panel.locator(':scope > summary').click()
-                assert page.locator('.synergy-items:visible').evaluate_all('els => els.every(e => e.scrollWidth <= e.clientWidth + 1)')
+                assert page.locator('#detail-deck-relics .synergy-items:visible').evaluate_all('els => els.every(e => e.scrollWidth <= e.clientWidth + 1)')
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 # A base card never inherits an upgrade-only zero-cost synergy.
                 assert not page.evaluate('''() => deckLinks([{id:'CARD.ZAP',upgrade:0},{id:'CARD.ALL_FOR_ONE',upgrade:0}], []).some(l => l.key === 'zero-cost')''')
                 assert page.evaluate('''() => deckLinks([{id:'CARD.ZAP',upgrade:1},{id:'CARD.ALL_FOR_ONE',upgrade:0}], []).some(l => l.key === 'zero-cost')''')
                 # Collapse/reopen keeps the same family order and left edge.
-                order = page.locator('.synergy-group-title').all_text_contents()
+                order = page.locator('#detail-deck-relics .synergy-group-title').all_text_contents()
                 panel.locator(':scope > summary').click()
                 panel.locator(':scope > summary').click()
-                assert order == page.locator('.synergy-group-title').all_text_contents()
-                assert page.locator('.synergy-archetype').evaluate_all('els => els.every((e,i) => !i || (Math.abs(e.getBoundingClientRect().left - els[i-1].getBoundingClientRect().left) < 1 && e.getBoundingClientRect().top >= els[i-1].getBoundingClientRect().bottom))')
+                assert order == page.locator('#detail-deck-relics .synergy-group-title').all_text_contents()
+                assert page.locator('#detail-deck-relics .synergy-archetype').evaluate_all('els => els.every((e,i) => !i || (Math.abs(e.getBoundingClientRect().left - els[i-1].getBoundingClientRect().left) < 1 && e.getBoundingClientRect().top >= els[i-1].getBoundingClientRect().bottom))')
                 page.mouse.move(0, 0)
                 page.evaluate('hideSharedTooltip(); document.activeElement.blur()')
-                page.locator('.synergy-explorer').screenshot(path=str(ROOT / f'local_data/precision-{char}-{name}.png'), scale='css')
+                page.locator('#detail-deck-relics .synergy-explorer').screenshot(path=str(ROOT / f'local_data/precision-{char}-{name}.png'), scale='css')
                 assert not errors, errors
                 print(f'{name}: {char} precision and stable layout passed.')
                 page.close()
