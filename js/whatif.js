@@ -248,7 +248,7 @@ function whatIfPathBodyHtml(run, branch) {
     <h3 class="strength-label">Deck from this path</h3>
     ${renderDeckLinksHtml(branch.deck, (run.finalRelics || []).map(r => ({ id: r.id })), run.char)}
     <details class="whatif-how"><summary>How <span class="deck-group-count">${branch.log.length} floor${branch.log.length === 1 ? "" : "s"}</span></summary>
-      <ol class="whatif-lines"><li class="whatif-line whatif-line-head"><span class="whatif-floor">Floor</span><span></span><span>What you took</span><span></span><span>What you could have taken</span></li>${branch.log.map(whatIfLineHtml).join("")}</ol></details>
+      <ol class="whatif-lines"><li class="whatif-line whatif-line-head"><span class="whatif-head-floor">Floor</span><span>What you took</span><span></span><span>What you could have taken</span></li>${branch.log.map(whatIfLineHtml).join("")}</ol></details>
     <details class="whatif-fulldeck"><summary>Full deck <span class="deck-group-count">${branch.deck.length}</span></summary>${renderCardGroupsHtml(dedupeCardCounts(branch.deck))}</details>`;
 }
 

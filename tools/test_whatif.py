@@ -102,7 +102,7 @@ def main():
               const x = n => Math.round(n.getBoundingClientRect().left);
               const head = el.querySelector('.whatif-line-head').children;
               const row = el.querySelector('.whatif-line:not(.whatif-line-head)');
-              return [[x(head[2]), x(row.querySelector('.whatif-was'))], [x(head[4]), x(row.querySelector('.whatif-now'))]];
+              return [[x(head[0]), x(row.querySelector('.whatif-floor'))], [x(head[1]), x(row.querySelector('.whatif-was'))], [x(head[3]), x(row.querySelector('.whatif-now'))]];
             }""")
             assert all(a == b for a, b in lefts), lefts
 
