@@ -92,3 +92,50 @@ Mobile stacks Sources above Payoffs and uses the deck's three-column card grid.
 Touch opens previews on tap; hover-capable devices also have hover/focus tips.
 There is no horizontal card-strip scrolling or column reordering when a group
 is opened or closed.
+
+## Projecting the decks a run could have built
+
+Run Detail's **What if** panel (`js/whatif.js`) rebuilds the deck from the
+choices the run was shown, one archetype at a time. It is a hindsight sandbox:
+every card it names was recorded as offered on that floor, and the panel never
+says the run chose wrongly.
+
+The choices are the two the save records with their alternatives:
+
+- **Rewards.** A floor that recorded exactly three options is one offer, so
+  the plan swaps the card taken for one of the others only when that advances
+  the archetype (a tie keeps the run's pick), or skips it. A floor
+  with more than three recorded options flattened separate offers, so which
+  cards excluded which is unknown and the floor is left alone (the same limit
+  the Timeline's hover has).
+- **Shops.** A shelf is budgeted. A node that sold cards or relics counts as a
+  shop even when the save doesn't type it as one, since a "?" shop is
+  indistinguishable from a chest in the save. Prices come from
+  `shop_prices.json` with whatever discount relic the run held by that floor,
+  and gold carries forward: what a plan doesn't spend at one shop is
+  available at the next, and what it overspends must come out of a later one.
+
+An ancient boon's other options are **not** recorded — the timeline keeps the
+boon taken and the relics it unpacked into, not the ones passed over — so relic
+choices are out of scope. Bosses grant one relic with no choice. Relics,
+potions and card removals stay as the run had them.
+
+Each archetype (`tools/power_curve/archetypes.py`, as the Final deck's tags use
+it) is scored by its connections, then their reach, then its card count, then
+whether its payoff card is present. A path is shown when it has at least one
+connection inside the archetype, three of its cards, its payoff if it needs
+one, and at least one divergence from the run. Paths are ordered by that score,
+the top three are listed and the rest sit behind "more paths". A pick the build
+cannot use is skipped rather than kept, so a path can be leaner than the deck
+as played. In a co-op run the panel follows the copy on screen, so switching to
+a teammate shows the paths their own offers supported.
+
+Known limits: shop prices are medians over recorded single-card visits (the
+shop rolls each price within about 10%), not what that visit paid; upgrades made
+later land on the cards the run kept, not on a path's new ones; and the synergy
+table is potential mechanics, not simulated play.
+
+Validation: `infra/.venv/Scripts/python tools/test_whatif.py` picks the deepest
+run in the local fixtures that both swaps a reward and buys at a shop, then
+checks the path chips, prices, deck change, connections and path switching at
+1920×1080 and the named iPhone 16 presets.
