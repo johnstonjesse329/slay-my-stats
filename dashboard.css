@@ -2452,6 +2452,57 @@ h1 {
   color: var(--text-dim);
   font-size: var(--fs-sm);
 }
+
+/* What if: the other decks a run's offers could have built (js/whatif.js). One
+   closed row per path; open, the deck change and its connections come first,
+   and the floors where it diverges sit under How. */
+.whatif-box { --whatif-card-w: 96px; }
+.whatif-paths { display: grid; gap: 6px; }
+.whatif-path { border: 1px solid var(--hairline); border-radius: 8px; background: rgba(255, 255, 255, 0.02); }
+.whatif-path > summary { cursor: pointer; padding: 8px 12px; font-size: var(--fs-md); }
+.whatif-path > summary:hover .whatif-path-name { color: var(--gold); }
+.whatif-path-name { font-weight: 600; }
+.whatif-path-body { padding: 0 12px 12px; }
+.whatif-how { margin: 12px 0 0; }
+.whatif-how > summary { cursor: pointer; margin-bottom: 6px; }
+.whatif-head-score { color: var(--text-dim); font-size: var(--fs-sm); font-weight: 400; }
+.whatif-summary { margin: 0 0 12px; color: var(--text-dim); font-size: var(--fs-sm); }
+.whatif-kind {
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.whatif-gold { color: var(--gold); font-size: var(--fs-xs); }
+.whatif-face { width: var(--whatif-card-w); text-align: center; }
+.whatif-face .nt-cardface { margin: 0; }
+.whatif-face-dim { opacity: 0.5; }
+.whatif-face-name { color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.2; overflow-wrap: anywhere; }
+.whatif-arrow { margin: 0 4px; color: var(--text-dim); }
+.whatif-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin: 14px 0; align-items: start; }
+@media (max-width: 600px) { .whatif-diff { grid-template-columns: 1fr; } }
+.whatif-face-name .tile-count { white-space: nowrap; }
+.whatif-lane-cards { display: flex; flex-wrap: wrap; gap: 6px; }
+.whatif-fulldeck { margin-top: 10px; }
+.whatif-fulldeck > summary { cursor: pointer; }
+/* How: one line per changed floor, only the cards that differ. */
+.whatif-lines { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: auto auto minmax(0, max-content) auto minmax(0, 1fr); column-gap: 10px; row-gap: 2px; font-size: var(--fs-sm); }
+.whatif-line { display: contents; }
+.whatif-floor { color: var(--text-dim); font-variant-numeric: tabular-nums; text-align: right; }
+.whatif-was { color: var(--text-dim); }
+.whatif-now { color: var(--text); font-weight: 600; }
+.whatif-name { cursor: help; border-bottom: 1px dotted rgba(255,255,255,.25); }
+.whatif-none { font-style: italic; color: var(--text-dim); font-weight: 400; }
+.whatif-line .whatif-arrow { display: inline; margin: 0; }
+.whatif-line-head > .whatif-head-floor { grid-column: span 2; }
+.whatif-line-head > span { color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; padding-bottom: 3px; border-bottom: 1px solid rgba(255,255,255,.12); }
+/* Phones keep the columns so the headers still line up; names wrap in their cell. */
+@media (max-width: 600px) {
+  .whatif-lines { grid-template-columns: auto auto minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 6px; row-gap: 4px; }
+}
+@media (max-width: 800px) {
+  .whatif-box { --whatif-card-w: 72px; }
+}
 /* Under the card: the card it was added as, the floor that upgraded it, and
    what the upgrade made. Hovering the words pops the upgraded card. */
 .tile-upgrade-note {
@@ -3610,3 +3661,4 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 #relics-table td, #cards-table-main td { padding-top: 0.25rem; padding-bottom: 0.25rem; }
 
 @media (max-width: 700px) { table.fav-card-table thead th[scope="col"] { font-size: 0.7rem; padding-left: 0.15rem; padding-right: 0.15rem; } }
+
