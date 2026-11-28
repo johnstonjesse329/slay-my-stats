@@ -2497,6 +2497,7 @@ h1 {
 .whatif-name { cursor: help; border-bottom: 1px dotted rgba(255,255,255,.25); }
 .whatif-none { font-style: italic; color: var(--text-dim); font-weight: 400; }
 .whatif-line .whatif-arrow { display: inline; margin: 0; }
+.whatif-line-head > .whatif-head-floor { grid-column: span 2; }
 .whatif-line-head > span { color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; padding-bottom: 3px; border-bottom: 1px solid rgba(255,255,255,.12); }
 /* Phones keep the columns so the headers still line up; names wrap in their cell. */
 @media (max-width: 600px) {
