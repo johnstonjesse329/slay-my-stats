@@ -97,6 +97,14 @@ def main():
             prices = shop.locator(".whatif-gold").evaluate_all("els => els.map(e => parseInt(e.textContent, 10))")
             assert prices and all(p > 0 for p in prices), prices
             assert how.locator(".whatif-name").count() >= 1
+            # Column headers line up over their columns on every viewport.
+            lefts = how.evaluate("""el => {
+              const x = n => Math.round(n.getBoundingClientRect().left);
+              const head = el.querySelector('.whatif-line-head').children;
+              const row = el.querySelector('.whatif-line:not(.whatif-line-head)');
+              return [[x(head[2]), x(row.querySelector('.whatif-was'))], [x(head[4]), x(row.querySelector('.whatif-now'))]];
+            }""")
+            assert all(a == b for a, b in lefts), lefts
 
             # Faces are real art, not the missing-art placeholder.
             body.locator("img").evaluate_all("imgs => imgs.forEach(img => img.loading = 'eager')")
