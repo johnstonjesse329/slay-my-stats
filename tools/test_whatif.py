@@ -68,7 +68,10 @@ def main():
             body.locator(".synergy-explorer").wait_for()
             assert body.locator(".whatif-diff").count() == 1
             assert body.locator(".synergy-explorer").count() == 1
-            assert body.locator(".synergy-archetype").count() >= 1
+            # Only the path's own synergy: the others have their own paths.
+            path_name = first.locator(".whatif-path-name").inner_text()
+            groups = body.locator(".synergy-group-title").evaluate_all("els => els.map(e => e.firstChild.textContent.trim())")
+            assert groups == [path_name], (path_name, groups)
             how = body.locator(".whatif-how")
             assert how.evaluate("el => !el.open")
             order = body.evaluate("el => ['whatif-diff','synergy-explorer','whatif-how'].map(c => [...el.querySelectorAll('*')].findIndex(n => n.classList.contains(c)))")
