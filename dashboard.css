@@ -2465,9 +2465,6 @@ h1 {
 .whatif-path-body { padding: 0 12px 12px; }
 .whatif-how { margin: 12px 0 0; }
 .whatif-how > summary { cursor: pointer; margin-bottom: 6px; }
-.whatif-more { display: grid; gap: 6px; }
-.whatif-more > summary { cursor: pointer; color: var(--text-dim); font-size: var(--fs-sm); }
-.whatif-more > summary:hover { color: var(--gold); }
 .whatif-head-score { color: var(--text-dim); font-size: var(--fs-sm); font-weight: 400; }
 .whatif-summary { margin: 0 0 12px; color: var(--text-dim); font-size: var(--fs-sm); }
 .whatif-kind {

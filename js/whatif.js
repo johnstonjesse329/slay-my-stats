@@ -278,16 +278,11 @@ function renderDetailWhatIf(run) {
     + `<summary><span class="whatif-path-name">${escapeHtml(b.name)}</span>`
     + ` <span class="whatif-head-score">${whatIfConns(b.score.links)}, ${whatIfCards(b.score.count)} · ${b.log.length} floor${b.log.length === 1 ? "" : "s"} changed</span></summary>`
     + `<div class="whatif-path-body"></div></details>`;
-  const top = branches.slice(0, 3);   // three paths; the rest sit under "more"
-  const rest = branches.slice(3);
-  const more = rest.length
-    ? `<details class="whatif-more"${rest.some(b => open.has(b.name)) ? " open" : ""}><summary>${rest.length} more path${rest.length === 1 ? "" : "s"}</summary>${rest.map(path).join("")}</details>`
-    : "";
 
   box.innerHTML = `<section class="chart-box whatif-box" aria-label="What if">
     <h2>What if <span class="deck-group-count">${branches.length} path${branches.length === 1 ? "" : "s"}</span></h2>
     <p class="chart-caption">The other decks this run's offers supported. Every card below was on the table on that floor, so these are shapes the run could have taken, not openings missed. Sorted by how connected the deck gets.</p>
-    <div class="whatif-paths">${top.map(path).join("")}${more}</div>
+    <div class="whatif-paths">${branches.map(path).join("")}</div>
   </section>`;
   box.querySelectorAll(".whatif-path[open]").forEach(el => whatIfFillPath(run, el));
 }
