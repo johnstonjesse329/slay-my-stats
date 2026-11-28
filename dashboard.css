@@ -2482,7 +2482,9 @@ h1 {
 .whatif-face-dim { opacity: 0.5; }
 .whatif-face-name { color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.2; overflow-wrap: anywhere; }
 .whatif-arrow { margin: 0 4px; color: var(--text-dim); }
-.whatif-diff { display: grid; gap: 8px; margin: 14px 0; }
+.whatif-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin: 14px 0; align-items: start; }
+@media (max-width: 600px) { .whatif-diff { grid-template-columns: 1fr; } }
+.whatif-face-name .tile-count { white-space: nowrap; }
 .whatif-lane-cards { display: flex; flex-wrap: wrap; gap: 6px; }
 .whatif-fulldeck { margin-top: 10px; }
 .whatif-fulldeck > summary { cursor: pointer; }

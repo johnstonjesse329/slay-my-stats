@@ -185,7 +185,7 @@ function whatIfFaceHtml(id, opts = {}) {
     `<div class="deck-shop-price${opts.over ? " deck-shop-price-over" : ""}"${opts.why ? ` title="${escapeHtml(opts.why)}"` : ""}>${opts.price}</div>`;
   return `<div class="whatif-face${opts.chosen ? " whatif-face-chosen" : ""}${opts.planned ? " whatif-face-plan" : ""}${opts.dim ? " whatif-face-dim" : ""}" ${cardPopAttrs(id, opts.upgrade || 0)}>`
     + `<div class="nt-cardface">${face}</div>${price}`
-    + `<div class="whatif-face-name">${escapeHtml(name)}</div></div>`;
+    + `<div class="whatif-face-name">${escapeHtml(name)}${opts.count > 1 ? ` <span class="tile-count">×${opts.count}</span>` : ""}</div></div>`;
 }
 
 // One line per floor: only the cards that differ, each a hover card pop.
@@ -204,21 +204,28 @@ function whatIfLineHtml(entry) {
     + `<span class="whatif-now">${side(entry.in, isShop ? "nothing" : "skip")}</span></li>`;
 }
 
+// Your deck beside the path's: only the cards one has and the other doesn't,
+// copies grouped. Yours is dimmed, the path's reads at full strength.
 function whatIfDeckDiffHtml(planDeck, playedDeck) {
   const key = c => `${c.id}|${c.upgrade || 0}`;
   const counts = deck => deck.reduce((m, c) => m.set(key(c), (m.get(key(c)) || 0) + 1), new Map());
   const have = counts(planDeck), want = counts(playedDeck);
-  const out = [], into = [];
-  for (const k of new Set([...have.keys(), ...want.keys()])) {
+  const yours = [], path = [];
+  for (const k of new Set([...want.keys(), ...have.keys()])) {
     const delta = (have.get(k) || 0) - (want.get(k) || 0);
     const [id, upgrade] = k.split("|");
-    for (let i = 0; i < Math.abs(delta); i++) (delta > 0 ? into : out).push({ id, upgrade: Number(upgrade) });
+    if (delta) (delta > 0 ? path : yours).push({ id, upgrade: Number(upgrade), count: Math.abs(delta) });
   }
-  const lane = (label, cards) => cards.length
-    ? `<div class="whatif-lane"><div class="synergy-lane-label">${label} · ${cards.length}</div>`
-      + `<div class="whatif-lane-cards">${cards.map(c => whatIfFaceHtml(c.id, { upgrade: c.upgrade, dim: true })).join("")}</div></div>`
+  const byName = (a, b) => b.count - a.count || whatIfCardName(a.id).localeCompare(whatIfCardName(b.id));
+  const lane = (label, cards, dim) => {
+    if (!cards.length) return "";
+    const total = cards.reduce((n, c) => n + c.count, 0);
+    return `<div class="whatif-lane"><div class="synergy-lane-label">${label} · ${total}</div>`
+      + `<div class="whatif-lane-cards">${cards.sort(byName).map(c => whatIfFaceHtml(c.id, { upgrade: c.upgrade, count: c.count, dim })).join("")}</div></div>`;
+  };
+  return yours.length || path.length
+    ? `<div class="whatif-diff">${lane("Only in your deck", yours, true)}${lane("Only in this path", path, false)}</div>`
     : "";
-  return out.length || into.length ? `<div class="whatif-diff">${lane("Out", out)}${lane("In", into)}</div>` : "";
 }
 
 function whatIfCards(n) { return `${n} card${n === 1 ? "" : "s"}`; }
@@ -235,7 +242,7 @@ function whatIfPathBodyHtml(run, branch) {
     skips ? `${skips} skipped` : "",
     shopEdits ? `${shopEdits} shop${shopEdits === 1 ? "" : "s"} bought differently` : "",
   ].filter(Boolean);
-  const playedLine = `Against ${whatIfConns(branch.played.links)} and ${whatIfCards(branch.played.count)} in the deck as played.`;
+  const playedLine = `Your deck as played: ${whatIfConns(branch.played.links)}, ${whatIfCards(branch.played.count)}.`;
   return `<p class="whatif-summary">${escapeHtml(playedLine + " " + parts.join(" · "))}</p>
     ${whatIfDeckDiffHtml(branch.deck, run.finalDeck || [])}
     <h3 class="strength-label">Deck from this path</h3>
