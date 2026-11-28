@@ -101,6 +101,7 @@ slay-my-stats/
 │   ├── seeds.js             Seeds page
 │   ├── charts.js            Chart.js setup
 │   ├── card-face.js         card rendering
+│   ├── whatif.js            Run Detail's "What if": the other decks a run's recorded offers could have built
 │   ├── render-helpers.js    shared markup builders, and fillTableProgressively (long tables build a chunk at a time)
 │   ├── tooltip.js           floating tooltips (can be moused into; Esc or a tap outside closes them)
 │   ├── item-tips.js         card faces, the shared enlarged-card hover (card pop) and relic tooltips (also on the site's front page)
@@ -138,6 +139,7 @@ slay-my-stats/
 │   ├── serve_site.py        local dev server emulating CloudFront + the Lambda
 │   ├── deploy.py            pre-push deploy (see "Deploying")
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
+│   ├── test_whatif.py       Run Detail's "What if" panel, desktop and the iPhone 16 presets
 │   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would
 │   ├── rebuild_profiles.py  re-parse kept uploads into profiles (after a parser fix)

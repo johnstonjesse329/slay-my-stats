@@ -699,8 +699,11 @@ function renderOverviewSynergies(runs) {
 
 const warnedMissingSynergyArt = new Set();
 
-function renderDeckLinksHtml(deck, relics, character) {
-  const links = deckLinks(deck, relics);
+// `only` names one synergy family: the explorer then shows just that group
+// (What if paths, where the other families already have their own path).
+function renderDeckLinksHtml(deck, relics, character, only) {
+  const onlyKeys = only ? new Set(SYNERGY_FAMILIES[character]?.[only] || []) : null;
+  const links = deckLinks(deck, relics).filter(l => !onlyKeys || onlyKeys.has(l.key));
   if (!links.length) return "";
   const explanations = {
     "aim": "Aim boosts the next Shot; Heavy Shot multiplies it.",
