@@ -206,7 +206,7 @@ function whatIfLineHtml(entry) {
 
 // Your deck beside the path's: only the cards one has and the other doesn't,
 // copies grouped. Yours is dimmed, the path's reads at full strength.
-function whatIfDeckDiffHtml(planDeck, playedDeck) {
+function whatIfDeckDiffHtml(planDeck, playedDeck, pathName) {
   const key = c => `${c.id}|${c.upgrade || 0}`;
   const counts = deck => deck.reduce((m, c) => m.set(key(c), (m.get(key(c)) || 0) + 1), new Map());
   const have = counts(planDeck), want = counts(playedDeck);
@@ -224,7 +224,7 @@ function whatIfDeckDiffHtml(planDeck, playedDeck) {
       + `<div class="whatif-lane-cards">${cards.sort(byName).map(c => whatIfFaceHtml(c.id, { upgrade: c.upgrade, count: c.count, dim })).join("")}</div></div>`;
   };
   return yours.length || path.length
-    ? `<div class="whatif-diff">${lane("Only in your deck", yours, true)}${lane("Only in this path", path, false)}</div>`
+    ? `<div class="whatif-diff">${lane("What you took", yours, true)}${lane(`What you could have taken for ${escapeHtml(pathName)}`, path, false)}</div>`
     : "";
 }
 
@@ -244,7 +244,7 @@ function whatIfPathBodyHtml(run, branch) {
   ].filter(Boolean);
   const playedLine = `Your deck as played: ${whatIfConns(branch.played.links)}, ${whatIfCards(branch.played.count)}.`;
   return `<p class="whatif-summary">${escapeHtml(playedLine + " " + parts.join(" · "))}</p>
-    ${whatIfDeckDiffHtml(branch.deck, run.finalDeck || [])}
+    ${whatIfDeckDiffHtml(branch.deck, run.finalDeck || [], branch.name)}
     <h3 class="strength-label">Deck from this path</h3>
     ${renderDeckLinksHtml(branch.deck, (run.finalRelics || []).map(r => ({ id: r.id })), run.char)}
     <details class="whatif-how"><summary>How <span class="deck-group-count">${branch.log.length} floor${branch.log.length === 1 ? "" : "s"}</span></summary>

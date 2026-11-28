@@ -83,7 +83,7 @@ def main():
             assert lanes, "diff has no lanes"
             for lane in lanes:
                 assert len(lane["names"]) == len(set(lane["names"])), lane
-                want_dim = lane["label"].startswith("Only in your deck")
+                want_dim = lane["label"].startswith("What you took")
                 assert all(d == want_dim for d in lane["dim"]), lane
             if len(lanes) == 2 and page.evaluate("innerWidth") > 600:
                 assert abs(lanes[0]["top"] - lanes[1]["top"]) < 2, "lanes should sit side by side"
