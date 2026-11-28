@@ -2454,43 +2454,22 @@ h1 {
 }
 
 /* What if: the other decks a run's offers could have built (js/whatif.js). One
-   row per floor where a path diverges, the shelf or the three faces at its full
-   width, then the plan's deck change and its connections. */
+   closed row per path; open, the deck change and its connections come first,
+   and the floors where it diverges sit under How. */
 .whatif-box { --whatif-card-w: 96px; }
-.whatif-chips,
-.whatif-pathbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  margin: 10px 0 14px;
-}
-.whatif-chip { display: inline-flex; align-items: center; gap: 6px; }
-.whatif-chip[aria-pressed="true"],
-.whatif-chip[aria-pressed="true"]:hover {
-  color: var(--bg-deep);
-  background: var(--gold);
-  border-color: var(--gold);
-  font-weight: 600;
-}
-.whatif-chip-n {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: inherit;
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-}
-.whatif-chip[aria-pressed="true"] .whatif-chip-n { background: rgba(0, 0, 0, 0.18); }
-.whatif-more { display: inline-block; }
+.whatif-paths { display: grid; gap: 6px; }
+.whatif-path { border: 1px solid var(--hairline); border-radius: 8px; background: rgba(255, 255, 255, 0.02); }
+.whatif-path > summary { cursor: pointer; padding: 8px 12px; font-size: var(--fs-md); }
+.whatif-path > summary:hover .whatif-path-name { color: var(--gold); }
+.whatif-path-name { font-weight: 600; }
+.whatif-path-body { padding: 0 12px 12px; }
+.whatif-how { margin: 12px 0 0; }
+.whatif-how > summary { cursor: pointer; margin-bottom: 6px; }
+.whatif-more { display: grid; gap: 6px; }
 .whatif-more > summary { cursor: pointer; color: var(--text-dim); font-size: var(--fs-sm); }
 .whatif-more > summary:hover { color: var(--gold); }
-.whatif-head { margin: 4px 0 2px; font-size: var(--fs-md); }
 .whatif-head-score { color: var(--text-dim); font-size: var(--fs-sm); font-weight: 400; }
 .whatif-summary { margin: 0 0 12px; color: var(--text-dim); font-size: var(--fs-sm); }
-.whatif-rows { display: grid; gap: 12px; }
-.whatif-row { padding-left: 10px; border-left: 2px solid rgba(255, 255, 255, 0.1); }
-.whatif-where { display: flex; gap: 8px; align-items: baseline; font-size: var(--fs-sm); }
 .whatif-kind {
   color: var(--text-dim);
   font-size: var(--fs-xs);
@@ -2498,25 +2477,33 @@ h1 {
   text-transform: uppercase;
 }
 .whatif-gold { color: var(--gold); font-size: var(--fs-xs); }
-.whatif-offer { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .whatif-face { width: var(--whatif-card-w); text-align: center; }
 .whatif-face .nt-cardface { margin: 0; }
 .whatif-face-dim { opacity: 0.5; }
-/* The card this path takes, ringed so it reads apart from the one the run took. */
-.whatif-face-plan .nt-cardface { outline: 2px solid var(--gold); outline-offset: 2px; border-radius: 6px; }
 .whatif-face-name { color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.2; overflow-wrap: anywhere; }
-.whatif-took { color: var(--text-dim); font-size: var(--fs-sm); }
-.whatif-took b { color: var(--text); font-weight: 600; }
 .whatif-arrow { margin: 0 4px; color: var(--text-dim); }
 .whatif-diff { display: grid; gap: 8px; margin: 14px 0; }
 .whatif-lane-cards { display: flex; flex-wrap: wrap; gap: 6px; }
 .whatif-fulldeck { margin-top: 10px; }
 .whatif-fulldeck > summary { cursor: pointer; }
+/* How: one line per changed floor, only the cards that differ. */
+.whatif-lines { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: auto auto minmax(0, max-content) auto minmax(0, 1fr); column-gap: 10px; row-gap: 2px; font-size: var(--fs-sm); }
+.whatif-line { display: contents; }
+.whatif-floor { color: var(--text-dim); font-variant-numeric: tabular-nums; text-align: right; }
+.whatif-was { color: var(--text-dim); }
+.whatif-now { color: var(--text); font-weight: 600; }
+.whatif-name { cursor: help; border-bottom: 1px dotted rgba(255,255,255,.25); }
+.whatif-none { font-style: italic; color: var(--text-dim); font-weight: 400; }
+.whatif-line .whatif-arrow { display: inline; margin: 0; }
+@media (max-width: 600px) {
+  .whatif-lines { display: block; }
+  .whatif-line { display: block; padding: 3px 0; }
+  .whatif-line > span + span { margin-left: 6px; }
+  .whatif-floor { display: inline-block; min-width: 2.2em; text-align: left; }
+  .whatif-line .whatif-arrow { margin: 0 0 0 6px; }
+}
 @media (max-width: 800px) {
   .whatif-box { --whatif-card-w: 72px; }
-  .whatif-row { padding-left: 8px; }
-  .whatif-took { display: block; }
-  .whatif-arrow { display: none; }
 }
 /* Under the card: the card it was added as, the floor that upgraded it, and
    what the upgrade made. Hovering the words pops the upgraded card. */
@@ -3676,3 +3663,4 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 #relics-table td, #cards-table-main td { padding-top: 0.25rem; padding-bottom: 0.25rem; }
 
 @media (max-width: 700px) { table.fav-card-table thead th[scope="col"] { font-size: 0.7rem; padding-left: 0.15rem; padding-right: 0.15rem; } }
+
