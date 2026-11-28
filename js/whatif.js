@@ -174,7 +174,7 @@ function whatIfBranches(run) {
 
 // ---- Rendering ----
 
-// run copy -> chosen branch, so a re-render keeps it (made on first use, like whatIfCache)
+// run copy -> its open paths (made on first use, like whatIfCache)
 function whatIfSelected() { return (whatIfSelected.map ||= new WeakMap()); }
 function whatIfCardName(id) { return cardInfo(id)?.title || fmtCardLabel(id); }
 
@@ -188,34 +188,20 @@ function whatIfFaceHtml(id, opts = {}) {
     + `<div class="whatif-face-name">${escapeHtml(name)}</div></div>`;
 }
 
-function whatIfOfferRowHtml(entry) {
+// One line per floor: only the cards that differ, each a hover card pop.
+function whatIfLineHtml(entry) {
   const isShop = entry.kind === "shop";
-  const actual = new Set(isShop ? entry.out : entry.point.picked);
-  const planned = new Set(entry.in);
-  const faces = entry.point.options.map(id => {
+  const name = id => {
     const priced = isShop ? whatIfPrice(id, entry.relics) : null;
-    const over = priced && entry.budget != null && priced.price > entry.budget;
-    return whatIfFaceHtml(id, {
-      price: priced?.price,
-      over,
-      why: over ? `More than the ${entry.budget} gold this path had here`
-        : priced?.pct ? `${priced.list} before ${priced.title}'s ${priced.pct}% off` : "",
-      chosen: planned.has(id) || actual.has(id),
-      planned: planned.has(id),
-      dim: !planned.has(id) && !actual.has(id),
-    });
-  }).join("");
-  const list = ids => ids.length ? ids.map(id => `${whatIfCardName(id)}${isShop ? ` ${whatIfPrice(id, entry.relics)?.price ?? "?"}` : ""}`).join(", ") : "nothing";
-  const where = isShop ? "Shop" : "Reward";
-  const gold = isShop && entry.gold != null ? ` <span class="whatif-gold">${entry.gold} gold in</span>` : "";
-  const yours = isShop ? "You bought" : "You took";
-  const theirs = entry.in.length ? list(entry.in) : (isShop ? "nothing" : "skipped");
-  return `<div class="whatif-row">
-    <div class="whatif-where">Floor ${entry.floor + 1} <span class="whatif-kind">${where}</span>${gold}</div>
-    <div class="whatif-offer">${faces}</div>
-    <div class="whatif-took"><span>${yours}</span> <b>${escapeHtml(list(entry.out))}</b>
-      <span class="whatif-arrow" aria-hidden="true">→</span> <span>this path</span> <b>${escapeHtml(theirs)}</b></div>
-  </div>`;
+    return `<span class="whatif-name" tabindex="0" ${cardPopAttrs(id, 0)}>${escapeHtml(whatIfCardName(id))}</span>`
+      + (priced ? ` <span class="whatif-gold">${priced.price}g</span>` : "");
+  };
+  const side = (ids, none) => ids.length ? ids.map(name).join(", ") : `<span class="whatif-none">${none}</span>`;
+  return `<li class="whatif-line"><span class="whatif-floor">F${entry.floor + 1}</span>`
+    + `<span class="whatif-kind">${isShop ? "Shop" : "Reward"}</span>`
+    + `<span class="whatif-was">${side(entry.out, isShop ? "nothing" : "skipped")}</span>`
+    + `<span class="whatif-arrow" aria-hidden="true">→</span>`
+    + `<span class="whatif-now">${side(entry.in, isShop ? "nothing" : "skip")}</span></li>`;
 }
 
 function whatIfDeckDiffHtml(planDeck, playedDeck) {
@@ -235,24 +221,12 @@ function whatIfDeckDiffHtml(planDeck, playedDeck) {
   return out.length || into.length ? `<div class="whatif-diff">${lane("Out", out)}${lane("In", into)}</div>` : "";
 }
 
-function renderDetailWhatIf(run) {
-  const box = document.getElementById("detail-whatif");
-  if (!box) return;
-  const branches = whatIfBranches(run);
-  if (!branches.length) { box.innerHTML = ""; return; }
-  let selected = whatIfSelected().get(run);
-  if (!branches.some(b => b.name === selected)) selected = branches[0].name;
-  whatIfSelected().set(run, selected);
-  const branch = branches.find(b => b.name === selected);
-  const chip = b => `<button type="button" class="toggle-btn whatif-chip" data-whatif="${escapeHtml(b.name)}" aria-pressed="${b.name === selected}">`
-    + `${escapeHtml(b.name)}<span class="whatif-chip-n" title="${b.score.links} connection${b.score.links === 1 ? "" : "s"}">${b.score.links}</span></button>`;
-  const top = branches.slice(0, 3);   // three chips; the rest sit under "more"
-  if (!top.includes(branch)) top.push(branch);
-  const rest = branches.filter(b => !top.includes(b));
-  const more = rest.length
-    ? `<details class="whatif-more"><summary>${rest.length} more path${rest.length === 1 ? "" : "s"}</summary>`
-      + `<div class="whatif-chips">${rest.map(chip).join("")}</div></details>`
-    : "";
+function whatIfCards(n) { return `${n} card${n === 1 ? "" : "s"}`; }
+function whatIfConns(n) { return `${n} connection${n === 1 ? "" : "s"}`; }
+
+// A path's body: the deck it ends with first, then how it got there. Built on
+// first open, since each one carries a full synergy explorer.
+function whatIfPathBodyHtml(run, branch) {
   const rewardEdits = branch.log.filter(e => e.kind === "reward" && e.in.length).length;
   const skips = branch.log.filter(e => !e.in.length).length;
   const shopEdits = branch.log.filter(e => e.kind === "shop").length;
@@ -261,31 +235,63 @@ function renderDetailWhatIf(run) {
     skips ? `${skips} skipped` : "",
     shopEdits ? `${shopEdits} shop${shopEdits === 1 ? "" : "s"} bought differently` : "",
   ].filter(Boolean);
-  const cards = n => `${n} card${n === 1 ? "" : "s"}`;
-  const conns = n => `${n} connection${n === 1 ? "" : "s"}`;
-  const playedLine = `Against ${conns(branch.played.links)} and ${cards(branch.played.count)} in the deck as played.`;
+  const playedLine = `Against ${whatIfConns(branch.played.links)} and ${whatIfCards(branch.played.count)} in the deck as played.`;
+  return `<p class="whatif-summary">${escapeHtml(playedLine + " " + parts.join(" · "))}</p>
+    ${whatIfDeckDiffHtml(branch.deck, run.finalDeck || [])}
+    <h3 class="strength-label">Deck from this path</h3>
+    ${renderDeckLinksHtml(branch.deck, (run.finalRelics || []).map(r => ({ id: r.id })), run.char)}
+    <details class="whatif-how"><summary>How <span class="deck-group-count">${branch.log.length} floor${branch.log.length === 1 ? "" : "s"}</span></summary>
+      <ol class="whatif-lines">${branch.log.map(whatIfLineHtml).join("")}</ol></details>
+    <details class="whatif-fulldeck"><summary>Full deck <span class="deck-group-count">${branch.deck.length}</span></summary>${renderCardGroupsHtml(dedupeCardCounts(branch.deck))}</details>`;
+}
+
+// run copy -> names of the paths left open, so a re-render (party toggle) keeps them.
+function whatIfOpen(run) {
+  const map = whatIfSelected();
+  if (!map.has(run)) map.set(run, new Set());
+  return map.get(run);
+}
+
+function whatIfFillPath(run, el) {
+  const body = el.querySelector(":scope > .whatif-path-body");
+  if (!el.open || body.childElementCount) return;
+  const branch = whatIfBranches(run).find(b => b.name === el.dataset.whatif);
+  if (!branch) return;
+  body.innerHTML = whatIfPathBodyHtml(run, branch);
+  loadDeferredImages(body);
+}
+
+function renderDetailWhatIf(run) {
+  const box = document.getElementById("detail-whatif");
+  if (!box) return;
+  const branches = whatIfBranches(run);
+  if (!branches.length) { box.innerHTML = ""; return; }
+  const open = whatIfOpen(run);
+  const path = b => `<details class="whatif-path" data-whatif="${escapeHtml(b.name)}"${open.has(b.name) ? " open" : ""}>`
+    + `<summary><span class="whatif-path-name">${escapeHtml(b.name)}</span>`
+    + ` <span class="whatif-head-score">${whatIfConns(b.score.links)}, ${whatIfCards(b.score.count)} · ${b.log.length} floor${b.log.length === 1 ? "" : "s"} changed</span></summary>`
+    + `<div class="whatif-path-body"></div></details>`;
+  const top = branches.slice(0, 3);   // three paths; the rest sit under "more"
+  const rest = branches.slice(3);
+  const more = rest.length
+    ? `<details class="whatif-more"${rest.some(b => open.has(b.name)) ? " open" : ""}><summary>${rest.length} more path${rest.length === 1 ? "" : "s"}</summary>${rest.map(path).join("")}</details>`
+    : "";
 
   box.innerHTML = `<section class="chart-box whatif-box" aria-label="What if">
     <h2>What if <span class="deck-group-count">${branches.length} path${branches.length === 1 ? "" : "s"}</span></h2>
     <p class="chart-caption">The other decks this run's offers supported. Every card below was on the table on that floor, so these are shapes the run could have taken, not openings missed. Sorted by how connected the deck gets.</p>
-    <div class="whatif-pathbar" role="group" aria-label="Paths">${top.map(chip).join("")}${more}</div>
-    <h3 class="whatif-head">${escapeHtml(branch.name)} <span class="whatif-head-score">${conns(branch.score.links)}, ${cards(branch.score.count)}</span></h3>
-    <p class="whatif-summary">${escapeHtml(playedLine + " " + parts.join(" · "))}</p>
-    <div class="whatif-rows">${branch.log.map(whatIfOfferRowHtml).join("")}</div>
-    ${whatIfDeckDiffHtml(branch.deck, run.finalDeck || [])}
-    <h3 class="strength-label">Deck from this path</h3>
-    ${renderDeckLinksHtml(branch.deck, (run.finalRelics || []).map(r => ({ id: r.id })), run.char)}
-    <details class="whatif-fulldeck"><summary>Full deck <span class="deck-group-count">${branch.deck.length}</span></summary>${renderCardGroupsHtml(dedupeCardCounts(branch.deck))}</details>
+    <div class="whatif-paths">${top.map(path).join("")}${more}</div>
   </section>`;
-  loadDeferredImages(box);
+  box.querySelectorAll(".whatif-path[open]").forEach(el => whatIfFillPath(run, el));
 }
 
-document.getElementById("detail-whatif")?.addEventListener("click", event => {
-  const button = event.target.closest("[data-whatif]");
+// toggle doesn't bubble, so listen in the capture phase.
+document.getElementById("detail-whatif")?.addEventListener("toggle", event => {
+  const el = event.target;
   // The copy on screen, which is a teammate's when the party toggle is on.
   const run = detailShownRun;
-  if (!button || !run) return;
-  whatIfSelected().set(run, button.dataset.whatif);
-  renderDetailWhatIf(run);
-  document.querySelector(`#detail-whatif [data-whatif="${CSS.escape(button.dataset.whatif)}"]`)?.focus();
-});
+  if (!run || !el.matches?.(".whatif-path")) return;
+  const open = whatIfOpen(run);
+  if (el.open) open.add(el.dataset.whatif); else open.delete(el.dataset.whatif);
+  whatIfFillPath(run, el);
+}, true);

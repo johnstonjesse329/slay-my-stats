@@ -50,68 +50,74 @@ def main():
             assert nav.is_visible()
             assert "What if" in page.locator("#detail-whatif .whatif-box > h2").inner_text()
 
-            chips = page.locator("#detail-whatif .whatif-pathbar > .whatif-chip")
-            assert 1 <= chips.count() <= 3, chips.count()
-            pressed = page.locator('#detail-whatif .whatif-chip[aria-pressed="true"]')
-            assert pressed.count() == 1
-            head = page.locator("#detail-whatif .whatif-head").inner_text()
-            assert run["names"][0] in head
+            # Every path starts closed: one summary line each, three at most before "more".
+            paths = page.locator("#detail-whatif .whatif-paths > .whatif-path")
+            assert 1 <= paths.count() <= 3, paths.count()
+            assert page.locator("#detail-whatif .whatif-path[open]").count() == 0
+            assert page.locator("#detail-whatif .whatif-path-body > *").count() == 0
+            first = paths.first
+            assert run["names"][0] in first.locator(":scope > summary").inner_text()
+            assert "changed" in first.locator(":scope > summary").inner_text()
+            closed_height = page.locator("#detail-whatif .whatif-box").bounding_box()["height"]
+            assert closed_height < 400, closed_height
 
-            # A reward row shows all three faces and what each side took.
-            rows = page.locator("#detail-whatif .whatif-row")
-            assert rows.count() >= 1
-            reward = rows.filter(has=page.locator(".whatif-kind", has_text="REWARD")).first
-            assert reward.locator(".whatif-face").count() == 3
-            assert "this path" in reward.inner_text()
-            # The path's own pick is ringed, apart from the one the run took.
-            assert page.locator("#detail-whatif .whatif-face-plan").count() >= 1
-            # A shop row prices the shelf, and the run's gold is on the row.
-            shop = rows.filter(has=page.locator(".whatif-kind", has_text="SHOP")).first
-            assert shop.count() == 1 or shop.is_visible()
-            assert shop.locator(".deck-shop-price").count() >= 2
-            assert "gold in" in shop.inner_text()
-            prices = shop.locator(".deck-shop-price").evaluate_all("els => els.map(e => parseInt(e.textContent, 10))")
-            assert all(isinstance(p, int) and p > 0 for p in prices), prices
+            # Opening a path shows the deck it ends with first; the floors stay under How.
+            first.locator(":scope > summary").click()
+            body = first.locator(".whatif-path-body")
+            # The body is filled on the toggle event, which fires just after the click.
+            body.locator(".synergy-explorer").wait_for()
+            assert body.locator(".whatif-diff").count() == 1
+            assert body.locator(".synergy-explorer").count() == 1
+            assert body.locator(".synergy-archetype").count() >= 1
+            how = body.locator(".whatif-how")
+            assert how.evaluate("el => !el.open")
+            order = body.evaluate("el => ['whatif-diff','synergy-explorer','whatif-how'].map(c => [...el.querySelectorAll('*')].findIndex(n => n.classList.contains(c)))")
+            assert order == sorted(order) and min(order) >= 0, order
+
+            # How lists one line per changed floor: what the run did, then this path.
+            how.locator(":scope > summary").click()
+            lines = how.locator(".whatif-line")
+            assert lines.count() >= 1
+            assert lines.filter(has=page.locator(".whatif-kind", has_text="Reward")).count() >= 1
+            shop = lines.filter(has=page.locator(".whatif-kind", has_text="Shop")).first
+            prices = shop.locator(".whatif-gold").evaluate_all("els => els.map(e => parseInt(e.textContent, 10))")
+            assert prices and all(p > 0 for p in prices), prices
+            assert how.locator(".whatif-name").count() >= 1
 
             # Faces are real art, not the missing-art placeholder.
-            page.locator("#detail-whatif img").evaluate_all("imgs => imgs.forEach(img => img.loading = 'eager')")
-            page.wait_for_function("Array.from(document.querySelectorAll('#detail-whatif img')).every(img => img.complete && img.naturalWidth > 0)")
+            body.locator("img").evaluate_all("imgs => imgs.forEach(img => img.loading = 'eager')")
+            page.wait_for_function("Array.from(document.querySelectorAll('#detail-whatif .whatif-path-body img')).every(img => img.complete && img.naturalWidth > 0)")
 
-            # The projected deck's connections use the same explorer as Final deck.
-            assert page.locator("#detail-whatif .synergy-explorer").count() == 1
-            assert page.locator("#detail-whatif .synergy-archetype").count() >= 1
-            diff = page.locator("#detail-whatif .whatif-diff")
-            assert diff.count() == 1
+            # A second path opens on its own and fills its body; closing keeps the other.
+            if paths.count() >= 2:
+                paths.nth(1).locator(":scope > summary").click()
+                paths.nth(1).locator(".whatif-diff").wait_for()
+                assert paths.nth(1).locator(".whatif-diff").count() == 1
+                assert page.locator("#detail-whatif .whatif-path[open]").count() == 2
 
-            # Switching paths rewrites the panel and leaves exactly one chip pressed.
-            if len(run["names"]) >= 2:
-                chips.nth(1).click()
-                assert page.locator("#detail-whatif .whatif-head").inner_text().startswith(run["names"][1])
-                assert page.locator('#detail-whatif .whatif-chip[aria-pressed="true"]').count() == 1
-                assert page.locator("#detail-whatif .whatif-row").count() >= 1
-
-            # A path picked from the collapsed "more" list stays visible in the chip row.
+            # Paths past the third sit under a closed "more" list.
             more = page.locator("#detail-whatif .whatif-more")
             if more.count():
+                assert more.evaluate("el => !el.open")
                 more.locator(":scope > summary").click()
-                pick = more.locator(".whatif-chip").first
-                label = pick.evaluate("el => el.dataset.whatif")
-                pick.click()
-                top_pressed = page.locator('#detail-whatif .whatif-pathbar > .whatif-chip[aria-pressed="true"]')
-                assert top_pressed.count() == 1
-                assert top_pressed.evaluate("el => el.dataset.whatif") == label
+                extra = more.locator(".whatif-path").first
+                extra.locator(":scope > summary").click()
+                extra.locator(".synergy-explorer").wait_for()
+                assert extra.locator(".synergy-explorer").count() == 1
 
-            # Nothing here pushes the page sideways on a phone (the run header's own
-            # 1px overflow elsewhere on the page is not this panel's doing).
+            # Open paths survive a re-render (as the party toggle does).
+            open_names = page.locator("#detail-whatif .whatif-path[open]").evaluate_all("els => els.map(e => e.dataset.whatif)")
+            page.evaluate("renderDetailWhatIf(detailShownRun)")
+            assert page.locator("#detail-whatif .whatif-path[open]").evaluate_all("els => els.map(e => e.dataset.whatif)") == open_names
+
+            # Nothing here pushes the page sideways on a phone.
             assert page.locator("#detail-whatif *").evaluate_all(
                 "els => els.every(el => el.getBoundingClientRect().right <= window.innerWidth + 1)")
-            assert page.locator("#detail-whatif .whatif-offer").evaluate_all(
-                "els => els.every(el => el.getBoundingClientRect().right <= el.closest('.whatif-box').getBoundingClientRect().right + 1)")
 
             # A run with no recorded choices offers no paths at all.
             assert page.evaluate("whatIfBranches({ ts: 0, char: 'IRONCLAD', timeline: [], finalDeck: [] }).length") == 0
             assert not errors, errors
-            print(f"{name}: paths, prices, deck change, explorer and path switching passed.")
+            print(f"{name}: closed paths, deck change first, floors under How, prices and re-render passed.")
             page.close()
             browser.close()
 
