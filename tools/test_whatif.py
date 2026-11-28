@@ -74,6 +74,20 @@ def main():
             order = body.evaluate("el => ['whatif-diff','synergy-explorer','whatif-how'].map(c => [...el.querySelectorAll('*')].findIndex(n => n.classList.contains(c)))")
             assert order == sorted(order) and min(order) >= 0, order
 
+            # The diff: your deck (dimmed) beside the path's (not), copies grouped as xN.
+            lanes = body.evaluate("""el => [...el.querySelectorAll('.whatif-lane')].map(l => ({
+              label: l.querySelector('.synergy-lane-label').textContent,
+              names: [...l.querySelectorAll('.whatif-face')].map(f => f.dataset.cardPop + (f.dataset.cardPopUp || '')),
+              dim: [...l.querySelectorAll('.whatif-face')].map(f => f.classList.contains('whatif-face-dim')),
+              top: l.getBoundingClientRect().top }))""")
+            assert lanes, "diff has no lanes"
+            for lane in lanes:
+                assert len(lane["names"]) == len(set(lane["names"])), lane
+                want_dim = lane["label"].startswith("Only in your deck")
+                assert all(d == want_dim for d in lane["dim"]), lane
+            if len(lanes) == 2 and page.evaluate("innerWidth") > 600:
+                assert abs(lanes[0]["top"] - lanes[1]["top"]) < 2, "lanes should sit side by side"
+
             # How lists one line per changed floor: what the run did, then this path.
             how.locator(":scope > summary").click()
             lines = how.locator(".whatif-line")
