@@ -50,16 +50,18 @@ def main():
             assert nav.is_visible()
             assert "What if" in page.locator("#detail-whatif .whatif-box > h2").inner_text()
 
-            # Every path starts closed: one summary line each, three at most before "more".
+            # Every path is listed and starts closed: one summary line each.
             paths = page.locator("#detail-whatif .whatif-paths > .whatif-path")
-            assert 1 <= paths.count() <= 3, paths.count()
+            assert paths.count() == len(run["names"]), (paths.count(), run["names"])
+            assert page.locator("#detail-whatif .whatif-more").count() == 0
             assert page.locator("#detail-whatif .whatif-path[open]").count() == 0
             assert page.locator("#detail-whatif .whatif-path-body > *").count() == 0
             first = paths.first
             assert run["names"][0] in first.locator(":scope > summary").inner_text()
             assert "changed" in first.locator(":scope > summary").inner_text()
-            closed_height = page.locator("#detail-whatif .whatif-box").bounding_box()["height"]
-            assert closed_height < 400, closed_height
+            # Closed, each path is one short row.
+            heights = paths.evaluate_all("els => els.map(e => e.getBoundingClientRect().height)")
+            assert all(h < 90 for h in heights), heights
 
             # Opening a path shows the deck it ends with first; the floors stay under How.
             first.locator(":scope > summary").click()
@@ -119,16 +121,6 @@ def main():
                 paths.nth(1).locator(".whatif-diff").wait_for()
                 assert paths.nth(1).locator(".whatif-diff").count() == 1
                 assert page.locator("#detail-whatif .whatif-path[open]").count() == 2
-
-            # Paths past the third sit under a closed "more" list.
-            more = page.locator("#detail-whatif .whatif-more")
-            if more.count():
-                assert more.evaluate("el => !el.open")
-                more.locator(":scope > summary").click()
-                extra = more.locator(".whatif-path").first
-                extra.locator(":scope > summary").click()
-                extra.locator(".synergy-explorer").wait_for()
-                assert extra.locator(".synergy-explorer").count() == 1
 
             # Open paths survive a re-render (as the party toggle does).
             open_names = page.locator("#detail-whatif .whatif-path[open]").evaluate_all("els => els.map(e => e.dataset.whatif)")
