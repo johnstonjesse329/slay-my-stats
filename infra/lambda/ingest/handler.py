@@ -565,6 +565,25 @@ def known_ids() -> frozenset | None:
     return _known or None
 
 
+_GAME_VERSION = Path(__file__).with_name("game_version.json")
+
+
+def game_version() -> str | None:
+    """The game version our card data is from ("v0.114.0"), written into the bundle from
+    data_provenance.json. None when the bundle has none (or in the repo): the digest then
+    leaves out its newer-build line."""
+    try:
+        v = json.loads(_GAME_VERSION.read_text(encoding="utf-8")).get("gameVersion")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if isinstance(v, str) and v else None
+
+
+def _version_key(v) -> tuple:
+    """"v0.114.0" as (0, 114, 0), for comparing builds numerically."""
+    return tuple(int(n) for n in re.findall(r"\d+", v if isinstance(v, str) else ""))
+
+
 def unknown_ids(data: dict, known: frozenset | None = None) -> set[str]:
     """The characters, cards and relics in a run that aren't core game content: from a
     mod, or from a patch newer than our game data. Every player's, in co-op, since a
@@ -1683,15 +1702,23 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
 
         # One month at a time: merged into its file, written, then dropped.
         months, delta, changed, seeded = {}, empty_stats(), False, []
+        builds = {}  # game build -> runs this upload added
         for m in spool.months():
             ts, added, already, wrote = _merge_month(store, slug, m, spool.runs(m))
             months[m] = ts
             result["added"] += len(added)
             result["duplicates"] += already
             changed |= wrote
+            for r in added:
+                b = r.get("build")
+                if isinstance(b, str) and b != "UNKNOWN":
+                    builds[b] = builds.get(b, 0) + 1
             # Only the runs this upload added: the rest are already in the totals.
             merge_stats(delta, tally(added, slug))
             seeded += seed_entries(added)
+
+        if builds:
+            result["builds"] = builds  # the digest flags any newer than our card data
 
         # Before the early return below, so a copy sent again still refreshes its links.
         coop, coop_drop = spool.coop()
@@ -2352,13 +2379,14 @@ def _upload_via(store, upload_id: str, at: float) -> str:
 def build_digest(store, now: float, tally: dict | None = None,
                  data: dict | None = None) -> tuple[str, str]:
     """The subject and plain-text body of the email covering the day before `now`:
-    each player's new runs, new players, held runs, failed uploads and the site's
-    totals. Reads the upload results (kept 7 days), so it needs no record
+    each player's new runs, new players, held runs, runs from a game build newer than
+    our card data, failed uploads and the site's totals. Reads the upload results (kept 7 days), so it needs no record
     of its own. A `tally` dict, when given, is filled with the day's adoption
     numbers (see record_adoption); a `data` dict with the same as rows, for
     digest_html."""
     since = now - DIGEST_WINDOW_S
     players, failed, held_ids, held_unnamed = {}, [], {}, 0
+    builds = {}
     for key in store.list("users/_uploads/"):
         got = store.get(key)
         if got is None or not since <= got[1] < now:
@@ -2373,6 +2401,9 @@ def build_digest(store, now: float, tally: dict | None = None,
             continue
         if res.get("status") != "done":
             continue
+        for b, n in (res.get("builds") or {}).items():
+            if isinstance(n, int):
+                builds[b] = builds.get(b, 0) + n
         for i in res.get("heldIds", []):
             held_ids[i] = held_ids.get(i, 0) + 1
         if not res.get("slug"):
@@ -2390,6 +2421,10 @@ def build_digest(store, now: float, tally: dict | None = None,
     added = sum(p["added"] for p in players.values())
     ranked = sorted(players.items(), key=lambda kv: -kv[1]["added"])
     held_ranked = sorted(held_ids, key=lambda i: (-held_ids[i], i))
+    ours = game_version()
+    newer = ([] if not ours else
+             sorted(((b, n) for b, n in builds.items() if _version_key(b) > _version_key(ours)),
+                    key=lambda bn: _version_key(bn[0]), reverse=True))
     lines = []
     for slug, p in ranked:
         note = " - new player" if p["new"] else ""
@@ -2402,6 +2437,9 @@ def build_digest(store, now: float, tally: dict | None = None,
     if held_ids:
         lines.append("\nHeld runs name content the game data doesn't have (a mod, or a newer patch):\n  "
                      + ", ".join(held_ranked[:15]))
+    if newer:
+        lines.append(f"\nRuns on a newer game build than our card data ({ours}): "
+                     + ", ".join(f"{b} ×{n}" for b, n in newer))
     if failed:
         lines.append(f"\nFailed uploads: {len(failed)} ({', '.join(sorted(set(failed)))})")
 
@@ -2413,6 +2451,7 @@ def build_digest(store, now: float, tally: dict | None = None,
         data.update({
             "day": day, "added": added, "total_runs": total_runs, "total_players": total_players,
             "held_unnamed": held_unnamed, "failed": failed, "held_ids": held_ranked,
+            "newer_builds": newer, "card_data_version": ours,
             "players": [{"slug": slug, "name": p["name"], "added": p["added"], "uploads": p["uploads"],
                          "via": "/".join(sorted(p["via"])), "new": p["new"], "held": p["held"]}
                         for slug, p in ranked],
