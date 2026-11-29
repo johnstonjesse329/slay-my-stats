@@ -271,7 +271,9 @@ public partial class ExportCards : Node
 			CardModel upgraded = card.ToMutable();
 			upgraded.UpgradeInternal();
 			upgraded.FinalizeUpgradeInternal();
-			record["EnergyUpgraded"] = upgraded.EnergyCost.Canonical;
+			// Canonical is the printed cost and ignores upgrades; None applies only
+			// permanent changes such as an upgrade (see CostModifiers.None).
+			record["EnergyUpgraded"] = upgraded.EnergyCost.GetWithModifiers(CostModifiers.None);
 			record["StarsUpgraded"] = upgraded.BaseStarCost;
 			record["KeywordsUpgraded"] = KeywordNames(upgraded.Keywords);
 			record["VarsUpgraded"] = VarsOf(upgraded.DynamicVars);
