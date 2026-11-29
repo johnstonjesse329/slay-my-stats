@@ -56,6 +56,9 @@ CARD_DATA = Path(__file__).resolve().parents[2] / "card_data.json"
 # newer patch are held back (tools/build_known_ids.py).
 IDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_known_ids.py"
 RELIC_DATA = Path(__file__).resolve().parents[2] / "relic_data.json"
+# The game version the card data is from (gitignored, written by tools/refresh_game_data.py);
+# the digest flags uploads from a newer build.
+PROVENANCE = Path(__file__).resolve().parents[2] / "data_provenance.json"
 RETIRED_IDS = Path(__file__).resolve().parents[2] / "tools" / "retired_ids.json"
 # The deck-synergy table the home page showcase names a run's synergies with: build_site.py's
 # build_synergy(), written into the bundle (and so hashed through the files it is built from).
@@ -99,6 +102,14 @@ class _CopyIngestSources:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             mod.write(Path(output_dir) / "known_ids.json")
+        # The game version the digest compares uploads' builds with; null when unknown.
+        version = None
+        try:
+            version = json.loads(PROVENANCE.read_text(encoding="utf-8")).get("gameVersion")
+        except (OSError, ValueError, AttributeError):
+            pass
+        (Path(output_dir) / "game_version.json").write_text(
+            json.dumps({"gameVersion": version if isinstance(version, str) else None}), encoding="utf-8")
         # The same for the showcase's synergies: without power_data.json the rows have none.
         if POWER_DATA.exists() and CARD_DATA.exists():
             sys.path.insert(0, str(SYNERGY_SOURCES[0].parent))
@@ -112,7 +123,7 @@ def _ingest_asset_hash() -> str:
     import hashlib
     h = hashlib.sha256()
     for p in (*sorted(INGEST_DIR.glob("*.py")), RUN_PY, DERIVE_PY, CARDS_PY, CARD_DATA,
-              IDS_PY, RELIC_DATA, RETIRED_IDS, FIGHT_DEMAND_PY, POWER_DATA, *SYNERGY_SOURCES):
+              IDS_PY, RELIC_DATA, RETIRED_IDS, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, *SYNERGY_SOURCES):
         if p.exists():
             h.update(p.read_bytes())
     return h.hexdigest()
