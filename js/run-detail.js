@@ -513,7 +513,7 @@ function renderDetailRunList(pageStep = 0) {
     ${sortHead("players", "Party", "Who was in the run: solo, or a party of two to four. Sorting puts solo first.")}
     ${sortHead("won", "W/L")}
     ${sortHead("floor", "Floor")}
-    ${sortHead("read", "+/–", `Hype, Mid or Rough against the average win on this run's fights.\nOP: Hype in Acts ${KEEP_OP_ACTS.join(" and ")}.`)}
+    ${sortHead("read", "+/–", `Hype, Mid or Rough against the average win on this run's fights.\nOP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own.`)}
     ${sortHead("date", "Date")}
   </div>` + runs.slice(firstIndex, firstIndex + DETAIL_RUNS_PER_PAGE).map(run => {
     const won    = run.won;
@@ -4516,7 +4516,7 @@ function runReadingHtml(run, { short = false, tooltip = true } = {}) {
   const r = runReadingOf(run);
   if (!r) return "";
   const word = KEEP_WORDS[r.verdict];
-  const opLine = `OP: Hype in Acts ${KEEP_OP_ACTS.join(" and ")}`;
+  const opLine = `OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own`;
   if (short) {
     const tip = keepReadingTip(r, r.op ? opLine : `${word} against the average win on this run's fights`,
       keepWhy(r), run.won ? [] : ["Not counting the fight that ended it."]);
@@ -4605,7 +4605,7 @@ function renderKeepActs(run, nodes, measured) {
   const whole = runReadingOf(run);
   const wholeMeters = whole ? keepReadingMeters(whole) : null;
   const wholeCard = whole ? `<div class="keep-run keep-act"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run)}</h3>` +
-    `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means a Hype rating in both Acts ${KEEP_OP_ACTS.join(" and ")} which signals a consistently strong deck through mid and late game.</p>` +
+    `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game.</p>` +
     `<div class="kr-meters">${wholeMeters.damage}${wholeMeters.turns}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
