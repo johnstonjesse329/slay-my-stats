@@ -295,10 +295,23 @@ def merge(card: dict, game: dict, character_pools: set[str]) -> list[str]:
         card["keywords"] = list(game.get("Keywords") or [])
         changed.append("keywords")
 
-    kw_up = list(game.get("KeywordsUpgraded") or [])
-    if kw_up and list(card.get("keywordsUpgraded") or []) != kw_up:
-        card["keywordsUpgraded"] = kw_up
-        changed.append("keywordsUpgraded")
+    # Upgraded cost is stored only where the upgrade changes it. Upgraded keywords are
+    # stored whenever there are any (power_curve reads a missing list as none), and
+    # also when an upgrade removes every keyword (Exhaust off) -- kept as [].
+    def set_upgraded(ours, value, base, keep_same=False):
+        if value is not None and (value != base or (keep_same and value)):
+            if card.get(ours) != value:
+                card[ours] = value
+                changed.append(ours)
+        elif card.pop(ours, None) is not None:
+            changed.append(f"{ours}(removed)")
+
+    upgradable = bool(game["MaxUpgradeLevel"])
+    kw_up = game.get("KeywordsUpgraded")
+    set_upgraded("keywordsUpgraded", list(kw_up) if upgradable and kw_up is not None else None,
+                 list(game.get("Keywords") or []), keep_same=True)
+    set_upgraded("energyUpgraded", game.get("EnergyUpgraded") if upgradable else None, game["Cost"])
+    set_upgraded("starsUpgraded", game.get("StarsUpgraded") if upgradable else None, game["Stars"])
 
     desc = to_plain_text(game["Text"])
     if card.get("desc") != desc:
