@@ -119,6 +119,11 @@ def _uploads(up: dict, domain: str) -> str:
         sub = "A mod, or a newer patch. Most held first." + (f" {more} more not shown." if more > 0 else "")
         out.append(_section("Held: content the game data doesn't have", sub)
                    + _block(_table(["Source", "IDs"], rows, size=12)))
+    if up.get("newer_builds"):
+        rows = [[escape(b), _n(n)] for b, n in up["newer_builds"]]
+        out.append(_section("Runs on a newer game build than our card data",
+                            f"Card data is {escape(str(up['card_data_version']))}.")
+                   + _block(_table(["Build", "Runs"], rows, right=(1,), size=12)))
     return "".join(out)
 
 
