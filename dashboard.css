@@ -1893,7 +1893,7 @@ h1 {
 .ks-zone:first-child { border-radius: 6px 0 0 6px; }
 .ks-zone:last-of-type { border-radius: 0 6px 6px 0; }
 .ks-zone b { font-size: 11px; line-height: 1; }
-@container (max-width: 64px) { .ks-word { display: none; } }
+@container (max-width: 76px) { .ks-word { display: none; } }
 .ks-zone.ahead { background: var(--win); }
 .ks-zone.meeting { background: var(--gold); }
 .ks-zone.behind { background: var(--loss); }
