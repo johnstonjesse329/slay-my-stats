@@ -4512,7 +4512,7 @@ const keepWhy = x => (held, speed) => {
 };
 
 // A run's reading in the header or rating card, or just its mark in the run list.
-function runReadingHtml(run, { short = false, tooltip = true } = {}) {
+function runReadingHtml(run, { short = false } = {}) {
   const r = runReadingOf(run);
   if (!r) return "";
   const word = KEEP_WORDS[r.verdict];
@@ -4523,7 +4523,7 @@ function runReadingHtml(run, { short = false, tooltip = true } = {}) {
     return keepBarsHtml(r.op ? "op" : r.verdict, 4, r.op ? "OP" : word, ` data-tip="${tip}"`);
   }
   // The rating card already has meters, so its pill only adds context about the run.
-  const note = tooltip ? [r.op ? opLine : "", run.won ? "" : "Not counting the fight that ended it."].filter(Boolean).join("\n") : "";
+  const note = [r.op ? opLine : "", run.won ? "" : "Not counting the fight that ended it."].filter(Boolean).join("\n");
   const attrs = note ? ` data-tip="${note.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" tabindex="0"` : "";
   if (r.op) return `<span class="run-reading op"${attrs}><span aria-hidden="true">▲▲</span>OP</span>`;
   return `<span class="run-reading ${r.verdict}"${attrs}><span class="keep-signal ${r.verdict}" aria-hidden="true">${KEEP_SIGNS[r.verdict]}</span>${word}</span>`;
