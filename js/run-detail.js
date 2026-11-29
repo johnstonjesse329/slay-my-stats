@@ -717,7 +717,7 @@ function runHeaderBarHtml(run, owner, party = false) {
       ${party ? "" : charLabelHtml(run.char, true)}
       ${run.mode === "dread" ? "" : `<span style="color:var(--text-dim)">A${run.asc}</span>`}
       <span style="color:${won ? COLORS.win : COLORS.loss};font-weight:600">${won ? "Victory" : "Defeat"}</span>
-      ${party ? "" : runReadingHtml(run, { tooltip: false }) + runActMarksHtml(run)}
+      ${party ? "" : runActMarksHtml(run)}
       <span style="color:var(--text-dim)">Floor ${run.floor}</span>
       <span style="color:var(--text-dim)">${fmtHrsMin(run.mins)}</span>
       ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}
@@ -4520,8 +4520,7 @@ function runReadingHtml(run, { short = false, tooltip = true } = {}) {
   if (short) {
     const tip = keepReadingTip(r, r.op ? opLine : `${word} against the average win on this run's fights`,
       keepWhy(r), run.won ? [] : ["Not counting the fight that ended it."]);
-    if (r.op) return `<span class="run-reading op" data-tip="${tip}">OP</span>`;
-    return `<span class="keep-signal ${r.verdict}" role="img" aria-label="${word}" data-tip="${tip}">${KEEP_SIGNS[r.verdict]}</span>`;
+    return keepBarsHtml(r.op ? "op" : r.verdict, 4, r.op ? "OP" : word, ` data-tip="${tip}"`);
   }
   // The rating card already has meters, so its pill only adds context about the run.
   const note = tooltip ? [r.op ? opLine : "", run.won ? "" : "Not counting the fight that ended it."].filter(Boolean).join("\n") : "";
@@ -4530,13 +4529,32 @@ function runReadingHtml(run, { short = false, tooltip = true } = {}) {
   return `<span class="run-reading ${r.verdict}"${attrs}><span class="keep-signal ${r.verdict}" aria-hidden="true">${KEEP_SIGNS[r.verdict]}</span>${word}</span>`;
 }
 
-// Each act's own mark, right after the run's rating in the header bar, so where the rating comes from shows
-// (OP is Acts 2 and 3 both Hype).
+// A rating as signal bars, after the Overview's ascension staircase: an act has 3 (Rough,
+// Mid, Hype) and a run 4, OP the fourth. Lit rungs take the rating's colour; no tone is
+// an act with too few fights to rate.
+const KEEP_BAR_LEVEL = { behind: 1, meeting: 2, ahead: 3, op: 4 };
+function keepBarsHtml(tone, rungs, label, attrs = ` title="${label}"`) {
+  const lit = KEEP_BAR_LEVEL[tone] || 0;
+  const bars = Array.from({ length: rungs }, (_, i) =>
+    `<i style="--rung:${(i + 1) / rungs}"${i < lit ? ` class="lit"` : ""}></i>`).join("");
+  return `<span class="keep-bars ${tone || "unrated"}" role="img" aria-label="${label}"${attrs}>${bars}</span>`;
+}
+
+// Each act's bars, then the run's, in the header bar, so where the rating comes from shows
+// (OP is Acts 2 and 3 both Hype). Every act the run fought in gets bars, rated or not.
 function runActMarksHtml(run) {
-  const acts = actReadings(run, run.timeline || [], null);
-  if (!acts.length) return "";
-  return `<span class="run-act-marks">` + acts.map(a =>
-    `<span class="ram-act">Act ${a.act}${keepSignal(a.verdict, `Act ${a.act}: ${KEEP_WORDS[a.verdict]}`)}</span>`).join("") + `</span>`;
+  const tl = run.timeline || [];
+  const acts = actReadings(run, tl, null);
+  const r = runReading(acts);
+  if (!r) return "";
+  const reached = [...new Set(tl.filter(keepFight).map(n => n.act))].sort((a, b) => a - b);
+  const actHtml = reached.map(act => {
+    const a = acts.find(x => x.act === act);
+    const label = a ? `Act ${act}: ${KEEP_WORDS[a.verdict]}` : `Act ${act}: too few fights to rate`;
+    return `<span class="ram-act">Act ${act}${keepBarsHtml(a?.verdict, 3, label)}</span>`;
+  }).join("");
+  const tone = r.op ? "op" : r.verdict, word = r.op ? "OP" : KEEP_WORDS[r.verdict];
+  return `<span class="run-act-marks">${actHtml}<span class="ram-run">Run${keepBarsHtml(tone, 4, `Run: ${word}`)}<b class="ram-word ${tone}">${word}</b></span></span>`;
 }
 
 function renderKeepActs(run, nodes, measured) {
