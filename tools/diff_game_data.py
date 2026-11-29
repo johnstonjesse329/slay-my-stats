@@ -95,8 +95,7 @@ def report(old_v: str, new_v: str) -> str:
     lines = [f"Game data changes {old_v} -> {new_v}"]
     gone = vanished_fields(load_all(old_v), load_all(new_v))
     if gone:
-        lines.append("
-!! Probable tooling regression: fields that vanished from many entries")
+        lines.append("\n!! Probable tooling regression: fields that vanished from many entries")
         for g in gone:
             lines.append(f"  {g['kind']}.{g['field']}: on {g['before']} entries before, {g['after']} now")
     for what, name in FILES.items():
