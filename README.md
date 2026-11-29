@@ -890,6 +890,22 @@ After a game update, run `python tools/refresh_game_data.py`. Its requirements a
 `tools/requirements.txt`. `--check` verifies without changing anything, and `--stale` reports whether the
 installed game is newer than the committed assets.
 
+A whole patch is two commands, run from the repo folder with the Python that has `pythonnet` (`infra\.venv`):
+
+```powershell
+python tools/refresh_game_data.py --worktree refresh-vNNN
+python tools/refresh_game_data.py --sync-to-repo ..\smst-wt-refresh-vNNN --apply
+```
+
+The first creates `../smst-wt-refresh-vNNN` from a fresh `origin/gamma`, copies the ignored inputs in (art
+folders including `enchantment_images/`, `card_chrome/` and the data JSONs), and runs the refresh there. It
+stops early if `pythonnet` is missing, carries cards the game removed forward (their last entry, faces,
+portraits and thumbnails) so old runs still render, stops if a field vanished from many entries
+(`--allow-vanished` continues), and re-records `tools/art_manifest.json` for the refreshed art folders only.
+The second copies the refreshed art and data into the repo folder, saving every replaced or removed file
+in a `slay-my-stats-sync-backup-<time>` folder beside it, then checks the art against the manifest. Without
+`--apply` it only lists what it would do.
+
 ```mermaid
 flowchart TB
     pck["game .pck"] -- "GDRE Tools" --> rec[("pck_recover_full/<br/>(ignored)")]

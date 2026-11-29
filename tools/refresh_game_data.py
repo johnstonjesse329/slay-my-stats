@@ -15,6 +15,12 @@ fails loudly rather than shipping blanks.
     python tools/refresh_game_data.py --check          # verify only, change nothing
     python tools/refresh_game_data.py --stale          # installed build vs composed assets?
 
+A whole patch, from the repo folder (own worktree, then synced back):
+
+    python tools/refresh_game_data.py --worktree refresh-vNNN       # set up + refresh there
+    python tools/refresh_game_data.py --sync-to-repo <worktree>     # dry run: what would be copied
+    python tools/refresh_game_data.py --sync-to-repo <worktree> --apply
+
 Recovery is skipped automatically when the .pck hash matches what produced the
 current extraction, so a re-run costs seconds rather than minutes.
 
@@ -32,6 +38,7 @@ import sys
 import time
 from pathlib import Path
 
+import art_manifest
 import diff_game_data
 from pck_root import find_pck_root
 
@@ -234,6 +241,212 @@ def run_step(name, argv):
 
 
 # ---------------------------------------------------------------------------
+# One-command patch refresh: worktree setup, retired cards, manifest, sync back
+# ---------------------------------------------------------------------------
+# Art folders this refresh re-bakes; the only prefixes the manifest is re-recorded for.
+# (Re-recording every art_manifest.ART_DIRS from a worktree once dropped 177 ui_icons entries.)
+REFRESH_PREFIXES = ["card_final", "card_portraits", "relic_images", "potion_images",
+                    "enchantment_images", "thumbs"]
+# Top-level data files the refresh writes; the only ones --sync-to-repo copies back.
+DATA_FILES = ["card_data.json", "relic_data.json", "potion_data.json", "card_variants.json",
+              "enchantments_data.json", "card_game_data.json", "data_provenance.json"]
+SYNC_DIRS = [*REFRESH_PREFIXES, "local_data/game_data"]
+
+
+def preflight_pythonnet():
+    """extract_card_data.py needs pythonnet in this very interpreter; fail early, not mid-run."""
+    import importlib.util
+    if importlib.util.find_spec("pythonnet") is None:
+        raise SystemExit(f"pythonnet is not importable in {sys.executable}.\n"
+                         "extract_card_data.py needs it. Install it into infra\\.venv "
+                         "(pip install pythonnet) and run this script with that Python.")
+
+
+def main_checkout(root=ROOT):
+    """The checkout holding the ignored inputs, for any worktree (same rule as tools/deploy.py)."""
+    r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       cwd=root, capture_output=True, text=True)
+    return Path(r.stdout.strip()).parent if r.returncode == 0 and r.stdout.strip() else root
+
+
+def ignored_inputs(src):
+    """(dirs, files) at the top of `src` that a worktree needs: what tools/deploy.py borrows
+    for a build (every ignored top-level entry except deploy.NOT_INPUTS), plus its BAKED_ART_DIRS,
+    plus card_chrome/ (a bake input the import reads). Files are limited to .json data."""
+    import deploy
+    r = subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                        "--directory"], cwd=src, capture_output=True, text=True)
+    dirs, files = set(), set()
+    for entry in (*r.stdout.split("\0"), *deploy.BAKED_ART_DIRS, "card_chrome"):
+        name = entry.rstrip("/")
+        if not name or "/" in name or name.startswith(".") or name in deploy.NOT_INPUTS:
+            continue
+        p = src / name
+        if p.is_dir():
+            dirs.add(name)
+        elif p.is_file() and p.suffix == ".json":
+            files.add(name)
+    return sorted(dirs), sorted(files)
+
+
+def setup_worktree(branch, src=None):
+    """Create ../smst-wt-<branch> off a fresh origin/gamma and copy the ignored inputs in
+    (real copies, never junctions: removing a worktree must not reach the originals)."""
+    src = src or main_checkout()
+    dst = src.parent / f"smst-wt-{branch}"
+    if dst.exists():
+        raise SystemExit(f"{dst} already exists.")
+    subprocess.run(["git", "fetch", "origin"], cwd=src, check=True)
+    subprocess.run(["git", "worktree", "add", "-b", branch, str(dst), "origin/gamma"],
+                   cwd=src, check=True)
+    dirs, files = ignored_inputs(src)
+    for name in dirs:
+        print(f"copying {name}/ ...", flush=True)
+        shutil.copytree(src / name, dst / name, dirs_exist_ok=True)
+    for name in files:
+        shutil.copy2(src / name, dst / name)
+    print(f"worktree {dst}: copied {len(dirs)} folder(s) ({', '.join(dirs)}) and "
+          f"{len(files)} data file(s)")
+    return dst
+
+
+def retired_cards(old, cur):
+    """Card ids the game removed: in the old data, absent from the new."""
+    return sorted(set(old) - set(cur))
+
+
+def retired_art(cid, entry, src):
+    """Existing art files (relative posix paths under `src`) that keep a retired card rendering:
+    its card_final faces, its portrait (wherever it sits under card_portraits/ -- not every
+    entry records imagePath) and the thumbnails of both."""
+    stem = cid.split(".", 1)[1].lower()
+    rels = set()
+    for sub in ("", "thumbs/", "thumbs/lg/"):
+        for suffix in ("", "_UP"):
+            rels.add(f"{sub}card_final/{cid}{suffix}.webp")
+    img = (entry or {}).get("imagePath") or ""
+    if img:
+        rels.add(img.lstrip("/"))
+    for base in ("card_portraits", "thumbs/card_portraits", "thumbs/lg/card_portraits"):
+        if (src / base).is_dir():
+            rels.update(p.relative_to(src).as_posix() for p in (src / base).rglob("*")
+                        if p.is_file() and p.stem.lower() == stem)
+    return sorted(r for r in rels if (src / r).is_file())
+
+
+def carry_retired(old, cur, root, src=None):
+    """Keep cards the game removed: put their last entry into `cur` (in place) and make sure their
+    art is under `root`, copying from `src` (default root itself) where it differs.
+    Returns (ids, art files carried)."""
+    src = src or root
+    ids, copied = retired_cards(old, cur), []
+    for cid in ids:
+        cur[cid] = old[cid]
+        for rel in retired_art(cid, old[cid], src):
+            if src != root:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src / rel, root / rel)
+            copied.append(rel)
+    return ids, copied
+
+
+def _hash(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def plan_sync(wt, repo):
+    """(copies, removes): relative paths. copies = refreshed files that are new or different in
+    `repo`; removes = files under the refreshed art folders that the worktree no longer has."""
+    copies, removes = [], []
+    for name in DATA_FILES:
+        s, d = wt / name, repo / name
+        if s.is_file() and (not d.exists() or _hash(s) != _hash(d)):
+            copies.append(name)
+    for top in SYNC_DIRS:
+        base = wt / top
+        if base.is_dir():
+            for s in sorted(base.rglob("*")):
+                if s.is_file():
+                    rel = s.relative_to(wt).as_posix()
+                    d = repo / rel
+                    if not d.exists() or _hash(s) != _hash(d):
+                        copies.append(rel)
+    for top in REFRESH_PREFIXES:
+        base = repo / top
+        if base.is_dir():
+            for d in sorted(base.rglob("*")):
+                rel = d.relative_to(repo).as_posix()
+                if d.is_file() and not (wt / rel).exists():
+                    removes.append(rel)
+    return copies, removes
+
+
+def apply_sync(wt, repo, backup, copies, removes):
+    """Back up every file about to be replaced or removed, then copy and delete."""
+    for rel in [*copies, *removes]:
+        d = repo / rel
+        if d.exists():
+            (backup / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(d, backup / rel)
+    for rel in copies:
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(wt / rel, repo / rel)
+    for rel in removes:
+        (repo / rel).unlink()
+
+
+def sync_to_repo(wt, apply=False):
+    wt, repo = Path(wt).resolve(), main_checkout()
+    if wt == repo.resolve() or not (wt / "tools" / "art_manifest.json").exists():
+        raise SystemExit(f"{wt} is not a refreshed worktree.")
+    empty = [d for d in REFRESH_PREFIXES if not (wt / d).is_dir()]
+    if empty:
+        raise SystemExit(f"{wt} has no {', '.join(empty)}: it was not set up/refreshed, and syncing "
+                         "it would remove the repo folder's art.")
+    copies, removes = plan_sync(wt, repo)
+    by = {}
+    for rel in copies:
+        by.setdefault(rel.split("/")[0], []).append(rel)
+    for k, v in sorted(by.items()):
+        print(f"copy   {k}: {len(v)}" + (f"  {v}" if len(v) == 1 else ""))
+    print(f"remove: {len(removes)}" + (f"  {removes[:5]}" if removes else ""))
+    if not apply:
+        print("dry run: nothing written. Add --apply to copy.")
+        return 0
+    backup = repo.parent / f"{repo.name}-sync-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+    apply_sync(wt, repo, backup, copies, removes)
+    print(f"applied; replaced/removed files saved under {backup}")
+    left = art_manifest.problems(repo, wt / "tools" / "art_manifest.json")
+    if left:
+        print(f"art manifest check FAILED: {len(left)} difference(s), e.g. {left[:5]}")
+        return 1
+    print("art manifest check ok: the repo folder matches the worktree's manifest")
+    return 0
+
+
+def vanished_gate(old_version, new_version, allow):
+    """Stop on fields that vanished from many entries (a tooling regression), via
+    diff_game_data.vanished_fields(old, new) on the loaded snapshots. Skipped with a warning
+    when that function is absent."""
+    fn = getattr(diff_game_data, "vanished_fields", None)
+    if fn is None or not hasattr(diff_game_data, "load_all"):
+        print("warning: diff_game_data.vanished_fields not available; regression gate skipped")
+        return
+    found = fn(diff_game_data.load_all(old_version), diff_game_data.load_all(new_version))
+    if not found:
+        print("regression gate: no vanished fields")
+        return
+    print("\nFields vanished from many entries (probable tooling regression):")
+    for g in found:
+        print(f"  {g['kind']}.{g['field']}: {g['before']} before, {g['after']} now")
+    if allow:
+        print("--allow-vanished given: continuing")
+        return
+    raise SystemExit("Stopping. Fix the tooling, or re-run with --allow-vanished if the patch "
+                     "really removed these.")
+
+
+# ---------------------------------------------------------------------------
 def completeness_report():
     """Every card needs title+desc+portrait; every relic needs title+image.
 
@@ -327,7 +540,31 @@ def main():
     ap.add_argument("--stale", action="store_true",
                     help="compare the installed game build to the last-composed assets; "
                          "exit 0 = current, 2 = run the refresh")
+    ap.add_argument("--worktree", metavar="BRANCH",
+                    help="create ../smst-wt-BRANCH off fresh origin/gamma, copy the ignored inputs "
+                         "in, and run the refresh there (other flags pass through)")
+    ap.add_argument("--setup-only", action="store_true",
+                    help="with --worktree: set it up and stop")
+    ap.add_argument("--sync-to-repo", metavar="WORKTREE",
+                    help="copy a refreshed worktree's ignored assets/data into the repo folder "
+                         "(dry run unless --apply)")
+    ap.add_argument("--apply", action="store_true", help="with --sync-to-repo: really write")
+    ap.add_argument("--allow-vanished", action="store_true",
+                    help="continue even if the regression gate finds fields that vanished")
     args = ap.parse_args()
+
+    if args.sync_to_repo:
+        raise SystemExit(sync_to_repo(args.sync_to_repo, args.apply))
+
+    if args.worktree:
+        pck_root = find_pck_root()
+        wt = setup_worktree(args.worktree)
+        if args.setup_only:
+            raise SystemExit(0)
+        passthrough = [a for a in sys.argv[1:] if a != args.worktree and a != "--worktree"]
+        env = {**os.environ, "STS2_PCK_ROOT": str(pck_root)}
+        raise SystemExit(subprocess.run([sys.executable, "tools/refresh_game_data.py", *passthrough],
+                                        cwd=wt, env=env).returncode)
 
     if args.check:
         problems, stats = completeness_report()
@@ -343,6 +580,7 @@ def main():
     if args.stale:
         raise SystemExit(staleness(args.game))
 
+    preflight_pythonnet()
     game = find_game(args.game)
     dll  = game / DLL_RELPATH
     pck  = game / PCK_NAME
@@ -410,9 +648,32 @@ def main():
     # so the faces and the text stop being re-derivations.
     run_step("game data export", ["tools/export_game_data.py"])
     run_step("game data import", ["tools/import_game_data.py"])
+
+    # Cards the game removed keep their last entry and art, so old runs still render.
+    # The art comes from the repo folder when this runs in a worktree (the bakes above
+    # may have dropped it from the worktree's copy).
+    new_version = (rel or {}).get("version")
+    old_version = prev.get("gameVersion")
+    old_file = diff_game_data.SNAPSHOTS / (old_version or "-") / "card_data.json"
+    if old_version and old_file.exists():
+        cur = json.loads(CARD_DATA.read_text(encoding="utf-8"))
+        ids, copied = carry_retired(json.loads(old_file.read_text(encoding="utf-8")), cur,
+                                    ROOT, main_checkout())
+        if ids:
+            CARD_DATA.write_text(json.dumps(cur, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"retired cards carried forward: {len(ids)} {ids}; {len(copied)} art file(s)")
+    else:
+        print("retired cards: no previous snapshot, nothing to carry")
+
+    # Regression gate: a field that vanished from many entries means the tooling broke.
+    if new_version and old_version and old_version != new_version and old_file.exists():
+        diff_game_data.snapshot(new_version)
+        vanished_gate(old_version, new_version, args.allow_vanished)
     run_step("card chrome", ["tools/bake_card_chrome.py"])
     run_step("thumbnails", ["tools/bake_thumbs.py"])
     run_step("character portraits", ["tools/bake_char_icons.py"])
+    # Only the prefixes this refresh re-baked, never every art folder.
+    art_manifest.update(REFRESH_PREFIXES)
 
     problems, stats = completeness_report()
     # extract_card_data.py drops entries the localization doesn't know about
@@ -448,10 +709,8 @@ def main():
         "problems": problems,
     }, indent=2), encoding="utf-8")
 
-    new_version = (rel or {}).get("version")
     if new_version:
         diff_game_data.snapshot(new_version)
-        old_version = prev.get("gameVersion")
         if old_version and old_version != new_version and (diff_game_data.SNAPSHOTS / old_version).exists():
             print(f"\n=== what {new_version} changed ===")
             text = diff_game_data.report(old_version, new_version)
