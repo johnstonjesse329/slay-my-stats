@@ -944,7 +944,9 @@ are 332x454, the size the game's exporter renders.
 
 Each refresh keeps a copy of the card, relic and potion data in `local_data/game_data/<version>/`, and
 `tools/diff_game_data.py` writes what changed since the previous version to
-`local_data/game_data/changes_<old>_to_<new>.txt`.
+`local_data/game_data/changes_<old>_to_<new>.txt`. If a field vanished from most entries (a tooling
+regression, not a patch) the report opens with that and the command exits non-zero unless
+`--allow-vanished` is passed.
 
 Production's Keeping Up charts refresh their benchmark daily at 4:30 a.m. Central.
 EventBridge Scheduler invokes the benchmark Lambda in the production stack. It reads the

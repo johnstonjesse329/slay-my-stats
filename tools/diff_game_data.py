@@ -11,6 +11,12 @@ new face too; art-only changes are not caught here.
     python tools/diff_game_data.py                 # the two newest snapshots
     python tools/diff_game_data.py v0.111.0 v0.113.0
     python tools/diff_game_data.py --snapshot v0.113.0   # save the current data
+    python tools/diff_game_data.py --allow-vanished      # report, but exit 0 despite the gate below
+
+Sanity gate: a field present on many entries in the old snapshot but on almost none of
+the same entries in the new one (see vanished_fields) is a probable tooling regression,
+not a patch (a refresh once dropped energyUpgraded from all 70 cards). The report lists
+these first and the CLI exits 1 unless --allow-vanished is given.
 """
 from __future__ import annotations
 
@@ -61,8 +67,37 @@ def diff(old: dict, new: dict) -> dict:
             "changed": changed}
 
 
+def vanished_fields(old: dict, new: dict, min_cards: int = 10, keep_ratio: float = 0.2) -> list[dict]:
+    """Fields that disappeared from many entries; old/new map kind -> {id: entry}.
+
+    Only entries present in both snapshots count. A field is flagged when at least
+    min_cards of them had it before and fewer than keep_ratio of those still do.
+    """
+    found = []
+    for kind in sorted(set(old) & set(new)):
+        both = set(old[kind]) & set(new[kind])
+        fields = {f for k in both for f in old[kind][k] if f not in IGNORED}
+        for f in sorted(fields):
+            before = sum(1 for k in both if f in old[kind][k])
+            if before < min_cards:
+                continue
+            after = sum(1 for k in both if f in old[kind][k] and f in new[kind][k])
+            if after < keep_ratio * before:
+                found.append({"kind": kind, "field": f, "before": before, "after": after})
+    return found
+
+
+def load_all(version: str) -> dict:
+    return {what: load(SNAPSHOTS / version, name) for what, name in FILES.items()}
+
+
 def report(old_v: str, new_v: str) -> str:
     lines = [f"Game data changes {old_v} -> {new_v}"]
+    gone = vanished_fields(load_all(old_v), load_all(new_v))
+    if gone:
+        lines.append("\n!! Probable tooling regression: fields that vanished from many entries")
+        for g in gone:
+            lines.append(f"  {g['kind']}.{g['field']}: on {g['before']} entries before, {g['after']} now")
     for what, name in FILES.items():
         old, new = load(SNAPSHOTS / old_v, name), load(SNAPSHOTS / new_v, name)
         d = diff(old, new)
@@ -92,6 +127,8 @@ def main() -> int:
     ap.add_argument("old", nargs="?")
     ap.add_argument("new", nargs="?")
     ap.add_argument("--snapshot", metavar="VERSION", help="save the current data files as VERSION")
+    ap.add_argument("--allow-vanished", action="store_true",
+                    help="exit 0 even when fields vanished from many entries")
     args = ap.parse_args()
     if args.snapshot:
         print(f"snapshot -> {snapshot(args.snapshot)}")
