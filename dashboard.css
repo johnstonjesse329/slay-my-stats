@@ -3391,6 +3391,20 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 /* The run's reading under its header: the same two meters as the hover. */
 .run-act-marks { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.9rem; }
 .ram-act { display: inline-flex; align-items: center; gap: 0.35rem; }
+.ram-run { display: inline-flex; align-items: center; gap: 0.35rem; padding-left: 0.9rem; border-left: 1px solid var(--panel-border); }
+.ram-run .keep-bars { height: 18px; }
+.ram-word { font-weight: 700; }
+.ram-word.behind { color: var(--loss); }
+.ram-word.meeting { color: var(--gold); }
+.ram-word.ahead, .ram-word.op { color: var(--win); }
+/* A rating as signal bars, after the Overview's ascension staircase: an act has 3 (Rough,
+   Mid, Hype), a run 4, OP the fourth. Lit rungs take the rating's colour; OP glows. */
+.keep-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 16px; vertical-align: middle; }
+.keep-bars i { width: 5px; height: calc(var(--rung) * 100%); border-radius: 1px 1px 0 0; background: rgba(255,255,255,0.14); }
+.keep-bars.behind i.lit { background: var(--loss); }
+.keep-bars.meeting i.lit { background: var(--gold); }
+.keep-bars.ahead i.lit, .keep-bars.op i.lit { background: var(--win); }
+.keep-bars.op { filter: drop-shadow(0 0 4px rgba(92,186,125,0.7)); }
 
 /* The whole run's card in the Keeping Up grid: both meters side by side, then its rule. */
 .keep-run { grid-column: 1 / -1; }
