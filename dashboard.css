@@ -1503,8 +1503,7 @@ h1 {
 .rh-attempt-link { color: var(--gold); text-decoration: none; }
 .rh-attempt-link:hover, .rh-attempt-link:focus-visible { color: var(--gold-bright); text-decoration: underline; }
 
-/* How the whole run read: a round mark in the run list, a pill on the run's
-   header. OP is the same green filled in, so it reads as more of ahead and
+/* How the whole run read: a pill on the run rating card. OP is the same green filled in, so it reads as more of ahead and
    not as the gold of meeting. */
 .run-reading {
   display: inline-flex;
@@ -1528,7 +1527,6 @@ h1 {
   background: var(--win);
   box-shadow: 0 0 10px rgba(92,186,125,0.55);
 }
-.detail-run-read .run-reading.op { font-size: var(--fs-xs); line-height: 1.4; padding: 0 0.3rem; border-radius: 3px; }
 
 /* "Modded" (just "M" in the run list): on a run the game mod reported loaded
    mods for, in the run list and the run header. The mod list is its data-tip. */
