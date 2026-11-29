@@ -1924,3 +1924,5 @@ the nearest pair to Card cost (`#b5861a`): deltaE 23.8, closer than the damage p
 fixed for. Card cost and Energy spent are 70.3 apart, Card cost and Energy gained 101.5; after the move
 the chart's nearest pair is Cards drawn to Energy gained at 33.4. Card cost keeps the gold it shares
 with the damage taken line on another chart.
+
+2026-11-29: the rating marks are now strength bars everywhere (owner, 2026-11-29).

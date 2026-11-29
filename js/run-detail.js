@@ -3918,7 +3918,6 @@ const KEEP_ACT_MIN = 3;
 // The acts a run has to read ahead in to be OP: fight_demand.py's OP_ACTS, counted from 1.
 const KEEP_OP_ACTS = [2, 3];
 // A reading's mark: the shape says it as well as the colour.
-const KEEP_SIGNS = { ahead: "▲", meeting: `<i class="bullseye"></i>`, behind: "▼" };
 // Fight icons on a chart, in px: up to the HP and gold charts' size, and a floor and a
 // half wide when a run has many floors; still readable on a phone.
 const KEEP_ICON = { min: 16, max: NODE_POINT };
@@ -4446,8 +4445,6 @@ function runReadingRank(run) {
   return !r ? 0 : r.op ? 4 : ["behind", "meeting", "ahead"].indexOf(r.verdict) + 1;
 }
 
-const keepSignal = (tone, what) => `<span class="keep-signal ${tone}" role="img" aria-label="${what}" title="${what}">${KEEP_SIGNS[tone]}</span>`;
-
 // How the rating works, with this reading's two cut points, for a mark's hover.
 function keepRule(winTaken, cut) {
   const { hype, low } = keepCuts(winTaken, cut.guard);
@@ -4462,7 +4459,7 @@ function keepTipMeter(name, value, vs, aheadEnd, behindAt, cuts) {
   const top = Math.max(behindAt * 1.3, value * 1.1, 1);
   const pct = v => Math.min(100, Math.max(0, v / top * 100));
   const aheadW = aheadEnd > 0 ? pct(aheadEnd) : 0, lowAt = pct(behindAt), at = pct(value);
-  const zone = (tone, w) => `<span class='kt-zone ${tone}' style='flex:${w} 1 0'>${KEEP_SIGNS[tone]}</span>`;
+  const zone = (tone, w) => `<span class='kt-zone ${tone}' style='flex:${w} 1 0'>${keepBarsHtml(tone, 3, KEEP_WORDS[tone], ` aria-hidden="true"`)}</span>`;
   const cut = (w, text, cls = "") => `<span class='kt-cut ${cls}' style='flex:${w} 1 0'>${text}</span>`;
   return `<div class='kt-row'><div class='kt-head'><span>${name}</span><b>${value}</b><span class='kt-vs'>vs ${vs}</span></div>` +
     `<div class='kt-bar'>${aheadW ? zone("ahead", aheadW) : ""}${zone("meeting", lowAt - aheadW)}${zone("behind", 100 - lowAt)}` +
@@ -4525,8 +4522,8 @@ function runReadingHtml(run, { short = false } = {}) {
   // The rating card already has meters, so its pill only adds context about the run.
   const note = [r.op ? opLine : "", run.won ? "" : "Not counting the fight that ended it."].filter(Boolean).join("\n");
   const attrs = note ? ` data-tip="${note.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" tabindex="0"` : "";
-  if (r.op) return `<span class="run-reading op"${attrs}><span aria-hidden="true">▲▲</span>OP</span>`;
-  return `<span class="run-reading ${r.verdict}"${attrs}><span class="keep-signal ${r.verdict}" aria-hidden="true">${KEEP_SIGNS[r.verdict]}</span>${word}</span>`;
+  if (r.op) return `<span class="run-reading op"${attrs}>${keepBarsHtml("op", 4, "OP", ` aria-hidden="true"`)}OP</span>`;
+  return `<span class="run-reading ${r.verdict}"${attrs}>${keepBarsHtml(r.verdict, 4, word, ` aria-hidden="true"`)}${word}</span>`;
 }
 
 // A rating as signal bars, after the Overview's ascension staircase: an act has 3 (Rough,
@@ -4583,7 +4580,7 @@ function renderKeepActs(run, nodes, measured) {
     const pct = v => Math.min(100, Math.max(0, v / top * 100));
     const hype = aheadEnd - 1;
     const hypeW = aheadEnd > 0 ? pct(aheadEnd) : 0, lowAt = pct(low);
-    const zone = (tone, w, text) => `<span class="ks-zone ${tone}" style="flex:${w} 1 0"><b aria-hidden="true">${KEEP_SIGNS[tone]}</b><span class="ks-word">${text}</span></span>`;
+    const zone = (tone, w, text) => `<span class="ks-zone ${tone}" style="flex:${w} 1 0"><b aria-hidden="true">${keepBarsHtml(tone, 3, KEEP_WORDS[tone], ` aria-hidden="true"`)}</b><span class="ks-word">${text}</span></span>`;
     const cut = (cls, w, text) => `<span class="ks-cut ${cls}" style="flex:${w} 1 0">${text}</span>`;
     const at = pct(taken);
     return `<div class="keep-meter" role="img" aria-label="${label}" title="${label}">` +
@@ -4631,17 +4628,17 @@ function renderKeepActs(run, nodes, measured) {
     const log = a.log;
     const perTurn = v => (v / log.turns).toFixed(1);
     const dmgCuts = keepCuts(a.winTaken, a.cut.guard), { fast: turnFast, slow: turnSlow } = keepTurnCuts(a);
-    const pill = `<span class="run-reading ${a.verdict}"><span class="keep-signal ${a.verdict}" aria-hidden="true">${KEEP_SIGNS[a.verdict]}</span>${KEEP_WORDS[a.verdict]}</span>`;
+    const pill = `<span class="run-reading ${a.verdict}">${keepBarsHtml(a.verdict, 3, KEEP_WORDS[a.verdict], ` aria-hidden="true"`)}${KEEP_WORDS[a.verdict]}</span>`;
     const perTurnRow = (icon, label, value, note) => row(icon, label, `${perTurn(value)}<small>/turn</small>`, { note });
     // Against the average win on the left, what the deck did per turn on the right; a card
     // too narrow for two columns stacks them.
     return `<div class="keep-act"><h3><span class="ka-title">Act ${a.act}<span class="keep-kinds">${kinds(a)}</span></span>${pill}</h3>` +
       `<div class="ka-body"><div class="ka-half ka-main">` +
       row(keepIcon("turns", KEEP_DEMAND_COLOR), "Fight turns", a.turns,
-        { mark: keepSignal(a.speed, `Fight turns: ${KEEP_WORDS[a.speed]}`), vs: vs(a.winTurns, "turns") }) +
+        { mark: keepBarsHtml(a.speed, 3, `Fight turns: ${KEEP_WORDS[a.speed]}`), vs: vs(a.winTurns, "turns") }) +
       meter(a.turns, turnFast >= 1 ? turnFast + 1 : 0, turnSlow, `Fight turns ${a.turns}: ${KEEP_WORDS[a.speed]}. Hype at ${turnFast} or fewer, Rough at ${turnSlow} or more.`) +
       row(keepIcon("taken", KEEP_LINES.taken.color), "Damage taken", Math.round(a.taken),
-        { mark: keepSignal(a.held, `Damage taken: ${KEEP_WORDS[a.held]}`), vs: vs(a.winTaken, "damage") }) +
+        { mark: keepBarsHtml(a.held, 3, `Damage taken: ${KEEP_WORDS[a.held]}`), vs: vs(a.winTaken, "damage") }) +
       meter(Math.round(a.taken), dmgCuts.hype >= 0 ? dmgCuts.hype + 1 : 0, dmgCuts.low, `Damage taken ${Math.round(a.taken)}: ${KEEP_WORDS[a.held]}. ${keepRule(a.winTaken, a.cut)}`) + `</div>` +
       (run.mp ? partyActFlowHtml(a, nodes, run, detailOwnerRun || run, row) : log ? `<div class="ka-half ka-flow">` + perTurnRow(keepIcon("damage", KEEP_LINES.damage.color), "Damage", log.removed, `${(log.removed / log.played).toFixed(1)}/card`) +
         perTurnRow(keepIcon("energy", KEEP_LINES.energy.color), "Card cost", log.energy, `paid ${perTurn(log.spent)}`) +
@@ -4838,8 +4835,6 @@ function renderDetailKeepCharts(run, party = false) {
   if (!rows) { box.style.display = "none"; return; }
   box.style.display = "";
   document.getElementById("detail-keep-tier").textContent = KEEP_TIER_NAMES[keepTier(run.asc)];
-  // The caption's key draws the same marks as the pills, so the two can't drift apart.
-  for (const s of box.querySelectorAll(".chart-caption .keep-signal")) s.innerHTML = KEEP_SIGNS[s.classList[1]];
   renderKeepActs(run, nodes, measured);
 
   const changes = nodes.length && run.deckAdded && run.relicsAdded ? floorChanges(nodes,
