@@ -789,7 +789,7 @@ let sharedActiveAct = 0;
 
 // The act an offer counts toward, or null when it is left out of the per-act
 // numbers (it still counts under All). Mirrors run_decisions() in
-// tools/power_curve/pick_advice.py and the server's per-act tally: the act is
+// _act_offers() in infra/lambda/ingest/handler.py (the server's per-act tally): the act is
 // run.timeline[floor].act (floor is 0-based, the act 1-based); a reward on a
 // boss floor is the next act's; one after the last boss (no next act, past
 // act 3) and one with no timeline entry are null.
@@ -804,14 +804,21 @@ function offerAct(run, floor) {
 // first time an act is picked (never on the home page): null = not asked yet,
 // "loading", false = missing or failed, else { solo: {actPicks}, multi: {actPicks} }.
 let siteActStats = null;
-function loadSiteActStats(rerender) {
+function loadSiteActStats() {
   if (siteActStats !== null) return;
   siteActStats = "loading";
   fetch("/users/_stats_acts.json.gz", { cache: "no-cache" })
     .then(r => r.ok ? r.json() : null)
     .then(stats => { siteActStats = stats && stats.actPickVersion === 1 ? stats : false; })
     .catch(() => { siteActStats = false; })
-    .then(rerender);
+    .then(() => {
+      // Both pages follow the act, so whichever is not on screen is redrawn on
+      // its next visit (as loadSiteStatsForFavs does).
+      ["cards", "relics"].forEach(page => {
+        if (currentPage === page) PAGE_RENDERERS[page]();
+        else pageDirty[page] = true;
+      });
+    });
 }
 
 // The act in force: the pick, or All once the per-act file proved missing.
@@ -819,10 +826,17 @@ function activeAct() {
   return siteActStats === false ? 0 : sharedActiveAct;
 }
 
-// The per-act totals to read, or null while they load (the global columns keep
-// showing every act until then) or when no act is picked.
+// The per-act totals to read, or null when no act is picked or they are not
+// here yet (see actPending).
 function actStatsFor(act) {
   return act && siteActStats && siteActStats !== "loading" ? siteActStats : null;
+}
+
+// An act is picked but everybody's numbers for it are still loading: the All
+// players figures show "…" (tables) or are left out (favorites), never the
+// all-acts numbers under an act's name.
+function actPending() {
+  return !!activeAct() && !actStatsFor(activeAct());
 }
 
 // Fills one page's Act filter group (All / Act 1-3). It is always there, and
@@ -840,7 +854,7 @@ function renderActFilter(groupId, rerender) {
     `<button type="button" class="toggle-btn${a === now ? " active" : ""}" aria-pressed="${a === now}" data-act="${a}">${a ? "Act " + a : "All"}</button>`).join("");
   group.querySelectorAll("[data-act]").forEach(btn => btn.addEventListener("click", () => {
     sharedActiveAct = Number(btn.dataset.act);
-    if (sharedActiveAct) loadSiteActStats(rerender);
+    if (sharedActiveAct) loadSiteActStats();
     rerender();
   }));
 }
