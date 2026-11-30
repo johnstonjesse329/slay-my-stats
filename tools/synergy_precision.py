@@ -69,7 +69,9 @@ def refine(item_id, item, export, made, need):
                         r"(?:Inky )?Shivs?|Sweeping Gaze|copy of the (?:first|third) Attack)\b")
     attack_copy = item.get("type") == "Attack" and has(r"\bcopy of this card\b")
     makes_attacks = (creation and (attack_output or attack_copy)) or has(r"\bcreate The Shot\b")
-    if makes_attacks:
+    # Juggling copies an Attack already in the deck; the copy is no more of a Strength
+    # payoff than that Attack was (owner's call).
+    if makes_attacks and item_id != "CARD.JUGGLING":
         need.add("power:Strength")
     role("attacks", source=not relic and (makes_attacks or item.get("type") == "Attack"),
          payoff=item_id in ATTACK_PAYOFFS)

@@ -169,6 +169,7 @@ class SynergyTests(unittest.TestCase):
             ('RELIC.PHILOSOPHERS_STONE', 0): ['power:Strength'],
             ('RELIC.RUINED_HELMET', 0): ['power:Strength'],
             ('CARD.EXPECT_A_FIGHT', 1): ['power:Strength'],
+            ('CARD.JUGGLING', 1): ['power:Strength'],
             ('CARD.WELL_LAID_PLANS', 0): ['discard'],
             ('RELIC.RUNIC_PYRAMID', 0): ['discard'],
             ('CARD.NEUROSURGE', 0): ['power:Doom'],
