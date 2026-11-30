@@ -92,8 +92,10 @@ function aggregateRelics() {
 // or null when the site totals have none for them. With an act picked, the
 // offers made in that act.
 function globalRelicTallies() {
+  if (!siteStatsForFavs || siteStatsForFavs.pickSlots !== 7) return null;
+  if (actPending()) return {};   // the columns stay, their cells read "…"
   const all = favTalliesAll(activeAct());
-  if (!all || siteStatsForFavs.pickSlots !== 7) return null;
+  if (!all) return null;
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
   chars.forEach(char => Object.entries(all.picks[char]?.relics || {}).forEach(([id, q]) => {
@@ -108,6 +110,7 @@ const RELIC_RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700
 function renderRelicsTable() {
   const raw = aggregateRelics();
   const global = globalRelicTallies();
+  const wait = global && actPending() ? "…" : "—";
   const relicData = DATA.relicData || {};
   const rows = Object.entries(raw).map(([id, b]) => {
     const g = global && global[id];
@@ -196,11 +199,11 @@ function renderRelicsTable() {
       <td class="relics-num">${pct(r.pickRate, "#ccc")}</td>
       <td class="relics-num">${pct(r.winPicked, "#ccc")}</td>
       <td class="relics-num">${pct(r.winSkipped, "#ccc", r.offered ? "never" : "—")}</td>${global ? `
-      <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? "—"}</td>
-      <td class="relics-num cards-all" style="color:var(--text-dim)">${r.gPicked ?? "—"}</td>
-      <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa")}</td>
-      <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa")}</td>
-      <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa", r.gOffered ? "never" : "—")}</td>` : ""}
+      <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? wait}</td>
+      <td class="relics-num cards-all" style="color:var(--text-dim)">${r.gPicked ?? wait}</td>
+      <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa", wait)}</td>
+      <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa", wait)}</td>
+      <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa", r.gOffered ? "never" : wait)}</td>` : ""}
     </tr>`;
   };
   fillTableProgressively(document.getElementById("relics-tbody"), rows, relicRowHtml,
@@ -224,9 +227,10 @@ function bindRelicTips(root, selector, idOf, picOnly = false) {
 function renderRelicsPage() {
   loadSiteStatsForFavs();
   renderActFilter("relics-act-group", renderRelicsPage);
-  const all = favTalliesAll();
+  const act = activeAct();
+  const all = actPending() ? null : favTalliesAll(act);
   const box = document.getElementById("relics-favorites");
-  box.innerHTML = relicFavoritesHtml(favTalliesYou(), all);
+  box.innerHTML = relicFavoritesHtml(favTalliesYou(act), all);
   bindRelicTips(box, ".fav-item[data-fav-id]", el => el.dataset.favId, true);
   // The switch only exists when there is something to switch to.
   document.getElementById("relics-who").hidden = !all;

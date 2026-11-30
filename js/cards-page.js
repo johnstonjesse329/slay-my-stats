@@ -97,8 +97,10 @@ function aggregateCards() {
 // were counted before offers were kept. With an act picked, the offers made
 // in that act.
 function globalCardTallies() {
+  if (!siteStatsForFavs || siteStatsForFavs.pickSlots !== 7) return null;
+  if (actPending()) return {};   // the columns stay, their cells read "…"
   const all = favTalliesAll(activeAct());
-  if (!all || siteStatsForFavs.pickSlots !== 7) return null;
+  if (!all) return null;
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
   chars.forEach(char => Object.entries(all.picks[char]?.cards || {}).forEach(([id, q]) => {
@@ -113,6 +115,7 @@ function renderCardsPage() {
   renderActFilter("cards-act-group", renderCardsPage);
   const raw  = aggregateCards();
   const global = globalCardTallies();
+  const wait = global && actPending() ? "…" : "—";
   // The You / All players switch only exists when there is something to switch to.
   document.getElementById("cards-who").hidden = !global;
   if (!global) {
@@ -258,8 +261,8 @@ function renderCardsPage() {
   // resolves itself as more runs are uploaded, and flagging it made this page
   // disagree with the rest of the app about what a sample size was worth
   // warning about.
-  const pct = (v, color) => {
-    if (v == null) return `<span style="color:var(--text-dim)">—</span>`;
+  const pct = (v, color, none = "—") => {
+    if (v == null) return `<span style="color:var(--text-dim)">${none}</span>`;
     return `<span style="color:${color};font-weight:${v >= 50 ? "800" : "400"};"${v >= 50 ? ` class="cards-hi"` : ""}>${v}%</span>`;
   };
 
@@ -290,10 +293,10 @@ function renderCardsPage() {
     <td class="relics-num">${pct(r.pickRate, "#ccc")}</td>
     <td class="relics-num">${pct(r.winPicked,  "#ccc")}</td>
     <td class="relics-num">${pct(r.winSkipped, "#ccc")}</td>${global ? `
-    <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? "—"}</td>
-    <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa")}</td>
-    <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa")}</td>
-    <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa")}</td>` : ""}
+    <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? wait}</td>
+    <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa", wait)}</td>
+    <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa", wait)}</td>
+    <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa", wait)}</td>` : ""}
   </tr>`;
   };
   const tbody = document.getElementById("cards-tbody");
@@ -382,14 +385,14 @@ const favBuyCounts = (id, char) => {
 
 // { picks: { char: { cards: {id: [picks, wins, buys, buyWins]}, relics } },
 //   runs: { char: n } } from the player's filtered runs.
-function favTalliesYou() {
+function favTalliesYou(act = 0) {
   const picks = {}, runs = {};
   filterRuns().forEach(run => {
     runs[run.char] = (runs[run.char] || 0) + 1;
     const byKind = picks[run.char] || (picks[run.char] = { cards: {}, relics: {} });
     [["cards", run.cardsOffered], ["relics", run.relicsOffered]].forEach(([kind, offered]) => {
       Object.entries(offered || {}).forEach(([id, locs]) => locs.forEach(loc => {
-        if (!loc.picked) return;
+        if (!loc.picked || (act && offerAct(run, loc.floor) !== act)) return;
         const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0]);
         q[0]++; q[1] += run.won ? 1 : 0;
         if (loc.type === "shop") { q[2]++; q[3] += run.won ? 1 : 0; }
@@ -587,12 +590,14 @@ const favCoopNote = () => favSlots().some(s => s.coop) ? ", and of the cards onl
 
 function renderCardFavorites() {
   loadSiteStatsForFavs();
-  const all = favTalliesAll();
+  const act = activeAct();
+  // While an act's totals load, All players is left out rather than shown for every act.
+  const all = actPending() ? null : favTalliesAll(act);
   const box = document.getElementById("cards-favorites");
   const caption = document.getElementById("cards-fav-caption");
   if (sharedActiveChar === "ALL") {
     box.classList.add("fav-panels-bychar");
-    box.innerHTML = favByCharHtml(favTalliesYou(), all);
+    box.innerHTML = favByCharHtml(favTalliesYou(act), all);
     if (caption) caption.textContent = `Each character's ${FAV_METRICS.find(m => m.key === favByCharMetric).label.toLowerCase()} card of each rarity${favCoopNote()}${all ? ", yours beside all players'" : ""}. Every card shows its win rate, with the count behind it underneath.`;
     box.querySelectorAll("[data-fav-metric]").forEach(btn => btn.addEventListener("click", () => {
       favByCharMetric = btn.dataset.favMetric;
@@ -610,7 +615,7 @@ function renderCardFavorites() {
   } else {
     box.classList.remove("fav-panels-bychar");
     const chars = [sharedActiveChar];
-    box.innerHTML = favPanelHtml("You", favTalliesYou(), chars) + (all ? favPanelHtml("All players", all, chars) : "");
+    box.innerHTML = favPanelHtml("You", favTalliesYou(act), chars) + (all ? favPanelHtml("All players", all, chars) : "");
     if (caption) caption.textContent = `Your most-picked, best win rate and most-bought card of each rarity${favCoopNote()}${all ? ", beside the same for all players" : ""}. Every card shows its win rate, with the count behind it underneath.`;
   }
   box.querySelectorAll(".fav-item[data-fav-id]").forEach(el => {
