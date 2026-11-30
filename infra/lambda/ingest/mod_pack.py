@@ -1,7 +1,7 @@
 """The daily snapshot the mod's in-game stats read (nothing in the game calls an API).
 
 Built by the benchmark refresh (benchmark.py) from the fight lines and act cuts it just
-computed and the public totals (users/_stats.json.gz). Two files under mod/v1/:
+computed and the public totals (users/_stats.json.gz, and users/_stats_acts.json.gz for actPicks). Two files under mod/v1/:
 
     pack.json.gz            replaced daily
     synergy.<hash>.json     static game data, named by its content; the pack names it
@@ -12,11 +12,16 @@ computed and the public totals (users/_stats.json.gz). Two files under mod/v1/:
      "lanes": {"solo" | "multi": {
          "chars" | "cards" | "relics": {id: [runs, wins]},
          "picks": {char: {"cards" | "relics": {id: [picks, wins picked, offers, wins skipped]}}},
+         "actPicks": {act: {char: {"cards" | "relics": {id: [picks, wins picked, offers, wins skipped]}}}},
          "events": {event: {"v": visits, "o": {option: [taken, wins]}}}}}}
 
 Events count the choice made on an event's first page, summed over characters. "v" is there
 only where every visit offers every option (the event catalog flags the others), so that
 taken / v is a pick rate.
+
+actPicks is picks split by act ("1" to "3"): only the offers made in that act, a boss reward
+counting toward the next act and one after the last boss left out. A total counted before the
+split has none, and the lane then carries an empty actPicks.
 
 A pick here is one taken from an offer, so picks / offers is the pick rate; a relic handed
 over unasked is left out of it. Wins picked still counts the runs that were handed one.
@@ -78,6 +83,10 @@ def _picks(picks: dict) -> dict:
             for char, kinds in picks.items()}
 
 
+def _act_picks(acts: dict) -> dict:
+    return {act: _picks(grouped.get("picks", {})) for act, grouped in acts.items()}
+
+
 def _events(picks: dict, fixed: set) -> dict:
     out = {}
     for kinds in picks.values():
@@ -94,17 +103,19 @@ def _events(picks: dict, fixed: set) -> dict:
     return out
 
 
-def lanes(stats: dict, fixed_events: set = frozenset()) -> dict:
+def lanes(stats: dict, fixed_events: set = frozenset(), acts: dict | None = None) -> dict:
+    """acts: users/_stats_acts.json.gz, where the per-act picks are kept apart from the totals."""
     out = {}
     for lane in ("solo", "multi"):
         totals = stats.get(lane, {})
         out[lane] = {**{k: totals.get(k, {}) for k in ("chars", "cards", "relics")},
                      "picks": _picks(totals.get("picks", {})),
+                     "actPicks": _act_picks((acts or {}).get(lane, {}).get("actPicks", {})),
                      "events": _events(totals.get("picks", {}), fixed_events)}
     return out
 
 
-def build(benchmark: dict, stats: dict, static: dict, now: float):
+def build(benchmark: dict, stats: dict, static: dict, now: float, acts: dict | None = None):
     """(pack, synergy file name or None, synergy file bytes or None)."""
     name = body = None
     if static.get("synergy"):
@@ -113,7 +124,7 @@ def build(benchmark: dict, stats: dict, static: dict, now: float):
                           sort_keys=True, separators=(",", ":")).encode("utf-8")
         name = f"synergy.{hashlib.sha256(body).hexdigest()[:10]}.json"
     pack = {"v": 1, "built": int(now), "synergy": name, "ruler": ruler(benchmark),
-            "lanes": lanes(stats, set(static.get("fixedEvents") or ()))}
+            "lanes": lanes(stats, set(static.get("fixedEvents") or ()), acts)}
     return pack, name, body
 
 
@@ -121,9 +132,10 @@ def encode(pack: dict) -> bytes:
     return gzip.compress(json.dumps(pack, separators=(",", ":")).encode("utf-8"), mtime=0)
 
 
-def publish(store, benchmark: dict, stats: dict, now: float, static: dict | None = None) -> None:
+def publish(store, benchmark: dict, stats: dict, now: float, static: dict | None = None,
+            acts: dict | None = None) -> None:
     """static: the game data, when it isn't in the bundle (tools/build_mod_pack.py)."""
-    pack, name, body = build(benchmark, stats, static_data() if static is None else static, now)
+    pack, name, body = build(benchmark, stats, static_data() if static is None else static, now, acts)
     # The synergy file first, so the pack never names one that isn't there.
     if name and store.get(PREFIX + name) is None:  # the name is the content: written once
         store.put(PREFIX + name, gzip.compress(body, mtime=0), {}, None)

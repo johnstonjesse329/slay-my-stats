@@ -8,7 +8,7 @@ import json
 import time
 
 from run import local_player_index
-from handler import (RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _pack, _unpack,
+from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _pack, _unpack,
                      blob_key, id_key, iter_upload_lines, telemetry_key)
 import mod_pack
 import showcase
@@ -127,7 +127,8 @@ def publish_mod_pack(store, benchmark, now):
         stats = store.get(STATS_KEY)
         if stats is None:
             raise RuntimeError("no totals to publish")
-        mod_pack.publish(store, benchmark, _unpack(stats[0]), now)
+        acts = store.get(ACTS_KEY)  # absent until a recount: the pack then carries no per-act picks
+        mod_pack.publish(store, benchmark, _unpack(stats[0]), now, acts=_unpack(acts[0]) if acts else None)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"mod_pack_failed": f"{type(e).__name__}: {e}"}))
 
