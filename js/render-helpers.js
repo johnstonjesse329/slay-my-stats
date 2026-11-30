@@ -800,35 +800,47 @@ function offerAct(run, floor) {
   return act >= 1 && act <= 3 ? act : null;
 }
 
-// The acts the site totals carry offers for (the lanes' actPicks), sorted, or
-// [] while they load or when they predate per-act tallies.
-function actsInSiteStats() {
-  const acts = new Set();
-  ["solo", "multi"].forEach(lane =>
-    Object.keys((siteStatsForFavs && siteStatsForFavs[lane] && siteStatsForFavs[lane].actPicks) || {})
-      .forEach(a => acts.add(Number(a))));
-  return [...acts].filter(a => a >= 1 && a <= 3).sort((a, b) => a - b);
+// Everybody's per-act offers live in a file of their own, fetched once, the
+// first time an act is picked (never on the home page): null = not asked yet,
+// "loading", false = missing or failed, else { solo: {actPicks}, multi: {actPicks} }.
+let siteActStats = null;
+function loadSiteActStats(rerender) {
+  if (siteActStats !== null) return;
+  siteActStats = "loading";
+  fetch("/users/_stats_acts.json.gz", { cache: "no-cache" })
+    .then(r => r.ok ? r.json() : null)
+    .then(stats => { siteActStats = stats && stats.actPickVersion === 1 ? stats : false; })
+    .catch(() => { siteActStats = false; })
+    .then(rerender);
 }
 
-// The act in force: the pick, or All when that act is not in the data.
+// The act in force: the pick, or All once the per-act file proved missing.
 function activeAct() {
-  return sharedActiveAct && actsInSiteStats().includes(sharedActiveAct) ? sharedActiveAct : 0;
+  return siteActStats === false ? 0 : sharedActiveAct;
 }
 
-// Fills one page's Act filter group (All / Act 1 ..), hiding it when the
-// totals have no per-act offers. `rerender` redraws the page on a pick.
+// The per-act totals to read, or null while they load (the global columns keep
+// showing every act until then) or when no act is picked.
+function actStatsFor(act) {
+  return act && siteActStats && siteActStats !== "loading" ? siteActStats : null;
+}
+
+// Fills one page's Act filter group (All / Act 1-3). It is always there, and
+// goes away only when the per-act file turns out to be missing. `rerender`
+// redraws the page on a pick.
 function renderActFilter(groupId, rerender) {
   const group = document.getElementById(groupId);
-  const acts = actsInSiteStats();
-  group.hidden = !acts.length;
+  const gone = siteActStats === false;
+  group.hidden = gone;
   const bar = group.closest("[data-act-bar]");
-  if (bar) bar.hidden = !acts.length;
-  if (!acts.length) return;
+  if (bar) bar.hidden = gone;
+  if (gone) return;
   const now = activeAct();
-  group.innerHTML = `<span class="filter-label">Act</span>` + [0, ...acts].map(a =>
+  group.innerHTML = `<span class="filter-label">Act</span>` + [0, 1, 2, 3].map(a =>
     `<button type="button" class="toggle-btn${a === now ? " active" : ""}" aria-pressed="${a === now}" data-act="${a}">${a ? "Act " + a : "All"}</button>`).join("");
   group.querySelectorAll("[data-act]").forEach(btn => btn.addEventListener("click", () => {
     sharedActiveAct = Number(btn.dataset.act);
+    if (sharedActiveAct) loadSiteActStats(rerender);
     rerender();
   }));
 }
