@@ -401,7 +401,8 @@ function favTalliesYou() {
 
 // The public cohorts track Standard by exact ascension and Dread separately.
 // Compare only when the remaining filters match the population counted.
-// `act` (1-3) swaps each lane's picks for its actPicks[act] tallies (same
+// `act` (1-3) swaps each lane's picks for its actPicks[act] tallies from the
+// per-act file (siteActStats, render-helpers.js; same
 // slots, same cohort keys); 0 is every act, as the favorites use it.
 function favTalliesAll(act = 0) {
   if (!siteStatsForFavs || !sharedActiveModes.size
@@ -418,7 +419,7 @@ function favTalliesAll(act = 0) {
   const picks = {}, runs = {};
   parties.flatMap(party => {
     const mode = siteStatsForFavs[party] || {};
-    const byAct = act ? ((mode.actPicks || {})[act] || {}) : null;
+    const byAct = actStatsFor(act) ? ((siteActStats[party] || {}).actPicks || {})[act] || {} : null;
     if (!exact) return [byAct ? { chars: mode.chars, picks: byAct.picks } : mode];
     const cohorts = Object.entries(mode.ascPicks || {});
     return cohorts.filter(([key]) => key === "dread"
