@@ -14,6 +14,12 @@ ATTACK_PAYOFFS = {
     "RELIC.PEN_NIB", "RELIC.DAUGHTER_OF_THE_WIND",
 }
 
+# The powers cards put on enemies that the game types as debuffs (PowerType.Debuff;
+# the full list is _DEBUFFS in infra/lambda/ingest/measured.py).
+ENEMY_DEBUFFS = {"power:" + p for p in (
+    "Poison", "Weak", "Vulnerable", "Doom", "Debilitate", "Hang", "SicEm", "Oblivion",
+    "Conqueror", "Flanking", "Knockdown", "Strangle", "TagTeam")}
+
 
 def refine(item_id, item, export, made, need):
     desc = item.get("desc", "")
@@ -44,6 +50,10 @@ def refine(item_id, item, export, made, need):
         need.discard("power:Doom")
     if has(r"Doom to yourself"):
         made.discard("power:Doom")
+    # Rewards for any debuff on an enemy (Sleight of Flesh, Rend, Misery, Unsettling
+    # Lamp) pay off on every one of them, Doom included.
+    if has(r"debuffs? (?:to|on) (?:an|the) enemy|Debuffs an enemy"):
+        need.update(ENEMY_DEBUFFS)
 
     # Retaining a hand explicitly prevents the discard event.
     role("discard", source=has(r"(?<!no longer )\bdiscard (?:NUMBER|your Hand|any number|all cards)"))

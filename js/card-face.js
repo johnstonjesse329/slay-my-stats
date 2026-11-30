@@ -623,7 +623,9 @@ function deckLinks(deck, relics) {
 }
 
 const escapeHtml = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const synergyLabel = key => key.replace(/^power:/, "").replace(/^./, c => c.toUpperCase());
+// power:SicEm -> "Sic Em": power keys are the game's CamelCase power names.
+const synergyLabel = key => key.replace(/^power:(.*)/, (_, p) => p.replace(/([a-z])([A-Z])/g, "$1 $2"))
+  .replace(/^./, c => c.toUpperCase());
 const SYNERGY_FAMILIES = {
   IRONCLAD: { Strength: ["power:Strength"], Exhaust: ["exhaust", "exhaust skills", "exhaust attacks", "Skill Exhaust"], Block: ["block scaling", "card Block"], "Self-damage": ["HP loss"], Vulnerable: ["power:Vulnerable"] },
   SILENT: { Shiv: ["shiv"], Poison: ["power:Poison"], Discard: ["discard"] },
