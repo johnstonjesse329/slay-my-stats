@@ -195,6 +195,7 @@ class SynergyTests(unittest.TestCase):
             ('RELIC.ANCHOR', 0): ['card Block'],
             ('RELIC.RUINED_HELMET', 1): ['block scaling', 'card Block'],
             ('CARD.RAGE', 0): ['card Block', 'stretch'],
+            ('CARD.ARMAMENTS', 0): ['block scaling', 'card Block'],
         }
         for (cid, side), keys in exclusions.items():
             section = 'relics' if cid.startswith('RELIC.') else 'cards'
