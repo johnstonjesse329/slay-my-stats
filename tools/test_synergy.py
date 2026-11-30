@@ -169,6 +169,7 @@ class SynergyTests(unittest.TestCase):
             ('RELIC.PHILOSOPHERS_STONE', 0): ['power:Strength'],
             ('RELIC.RUINED_HELMET', 0): ['power:Strength'],
             ('CARD.EXPECT_A_FIGHT', 1): ['power:Strength'],
+            ('CARD.JUGGLING', 1): ['power:Strength'],
             ('CARD.WELL_LAID_PLANS', 0): ['discard'],
             ('RELIC.RUNIC_PYRAMID', 0): ['discard'],
             ('CARD.NEUROSURGE', 0): ['power:Doom'],
@@ -194,6 +195,7 @@ class SynergyTests(unittest.TestCase):
             ('RELIC.ANCHOR', 0): ['card Block'],
             ('RELIC.RUINED_HELMET', 1): ['block scaling', 'card Block'],
             ('CARD.RAGE', 0): ['card Block', 'stretch'],
+            ('CARD.ARMAMENTS', 0): ['block scaling', 'card Block'],
         }
         for (cid, side), keys in exclusions.items():
             section = 'relics' if cid.startswith('RELIC.') else 'cards'

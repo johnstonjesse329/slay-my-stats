@@ -69,7 +69,9 @@ def refine(item_id, item, export, made, need):
                         r"(?:Inky )?Shivs?|Sweeping Gaze|copy of the (?:first|third) Attack)\b")
     attack_copy = item.get("type") == "Attack" and has(r"\bcopy of this card\b")
     makes_attacks = (creation and (attack_output or attack_copy)) or has(r"\bcreate The Shot\b")
-    if makes_attacks:
+    # Juggling copies an Attack already in the deck; the copy is no more of a Strength
+    # payoff than that Attack was (owner's call).
+    if makes_attacks and item_id != "CARD.JUGGLING":
         need.add("power:Strength")
     role("attacks", source=not relic and (makes_attacks or item.get("type") == "Attack"),
          payoff=item_id in ATTACK_PAYOFFS)
@@ -88,7 +90,11 @@ def refine(item_id, item, export, made, need):
     # Generic block counts all actual self Block. Card-only multipliers do not
     # accept relic triggers, Plating powers, or Strength-doubling relics.
     ally_block = has(r"(?:give another player|another player[^.]*gains|allies gain)[^.]*Block") and not has(r"\byou gain NUMBER Block|^Gain NUMBER Block")
-    block_source = "block scaling" in made and has(r"\bBlock\b|\bPlating\b") and not ally_block
+    # Armaments is taken for its upgrade; its 5 Block is no reason to pair it with a
+    # Block payoff (owner's call). It still gains Block, so Stretch still counts it.
+    side_block = item_id == "CARD.ARMAMENTS"
+    block_source = ("block scaling" in made and has(r"\bBlock\b|\bPlating\b") and not ally_block
+                    and not side_block)
     block_payoff = has(r"equal to your Block|Double your Block|Block is not removed|Whenever you gain Block|Double your Block gain")
     card_multiplier = has(r"gain Block from a card[^.]*double the amount")
     role("block scaling", source=block_source, payoff=block_payoff and not card_multiplier)
@@ -97,7 +103,7 @@ def refine(item_id, item, export, made, need):
     # A conditional future Blade power is not a printed Block card by itself.
     if not has(r"\bBlock\b"):
         direct_block = False
-    role("card Block", source=direct_block, payoff=card_multiplier)
+    role("card Block", source=direct_block and not side_block, payoff=card_multiplier)
     role("stretch", payoff=direct_block or has(r"Regain any spent Stretch"))
 
     # Self-exhaust also feeds global Exhaust rewards. Individual targets need
