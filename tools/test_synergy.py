@@ -30,6 +30,12 @@ class SynergyTests(unittest.TestCase):
             ('CARD.TWIN_STRIKE', 'RELIC.STRIKE_DUMMY', 'Strike cards'),
             ('CARD.POMMEL_STRIKE', 'CARD.SPEEDSTER', 'card draw'),
             ('CARD.POMMEL_STRIKE', 'CARD.MURDER', 'card draw'),
+            # The Fool has no power_data rows; its links come from titles and text.
+            ('CARD.RHYTHM_STRIKE', 'RELIC.STRIKE_DUMMY', 'Strike cards'),
+            ('CARD.RUMMAGE', 'CARD.AUTOMATION', 'card draw'),
+            # Draw that lands next turn or every turn still draws.
+            ('CARD.PREDATOR', 'CARD.SPEEDSTER', 'card draw'),
+            ('CARD.MACHINE_LEARNING', 'CARD.AUTOMATION', 'card draw'),
         ]:
             with self.subTest(maker=maker, user=user):
                 self.pair(maker, user, key)
