@@ -178,6 +178,8 @@ MAX_SLUG_TRIES = 50
 INDEX_KEY = "users/_index.json.gz"
 INDEX_RETRIES = 5
 STATS_KEY = "users/_stats.json.gz"
+# The per-act pick tallies, apart from the totals because the home page fetches those.
+ACTS_KEY = "users/_stats_acts.json.gz"
 UPLOAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
 RAW_KEY_RE = re.compile(r"^raw/(\d{17})/(\d{8}T\d{6}Z)-([A-Za-z0-9_-]{16})(?:\.mod)?\.ndjson\.gz$")
 
@@ -1168,10 +1170,15 @@ PAIR_KEYS = ("chars", "cards", "relics")
 # picks[char]["events"][event id] = {"v": visits, "o": {option: [taken, wins, {grant: n}]}}:
 # each mystery event visit (the run's "events"), the option taken, the wins of those runs
 # and what the node recorded the option handing over, for the Events page's "all players".
+# m["actPicks"][act][picks | asc[cohort]] holds the same picks tables (cards and relics only,
+# no events) restricted to the offers made in that act; see _act_offers.
 # "h" counts visits with ordered history. "s" counts picks and wins by decision
 # stage, with visit-wide grant counts attached to the first decision only.
 PICK_SLOTS = 7
 ASC_PICK_VERSION = 1
+# actPicks (the same pick tallies split by act) exist only in a total counted from empty.
+ACT_PICK_VERSION = 1
+LAST_ACT = 3
 EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 OFFERS_VERSION = 1
@@ -1242,11 +1249,46 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
                         first = False
 
 
+def _act_offers(r: dict) -> dict:
+    """{act: a run-shaped dict holding only that act's offers} for the per-act pick tallies.
+    An offer belongs to the act of its floor in the run's timeline; a boss reward counts toward
+    the next act, and one after the last boss (no next act) is left out, as is an offer whose
+    floor the timeline doesn't have. Ancient nodes sit on one floor, so their offers stay whole."""
+    timeline = r.get("timeline") or []
+    out: dict = {}
+    for field in (f for _, f in PICK_KINDS):
+        for item_id, locs in (r.get(field) or {}).items():
+            for loc in locs:
+                floor = loc.get("floor")
+                if type(floor) is not int or not 0 <= floor < len(timeline):
+                    continue
+                node = timeline[floor]
+                act = node.get("act")
+                if type(act) is not int:
+                    continue
+                if node.get("type") == "boss":
+                    act += 1
+                if act > LAST_ACT:
+                    continue
+                view = out.setdefault(act, {"char": r.get("char")})
+                view.setdefault(field, {}).setdefault(item_id, []).append(loc)
+    return out
+
+
+def _tally_act_picks(acts: dict, r: dict, won: bool, cohort: str) -> None:
+    """Add a run's offers onto m["actPicks"], whole-run and under its ascension cohort."""
+    for act, view in _act_offers(r).items():
+        into = acts.setdefault(str(act), {"picks": {}, "asc": {}})
+        _tally_picks(into["picks"], view, won)
+        _tally_picks(into["asc"].setdefault(cohort, {}), view, won)
+
+
 def empty_stats() -> dict:
     # pickSlots says the picks carry offers too: only a total counted from empty
     # has it, so one recounted before offers were kept never reads as complete.
     # eventsVersion likewise: events are only complete in a total counted from empty.
-    return {"v": 1, "pickSlots": PICK_SLOTS, "ascPickVersion": ASC_PICK_VERSION, "eventsVersion": EVENTS_VERSION,
+    return {"v": 1, "pickSlots": PICK_SLOTS, "ascPickVersion": ASC_PICK_VERSION,
+            "actPickVersion": ACT_PICK_VERSION, "eventsVersion": EVENTS_VERSION,
             "allRuns": 0, **{m: _empty_mode() for m in MODES}}
 
 
@@ -1292,6 +1334,7 @@ def tally(runs: list[dict], slug: str) -> dict:
         grouped = m.setdefault("ascPicks", {}).setdefault(cohort, {"chars": {}, "picks": {}})
         _bump(grouped["chars"], r.get("char") or "UNKNOWN", won)
         _tally_picks(grouped["picks"], r, won)
+        _tally_act_picks(m.setdefault("actPicks", {}), r, won, cohort)
         fights = r.get("fights") or []
         if not won and fights and fights[-1].get("won") is False and fights[-1].get("enc"):
             enc = fights[-1]["enc"]
@@ -1334,6 +1377,34 @@ def _merge_picks(total: dict, delta: dict) -> None:
                     have[i] += n
 
 
+def _merge_act_picks(acts: dict, delta: dict) -> None:
+    for act, grouped in delta.items():
+        into = acts.setdefault(act, {"picks": {}, "asc": {}})
+        _merge_picks(into["picks"], grouped["picks"])
+        for cohort, picks in grouped["asc"].items():
+            _merge_picks(into["asc"].setdefault(cohort, {}), picks)
+
+
+def split_acts(stats: dict) -> dict:
+    """Take the per-act picks out of a tally or total (what is stored as users/_stats.json.gz
+    keeps the layout it had before them) and return them as the users/_stats_acts.json.gz document."""
+    version = stats.pop("actPickVersion", None)
+    return {"v": 1, "actPickVersion": version, **{m: {"actPicks": stats.get(m, {}).pop("actPicks", {})}
+                                                  for m in MODES}}
+
+
+def empty_acts() -> dict:
+    return {"v": 1, "actPickVersion": ACT_PICK_VERSION, **{m: {"actPicks": {}} for m in MODES}}
+
+
+def merge_acts(total: dict, delta: dict) -> dict:
+    if total.get("actPickVersion") == ACT_PICK_VERSION:
+        for m in MODES:
+            _merge_act_picks(total.setdefault(m, {}).setdefault("actPicks", {}),
+                             delta.get(m, {}).get("actPicks", {}))
+    return total
+
+
 def merge_stats(total: dict, delta: dict) -> dict:
     total["allRuns"] = total.get("allRuns", 0) + delta.get("allRuns", 0)
     for mode in MODES:
@@ -1358,6 +1429,8 @@ def merge_stats(total: dict, delta: dict) -> dict:
                     pair[0] += n
                     pair[1] += w
                 _merge_picks(into["picks"], grouped["picks"])
+        if total.get("actPickVersion") == ACT_PICK_VERSION:
+            _merge_act_picks(t.setdefault("actPicks", {}), d.get("actPicks", {}))
         killers = t.setdefault("killers", {})
         for enc, n in d.get("killers", {}).items():
             killers[enc] = killers.get(enc, 0) + n
@@ -1371,15 +1444,33 @@ def _update_stats(store, delta: dict) -> None:
     """Add an upload's tally onto the public totals. Best effort, like the
     index: the profile is already saved, and a missed tally only leaves the
     totals a little short until the next rebuild."""
+    acts = split_acts(delta)
     for _ in range(INDEX_RETRIES):
         got = store.get(STATS_KEY)
         total = _unpack(got[0]) if got else empty_stats()
+        split_acts(total)  # a total from before the split may still hold them
         try:
             store.put(STATS_KEY, _pack(merge_stats(total, delta)), {}, got[2] if got else None)
+            break
+        except StoreConflict:
+            continue
+    else:
+        print(json.dumps({"warning": "stats_update_failed", "runs": delta.get("allRuns")}))
+        return
+    # The per-act file is its own object, so its write can fail on its own; each write re-reads
+    # and is conditional on its ETag, so a retry never adds the same upload twice. A failure
+    # between the two leaves the acts a little short of the totals (never over) until a recount.
+    # A missing file is not started from empty: only a recount counts it from the full history.
+    for _ in range(INDEX_RETRIES):
+        got = store.get(ACTS_KEY)
+        if got is None:
+            return
+        try:
+            store.put(ACTS_KEY, _pack(merge_acts(_unpack(got[0]), acts)), {}, got[2])
             return
         except StoreConflict:
             continue
-    print(json.dumps({"warning": "stats_update_failed", "runs": delta.get("allRuns")}))
+    print(json.dumps({"warning": "acts_update_failed", "runs": delta.get("allRuns")}))
 
 
 # ---------------------------------------------------------------------------

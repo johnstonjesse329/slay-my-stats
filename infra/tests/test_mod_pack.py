@@ -31,20 +31,26 @@ STATS = {"solo": {"chars": {"FOOL": [20, 15]}, "cards": {"CARD.A": [20, 15]}, "r
                                                                     "B.C": [1, 1, {}]}},
                                                 "F": {"v": 2, "o": {"A": [2, 0, {}]}}}},
                             "SILENT": {"events": {"E": {"v": 4, "o": {"A": [1, 1, {}]}}}}}}}
+ACTS = {"v": 1, "actPickVersion": 1, "solo": {"actPicks": {"2": {
+    "picks": {"FOOL": {"cards": {"CARD.A": [4, 1, 0, 0, 6, 2, 1]}}},
+    "asc": {"5": {"FOOL": {"cards": {"CARD.A": [4, 1, 0, 0, 6, 2, 1]}}}}}}}, "multi": {"actPicks": {}}}
 
 
 class Build(unittest.TestCase):
     def test_pack(self):
-        pack, name, body = mod_pack.build(BENCH, STATS, STATIC, 100.5)
+        pack, name, body = mod_pack.build(BENCH, STATS, STATIC, 100.5, ACTS)
         self.assertEqual((pack["v"], pack["built"], pack["synergy"]), (1, 100, name))
         self.assertEqual(pack["ruler"]["encounters"]["ENCOUNTER.A"], {"pool": [90, 110], "tiers": [
             {"turns": 3.1, "taken": 6.2, "n": 40, "coop": {"turns": 4, "taken": 5, "n": 6}}, {}]})
         self.assertNotIn("ratings", pack["ruler"])
         solo = pack["lanes"]["solo"]
-        self.assertEqual(set(solo), {"chars", "cards", "relics", "picks", "events"})
+        self.assertEqual(set(solo), {"chars", "cards", "relics", "picks", "actPicks", "events"})
         self.assertEqual(solo["events"], {"E": {"v": 9, "o": {"A": [4, 3]}}, "F": {"o": {"A": [2, 0]}}})
         self.assertEqual(solo["picks"], {"FOOL": {"cards": {"CARD.A": [2, 2, 5, 6]}, "relics": {}},
                                           "SILENT": {"cards": {}, "relics": {}}})
+        self.assertEqual(solo["actPicks"], {"2": {"FOOL": {"cards": {"CARD.A": [3, 1, 6, 2]}, "relics": {}}}})
+        self.assertEqual(pack["lanes"]["multi"]["actPicks"], {})
+        self.assertEqual(mod_pack.build(BENCH, STATS, STATIC, 1)[0]["lanes"]["solo"]["actPicks"], {})  # no file: empty
         self.assertEqual(json.loads(body)["basic"], ["CARD.STRIKE"])
         self.assertRegex(name, r"^synergy\.[0-9a-f]{10}\.json$")
 

@@ -59,17 +59,21 @@ function relicFavoritesHtml(you, all) {
 
 // { id: {offered, picked, wonWhenPicked, skipped, wonWhenSkipped} } over the
 // player's filtered runs, as aggregateCards() does for cards.
+// With an act picked (the Act filter), only offers made in that act (offerAct,
+// render-helpers.js).
 function aggregateRelics() {
+  const act = activeAct();
   const byRelic = {};
   filterRuns().forEach(run => {
+    const inAct = loc => !act || offerAct(run, loc.floor) === act;
     // An Ancient always offers three or more; a node listing only the relic taken comes from a profile
     // built before the parser kept every option. Counted, it would read as picked every time, never skipped.
     const seen = {};
-    Object.values(run.relicsOffered || {}).forEach(locs => locs.forEach(loc => {
+    Object.values(run.relicsOffered || {}).forEach(locs => locs.filter(inAct).forEach(loc => {
       if (loc.type === "ancient" && !loc.granted) { const k = loc.floor + "|" + loc.enc; seen[k] = (seen[k] || 0) + 1; }
     }));
     Object.entries(run.relicsOffered || {}).forEach(([id, allLocs]) => {
-      const locs = allLocs.filter(loc => !(loc.type === "ancient" && !loc.granted && seen[loc.floor + "|" + loc.enc] === 1));
+      const locs = allLocs.filter(inAct).filter(loc => !(loc.type === "ancient" && !loc.granted && seen[loc.floor + "|" + loc.enc] === 1));
       if (!locs.length) return;
       const b = byRelic[id] || (byRelic[id] = { offered: 0, picked: 0, wonWhenPicked: 0, skipped: 0, wonWhenSkipped: 0, granted: 0 });
       locs.forEach(loc => {
@@ -85,10 +89,13 @@ function aggregateRelics() {
 
 // Everybody's tally of each relic under the same filters (see
 // globalCardTallies()): { id: [picks, wins, buys, buyWins, offers, skipWins, handedOver] },
-// or null when the site totals have none for them.
+// or null when the site totals have none for them. With an act picked, the
+// offers made in that act.
 function globalRelicTallies() {
-  const all = favTalliesAll();
-  if (!all || siteStatsForFavs.pickSlots !== 7) return null;
+  if (!siteStatsForFavs || siteStatsForFavs.pickSlots !== 7) return null;
+  if (actPending()) return {};   // the columns stay, their cells read "…"
+  const all = favTalliesAll(activeAct());
+  if (!all) return null;
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
   chars.forEach(char => Object.entries(all.picks[char]?.relics || {}).forEach(([id, q]) => {
@@ -103,6 +110,7 @@ const RELIC_RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700
 function renderRelicsTable() {
   const raw = aggregateRelics();
   const global = globalRelicTallies();
+  const wait = global && actPending() ? "…" : "—";
   const relicData = DATA.relicData || {};
   const rows = Object.entries(raw).map(([id, b]) => {
     const g = global && global[id];
@@ -191,11 +199,11 @@ function renderRelicsTable() {
       <td class="relics-num">${pct(r.pickRate, "#ccc")}</td>
       <td class="relics-num">${pct(r.winPicked, "#ccc")}</td>
       <td class="relics-num">${pct(r.winSkipped, "#ccc", r.offered ? "never" : "—")}</td>${global ? `
-      <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? "—"}</td>
-      <td class="relics-num cards-all" style="color:var(--text-dim)">${r.gPicked ?? "—"}</td>
-      <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa")}</td>
-      <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa")}</td>
-      <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa", r.gOffered ? "never" : "—")}</td>` : ""}
+      <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? wait}</td>
+      <td class="relics-num cards-all" style="color:var(--text-dim)">${r.gPicked ?? wait}</td>
+      <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa", wait)}</td>
+      <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa", wait)}</td>
+      <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa", r.gOffered ? "never" : wait)}</td>` : ""}
     </tr>`;
   };
   fillTableProgressively(document.getElementById("relics-tbody"), rows, relicRowHtml,
@@ -218,9 +226,11 @@ function bindRelicTips(root, selector, idOf, picOnly = false) {
 
 function renderRelicsPage() {
   loadSiteStatsForFavs();
-  const all = favTalliesAll();
+  renderActFilter("relics-act-group", renderRelicsPage);
+  const act = activeAct();
+  const all = actPending() ? null : favTalliesAll(act);
   const box = document.getElementById("relics-favorites");
-  box.innerHTML = relicFavoritesHtml(favTalliesYou(), all);
+  box.innerHTML = relicFavoritesHtml(favTalliesYou(act), all);
   bindRelicTips(box, ".fav-item[data-fav-id]", el => el.dataset.favId, true);
   // The switch only exists when there is something to switch to.
   document.getElementById("relics-who").hidden = !all;
