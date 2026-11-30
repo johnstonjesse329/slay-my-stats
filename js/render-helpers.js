@@ -446,17 +446,21 @@ function renderAscTracker() {
   }
   chart.className = "chart-box";
   chart.hidden = !sharedActiveModes.has("standard") && !sharedActiveModes.has("dread");
-  chart.innerHTML = `<h2>Run readings by character</h2><p class="chart-caption">Selected runs compared with the shared winning-run baseline. Dread and runs without enough data are unrated.</p><div class="asc-readings-legend"><div class="asc-readings-legend-items"><span class="asc-reading-rough">Rough</span><span class="asc-reading-mid">Mid</span><span class="asc-reading-hype">Hype</span><span class="asc-reading-op">OP</span><span class="asc-reading-unrated">Unrated</span></div></div><div class="asc-readings-chart-rows"></div>`;
-  // Run reading constants are initialized later in the bundle on first load.
+  chart.innerHTML = `<h2>Run readings by character</h2><p class="chart-caption">Selected runs compared with the shared winning-run baseline. Dread and runs without enough data are unrated.</p><div class="asc-readings-legend"><div class="asc-readings-legend-items"></div></div><div class="asc-readings-chart-rows"></div>`;
+  // Run reading constants and keepBarsHtml are initialized later in the bundle on first load.
+  const readingTones = { Rough: "behind", Mid: "meeting", Hype: "ahead", OP: "op", Unrated: undefined };
   setTimeout(() => {
-    if (!chart.isConnected || chart.hidden) return;
+    if (!chart.isConnected) return;
+    chart.querySelector(".asc-readings-legend-items").innerHTML = Object.entries(readingTones).map(([name, tone]) =>
+      `<span class="asc-reading-${name.toLowerCase()}">${keepBarsHtml(tone, 4, name, ` aria-hidden="true"`)}${name}</span>`).join("");
+    if (chart.hidden) return;
     const filtered = overviewRuns();
     chart.querySelector(".asc-readings-chart-rows").innerHTML = DATA.characters.map(char => {
       const runs = filtered.filter(run => run.char === char);
       const counts = { Rough: 0, Mid: 0, Hype: 0, OP: 0, Unrated: 0 };
       runs.forEach(run => { const reading = run.mode === "dread" ? null : runReadingOf(run); counts[!reading ? "Unrated" : reading.op ? "OP" : KEEP_WORDS[reading.verdict]]++; });
       const desc = Object.entries(counts).map(([name, n]) => `${name}: ${n}`).join(", ");
-      const bars = Object.entries(counts).map(([name, n]) => n ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${n / runs.length * 100}%" data-tip="${name}: ${n} of ${runs.length}"></span>` : "").join("");
+      const bars = Object.entries(counts).map(([name, n]) => n ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${n / runs.length * 100}%" data-tip="${keepTipBars(readingTones[name], 4, name)} ${name}: ${n} of ${runs.length}"></span>` : "").join("");
       const own = `<div class="asc-readings-row"><div class="asc-readings-char"></div><div class="asc-readings-bar" role="img" aria-label="${desc}">${bars}</div><span>${runCount(runs.length)}</span></div>`;
       // Every player's solo runs of this character, in the tuning tiers the selected runs were played in.
       const pool = [0, 0, 0, 0];
@@ -465,7 +469,7 @@ function renderAscTracker() {
       if (!runs.length || !poolTotal) return own;
       const poolNames = ["Rough", "Mid", "Hype", "OP"];
       const poolDesc = poolNames.map((name, i) => `${name}: ${pool[i]}`).join(", ");
-      const poolBars = poolNames.map((name, i) => pool[i] ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${pool[i] / poolTotal * 100}%" data-tip="${name}: ${pool[i]} of ${poolTotal}"></span>` : "").join("");
+      const poolBars = poolNames.map((name, i) => pool[i] ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${pool[i] / poolTotal * 100}%" data-tip="${keepTipBars(readingTones[name], 4, name)} ${name}: ${pool[i]} of ${poolTotal}"></span>` : "").join("");
       return `<div class="asc-readings-group">${own}<div class="asc-readings-row asc-readings-pool"><div class="asc-readings-who">All players</div><div class="asc-readings-bar" role="img" aria-label="All players, ${poolDesc}">${poolBars}</div><span>${runCount(poolTotal)}</span></div></div>`;
     }).join("");
     chart.querySelectorAll(".asc-readings-char").forEach((node, i) => { node.innerHTML = charLabelHtml(DATA.characters[i]); });
