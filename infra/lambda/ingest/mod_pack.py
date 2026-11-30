@@ -12,11 +12,16 @@ computed and the public totals (users/_stats.json.gz). Two files under mod/v1/:
      "lanes": {"solo" | "multi": {
          "chars" | "cards" | "relics": {id: [runs, wins]},
          "picks": {char: {"cards" | "relics": {id: [picks, wins picked, offers, wins skipped]}}},
+         "actPicks": {act: {char: {"cards" | "relics": {id: [picks, wins picked, offers, wins skipped]}}}},
          "events": {event: {"v": visits, "o": {option: [taken, wins]}}}}}}
 
 Events count the choice made on an event's first page, summed over characters. "v" is there
 only where every visit offers every option (the event catalog flags the others), so that
 taken / v is a pick rate.
+
+actPicks is picks split by act ("1" to "3"): only the offers made in that act, a boss reward
+counting toward the next act and one after the last boss left out. A total counted before the
+split has none, and the lane then carries an empty actPicks.
 
 A pick here is one taken from an offer, so picks / offers is the pick rate; a relic handed
 over unasked is left out of it. Wins picked still counts the runs that were handed one.
@@ -78,6 +83,10 @@ def _picks(picks: dict) -> dict:
             for char, kinds in picks.items()}
 
 
+def _act_picks(acts: dict) -> dict:
+    return {act: _picks(grouped.get("picks", {})) for act, grouped in acts.items()}
+
+
 def _events(picks: dict, fixed: set) -> dict:
     out = {}
     for kinds in picks.values():
@@ -100,6 +109,7 @@ def lanes(stats: dict, fixed_events: set = frozenset()) -> dict:
         totals = stats.get(lane, {})
         out[lane] = {**{k: totals.get(k, {}) for k in ("chars", "cards", "relics")},
                      "picks": _picks(totals.get("picks", {})),
+                     "actPicks": _act_picks(totals.get("actPicks", {})),
                      "events": _events(totals.get("picks", {}), fixed_events)}
     return out
 

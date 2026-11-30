@@ -1168,10 +1168,15 @@ PAIR_KEYS = ("chars", "cards", "relics")
 # picks[char]["events"][event id] = {"v": visits, "o": {option: [taken, wins, {grant: n}]}}:
 # each mystery event visit (the run's "events"), the option taken, the wins of those runs
 # and what the node recorded the option handing over, for the Events page's "all players".
+# m["actPicks"][act][picks | asc[cohort]] holds the same picks tables (cards and relics only,
+# no events) restricted to the offers made in that act; see _act_offers.
 # "h" counts visits with ordered history. "s" counts picks and wins by decision
 # stage, with visit-wide grant counts attached to the first decision only.
 PICK_SLOTS = 7
 ASC_PICK_VERSION = 1
+# actPicks (the same pick tallies split by act) exist only in a total counted from empty.
+ACT_PICK_VERSION = 1
+LAST_ACT = 3
 EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 OFFERS_VERSION = 1
@@ -1242,11 +1247,46 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
                         first = False
 
 
+def _act_offers(r: dict) -> dict:
+    """{act: a run-shaped dict holding only that act's offers} for the per-act pick tallies.
+    An offer belongs to the act of its floor in the run's timeline; a boss reward counts toward
+    the next act, and one after the last boss (no next act) is left out, as is an offer whose
+    floor the timeline doesn't have. Ancient nodes sit on one floor, so their offers stay whole."""
+    timeline = r.get("timeline") or []
+    out: dict = {}
+    for field in (f for _, f in PICK_KINDS):
+        for item_id, locs in (r.get(field) or {}).items():
+            for loc in locs:
+                floor = loc.get("floor")
+                if type(floor) is not int or not 0 <= floor < len(timeline):
+                    continue
+                node = timeline[floor]
+                act = node.get("act")
+                if type(act) is not int:
+                    continue
+                if node.get("type") == "boss":
+                    act += 1
+                if act > LAST_ACT:
+                    continue
+                view = out.setdefault(act, {"char": r.get("char")})
+                view.setdefault(field, {}).setdefault(item_id, []).append(loc)
+    return out
+
+
+def _tally_act_picks(acts: dict, r: dict, won: bool, cohort: str) -> None:
+    """Add a run's offers onto m["actPicks"], whole-run and under its ascension cohort."""
+    for act, view in _act_offers(r).items():
+        into = acts.setdefault(str(act), {"picks": {}, "asc": {}})
+        _tally_picks(into["picks"], view, won)
+        _tally_picks(into["asc"].setdefault(cohort, {}), view, won)
+
+
 def empty_stats() -> dict:
     # pickSlots says the picks carry offers too: only a total counted from empty
     # has it, so one recounted before offers were kept never reads as complete.
     # eventsVersion likewise: events are only complete in a total counted from empty.
-    return {"v": 1, "pickSlots": PICK_SLOTS, "ascPickVersion": ASC_PICK_VERSION, "eventsVersion": EVENTS_VERSION,
+    return {"v": 1, "pickSlots": PICK_SLOTS, "ascPickVersion": ASC_PICK_VERSION,
+            "actPickVersion": ACT_PICK_VERSION, "eventsVersion": EVENTS_VERSION,
             "allRuns": 0, **{m: _empty_mode() for m in MODES}}
 
 
@@ -1292,6 +1332,7 @@ def tally(runs: list[dict], slug: str) -> dict:
         grouped = m.setdefault("ascPicks", {}).setdefault(cohort, {"chars": {}, "picks": {}})
         _bump(grouped["chars"], r.get("char") or "UNKNOWN", won)
         _tally_picks(grouped["picks"], r, won)
+        _tally_act_picks(m.setdefault("actPicks", {}), r, won, cohort)
         fights = r.get("fights") or []
         if not won and fights and fights[-1].get("won") is False and fights[-1].get("enc"):
             enc = fights[-1]["enc"]
@@ -1358,6 +1399,13 @@ def merge_stats(total: dict, delta: dict) -> dict:
                     pair[0] += n
                     pair[1] += w
                 _merge_picks(into["picks"], grouped["picks"])
+        if total.get("actPickVersion") == ACT_PICK_VERSION:
+            acts = t.setdefault("actPicks", {})
+            for act, grouped in d.get("actPicks", {}).items():
+                into = acts.setdefault(act, {"picks": {}, "asc": {}})
+                _merge_picks(into["picks"], grouped["picks"])
+                for cohort, picks in grouped["asc"].items():
+                    _merge_picks(into["asc"].setdefault(cohort, {}), picks)
         killers = t.setdefault("killers", {})
         for enc, n in d.get("killers", {}).items():
             killers[enc] = killers.get(enc, 0) + n

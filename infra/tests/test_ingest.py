@@ -2237,5 +2237,62 @@ class EventChoiceTests(unittest.TestCase):
         self.assertTrue(cat["EVENT.RELIC_TRADER"]["random_offer"])
 
 
+class ActPickTests(unittest.TestCase):
+    TIMELINE = [{"act": 1, "type": "monster"}, {"act": 1, "type": "boss"},
+                {"act": 2, "type": "monster"}, {"act": 2, "type": "boss"},
+                {"act": 3, "type": "monster"}, {"act": 3, "type": "boss"}]
+
+    def run_doc(self, won=True, **offered):
+        loc = lambda floor, picked, kind="card": {"floor": floor, "type": kind, "enc": "E", "picked": picked}
+        return {"char": "IRONCLAD", "won": won, "asc": 5, "mins": 30, "floor": 40, "timeline": self.TIMELINE,
+                "cardsOffered": {"CARD.A": [loc(0, True), loc(2, False)], "CARD.B": [loc(1, True)],
+                                 "CARD.C": [loc(5, True)], "CARD.D": [loc(99, True)]},
+                "relicsOffered": {"RELIC.X": [loc(3, False, "boss")]}, **offered}
+
+    def acts(self, runs):
+        return handler.tally(runs, "a")["solo"]["actPicks"]
+
+    def test_offers_go_to_their_floors_act_boss_rewards_to_the_next_and_the_last_are_dropped(self):
+        acts = self.acts([self.run_doc()])
+        self.assertEqual(sorted(acts), ["1", "2", "3"])
+        cards = lambda act: acts[act]["picks"]["IRONCLAD"]["cards"]
+        self.assertEqual(cards("1"), {"CARD.A": [1, 1, 0, 0, 1, 0, 0]})
+        self.assertEqual(cards("2"), {"CARD.A": [0, 0, 0, 0, 1, 1, 0], "CARD.B": [1, 1, 0, 0, 1, 0, 0]})
+        self.assertEqual(acts["3"]["picks"]["IRONCLAD"]["relics"], {"RELIC.X": [0, 0, 0, 0, 1, 1, 0]})
+        everything = [c for a in acts.values() for c in a["picks"]["IRONCLAD"]["cards"]]
+        self.assertNotIn("CARD.C", everything)  # reward after the last boss
+        self.assertNotIn("CARD.D", everything)  # floor not in the timeline
+        overall = handler.tally([self.run_doc()], "a")["solo"]["picks"]["IRONCLAD"]["cards"]
+        self.assertIn("CARD.C", overall)  # still in the overall tallies
+
+    def test_a_run_counts_once_per_act_and_by_cohort(self):
+        acts = self.acts([self.run_doc(won=False), self.run_doc()])
+        self.assertEqual(acts["2"]["picks"]["IRONCLAD"]["cards"]["CARD.A"], [0, 0, 0, 0, 2, 1, 0])
+        self.assertEqual(acts["1"]["asc"]["5"]["IRONCLAD"]["cards"]["CARD.A"], [2, 1, 0, 0, 2, 0, 0])
+        self.assertEqual(list(acts["1"]["asc"]), ["5"])
+
+    def test_merge_adds_acts_and_needs_the_version(self):
+        a, b = handler.tally([self.run_doc()], "a"), handler.tally([self.run_doc()], "b")
+        total = handler.merge_stats(a, b)
+        self.assertEqual(total["solo"]["actPicks"]["1"]["picks"]["IRONCLAD"]["cards"]["CARD.A"][0], 2)
+        self.assertEqual(total["solo"]["actPicks"]["1"]["asc"]["5"]["IRONCLAD"]["cards"]["CARD.A"][0], 2)
+        old = handler.empty_stats()
+        del old["actPickVersion"]
+        handler.merge_stats(old, b)
+        self.assertNotIn("actPicks", old["solo"])  # not complete: waits for a recount
+        self.assertEqual(old["solo"]["picks"]["IRONCLAD"]["cards"]["CARD.A"][0], 1)
+
+    def test_a_total_counted_from_empty_carries_the_version(self):
+        self.assertEqual(handler.empty_stats()["actPickVersion"], handler.ACT_PICK_VERSION)
+
+    def test_cohorts_sum_to_the_overall_picks(self):
+        runs = [self.run_doc(), dict(self.run_doc(won=False), asc=0), dict(self.run_doc(), mode="dread")]
+        solo = handler.tally(runs, "a")["solo"]
+        total: dict = {}
+        for grouped in solo["ascPicks"].values():
+            handler._merge_picks(total, grouped["picks"])
+        self.assertEqual(total, solo["picks"])
+
+
 if __name__ == "__main__":
     unittest.main()
