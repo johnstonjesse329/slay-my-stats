@@ -3662,3 +3662,6 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 
 @media (max-width: 700px) { table.fav-card-table thead th[scope="col"] { font-size: 0.7rem; padding-left: 0.15rem; padding-right: 0.15rem; } }
 
+
+/* The Act filter on Cards and Relics: hidden until the site totals carry per-act offers. */
+.filter-bar[hidden], .filter-bar .filter-group[hidden] { display: none; }

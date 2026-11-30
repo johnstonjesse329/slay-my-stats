@@ -59,17 +59,21 @@ function relicFavoritesHtml(you, all) {
 
 // { id: {offered, picked, wonWhenPicked, skipped, wonWhenSkipped} } over the
 // player's filtered runs, as aggregateCards() does for cards.
+// With an act picked (the Act filter), only offers made in that act (offerAct,
+// render-helpers.js).
 function aggregateRelics() {
+  const act = activeAct();
   const byRelic = {};
   filterRuns().forEach(run => {
+    const inAct = loc => !act || offerAct(run, loc.floor) === act;
     // An Ancient always offers three or more; a node listing only the relic taken comes from a profile
     // built before the parser kept every option. Counted, it would read as picked every time, never skipped.
     const seen = {};
-    Object.values(run.relicsOffered || {}).forEach(locs => locs.forEach(loc => {
+    Object.values(run.relicsOffered || {}).forEach(locs => locs.filter(inAct).forEach(loc => {
       if (loc.type === "ancient" && !loc.granted) { const k = loc.floor + "|" + loc.enc; seen[k] = (seen[k] || 0) + 1; }
     }));
     Object.entries(run.relicsOffered || {}).forEach(([id, allLocs]) => {
-      const locs = allLocs.filter(loc => !(loc.type === "ancient" && !loc.granted && seen[loc.floor + "|" + loc.enc] === 1));
+      const locs = allLocs.filter(inAct).filter(loc => !(loc.type === "ancient" && !loc.granted && seen[loc.floor + "|" + loc.enc] === 1));
       if (!locs.length) return;
       const b = byRelic[id] || (byRelic[id] = { offered: 0, picked: 0, wonWhenPicked: 0, skipped: 0, wonWhenSkipped: 0, granted: 0 });
       locs.forEach(loc => {
@@ -85,9 +89,10 @@ function aggregateRelics() {
 
 // Everybody's tally of each relic under the same filters (see
 // globalCardTallies()): { id: [picks, wins, buys, buyWins, offers, skipWins, handedOver] },
-// or null when the site totals have none for them.
+// or null when the site totals have none for them. With an act picked, the
+// offers made in that act.
 function globalRelicTallies() {
-  const all = favTalliesAll();
+  const all = favTalliesAll(activeAct());
   if (!all || siteStatsForFavs.pickSlots !== 7) return null;
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
@@ -218,6 +223,7 @@ function bindRelicTips(root, selector, idOf, picOnly = false) {
 
 function renderRelicsPage() {
   loadSiteStatsForFavs();
+  renderActFilter("relics-act-group", renderRelicsPage);
   const all = favTalliesAll();
   const box = document.getElementById("relics-favorites");
   box.innerHTML = relicFavoritesHtml(favTalliesYou(), all);
