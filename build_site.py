@@ -285,6 +285,12 @@ TEXT_SYNERGY = {k: (_rx(m), _rx(u)) for k, (m, u) in {
     "stars": (r"[Gg]ain\s*(?:N\s*)?✦+", r"(?:spend|spent|gained)[^.\n]*✦|✦ gained"),
     "creation": (r"\b[Aa]dd\b[^.\n]*(?:into|to) [^.\n]*Hand|Fill your Hand with|Transform [^.\n]*into|create The Shot",
                  r"[Ww]henever you create a card|card you created|cards? created"),
+    # power_data's "strike" and "draw" are broad (every Strike, every draw card), so these
+    # two only have users here: what pays off on cards containing "Strike" (Hellraiser,
+    # Perfected Strike, Strike Dummy) and on drawing cards (Speedster, Murder, Automation).
+    # build_synergy adds the makers from the game's Strike tag and from what draws.
+    "Strike cards": (None, r"containing .Strike."),
+    "card draw": (None, r"[Ww]henever you draw a card(?! containing)|for each card drawn|cards you draw"),
     # Block alone is broad; link it only to explicit scaling/retention payoffs.
     "block scaling": (r"\b[Gg]ain N Block",
                       r"equal to your Block|Double your Block|Block is not removed|Whenever you gain Block|double the amount gained"),
@@ -438,6 +444,10 @@ def build_synergy() -> dict | None:
                 base_made.add("creation")
             if "block" in e.get("produces", []):
                 base_made.add("block scaling")
+            if "Strike" in e.get("tags", []):
+                base_made.add("Strike cards")
+            if "draw" in e.get("produces", []):
+                base_made.add("card draw")
             item = texts[section].get(item_id, {})
             variants = [item]
             if section == "cards" and item.get("maxUpgradeLevel", 0):
