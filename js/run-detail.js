@@ -513,7 +513,7 @@ function renderDetailRunList(pageStep = 0) {
     ${sortHead("players", "Party", "Who was in the run: solo, or a party of two to four. Sorting puts solo first.")}
     ${sortHead("won", "W/L")}
     ${sortHead("floor", "Floor")}
-    ${sortHead("read", "+/–", `Hype, Mid or Rough against the average win on this run's fights.\nOP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own.`)}
+    ${sortHead("read", "+/–", `${keepTipBars("ahead", 4, "Hype")} Hype, ${keepTipBars("meeting", 4, "Mid")} Mid or ${keepTipBars("behind", 4, "Rough")} Rough against the average win on this run's fights.\n${keepTipBars("op", 4, "OP")} OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own.`)}
     ${sortHead("date", "Date")}
   </div>` + runs.slice(firstIndex, firstIndex + DETAIL_RUNS_PER_PAGE).map(run => {
     const won    = run.won;
@@ -4513,9 +4513,10 @@ function runReadingHtml(run, { short = false } = {}) {
   const r = runReadingOf(run);
   if (!r) return "";
   const word = KEEP_WORDS[r.verdict];
-  const opLine = `OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own`;
+  // keepReadingTip and the note below escape their text, so the bars go in unescaped here.
+  const opLine = `${keepBarsHtml("op", 4, "OP", ` aria-hidden="true"`)} OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own`;
   if (short) {
-    const tip = keepReadingTip(r, r.op ? opLine : `${word} against the average win on this run's fights`,
+    const tip = keepReadingTip(r, r.op ? opLine : `${keepBarsHtml(r.verdict, 4, word, ` aria-hidden="true"`)} ${word} against the average win on this run's fights`,
       keepWhy(r), run.won ? [] : ["Not counting the fight that ended it."]);
     return keepBarsHtml(r.op ? "op" : r.verdict, 4, r.op ? "OP" : word, ` data-tip="${tip}"`);
   }
@@ -4535,6 +4536,12 @@ function keepBarsHtml(tone, rungs, label, attrs = ` title="${label}"`) {
   const bars = Array.from({ length: rungs }, (_, i) =>
     `<i style="--rung:${(i + 1) / rungs}"${i < lit ? ` class="lit"` : ""}></i>`).join("");
   return `<span class="keep-bars ${tone || "unrated"}" role="img" aria-label="${label}"${attrs}>${bars}</span>`;
+}
+
+// Bars for a rating word inside a data-tip (which renders HTML): the same markup, quotes escaped
+// for the attribute. A run has 4 rungs, an act 3.
+function keepTipBars(tone, rungs, label) {
+  return keepBarsHtml(tone, rungs, label, ` aria-hidden="true"`).replace(/"/g, "&quot;");
 }
 
 // Each act's bars, then the run's, in the header bar, so where the rating comes from shows
