@@ -2092,9 +2092,9 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str]] | 
         <p class="chart-caption">This data highlights how your deck is performing per act against broad buckets of effectiveness: how much damage you put out and how much you mitigate. Slower decks with more turns per fight aren't penalized if damage taken is low.</p>
         <dl class="chart-caption keep-key">
           <dt>Graded on</dt><dd>Damage taken after healing, against wins on the same fights at <span id="detail-keep-tier"></span>. Energy and draw aren't graded</dd>
-          <dt><span class="keep-signal ahead"></span> Hype</dt><dd>Less damage taken than 3 in 4 wins, or faster than 3 in 4 with no more damage than the average</dd>
-          <dt><span class="keep-signal meeting"></span> Mid</dt><dd>The middle half</dd>
-          <dt><span class="keep-signal behind"></span> Rough</dt><dd>More damage taken than 3 in 4 wins</dd>
+          <dt><span class="keep-bars ahead" aria-hidden="true"><i style="--rung:0.3333" class="lit"></i><i style="--rung:0.6667" class="lit"></i><i style="--rung:1" class="lit"></i></span> Hype</dt><dd>Less damage taken than 3 in 4 wins, or faster than 3 in 4 with no more damage than the average</dd>
+          <dt><span class="keep-bars meeting" aria-hidden="true"><i style="--rung:0.3333" class="lit"></i><i style="--rung:0.6667" class="lit"></i><i style="--rung:1"></i></span> Mid</dt><dd>The middle half</dd>
+          <dt><span class="keep-bars behind" aria-hidden="true"><i style="--rung:0.3333" class="lit"></i><i style="--rung:0.6667"></i><i style="--rung:1"></i></span> Rough</dt><dd>More damage taken than 3 in 4 wins</dd>
         </dl>
         <p class="keep-party-coverage" id="detail-keep-party-coverage" role="status" hidden></p>
         <div class="keep-acts" id="detail-keep-acts"></div>
