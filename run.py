@@ -1866,6 +1866,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str]] | 
 <div id="page-cards" style="display:none">
 
 <div class="filter-bar" id="cards-filter-bar">
+  <div class="filter-group" id="cards-act-group" hidden></div>
   <div class="filter-group">
     <label id="cards-include-colorless-label">
       <input type="checkbox" id="cards-include-colorless" checked>
@@ -1922,6 +1923,10 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str]] | 
 </div><!-- end #page-cards -->
 
 <div id="page-relics" style="display:none">
+
+<div class="filter-bar" id="relics-filter-bar" data-act-bar hidden>
+  <div class="filter-group" id="relics-act-group" hidden></div>
+</div>
 
 <div class="chart-box">
   <h2>Favorites</h2>

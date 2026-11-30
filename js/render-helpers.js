@@ -779,3 +779,56 @@ function fillTableProgressively(tbody, rows, rowHtml, onChunk, chunk = TABLE_CHU
     tbody._fillObserver = io;
   }
 }
+
+// -------------------------------------------------------------------------
+// Act filter (Cards and Relics pages)
+// -------------------------------------------------------------------------
+
+// 0 = all acts (today's tables), else 1..3: offers made in that act.
+let sharedActiveAct = 0;
+
+// The act an offer counts toward, or null when it is left out of the per-act
+// numbers (it still counts under All). Mirrors run_decisions() in
+// tools/power_curve/pick_advice.py and the server's per-act tally: the act is
+// run.timeline[floor].act (floor is 0-based, the act 1-based); a reward on a
+// boss floor is the next act's; one after the last boss (no next act, past
+// act 3) and one with no timeline entry are null.
+function offerAct(run, floor) {
+  const node = (run.timeline || [])[floor];
+  if (!node) return null;
+  const act = node.type === "boss" ? node.act + 1 : node.act;
+  return act >= 1 && act <= 3 ? act : null;
+}
+
+// The acts the site totals carry offers for (the lanes' actPicks), sorted, or
+// [] while they load or when they predate per-act tallies.
+function actsInSiteStats() {
+  const acts = new Set();
+  ["solo", "multi"].forEach(lane =>
+    Object.keys((siteStatsForFavs && siteStatsForFavs[lane] && siteStatsForFavs[lane].actPicks) || {})
+      .forEach(a => acts.add(Number(a))));
+  return [...acts].filter(a => a >= 1 && a <= 3).sort((a, b) => a - b);
+}
+
+// The act in force: the pick, or All when that act is not in the data.
+function activeAct() {
+  return sharedActiveAct && actsInSiteStats().includes(sharedActiveAct) ? sharedActiveAct : 0;
+}
+
+// Fills one page's Act filter group (All / Act 1 ..), hiding it when the
+// totals have no per-act offers. `rerender` redraws the page on a pick.
+function renderActFilter(groupId, rerender) {
+  const group = document.getElementById(groupId);
+  const acts = actsInSiteStats();
+  group.hidden = !acts.length;
+  const bar = group.closest("[data-act-bar]");
+  if (bar) bar.hidden = !acts.length;
+  if (!acts.length) return;
+  const now = activeAct();
+  group.innerHTML = `<span class="filter-label">Act</span>` + [0, ...acts].map(a =>
+    `<button type="button" class="toggle-btn${a === now ? " active" : ""}" aria-pressed="${a === now}" data-act="${a}">${a ? "Act " + a : "All"}</button>`).join("");
+  group.querySelectorAll("[data-act]").forEach(btn => btn.addEventListener("click", () => {
+    sharedActiveAct = Number(btn.dataset.act);
+    rerender();
+  }));
+}

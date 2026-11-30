@@ -63,15 +63,20 @@ let cardsSortDir      = -1; // -1 = descending
 const RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700" };
 const TYPE_COLOR   = { Attack: "#e05c5c", Skill: "#5b9bd5", Power: "#c49fe8" };
 
+// With an act picked (the Act filter), only offers made in that act (offerAct,
+// render-helpers.js); cards never offered in it get no row.
 function aggregateCards() {
+  const act = activeAct();
   const byCard = {};
   filterRuns().forEach(run => {
     Object.entries(run.cardsOffered || {}).forEach(([id, locs]) => {
+      if (act && !locs.some(loc => offerAct(run, loc.floor) === act)) return;
       if (!byCard[id]) byCard[id] = { offered: 0, picked: 0, wonWhenPicked: 0, wonWhenSkipped: 0, skippedRuns: 0 };
       const b = byCard[id];
       // Each entry in locs is one time the card appeared in a reward screen in this run.
       // A card can appear multiple times in a run (e.g. offered twice). Count each appearance.
       locs.forEach(loc => {
+        if (act && offerAct(run, loc.floor) !== act) return;
         b.offered++;
         if (loc.picked) {
           b.picked++;
@@ -89,9 +94,10 @@ function aggregateCards() {
 // Everybody's tally of each card under the same filters as the player's own:
 // { id: [picks, wins, buys, buyWins, offers, skipWins] }, or null while the site
 // totals load, when the filters have none (Daily, Blitz, Custom), or when they
-// were counted before offers were kept.
+// were counted before offers were kept. With an act picked, the offers made
+// in that act.
 function globalCardTallies() {
-  const all = favTalliesAll();
+  const all = favTalliesAll(activeAct());
   if (!all || siteStatsForFavs.pickSlots !== 7) return null;
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
@@ -104,6 +110,7 @@ function globalCardTallies() {
 
 function renderCardsPage() {
   renderCardFavorites();
+  renderActFilter("cards-act-group", renderCardsPage);
   const raw  = aggregateCards();
   const global = globalCardTallies();
   // The You / All players switch only exists when there is something to switch to.
@@ -394,7 +401,9 @@ function favTalliesYou() {
 
 // The public cohorts track Standard by exact ascension and Dread separately.
 // Compare only when the remaining filters match the population counted.
-function favTalliesAll() {
+// `act` (1-3) swaps each lane's picks for its actPicks[act] tallies (same
+// slots, same cohort keys); 0 is every act, as the favorites use it.
+function favTalliesAll(act = 0) {
   if (!siteStatsForFavs || !sharedActiveModes.size
       || [...sharedActiveModes].some(mode => !["standard", "dread"].includes(mode))
       || sharedActiveBuilds.size !== DATA.builds.length || sharedActiveMods !== "all"
@@ -409,12 +418,13 @@ function favTalliesAll() {
   const picks = {}, runs = {};
   parties.flatMap(party => {
     const mode = siteStatsForFavs[party] || {};
-    if (!exact) return [mode];
+    const byAct = act ? ((mode.actPicks || {})[act] || {}) : null;
+    if (!exact) return [byAct ? { chars: mode.chars, picks: byAct.picks } : mode];
     const cohorts = Object.entries(mode.ascPicks || {});
     return cohorts.filter(([key]) => key === "dread"
       ? sharedActiveModes.has("dread") && (allAscs || sharedActiveAscs.has(DREAD_ASC))
       : sharedActiveModes.has("standard") && (allAscs || sharedActiveAscs.has(Number(key))))
-      .map(([, cohort]) => cohort);
+      .map(([key, cohort]) => byAct ? { chars: cohort.chars, picks: (byAct.asc || {})[key] } : cohort);
   }).forEach(m => {
     Object.entries(m.chars || {}).forEach(([char, pair]) => { runs[char] = (runs[char] || 0) + pair[0]; });
     Object.entries(m.picks || {}).forEach(([char, kinds]) => {
