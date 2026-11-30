@@ -60,9 +60,10 @@ def publish_gamma(store=None):
     if missing:
         sys.exit(f"{GAMMA} has no {', '.join(missing)}: seed it first (tools/seed_gamma.py)")
     stats, benchmark = (handler._unpack(got[0]) for got in found.values())
+    acts = store.get(handler.ACTS_KEY)
     with tempfile.TemporaryDirectory() as folder:
         static = game_data(Path(folder))
-    mod_pack.publish(store, benchmark, stats, time.time(), static)
+    mod_pack.publish(store, benchmark, stats, time.time(), static, handler._unpack(acts[0]) if acts else None)
 
 
 def main(data: Path, out: Path):
@@ -70,9 +71,10 @@ def main(data: Path, out: Path):
     for slug, runs in profile_runs(data / "users"):
         players += 1
         handler.merge_stats(stats, handler.tally(runs, slug))
+    acts = handler.split_acts(stats)
     benchmark = read(data / "users" / "_fight-demand.json.gz")
     out.mkdir(parents=True, exist_ok=True)
-    pack, name, body = mod_pack.build(benchmark, stats, game_data(out), time.time())
+    pack, name, body = mod_pack.build(benchmark, stats, game_data(out), time.time(), acts)
     packed = mod_pack.encode(pack)
     (out / "pack.json.gz").write_bytes(packed)
     (out / name).write_bytes(body)
