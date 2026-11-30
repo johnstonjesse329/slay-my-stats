@@ -126,8 +126,8 @@ NO_COMBAT = {"Royalties"}
 BLADE = "CARD.SOVEREIGN_BLADE"
 STAR_ENERGY = 0.5  # a star's cost next to energy's when picking a card (a star ~2.5 of value, an energy ~5)
 # The debuffs Sleight of Flesh fires on (temporary ones like Enfeebling
-# Touch's don't count).
-DEBUFFS = {"Poison", "Weak", "Vulnerable", "Debilitate"}
+# Touch's don't count). Doom fires it from doom(); Strength lost, from `lowers`.
+DEBUFFS = {"Poison", "Weak", "Vulnerable", "Debilitate", "Hang", "SicEm", "Oblivion", "Conqueror"}
 SOUL, HANG = "CARD.SOUL", "CARD.HANG"
 # Inferno and Crimson Mantle burn you at the start of every turn, 1 HP more
 # for each copy played.
