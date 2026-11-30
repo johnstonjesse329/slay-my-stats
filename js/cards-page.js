@@ -399,7 +399,7 @@ function favTalliesYou(act = 0) {
       }));
     });
   });
-  return { picks, runs };
+  return act ? favActScale({ picks, runs }, favTalliesYou(0)) : { picks, runs };
 }
 
 // The public cohorts track Standard by exact ascension and Dread separately.
@@ -443,7 +443,25 @@ function favTalliesAll(act = 0) {
       });
     });
   });
-  return Object.keys(runs).length ? { picks, runs } : null;
+  if (!Object.keys(runs).length) return null;
+  return act ? favActScale({ picks, runs }, favTalliesAll(0)) : { picks, runs };
+}
+
+// One act sees only part of a run's picking, so an act's picks rarely reach the
+// win-rate bar (FAV_MIN_SHARE of the runs). Each character's bar is scaled by
+// the share of its picks of that kind made in the act: the same bar, relative
+// to how much picking the act sees.
+function favActScale(actTallies, allTallies) {
+  const sum = (t, char, kind) => Object.values(((t.picks[char] || {})[kind]) || {}).reduce((n, q) => n + q[0], 0);
+  actTallies.share = {};
+  Object.keys(actTallies.runs).forEach(char => {
+    actTallies.share[char] = {};
+    ["cards", "relics"].forEach(kind => {
+      const total = allTallies ? sum(allTallies, char, kind) : 0;
+      actTallies.share[char][kind] = total ? sum(actTallies, char, kind) / total : 1;
+    });
+  });
+  return actTallies;
 }
 
 // The three picks for one slot, over the characters in view. Each item's
@@ -453,7 +471,7 @@ function favTalliesAll(act = 0) {
 function favPicksFor(tallies, slot, chars) {
   const byId = {};
   chars.forEach(char => {
-    const runs = tallies.runs[char] || 0;
+    const runs = (tallies.runs[char] || 0) * (((tallies.share || {})[char] || {})[slot.kind] ?? 1);
     Object.entries(((tallies.picks[char] || {})[slot.kind]) || {}).forEach(([id, q]) => {
       if (!slot.test(id)) return;
       const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0]);
