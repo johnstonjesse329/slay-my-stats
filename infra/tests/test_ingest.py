@@ -2282,6 +2282,29 @@ class ActPickTests(unittest.TestCase):
         self.assertNotIn("actPicks", old["solo"])  # not complete: waits for a recount
         self.assertEqual(old["solo"]["picks"]["IRONCLAD"]["cards"]["CARD.A"][0], 1)
 
+    def test_split_takes_the_acts_out_and_the_stored_totals_keep_their_old_layout(self):
+        total = handler.tally([self.run_doc()], "a")
+        acts = handler.split_acts(total)
+        self.assertNotIn("actPickVersion", total)
+        self.assertNotIn("actPicks", total["solo"])
+        self.assertEqual(set(total["solo"]), set(handler._empty_mode()) | {"ascPicks"})
+        self.assertEqual(acts["actPickVersion"], handler.ACT_PICK_VERSION)
+        self.assertEqual(sorted(acts["solo"]["actPicks"]), ["1", "2", "3"])
+        self.assertEqual(acts["multi"], {"actPicks": {}})
+
+    def test_an_upload_adds_to_both_files_once_and_never_starts_a_missing_acts_file(self):
+        store = handler.DirStore(Path(tempfile.mkdtemp()))
+        delta = lambda: handler.tally([self.run_doc()], "a")
+        handler._update_stats(store, delta())
+        self.assertIsNone(store.get(handler.ACTS_KEY))
+        store.put(handler.ACTS_KEY, handler._pack(handler.empty_acts()), {}, None)
+        handler._update_stats(store, delta())
+        handler._update_stats(store, delta())
+        stats, acts = (handler._unpack(store.get(k)[0]) for k in (handler.STATS_KEY, handler.ACTS_KEY))
+        self.assertEqual(stats["solo"]["picks"]["IRONCLAD"]["cards"]["CARD.A"][0], 3)
+        self.assertNotIn("actPicks", stats["solo"])
+        self.assertEqual(acts["solo"]["actPicks"]["1"]["picks"]["IRONCLAD"]["cards"]["CARD.A"][0], 2)
+
     def test_a_total_counted_from_empty_carries_the_version(self):
         self.assertEqual(handler.empty_stats()["actPickVersion"], handler.ACT_PICK_VERSION)
 
