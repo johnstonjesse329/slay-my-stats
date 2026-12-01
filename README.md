@@ -971,6 +971,8 @@ production raw uploads for runs currently published on the site and writes aggre
 to `users/_fight-demand.json.gz`, including how many solo runs of each character got each run rating, by tier,
 for the Overview's "Run readings by character" chart.
 The same refresh publishes the mod's snapshot under `mod/v1/` (`mod_pack.py`).
+To rebuild only that snapshot from the saved benchmark and totals, invoke the benchmark Lambda with
+`aws lambda invoke --function-name <benchmark fn> --payload '{"only":"mod_pack"}' --cli-binary-format raw-in-base64-out out.json`.
 Profile pages use those results when available.
 Gamma can preview the same aggregate at that path in its own data bucket. Its benchmark
 stays at the last preview until it is refreshed manually. `python tools/build_mod_pack.py --gamma`
