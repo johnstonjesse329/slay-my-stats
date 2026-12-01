@@ -54,6 +54,21 @@ class Build(unittest.TestCase):
         self.assertEqual(json.loads(body)["basic"], ["CARD.STRIKE"])
         self.assertRegex(name, r"^synergy\.[0-9a-f]{10}\.json$")
 
+    def test_event_stages_sum_over_characters_and_drop_grants(self):
+        stats = {"solo": {"picks": {
+            "FOOL": {"events": {"EVENT.MUSEUM_OF_TORTURE": {
+                "v": 3, "h": 2, "o": {"CONTINUE": [3, 2, {}]},
+                "s": {"DISPLAY": {"DISPLAY.BREAK_OUT": [2, 1, {"hurt": 2}]}}},
+                "EVENT.NOHIST": {"v": 1, "o": {"A": [1, 0, {}]}}}},
+            "SILENT": {"events": {"EVENT.MUSEUM_OF_TORTURE": {
+                "v": 1, "h": 1, "o": {"CONTINUE": [1, 1, {}]},
+                "s": {"DISPLAY": {"DISPLAY.BREAK_OUT": [1, 1, {}], "DISPLAY.STAY": [0, 0, {}]}}}}}}}}
+        events = mod_pack.build(BENCH, stats, {}, 0)[0]["lanes"]["solo"]["events"]
+        self.assertEqual(events["EVENT.MUSEUM_OF_TORTURE"], {
+            "o": {"CONTINUE": [4, 3]}, "h": 3,
+            "s": {"DISPLAY": {"DISPLAY.BREAK_OUT": [3, 2], "DISPLAY.STAY": [0, 0]}}})
+        self.assertEqual(events["EVENT.NOHIST"], {"o": {"A": [1, 0]}})  # no "s" or "h"
+
     def test_no_game_data_leaves_out_synergy(self):
         pack, name, body = mod_pack.build(BENCH, {}, {}, 0)
         self.assertEqual((name, body, pack["synergy"]), (None, None, None))
