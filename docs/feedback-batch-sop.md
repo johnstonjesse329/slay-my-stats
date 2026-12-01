@@ -157,6 +157,12 @@ Follow the junction and branch cleanup procedure in
   approval like a close note. It posts as `ownerSteamId` from `cdk.context.json` (or `--as <steam id>`).
   `replies --env … --id FB-n` lists them; `hide --env … --reply <reply id> [--off] [--apply]` hides
   or restores one. `--env` has no default, so prod is always an explicit choice.
+- To ask the author a question, run `ask --env … --id FB-n --text "..."` (dry run), then `--apply`.
+  It posts the question as a reply and tags the note **Needs info** until the author replies, the
+  note is resolved or backlogged, or `ask --env … --id FB-n --off --apply` clears it. The question is
+  public, so it needs the owner's approval like a reply.
+- `reports --env …` lists notes with reported replies; then `hide --reply <id> --apply` (hides it and
+  clears its reports) or `clear-reports --env … --reply <id> --apply` (keeps it shown).
 - `follow-backfill --env gamma|prod` (dry run, prints counts) then `--apply` gives existing
   notes their follows; run it once per environment after the follow feature deploys.
 - On `change FB-n …`, save the reviewed SHA and requested change in
