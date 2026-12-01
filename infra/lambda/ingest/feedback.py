@@ -14,11 +14,12 @@ Items, all keyed by env (partition) and sk:
               (id = the sk, note, author, comment, created, and hidden / hidden_by / hidden_at)
     follow    sk = follow#<steam id>#<note id>; `at` and `seen` (unix seconds). Who gets the
               note's unread dot: written for the author, repliers and +1ers
+    report    sk = report#<reply id>#<steam id>; `at`. One per player per reply
     FB-n      env = counter, sk = seq
 
 A note also carries plain attributes beside its body (so the body-conditioned edits are not
 touched): reply_count, activity (when it last got a reply, resolution or backlog change) and
-activity_by (who). A note is unread for a follower when activity is newer than their `seen`
+activity_by (who), and reports_pending (replies with an open report). A note is unread for a follower when activity is newer than their `seen`
 and somebody else caused it.
 """
 import base64
@@ -36,7 +37,7 @@ COMMIT = re.compile(r"[0-9a-f]{7,40}")
 CATEGORIES = {"bug": "Bug", "feature": "Feature request", "improvement": "Improvement idea", "kudos": "Kudos"}
 NOTE_ID = re.compile(r"feedback/\d{10}-[a-f0-9]{32}\.json")
 OUTCOMES = ("done", "declined", "duplicate")
-STATUSES = ("open", "backlog", "resolved", "all")
+STATUSES = ("open", "waiting", "backlog", "resolved", "all")
 RESOLUTION = ("resolved_by", "resolved_at", "close_note", "resolved_in", "outcome", "duplicate_of")
 ENVS = ("gamma", "prod")
 RATE_WRITES = 60  # writes one player may make in a UTC hour...
@@ -83,11 +84,21 @@ def _state(note):
     return "backlog" if note.get("backlog") else "open"
 
 
+def _matches(note, status):
+    """Whether a note belongs to a status filter. `waiting` (Needs info) is an open note with a question out."""
+    if status == "all":
+        return True
+    if status == "waiting":
+        return _state(note) == "open" and bool(note.get("waiting"))
+    return _state(note) == status
+
+
 def _backlog(note, steam, on, reason):
     """Put an open note in the backlog, or take it back out. Resolved notes are left alone."""
     if note.get("resolved"):
         return False
     if on:
+        note.pop("waiting", None)
         note["backlog"] = {"by": steam, "at": int(time.time()), "reason": reason}
     elif "backlog" in note:
         del note["backlog"]
@@ -108,6 +119,7 @@ def _resolve(note, steam, resolved, fields):
         if note.get("resolved"):
             return
         note.pop("backlog", None)
+        note.pop("waiting", None)
         note.update(resolved=True, resolved_by=steam, resolved_at=now, **fields)
     elif note.get("resolved"):
         entry = {k: note.pop(k, None) for k in RESOLUTION}
@@ -227,6 +239,7 @@ def _from_item(item):
     note["plus_count"] = int(item.get("plus_count", {}).get("N", "0"))
     note["reply_count"] = int(item.get("reply_count", {}).get("N", "0"))
     note["activity"] = int(item.get("activity", {}).get("N", "0"))
+    note["reports_pending"] = int(item.get("reports_pending", {}).get("N", "0"))
     if "activity_by" in item:  # private: _with_votes turns it into `unread` and drops it
         note["_by"] = item["activity_by"]["S"]
     return note
@@ -244,13 +257,15 @@ def _plan(scope, path, status, category):
     """
     if scope == "page":
         def keep(note):
-            return (note.get("path") == path and (status == "all" or _state(note) == status)
+            return (note.get("path") == path and _matches(note, status)
                     and (not category or note.get("category") == category))
         return "ByPage", _page_hash(path) + "#", keep
+    state = "open" if status == "waiting" else status
+    keep = (lambda note: _matches(note, status)) if status == "waiting" else None
     if status != "all" and category:
-        return "ByStateCategory", f"{status}#{category}#", None
+        return "ByStateCategory", f"{state}#{category}#", keep
     if status != "all":
-        return "ByState", f"{status}#", None
+        return "ByState", f"{state}#", keep
     if category:
         return "ByCategory", f"{category}#", None
     return "base", "feedback/", None
@@ -373,10 +388,11 @@ def _with_votes(db, table, notes, steam, refresh=False):
     return result
 
 
-_ALIASES = {"#body": "body", "#seen": "seen", "#act": "activity", "#by": "activity_by", "#rc": "reply_count"}
+_ALIASES = {"#body": "body", "#seen": "seen", "#act": "activity", "#by": "activity_by", "#rc": "reply_count",
+            "#rp": "reports_pending", "#at": "at"}
 
 
-def _batch_get(db, table, keys, projection="env, sk, #body, plus_count, #rc, #act, #by, #seen", names=None):
+def _batch_get(db, table, keys, projection="env, sk, #body, plus_count, #rc, #rp, #act, #by, #seen", names=None):
     """{(env, sk): item} for the keys that exist, read consistently in batches of 100."""
     items, keys = {}, list(keys)
     names = names or {k: v for k, v in _ALIASES.items() if k in projection}
@@ -552,29 +568,115 @@ def add_reply(db, table, env, steam, note_id, comment, now=None):
         except Exception as error:
             if _code(error) != "ConditionalCheckFailedException":
                 raise
+    if note.get("waiting") and str(note.get("author")) == steam:  # the author answered: no longer waiting
+        try:
+            _change(db, table, env, note_id, steam, lambda n: n.pop("waiting", None) is not None)
+        except Refused:
+            pass
     return reply
 
 
-def hide_reply(db, table, env, steam, reply_id, hidden=True, now=None):
-    """Hide a reply from non-admins (or show it again). The caller checks that `steam` is an admin."""
+def ask(db, table, env, steam, note_id, comment, on=True, now=None):
+    """Ask the author for more information (the admin's question is a reply) and mark the note as
+    waiting; or with on=False take the mark off, no reply needed. Resolving, the backlog and the
+    author's own reply also clear it. The caller checks that `steam` is an admin."""
+    now = int(now if now is not None else time.time())
+    if not on:
+        _change(db, table, env, note_id, steam, lambda n: n.pop("waiting", None) is not None, bump=True)
+        return None
+    note = json.loads(_get(db, table, env, note_id)["body"]["S"])
+    if _state(note) != "open":
+        raise Refused(400, "Only an open note can need more information.")
+    posted = add_reply(db, table, env, steam, note_id, comment, now=now)
+
+    def mark(n):
+        n["waiting"] = {"by": steam, "at": now}
+        return True
+    _change(db, table, env, note_id, steam, mark, bump=True)
+    return posted
+
+
+def _reply_row(db, table, env, reply_id):
     key = {"env": {"S": env}, "sk": {"S": reply_id}}
     item = db.get_item(TableName=table, Key=key, ConsistentRead=True).get("Item")
     if not item:
         raise Refused(404, "That reply no longer exists.")
-    reply = json.loads(item["body"]["S"])
+    return key, item, json.loads(item["body"]["S"])
+
+
+def _reply_writes(table, env, key, item, reply, pending=0):
+    """The transaction items that write a changed reply body on condition it is still the one read;
+    with `pending` (+1 or -1), the note's reports_pending moves in the same transaction."""
+    items = [{"Update": {"TableName": table, "Key": key, "UpdateExpression": "SET #b = :b",
+                         "ConditionExpression": "#b = :old", "ExpressionAttributeNames": {"#b": "body"},
+                         "ExpressionAttributeValues": {":b": {"S": json.dumps(reply)}, ":old": item["body"]}}}]
+    if pending:
+        items.append({"Update": {"TableName": table, "Key": {"env": {"S": env}, "sk": {"S": reply["note"]}},
+                                 "UpdateExpression": "ADD #rp :d", "ConditionExpression": "attribute_exists(sk)",
+                                 "ExpressionAttributeNames": {"#rp": "reports_pending"},
+                                 "ExpressionAttributeValues": {":d": {"N": str(pending)}}}})
+    return items
+
+
+def _commit_reply(db, items):
+    try:
+        db.transact_write_items(TransactItems=items)
+    except Exception as error:
+        if _code(error) != "TransactionCanceledException":
+            raise
+        raise Refused(409, "Someone changed this reply just now. Refresh and try again.")
+
+
+def report_reply(db, table, env, steam, reply_id, now=None):
+    """Report a reply, once per player (a repeat changes nothing). The reply's report_count goes up and
+    reports_open is set; the first open report on a reply also counts it in the note's reports_pending,
+    all in one transaction with the player's report row. A player cannot report their own reply."""
+    now = int(now if now is not None else time.time())
+    key, item, reply = _reply_row(db, table, env, reply_id)
+    if str(reply.get("author")) == steam:
+        raise Refused(403, "You cannot report your own reply.")
+    row = {"env": {"S": env}, "sk": {"S": f"report#{reply_id}#{steam}"}}
+    if "Item" in db.get_item(TableName=table, Key=row, ConsistentRead=True):
+        return {**reply, "reported": True}
+    was_open = bool(reply.get("reports_open"))
+    reply.update(report_count=int(reply.get("report_count", 0)) + 1, reports_open=True)
+    items = _reply_writes(table, env, key, item, reply, 0 if was_open else 1)
+    items.append({"Put": {"TableName": table, "Item": {**row, "at": {"N": str(now)}},
+                          "ConditionExpression": "attribute_not_exists(sk)"}})
+    _commit_reply(db, items)
+    return {**reply, "reported": True}
+
+
+def clear_reports(db, table, env, steam, reply_id):
+    """Mark a reply's reports dealt with (the admin's call): reports_open off and the note's
+    reports_pending down by one. The report rows stay, so nobody can report the same reply twice.
+    The caller checks that `steam` is an admin."""
+    key, item, reply = _reply_row(db, table, env, reply_id)
+    if reply.get("reports_open"):
+        reply["reports_open"] = False
+        _commit_reply(db, _reply_writes(table, env, key, item, reply, -1))
+    return reply
+
+
+def reported_by(db, table, env, steam, reply_ids):
+    """The ids among `reply_ids` this player has reported."""
+    keys = [{"env": {"S": env}, "sk": {"S": f"report#{r}#{steam}"}} for r in reply_ids]
+    found = _batch_get(db, table, keys, "env, sk, #at") if keys else {}
+    return {r for r in reply_ids if (env, f"report#{r}#{steam}") in found}
+
+
+def hide_reply(db, table, env, steam, reply_id, hidden=True, now=None):
+    """Hide a reply from non-admins (or show it again). The caller checks that `steam` is an admin."""
+    key, item, reply = _reply_row(db, table, env, reply_id)
+    pending = 0
     if hidden:
         reply.update(hidden=True, hidden_by=steam, hidden_at=int(now if now is not None else time.time()))
+        if reply.get("reports_open"):  # hiding settles its reports
+            reply["reports_open"], pending = False, -1
     else:
         for field in ("hidden", "hidden_by", "hidden_at"):
             reply.pop(field, None)
-    try:
-        db.update_item(TableName=table, Key=key, UpdateExpression="SET #b = :b",
-                       ConditionExpression="#b = :old", ExpressionAttributeNames={"#b": "body"},
-                       ExpressionAttributeValues={":b": {"S": json.dumps(reply)}, ":old": item["body"]})
-    except Exception as error:
-        if _code(error) != "ConditionalCheckFailedException":
-            raise
-        raise Refused(409, "Someone changed this reply just now. Refresh and try again.")
+    _commit_reply(db, _reply_writes(table, env, key, item, reply, pending))
     return reply
 
 
@@ -738,26 +840,44 @@ def handle(event):
     try:
         if method == "GET":
             view = _get_view(db, table, readable, env, steam, event)
-            if not admin:
-                if "notes" in view:
-                    view["notes"] = [_masked(n, steam) for n in view["notes"]]
-                if "replies" in view:
-                    view["replies"] = [_public_reply(r, steam) for r in view["replies"]]
+            if "notes" in view:
+                view["notes"] = [_served(n, steam, admin, _public_note) for n in view["notes"]]
+            if "replies" in view:
+                view["replies"] = [_served(r, steam, admin, _public_reply) for r in view["replies"]]
             return reply(200, {**about, **view})
         out = _post(db, table, env, steam, admin, origin, event)
-        if not admin:
-            if "note" in out:
-                out["note"] = _masked(out["note"], steam)
-            if "reply" in out:
-                out["reply"] = _public_reply(out["reply"], steam)
+        if "note" in out:
+            out["note"] = _served(out["note"], steam, admin, _public_note)
+        if "reply" in out:
+            out["reply"] = _served(out["reply"], steam, admin, _public_reply)
         return reply(200, {**about, **out})
     except Refused as refused:
         return reply(refused.status, {"message": refused.message})
 
 
+def _served(item, steam, admin, public):
+    """A note or reply as sent: `author_admin` set when an admin wrote it (worked out now, never
+    stored), then, for a non-admin reader, `public`'s masking and stripping. Builds a copy."""
+    out = dict(item)
+    admins = [s for s in os.environ.get("ADMIN_STEAM_IDS", "").split(",") if s]
+    if out.get("author") and str(out["author"]) in admins:
+        out["author_admin"] = True
+    return out if admin else public(out, steam)
+
+
+def _public_note(note, steam):
+    """A note as a non-admin reader sees it: IDs masked, and the admin-only counters left out."""
+    out = _masked(note, steam)
+    out.pop("reports_pending", None)
+    return out
+
+
 def _public_reply(reply, steam):
-    """A reply as a non-admin reader sees it: IDs masked, and a hidden reply's text left out."""
+    """A reply as a non-admin reader sees it: IDs masked, a hidden reply's text left out, and the
+    report counters (admin-only) removed."""
     out = _masked(reply, steam)
+    for field in ("report_count", "reports_open"):
+        out.pop(field, None)
     if reply.get("hidden"):
         out["comment"] = ""
     return out
@@ -768,7 +888,7 @@ def _mine(db, table, envs, steam, status, category, source):
     Honors the status, category and source filters; scope=page's path does not apply."""
     stubs = [{"env": e, "id": n} for e in envs for n in _follows(db, table, e, steam)]
     notes = _with_votes(db, table, stubs, steam, refresh=True)
-    notes = [n for n in notes if (status == "all" or _state(n) == status)
+    notes = [n for n in notes if _matches(n, status)
              and (not category or n.get("category") == category)
              and (not source or n.get("source", "website") == source)]
     return sorted(notes, key=lambda n: max(n.get("activity", 0), n.get("created", 0)), reverse=True)
@@ -785,8 +905,11 @@ def _get_view(db, table, readable, env, steam, event):
         for e in readable:
             item = db.get_item(TableName=table, Key={"env": {"S": e}, "sk": {"S": params["id"]}}).get("Item")
             if item:
+                found = replies(db, table, e, params["id"])
+                mine = reported_by(db, table, e, steam, [r["id"] for r in found])
                 return {"notes": _with_votes(db, table, [_from_item(item)], steam), "next": None,
-                        "replies": [_named(r) for r in replies(db, table, e, params["id"])]}
+                        "replies": [{**_named(r), **({"reported": True} if r["id"] in mine else {})}
+                                    for r in found]}
         return {"notes": [], "next": None, "replies": []}
     scope = params.get("scope", "site")
     if scope not in ("page", "site", "mine"):
@@ -804,7 +927,7 @@ def _get_view(db, table, readable, env, steam, event):
         raise Refused(400, "A page view needs a path.")
     status, category = params.get("status", "all"), params.get("category", "")
     if status not in STATUSES or (category and category not in CATEGORIES):
-        raise Refused(400, "Status must be open, backlog, resolved or all, and category a known type.")
+        raise Refused(400, "Status must be open, waiting, backlog, resolved or all, and category a known type.")
     source = params.get("source", "")
     if source not in ("", "website", "mod"):
         raise Refused(400, "Source must be website or mod.")
@@ -821,7 +944,7 @@ def _get_view(db, table, readable, env, steam, event):
     notes, following = _read(db, table, plan, cursor)
     current = _with_votes(db, table, notes, steam, refresh=True)
     # The index can still point to a note that has since left this state. Keep its cursor position.
-    notes = [note for note in current if (status == "all" or _state(note) == status)
+    notes = [note for note in current if _matches(note, status)
              and (not category or note.get("category") == category)]
     return {"notes": notes, "next": following, "scope": scope}
 
@@ -834,15 +957,15 @@ def _post(db, table, env, steam, admin, origin, event):
             raise ValueError()
         data = json.loads(base64.b64decode(raw) if event.get("isBase64Encoded") else raw)
         action = data.get("action", "create") if isinstance(data, dict) else "create"
-        if action not in ("create", "edit", "plus", "resolve", "backlog", "reply", "hide", "seen"):
+        if action not in ("create", "edit", "plus", "resolve", "backlog", "reply", "hide", "seen", "report"):
             raise ValueError()
-        if action == "hide":
+        if action in ("hide", "report"):
             reply_id = data.get("reply", "")
             if not isinstance(reply_id, str) or not REPLY_ID.fullmatch(reply_id):
                 raise ValueError()
             if data.get("env", env) != env:
                 raise Refused(403, f"Replies from {data.get('env')} can only be changed there.")
-            if not admin:
+            if action == "hide" and not admin:
                 raise Refused(403, "Only the site's admin can hide replies.")
             hidden = bool(data.get("hidden", True))
         elif action != "create":
@@ -884,6 +1007,8 @@ def _post(db, table, env, steam, admin, origin, event):
         mark_seen(db, table, env, steam, note_id)
         return {"note": _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]}
     _throttle(db, table, env, steam, action == "create", action == "reply")
+    if action == "report":
+        return {"reply": _named(report_reply(db, table, env, steam, reply_id))}
     out = {}
     if action == "create":
         _create(db, table, env, steam, note)
@@ -991,7 +1116,8 @@ def report_data(notes, now, period, origin, label, preview=None):
     rows, or None when there is nothing worth sending. build_report writes it as text,
     digest_html as tables.
 
-    "daily" lists what came in over the last day and sends nothing on a quiet day. "weekly"
+    "daily" lists what came in over the last day and sends nothing on a quiet day (replies
+    reported by players still make a day worth sending). "weekly"
     always sends: how many notes are open, how many came in and how many were resolved over
     the week, and the open ones: all of them oldest first or, with `preview` set, that many,
     most recently touched first, with the rest only counted. Notes resolved before
@@ -1001,10 +1127,12 @@ def report_data(notes, now, period, origin, label, preview=None):
     since = now - window
     opened = [n for n in notes if _state(n) == "open"]
     later = [n for n in notes if _state(n) == "backlog"]
+    waiting = [n for n in opened if n.get("waiting")]
+    reported = [n for n in notes if (n.get("reports_pending") or 0) > 0]
     new = sorted((n for n in notes if n.get("created", 0) >= since), key=lambda n: n["created"])
     closed = [n for n in notes if n.get("resolved") and n.get("resolved_at", 0) >= since]
     if period == "daily":
-        if not new:
+        if not new and not reported:
             return None
         shown, listed = new, "new"
     elif preview:
@@ -1012,7 +1140,7 @@ def report_data(notes, now, period, origin, label, preview=None):
     else:
         shown, listed = sorted(opened, key=lambda n: n.get("created", 0)), "open"
     return {"label": label, "period": period, "open": len(opened), "backlog": len(later),
-            "new": len(new), "resolved": len(closed), "listed": listed,
+            "waiting": len(waiting), "reported": len(reported), "new": len(new), "resolved": len(closed), "listed": listed,
             "rows": [preview_row(n, origin) for n in shown],
             "more": len(opened) - len(shown) if listed == "recent" else 0}
 
@@ -1024,12 +1152,13 @@ def build_report(notes, now, period, origin, label, preview=None, data=None):
     if data is None:
         return None
     lines = "\n".join(_line(row) for row in data["rows"])
+    flagged = f"Replies reported: {data['reported']} (feedback_batch.py reports)\n" if data["reported"] else ""
     if period == "daily":
         head = (f"New feedback in the last day: {data['new']}. Open in total: {data['open']}, "
-                f"backlog: {data['backlog']}.\n\n")
+                f"backlog: {data['backlog']}, Needs info: {data['waiting']}.\n{flagged}\n")
         return f"{label} feedback: {data['new']} new, {data['open']} open", head + lines
-    body = (f"Open in total: {data['open']}, backlog: {data['backlog']}\nCame in this week: {data['new']}\n"
-            f"Resolved this week: {data['resolved']}\n")
+    body = (f"Open in total: {data['open']}, backlog: {data['backlog']}, Needs info: {data['waiting']}\n"
+            f"Came in this week: {data['new']}\nResolved this week: {data['resolved']}\n{flagged}")
     if data["rows"]:
         title = "Open, most recently touched" if data["listed"] == "recent" else "Still open"
         body += f"\n{title}:\n" + lines

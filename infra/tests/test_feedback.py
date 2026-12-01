@@ -793,6 +793,216 @@ class FeedbackTest(unittest.TestCase):
                          (old, 0, 0, False, False))
         self.assertNotIn('replies', data)
 
+    # --- owner badge, needs info, reports ---------------------------------------------------
+
+    def quoted(self, nid):
+        return urllib.parse.quote(nid)
+
+    def test_admin_authors_are_tagged_and_the_tag_survives_masking(self):
+        mine = self.put(1, author=OTHER)
+        theirs = self.put(2)  # written by ADMIN
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', ADMIN, mine, 'from the owner', now=100)
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', OTHER, mine, 'from a player', now=200)
+        for steam in (OTHER, ADMIN):
+            notes = {n['id']: n for n in self.call(query='scope=site', steam=steam)[1]['notes']}
+            self.assertTrue(notes[theirs]['author_admin'])
+            self.assertNotIn('author_admin', notes[mine])
+            found = self.call(query='id=' + self.quoted(mine), steam=steam)[1]
+            self.assertNotIn('author_admin', found['notes'][0])
+            self.assertEqual([r.get('author_admin', False) for r in found['replies']], [True, False])
+        as_other = self.call(query='scope=site', steam=OTHER)[1]['notes']
+        self.assertNotIn(ADMIN, json.dumps(as_other))  # masked, yet still tagged
+        status, data = self.reply(mine, 'again', steam=ADMIN)
+        self.assertTrue(data['reply']['author_admin'])
+        status, data = self.reply(mine, 'plain', steam=OTHER)
+        self.assertNotIn('author_admin', data['reply'])
+        self.assertNotIn('author_admin', json.loads(self.stored(mine)['body']['S']))
+        made = self.note({'comment': 'owner note', 'path': '/'})
+        self.assertTrue(made['author_admin'])
+        self.assertNotIn('author_admin', json.loads(self.stored(made['id'])['body']['S']))
+
+    def waiting_note(self, i=1, **fields):
+        nid = self.put(i, author=OTHER, **fields)
+        feedback.ask(self.db, TABLE_NAME, 'gamma', ADMIN, nid, 'Which page was it?', now=500)
+        return nid
+
+    def body(self, nid):
+        return json.loads(self.stored(nid)['body']['S'])
+
+    def test_ask_posts_a_reply_marks_waiting_and_lights_the_authors_unread(self):
+        nid = self.put(1, author=OTHER)
+        feedback.follow(self.db, TABLE_NAME, 'gamma', OTHER, nid, seen=1)
+        posted = feedback.ask(self.db, TABLE_NAME, 'gamma', ADMIN, nid, ' Which page? ', now=500)
+        self.assertEqual((posted['comment'], posted['author']), ('Which page?', ADMIN))
+        self.assertEqual(self.body(nid)['waiting'], {'by': ADMIN, 'at': 500})
+        self.assertEqual(self.stored(nid)['st']['S'], 'open#' + nid)  # still open
+        self.assertEqual(self.unread(OTHER), [nid])
+        self.assertEqual(self.ids('status=open'), [nid])
+        self.assertEqual(self.ids('status=waiting'), [nid])
+        self.assertEqual(self.call(query='scope=site', steam=OTHER)[1]['notes'][0]['waiting'],
+                         {'by': 'p' + hmac.new(b'test-secret', ADMIN.encode(), hashlib.sha256).hexdigest()[:12],
+                          'at': 500})
+        self.assertEqual(len(feedback.replies(self.db, TABLE_NAME, 'gamma', nid)), 1)
+        self.assertEqual(self.stored(nid)['reply_count']['N'], '1')
+
+    def test_ask_off_needs_no_comment_and_a_resolved_note_cannot_be_asked(self):
+        nid = self.waiting_note()
+        self.assertIsNone(feedback.ask(self.db, TABLE_NAME, 'gamma', ADMIN, nid, None, on=False))
+        self.assertNotIn('waiting', self.body(nid))
+        self.assertEqual(len(feedback.replies(self.db, TABLE_NAME, 'gamma', nid)), 1)  # no extra reply
+        feedback.ask(self.db, TABLE_NAME, 'gamma', ADMIN, nid, None, on=False)  # already off: nothing happens
+        done = self.put(2, resolved=True)
+        with self.assertRaises(feedback.Refused):
+            feedback.ask(self.db, TABLE_NAME, 'gamma', ADMIN, done, 'Hello?')
+        self.assertEqual(feedback.replies(self.db, TABLE_NAME, 'gamma', done), [])
+        with self.assertRaises(feedback.Refused):
+            feedback.ask(self.db, TABLE_NAME, 'gamma', ADMIN, note_id(99), 'Hello?')
+
+    def test_the_authors_reply_resolve_and_backlog_clear_waiting(self):
+        nid = self.waiting_note(1)
+        self.reply(nid, 'someone else', steam=ADMIN)  # the owner's own follow-up does not clear it
+        self.assertIn('waiting', self.body(nid))
+        self.assertEqual(self.reply(nid, 'On the runs page')[0], 200)  # the author
+        self.assertNotIn('waiting', self.body(nid))
+        self.assertEqual(self.ids('status=waiting'), [])
+        stranger = self.waiting_note(2)
+        self.call({'action': 'plus', 'id': stranger, 'on': True}, steam=ADMIN)
+        self.assertIn('waiting', self.body(stranger))  # a +1 is not an answer
+        done = self.waiting_note(3)
+        self.call({'action': 'resolve', 'id': done, 'resolved': True, 'outcome': 'declined', 'close_note': 'x'})
+        self.assertNotIn('waiting', self.body(done))
+        later = self.waiting_note(4)
+        self.call({'action': 'backlog', 'id': later, 'on': True})
+        self.assertNotIn('waiting', self.body(later))
+        self.assertEqual(self.ids('status=waiting'), [stranger])
+        self.assertEqual(self.ids('status=open'), [stranger, nid])
+
+    def test_waiting_filter_on_site_page_and_mine(self):
+        a = self.waiting_note(1, category='bug')
+        b = self.waiting_note(2, category='feature', path='/b')
+        c = self.put(3, author=OTHER, category='bug')  # open, not waiting
+        d = self.waiting_note(4)
+        feedback.ask(self.db, TABLE_NAME, 'gamma', ADMIN, d, None, on=False)
+        self.assertEqual(sorted(self.ids('scope=site&status=waiting')), sorted([a, b]))
+        self.assertEqual(self.ids('scope=site&status=waiting&category=bug'), [a])
+        self.assertEqual(self.ids('scope=page&path=%2Fb&status=waiting'), [b])
+        self.assertEqual(self.ids('scope=page&path=%2Fa&status=waiting'), [a])
+        self.assertEqual(self.ids('scope=page&path=%2Fa&status=waiting&category=feature'), [])
+        self.assertEqual(sorted(self.ids('scope=mine&status=waiting', steam=OTHER)), sorted([a, b]))
+        self.assertEqual(sorted(self.ids('scope=mine&status=open', steam=OTHER)), sorted([a, b, d]))
+        with patch.object(feedback, 'PAGE_SIZE', 1):
+            self.assertEqual(self.every('scope=site&status=waiting'), [b, a])
+        self.assertNotIn(c, self.ids('scope=site&status=waiting'))
+
+    def reported(self, steam=OTHER, author=ADMIN, nid=None):
+        nid = nid or self.put(1)
+        rid = feedback.add_reply(self.db, TABLE_NAME, 'gamma', author, nid, 'rude', now=100)['id']
+        return nid, rid
+
+    def pending(self, nid):
+        return int(self.stored(nid).get('reports_pending', {}).get('N', '0'))
+
+    def test_report_once_per_player_and_counts_pending_per_reply(self):
+        nid, first = self.reported()
+        second = feedback.add_reply(self.db, TABLE_NAME, 'gamma', ADMIN, nid, 'also rude', now=200)['id']
+        third = '76561198000000003'
+        status, data = self.call({'action': 'report', 'reply': first}, steam=OTHER)
+        self.assertEqual(status, 200, data)
+        self.assertTrue(data['reply']['reported'])
+        self.assertNotIn('report_count', data['reply'])  # admin-only
+        self.assertNotIn('reports_open', data['reply'])
+        self.assertEqual(self.pending(nid), 1)
+        self.assertEqual(self.call({'action': 'report', 'reply': first}, steam=OTHER)[0], 200)  # a repeat
+        stored = json.loads(self.db.get_item(TableName=TABLE_NAME, Key={'env': {'S': 'gamma'}, 'sk': {'S': first}})
+                            ['Item']['body']['S'])
+        self.assertEqual((stored['report_count'], stored['reports_open']), (1, True))
+        self.assertEqual(self.pending(nid), 1)
+        row = {'env': {'S': 'gamma'}, 'sk': {'S': f'report#{first}#{OTHER}'}}
+        self.assertIn('at', self.db.get_item(TableName=TABLE_NAME, Key=row)['Item'])
+        feedback.report_reply(self.db, TABLE_NAME, 'gamma', third, first)  # another player, same reply
+        self.assertEqual(self.pending(nid), 1)  # the reply was already open
+        self.assertEqual(self.call({'action': 'report', 'reply': second}, steam=OTHER)[0], 200)
+        self.assertEqual(self.pending(nid), 2)
+        _, admin_view = self.call(query='id=' + self.quoted(nid))
+        counts = {r['id']: (r.get('report_count'), r.get('reports_open')) for r in admin_view['replies']}
+        self.assertEqual(counts, {first: (2, True), second: (1, True)})
+        self.assertEqual(admin_view['notes'][0]['reports_pending'], 2)
+        self.assertNotIn('reported', admin_view['replies'][0])  # the owner reported nothing
+        self.assertEqual(self.call(query='scope=site')[1]['notes'][0]['reports_pending'], 2)
+
+    def test_report_refusals_and_throttle(self):
+        nid, rid = self.reported(author=OTHER)
+        self.assertEqual(self.call({'action': 'report', 'reply': rid}, steam=OTHER)[0], 403)  # own reply
+        self.assertEqual(self.pending(nid), 0)
+        self.assertEqual(self.call({'action': 'report', 'reply': 'reply#nope'})[0], 400)
+        self.assertEqual(self.call({'action': 'report', 'reply': rid[:-8] + '00000000'})[0], 404)
+        self.assertEqual(self.call({'action': 'report', 'reply': rid, 'env': 'prod'})[0], 403)
+        with patch.object(feedback, 'RATE_WRITES', 2):
+            self.assertEqual(self.call({'action': 'report', 'reply': rid}, steam=ADMIN)[0], 200)
+            self.assertEqual(self.call({'action': 'report', 'reply': rid}, steam=ADMIN)[0], 429)
+
+    def test_reported_flag_is_per_caller_and_admin_fields_stay_hidden(self):
+        nid, rid = self.reported()
+        self.call({'action': 'report', 'reply': rid}, steam=OTHER)
+        bystander = '76561198000000003'
+        with patch.dict(os.environ, {'ALLOWED_STEAM_IDS': f'{ADMIN},{OTHER},{bystander}'}):
+            for steam, flagged in ((OTHER, True), (bystander, False)):
+                data = self.call(query='id=' + self.quoted(nid), steam=steam)[1]
+                reply, = data['replies']
+                self.assertEqual(reply.get('reported', False), flagged)
+                self.assertNotIn('report_count', reply)
+                self.assertNotIn('reports_open', reply)
+                self.assertNotIn('reports_pending', data['notes'][0])
+                self.assertNotIn('reports_pending', self.call(query='scope=site', steam=steam)[1]['notes'][0])
+        self.assertEqual(feedback.reported_by(self.db, TABLE_NAME, 'gamma', OTHER, [rid]), {rid})
+        self.assertEqual(feedback.reported_by(self.db, TABLE_NAME, 'gamma', OTHER, []), set())
+
+    def test_hide_and_clear_reports_lower_the_pending_count_once(self):
+        nid, first = self.reported()
+        second = feedback.add_reply(self.db, TABLE_NAME, 'gamma', ADMIN, nid, 'again', now=200)['id']
+        for rid in (first, second):
+            self.call({'action': 'report', 'reply': rid}, steam=OTHER)
+        self.assertEqual(self.pending(nid), 2)
+        status, data = self.call({'action': 'hide', 'reply': first, 'hidden': True})
+        self.assertEqual((status, data['reply']['reports_open']), (200, False))
+        self.assertEqual(self.pending(nid), 1)
+        self.call({'action': 'hide', 'reply': first, 'hidden': True})  # again: nothing to lower
+        self.call({'action': 'hide', 'reply': first, 'hidden': False})
+        self.assertEqual(self.pending(nid), 1)
+        row = feedback.clear_reports(self.db, TABLE_NAME, 'gamma', ADMIN, second)
+        self.assertFalse(row['reports_open'])
+        self.assertEqual(row['report_count'], 1)
+        self.assertEqual(self.pending(nid), 0)
+        feedback.clear_reports(self.db, TABLE_NAME, 'gamma', ADMIN, second)
+        self.assertEqual(self.pending(nid), 0)
+        # reporting again is still a no-op, so a cleared reply stays cleared
+        self.call({'action': 'report', 'reply': second}, steam=OTHER)
+        self.assertEqual(self.pending(nid), 0)
+        # a different player reopens it
+        feedback.report_reply(self.db, TABLE_NAME, 'gamma', '76561198000000003', second)
+        self.assertEqual(self.pending(nid), 1)
+
+    def test_digest_counts_waiting_and_reported_and_sends_daily_on_reports(self):
+        now, day = 1_800_000_000, 86400
+        def note(created, **extra):
+            return {'created': created, 'author': ADMIN, 'comment': 'c', 'path': '/p', 'resolved': False, **extra}
+        old = [note(now - 5 * day, waiting={'by': ADMIN, 'at': now - day}), note(now - 6 * day),
+               note(now - 7 * day, backlog={'at': now}, waiting={'by': ADMIN, 'at': 1})]
+        data = feedback.report_data(old, now, 'weekly', 'https://g.test', 'Gamma')
+        self.assertEqual((data['waiting'], data['reported']), (1, 0))
+        self.assertIsNone(feedback.report_data(old, now, 'daily', 'https://g.test', 'Gamma'))
+        flagged = old + [note(now - 9 * day, reports_pending=2), note(now - 9 * day, reports_pending=0)]
+        data = feedback.report_data(flagged, now, 'daily', 'https://g.test', 'Gamma')
+        self.assertEqual((data['new'], data['waiting'], data['reported'], data['rows']), (0, 1, 1, []))
+        _, body = feedback.build_report(flagged, now, 'daily', 'https://g.test', 'Gamma')
+        self.assertIn('Needs info: 1', body)
+        self.assertIn('Replies reported: 1 (feedback_batch.py reports)', body)
+        _, weekly = feedback.build_report(flagged, now, 'weekly', 'https://g.test', 'Gamma')
+        self.assertIn('backlog: 1, Needs info: 1', weekly)
+        self.assertIn('Replies reported: 1 (feedback_batch.py reports)', weekly)
+        _, quiet = feedback.build_report(old, now, 'weekly', 'https://g.test', 'Gamma')
+        self.assertNotIn('Replies reported', quiet)
+
 
 if __name__ == '__main__':
     unittest.main()
