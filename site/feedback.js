@@ -126,11 +126,12 @@
     .row-end .note-who{max-width:160px;margin:0}
     .row-end .pill.dev{margin:0}
     .row > article{padding:6px 12px 12px 26px;border-top:0}
+    .row .note-head,.row .pill.dup{display:none}  /* the summary already shows these */
     @media(max-width:600px){
       .row > summary{flex-wrap:wrap;gap:4px 8px}
       .row > summary::before{display:none}
       .row-pills{flex-wrap:wrap;white-space:normal}
-      .row-text{flex:1 1 0;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+      .row-text{flex:1 1 55%;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
       .row-end{flex:1 1 100%;flex-wrap:wrap;white-space:normal}
       .row-end .note-who{max-width:50%}
       .row > article{padding-left:8px}
@@ -575,11 +576,11 @@
     const openUrl=new URL(note.path,ORIGIN);openUrl.searchParams.set('feedback',note.id);
     if(openUrl.origin===new URL(ORIGIN).origin)place.href=openUrl.href;place.textContent='Open location';
     meta.className='note-meta';
-    if(note.unread){const fresh=document.createElement('span');fresh.className='pill new';fresh.textContent=TEXT.isNew;meta.append(fresh);}
-    meta.append(pill);
-    if(note.waiting&&stateOf(note)==='open'){const tag=document.createElement('span');tag.className='pill waiting';tag.textContent=TEXT.needsInfo;meta.append(tag);}
+    if(note.unread){const fresh=document.createElement('span');fresh.className='pill new dup';fresh.textContent=TEXT.isNew;meta.append(fresh);}
+    pill.classList.add('dup');meta.append(pill);
+    if(note.waiting&&stateOf(note)==='open'){const tag=document.createElement('span');tag.className='pill waiting dup';tag.textContent=TEXT.needsInfo;meta.append(tag);}
     if(note.env&&envs.length>1&&envFilter==='both'){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=ENV_NAMES[note.env]||note.env;meta.append(tag);}
-    if(note.category){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
+    if(note.category){const tag=document.createElement('span');tag.className='pill kind dup';tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
     meta.append(vote);
     if(note.source==='mod'){
       const tag=document.createElement('span');tag.className='pill kind';tag.textContent='Mod '+note.mod_version;
@@ -869,7 +870,8 @@
     if(note.unread) pills.append(add('pill new',TEXT.isNew));
     end.className='row-end';
     const who=add('note-who'+(nameOf(note)?'':' bare'),author(note)),dev=nameTag(note,who);
-    end.append(who,...(dev?[dev]:[]),add('row-votes','✓ '+(note.plus_count||0)));
+    end.append(who,...(dev?[dev]:[]));
+    if(note.plus_count) end.append(add('row-votes','✓ '+note.plus_count));
     if(note.reply_count) end.append(add('row-replies',replyLabel(note)));
     end.append(add('row-date',shortDate(sort==='activity'?lastActive(note):note.created)));
     summary.append(pills,add('row-text',note.comment.replace(/\s+/g,' ')),end);
@@ -1131,7 +1133,8 @@
       #controls #scope,#controls #filters,#controls #find{margin:0}
       #controls #filters{flex:3 1 380px}#controls #find{flex:2 1 320px}
       #notes{border-top:1px solid #2a2740}
-      #more-row{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+      #more-row{display:flex;flex:1 1 100%;flex-wrap:wrap;gap:8px;margin:0}#more-row[hidden]{display:none}
+      #more-row select{flex:0 1 220px;min-width:140px;background:#101316;color:#fff;border:1px solid #82735b;padding:6px 8px;border-radius:6px;font:inherit}
       #more{padding:6px 12px}
       #board-signed-out{padding:24px 0;text-align:center}
       #board-sign-in{background:#514635;border-color:#edc782;font-weight:700;padding:10px 16px}
