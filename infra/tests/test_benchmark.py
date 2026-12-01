@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lambda" / "inge
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import benchmark
+from handler import StoreConflict
 
 KEY = "raw/76561198000000001/20261101T000000Z-abcdefghijklmnop.ndjson.gz"
 RUN = {"start_time": 1, "map_point_history": [[]], "players": [{}]}
@@ -37,33 +38,30 @@ class UploadFights(unittest.TestCase):
             {"id": "76561198000000002", "character": "CHARACTER.DEFECT", "deck": [{"id": "CARD.A"}]},
             {"id": uploader, "character": "CHARACTER.SILENT", "deck": [{"id": "CARD.B"}, {"id": "CARD.C"}]},
         ], "map_point_history": [[], [], [boss]]}
-        facts = {}
-        with mock.patch.object(benchmark, "run_fights", return_value=[[{"each": [14, 3]}]]):
-            benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), {uploader: {1}}, KEY, facts)
-        self.assertEqual(facts[(uploader, 1)]["slot"], 1)
-        self.assertEqual(facts[(uploader, 1)]["char"], "CHARACTER.SILENT")
-        self.assertEqual(facts[(uploader, 1)]["deck"], 2)
-        self.assertTrue(facts[(uploader, 1)]["boss_no_damage"])
+        with mock.patch.object(benchmark, "run_fights", return_value=[[{"each": [14, 3], "build": (0, 106)}]]):
+            facts = benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), KEY)[1]["facts"]
+        self.assertEqual(facts["slot"], 1)
+        self.assertEqual(facts["char"], "CHARACTER.SILENT")
+        self.assertEqual(facts["deck"], 2)
+        self.assertTrue(facts["boss_no_damage"])
 
     def test_coop_unmatched_uploader_does_not_qualify_for_zero_boss_damage(self):
         uploader = "76561198000000001"
         boss = {"map_point_type": "boss", "player_stats": [{"damage_taken": 0}, {"damage_taken": 0}],
                 "rooms": [{"model_id": "ENCOUNTER.A"}]}
         raw = {**RUN, "win": True, "players": [{}, {}], "map_point_history": [[], [], [boss]]}
-        facts = {}
-        benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), {uploader: {1}}, KEY, facts)
-        self.assertFalse(facts[(uploader, 1)]["boss_no_damage"])
+        facts = benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), KEY)[1]["facts"]
+        self.assertFalse(facts["boss_no_damage"])
 
     def fights(self, body, key=KEY):
-        published = {"76561198000000001": {1}}
-        with mock.patch.object(benchmark, "run_fights", return_value=[["f"]]):
-            return benchmark.upload_fights(FakeStore({key: body}), published, key)
+        with mock.patch.object(benchmark, "run_fights", return_value=[[{"build": (0, 106)}]]):
+            return benchmark.upload_fights(FakeStore({key: body}), key)
 
     def test_long_run_is_read(self):
         # Prod's benchmark failed on 11-22 and 11-23 on mod runs over 4 MB.
         big = json.dumps({**RUN, "pad": "x" * (12 * 1024 * 1024)}).encode()
         self.assertEqual(self.fights(gz(big), KEY.replace(".ndjson", ".mod.ndjson")),
-                         {("76561198000000001", 1): ["f"]})
+                         {1: {"fights": [{"build": (0, 106)}]}})
 
     def test_bad_upload_is_skipped_and_logged(self):
         out = io.StringIO()
@@ -106,7 +104,7 @@ class Refresh(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(benchmark, "_get_store") as gs, \
                 mock.patch.object(benchmark, "published_starts", return_value={1}), \
-                mock.patch.object(benchmark, "upload_fights", side_effect=[None, {("a", 1): ["f"]}]), \
+                mock.patch.object(benchmark, "upload_fights", side_effect=[None, {1: {"fights": ["f"]}}]), \
                 mock.patch.object(benchmark, "table", return_value={}), \
                 mock.patch.object(benchmark, "cuts_of", return_value={}), \
                 mock.patch.object(benchmark, "rating_mix", return_value={}), \
@@ -123,7 +121,7 @@ class Refresh(unittest.TestCase):
         mix = {"CHARACTER.A": {"0": [1, 2, 3, 4]}}
         with mock.patch.object(benchmark, "_get_store") as gs, \
                 mock.patch.object(benchmark, "published_starts", return_value={1}), \
-                mock.patch.object(benchmark, "upload_fights", return_value={("a", 1): ["f"]}), \
+                mock.patch.object(benchmark, "upload_fights", return_value={1: {"fights": ["f"]}}), \
                 mock.patch.object(benchmark, "table", return_value={}), \
                 mock.patch.object(benchmark, "cuts_of", return_value={"run": 1}), \
                 mock.patch.object(benchmark, "rating_mix", return_value=mix), \
@@ -133,9 +131,8 @@ class Refresh(unittest.TestCase):
             store.get.return_value = None
             store.list.return_value = ["raw/76561198000000001/20261101T000000Z-aaaaaaaaaaaaaaaa.ndjson.gz"]
             benchmark.refresh({}, None)
-        key, body = store.put.call_args_list[0].args[:2]
-        self.assertEqual(key, benchmark.BENCHMARK_KEY)
-        self.assertEqual(benchmark._unpack(body)["ratings"], mix)
+        puts = {call.args[0]: call.args[1] for call in store.put.call_args_list}
+        self.assertEqual(benchmark._unpack(puts[benchmark.BENCHMARK_KEY])["ratings"], mix)
 
     def test_mod_pack_only_event_publishes_the_pack_and_skips_the_rest(self):
         benchmark_doc = {"encounters": {"e": 1}, "cuts": {}, "ratings": {}}
@@ -152,6 +149,223 @@ class Refresh(unittest.TestCase):
         fights.assert_not_called()
         store.list.assert_not_called()
         store.put.assert_not_called()
+
+
+class MemStore:
+    """A dict-backed store with etags and conditional puts, that records every get."""
+
+    def __init__(self, objects=None):
+        self.objects = dict(objects or {})
+        self.etags = {key: "e0" for key in self.objects}
+        self.gets = []
+        self.puts = []
+        self.fail_put = set()
+        self.log = []
+
+    def get(self, key):
+        self.gets.append(key)
+        return (self.objects[key], {}, self.etags[key]) if key in self.objects else None
+
+    def put(self, key, data, metadata, if_match):
+        if key in self.fail_put:
+            raise OSError("write refused")
+        if self.etags.get(key) != if_match:
+            raise StoreConflict()
+        self.puts.append(key)
+        self.objects[key] = data
+        self.etags[key] = f"e{len(self.puts)}"
+
+    def list(self, prefix):
+        return sorted(key for key in self.objects if key.startswith(prefix))
+
+    def raw_gets(self):
+        return [key for key in self.gets if key.startswith("raw/")]
+
+    def add(self, key, data):
+        self.objects[key] = data
+        self.etags[key] = "e0"
+
+
+PLAYER_A, PLAYER_B = "76561198000000001", "76561198000000002"
+NOW = 100 * 86400
+
+
+def raw_key(player, day, tag="a"):
+    return f"raw/{player}/202611{day:02d}T000000Z-{tag * 16}.ndjson.gz"
+
+
+def run_doc(start, taken=5, win=True, enc="ENCOUNTER.A"):
+    point = {"map_point_type": "monster", "player_stats": [{"damage_taken": taken}],
+             "rooms": [{"model_id": enc, "monster_ids": ["MONSTER.X"], "turns_taken": 3}]}
+    return {"start_time": start, "win": win, "build_id": "v0.106.1", "ascension": 1,
+            "players": [{"character": "CHARACTER.SILENT", "deck": [{"id": "CARD.A"}]}],
+            "map_point_history": [[point, point]]}
+
+
+def upload(*runs):
+    return gz(*(json.dumps(r).encode() for r in runs))
+
+
+def profile(player, starts):
+    return {benchmark.id_key(player): benchmark._pack({"slug": f"slug{player[-1]}"}),
+            benchmark.blob_key(f"slug{player[-1]}"): benchmark._pack({"name": f"Name{player[-1]}",
+                                                                      "months": {"2026-11": sorted(starts)}})}
+
+
+class IncrementalRefresh(unittest.TestCase):
+    """The upload cache: a night's refresh reads only what it hasn't read before, and its output
+    is the one a refresh with an empty cache would publish."""
+
+    def setUp(self):
+        for patcher in (mock.patch.object(benchmark.time, "time", return_value=NOW),
+                        mock.patch.object(benchmark.fight_demand, "monster_data", return_value={}),
+                        mock.patch.object(benchmark, "cuts_of", return_value={})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.a1, self.a2, self.b1 = NOW - 100, NOW - 200, NOW - 300
+        self.key_a1, self.key_a2, self.key_b1 = raw_key(PLAYER_A, 1), raw_key(PLAYER_A, 2), raw_key(PLAYER_B, 1)
+        self.store = MemStore({
+            self.key_a1: upload(run_doc(self.a1, taken=4), run_doc(self.a2, taken=9)),
+            self.key_a2: upload(run_doc(NOW - 150, taken=6)),
+            self.key_b1: upload(run_doc(self.b1, taken=2, enc="ENCOUNTER.B")),
+            **profile(PLAYER_A, [self.a1, self.a2, NOW - 150]), **profile(PLAYER_B, [self.b1])})
+
+    def refresh(self, store=None):
+        store = store or self.store
+        out = io.StringIO()
+        with mock.patch.object(benchmark, "_get_store", return_value=store), contextlib.redirect_stdout(out):
+            benchmark.refresh({}, None)
+        store.log = out.getvalue().splitlines()
+        return json.loads(store.log[-1])
+
+    def outputs(self, store):
+        return {key: store.objects[key] for key in (benchmark.BENCHMARK_KEY, benchmark.SHOWCASE_KEY)}
+
+    def cold(self):
+        """What a refresh with no cache publishes from the store's current objects."""
+        fresh = MemStore({k: v for k, v in self.store.objects.items() if k != benchmark.UPLOAD_CACHE_KEY})
+        self.refresh(fresh)
+        return self.outputs(fresh)
+
+    def cache(self):
+        return benchmark._unpack(self.store.objects[benchmark.UPLOAD_CACHE_KEY])
+
+    def test_second_refresh_reads_no_uploads_and_publishes_the_same(self):
+        first = self.refresh()
+        self.assertEqual((first["uploads_read"], first["uploads_cached"]), (3, 0))
+        published = self.outputs(self.store)
+        self.assertGreater(len(benchmark._unpack(published[benchmark.BENCHMARK_KEY])["encounters"]), 0)
+        self.assertTrue(benchmark._unpack(published[benchmark.SHOWCASE_KEY]))
+        self.store.gets.clear()
+        second = self.refresh()
+        self.assertEqual(self.store.raw_gets(), [])
+        self.assertEqual((second["uploads_read"], second["uploads_cached"]), (0, 3))
+        self.assertEqual(self.outputs(self.store), published)
+        self.assertEqual(published, self.cold())
+
+    def test_a_new_upload_is_the_only_one_read(self):
+        self.refresh()
+        new_key = raw_key(PLAYER_B, 3, "b")
+        self.store.add(new_key, upload(run_doc(NOW - 50, taken=7)))
+        self.store.objects.update(profile(PLAYER_B, [self.b1, NOW - 50]))
+        self.store.gets.clear()
+        self.refresh()
+        self.assertEqual(self.store.raw_gets(), [new_key])
+        self.assertEqual(self.outputs(self.store), self.cold())
+
+    def test_an_unpublished_run_drops_out_and_comes_back_without_a_read(self):
+        self.refresh()
+        with_run = self.outputs(self.store)
+        self.store.objects.update(profile(PLAYER_A, [self.a1, NOW - 150]))  # a2 unpublished
+        self.store.gets.clear()
+        self.refresh()
+        self.assertEqual(self.store.raw_gets(), [])
+        without_run = self.outputs(self.store)
+        self.assertNotEqual(without_run, with_run)
+        self.assertEqual(without_run, self.cold())
+        self.store.objects.update(profile(PLAYER_A, [self.a1, self.a2, NOW - 150]))
+        self.store.gets.clear()
+        self.refresh()
+        self.assertEqual(self.store.raw_gets(), [])
+        self.assertEqual(self.outputs(self.store), with_run)
+
+    def test_a_deleted_upload_drops_out_with_its_cache_entry(self):
+        self.refresh()
+        with_upload = self.outputs(self.store)
+        del self.store.objects[self.key_b1]
+        self.store.gets.clear()
+        result = self.refresh()
+        self.assertEqual(self.store.raw_gets(), [])
+        self.assertEqual(result["uploads_cached"], 2)
+        self.assertEqual(set(self.cache()["uploads"]), {self.key_a1, self.key_a2})
+        self.assertNotEqual(self.outputs(self.store), with_upload)
+        self.assertEqual(self.outputs(self.store), self.cold())
+
+    def test_another_version_or_a_corrupt_cache_is_read_in_full(self):
+        self.refresh()
+        good = self.outputs(self.store)
+        stale = {**self.cache(), "v": "something else"}
+        for bad in (benchmark._pack(stale), b"not a gzip", benchmark._pack({"v": benchmark.CACHE_VERSION}),
+                    benchmark._pack({"v": benchmark.CACHE_VERSION, "uploads": {self.key_a1: {"runs": 5}}})):
+            self.store.objects[benchmark.UPLOAD_CACHE_KEY] = bad
+            self.store.gets.clear()
+            result = self.refresh()
+            self.assertEqual(sorted(self.store.raw_gets()), sorted([self.key_a1, self.key_a2, self.key_b1]))
+            self.assertEqual(result["uploads_read"], 3)
+            self.assertEqual(self.outputs(self.store), good)
+            self.assertEqual(self.cache()["v"], benchmark.CACHE_VERSION)  # and the cache is rewritten
+
+    def test_an_unreadable_upload_is_cached_as_skipped(self):
+        bad_key = raw_key(PLAYER_A, 5, "c")
+        self.store.add(bad_key, b"not gzip")
+        first = self.refresh()
+        self.assertEqual(first["skipped_uploads"], 1)
+        self.assertIsNone(self.cache()["uploads"][bad_key])
+        self.store.gets.clear()
+        second = self.refresh()
+        self.assertEqual(self.store.raw_gets(), [])
+        self.assertEqual(second["skipped_uploads"], 1)
+        self.assertEqual(self.outputs(self.store), self.cold())
+
+    def test_the_newer_copy_of_a_run_wins_warm_as_it_does_cold(self):
+        older, newer = raw_key(PLAYER_A, 6, "d"), raw_key(PLAYER_A, 7, "e")
+        for key, taken in ((older, 20), (newer, 1)):
+            self.store.add(key, upload(run_doc(self.a1, taken=taken)))
+        cold = self.cold()
+        self.refresh()
+        self.assertEqual(self.outputs(self.store), cold)
+        self.store.gets.clear()
+        self.refresh()
+        self.assertEqual(self.store.raw_gets(), [])
+        self.assertEqual(self.outputs(self.store), cold)
+        del self.store.objects[newer]  # the older copy is the latest one left: a different benchmark
+        self.refresh()
+        self.assertNotEqual(self.outputs(self.store), cold)
+
+    def test_a_failed_cache_write_does_not_stop_the_refresh(self):
+        refused = MemStore(self.store.objects)
+        refused.fail_put.add(benchmark.UPLOAD_CACHE_KEY)
+        conflicted = MemStore(self.store.objects)
+        conflicted.add(benchmark.UPLOAD_CACHE_KEY, b"not a cache")
+        real_get = conflicted.get
+
+        def get(key):
+            got = real_get(key)
+            if key == benchmark.UPLOAD_CACHE_KEY:
+                conflicted.etags[key] = "replaced meanwhile"  # the etag we were handed is now stale
+            return got
+        conflicted.get = get
+        for store in (refused, conflicted):
+            self.refresh(store)
+            self.assertTrue(any("benchmark_cache_save_failed" in line for line in store.log))
+            self.assertIn(benchmark.BENCHMARK_KEY, store.objects)
+            self.assertIn(benchmark.SHOWCASE_KEY, store.objects)
+
+    def test_the_cache_version_comes_from_the_source_files(self):
+        self.assertRegex(benchmark.CACHE_VERSION, r"^[0-9a-f]{16}$")
+        with mock.patch.object(benchmark, "__file__", str(Path(__file__).with_name("no-such-file.py"))):
+            self.assertRegex(benchmark._code_version(), r"^[0-9a-f]{16}$")
+            self.assertNotEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
 
 
 if __name__ == "__main__":
