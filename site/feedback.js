@@ -153,6 +153,7 @@
     @media(max-width:600px){
       #panel,#panel.placed{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;width:auto!important;min-width:0;max-width:none;min-height:0;max-height:85dvh!important;resize:none;border-radius:14px 14px 0 0;padding:12px 14px calc(14px + env(safe-area-inset-bottom));overscroll-behavior:contain}
       header{cursor:default;touch-action:auto;margin-bottom:6px}h2::before{display:none}
+      #find input{flex:1 1 100%}
       #close{width:40px;height:40px}
       #tabs{margin-bottom:8px}#tabs button,#scope button{padding:9px 16px}
       #page-url{display:none}
