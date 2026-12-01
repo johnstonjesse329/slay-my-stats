@@ -762,8 +762,10 @@ class SlayMyStatsStack(Stack):
                 runtime=lambda_.Runtime.PYTHON_3_12,
                 handler="benchmark.refresh",
                 code=ingest_code,
-                timeout=Duration.minutes(5),
-                memory_size=512,
+                # A run with an empty cache (first deploy, or after a parsing change) reads every
+                # upload, which took over 5 minutes at 512 MB on 2026-12-01.
+                timeout=Duration.minutes(15),
+                memory_size=1024,
                 environment={"DATA_BUCKET": data_bucket.bucket_name},
             )
             benchmark_fn.add_to_role_policy(iam.PolicyStatement(
@@ -775,6 +777,7 @@ class SlayMyStatsStack(Stack):
             data_bucket.grant_read_write(benchmark_fn, "users/_fight-demand.json.gz")
             data_bucket.grant_read(benchmark_fn, "telemetry/*")  # the showcase's turn tabs
             data_bucket.grant_read_write(benchmark_fn, "users/_showcase.json.gz")
+            data_bucket.grant_read_write(benchmark_fn, "cache/benchmark-uploads.json.gz")  # parsed uploads
             data_bucket.grant_read_write(benchmark_fn, "mod/v1/*")  # the mod's snapshot
             scheduler.Schedule(
                 self, "BenchmarkSchedule",

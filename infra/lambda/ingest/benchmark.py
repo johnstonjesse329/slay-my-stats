@@ -1,22 +1,62 @@
 """Publish a daily fight benchmark, the home page showcase and the mod's snapshot from the
-production run uploads. Invoked with `{"only": "mod_pack"}` it republishes just the mod's snapshot."""
+production run uploads. Invoked with `{"only": "mod_pack"}` it republishes just the mod's snapshot.
+
+Reading and parsing the raw uploads is the part that grows with history, and a raw upload never
+changes (its key carries a timestamp and a random id). So the parsed result of each upload is kept
+in a private cache object, UPLOAD_CACHE_KEY, and a night's refresh reads only the uploads that are
+not in it yet:
+
+    {"v": <code version>, "uploads": {<raw key>: null | {"runs": {<start_time>: {"fights": [...],
+                                                                                "facts": {...}}}}}}
+
+`null` is an upload that can't be read (skipped, as before). An upload's entry holds every run in it
+that passes the shape checks, whoever has published it: which runs count is decided each night from
+the players' profiles, so a run unpublished later drops out and one published later returns without
+a re-read. `facts` (the showcase's) exist only for a winning run inside the showcase window when the
+upload was first read; the window only moves forward, so a run outside it never comes back in.
+The version is a hash of the sources that decide an entry (see _code_version), so a deploy that
+changes the parsing starts the next run from an empty cache."""
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
+import hashlib
 import json
+from pathlib import Path
 
 import time
 
+import run as run_module
 from run import local_player_index
 from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _pack, _unpack,
                      blob_key, id_key, iter_upload_lines, telemetry_key)
 import mod_pack
 import showcase
+from tools.power_curve import fight_demand
 from tools.power_curve.fight_demand import cuts_of, rating_mix, run_fights, table
 
 
 BENCHMARK_KEY = "users/_fight-demand.json.gz"
 SHOWCASE_KEY = "users/_showcase.json.gz"
+UPLOAD_CACHE_KEY = "cache/benchmark-uploads.json.gz"
+READ_WORKERS = 8
+
+
+def _code_version():
+    """A hash of the files whose logic decides a cached upload: this module, the fight parser, the
+    showcase facts (and the synergy table they read) and run.py. Each is found through its module's
+    `__file__`, so it is the file in the Lambda bundle; one that can't be read counts as empty
+    rather than breaking the import. power_data.json is not here: only `table` reads it, and
+    `run_fights` doesn't."""
+    h = hashlib.sha256(b"upload-cache-1")
+    for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE):
+        try:
+            h.update(Path(path).read_bytes())
+        except Exception:  # noqa: BLE001 -- a missing file must never stop the job
+            h.update(b"?")
+    return h.hexdigest()[:16]
+
+
+CACHE_VERSION = _code_version()
 
 
 def published_starts(store, steam_id):
@@ -39,14 +79,25 @@ def profile_name(store, steam_id):
     return profile and (_unpack(player[0])["slug"], _unpack(profile[0]).get("name") or "")
 
 
-def upload_fights(store, published, key, facts=None, showcase_since=0):
-    """Fights of one upload; None when the upload can't be read (logged, counted by refresh).
-    `facts`, when given, gets each run's showcase facts by run id."""
+def _restore(entry):
+    """A run's cache entry with the one tuple the fight code compares (a fight's `build`) back,
+    since JSON turns it into a list."""
+    for fight in entry["fights"]:
+        fight["build"] = tuple(fight["build"])
+    return entry
+
+
+def upload_fights(store, key, showcase_since=0):
+    """The runs of one upload, `{start_time: {"fights": [...], "facts": {...}}}`, or None when the
+    upload can't be read (logged, counted by refresh). Every run that passes the shape checks is
+    here whether or not it is published. `facts` is the run's showcase facts, only for a win
+    since `showcase_since`. The entries are passed through JSON and back, so a first read and a
+    later read from the cache give the benchmark identical values."""
     steam_id = RAW_KEY_RE.fullmatch(key)[1]
     body = store.get(key)
     if body is None:
         raise RuntimeError("An upload disappeared during the benchmark refresh")
-    fights = {}
+    runs = {}
     try:
         for line in iter_upload_lines(body[0]):
             try:
@@ -54,40 +105,73 @@ def upload_fights(store, published, key, facts=None, showcase_since=0):
             except (ValueError, RecursionError):
                 continue
             if (isinstance(raw, dict) and isinstance(raw.get("start_time"), int)
-                    and raw["start_time"] in published[steam_id]
                     and raw.get("map_point_history") and raw.get("players")):
-                run_id = (steam_id, raw["start_time"])
-                parsed = run_fights({run_id: raw})
-                fights[run_id] = parsed[0] if parsed else []
-                if facts is not None and raw.get("win") and raw["start_time"] >= showcase_since:
+                parsed = run_fights({(steam_id, raw["start_time"]): raw})
+                entry = runs.setdefault(raw["start_time"], {})
+                entry["fights"] = parsed[0] if parsed else []
+                if raw.get("win") and raw["start_time"] >= showcase_since:
                     multiplayer = len(raw["players"]) > 1
                     slot = local_player_index(raw, steam_id) if multiplayer else None
                     player = raw["players"][slot or 0]
-                    facts[run_id] = {"ts": raw["start_time"], "char": player.get("character"),
-                                     "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
-                                     "slot": slot,
-                                     "standard": raw.get("game_mode", "standard") == "standard"}
+                    facts = entry["facts"] = {
+                        "ts": raw["start_time"], "char": player.get("character"),
+                        "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
+                        "slot": slot,
+                        "standard": raw.get("game_mode", "standard") == "standard"}
                     # The normal co-op profile can fall back to seat 0 if the uploader ID
                     # is absent. A player-specific achievement requires a confirmed seat.
                     damage_slot = slot or 0
                     if multiplayer and _norm_steam_id(player.get("id")) != _norm_steam_id(steam_id):
                         damage_slot = None
-                    facts[run_id]["boss_no_damage"] = showcase.final_boss_no_damage(raw, damage_slot)
+                    facts["boss_no_damage"] = showcase.final_boss_no_damage(raw, damage_slot)
                     try:
-                        facts[run_id]["syn"] = showcase.deck_synergies(
+                        facts["syn"] = showcase.deck_synergies(
                             player.get("character"), player.get("deck"), player.get("relics"))
                     except Exception as e:  # noqa: BLE001 -- the names are extra; never cost the refresh
                         print(json.dumps({"showcase_synergy_failed": f"{type(e).__name__}: {e}"}))
     except IngestError as e:
         print(json.dumps({"benchmark_skipped_upload": key, "error": f"{e.code}: {e}"}))
         return None
-    return fights
+    return {int(start): _restore(entry) for start, entry in json.loads(json.dumps(runs)).items()}
+
+
+def load_upload_cache(store):
+    """(uploads, etag, usable): the cached `{raw key: runs or None}` and the cache object's etag.
+    A cache that is missing, unreadable or of another version is empty; `usable` is False for the
+    last two, so the refresh writes a fresh one even when it has nothing to read."""
+    got = store.get(UPLOAD_CACHE_KEY)
+    if got is None:
+        return {}, None, True
+    try:
+        doc = _unpack(got[0])
+        if doc["v"] != CACHE_VERSION:
+            return {}, got[2], False
+        uploads = {}
+        for key, upload in doc["uploads"].items():
+            uploads[key] = None if upload is None else {
+                int(start): _restore(entry) for start, entry in upload["runs"].items()}
+        return uploads, got[2], True
+    except Exception as e:  # noqa: BLE001 -- a bad cache is a cold start, never a failure
+        print(json.dumps({"benchmark_cache_unreadable": f"{type(e).__name__}: {e}"}))
+        return {}, got[2], False
+
+
+def save_upload_cache(store, uploads, etag):
+    """Write the cache. A failure (a StoreConflict included) is logged and the refresh goes on."""
+    try:
+        doc = {"v": CACHE_VERSION,
+               "uploads": {key: None if runs is None else {"runs": runs} for key, runs in uploads.items()}}
+        store.put(UPLOAD_CACHE_KEY, _pack(doc), {}, etag)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"benchmark_cache_save_failed": f"{type(e).__name__}: {e}"}))
 
 
 def refresh(event, context):
     """The daily refresh. The event `{"only": "mod_pack"}` skips the fights, the benchmark and the
     showcase and republishes only the mod's snapshot from the benchmark already saved at
-    BENCHMARK_KEY and the stored totals. Any other event does the full refresh."""
+    BENCHMARK_KEY and the stored totals. Any other event does the full refresh: it reads the
+    uploads of players with published runs that the upload cache (UPLOAD_CACHE_KEY) doesn't hold,
+    saves the cache, then builds the benchmark from the published runs of every cached upload."""
     store = _get_store()
     if isinstance(event, dict) and event.get("only") == "mod_pack":
         saved = store.get(BENCHMARK_KEY)
@@ -96,29 +180,38 @@ def refresh(event, context):
         publish_mod_pack(store, _unpack(saved[0]), time.time())
         return
     previous = store.get(BENCHMARK_KEY)
+    cache, cache_etag, cache_usable = load_upload_cache(store)
     keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
     by_run, facts = {}, {}
     skipped = 0
     showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
 
-    def read_upload(key):
-        upload_facts = {}
-        fights = upload_fights(store, published, key, facts=upload_facts, showcase_since=showcase_since)
-        return fights, upload_facts
-
-    # Read uploads concurrently, but apply them in key order so newer copies win.
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    # Read the uploads the cache lacks concurrently; they are applied below in key order so
+    # newer copies win.
+    with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
         players = sorted({RAW_KEY_RE.fullmatch(key)[1] for key in keys})
         published = dict(zip(players, pool.map(partial(published_starts, store), players)))
         active_keys = [key for key in keys if published[RAW_KEY_RE.fullmatch(key)[1]]]
-        for fights, upload_facts in pool.map(read_upload, active_keys):
-            if fights is None:
-                skipped += 1
-            else:
-                by_run.update(fights)
-                for run_id in fights.keys() - upload_facts.keys():
-                    facts.pop(run_id, None)
-                facts.update(upload_facts)
+        missing = [key for key in active_keys if key not in cache]
+        for key, runs in zip(missing, pool.map(partial(upload_fights, store, showcase_since=showcase_since), missing)):
+            cache[key] = runs
+    listed = set(keys)
+    kept = {key: runs for key, runs in cache.items() if key in listed}
+    if missing or len(kept) != len(cache) or not cache_usable:
+        save_upload_cache(store, kept, cache_etag)
+    for key in active_keys:
+        runs = kept[key]
+        if runs is None:
+            skipped += 1
+            continue
+        steam_id = RAW_KEY_RE.fullmatch(key)[1]
+        fights = {(steam_id, start): entry["fights"] for start, entry in runs.items() if start in published[steam_id]}
+        upload_facts = {(steam_id, start): entry["facts"] for start, entry in runs.items()
+                        if start in published[steam_id] and "facts" in entry}
+        by_run.update(fights)
+        for run_id in fights.keys() - upload_facts.keys():
+            facts.pop(run_id, None)
+        facts.update(upload_facts)
     runs = [fights for fights in by_run.values() if fights]
     encounters = table(runs)
     cuts = cuts_of(runs, encounters)
@@ -127,7 +220,8 @@ def refresh(event, context):
     publish_showcase(store, by_run, facts, benchmark, time.time())
     publish_mod_pack(store, benchmark, time.time())
     print(json.dumps({"benchmark_runs": len(runs), "encounters": len(encounters),
-                      "skipped_uploads": skipped}))
+                      "skipped_uploads": skipped, "uploads_read": len(missing),
+                      "uploads_cached": len(active_keys) - len(missing)}))
 
 
 def publish_mod_pack(store, benchmark, now):
@@ -144,25 +238,25 @@ def publish_mod_pack(store, benchmark, now):
 
 def publish_showcase(store, by_run, facts, benchmark, now):
     """The home page's showcase from the same runs. Best effort: a failure here is logged and
-    never costs the benchmark above."""
+    never costs the benchmark above. The profile names and the telemetry objects are fetched by a
+    pool of READ_WORKERS threads; the candidates keep the order of `by_run`."""
     try:
         since = now - showcase.WINDOW_DAYS * 86400
-        names, candidates = {}, []
-        for run_id, fights in by_run.items():
-            f = facts.get(run_id)
-            if not f or f["ts"] < since:
-                continue
-            steam_id = run_id[0]
-            if steam_id not in names:
-                names[steam_id] = profile_name(store, steam_id)
-            if not names[steam_id]:
-                continue
+        wanted = [(run_id, fights, facts[run_id]) for run_id, fights in by_run.items()
+                  if facts.get(run_id) and facts[run_id]["ts"] >= since]
+        with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
+            steam_ids = list(dict.fromkeys(run_id[0] for run_id, _, _ in wanted))
+            names = dict(zip(steam_ids, pool.map(partial(profile_name, store), steam_ids)))
+            named = [item for item in wanted if names[item[0][0]]]
+            telemetry = list(pool.map(lambda item: store.get(telemetry_key(item[0][0], item[2]["ts"])), named))
+        candidates = []
+        for (run_id, fights, f), got in zip(named, telemetry):
             slot = f["slot"]
-            c = {"slug": names[steam_id][0], "name": names[steam_id][1], "ts": f["ts"], "char": f["char"],
+            name = names[run_id[0]]
+            c = {"slug": name[0], "name": name[1], "ts": f["ts"], "char": f["char"],
                  "asc": f["asc"], "deck": f["deck"], "syn": f.get("syn"), "multiplayer": slot is not None,
                  "op": f["standard"] and showcase.is_op(fights, benchmark["encounters"], benchmark["cuts"], slot),
                  "boss_no_damage": f["boss_no_damage"]}
-            got = store.get(telemetry_key(steam_id, f["ts"]))
             if got:
                 c.update(showcase.turn_peaks(_unpack(got[0]), slot))
             candidates.append(c)
