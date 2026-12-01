@@ -137,6 +137,22 @@ class Refresh(unittest.TestCase):
         self.assertEqual(key, benchmark.BENCHMARK_KEY)
         self.assertEqual(benchmark._unpack(body)["ratings"], mix)
 
+    def test_mod_pack_only_event_publishes_the_pack_and_skips_the_rest(self):
+        benchmark_doc = {"encounters": {"e": 1}, "cuts": {}, "ratings": {}}
+        with mock.patch.object(benchmark, "_get_store") as gs, \
+                mock.patch.object(benchmark, "publish_mod_pack") as pack, \
+                mock.patch.object(benchmark, "publish_showcase") as show, \
+                mock.patch.object(benchmark, "upload_fights") as fights:
+            store = gs.return_value
+            store.get.return_value = (benchmark._pack(benchmark_doc), {}, "etag")
+            benchmark.refresh({"only": "mod_pack"}, None)
+        pack.assert_called_once()
+        self.assertEqual(pack.call_args.args[1], benchmark_doc)
+        show.assert_not_called()
+        fights.assert_not_called()
+        store.list.assert_not_called()
+        store.put.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
