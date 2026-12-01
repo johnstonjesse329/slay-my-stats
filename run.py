@@ -1015,6 +1015,90 @@ def _act_maps(data: dict) -> list[dict]:
     return out
 
 
+_HELP_CARD = re.compile(r"CARD\.[A-Z0-9_]{1,60}")
+HELP_SKIP = "SKIP"
+MAX_HELP = 300
+MAX_HELP_OPTIONS = 12
+
+
+def _help_coord(value):
+    """[row, col] as a pair of small ints, or None."""
+    if (isinstance(value, list) and len(value) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 60 for v in value)):
+        return [value[0], value[1]]
+    return None
+
+
+def _help_used(data: dict) -> list[dict]:
+    """
+    Each decision the player asked the mod's suggestions for (the hot sauce
+    bottle), from "slay_my_stats_mod"."help". Card picks and map moves are
+    separate kinds, so they can be counted apart. The mod sends one entry per
+    decision it showed a suggestion on, however many times the bottle was
+    clicked there:
+
+        {"kind": "card", "floor": 12, "options": ["CARD.A", {"id": "CARD.B", "upgrade": 1}],
+         "suggested": ["CARD.A"], "taken": "CARD.A"}
+        {"kind": "map", "floor": 12, "act": 0, "options": [[5, 2], [5, 4]],
+         "suggested": [[5, 4]], "taken": [5, 2]}
+
+    "options" is everything on offer, "suggested" the ones the mod marked and
+    "taken" what the player did. On a card screen "SKIP" may be suggested or
+    taken; it is never listed as an option. A map option is [row, col] on that
+    act's map ("maps" has the node types).
+
+    Each comes back in the same shape, card options always as {"id"} with
+    "upgrade" when above 0, plus "followed": whether what was taken was one of
+    the suggestions. "followed" is left off when nothing was suggested or the
+    choice isn't known (the run ended there). Anything that isn't this shape is
+    dropped, so a run with bad help data still parses.
+    """
+    reported = data.get("slay_my_stats_mod")
+    entries = reported.get("help") if isinstance(reported, dict) else None
+    if not isinstance(entries, list):
+        return []
+    out = []
+    for e in entries[:MAX_HELP]:
+        if not isinstance(e, dict) or e.get("kind") not in ("card", "map"):
+            continue
+        floor = e.get("floor")
+        if not (isinstance(floor, int) and not isinstance(floor, bool) and 0 <= floor <= 200):
+            continue
+        raw = e.get("options") if isinstance(e.get("options"), list) else []
+        suggested = e.get("suggested") if isinstance(e.get("suggested"), list) else []
+        taken = e.get("taken")
+        entry = {"kind": e["kind"], "floor": floor}
+        if e["kind"] == "card":
+            options = []
+            for o in raw[:MAX_HELP_OPTIONS]:
+                cid, up = (o.get("id"), o.get("upgrade")) if isinstance(o, dict) else (o, 0)
+                if not (isinstance(cid, str) and _HELP_CARD.fullmatch(cid)):
+                    continue
+                up = up if isinstance(up, int) and not isinstance(up, bool) and 0 < up <= 99 else 0
+                options.append({"id": cid, **({"upgrade": up} if up else {})})
+            allowed = [o["id"] for o in options] + [HELP_SKIP]
+        else:
+            act = e.get("act")
+            if not (isinstance(act, int) and not isinstance(act, bool) and 0 <= act <= 40):
+                continue
+            entry["act"] = act
+            options = [c for c in (_help_coord(o) for o in raw[:MAX_HELP_OPTIONS]) if c]
+            allowed = options
+            suggested = [_help_coord(s) for s in suggested]
+            taken = _help_coord(taken)
+        if not options:
+            continue
+        entry["options"] = options
+        entry["suggested"] = [s for i, s in enumerate(suggested)
+                              if s in allowed and s not in suggested[:i]]
+        if taken in allowed:
+            entry["taken"] = taken
+            if entry["suggested"]:
+                entry["followed"] = taken in entry["suggested"]
+        out.append(entry)
+    return out
+
+
 def party_seats(data: dict, players: list, local_idx: int) -> list:
     """Gameplay history by roster position. Missing seats never reuse another player's stats."""
     seats = [None] * len(players)
@@ -1230,6 +1314,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     mods = _loaded_mods(data)
     modifiers = _run_modifiers(data)
     maps = _act_maps(data)
+    help_used = _help_used(data)
 
     return {
         "char":          char,
@@ -1266,6 +1351,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **({"mods": mods} if mods else {}),
         **({"modifiers": modifiers} if modifiers else {}),
         **({"maps": maps} if maps else {}),
+        **({"help": help_used} if help_used else {}),
     }
 
 
@@ -1302,6 +1388,7 @@ _JS_MODULES = [
     "seeds.js",
     "run-detail.js",
     "run-records.js",
+    "run-help.js",
     "card-face.js",
     "whatif.js",
     "map-bg.js",
@@ -2082,6 +2169,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str]] | 
       <div id="detail-timeline" tabindex="-1"></div>
       <div id="detail-maps" tabindex="-1"></div>
       <div id="detail-records"></div>
+      <div id="detail-help"></div>
       <section id="detail-floor-charts" tabindex="-1" aria-label="Floor charts">
       <h2 id="detail-keep-heading">Keeping Up by Floor</h2>
       <div class="detail-floor-controls">

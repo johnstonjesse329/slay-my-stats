@@ -93,6 +93,8 @@ slay-my-stats/
 │   ├── page-nav.js          tabs and the shared filter bar
 │   ├── fight-tables.js      Overview page: per-boss and per-elite fight lanes
 │   ├── run-detail.js        Runs page
+│   ├── run-records.js       Runs page: Run records and win badges
+│   ├── run-help.js          Runs page: the suggestions a player asked the mod for (card picks and map moves, counted apart)
 │   ├── cards-page.js        Cards page (and the favorites tallies the Relics page shares)
 │   ├── relics-page.js       Relics page
 │   ├── events-page.js       Events page: each option taken at an event, how often, what it handed over;
@@ -465,6 +467,14 @@ own run file says nothing about mods. The parser keeps each mod's id, version an
 gameplay, cut down to plain characters, as `mods` on the run. The run's header shows a "Modded" tag on those runs, with the mod
 list on hover, and the shared filter bar has a Mods filter (All / Unmodded / Modded). A run uploaded from files has no such key, so a
 run without the tag isn't known to be unmodded.
+
+The same key can carry `help`: one entry for each card pick or map move where the player asked the mod
+for a suggestion (`{"kind": "card" or "map", "floor", "options", "suggested", "taken"}`, plus `act` on a map
+move). `options` is everything that was on offer, a card id (or `{"id", "upgrade"}`) on a card screen and `[row, col]`
+on the map; `suggested` is what the mod marked, and `SKIP` can be suggested or taken on a card screen. The parser keeps
+them as `help` on the run and adds `followed` when something was suggested and the choice is known. The run's page lists
+them under **Suggestions asked for**, with one count for card picks and one for map moves. It is a count of help asked
+for, not a score. The released mod does not send `help` yet.
 
 A Custom Run (the game's `game_mode` of `custom`) carries `modifiers`, the ids of its rule changes (Sealed Deck, Hoarder, ...), kept as plain ids. Its header shows a gold "Custom" tag listing them on hover, and the shared filter bar's Modes checkboxes (Standard, Daily, Blitz, Dread, Custom) have a Custom box, unticked by default like Blitz; a box shows only once you have a run in that mode, and the Players buttons (All / Solo / Multi) split by party size. Saved filters from before the split map onto the new pair. Dread is on by default beside Standard, and a Dread run shows the game's Dread gem in the run list's Asc column in place of "A10", and the run header spells it out with a Dread tag instead. In the Ascension filter and the per-ascension tables Dread is its own rung after A10 (the gem beside its checkbox), so A10 no longer includes Dread runs. Custom runs stay on their own page of the run list and out of every site-wide pool (the home-page totals and the fight-demand cuts), since their rules make them poor comparisons to normal games.
 
