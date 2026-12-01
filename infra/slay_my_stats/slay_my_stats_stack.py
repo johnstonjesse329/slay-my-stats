@@ -203,6 +203,17 @@ function handler(event) {
         for (var i = 0; i < 64; i++) diff |= signature.charCodeAt(i) ^ m[3].charCodeAt(i);
         valid = diff === 0;
     }
+    // Signed out, only a page is worth sending to sign-in. A file (/app.js, /wp-config.php) or
+    // a path part that starts with a dot (/.git/config, /.env, also sent as %%2e or %%252e) is
+    // a script or a scanner, and gets its answer here: redirecting it would send a whole burst
+    // on to the sign-in function, which shares the account's 10 concurrent runs with prod.
+    // Profile names under /u/ may hold a dot, so those always count as pages.
+    var uri = request.uri;
+    var file = /\\.[^\\/.]+$/.test(uri) && !/\\.html$/i.test(uri) && uri.indexOf('/u/') !== 0;
+    if (!valid && (file || /\\/(\\.|%%(25)*2e)/i.test(uri))) return {
+        statusCode: 404,
+        headers: { 'cache-control': { value: 'no-store' } }
+    };
     if (!valid) return {
         statusCode: 302,
         headers: {

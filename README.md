@@ -755,6 +755,10 @@ Set `"ownerSteamId"` to your own id from that list: only it can resolve, reopen 
 Keep this ignored configuration and generated CDK templates private: the signing key is deployed in the
 CloudFront function and login Lambda. Rotating it invalidates existing sessions.
 
+Signed out, only page addresses are redirected to sign-in. A request for a file (`/app.js`,
+`/wp-config.php`) or for anything under a dot-name (`/.git/config`, `/.env`) gets a 404 from
+CloudFront itself, so a scanner's burst never reaches the login Lambda.
+
 Visitors are redirected through Steam; a verified, allowed account receives a Secure, HttpOnly,
 host-only cookie valid for 12 hours. CloudFront checks its signature, expiry and current allowlist
 before serving pages, assets or profile data, including cached files. Upload endpoints independently
