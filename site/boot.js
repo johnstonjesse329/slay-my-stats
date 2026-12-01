@@ -848,6 +848,8 @@
     if (window.placeUploadPanel) window.placeUploadPanel();
     // What's new: reactions, requests, and the post a /whats-new/<id> link names (site/whats-new.js).
     if (name === "whats-new" && window.placeWhatsNew) window.placeWhatsNew(section, postId);
+    // Feedback: the board of every note (site/feedback.js).
+    if (name === "feedback" && window.placeFeedbackBoard) window.placeFeedbackBoard(section.querySelector("#feedback-board"));
   }
 
   // ---- Page views ------------------------------------------------------------

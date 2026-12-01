@@ -3,6 +3,7 @@
 import contextlib
 import io
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -127,6 +128,72 @@ class FeedbackBatchTest(unittest.TestCase):
             batch.backlog(["FB-1"], apply=True)
         self.assertNotIn("backlog", batch._load()["entries"][0].get("inbox_status", ""))
         db.assert_called_once()
+
+
+class ReplyCommandsTest(FeedbackBatchTest):
+    def setUp(self):
+        super().setUp()
+        entries = batch._load()
+        entries["entries"][1].update(id="note-2", author="9", comment="The chart is cut off on phones")
+        batch._save(entries)
+        (self.root / "cdk.context.json").write_text('{"ownerSteamId": "7656", "other": "x"}', encoding="utf-8")
+        self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(batch, "_db"))
+        self.fb = {name: self.enterContext(patch.object(batch.feedback, name, create=True))
+                   for name in ("add_reply", "hide_reply", "replies", "backfill_follows")}
+
+    def test_reply_dry_run_posts_nothing(self):
+        batch.reply("gamma", "FB-2", "Fixed, thanks")
+        self.fb["add_reply"].assert_not_called()
+        self.assertIn("The chart is cut off", self.out.getvalue())
+        self.assertIn("Fixed, thanks", self.out.getvalue())
+
+    def test_reply_apply_resolves_tag_and_acts_as_admin(self):
+        self.fb["add_reply"].return_value = {"id": "reply#note-2#0000000001-abcd1234"}
+        batch.reply("gamma", "FB-2", " Fixed ", apply=True)
+        args = self.fb["add_reply"].call_args.args
+        self.assertEqual(args[1:], (batch.TABLE, "gamma", "7656", "note-2", "Fixed"))
+
+    def test_reply_override_and_wrong_env_tag(self):
+        batch.reply("gamma", "FB-2", "x", apply=True, admin="42")
+        self.assertEqual(self.fb["add_reply"].call_args.args[3], "42")
+        with self.assertRaises(SystemExit):
+            batch.reply("gamma", "FB-1", "x")  # FB-1 is a prod note
+
+    def test_missing_admin_id_fails(self):
+        (self.root / "cdk.context.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            batch.reply("gamma", "FB-2", "x", apply=True)
+        (self.root / "cdk.context.json").unlink()
+        with self.assertRaises(SystemExit):
+            batch.hide("gamma", "reply#n#1-a")
+
+    def test_hide_dry_run_and_apply(self):
+        self.fb["hide_reply"].return_value = {"id": "r", "hidden": True}
+        batch.hide("prod", "r")
+        self.fb["hide_reply"].assert_not_called()
+        batch.hide("prod", "r", hidden=False, apply=True)
+        self.assertEqual(self.fb["hide_reply"].call_args.args[1:], (batch.TABLE, "prod", "7656", "r", False))
+
+    def test_replies_lists(self):
+        self.fb["replies"].return_value = [{"id": "r1", "author": "7656", "created": 0, "hidden": True, "comment": "hi"}]
+        batch.replies("gamma", "FB-2")
+        self.assertIn("hidden", self.out.getvalue())
+        self.assertEqual(self.fb["replies"].call_args.args[1:], (batch.TABLE, "gamma", "note-2"))
+
+    def test_follow_backfill_dry_run_vs_apply(self):
+        self.fb["backfill_follows"].return_value = {"notes": 3}
+        batch.follow_backfill("prod")
+        self.assertIs(self.fb["backfill_follows"].call_args.kwargs["apply"], False)
+        batch.follow_backfill("prod", apply=True)
+        self.assertIs(self.fb["backfill_follows"].call_args.kwargs["apply"], True)
+
+    def test_env_is_required_on_the_command_line(self):
+        for cmd in (["reply", "--id", "FB-2", "--text", "x"], ["hide", "--reply", "r"], ["follow-backfill"]):
+            result = subprocess.run([sys.executable, str(Path(batch.__file__)), *cmd],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--env", result.stderr)
 
 
 if __name__ == "__main__":
