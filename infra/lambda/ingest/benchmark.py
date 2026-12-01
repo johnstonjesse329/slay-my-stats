@@ -1,5 +1,5 @@
 """Publish a daily fight benchmark, the home page showcase and the mod's snapshot from the
-production run uploads."""
+production run uploads. Invoked with `{"only": "mod_pack"}` it republishes just the mod's snapshot."""
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -85,7 +85,16 @@ def upload_fights(store, published, key, facts=None, showcase_since=0):
 
 
 def refresh(event, context):
+    """The daily refresh. The event `{"only": "mod_pack"}` skips the fights, the benchmark and the
+    showcase and republishes only the mod's snapshot from the benchmark already saved at
+    BENCHMARK_KEY and the stored totals. Any other event does the full refresh."""
     store = _get_store()
+    if isinstance(event, dict) and event.get("only") == "mod_pack":
+        saved = store.get(BENCHMARK_KEY)
+        if saved is None:
+            raise RuntimeError("no saved benchmark to publish the mod pack from")
+        publish_mod_pack(store, _unpack(saved[0]), time.time())
+        return
     previous = store.get(BENCHMARK_KEY)
     keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
     by_run, facts = {}, {}
