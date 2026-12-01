@@ -772,7 +772,7 @@ everyone; signed out, it leads to the Steam sign-in, and its notes are `env=prod
 both stages' new notes, and on Mondays the weekly counts. Signed-in players can also read every note on the
 **Feedback** page (`/feedback`, in the site bar between About and What's new), switch between Everyone and Mine,
 and reply to a note (the admin can hide a reply, and any player can report one). The admin's notes and replies
-carry a **Dev** tag, and a note waiting on its author's answer is tagged **Needs info**. A count on the site bar's
+carry a **Maintainer** tag, and a note waiting on its author's answer is tagged **Needs info**. A count on the site bar's
 Feedback link and a red badge on the button show followed notes with new replies or a status change. See
 [docs/gamma-feedback.md](docs/gamma-feedback.md).
 

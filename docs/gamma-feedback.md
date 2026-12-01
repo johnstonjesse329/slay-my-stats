@@ -80,7 +80,7 @@ panel's X or Escape.
 - **Replies.** Any signed-in player can reply to a note (1 to 2000 characters, 20 replies an hour).
   Replies open under the note. The admin can hide one; everyone else then sees "Hidden by the admin".
   Each reply is its own item in the table; the note keeps `reply_count`, `activity` (when it last
-  changed) and `activity_by` (who). Notes and replies by an admin (`ADMIN_STEAM_IDS`) carry a **Dev**
+  changed) and `activity_by` (who). Notes and replies by an admin (`ADMIN_STEAM_IDS`) carry a **Maintainer**
   tag; the Lambda adds `author_admin` when it serves them, and it is never stored.
 - **Needs info.** The admin's `ask` command posts a question as a reply and sets `waiting` (`by`, `at`) on
   the note, which shows a **Needs info** tag and a status filter of its own. The note stays open. The author
