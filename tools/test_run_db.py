@@ -1,0 +1,129 @@
+"""run_db: the deck going into a fight and the strict `removed` flag, on two built runs.
+
+Run with infra/.venv/Scripts/python tools/test_run_db.py
+Reads no profile: the runs are made here (and written into a temp folder beside this file
+for the end-to-end build), so the floor convention is what is under test.
+"""
+import gzip
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+_SPEC = importlib.util.spec_from_file_location("run_db", Path(__file__).resolve().parent / "run_db.py")
+run_db = importlib.util.module_from_spec(_SPEC)
+sys.modules["run_db"] = run_db
+_SPEC.loader.exec_module(run_db)
+
+S, D = "CARD.STRIKE_IRONCLAD", "CARD.DEFEND_IRONCLAD"
+
+
+def node(floor, typ, enc="", act=1, **extra):
+    return {"act": act, "floor": floor, "type": typ, "enc": enc, "hpBefore": 50, "hpAfter": 40, "maxHp": 80,
+            "dmg": 10, "healed": 0, **extra}
+
+
+def run_one():
+    """Won solo run. Room 1 fight (Strike, Defend held). Card A taken in room 2 (added at 3).
+    Strike removed at the shop in room 3 (lost at 4, strict). Defend lost at 6 with no removal
+    entry (transformed). Elite in room 5 holds A, Defend (lost later), no Strike."""
+    tl = [node(0, "ancient", "EVENT.NEOW"), node(1, "monster", "ENCOUNTER.X"),
+          node(2, "monster", "ENCOUNTER.Y", cardPicked="CARD.A"),
+          node(3, "shop", "", cardsRemoved=[S]), node(4, "unknown", "EVENT.Z"),
+          node(5, "elite", "ENCOUNTER.E_ELITE"), node(6, "boss", "ENCOUNTER.B_BOSS")]
+    return {"char": "IRONCLAD", "asc": 9, "won": True, "ts": 1000, "mp": False, "mode": "standard", "seed": "S1",
+            "floor": 7, "fights": [{"enc": "ENCOUNTER.E_ELITE", "type": "elite", "won": True, "cards": 2, "turns": 3},
+                                   {"enc": "ENCOUNTER.B_BOSS", "type": "boss", "won": True, "cards": 2, "turns": 5}],
+            "timeline": tl,
+            "finalDeck": [{"id": S, "upgrade": 0}, {"id": "CARD.A", "upgrade": 1}],
+            "deckAdded": [1, 3],
+            "cardsLost": [[S, 1, 4], [D, 1, 6]]}
+
+
+def run_two():
+    """Lost multiplayer-free run with a removal entry that does not match (so not strict)."""
+    tl = [node(0, "ancient", "EVENT.NEOW"), node(1, "monster", "ENCOUNTER.X"),
+          node(2, "elite", "ENCOUNTER.E_ELITE", cardsRemoved=[D]), node(3, "monster", "ENCOUNTER.Y", hpAfter=0)]
+    return {"char": "SILENT", "asc": 0, "won": False, "ts": 2000, "mp": False, "mode": "standard", "seed": "S2",
+            "floor": 4, "fights": [{"enc": "ENCOUNTER.E_ELITE", "type": "elite", "won": False, "cards": 3}],
+            "timeline": tl,
+            "finalDeck": [{"id": S, "upgrade": 0}],
+            "deckAdded": [1],
+            "cardsLost": [[D, 1, 3], [D, 1, 3]]}
+
+
+class DeckAtFight(unittest.TestCase):
+    def test_deck_going_into_each_fight(self):
+        r = run_one()
+        # Elite in room 5: final deck cards added by 5 (Strike 1, A 3) + cards lost after 5 (Defend lost 6)
+        self.assertEqual(sorted(i for i, _ in run_db.deck_at(r["finalDeck"], r["deckAdded"], [tuple(x) for x in r["cardsLost"]], 5)),
+                         sorted([S, "CARD.A", D]))
+        # Room 3: Strike (lost 4, still held), Defend, final Strike, but A (added 3) counts as held
+        got = run_db.deck_at(r["finalDeck"], r["deckAdded"], [tuple(x) for x in r["cardsLost"]], 3)
+        self.assertEqual(sorted(i for i, _ in got), sorted([S, "CARD.A", S, D]))
+        # A card lost at 4 is gone by room 4
+        got = run_db.deck_at(r["finalDeck"], r["deckAdded"], [tuple(x) for x in r["cardsLost"]], 4)
+        self.assertEqual(sorted(i for i, _ in got), sorted([S, "CARD.A", D]))
+
+    def test_rows(self):
+        rows = run_db.parse_run("p", run_one())
+        deck = {(f, c): n for _, f, c, _u, n in rows["deck_at_fight"]}
+        self.assertEqual(deck[(5, S)], 1)
+        self.assertEqual(deck[(5, D)], 1)
+        self.assertEqual(deck[(5, "CARD.A")], 1)
+        self.assertEqual(sum(n for (f, _), n in deck.items() if f == 5), 3)
+        fights = {f[5]: f for f in rows["fights"]}
+        self.assertEqual(fights["ENCOUNTER.E_ELITE"][2], 5)  # floor
+        self.assertEqual(fights["ENCOUNTER.E_ELITE"][13], 3)  # deck_rebuilt
+        self.assertEqual(fights["ENCOUNTER.B_BOSS"][13], 2)  # Defend lost at 6 is gone at room 6
+
+
+class Removed(unittest.TestCase):
+    def test_strict_removal_matches_floor_plus_one(self):
+        r = run_one()
+        flags = run_db.mark_removed([tuple(x) for x in r["cardsLost"]], r["timeline"])
+        self.assertEqual(flags, [True, False])  # Strike removed in room 3 = lost at 4; Defend left otherwise
+        rows = run_db.parse_run("p", r)
+        self.assertEqual([x[5] for x in rows["cards_lost"]], [True, False])
+
+    def test_each_removal_entry_used_once(self):
+        r = run_two()
+        # one cardsRemoved [D] at room 2 (= lost at 3) covers only one of the two lost Defends
+        flags = run_db.mark_removed([tuple(x) for x in r["cardsLost"]], r["timeline"])
+        self.assertEqual(flags, [True, False])
+
+    def test_killed_by_and_solo_standard(self):
+        rows = run_db.parse_run("p", run_two())
+        run = rows["runs"][0]
+        self.assertEqual(run[0], "p-2000")
+        self.assertEqual(run[6], "A0-7")
+        self.assertTrue(run[14])  # solo_standard
+        self.assertEqual(run[26], "ENCOUNTER.Y")
+
+
+class Build(unittest.TestCase):
+    def test_end_to_end(self):
+        import duckdb
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [run_one(), run_two(), {"ts": "bad"}]}, fh)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic",
+                                                            "energy": 1, "vars": {"Damage": 6}}}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"),
+                                        "telemetry": "none", "db": str(db)}))
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select count(*) from runs").fetchone()[0], 2)
+            self.assertEqual(con.execute("select count(*) from cards_lost where removed").fetchone()[0], 2)
+            skipped = dict(con.execute("select key, value from meta where key like 'skipped%'").fetchall())
+            self.assertEqual(sum(int(v) for v in skipped.values()), 1)
+            self.assertEqual(con.execute("select damage from cards").fetchone()[0], 6)
+            con.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
