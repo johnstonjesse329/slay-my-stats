@@ -19,6 +19,8 @@
     signedOut: 'Sign in through Steam to read and reply.',
     openBoard: 'Open the feedback board',
     tooMany: "You've replied a lot this hour. Try again later.",
+    dev: 'Dev', needsInfo: 'Needs info', recentActivity: 'Recent activity',
+    report: 'Report', reported: 'Reported', reportedN: n => `Reported ×${n}`,
   };
   // The inbox markup, for the panel and for the board page (its own shadow root).
   function inboxHtml(board) {
@@ -26,8 +28,8 @@
       ? `<button id="scope-site" type="button" aria-pressed="true">${TEXT.everyone}</button><button id="scope-mine" type="button" aria-pressed="false">${TEXT.mine}</button>`
       : `<button id="scope-site" type="button" aria-pressed="true">Whole site</button><button id="scope-page" type="button" aria-pressed="false">This page</button>`;
     const controls = `<div id="scope" role="group" aria-label="Inbox scope">${scopes}</div>
-      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select><select id="filter-source" aria-label="Source"><option value="">Any source</option><option value="website">Website</option><option value="mod">In-game</option></select><select id="filter-env" aria-label="Environment" hidden></select></div>
-      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes"><select id="filter-author" aria-label="Author"><option value="">Anyone</option></select><select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option></select></div>`;
+      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select><select id="filter-source" aria-label="Source"><option value="">Any source</option><option value="website">Website</option><option value="mod">In-game</option></select><select id="filter-env" aria-label="Environment" hidden></select></div>
+      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes"><select id="filter-author" aria-label="Author"><option value="">Anyone</option></select><select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>`;
     return `<div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
       ${board ? `<div id="controls">${controls}</div>` : controls}
       <div id="notes"></div>
@@ -114,11 +116,13 @@
     .note-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:0 0 4px;font-size:12px;color:#bcb8b0}
     .note-who{min-width:0;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f4f0e7;font-weight:600}
     .note-who.bare{color:#8f8a80;font-weight:400}
+    .note-who.tagged{margin-right:0}
+    .note-head .pill.dev{flex:none;margin:0 auto 0 6px}
     .note-head time{flex:none;white-space:nowrap}
     .note-meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0;font-size:11px;color:#bcb8b0}
     .note-meta a{margin-left:auto}
     .pill{padding:1px 7px;border-radius:999px;font-weight:700;font-size:10px;letter-spacing:.03em;text-transform:uppercase}
-    .pill.open{background:#e0c468;color:#191c20}.pill.resolved{background:#3a3460;color:#c9c4d8}.pill.backlog{background:#2f4a5c;color:#d6e8f2}
+    .pill.open{background:#e0c468;color:#191c20}.pill.resolved{background:#3a3460;color:#c9c4d8}.pill.backlog{background:#2f4a5c;color:#d6e8f2}.pill.waiting{background:#5c3a2f;color:#f2dcd0}.pill.dev{background:#3d5a3a;color:#dcefd6}
     .fbid{font-weight:700;font-size:11px;color:#bcb8b0;letter-spacing:.03em;margin-right:6px}
     .note-url{display:block;margin:6px 0 8px;color:#8f8a80;font-size:11px;overflow-wrap:anywhere}
     .note-actions{display:flex;gap:10px;align-items:center}
@@ -149,6 +153,7 @@
     @media(max-width:600px){
       #panel,#panel.placed{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;width:auto!important;min-width:0;max-width:none;min-height:0;max-height:85dvh!important;resize:none;border-radius:14px 14px 0 0;padding:12px 14px calc(14px + env(safe-area-inset-bottom));overscroll-behavior:contain}
       header{cursor:default;touch-action:auto;margin-bottom:6px}h2::before{display:none}
+      #find input{flex:1 1 100%}
       #close{width:40px;height:40px}
       #tabs{margin-bottom:8px}#tabs button,#scope button{padding:9px 16px}
       #page-url{display:none}
@@ -452,7 +457,7 @@
   // One inbox per place it is shown: the panel, and the board page. Each owns its list, filters and open threads.
   function makeInbox(root, board) {
   const $ = id => root.getElementById(id);
-  let notes = [], scope = 'site', status = 'open', filterKind = '', filterSource = '', envFilter = '', nextCursor = null;
+  let notes = [], scope = 'site', status = board ? 'all' : 'open', filterKind = '', filterSource = '', envFilter = '', nextCursor = null;
   const say = text => { $('inbox-status').textContent = text; };
   // The environment picker appears only when this inbox can read more than its own notes.
   function syncEnvSelect() {
@@ -463,8 +468,21 @@
   }
   // Replies already fetched, which notes have theirs open, and what was typed but not sent.
   const replyCache = new Map(), openThreads = new Set(), replyDrafts = new Map(), threadLoads = new Map();
-  const matchesFilter = note => (status==='all'||stateOf(note)===status)&&(!filterKind||note.category===filterKind)&&(!filterSource||(note.source||'website')===filterSource);
+  const matchesStatus = note => status==='all'||(status==='waiting'?stateOf(note)==='open'&&!!note.waiting:stateOf(note)===status);
+  const matchesFilter = note => matchesStatus(note)&&(!filterKind||note.category===filterKind)&&(!filterSource||(note.source||'website')===filterSource);
+  const lastActive = note => Math.max(note.activity || 0, note.created || 0);
+  // A name tag after the author for the owner's notes and replies, when the server marks them author_admin.
+  function nameTag(item, who) {
+    if (!item.author_admin) return null;
+    const tag = document.createElement('span');tag.className = 'pill dev';tag.textContent = TEXT.dev;
+    who.classList.add('tagged');
+    return tag;
+  }
   function buckets(list) {
+    if (sort === 'activity') {
+      return [...list].sort((a,b)=>lastActive(b)-lastActive(a)||b.created-a.created||a.id.localeCompare(b.id))
+        .map(note=>({...bucketOf(note),key:'activity:'+note.id,notes:[note],open:Number(stateOf(note)==='open')}));
+    }
     if (sort === 'votes') {
       return [...list].sort((a,b)=>(b.plus_count||0)-(a.plus_count||0)||b.created-a.created||a.id.localeCompare(b.id))
         .map(note=>({...bucketOf(note),key:'vote:'+note.id,notes:[note],open:Number(stateOf(note)==='open')}));
@@ -525,12 +543,13 @@
     };
     vote.className='note-vote';vote.append(plus,count);
     if(fbId(note)){const id=document.createElement('span');id.className='fbid';id.textContent=fbId(note);head.append(id);}
-    head.append(who,time);
+    {const dev=nameTag(note,who);head.append(who,...(dev?[dev]:[]),time);}
     const openUrl=new URL(note.path,ORIGIN);openUrl.searchParams.set('feedback',note.id);
     if(openUrl.origin===new URL(ORIGIN).origin)place.href=openUrl.href;place.textContent='Open location';
     meta.className='note-meta';
     if(note.unread){const fresh=document.createElement('span');fresh.className='pill new';fresh.textContent=TEXT.isNew;meta.append(fresh);}
     meta.append(pill);
+    if(note.waiting&&stateOf(note)==='open'){const tag=document.createElement('span');tag.className='pill waiting';tag.textContent=TEXT.needsInfo;meta.append(tag);}
     if(note.env&&envs.length>1){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=ENV_NAMES[note.env]||note.env;meta.append(tag);}
     if(note.category){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
     meta.append(vote);
@@ -717,14 +736,18 @@
     row.className = 'reply' + (reply.hidden ? ' reply-hidden' : '');row.dataset.id = reply.id;
     head.className = 'note-head';who.className = 'note-who' + (nameOf(reply) ? '' : ' bare');who.textContent = author(reply);
     time.textContent = when(reply.created);
-    head.append(who, time);
+    const dev = nameTag(reply, who);
+    head.append(who, ...(dev ? [dev] : []), time);
     text.className = 'note-comment';
     text.textContent = reply.hidden && !admin ? TEXT.hidden : reply.comment;
     row.append(head, text);
     if (reply.hidden && admin) { const tag = document.createElement('span'); tag.className = 'pill kind'; tag.textContent = TEXT.hidden; head.append(tag); }
+    if (admin && reply.reports_open) { const tag = document.createElement('span'); tag.className = 'pill kind'; tag.textContent = TEXT.reportedN(reply.report_count || 1); head.append(tag); }
+    const actions = document.createElement('div');
+    actions.className = 'note-actions';
     if (admin && isHere(note)) {
-      const actions = document.createElement('div'), button = document.createElement('button');
-      actions.className = 'note-actions';button.type = 'button';button.textContent = reply.hidden ? TEXT.unhide : TEXT.hide;
+      const button = document.createElement('button');
+      button.type = 'button';button.textContent = reply.hidden ? TEXT.unhide : TEXT.hide;
       button.onclick = async () => {
         button.disabled = true;
         try {
@@ -733,8 +756,23 @@
           renderThread(note, thread);
         } catch (e) { say(e.message); button.disabled = false; }
       };
-      actions.append(button);row.append(actions);
+      actions.append(button);
     }
+    // Anyone signed in can report a reply that is not their own; once reported it stays Reported.
+    if (!admin && isHere(note) && me && String(reply.author) !== me && !reply.hidden) {
+      const flag = document.createElement('button');
+      flag.type = 'button';flag.className = 'report-reply';flag.textContent = reply.reported ? TEXT.reported : TEXT.report;flag.disabled = !!reply.reported;
+      flag.onclick = async () => {
+        flag.disabled = true;
+        try {
+          const {reply: updated} = await api({action: 'report', reply: reply.id, env: note.env || writeEnv});
+          replyCache.set(note.id, replyCache.get(note.id).map(item => item.id === reply.id ? {...item, ...updated, reported: true} : item));
+          renderThread(note, thread);
+        } catch (e) { say(e.message); flag.disabled = false; }
+      };
+      actions.append(flag);
+    }
+    if (actions.children.length) row.append(actions);
     return row;
   }
   function replyForm(note, thread) {
@@ -783,7 +821,7 @@
     for(const d of all) d.open=open;
   };
   // Search and author narrow the notes already loaded; Load more brings in older ones.
-  let query='',filterAuthor='',sort='newest';
+  let query='',filterAuthor='',sort=board?'activity':'newest';
   const closedGroups=new Set();  // the board starts with every group open
   const isOpen=key=>board?!closedGroups.has(key):expanded.has(key);
   const setOpen=(key,on)=>{if(board){if(on)closedGroups.delete(key);else closedGroups.add(key);}else if(on)expanded.add(key);else expanded.delete(key);};
@@ -840,7 +878,7 @@
       else if(!nextCursor) focusId=null;
     }
     const open=visible.filter(note=>stateOf(note)==='open').length,backlogged=visible.filter(note=>stateOf(note)==='backlog').length;
-    $('filter-status').value=status;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
+    $('filter-status').value=status;$('sort').value=sort;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
     $('summary').innerHTML=`<b>${visible.length}</b> note${visible.length===1?'':'s'}${nextCursor?'+':''}${visible.length<notes.length?` of ${notes.length} loaded`:''} · ${open} open${backlogged?` · ${backlogged} backlog`:''} · ${places} ${places===1?'place':'places'}`;
     $('load-more').hidden=!nextCursor;
