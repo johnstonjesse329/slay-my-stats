@@ -142,6 +142,8 @@ Partition key `env`, sort key `sk`.
 | --- | --- | --- | --- |
 | note | `gamma` / `prod` | the note id, `feedback/<9999999999-created>-<uuid>.json` | everything a note has today, `plus_count`, index keys below |
 | +1 | same as the note | `vote#<note id>#<steam id>` | `at` |
+| reply | same as the note | `reply#<note id>#<created>-<hex>` | `body` (JSON), hidden flags |
+| follow | same as the note | `follow#<steam id>#<note id>` | `at`, `seen` |
 | throttle | the stage's env | `rate#<steam id>#<UTC hour>` | `n`, `expires` |
 | FB-n counter | `counter` | `seq` | `value` |
 

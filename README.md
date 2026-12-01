@@ -126,7 +126,7 @@ slay-my-stats/
 │   ├── lambda/ingest/handler.py               the upload Lambdas (ingest, process, failure), the gamma Steam login and the feedback router
 │   ├── lambda/ingest/measured.py              per-floor energy and card numbers, read from a run's event log at upload
 │   ├── lambda/ingest/records.py               the run page's Run records (largest turn, hit, Block) and win badges, read at upload
-│   ├── lambda/ingest/feedback.py              the gamma feedback inbox (session check, notes, resolve)
+│   ├── lambda/ingest/feedback.py              the gamma feedback inbox (session check, notes, replies, resolve)
 │   ├── lambda/ingest/reactions.py             What's new reactions and who asked for a post, kept in the feedback table
 │   ├── lambda/ingest/views.py                 page views, counted from CloudFront's access logs for the morning digest
 │   ├── lambda/ingest/digest_html.py           the morning digest as an HTML email (tables), sent through SES
@@ -271,7 +271,7 @@ own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which
 | **Digest Lambda** + schedule | Python 3.12, 256 MB, 60 s timeout, one-month log retention. Production only. An EventBridge Scheduler cron at 8 AM America/Chicago invokes it; it can read `users/*` and `analytics/*`, write `analytics/views/*`, read the access-log bucket's `site/*`, send email through SES, publish to the alert SNS topic, write the adoption table and put metrics in the `slay-my-stats` namespace. | A daily summary of uploads, feedback and page views, reported for trends (see [Page views](#page-views)). |
 | **SES identities** | Production only. The domain, verified by DKIM records CDK adds to the hosted zone, and the alert email, verified once by a link SES sends to it (the account is in the SES sandbox, which can only send to verified addresses). | The digest goes out as HTML tables with a plain-text copy beside it. If SES refuses, the plain text goes through the alert SNS topic instead. A daily email stays well inside SES's free sends. |
 | **Adoption table** `slay-my-stats-adoption` | DynamoDB, provisioned at 1 read and 1 write (inside the always-free 25), deletion protection, **retained**. Production only. One row a day, keyed by date. | The day's player, run and feedback counts, kept for trends. The digest also sends six of them, plus the day's page views and visitors, as CloudWatch metrics for the dashboard; CloudWatch keeps those 15 months, the table keeps them for good. |
-| **Feedback table** `slay-my-stats-feedback` | DynamoDB, on-demand, point-in-time recovery, deletion protection, **retained**. Partition key `env` (`gamma`, `prod`), four indexes for the inbox's filters, TTL on the hourly throttle counters only. Its own stack, shared by both stages; IAM holds each Lambda to the `env` values it may read or write. | The feedback notes, their +1s and the FB-n counter, and the reactions on What's new posts (`react#`/`rcount#` items beside the notes, which every note query skips). One table so a note keeps its number and history wherever it is read from. |
+| **Feedback table** `slay-my-stats-feedback` | DynamoDB, on-demand, point-in-time recovery, deletion protection, **retained**. Partition key `env` (`gamma`, `prod`), four indexes for the inbox's filters, TTL on the hourly throttle counters only. Its own stack, shared by both stages; IAM holds each Lambda to the `env` values it may read or write. | The feedback notes, their +1s, replies (`reply#`) and who follows each note (`follow#`), the FB-n counter, and the reactions on What's new posts (`react#`/`rcount#` items beside the notes, which every note query skips). One table so a note keeps its number and history wherever it is read from. |
 | **SSM parameter** `/slay-my-stats/session-key` | SecureString, imported by name, production only; the ingest Lambda gets read and `kms:Decrypt`. | Signs the session cookie. Kept out of the template and the Lambda's settings, since anyone holding it could sign in as anyone. Rotating it signs everyone out. |
 | **SSM parameter** `/slay-my-stats/steam-api-key` | SecureString, imported by name; the process and mod Lambdas get read and `kms:Decrypt`. | Steam Web API key for display names, and for confirming a mod's Steam ticket. CloudFormation can't create a SecureString with a real value, so it's created with the AWS CLI. |
 | **Metric filters + alarms** `ModRequests`, `ModRefusals` | Production only. Counted from the mod Lambda's log lines marked `"via": "mod"`. Alarm at 30 requests in 5 minutes, or 10 refusals in 15; both notify the alert SNS topic. | A mod stuck sending in a loop, or someone poking at the mod path, emails you. A handful of requests a day is normal. |
@@ -291,6 +291,7 @@ scripts read).
 |------|---------------------|--------|---------|
 | `/u/*` | rewrite to `/index.html` | site bucket | optimized (`/index.html`'s cache entry) |
 | `/<page>`, `/<page>/` (one pair per `site/pages/` file) | rewrite to `/index.html` | site bucket | optimized |
+| `/feedback` (the feedback board, one of the pairs above) | rewrite to `/index.html` | site bucket | optimized |
 | `/whats-new/*` (a What's new post's own link) | rewrite to `/index.html` | site bucket | optimized |
 | `/users/*` | none | data bucket | **disabled**, so a profile shows an upload straight away |
 | `/mod/*` | none | data bucket | optimized, for as long as each file's `Cache-Control` says |
@@ -768,7 +769,10 @@ switches between This page and Whole site, groups notes into one bucket per page
 region, loads them 25 at a time, and offers search, an author filter, a +1 per person, resolve, reopen and a copy-ready report. Notes live
 in the feedback table as `env=gamma`, reached through `/auth/feedback`. Production shows the same button to
 everyone; signed out, it leads to the Steam sign-in, and its notes are `env=prod`. The 8 AM digest email carries
-both stages' new notes, and on Mondays the weekly counts. See [docs/gamma-feedback.md](docs/gamma-feedback.md).
+both stages' new notes, and on Mondays the weekly counts. Signed-in players can also read every note on the
+**Feedback** page (`/feedback`, in the site bar between About and What's new), switch between Everyone and Mine,
+and reply to a note (the admin can hide a reply). A count on the site bar's Feedback link and a red badge on the
+button show followed notes with new replies or a status change. See [docs/gamma-feedback.md](docs/gamma-feedback.md).
 
 ### Publishing gamma to production
 

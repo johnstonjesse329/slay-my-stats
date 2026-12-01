@@ -77,9 +77,21 @@ panel's X or Escape.
   muted tone), unless the panel already saw that person's name this session, in which
   case it keeps the name. Every note has the same fixed layout: author left and time
   right on the first line, then the status and type tags with **Open location**.
+- **Replies.** Any signed-in player can reply to a note (1 to 2000 characters, 20 replies an hour).
+  Replies open under the note. The admin can hide one; everyone else then sees "Hidden by the admin".
+  Each reply is its own item in the table; the note keeps `reply_count`, `activity` (when it last
+  changed) and `activity_by` (who).
+- **Unread.** Writing, replying to or +1'ing a note follows it. A count on the site bar's Feedback link
+  and a red badge on the Feedback button show followed notes that have a new reply or a status change
+  by someone else. Opening a note's replies marks it seen.
 - Opening a note from its link shows where it points but leaves the entry empty,
   so an existing note can't be sent a second time.
 - Notes load 25 at a time; **Load more** fetches the next page.
+
+**The Feedback page.** `/feedback` (`site/pages/feedback.html`, linked in the site bar between About
+and What's new) lists every note for signed-in players, with the same filters, search and +1, and an
+**Everyone** / **Mine** toggle (Mine is the notes you wrote, replied to or +1'd). Reading still needs
+Steam sign-in.
 
 The feedback table has point-in-time recovery (35 days) and deletion protection, and is
 retained if its stack is deleted. The notes from before the table (FB-2 to FB-27) were copied
@@ -108,6 +120,11 @@ allowlist, and checks Origin on writes. IAM lets the gamma auth Lambda read the
 gamma and prod partitions and write only gamma's (and the FB-n counter); prod's
 ingest Lambda reads and writes only prod's, and the production digest Lambda reads both. Notes do not include screenshots.
 
+Besides notes and +1s the table holds `reply#<note id>#<created>-<hex>` items (the reply body as JSON,
+hidden flags) and `follow#<steam id>#<note id>` items (`at`, `seen`), in the same `env` partition. The
+POST actions are `reply`, `hide` (admin only) and `seen`; GET takes `?unread=1`, `scope=mine`, and
+`?id=` returns that note's replies. No new AWS resources and no IAM change.
+
 Note ids sort newest first, so a page is one query: on the table for the whole site,
 or on an index for a status, a type or one page (`ByState`, `ByStateCategory`,
 `ByCategory`, `ByPage`). The cursor is the last key read, per environment when
@@ -121,6 +138,18 @@ infra/.venv/Scripts/python.exe build_site.py
 infra/.venv/Scripts/python.exe -m unittest infra.tests.test_feedback infra.tests.test_gamma_auth
 infra/.venv/Scripts/python.exe tools/test_feedback_browser.py
 ```
+
+Admin commands in `tools/feedback_batch.py`, each with `--env gamma|prod` (the admin id comes from
+`ownerSteamId` in `cdk.context.json`, or `--as`):
+
+```powershell
+infra/.venv/Scripts/python.exe tools/feedback_batch.py reply   --env gamma --id FB-12 --text "Thanks, fixed" --apply   # reply as the admin
+infra/.venv/Scripts/python.exe tools/feedback_batch.py replies --env gamma --id FB-12                            # list a note's replies
+infra/.venv/Scripts/python.exe tools/feedback_batch.py hide    --env gamma --reply "<reply id>" --apply          # hide a reply (--off shows it again)
+infra/.venv/Scripts/python.exe tools/feedback_batch.py follow-backfill --env gamma --apply                       # once per environment after deploy
+```
+
+`follow-backfill` makes each existing author and +1'er follow their notes, so Unread works on old ones.
 
 The browser test (set `FEEDBACK_TEST_DIST` to serve a copy of `dist/` instead of `dist/`) uses a mocked inbox, Chromium at 1920 x 1080, and WebKit with
 Playwright's iPhone 16 portrait and landscape presets. Screenshots are written

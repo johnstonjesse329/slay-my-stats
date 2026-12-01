@@ -17,6 +17,11 @@
     python tools/feedback_batch.py link --set FB-42=abc1234 --apply  # name the commit yourself
     python tools/feedback_batch.py backlog --id FB-42 --reason "..."  # dry run: put a note in the backlog
     python tools/feedback_batch.py backlog --id FB-42 --off --apply   # take it back out
+    python tools/feedback_batch.py reply --env gamma --id FB-42 --text "..."  # dry run; --apply posts as the admin
+    python tools/feedback_batch.py replies --env gamma --id FB-42             # list a note's replies
+    python tools/feedback_batch.py hide --env gamma --reply <reply id> [--off] [--apply]
+    python tools/feedback_batch.py follow-backfill --env prod [--apply]       # counts first, then write
+    (reply/hide act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
 
 Needs AWS credentials for intake and resolution. Pull defaults to Gamma for
 existing callers. It keeps triage fields when rerun and records each note's
@@ -40,6 +45,7 @@ import json
 import subprocess
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -425,6 +431,84 @@ def backlog(tags, reason="", on=True, apply=False):
     print(f"{changed} {'changed' if apply else 'would change (rerun with --apply)'}")
 
 
+def _admin_id(override=None):
+    """The acting admin's Steam id: --as, else `ownerSteamId` from cdk.context.json (only that key is read)."""
+    if override:
+        return override
+    path = ROOT / "cdk.context.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("ownerSteamId")
+    except (OSError, ValueError, AttributeError):
+        value = None
+    if not value:
+        sys.exit(f"No admin id: set ownerSteamId in {path.name} or pass --as <steam id>.")
+    return str(value)
+
+
+def _note_ref(ref, env):
+    """(note id, batch entry or None) for an FB-n / #n tag from the pulled batch, else a raw note id."""
+    entries = {tag(e): e for e in _load()["entries"] if _source(e) == env}
+    if ref in entries:
+        return entries[ref]["id"], entries[ref]
+    if ref.startswith(("FB-", "#")):
+        sys.exit(f"Unknown {env} report ID: {ref} (run pull --env {env} first)")
+    return ref, None
+
+
+def _reply_line(r):
+    created = r.get("created")
+    when = datetime.fromtimestamp(created, timezone.utc).strftime("%Y-%m-%d %H:%M") if created else "-"
+    return f"{r.get('id')}  {r.get('author')}  {when}  {'hidden' if r.get('hidden') else 'shown'}  {r.get('comment', '')}"
+
+
+def reply(env, ref, text, apply=False, admin=None):
+    """Post an admin reply on a note (dry run unless apply), through the Lambda's add_reply."""
+    note_id, entry = _note_ref(ref, env)
+    text = (text or "").strip()
+    if not text:
+        sys.exit("Give the reply --text.")
+    steam = _admin_id(admin)
+    print(f"{ref} [{env}] note: {(entry or {}).get('comment', '(not in the pulled batch)')[:120]}")
+    print(f"reply: {text}")
+    if not apply:
+        print("dry run: rerun with --apply to post")
+        return
+    try:
+        posted = feedback.add_reply(_db(), TABLE, env, steam, note_id, text)
+    except feedback.Refused as refused:
+        sys.exit(f"{ref} refused: {refused.message}")
+    print(f"posted {posted.get('id')}")
+
+
+def replies(env, ref):
+    note_id, _ = _note_ref(ref, env)
+    rows = feedback.replies(_db(), TABLE, env, note_id)
+    for r in rows:
+        print(_reply_line(r))
+    print(f"{len(rows)} replies")
+
+
+def hide(env, reply_id, hidden=True, apply=False, admin=None):
+    """Hide (or with hidden=False, show again) one reply; dry run unless apply."""
+    steam = _admin_id(admin)
+    print(f"{reply_id} [{env}] -> {'hidden' if hidden else 'shown'}")
+    if not apply:
+        print("dry run: rerun with --apply to change")
+        return
+    try:
+        row = feedback.hide_reply(_db(), TABLE, env, steam, reply_id, hidden)
+    except feedback.Refused as refused:
+        sys.exit(f"{reply_id} refused: {refused.message}")
+    print(_reply_line(row))
+
+
+def follow_backfill(env, apply=False):
+    counts = feedback.backfill_follows(_db(), TABLE, env, apply=apply)
+    for key, value in sorted(counts.items()):
+        print(f"{key}: {value}")
+    print("applied" if apply else "dry run: rerun with --apply to write")
+
+
 def evidence():
     """One row per entry: status, commit, what is now true, and its screenshot, as markdown."""
     print("# Feedback batch evidence (tl;dr)")
@@ -534,5 +618,28 @@ if __name__ == "__main__":
         parser.add_argument("--apply", action="store_true")
         options = parser.parse_args(sys.argv[2:])
         backlog(options.id, options.reason, not options.off, options.apply)
+    elif cmd in ("reply", "replies", "hide", "follow-backfill"):
+        parser = argparse.ArgumentParser(prog=f"feedback_batch.py {cmd}")
+        parser.add_argument("--env", choices=(ENV, "prod"), required=True)
+        if cmd in ("reply", "replies"):
+            parser.add_argument("--id", required=True, help="Note FB-n (from the pulled batch) or raw note id.")
+        if cmd == "reply":
+            parser.add_argument("--text", required=True)
+        if cmd == "hide":
+            parser.add_argument("--reply", required=True, help="Reply id (reply#<note>#<created>-<hex>).")
+            parser.add_argument("--off", action="store_true", help="Show the reply again.")
+        if cmd in ("reply", "hide"):
+            parser.add_argument("--as", dest="admin", help="Acting Steam id (default: ownerSteamId in cdk.context.json).")
+        if cmd != "replies":
+            parser.add_argument("--apply", action="store_true")
+        options = parser.parse_args(sys.argv[2:])
+        if cmd == "reply":
+            reply(options.env, options.id, options.text, options.apply, options.admin)
+        elif cmd == "replies":
+            replies(options.env, options.id)
+        elif cmd == "hide":
+            hide(options.env, options.reply, not options.off, options.apply, options.admin)
+        else:
+            follow_backfill(options.env, options.apply)
     else:
         sys.exit(__doc__)

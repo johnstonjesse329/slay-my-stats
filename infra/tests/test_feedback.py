@@ -608,6 +608,191 @@ class FeedbackTest(unittest.TestCase):
         self.assertTrue(subject.startswith('Uploads | Prod feedback, this week'))
         self.assertIn('\n\nGamma feedback, this week: 0 open, 0 in, 0 resolved\n---', body)
 
+    # --- replies, follows, unread --------------------------------------------------------
+
+    def reply(self, nid, comment='Thanks', steam=OTHER, **extra):
+        return self.call({'action': 'reply', 'id': nid, 'comment': comment, **extra}, steam=steam)
+
+    def aged(self, nid, steam):
+        """Back-date the follower's `seen`, so activity in the same second still counts as newer."""
+        feedback.follow(self.db, TABLE_NAME, 'gamma', steam, nid, seen=1)
+
+    def unread(self, steam):
+        status, data = self.call(query='unread=1', steam=steam)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data['unread'], len(data['ids']))
+        return data['ids']
+
+    def test_non_admin_can_reply_and_it_is_masked(self):
+        nid = self.put(1)
+        status, data = self.reply(nid, ' Same here ')
+        self.assertEqual(status, 200, data)
+        self.assertEqual((data['reply']['comment'], data['reply']['author'], data['note']['reply_count']),
+                         ('Same here', OTHER, 1))
+        self.assertRegex(data['reply']['id'], feedback.REPLY_ID)
+        self.assertGreater(data['note']['activity'], 0)
+        self.assertNotIn('activity_by', data['note'])
+        self.assertNotIn('_by', json.dumps(data))
+
+    def test_reply_length_and_missing_note(self):
+        nid = self.put(1)
+        self.assertEqual(self.reply(nid, '  ')[0], 400)
+        self.assertEqual(self.reply(nid, 'x' * 2001)[0], 400)
+        self.assertEqual(self.reply(nid, 'x' * 2000)[0], 200)
+        self.assertEqual(self.reply(note_id(99))[0], 404)
+        self.assertEqual(self.reply(nid, 'hi', env='prod')[0], 403)
+        self.assertEqual(self.call({'action': 'reply', 'id': nid, 'comment': 5}, steam=OTHER)[0], 400)
+        self.assertEqual(feedback.add_reply(self.db, TABLE_NAME, 'gamma', OTHER, nid, 'direct')['comment'], 'direct')
+
+    def test_reply_rate_limit(self):
+        nid = self.put(1)
+        with patch.object(feedback, 'RATE_REPLIES', 2):
+            self.assertEqual(self.reply(nid)[0], 200)
+            self.assertEqual(self.reply(nid)[0], 200)
+            self.assertEqual(self.reply(nid)[0], 429)
+            self.assertEqual(self.reply(nid, steam=ADMIN)[0], 200)  # per player
+
+    def test_hide_is_admin_only_and_blanks_the_comment_for_others(self):
+        nid = self.put(1)
+        rid = self.reply(nid, 'rude')[1]['reply']['id']
+        self.assertEqual(self.call({'action': 'hide', 'reply': rid, 'hidden': True}, steam=OTHER)[0], 403)
+        self.assertEqual(self.call({'action': 'hide', 'reply': 'reply#nope', 'hidden': True})[0], 400)
+        missing = rid[:-8] + '00000000'
+        self.assertEqual(self.call({'action': 'hide', 'reply': missing, 'hidden': True})[0], 404)
+        status, data = self.call({'action': 'hide', 'reply': rid, 'hidden': True})
+        self.assertEqual((status, data['reply']['hidden'], data['reply']['hidden_by']), (200, True, ADMIN))
+        _, as_other = self.call(query=f'id={urllib.parse.quote(nid)}', steam=OTHER)
+        hidden, = as_other['replies']
+        self.assertEqual((hidden['comment'], hidden['hidden'], hidden['id'], hidden['author']), ('', True, rid, OTHER))
+        self.assertNotIn(ADMIN, json.dumps(as_other['replies']))
+        _, as_admin = self.call(query=f'id={urllib.parse.quote(nid)}')
+        self.assertEqual(as_admin['replies'][0]['comment'], 'rude')
+        _, data = self.call({'action': 'hide', 'reply': rid, 'hidden': False})
+        self.assertNotIn('hidden', data['reply'])
+        self.assertEqual(self.call(query=f'id={urllib.parse.quote(nid)}', steam=OTHER)[1]['replies'][0]['comment'], 'rude')
+
+    def test_replies_come_oldest_first_with_the_note(self):
+        nid = self.put(1)
+        for i, now in enumerate((300, 100, 200)):
+            feedback.add_reply(self.db, TABLE_NAME, 'gamma', OTHER, nid, f'r{now}', now=now)
+        _, data = self.call(query=f'id={urllib.parse.quote(nid)}')
+        self.assertEqual([r['comment'] for r in data['replies']], ['r100', 'r200', 'r300'])
+        self.assertEqual(data['notes'][0]['reply_count'], 3)
+        self.assertEqual(feedback.replies(self.db, TABLE_NAME, 'gamma', nid)[0]['comment'], 'r100')
+        other = self.put(2)
+        self.assertEqual(feedback.replies(self.db, TABLE_NAME, 'gamma', other), [])
+        self.assertEqual(self.call(query=f'id={urllib.parse.quote(other)}')[1]['replies'], [])
+
+    def test_unread_after_someone_elses_reply_until_seen(self):
+        mine = self.note({'comment': 'mine', 'path': '/'}, steam=OTHER)['id']
+        self.assertEqual(self.unread(OTHER), [])
+        self.aged(mine, OTHER)
+        self.reply(mine, 'hello', steam=ADMIN)
+        self.assertEqual(self.unread(OTHER), [mine])
+        note = self.call(query='scope=site', steam=OTHER)[1]['notes'][0]
+        self.assertEqual((note['following'], note['unread']), (True, True))
+        self.assertEqual(self.unread(ADMIN), [])  # the replier's own reply
+        self.assertEqual(self.call(query='scope=site')[1]['notes'][0]['unread'], False)
+        status, data = self.call({'action': 'seen', 'id': mine}, steam=OTHER)
+        self.assertEqual((status, data['note']['unread']), (200, False))
+        self.assertEqual(self.unread(OTHER), [])
+        self.assertEqual(self.call({'action': 'seen', 'id': note_id(77)}, steam=OTHER)[0], 404)
+
+    def test_seen_does_nothing_for_a_non_follower(self):
+        nid = self.put(1)
+        self.assertEqual(self.call({'action': 'seen', 'id': nid}, steam=OTHER)[0], 200)
+        self.assertNotIn('Item', self.db.get_item(TableName=TABLE_NAME, Key=feedback.follow_key('gamma', OTHER, nid)))
+        self.assertFalse(self.call(query='scope=site', steam=OTHER)[1]['notes'][0]['following'])
+
+    def test_resolve_and_backlog_make_the_authors_note_unread(self):
+        mine = self.note({'comment': 'mine', 'path': '/'}, steam=OTHER)['id']
+        self.assertEqual(self.unread(OTHER), [])
+        self.aged(mine, OTHER)
+        status, _ = self.call({'action': 'backlog', 'id': mine, 'on': True})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.unread(OTHER), [mine])
+        self.call({'action': 'seen', 'id': mine}, steam=OTHER)
+        self.assertEqual(self.unread(OTHER), [])
+        self.aged(mine, OTHER)
+        self.call({'action': 'resolve', 'id': mine, 'resolved': True, 'outcome': 'done', 'close_note': 'fixed'})
+        self.assertEqual(self.unread(OTHER), [mine])
+        self.call({'action': 'seen', 'id': mine}, steam=OTHER)
+        self.aged(mine, OTHER)
+        self.call({'action': 'resolve', 'id': mine, 'resolved': False})
+        self.assertEqual(self.unread(OTHER), [mine])
+        # an edit by the author is not activity
+        self.call({'action': 'seen', 'id': mine}, steam=OTHER)
+        self.call({'action': 'edit', 'id': mine, 'comment': 'changed'}, steam=OTHER)
+        self.assertEqual(self.unread(OTHER), [])
+
+    def test_follow_on_create_and_plus(self):
+        mine = self.note({'comment': 'mine', 'path': '/'}, steam=OTHER)['id']
+        follow = self.db.get_item(TableName=TABLE_NAME, Key=feedback.follow_key('gamma', OTHER, mine))['Item']
+        self.assertEqual(follow['seen'], follow['at'])
+        self.call({'action': 'plus', 'id': mine, 'on': True})
+        self.assertIn('Item', self.db.get_item(TableName=TABLE_NAME, Key=feedback.follow_key('gamma', ADMIN, mine)))
+        self.call({'action': 'plus', 'id': mine, 'on': False})  # off leaves it
+        self.assertTrue(self.call(query='scope=site')[1]['notes'][0]['following'])
+        # a +1 keeps an existing seen
+        feedback.follow(self.db, TABLE_NAME, 'gamma', ADMIN, mine, seen=5)
+        self.call({'action': 'plus', 'id': mine, 'on': True})
+        key = feedback.follow_key('gamma', ADMIN, mine)
+        self.assertEqual(self.db.get_item(TableName=TABLE_NAME, Key=key)['Item']['seen']['N'], '5')
+        self.assertEqual(self.call(query='scope=site')[1]['notes'][0]['reply_count'], 0)
+
+    def test_mod_note_has_a_follow_row(self):
+        body = {'steamId': OTHER, 'ticket': 't', 'comment': 'from the game', 'modVersion': 'v1'}
+        event = self.event(body)
+        event.update(rawPath='/mod/feedback', cookies=[])
+        with patch.dict(os.environ, {'ENTRY': 'mod', 'FEEDBACK_ORIGIN': 'https://gamma.test'}), \
+                patch.object(handler, 'verify_ticket', return_value=OTHER):
+            self.assertEqual(handler.lambda_handler(event, None)['statusCode'], 200)
+        nid = self.ids('scope=site')[0]
+        self.assertIn('Item', self.db.get_item(TableName=TABLE_NAME, Key=feedback.follow_key('gamma', OTHER, nid)))
+
+    def test_scope_mine_lists_followed_notes_by_activity(self):
+        a, b, c = self.put(1), self.put(2), self.put(3, category='bug')
+        for nid in (a, b, c):
+            feedback.follow(self.db, TABLE_NAME, 'gamma', OTHER, nid, now=1)
+        self.put(4)  # not followed
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', ADMIN, a, 'ping')  # a is now the freshest
+        status, data = self.call(query='scope=mine', steam=OTHER)
+        self.assertEqual((status, data['next']), (200, None))
+        self.assertEqual([n['id'] for n in data['notes']], [a, c, b])
+        self.assertTrue(data['notes'][0]['unread'])
+        self.assertEqual(self.ids('scope=mine&category=bug', steam=OTHER), [c])
+        self.assertEqual(self.ids('scope=mine&status=resolved', steam=OTHER), [])
+        self.assertEqual(self.ids('scope=mine', steam=ADMIN), [a])  # the replier follows what they replied to
+        self.assertEqual(self.call(query='scope=mine&env=prod', steam=OTHER)[1]['notes'], [])
+
+    def test_backfill_follows_dry_run_then_apply(self):
+        a, b = self.put(1), self.put(2, author=OTHER)
+        self.db.put_item(TableName=TABLE_NAME, Item=feedback.vote_item('gamma', a, OTHER, 5))
+        feedback.follow(self.db, TABLE_NAME, 'gamma', ADMIN, a, seen=1)  # already there
+        dry = feedback.backfill_follows(self.db, TABLE_NAME, 'gamma')
+        self.assertEqual(dry, {'notes': 2, 'wanted': 3, 'existing': 1, 'missing': 2, 'created': 0})
+        self.assertEqual(self.unread(OTHER), [])
+        self.assertNotIn('Item', self.db.get_item(TableName=TABLE_NAME, Key=feedback.follow_key('gamma', OTHER, b)))
+        done = feedback.backfill_follows(self.db, TABLE_NAME, 'gamma', apply=True)
+        self.assertEqual((done['missing'], done['created']), (2, 2))
+        self.assertEqual(self.db.get_item(TableName=TABLE_NAME, Key=feedback.follow_key('gamma', ADMIN, a))
+                         ['Item']['seen']['N'], '1')  # not overwritten
+        self.assertEqual(feedback.backfill_follows(self.db, TABLE_NAME, 'gamma', apply=True)['missing'], 0)
+        self.assertEqual(sorted(self.ids('scope=mine', steam=OTHER)), sorted([a, b]))
+
+    def test_old_notes_list_unchanged_and_new_rows_stay_out_of_lists(self):
+        nid = self.put(1)
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', OTHER, nid, 'hi')
+        status, data = self.call(query='scope=site')
+        self.assertEqual([n['id'] for n in data['notes']], [nid])
+        self.assertEqual(self.ids('status=open'), [nid])
+        self.assertEqual(len(feedback.all_notes(self.db, TABLE_NAME, 'gamma')), 1)
+        old = self.put(2)
+        note, = [n for n in self.call(query='scope=site')[1]['notes'] if n['id'] == old]
+        self.assertEqual((note['id'], note['reply_count'], note['activity'], note['following'], note['unread']),
+                         (old, 0, 0, False, False))
+        self.assertNotIn('replies', data)
+
 
 if __name__ == '__main__':
     unittest.main()
