@@ -1,13 +1,41 @@
 // Feedback on every page. One panel with two views: write a note, or review the
-// inbox. The launcher carries how many notes are open on the page you are on.
+// inbox. The launcher carries how many notes are open on the page you are on, and a
+// separate badge says how many notes and replies you have not read. The same inbox also
+// fills the Feedback page (placeFeedbackBoard), with every note site-wide, an Everyone / Mine
+// toggle, replies on each note and an unread count in the site bar.
 // Signed out (prod; gamma's gate always has a session), it leads to the Steam sign-in.
 (() => {
   const host = document.createElement('div');
   host.id = 'gamma-feedback';
   document.body.append(host);
   const root = host.attachShadow({mode: 'open'});
-  root.innerHTML = `<style>
-    :host{font:14px/1.45 system-ui;color:#f4f0e7;position:fixed;bottom:16px;right:48px;z-index:2147483646;display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+  // Every visible string of replies, the board and unread counts, in one place. DRAFT wording: the
+  // owner approves it. (The site bar's "Feedback" label is the nav comment in site/pages/feedback.html.)
+  const TEXT = {
+    everyone: 'Everyone', mine: 'Mine',
+    oneReply: '1 reply', manyReplies: n => `${n} replies`, reply: 'Reply',
+    placeholder: 'Write a reply', send: 'Send', isNew: 'New',
+    hidden: 'Hidden by the admin', hide: 'Hide', unhide: 'Unhide',
+    signedOut: 'Sign in through Steam to read and reply.',
+    openBoard: 'Open the feedback board',
+    tooMany: "You've replied a lot this hour. Try again later.",
+  };
+  // The inbox markup, for the panel and for the board page (its own shadow root).
+  function inboxHtml(board) {
+    const scopes = board
+      ? `<button id="scope-site" type="button" aria-pressed="true">${TEXT.everyone}</button><button id="scope-mine" type="button" aria-pressed="false">${TEXT.mine}</button>`
+      : `<button id="scope-site" type="button" aria-pressed="true">Whole site</button><button id="scope-page" type="button" aria-pressed="false">This page</button>`;
+    const controls = `<div id="scope" role="group" aria-label="Inbox scope">${scopes}</div>
+      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select><select id="filter-source" aria-label="Source"><option value="">Any source</option><option value="website">Website</option><option value="mod">In-game</option></select><select id="filter-env" aria-label="Environment" hidden></select></div>
+      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes"><select id="filter-author" aria-label="Author"><option value="">Anyone</option></select><select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option></select></div>`;
+    return `<div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
+      ${board ? `<div id="controls">${controls}</div>` : controls}
+      <div id="notes"></div>
+      <button id="load-more" type="button" hidden>Load the next 25</button>
+      <p id="inbox-status" role="status"></p>
+      <div id="inbox-foot"><button id="copy" type="button">Copy all notes</button>${board ? '' : `<a href="/feedback">${TEXT.openBoard}</a>`}<button id="refresh" type="button">Refresh</button></div>`;
+  }
+  const STYLE = `
     *{box-sizing:border-box}button,textarea,a{font:inherit;touch-action:manipulation}
     button{background:#302d27;color:#fff;border:1px solid #82735b;border-radius:6px;padding:9px 12px;cursor:pointer}
     button:hover{background:#514635}button:disabled{opacity:.5}a{color:#edc782}
@@ -117,9 +145,8 @@
     [hidden]{display:none!important}
     #hint{display:grid;justify-items:start;gap:8px;background:#191c20;padding:12px;max-width:min(320px,calc(100vw - 24px));border:1px solid #edc782;border-radius:8px;order:0}
     #cancel{min-height:40px;justify-self:end}
-    @media(max-height:520px){:host{bottom:8px;right:44px}#panel{max-height:calc(100dvh - 16px);width:460px}textarea{min-height:64px}}
+    @media(max-height:520px){#panel{max-height:calc(100dvh - 16px);width:460px}textarea{min-height:64px}}
     @media(max-width:600px){
-      :host{left:0;right:0;bottom:0;padding:0 12px calc(12px + env(safe-area-inset-bottom));align-items:flex-end}
       #panel,#panel.placed{position:fixed!important;left:0!important;right:0!important;top:auto!important;bottom:0!important;width:auto!important;min-width:0;max-width:none;min-height:0;max-height:85dvh!important;resize:none;border-radius:14px 14px 0 0;padding:12px 14px calc(14px + env(safe-area-inset-bottom));overscroll-behavior:contain}
       header{cursor:default;touch-action:auto;margin-bottom:6px}h2::before{display:none}
       #close{width:40px;height:40px}
@@ -138,7 +165,26 @@
       #launcher:not(.sent) #launcher-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
       #launcher:not(.sent) #launcher-count{position:absolute;right:0;top:0;min-width:15px;font-size:10px;padding:0 3px}
     }
-  </style>
+    #inbox-foot a{font-size:12px}
+    .pill.new{background:#8ad08a;color:#102010}
+    .bucket-meta .pill.new{margin-right:6px}
+    .note-actions{flex-wrap:wrap}
+    .note-replies{margin:8px 0 0;padding:2px 0 0 10px;border-left:2px solid #3a3460}
+    .reply{padding:6px 0}.reply + .reply{border-top:1px solid #2a2740}
+    .reply .note-comment{margin:0 0 4px}
+    .reply-hidden .note-comment{opacity:.55;font-style:italic}
+    .reply-hidden .pill{margin-left:6px;text-transform:none}
+    .reply-form{display:grid;gap:6px;margin:8px 0 0}.reply-form textarea{min-height:56px}.reply-form button{justify-self:start}
+    .reply-error{margin:0;font-size:12px;color:#f0a8a0}.reply-error:empty{display:none}
+    #launcher-unread{position:absolute;left:-7px;top:-9px;min-width:18px;padding:1px 5px;border-radius:999px;background:#d9534f;color:#fff;font-size:11px;font-weight:700;text-align:center;box-shadow:0 1px 4px #0008}
+  `;
+  // Panel only: where the host sits on the page, and its shrunken forms.
+  const PANEL_STYLE = `
+    :host{font:14px/1.45 system-ui;color:#f4f0e7;position:fixed;bottom:16px;right:48px;z-index:2147483646;display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+    @media(max-height:520px){:host{bottom:8px;right:44px}}
+    @media(max-width:600px){:host{left:0;right:0;bottom:0;padding:0 12px calc(12px + env(safe-area-inset-bottom));align-items:flex-end}}
+  `;
+  root.innerHTML = `<style>${STYLE}${PANEL_STYLE}</style>
   <div id="hint" hidden><span id="pick-instructions">Click or tap to select an element, or drag to select an area. Press Escape to cancel.</span><button id="cancel" type="button" aria-describedby="pick-instructions">Cancel</button></div>
   <section id="panel" role="dialog" aria-label="Feedback" hidden>
     <header><h2>Feedback</h2><button id="close" type="button" aria-label="Close feedback" title="Close">✕</button></header>
@@ -154,27 +200,18 @@
       <button id="save" type="button">Send</button>
       <p id="status" role="status"></p>
     </div>
-    <div id="view-inbox" role="tabpanel">
-      <div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
-      <div id="scope" role="group" aria-label="Inbox scope"><button id="scope-site" type="button" aria-pressed="true">Whole site</button><button id="scope-page" type="button" aria-pressed="false">This page</button></div>
-      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select><select id="filter-source" aria-label="Source"><option value="">Any source</option><option value="website">Website</option><option value="mod">In-game</option></select><select id="filter-env" aria-label="Environment" hidden></select></div>
-      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes"><select id="filter-author" aria-label="Author"><option value="">Anyone</option></select><select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option></select></div>
-      <div id="notes"></div>
-      <button id="load-more" type="button" hidden>Load the next 25</button>
-      <p id="inbox-status" role="status"></p>
-      <div id="inbox-foot"><button id="copy" type="button">Copy all notes</button><button id="refresh" type="button">Refresh</button></div>
-    </div>
+    <div id="view-inbox" role="tabpanel">${inboxHtml(false)}</div>
   </section>
   <div id="grip" role="separator" aria-orientation="vertical" aria-label="Drag to widen the panel to the left" title="Drag to resize" hidden></div>
-  <button id="launcher" type="button"><span aria-hidden="true">✎</span> <span id="launcher-label">Feedback</span><span id="launcher-count" aria-hidden="true" hidden></span></button>`;
+  <button id="launcher" type="button"><span aria-hidden="true">✎</span> <span id="launcher-label">Feedback</span><span id="launcher-count" aria-hidden="true" hidden></span><span id="launcher-unread" aria-hidden="true" hidden></span></button>`;
   const $ = id => root.getElementById(id);
   const ORIGIN = location.origin;
-  let target = {kind: 'page',viewport:{width:innerWidth,height:innerHeight}}, notes = [], pageCache = [], scope = 'site', status = 'open', filterKind = '', filterSource = '', envFilter = '', writeEnv = '', envs = [], admin = false, nextCursor = null, view = 'inbox', picking = false, start, previousFocus, oldTouchAction;
+  let target = {kind: 'page',viewport:{width:innerWidth,height:innerHeight}}, pageCache = [], writeEnv = '', envs = [], admin = false, me = '', view = 'inbox', picking = false, start, previousFocus, oldTouchAction;
   const mark = document.createElement('div');
   Object.assign(mark.style, {position:'fixed',pointerEvents:'none',zIndex:'2147483645',border:'2px solid #f6c66d',background:'#f6c66d22',display:'none'});
   document.body.append(mark);
   function rect(box) { Object.assign(mark.style,{display:'block',left:box.x+'px',top:box.y+'px',width:box.width+'px',height:box.height+'px'}); }
-  const say = (text, which) => $(which === 'inbox' ? 'inbox-status' : 'status').textContent = text;
+  const say = (text, which) => which === 'inbox' ? inbox.say(text) : $('status').textContent = text;
   function showView(which) {
     view = which;
     $('view-compose').hidden = which !== 'compose';
@@ -182,7 +219,7 @@
     $('tab-compose').setAttribute('aria-selected', String(which === 'compose'));
     $('tab-inbox').setAttribute('aria-selected', String(which === 'inbox'));
     if (which === 'compose') { $('page-url').textContent = pageUrl(); renderPrior(); }
-    else load(true);
+    else inbox.load(true);
     keepOnScreen();
   }
   function openPanel() {
@@ -339,6 +376,7 @@
     const query=body?'':'?'+new URLSearchParams(params||{}).toString();
     const response=await fetch('/auth/feedback'+query,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
     if(response.status===401) signedOut=true;
+    if(response.status===429) throw new Error(TEXT.tooMany);
     if(!response.ok){
       let message='';try{message=(await response.json()).message||'';}catch{}
       throw new Error(response.status===401?'Sign in through Steam to use feedback.':message||`Could not ${body?'save':'load'} feedback. Please retry.`);
@@ -350,12 +388,8 @@
   }
   const ENV_NAMES = {gamma:'Gamma',prod:'Prod'};
   // The environment picker appears only when this inbox can read more than its own notes.
-  function syncEnvs() {
-    const select=$('filter-env');
-    select.replaceChildren(...envs.map(e=>new Option(ENV_NAMES[e]||e,e)),...(envs.length>1?[new Option('Both','both')]:[]));
-    select.hidden=envs.length<2;
-    select.value=envFilter||writeEnv;
-  }
+  const inboxes = [];
+  const syncEnvs = () => { for (const box of inboxes) box.syncEnvSelect(); };
   const stateOf = note => note.resolved?'resolved':note.backlog?'backlog':'open';
   const fbId = note => Number.isInteger(note.seq)?'FB-'+note.seq:'';
   const report = note => `Feedback ${fbId(note)||note.id}${note.env&&envs.length>1?' ('+(ENV_NAMES[note.env]||note.env)+')':''}\n${note.category?(KINDS[note.category]||note.category)+' · ':''}${{resolved:'Resolved',backlog:'Backlog',open:'Open'}[stateOf(note)]} · ${new Date(note.created*1000).toISOString()}\n${note.url || ORIGIN + note.path}\n${JSON.stringify(note.target,null,2)}\n\n${note.comment}`;
@@ -374,6 +408,62 @@
             kind:page?'whole page':note.target?.kind==='region'?'region':'element',
             label:page?'Whole page':(note.target?.text||'').replace(/\s+/g,' ').trim().slice(0,110)||selector||'Unknown element'};
   }
+  const when = ts => new Date(ts*1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'});
+  // A name the lookup gave once stays for the session, so a later response where Steam could not be
+  // asked does not turn the same person back into an ID fragment.
+  const names = new Map();
+  const nameOf = (note, field = 'author') => {
+    const id = String(note[field]), name = note[field + '_name'];
+    if (name) names.set(id, name);
+    return names.get(id) || '';
+  };
+  const author = (note, field = 'author') => nameOf(note, field) || 'Steam …' + String(note[field]).slice(-4);
+  const OUTCOMES = {done:'Done',declined:'Declined',duplicate:'Duplicate'};
+  const editDrafts = new Map();
+  const pendingVotes = new Set();
+  const voteTotal = note => (note.plus_count || 0) + (note.plus_count === 1 ? ' vote' : ' votes');
+  const replyLabel = note => note.reply_count ? (note.reply_count === 1 ? TEXT.oneReply : TEXT.manyReplies(note.reply_count)) : TEXT.reply;
+  const isHere = note => !note.env || note.env === writeEnv;
+  // Unread: notes and replies you have not read, asked for at most every five minutes per tab session.
+  // Filled into the site bar's Feedback link and the launcher's own badge; a 401 means signed out, so nothing shows.
+  const UNREAD_KEY = 'smst-feedback-unread', UNREAD_MS = 5 * 60 * 1000;
+  let unreadCount = 0;
+  function showUnread() {
+    const n = unreadCount;
+    for (const el of document.querySelectorAll('.fb-unread')) { el.textContent = n ? String(n) : ''; el.hidden = !n; el.title = n ? `${n} ${TEXT.isNew}` : ''; }
+    $('launcher-unread').textContent = n ? String(n) : '';
+    $('launcher-unread').hidden = !n;
+  }
+  function unreadChanged(delta) {
+    unreadCount = Math.max(0, unreadCount + delta);
+    try { sessionStorage.removeItem(UNREAD_KEY); } catch {}
+    showUnread();
+  }
+  async function refreshUnread() {
+    let cached = null;
+    try { cached = JSON.parse(sessionStorage.getItem(UNREAD_KEY)); } catch {}
+    if (cached && Date.now() - cached.at < UNREAD_MS) { unreadCount = cached.count || 0; showUnread(); return; }
+    try {
+      unreadCount = Number((await api(null, {unread: '1'})).unread) || 0;
+      try { sessionStorage.setItem(UNREAD_KEY, JSON.stringify({count: unreadCount, at: Date.now()})); } catch {}
+    } catch { unreadCount = 0; }
+    showUnread();
+  }
+  // One inbox per place it is shown: the panel, and the board page. Each owns its list, filters and open threads.
+  function makeInbox(root, board) {
+  const $ = id => root.getElementById(id);
+  let notes = [], scope = 'site', status = 'open', filterKind = '', filterSource = '', envFilter = '', nextCursor = null;
+  const say = text => { $('inbox-status').textContent = text; };
+  // The environment picker appears only when this inbox can read more than its own notes.
+  function syncEnvSelect() {
+    const select=$('filter-env');
+    select.replaceChildren(...envs.map(e=>new Option(ENV_NAMES[e]||e,e)),...(envs.length>1?[new Option('Both','both')]:[]));
+    select.hidden=envs.length<2;
+    select.value=envFilter||writeEnv;
+  }
+  // Replies already fetched, which notes have theirs open, and what was typed but not sent.
+  const replyCache = new Map(), openThreads = new Set(), replyDrafts = new Map(), threadLoads = new Map();
+  const matchesFilter = note => (status==='all'||stateOf(note)===status)&&(!filterKind||note.category===filterKind)&&(!filterSource||(note.source||'website')===filterSource);
   function buckets(list) {
     if (sort === 'votes') {
       return [...list].sort((a,b)=>(b.plus_count||0)-(a.plus_count||0)||b.created-a.created||a.id.localeCompare(b.id))
@@ -392,21 +482,6 @@
     }
     return out.sort((a,b)=>b.notes[0].created-a.notes[0].created);
   }
-  const when = ts => new Date(ts*1000).toLocaleString([], {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit'});
-  const matchesFilter = note => (status==='all'||stateOf(note)===status)&&(!filterKind||note.category===filterKind)&&(!filterSource||(note.source||'website')===filterSource);
-  // A name the lookup gave once stays for the session, so a later response where Steam could not be
-  // asked does not turn the same person back into an ID fragment.
-  const names = new Map();
-  const nameOf = (note, field = 'author') => {
-    const id = String(note[field]), name = note[field + '_name'];
-    if (name) names.set(id, name);
-    return names.get(id) || '';
-  };
-  const author = (note, field = 'author') => nameOf(note, field) || 'Steam …' + String(note[field]).slice(-4);
-  const OUTCOMES = {done:'Done',declined:'Declined',duplicate:'Duplicate'};
-  const editDrafts = new Map();
-  const pendingVotes = new Set();
-  const voteTotal = note => (note.plus_count || 0) + (note.plus_count === 1 ? ' vote' : ' votes');
   // Edits and votes can finish out of order, so those callers merge only the fields they change.
   function replaceNote(updated, fields) {
     const swap=list=>list.map(item=>item.id===updated.id?(fields?{...item,...fields}:updated):item);
@@ -454,6 +529,7 @@
     const openUrl=new URL(note.path,ORIGIN);openUrl.searchParams.set('feedback',note.id);
     if(openUrl.origin===new URL(ORIGIN).origin)place.href=openUrl.href;place.textContent='Open location';
     meta.className='note-meta';
+    if(note.unread){const fresh=document.createElement('span');fresh.className='pill new';fresh.textContent=TEXT.isNew;meta.append(fresh);}
     meta.append(pill);
     if(note.env&&envs.length>1){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=ENV_NAMES[note.env]||note.env;meta.append(tag);}
     if(note.category){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
@@ -569,7 +645,19 @@
       const draft=editDrafts.get(note.id);
       if(draft) showEditor(draft);
     }
-    actions.append(resolve,later,copyOne);
+    // Replies: the toggle says how many; opening it lists them, and a signed-in player can answer.
+    const thread=document.createElement('div'),toggle=document.createElement('button'),open=openThreads.has(note.id);
+    thread.className='note-replies';thread.hidden=!open;
+    toggle.type='button';toggle.className='reply-toggle';toggle.textContent=replyLabel(note);
+    toggle.setAttribute('aria-expanded',String(open));toggle.hidden=!here&&!note.reply_count;
+    const showThread=()=>{renderThread(note,thread);ensureThread(note).then(()=>renderThread(note,thread)).catch(e=>say(e.message));};
+    if(open) showThread();
+    toggle.onclick=()=>{
+      if(openThreads.has(note.id)){openThreads.delete(note.id);thread.hidden=true;toggle.setAttribute('aria-expanded','false');return;}
+      openThreads.add(note.id);thread.hidden=false;toggle.setAttribute('aria-expanded','true');showThread();
+      if(note.unread&&here) markSeen(note);
+    };
+    actions.append(toggle,resolve,later,copyOne);
     article.append(meta,url);
     if(note.backlog){
       const line=document.createElement('p');line.className='note-resolution';
@@ -602,9 +690,86 @@
       appendCommit(line,old.resolved_in);
       article.append(line);
     }
-    article.append(actions);
+    article.append(actions,thread);
     return article;
   }
+  function ensureThread(note) {
+    if (replyCache.has(note.id)) return Promise.resolve();
+    if (!threadLoads.has(note.id)) {
+      const params = {id: note.id};
+      if (!isHere(note)) params.env = note.env;
+      threadLoads.set(note.id, api(null, params).then(data => {
+        replyCache.set(note.id, data.replies || data.notes?.[0]?.replies || data.note?.replies || []);
+      }).finally(() => threadLoads.delete(note.id)));
+    }
+    return threadLoads.get(note.id);
+  }
+  function renderThread(note, thread) {
+    thread.replaceChildren();
+    if (!replyCache.has(note.id)) return;
+    for (const reply of replyCache.get(note.id)) thread.append(replyRow(note, reply, thread));
+    if (isHere(note) && me) thread.append(replyForm(note, thread));
+  }
+  // A hidden reply reads "Hidden by the admin" to everyone else; the admin sees the real text, dimmed, with Unhide.
+  function replyRow(note, reply, thread) {
+    const row = document.createElement('div'), head = document.createElement('p'), who = document.createElement('span'),
+      time = document.createElement('time'), text = document.createElement('p');
+    row.className = 'reply' + (reply.hidden ? ' reply-hidden' : '');row.dataset.id = reply.id;
+    head.className = 'note-head';who.className = 'note-who' + (nameOf(reply) ? '' : ' bare');who.textContent = author(reply);
+    time.textContent = when(reply.created);
+    head.append(who, time);
+    text.className = 'note-comment';
+    text.textContent = reply.hidden && !admin ? TEXT.hidden : reply.comment;
+    row.append(head, text);
+    if (reply.hidden && admin) { const tag = document.createElement('span'); tag.className = 'pill kind'; tag.textContent = TEXT.hidden; head.append(tag); }
+    if (admin && isHere(note)) {
+      const actions = document.createElement('div'), button = document.createElement('button');
+      actions.className = 'note-actions';button.type = 'button';button.textContent = reply.hidden ? TEXT.unhide : TEXT.hide;
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          const {reply: updated} = await api({action: 'hide', reply: reply.id, env: note.env || writeEnv, hidden: !reply.hidden});
+          replyCache.set(note.id, replyCache.get(note.id).map(item => item.id === updated.id ? {...item, ...updated} : item));
+          renderThread(note, thread);
+        } catch (e) { say(e.message); button.disabled = false; }
+      };
+      actions.append(button);row.append(actions);
+    }
+    return row;
+  }
+  function replyForm(note, thread) {
+    const form = document.createElement('form'), text = document.createElement('textarea'), send = document.createElement('button'), problem = document.createElement('p');
+    form.className = 'reply-form';problem.className = 'reply-error';problem.setAttribute('role', 'status');
+    text.maxLength = 2000;text.placeholder = TEXT.placeholder;text.setAttribute('aria-label', TEXT.placeholder);
+    text.value = replyDrafts.get(note.id) || '';text.oninput = () => replyDrafts.set(note.id, text.value);
+    send.type = 'submit';send.textContent = TEXT.send;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const comment = text.value.trim();
+      if (!comment) { text.focus(); return; }
+      send.disabled = text.readOnly = true;problem.textContent = '';
+      try {
+        const {note: updated, reply} = await api({action: 'reply', id: note.id, env: note.env || writeEnv, comment});
+        replyDrafts.delete(note.id);
+        replyCache.set(note.id, [...(replyCache.get(note.id) || []), reply]);
+        replaceNote(updated, {reply_count: updated.reply_count, activity: updated.activity, following: updated.following});
+        unreadChanged(0);
+        renderInbox();
+        $('notes').querySelector(`article[data-id="${CSS.escape(note.id)}"] .reply-form textarea`)?.focus();
+      } catch (e) { problem.textContent = e.message; send.disabled = text.readOnly = false; }
+    };
+    form.append(text, send, problem);
+    return form;
+  }
+  // Opening a note you had not read clears its New tag at once; the server is told in the background.
+  async function markSeen(note) {
+    replaceNote(note, {unread: false});
+    unreadChanged(-1);
+    renderInbox();
+    focusNoteAction(note, '.reply-toggle');
+    try { await api({action: 'seen', id: note.id, env: note.env || writeEnv}); } catch {}
+  }
+
   // Groups start collapsed; this holds the ones opened. focusId is a note to open and mark (Open location).
   const expanded=new Set();
   let focusId=null,triedSite=false;
@@ -618,9 +783,12 @@
     for(const d of all) d.open=open;
   };
   // Search and author narrow the notes already loaded; Load more brings in older ones.
-  let me='',query='',filterAuthor='',sort='newest';
+  let query='',filterAuthor='',sort='newest';
+  const closedGroups=new Set();  // the board starts with every group open
+  const isOpen=key=>board?!closedGroups.has(key):expanded.has(key);
+  const setOpen=(key,on)=>{if(board){if(on)closedGroups.delete(key);else closedGroups.add(key);}else if(on)expanded.add(key);else expanded.delete(key);};
   const searchable=note=>[note.comment,note.close_note,note.target?.text,note.mod_version,note.target?.fight?.encounter,note.target?.fight?.lastCard,note.path,author(note),author(note,'resolved_by')].filter(Boolean).join(' ').toLowerCase();
-  const shown=()=>notes.filter(note=>(!filterAuthor||String(note.author)===filterAuthor)&&(!query||searchable(note).includes(query)));
+  const shown=()=>notes.filter(note=>(scope!=='mine'||matchesFilter(note))&&(!filterAuthor||String(note.author)===filterAuthor)&&(!query||searchable(note).includes(query)));
   function renderInbox() {
     if(loading) return;
     const active=root.activeElement;
@@ -641,8 +809,8 @@
         label=document.createElement('span'),by=document.createElement('span'),snippet=document.createElement('span'),
         meta=document.createElement('span'),body=document.createElement('div');
       details.className='bucket'+(bucket.open?'':' resolved');
-      if(focusId&&bucket.notes.some(n=>n.id===focusId)) expanded.add(bucket.key);
-      details.open=expanded.has(bucket.key);
+      if(focusId&&bucket.notes.some(n=>n.id===focusId)) setOpen(bucket.key,true);
+      details.open=isOpen(bucket.key);
       label.className='bucket-label';label.textContent=bucket.label;
       const latest=bucket.notes[0];
       by.className='bucket-author';by.textContent=author(latest);
@@ -650,11 +818,12 @@
       text.className='bucket-text';text.append(label,by,snippet);
       meta.className='bucket-meta';
       meta.textContent=sort==='votes'?`${voteTotal(latest)} · ${stateOf(latest)}`:`${bucket.kind} · ${bucket.notes.length} note${bucket.notes.length===1?'':'s'} · ${bucket.open} open`;
+      if(bucket.notes.some(n=>n.unread)){const fresh=document.createElement('span');fresh.className='pill new';fresh.textContent=TEXT.isNew;meta.prepend(fresh);}
       summary.append(text,meta);
       body.className='bucket-body';
       for(const note of bucket.notes) body.append(noteArticle(note));
       details.append(summary,body);
-      details.addEventListener('toggle',()=>{if(details.open) expanded.add(bucket.key); else expanded.delete(bucket.key); syncToggleAll();});
+      details.addEventListener('toggle',()=>{setOpen(bucket.key,details.open); syncToggleAll();});
       $('notes').append(details);
     }
     if(editing) {
@@ -666,7 +835,9 @@
     if(focusId) {
       const el=$('notes').querySelector(`article[data-id="${CSS.escape(focusId)}"]`);
       if(el){el.classList.add('focused');el.scrollIntoView({block:'nearest'});focusId=null;}
+      else if(board&&nextCursor){load(false);return;}
       else if(!nextCursor&&scope==='page'&&!triedSite){triedSite=true;scope='site';load(true);return;}
+      else if(!nextCursor) focusId=null;
     }
     const open=visible.filter(note=>stateOf(note)==='open').length,backlogged=visible.filter(note=>stateOf(note)==='backlog').length;
     $('filter-status').value=status;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
@@ -677,30 +848,15 @@
     $('copy').disabled=!visible.length;
     say(groups.length?'':(status==='all'&&!filterKind&&!filterSource&&!query&&!filterAuthor?(scope==='page'?'No notes on this page yet.':'No notes yet.'):'No notes match.'),'inbox');
   }
-  // pageCache feeds the launcher badge and the composer's earlier notes; the
-  // inbox owns its own paged list in `notes`.
-  async function refreshPageNotes() {
-    const path=currentPath(), found=(await api(null,{scope:'page',path})).notes;
-    if(path!==currentPath()) return pageCache;  // navigated on while this was in flight
-    pageCache=found; updateCount(); return pageCache;
-  }
-  // The site moves between tabs and runs by changing the hash, which is part of a note's path:
-  // the badge has to follow, or it keeps counting the page you left.
-  // An open inbox on "This page" follows too, so its list is never the page you left.
-  addEventListener('hashchange',()=>{
-    refreshPageNotes().then(()=>{ if(view==='compose') renderPrior(); }).catch(()=>{});
-    if(!$('panel').hidden&&view==='inbox'&&scope==='page') load(true);
-  });
   // Only the newest request may fill the list: two quick loads (tab then filter) must not both append.
   let loadId=0,loading=false;
   async function load(reset=true) {
     const mine=++loadId;
-    $('scope-page').setAttribute('aria-pressed',String(scope==='page'));
-    $('scope-site').setAttribute('aria-pressed',String(scope==='site'));
+    for(const [id,value] of [['scope-site','site'],['scope-page','page'],['scope-mine','mine']]) $(id)?.setAttribute('aria-pressed',String(scope===value));
     loading=true;
     $('load-more').disabled=true;
     if(reset){
-      notes=[];nextCursor=null;$('summary').textContent='Loading…';say('','inbox');
+      notes=[];nextCursor=null;replyCache.clear();$('summary').textContent='Loading…';say('','inbox');
       $('notes').replaceChildren();$('load-more').hidden=true;syncToggleAll();
     }
     try {
@@ -724,11 +880,53 @@
       if(mine!==loadId) return;
       loading=false;
       if(reset) $('summary').textContent='';
-      say(e.message,'inbox');
+      say(e.message);
+      if(board&&signedOut){$('board-body').hidden=true;$('board-signed-out').hidden=false;}
     } finally {
       if(mine===loadId) $('load-more').disabled=false;
     }
   }
+  // Clipboard with a visible fallback: the text is shown in the list to select by hand.
+  async function copyText(text,done) {
+    try{await navigator.clipboard.writeText(text);say(done,'inbox');}
+    catch{say('Clipboard unavailable. Select and copy below.','inbox');const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=text;$('notes').replaceChildren(pre);}
+  }
+  // Every note in the list, resolved or not, in a collapsed group or not.
+  $('copy').onclick=()=>copyText(shown().map(report).join('\n\n---\n\n'),`Copied all ${notes.length} note${notes.length===1?'':'s'}${nextCursor?' loaded so far (Load more for the rest)':''}.`);
+  $('refresh').onclick=()=>load(true);
+  $('load-more').onclick=()=>load(false);
+  if($('scope-page')) $('scope-page').onclick=()=>{if(scope!=='page'){scope='page';load(true);}};
+  if($('scope-mine')) $('scope-mine').onclick=()=>{if(scope!=='mine'){scope='mine';load(true);}};
+  $('scope-site').onclick=()=>{if(scope!=='site'){scope='site';load(true);}};
+  $('filter-status').onchange=e=>{status=e.target.value;load(true);};
+  $('filter-kind').onchange=e=>{filterKind=e.target.value;load(true);};
+  $('filter-source').onchange=e=>{filterSource=e.target.value;load(true);};
+  $('filter-env').onchange=e=>{envFilter=e.target.value===writeEnv?'':e.target.value;load(true);};
+  $('search').oninput=e=>{query=e.target.value.trim().toLowerCase();renderInbox();};
+  $('filter-author').onchange=e=>{filterAuthor=e.target.value;renderInbox();};
+  $('sort').onchange=e=>{sort=e.target.value;load(true);};
+  inboxes.push({syncEnvSelect});
+  if(envs.length) syncEnvSelect();
+  return {load, say, syncEnvSelect, scope:()=>scope,
+    focusOn(id,toScope){status='all';scope=toScope;focusId=id;},
+    setEnv(value){envFilter=value;syncEnvSelect();},
+    showBothEnvs(){if(!envFilter){envFilter='both';syncEnvSelect();load(true);}}};
+  }
+  const inbox = makeInbox(root, false);
+  // pageCache feeds the launcher badge and the composer's earlier notes; the
+  // inbox owns its own paged list in `notes`.
+  async function refreshPageNotes() {
+    const path=currentPath(), found=(await api(null,{scope:'page',path})).notes;
+    if(path!==currentPath()) return pageCache;  // navigated on while this was in flight
+    pageCache=found; updateCount(); return pageCache;
+  }
+  // The site moves between tabs and runs by changing the hash, which is part of a note's path:
+  // the badge has to follow, or it keeps counting the page you left.
+  // An open inbox on "This page" follows too, so its list is never the page you left.
+  addEventListener('hashchange',()=>{
+    refreshPageNotes().then(()=>{ if(view==='compose') renderPrior(); }).catch(()=>{});
+    if(!$('panel').hidden&&view==='inbox'&&inbox.scope()==='page') inbox.load(true);
+  });
   // The launcher is a small pill docked on the right edge. Drag it up or down the edge (touch-action
   // is off on the tab alone, so scrolling the page is untouched); the spot is kept per browser.
   const DOCK_KEY = 'smst-feedback-dock', launcher = $('launcher');
@@ -788,17 +986,6 @@
   $('page').onclick=()=>{target={kind:'page',viewport:{width:innerWidth,height:innerHeight}};composer();$('target').textContent='Whole page';syncClear();$('comment').focus();};
   $('clear').onclick=resetNote;
   $('comment').addEventListener('input',syncClear);
-  $('refresh').onclick=()=>load(true);
-  $('load-more').onclick=()=>load(false);
-  $('scope-page').onclick=()=>{if(scope!=='page'){scope='page';load(true);}};
-  $('scope-site').onclick=()=>{if(scope!=='site'){scope='site';load(true);}};
-  $('filter-status').onchange=e=>{status=e.target.value;load(true);};
-  $('filter-kind').onchange=e=>{filterKind=e.target.value;load(true);};
-  $('filter-source').onchange=e=>{filterSource=e.target.value;load(true);};
-  $('filter-env').onchange=e=>{envFilter=e.target.value===writeEnv?'':e.target.value;load(true);};
-  $('search').oninput=e=>{query=e.target.value.trim().toLowerCase();renderInbox();};
-  $('filter-author').onchange=e=>{filterAuthor=e.target.value;renderInbox();};
-  $('sort').onchange=e=>{sort=e.target.value;load(true);};
   $('kinds').onclick=e=>{const b=e.target.closest('button');if(b)setKind(b.dataset.kind);};
   $('save').onclick=async()=>{
     if(!kind){say('Pick a type first: bug, feature request, improvement idea or kudos.');return;}
@@ -815,21 +1002,15 @@
     clearTimeout(flashTimer);
     flashTimer=setTimeout(()=>{label.textContent='Feedback';button.classList.remove('sent');},2500);
   }
-  // Clipboard with a visible fallback: the text is shown in the list to select by hand.
-  async function copyText(text,done) {
-    try{await navigator.clipboard.writeText(text);say(done,'inbox');}
-    catch{say('Clipboard unavailable. Select and copy below.','inbox');const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=text;$('notes').replaceChildren(pre);}
-  }
-  // Every note in the list, resolved or not, in a collapsed group or not.
-  $('copy').onclick=()=>copyText(shown().map(report).join('\n\n---\n\n'),`Copied all ${notes.length} note${notes.length===1?'':'s'}${nextCursor?' loaded so far (Load more for the rest)':''}.`);
   const requested=new URLSearchParams(location.search).get('feedback');
-  if(requested) {
+  const onBoard=/^\/feedback\/?$/.test(location.pathname);
+  if(requested&&!onBoard) {
     // Open location lands on the inbox with that note opened and marked, not on a blank new note.
-    status='all';scope='page';focusId=requested;view='inbox';
+    inbox.focusOn(requested,'page');view='inbox';
     openPanel();
     api(null,{id:requested}).then(data=>{
       const note=data.notes[0];if(!note){say('This note could not be found.','inbox');return;}
-      if(note.env&&note.env!==writeEnv&&!envFilter){envFilter='both';syncEnvs();load(true);}
+      if(note.env&&note.env!==writeEnv) inbox.showBothEnvs();
       let attempts=0;
       const timer=setInterval(()=>{
         let el;try{el=note.target.selector && document.querySelector(note.target.selector);}catch{}
@@ -841,5 +1022,41 @@
     // Show how much feedback is already waiting on this page, so it is found
     // before it is written again. A failure leaves the plain launcher.
     refreshPageNotes().catch(()=>{});
+  }
+  refreshUnread();
+  // The Feedback page (site/pages/feedback.html; boot.js calls this once the page is in): the same inbox,
+  // site-wide, in a shadow root of its own. /feedback?feedback=<id> opens on that note.
+  window.placeFeedbackBoard = container => {
+    if (!container || container.firstChild) return;
+    const host = document.createElement('div'), board = host.attachShadow({mode: 'open'});
+    host.id = 'feedback-board-host';
+    container.append(host);
+    board.innerHTML = `<style>${STYLE}
+      :host{display:block;min-width:0;font:14px/1.45 system-ui;color:#f4f0e7}
+      #board{padding:0}
+      #controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 10px}
+      #controls #scope,#controls #filters,#controls #find{margin:0}
+      #controls #filters{flex:3 1 380px}#controls #find{flex:2 1 320px}
+      #notes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:0 14px;align-items:start}
+      #board-signed-out{padding:24px 0;text-align:center}
+      #board-sign-in{background:#514635;border-color:#edc782;font-weight:700;padding:10px 16px}
+          </style>
+    <div id="board"><div id="board-signed-out" hidden><button id="board-sign-in" type="button">${TEXT.signedOut}</button></div>
+    <div id="board-body">${inboxHtml(true)}</div></div>`;
+    board.getElementById('board-sign-in').onclick = signIn;
+    const box = makeInbox(board, true), wanted = new URLSearchParams(location.search).get('feedback');
+    if (!wanted) { box.load(true); return; }
+    box.focusOn(wanted, 'site');
+    api(null, {id: wanted}).then(data => {
+      const note = data.notes?.[0];
+      if (!note) box.say('This note could not be found.');
+      else if (note.env && note.env !== writeEnv) box.setEnv('both');
+    }).catch(() => {}).finally(() => box.load(true));
+  };
+  // boot.js calls placeFeedbackBoard when the page's markup is in, but this script can load after that
+  // (or before): whichever is later finds the other already there.
+  if (onBoard) {
+    const place = () => { const spot = document.getElementById('feedback-board'); if (!spot) return false; window.placeFeedbackBoard(spot); return true; };
+    if (!place()) { const watch = new MutationObserver(() => { if (place()) watch.disconnect(); }); watch.observe(document.body, {childList: true, subtree: true}); }
   }
 })();

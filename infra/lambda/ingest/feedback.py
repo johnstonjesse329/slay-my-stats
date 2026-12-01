@@ -10,7 +10,16 @@ Items, all keyed by env (partition) and sk:
     note      sk = the note id; the note's JSON in `body`, plus plus_count and the index keys
     +1        sk = vote#<note id>#<steam id>
     throttle  sk = rate#<steam id>#<UTC hour>, deleted by TTL
+    reply     sk = reply#<note id>#<created, 10 digits>-<8 hex>; `body` holds the reply's JSON
+              (id = the sk, note, author, comment, created, and hidden / hidden_by / hidden_at)
+    follow    sk = follow#<steam id>#<note id>; `at` and `seen` (unix seconds). Who gets the
+              note's unread dot: written for the author, repliers and +1ers
     FB-n      env = counter, sk = seq
+
+A note also carries plain attributes beside its body (so the body-conditioned edits are not
+touched): reply_count, activity (when it last got a reply, resolution or backlog change) and
+activity_by (who). A note is unread for a follower when activity is newer than their `seen`
+and somebody else caused it.
 """
 import base64
 import hashlib
@@ -32,6 +41,9 @@ RESOLUTION = ("resolved_by", "resolved_at", "close_note", "resolved_in", "outcom
 ENVS = ("gamma", "prod")
 RATE_WRITES = 60  # writes one player may make in a UTC hour...
 RATE_NOTES = 10   # ...of which new notes
+RATE_REPLIES = 20  # ...and of which replies
+REPLY_ID = re.compile(r"reply#feedback/\d{10}-[a-f0-9]{32}\.json#\d{10}-[a-f0-9]{8}")
+REPLY_MAX = 2000
 # Index name -> its sort key. Every index is partitioned on env, like the table, so the IAM
 # rule on env (dynamodb:LeadingKeys) covers the indexes too.
 INDEXES = {"base": "sk", "ByState": "st", "ByStateCategory": "stcat", "ByCategory": "cat", "ByPage": "pg"}
@@ -141,7 +153,7 @@ def _valid_path(path) -> bool:
             and "\\" not in path and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in path))
 
 
-ID_FIELDS = ("author", "resolved_by", "reopened_by", "by")  # every place a note records a Steam ID
+ID_FIELDS = ("author", "resolved_by", "reopened_by", "by", "hidden_by")  # every place a note records a Steam ID
 
 
 def _masked(note, steam):
@@ -213,7 +225,15 @@ def _from_item(item):
     note = json.loads(item["body"]["S"])
     note["env"] = item["env"]["S"]
     note["plus_count"] = int(item.get("plus_count", {}).get("N", "0"))
+    note["reply_count"] = int(item.get("reply_count", {}).get("N", "0"))
+    note["activity"] = int(item.get("activity", {}).get("N", "0"))
+    if "activity_by" in item:  # private: _with_votes turns it into `unread` and drops it
+        note["_by"] = item["activity_by"]["S"]
     return note
+
+
+def follow_key(env, steam, note_id):
+    return {"env": {"S": env}, "sk": {"S": f"follow#{steam}#{note_id}"}}
 
 
 def _plan(scope, path, status, category):
@@ -332,18 +352,10 @@ def _with_votes(db, table, notes, steam, refresh=False):
     """Read personal votes, and refresh note bodies and totals for lists read from an index."""
     pairs = [(note, vote_key(note["env"], note["id"], steam)) for note in notes]
     keys = [vote for _, vote in pairs]
+    keys.extend(follow_key(note["env"], steam, note["id"]) for note in notes)
     if refresh:
         keys.extend({"env": {"S": note["env"]}, "sk": {"S": note["id"]}} for note, _ in pairs)
-    items = {}
-    while keys:
-        batch, keys = keys[:100], keys[100:]
-        request = {table: {"Keys": batch, "ProjectionExpression": "env, sk, #body, plus_count",
-                           "ExpressionAttributeNames": {"#body": "body"}, "ConsistentRead": True}}
-        while request:
-            got = db.batch_get_item(RequestItems=request)
-            for item in got.get("Responses", {}).get(table, []):
-                items[item["env"]["S"], item["sk"]["S"]] = item
-            request = got.get("UnprocessedKeys") or None
+    items = _batch_get(db, table, keys)
     result = []
     for note, vote in pairs:
         env = note["env"]
@@ -352,8 +364,32 @@ def _with_votes(db, table, notes, steam, refresh=False):
             if not current:
                 continue
             note = _from_item(current)
-        result.append(_named({**note, "plus_mine": (env, vote["sk"]["S"]) in items}))
+        follow = items.get((env, f"follow#{steam}#{note['id']}"))
+        by = note.pop("_by", None)
+        unread = bool(follow and note.get("activity", 0) > int(follow.get("seen", {}).get("N", "0"))
+                      and by != steam)
+        result.append(_named({**note, "plus_mine": (env, vote["sk"]["S"]) in items,
+                              "following": follow is not None, "unread": unread}))
     return result
+
+
+_ALIASES = {"#body": "body", "#seen": "seen", "#act": "activity", "#by": "activity_by", "#rc": "reply_count"}
+
+
+def _batch_get(db, table, keys, projection="env, sk, #body, plus_count, #rc, #act, #by, #seen", names=None):
+    """{(env, sk): item} for the keys that exist, read consistently in batches of 100."""
+    items, keys = {}, list(keys)
+    names = names or {k: v for k, v in _ALIASES.items() if k in projection}
+    while keys:
+        batch, keys = keys[:100], keys[100:]
+        request = {table: {"Keys": batch, "ProjectionExpression": projection,
+                           "ExpressionAttributeNames": names, "ConsistentRead": True}}
+        while request:
+            got = db.batch_get_item(RequestItems=request)
+            for item in got.get("Responses", {}).get(table, []):
+                items[item["env"]["S"], item["sk"]["S"]] = item
+            request = got.get("UnprocessedKeys") or None
+    return items
 
 
 def _get(db, table, env, note_id):
@@ -363,7 +399,7 @@ def _get(db, table, env, note_id):
     return item
 
 
-def _throttle(db, table, env, steam, creating):
+def _throttle(db, table, env, steam, creating, replying=False):
     """Count this write against the player's hour; refuse once the hour is used up (FB-24).
 
     One conditional ADD, so two writes at once cannot both slip under the cap. The counter
@@ -378,6 +414,11 @@ def _throttle(db, table, env, steam, creating):
         values[":cmax"] = {"N": str(RATE_NOTES)}
         update += ", #c :one"
         condition += " AND (attribute_not_exists(#c) OR #c < :cmax)"
+    if replying:
+        names["#r"] = "r"
+        values[":rmax"] = {"N": str(RATE_REPLIES)}
+        update += ", #r :one"
+        condition += " AND (attribute_not_exists(#r) OR #r < :rmax)"
     try:
         db.update_item(TableName=table, Key={"env": {"S": env}, "sk": {"S": f"rate#{steam}#{hour}"}},
                        UpdateExpression=update, ConditionExpression=condition,
@@ -388,10 +429,11 @@ def _throttle(db, table, env, steam, creating):
         raise Refused(429, "That's a lot of feedback for one hour. Try again later.")
 
 
-def _change(db, table, env, note_id, steam, change):
+def _change(db, table, env, note_id, steam, change, bump=False):
     """Apply change(note) -> bool on condition its body and state are still the ones read.
     An edit cannot overwrite a concurrent edit or moderation action. The body and state keys are written;
-    plus_count is left to the +1 transactions."""
+    plus_count is left to the +1 transactions. With `bump`, a change that happened also sets the note's
+    activity (now, by `steam`), which is what makes it unread for its followers."""
     item = _get(db, table, env, note_id)
     note = json.loads(item["body"]["S"])
     if not change(note):
@@ -404,6 +446,10 @@ def _change(db, table, env, note_id, steam, change):
         names["#sc"] = "stcat"
         values[":sc"] = {"S": _index_keys(note)["stcat"]}
         update += ", #sc = :sc"
+    if bump:
+        names.update({"#act": "activity", "#by": "activity_by"})
+        values.update({":now": {"N": str(int(time.time()))}, ":by": {"S": steam}})
+        update += ", #act = :now, #by = :by"
     try:
         db.update_item(TableName=table, Key={"env": {"S": env}, "sk": {"S": note_id}}, UpdateExpression=update,
                        ConditionExpression="#st = :was AND #b = :old",
@@ -434,6 +480,185 @@ def _plus(db, table, env, note_id, steam, on):
         if _code(error) != "TransactionCanceledException":
             raise
         _get(db, table, env, note_id)  # a missing note is a 404; otherwise it was a repeat
+    if on:
+        follow(db, table, env, steam, note_id)
+
+
+def follow(db, table, env, steam, note_id, seen=None, now=None):
+    """Follow a note (a no-op if already following). A new row starts as seen now; an existing one
+    keeps its `seen` unless one is given."""
+    now = int(now if now is not None else time.time())
+    names, values = {"#at": "at", "#seen": "seen"}, {":at": {"N": str(now)}}
+    if seen is None:
+        values[":seen"] = {"N": str(now)}
+        update = "SET #at = if_not_exists(#at, :at), #seen = if_not_exists(#seen, :seen)"
+    else:
+        values[":seen"] = {"N": str(int(seen))}
+        update = "SET #at = if_not_exists(#at, :at), #seen = :seen"
+    db.update_item(TableName=table, Key=follow_key(env, steam, note_id), UpdateExpression=update,
+                   ExpressionAttributeNames=names, ExpressionAttributeValues=values)
+
+
+def mark_seen(db, table, env, steam, note_id, now=None):
+    """The note has been read up to now. Does nothing for someone who does not follow it."""
+    now = int(now if now is not None else time.time())
+    try:
+        db.update_item(TableName=table, Key=follow_key(env, steam, note_id), UpdateExpression="SET #seen = :now",
+                       ConditionExpression="attribute_exists(sk)", ExpressionAttributeNames={"#seen": "seen"},
+                       ExpressionAttributeValues={":now": {"N": str(now)}})
+    except Exception as error:
+        if _code(error) != "ConditionalCheckFailedException":
+            raise
+
+
+def _comment_reply(comment):
+    if not isinstance(comment, str) or not 1 <= len(comment.strip()) <= REPLY_MAX:
+        raise Refused(400, f"Use a reply of 1–{REPLY_MAX} characters.")
+    return comment.strip()
+
+
+def add_reply(db, table, env, steam, note_id, comment, now=None):
+    """Add a reply, bump the note's activity and reply count, and make the replier (seen now) and the
+    note's author followers, so the author is told. Returns the reply."""
+    comment = _comment_reply(comment)
+    now = int(now if now is not None else time.time())
+    note = json.loads(_get(db, table, env, note_id)["body"]["S"])
+    reply = {"id": f"reply#{note_id}#{now:010d}-{uuid.uuid4().hex[:8]}", "note": note_id, "author": steam,
+             "comment": comment, "created": now}
+    try:
+        db.transact_write_items(TransactItems=[
+            {"Put": {"TableName": table, "ConditionExpression": "attribute_not_exists(sk)",
+                     "Item": {"env": {"S": env}, "sk": {"S": reply["id"]}, "body": {"S": json.dumps(reply)}}}},
+            {"Update": {"TableName": table, "Key": {"env": {"S": env}, "sk": {"S": note_id}},
+                        "UpdateExpression": "ADD #rc :one SET #act = :now, #by = :by",
+                        "ConditionExpression": "attribute_exists(sk)",
+                        "ExpressionAttributeNames": {"#rc": "reply_count", "#act": "activity", "#by": "activity_by"},
+                        "ExpressionAttributeValues": {":one": {"N": "1"}, ":now": {"N": str(now)},
+                                                      ":by": {"S": steam}}}},
+            {"Update": {"TableName": table, "Key": follow_key(env, steam, note_id),
+                        "UpdateExpression": "SET #at = if_not_exists(#at, :now), #seen = :now",
+                        "ExpressionAttributeNames": {"#at": "at", "#seen": "seen"},
+                        "ExpressionAttributeValues": {":now": {"N": str(now)}}}}])
+    except Exception as error:
+        if _code(error) != "TransactionCanceledException":
+            raise
+        _get(db, table, env, note_id)  # gone meanwhile: 404
+        raise Refused(409, "That reply could not be saved. Try again.")
+    if str(note.get("author")) != steam and note.get("author"):
+        try:  # best effort: notes from before follows still tell their author
+            db.put_item(TableName=table, ConditionExpression="attribute_not_exists(sk)",
+                        Item={**follow_key(env, str(note["author"]), note_id), "at": {"N": str(now)},
+                              "seen": {"N": str(int(note.get("created", 0)))}})
+        except Exception as error:
+            if _code(error) != "ConditionalCheckFailedException":
+                raise
+    return reply
+
+
+def hide_reply(db, table, env, steam, reply_id, hidden=True, now=None):
+    """Hide a reply from non-admins (or show it again). The caller checks that `steam` is an admin."""
+    key = {"env": {"S": env}, "sk": {"S": reply_id}}
+    item = db.get_item(TableName=table, Key=key, ConsistentRead=True).get("Item")
+    if not item:
+        raise Refused(404, "That reply no longer exists.")
+    reply = json.loads(item["body"]["S"])
+    if hidden:
+        reply.update(hidden=True, hidden_by=steam, hidden_at=int(now if now is not None else time.time()))
+    else:
+        for field in ("hidden", "hidden_by", "hidden_at"):
+            reply.pop(field, None)
+    try:
+        db.update_item(TableName=table, Key=key, UpdateExpression="SET #b = :b",
+                       ConditionExpression="#b = :old", ExpressionAttributeNames={"#b": "body"},
+                       ExpressionAttributeValues={":b": {"S": json.dumps(reply)}, ":old": item["body"]})
+    except Exception as error:
+        if _code(error) != "ConditionalCheckFailedException":
+            raise
+        raise Refused(409, "Someone changed this reply just now. Refresh and try again.")
+    return reply
+
+
+def replies(db, table, env, note_id):
+    """A note's replies, oldest first."""
+    args = {"TableName": table, "KeyConditionExpression": "#e = :e AND begins_with(#s, :p)",
+            "ExpressionAttributeNames": {"#e": "env", "#s": "sk"},
+            "ExpressionAttributeValues": {":e": {"S": env}, ":p": {"S": f"reply#{note_id}#"}}}
+    found = []
+    while True:
+        page = db.query(**args)
+        found += [json.loads(item["body"]["S"]) for item in page.get("Items", [])]
+        if "LastEvaluatedKey" not in page:
+            return found
+        args["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def _follows(db, table, env, steam, limit=READ_LIMIT):
+    """{note id: seen} for the notes this player follows in one env, newest note first, up to `limit`."""
+    prefix = f"follow#{steam}#"
+    args = {"TableName": table, "KeyConditionExpression": "#e = :e AND begins_with(#s, :p)",
+            "ExpressionAttributeNames": {"#e": "env", "#s": "sk"},
+            "ExpressionAttributeValues": {":e": {"S": env}, ":p": {"S": prefix}}}
+    found = {}
+    while len(found) < limit:
+        page = db.query(**args)
+        for item in page.get("Items", []):
+            found[item["sk"]["S"][len(prefix):]] = int(item.get("seen", {}).get("N", "0"))
+        if "LastEvaluatedKey" not in page:
+            break
+        args["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    return dict(list(found.items())[:limit])
+
+
+def unread(db, table, env, steam):
+    """Ids of the followed notes with activity this player has not seen and did not cause."""
+    seen = _follows(db, table, env, steam)
+    items = _batch_get(db, table, [{"env": {"S": env}, "sk": {"S": n}} for n in seen],
+                       "env, sk, #act, #by")
+    return [n for n, at in seen.items() if (item := items.get((env, n)))
+            and int(item.get("activity", {}).get("N", "0")) > at
+            and item.get("activity_by", {}).get("S") != steam]
+
+
+def backfill_follows(db, table, env, apply=False):
+    """Follow rows for notes filed before follows existed: every note's author and every +1 voter,
+    marked seen now so nothing turns unread at once. Existing rows are never overwritten.
+    Counts only unless `apply`."""
+    now = int(time.time())
+    notes = {n["id"]: n for n in all_notes(db, table, env)}
+    wanted = {(str(n["author"]), nid) for nid, n in notes.items() if n.get("author")}
+    existing = set()
+    for prefix in ("vote#", "follow#"):
+        args = {"TableName": table, "KeyConditionExpression": "#e = :e AND begins_with(#s, :p)",
+                "ExpressionAttributeNames": {"#e": "env", "#s": "sk"},
+                "ExpressionAttributeValues": {":e": {"S": env}, ":p": {"S": prefix}},
+                "ProjectionExpression": "sk"}
+        while True:
+            page = db.query(**args)
+            for item in page.get("Items", []):
+                first, _, rest = item["sk"]["S"].partition("#")
+                if prefix == "vote#":
+                    nid, _, who = rest.rpartition("#")
+                    if nid in notes:
+                        wanted.add((who, nid))
+                else:
+                    who, _, nid = rest.partition("#")
+                    existing.add((who, nid))
+            if "LastEvaluatedKey" not in page:
+                break
+            args["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    missing = sorted(wanted - existing)
+    created = 0
+    if apply:
+        for who, nid in missing:
+            try:
+                db.put_item(TableName=table, ConditionExpression="attribute_not_exists(sk)",
+                            Item={**follow_key(env, who, nid), "at": {"N": str(now)}, "seen": {"N": str(now)}})
+                created += 1
+            except Exception as error:
+                if _code(error) != "ConditionalCheckFailedException":
+                    raise
+    return {"notes": len(notes), "wanted": len(wanted), "existing": len(wanted & existing),
+            "missing": len(missing), "created": created}
 
 
 def _create(db, table, env, steam, note):
@@ -446,7 +671,10 @@ def _create(db, table, env, steam, note):
     db.transact_write_items(TransactItems=[
         {"Put": {"TableName": table, "Item": note_item(env, note, 1), "ConditionExpression": "attribute_not_exists(sk)"}},
         {"Put": {"TableName": table, "Item": vote_item(env, note["id"], steam, note["created"]),
-                 "ConditionExpression": "attribute_not_exists(sk)"}}])
+                 "ConditionExpression": "attribute_not_exists(sk)"}},
+        {"Put": {"TableName": table, "ConditionExpression": "attribute_not_exists(sk)",
+                 "Item": {**follow_key(env, steam, note["id"]), "at": {"N": str(int(note["created"]))},
+                          "seen": {"N": str(int(note["created"]))}}}}])
 
 
 def file_from_mod(data, steam):
@@ -511,27 +739,67 @@ def handle(event):
         if method == "GET":
             view = _get_view(db, table, readable, env, steam, event)
             if not admin:
-                view["notes"] = [_masked(n, steam) for n in view["notes"]]
+                if "notes" in view:
+                    view["notes"] = [_masked(n, steam) for n in view["notes"]]
+                if "replies" in view:
+                    view["replies"] = [_public_reply(r, steam) for r in view["replies"]]
             return reply(200, {**about, **view})
-        note = _post(db, table, env, steam, admin, origin, event)
-        return reply(200, {**about, "note": note if admin else _masked(note, steam)})
+        out = _post(db, table, env, steam, admin, origin, event)
+        if not admin:
+            if "note" in out:
+                out["note"] = _masked(out["note"], steam)
+            if "reply" in out:
+                out["reply"] = _public_reply(out["reply"], steam)
+        return reply(200, {**about, **out})
     except Refused as refused:
         return reply(refused.status, {"message": refused.message})
 
 
+def _public_reply(reply, steam):
+    """A reply as a non-admin reader sees it: IDs masked, and a hidden reply's text left out."""
+    out = _masked(reply, steam)
+    if reply.get("hidden"):
+        out["comment"] = ""
+    return out
+
+
+def _mine(db, table, envs, steam, status, category, source):
+    """The notes this player follows in `envs`, most recent activity first, in one page (no cursor).
+    Honors the status, category and source filters; scope=page's path does not apply."""
+    stubs = [{"env": e, "id": n} for e in envs for n in _follows(db, table, e, steam)]
+    notes = _with_votes(db, table, stubs, steam, refresh=True)
+    notes = [n for n in notes if (status == "all" or _state(n) == status)
+             and (not category or n.get("category") == category)
+             and (not source or n.get("source", "website") == source)]
+    return sorted(notes, key=lambda n: max(n.get("activity", 0), n.get("created", 0)), reverse=True)
+
+
 def _get_view(db, table, readable, env, steam, event):
     params = dict(urllib.parse.parse_qsl(event.get("rawQueryString", "")))
+    if params.get("unread"):  # the new-activity count, for the badge
+        ids = unread(db, table, env, steam)
+        return {"unread": len(ids), "ids": ids}
     if "id" in params:  # one note, for a ?feedback= link
         if not NOTE_ID.fullmatch(params["id"]):
             raise Refused(400, "Invalid note id.")
         for e in readable:
             item = db.get_item(TableName=table, Key={"env": {"S": e}, "sk": {"S": params["id"]}}).get("Item")
             if item:
-                return {"notes": _with_votes(db, table, [_from_item(item)], steam), "next": None}
-        return {"notes": [], "next": None}
+                return {"notes": _with_votes(db, table, [_from_item(item)], steam), "next": None,
+                        "replies": [_named(r) for r in replies(db, table, e, params["id"])]}
+        return {"notes": [], "next": None, "replies": []}
     scope = params.get("scope", "site")
-    if scope not in ("page", "site"):
-        raise Refused(400, "Scope must be page or site.")
+    if scope not in ("page", "site", "mine"):
+        raise Refused(400, "Scope must be page, site or mine.")
+    if scope == "mine":
+        status, category = params.get("status", "all"), params.get("category", "")
+        source = params.get("source", "")
+        which = params.get("env", env)
+        envs = readable if which == "both" else [which]
+        if (status not in STATUSES or (category and category not in CATEGORIES) or source not in ("", "website", "mod")
+                or not set(envs) <= set(readable)):
+            raise Refused(400, "Invalid filter.")
+        return {"notes": _mine(db, table, envs, steam, status, category, source), "next": None, "scope": scope}
     if scope == "page" and not _valid_path(params.get("path")):
         raise Refused(400, "A page view needs a path.")
     status, category = params.get("status", "all"), params.get("category", "")
@@ -566,9 +834,18 @@ def _post(db, table, env, steam, admin, origin, event):
             raise ValueError()
         data = json.loads(base64.b64decode(raw) if event.get("isBase64Encoded") else raw)
         action = data.get("action", "create") if isinstance(data, dict) else "create"
-        if action not in ("create", "edit", "plus", "resolve", "backlog"):
+        if action not in ("create", "edit", "plus", "resolve", "backlog", "reply", "hide", "seen"):
             raise ValueError()
-        if action != "create":
+        if action == "hide":
+            reply_id = data.get("reply", "")
+            if not isinstance(reply_id, str) or not REPLY_ID.fullmatch(reply_id):
+                raise ValueError()
+            if data.get("env", env) != env:
+                raise Refused(403, f"Replies from {data.get('env')} can only be changed there.")
+            if not admin:
+                raise Refused(403, "Only the site's admin can hide replies.")
+            hidden = bool(data.get("hidden", True))
+        elif action != "create":
             note_id = data.get("id", "")
             if not NOTE_ID.fullmatch(note_id):
                 raise ValueError()
@@ -576,6 +853,8 @@ def _post(db, table, env, steam, admin, origin, event):
                 raise Refused(403, f"Notes from {data.get('env')} can only be changed there.")
             if action in ("resolve", "backlog") and not admin:
                 raise Refused(403, "Only the site's admin can resolve or backlog notes.")
+        if action == "reply":
+            comment = _comment_reply(data.get("comment", ""))
         if action == "edit":
             try:
                 comment = _comment(data)
@@ -598,15 +877,25 @@ def _post(db, table, env, steam, admin, origin, event):
         if action == "create":
             raise Refused(400, "Invalid feedback. Use a comment of 1–4000 characters.")
         raise Refused(400, "That change could not be saved. Refresh and try again.")
-    _throttle(db, table, env, steam, action == "create")
+    if action == "hide":  # an admin's moderation, like resolve: not counted against the hour
+        return {"reply": hide_reply(db, table, env, steam, reply_id, hidden)}
+    if action == "seen":  # one write per opened note: not counted, so reading never uses up replying
+        _get(db, table, env, note_id)
+        mark_seen(db, table, env, steam, note_id)
+        return {"note": _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]}
+    _throttle(db, table, env, steam, action == "create", action == "reply")
+    out = {}
     if action == "create":
         _create(db, table, env, steam, note)
         note_id = note["id"]
     elif action == "plus":
         _plus(db, table, env, note_id, steam, bool(data.get("on")))
+    elif action == "reply":
+        out["reply"] = _named(add_reply(db, table, env, steam, note_id, comment))
     else:
-        _change(db, table, env, note_id, steam, change)
-    return _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]
+        _change(db, table, env, note_id, steam, change, bump=action in ("resolve", "backlog"))
+    out["note"] = _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]
+    return out
 
 
 def _changed(note, change):
@@ -666,7 +955,7 @@ def all_notes(db, table, env):
     notes = []
     while True:
         page = db.query(**args)
-        notes += [_from_item(item) for item in page.get("Items", [])]
+        notes += [{k: v for k, v in _from_item(item).items() if k != "_by"} for item in page.get("Items", [])]
         if "LastEvaluatedKey" not in page:
             return notes
         args["ExclusiveStartKey"] = page["LastEvaluatedKey"]

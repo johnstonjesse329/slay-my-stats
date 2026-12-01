@@ -152,6 +152,13 @@ Follow the junction and branch cleanup procedure in
   repeat with `--apply`. It works on Gamma and production notes, as the inbox's
   Backlog button does; the reason is optional and shown publicly, so it needs the
   owner's approval like a close note. `--off` takes a note back out.
+- To answer a note, run `reply --env gamma|prod --id FB-n --text "..."` (dry run: shows the
+  note and the reply), then repeat with `--apply`. The reply is public, so it needs the owner's
+  approval like a close note. It posts as `ownerSteamId` from `cdk.context.json` (or `--as <steam id>`).
+  `replies --env … --id FB-n` lists them; `hide --env … --reply <reply id> [--off] [--apply]` hides
+  or restores one. `--env` has no default, so prod is always an explicit choice.
+- `follow-backfill --env gamma|prod` (dry run, prints counts) then `--apply` gives existing
+  notes their follows; run it once per environment after the follow feature deploys.
 - On `change FB-n …`, save the reviewed SHA and requested change in
   `owner_decision`, set `status: planned`, and clear the prior candidate, review,
   integration and Gamma checkpoints (`commit`, `checks`, `agent_review`,
