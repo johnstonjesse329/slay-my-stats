@@ -200,7 +200,7 @@ def check_board(page, notes, about, replies, state, name):
          'following': True, 'unread': True, 'reply_count': 2, 'activity': 1800002400},
         {**base, 'id': second, 'created': 1800001900, 'author': 'player-3', 'author_name': 'Cy', 'comment': 'Board note two', 'path': '/about',
          'following': False, 'unread': False, 'reply_count': 0, 'activity': 1800001900,
-         'author_admin': True, 'waiting': {'by': 'player-3', 'at': 1800001950}}]
+         'plus_count': 3, 'author_admin': True, 'waiting': {'by': 'player-3', 'at': 1800001950}}]
     replies.clear()
     replies[first] = [
         {'id': 'reply-1-aaa', 'note': first, 'author': 'player-2', 'author_name': 'Bo', 'comment': 'Visible reply', 'created': 1800002100,
@@ -219,8 +219,15 @@ def check_board(page, notes, about, replies, state, name):
     expect(board.locator(f'details.row[data-id="{first}"] .row-text')).to_have_text('Board note one')
     expect(board.locator(f'details.row[data-id="{first}"] .row-replies')).to_have_text('2 replies')
     expect(board.locator(f'details.row[data-id="{second}"] .row-replies')).to_have_count(0)
-    expect(board.locator(f'details.row[data-id="{first}"] .row-votes')).to_have_text('✓ 0')
+    expect(board.locator(f'details.row[data-id="{first}"] .row-votes')).to_have_count(0)  # zero votes are not shown
     expect(board.locator('#summary')).not_to_contain_text('place')
+    expect(board.locator(f'details.row[data-id="{second}"] .row-votes')).to_have_text('✓ 3')
+    # An open row does not repeat the summary: no author line, no status/type pills.
+    board.locator(f'details.row[data-id="{second}"] > summary').click()
+    expect(board.locator(f'article[data-id="{second}"] .note-head')).to_be_hidden()
+    expect(board.locator(f'article[data-id="{second}"] .pill.dup').first).to_be_hidden()
+    expect(board.locator(f'article[data-id="{second}"] .plus')).to_be_visible()
+    board.locator(f'details.row[data-id="{second}"] > summary').click()
     expect(board.locator('#filter-source')).to_be_hidden()
     expect(board.locator('#filter-author')).to_be_hidden()
     expect(board.locator('#more')).to_have_attribute('aria-expanded', 'false')
@@ -343,6 +350,36 @@ def check_board(page, notes, about, replies, state, name):
     # The panel, from any page, leads here.
     page.locator('#launcher').click()
     expect(page.get_by_role('link', name='Open the feedback board', exact=True)).to_have_attribute('href', '/feedback')
+    real_shots(page, notes, replies, name)
+
+
+def real_shots(page, notes, replies, name):
+    """Screenshots only: FEEDBACK_MOCK_NOTES=<JSON {"notes": [...]}> swaps real notes into the board."""
+    path = os.environ.get('FEEDBACK_MOCK_NOTES')
+    if not path or not Path(path).is_file():
+        return
+    out = Path(os.environ.get('FEEDBACK_SHOT_DIR') or ROOT / 'output')
+    kept = list(notes), {k: list(v) for k, v in replies.items()}
+    notes[:] = json.loads(Path(path).read_text(encoding='utf-8'))['notes']
+    replies.clear()
+    busy = next((n for n in notes if n.get('reply_count')), None)
+    if busy:
+        replies[busy['id']] = [{'id': f'real-{i}', 'note': busy['id'], 'author': 'player-2', 'author_name': 'Bo',
+                                'comment': f'Reply {i + 1}', 'created': busy['created'] + 60 * (i + 1)}
+                               for i in range(busy['reply_count'])]
+    page.goto('https://gamma.slay-my-stats.com/feedback')
+    board = page.locator('#feedback-board-host')
+    expect(board.locator('details.row').first).to_be_visible()
+    page.screenshot(path=str(out / f'feedback-board-list-real-{name}.png'))
+    board.locator('#more').click()
+    if busy:
+        board.locator(f'details.row[data-id="{busy["id"]}"] > summary').click()
+    elif notes:
+        board.locator('details.row > summary').first.click()
+    page.screenshot(path=str(out / f'feedback-board-list-real-{name}-open.png'))
+    notes[:] = kept[0]
+    replies.clear()
+    replies.update(kept[1])
 
 
 def main():
