@@ -19,9 +19,13 @@
     python tools/feedback_batch.py backlog --id FB-42 --off --apply   # take it back out
     python tools/feedback_batch.py reply --env gamma --id FB-42 --text "..."  # dry run; --apply posts as the admin
     python tools/feedback_batch.py replies --env gamma --id FB-42             # list a note's replies
-    python tools/feedback_batch.py hide --env gamma --reply <reply id> [--off] [--apply]
+    python tools/feedback_batch.py hide --env gamma --reply <reply id> [--off] [--apply]   # hiding also clears its reports
+    python tools/feedback_batch.py ask --env gamma --id FB-42 --text "..." [--apply]       # ask the author for more info (Needs info)
+    python tools/feedback_batch.py ask --env gamma --id FB-42 --off [--apply]              # take Needs info off, no reply
+    python tools/feedback_batch.py reports --env prod                                      # notes with reported replies
+    python tools/feedback_batch.py clear-reports --env prod --reply <reply id> [--apply]   # reports dealt with
     python tools/feedback_batch.py follow-backfill --env prod [--apply]       # counts first, then write
-    (reply/hide act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
+    (reply/hide/ask/clear-reports act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
 
 Needs AWS credentials for intake and resolution. Pull defaults to Gamma for
 existing callers. It keeps triage fields when rerun and records each note's
@@ -502,6 +506,55 @@ def hide(env, reply_id, hidden=True, apply=False, admin=None):
     print(_reply_line(row))
 
 
+def ask(env, ref, text="", on=True, apply=False, admin=None):
+    """Ask the author for more information: post `text` as an admin reply and mark the note Needs
+    info (waiting). With on=False, take the mark off and post nothing. Dry run unless apply."""
+    note_id, entry = _note_ref(ref, env)
+    text = (text or "").strip()
+    if on and not text:
+        sys.exit("Give the question with --text (or --off to clear Needs info).")
+    steam = _admin_id(admin)
+    print(f"{ref} [{env}] note: {(entry or {}).get('comment', '(not in the pulled batch)')[:120]}")
+    print(f"needs info: {'on, asking: ' + text if on else 'off'}")
+    if not apply:
+        print("dry run: rerun with --apply to change")
+        return
+    try:
+        posted = feedback.ask(_db(), TABLE, env, steam, note_id, text, on=on)
+    except feedback.Refused as refused:
+        sys.exit(f"{ref} refused: {refused.message}")
+    print(f"posted {posted.get('id')}" if posted else "cleared")
+
+
+def reports(env):
+    """List the notes with reported replies: FB number, reply id, report count, hidden or shown, text."""
+    db, notes = _db(), 0
+    for note in feedback.all_notes(db, TABLE, env):
+        if (note.get("reports_pending") or 0) <= 0:
+            continue
+        notes += 1
+        print(f"FB-{note.get('seq', '?')}  {note['id']}")
+        for r in feedback.replies(db, TABLE, env, note["id"]):
+            if r.get("reports_open"):
+                print(f"  {r['id']}  x{r.get('report_count', 0)}  {'hidden' if r.get('hidden') else 'shown'}  "
+                      f"{r.get('comment', '')}")
+    print(f"{notes} notes with reported replies")
+
+
+def clear_reports(env, reply_id, apply=False, admin=None):
+    """Mark one reply's reports dealt with (the reply stays as it is); dry run unless apply."""
+    steam = _admin_id(admin)
+    print(f"{reply_id} [{env}] -> reports cleared")
+    if not apply:
+        print("dry run: rerun with --apply to change")
+        return
+    try:
+        row = feedback.clear_reports(_db(), TABLE, env, steam, reply_id)
+    except feedback.Refused as refused:
+        sys.exit(f"{reply_id} refused: {refused.message}")
+    print(_reply_line(row))
+
+
 def follow_backfill(env, apply=False):
     counts = feedback.backfill_follows(_db(), TABLE, env, apply=apply)
     for key, value in sorted(counts.items()):
@@ -618,19 +671,24 @@ if __name__ == "__main__":
         parser.add_argument("--apply", action="store_true")
         options = parser.parse_args(sys.argv[2:])
         backlog(options.id, options.reason, not options.off, options.apply)
-    elif cmd in ("reply", "replies", "hide", "follow-backfill"):
+    elif cmd in ("reply", "replies", "hide", "ask", "reports", "clear-reports", "follow-backfill"):
         parser = argparse.ArgumentParser(prog=f"feedback_batch.py {cmd}")
         parser.add_argument("--env", choices=(ENV, "prod"), required=True)
-        if cmd in ("reply", "replies"):
+        if cmd in ("reply", "replies", "ask"):
             parser.add_argument("--id", required=True, help="Note FB-n (from the pulled batch) or raw note id.")
         if cmd == "reply":
             parser.add_argument("--text", required=True)
+        if cmd == "ask":
+            parser.add_argument("--text", default="", help="The question, posted as an admin reply.")
+            parser.add_argument("--off", action="store_true", help="Take Needs info off (no reply).")
         if cmd == "hide":
             parser.add_argument("--reply", required=True, help="Reply id (reply#<note>#<created>-<hex>).")
             parser.add_argument("--off", action="store_true", help="Show the reply again.")
-        if cmd in ("reply", "hide"):
+        if cmd == "clear-reports":
+            parser.add_argument("--reply", required=True, help="Reply id (reply#<note>#<created>-<hex>).")
+        if cmd in ("reply", "hide", "ask", "clear-reports"):
             parser.add_argument("--as", dest="admin", help="Acting Steam id (default: ownerSteamId in cdk.context.json).")
-        if cmd != "replies":
+        if cmd not in ("replies", "reports"):
             parser.add_argument("--apply", action="store_true")
         options = parser.parse_args(sys.argv[2:])
         if cmd == "reply":
@@ -639,6 +697,12 @@ if __name__ == "__main__":
             replies(options.env, options.id)
         elif cmd == "hide":
             hide(options.env, options.reply, not options.off, options.apply, options.admin)
+        elif cmd == "ask":
+            ask(options.env, options.id, options.text, not options.off, options.apply, options.admin)
+        elif cmd == "reports":
+            reports(options.env)
+        elif cmd == "clear-reports":
+            clear_reports(options.env, options.reply, options.apply, options.admin)
         else:
             follow_backfill(options.env, options.apply)
     else:

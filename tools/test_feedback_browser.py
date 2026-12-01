@@ -199,19 +199,38 @@ def check_board(page, notes, about, replies, state, name):
         {**base, 'id': first, 'created': 1800002000, 'author': 'player-1', 'author_name': 'Ana', 'comment': 'Board note one',
          'following': True, 'unread': True, 'reply_count': 2, 'activity': 1800002400},
         {**base, 'id': second, 'created': 1800001900, 'author': 'player-3', 'author_name': 'Cy', 'comment': 'Board note two', 'path': '/about',
-         'following': False, 'unread': False, 'reply_count': 0, 'activity': 1800001900}]
+         'following': False, 'unread': False, 'reply_count': 0, 'activity': 1800001900,
+         'author_admin': True, 'waiting': {'by': 'player-3', 'at': 1800001950}}]
     replies.clear()
     replies[first] = [
-        {'id': 'reply-1-aaa', 'note': first, 'author': 'player-2', 'author_name': 'Bo', 'comment': 'Visible reply', 'created': 1800002100},
+        {'id': 'reply-1-aaa', 'note': first, 'author': 'player-2', 'author_name': 'Bo', 'comment': 'Visible reply', 'created': 1800002100,
+         'author_admin': True},
         {'id': 'reply-2-bbb', 'note': first, 'author': 'player-2', 'author_name': 'Bo', 'comment': 'secret text', 'created': 1800002200,
          'hidden': True, 'hidden_by': 'test', 'hidden_at': 1800002300}]
     about['admin'] = False
-    state.update(unread_calls=0, limit=False, seen=[])
+    state.update(unread_calls=0, limit=False, seen=[], reports=[])
     page.evaluate('sessionStorage.clear()')
     page.goto('https://gamma.slay-my-stats.com/feedback')
     board = page.locator('#feedback-board-host')
     expect(board.locator('article')).to_have_count(2)
     expect(board.get_by_role('button', name='Everyone', exact=True)).to_have_attribute('aria-pressed', 'true')
+    # The board opens on All notes by Recent activity (note one's reply is newer than note two).
+    expect(board.get_by_label('Status')).to_have_value('all')
+    expect(board.get_by_label('Sort by')).to_have_value('activity')
+    assert board.locator('article').evaluate_all('(articles) => articles.map(a => a.dataset.id)') == [first, second]
+    options = board.get_by_label('Status').locator('option').all_inner_texts()
+    assert options == ['Open', 'Needs info', 'Backlog', 'Resolved', 'All'], options
+    assert 'Recent activity' in board.get_by_label('Sort by').locator('option').all_inner_texts()
+    # Needs info: a tag on the waiting note, and a filter that keeps only it. A Dev tag follows the owner's name.
+    expect(board.locator('.pill.waiting')).to_have_text('Needs info')
+    expect(board.locator(f'article[data-id="{second}"] .pill.waiting')).to_have_count(1)
+    expect(board.locator(f'article[data-id="{second}"] .pill.dev')).to_have_text('Dev')
+    expect(board.locator(f'article[data-id="{first}"] .pill.dev')).to_have_count(0)
+    board.get_by_label('Status').select_option('waiting')
+    expect(board.locator('article')).to_have_count(1)
+    expect(board.locator(f'article[data-id="{second}"]')).to_have_count(1)
+    board.get_by_label('Status').select_option('all')
+    expect(board.locator('article')).to_have_count(2)
     bar = page.locator('.site-link .fb-unread')
     expect(bar).to_have_text('1')
     assert state['unread_calls'] == 1, state
@@ -240,6 +259,10 @@ def check_board(page, notes, about, replies, state, name):
     article.get_by_role('button', name='2 replies', exact=True).click()
     expect(article.get_by_text('Visible reply')).to_be_visible()
     expect(article.get_by_text('Hidden by the admin')).to_be_visible()
+    visible = article.locator('.reply[data-id="reply-1-aaa"]')
+    expect(visible.locator('.pill.dev')).to_have_text('Dev')
+    expect(visible.get_by_role('button', name='Report', exact=True)).to_have_count(1)
+    expect(article.locator('.reply[data-id="reply-2-bbb"]').get_by_role('button', name='Report', exact=True)).to_have_count(0)
     expect(article.get_by_text('secret text')).to_have_count(0)
     expect(article.get_by_role('button', name='Hide', exact=True)).to_have_count(0)
     expect(article.locator('.pill.new')).to_have_count(0)
@@ -259,6 +282,12 @@ def check_board(page, notes, about, replies, state, name):
     state['limit'] = False
     shot = ROOT / '.playwright-mcp' / f'feedback-board-replies-{name}.png'
     page.screenshot(path=str(shot))
+    # Your own reply has no Report; reporting another's turns the link into Reported.
+    expect(article.locator('.reply').filter(has_text='My answer').get_by_role('button', name='Report', exact=True)).to_have_count(0)
+    visible.get_by_role('button', name='Report', exact=True).click()
+    expect(visible.get_by_role('button', name='Reported', exact=True)).to_be_disabled()
+    expect(visible.get_by_role('button', name='Report', exact=True)).to_have_count(0)
+    assert state['reports'] == ['reply-1-aaa'], state
     # The admin sees the real text of a hidden reply, with Unhide, and can hide the others.
     about['admin'] = True
     page.goto('https://gamma.slay-my-stats.com/feedback?feedback=' + urlquote(first, safe=''))
@@ -266,6 +295,8 @@ def check_board(page, notes, about, replies, state, name):
     expect(article).to_have_class('focused')
     article.get_by_role('button', name='3 replies', exact=True).click()
     expect(article.get_by_text('secret text')).to_be_visible()
+    expect(article.get_by_role('button', name='Report', exact=True)).to_have_count(0)
+    expect(article.locator('.reply[data-id="reply-1-aaa"] .pill.kind')).to_have_text('Reported ×1')
     expect(article.get_by_role('button', name='Unhide', exact=True)).to_have_count(1)
     expect(article.get_by_role('button', name='Hide', exact=True)).to_have_count(2)
     article.get_by_role('button', name='Hide', exact=True).first.click()
@@ -289,7 +320,7 @@ def main():
 
             about = {'me': 'test', 'env': 'gamma', 'envs': ['gamma', 'prod'], 'admin': True}
             paging = {'split': False}
-            replies, state = {}, {'unread_calls': 0, 'limit': False, 'seen': []}
+            replies, state = {}, {'unread_calls': 0, 'limit': False, 'seen': [], 'reports': []}
             vote_response = {}
 
             def route(request):
@@ -318,6 +349,12 @@ def main():
                             replies.setdefault(note['id'], []).append(reply)
                             note['reply_count'] = len(replies[note['id']])
                             request.fulfill(json={**about, 'note': dict(note), 'reply': reply})
+                            return
+                        elif body.get('action') == 'report':
+                            reply = next(r for rs in replies.values() for r in rs if r['id'] == body['reply'])
+                            state['reports'].append(reply['id'])
+                            reply.update(report_count=reply.get('report_count', 0) + 1, reports_open=True)
+                            request.fulfill(json={**about, 'reply': {k: v for k, v in reply.items() if about['admin'] or not k.startswith('report')}})
                             return
                         elif body.get('action') == 'hide':
                             reply = next(r for rs in replies.values() for r in rs if r['id'] == body['reply'])
@@ -358,7 +395,8 @@ def main():
                         shown = [item for item in notes
                                  if (params.get('scope') != 'page' or item['path'] == params.get('path'))
                                  and (params.get('scope') != 'mine' or item.get('following'))
-                                 and params.get('status', 'all') in ('all', 'resolved' if item['resolved'] else 'backlog' if item.get('backlog') else 'open')
+                                 and params.get('status', 'all') in ('all', 'resolved' if item['resolved'] else 'backlog' if item.get('backlog') else 'open',
+                                                                 *(['waiting'] if item.get('waiting') and not item['resolved'] and not item.get('backlog') else []))
                                  and params.get('category', item.get('category')) == item.get('category')
                                  and params.get('env', 'gamma') in ('both', item.get('env', 'gamma'))]
                         if 'id' in params:
@@ -370,7 +408,8 @@ def main():
                             shown, cursor = shown[:2], 'later'
                         extra = {}
                         if 'id' in params:
-                            extra['replies'] = [{**r, 'comment': '' if r.get('hidden') and not about['admin'] else r['comment']}
+                            extra['replies'] = [{**r, 'reported': r['id'] in state['reports'],
+                                                 'comment': '' if r.get('hidden') and not about['admin'] else r['comment']}
                                                 for r in replies.get(params['id'], [])]
                         request.fulfill(json={**about, 'notes': shown, 'next': cursor, 'scope': params.get('scope', 'site'), **extra})
                     return
@@ -390,6 +429,9 @@ def main():
             assert page.get_by_role('tab', name='Inbox', exact=True).get_attribute('aria-selected') == 'true'
             assert page.get_by_role('tab', name='New note', exact=True).get_attribute('aria-selected') == 'false'
             wait_summary(page, '1 note · 1 open · 1 place')
+            # The panel keeps its own defaults: Open notes, Newest first.
+            expect(page.get_by_label('Status')).to_have_value('open')
+            expect(page.get_by_label('Sort by')).to_have_value('newest')
             assert page.locator('#scope button').all_inner_texts() == ['Whole site', 'This page']
             expect(page.get_by_role('button', name='Whole site', exact=True)).to_have_attribute('aria-pressed', 'true')
             page.get_by_role('tab', name='New note', exact=True).click()

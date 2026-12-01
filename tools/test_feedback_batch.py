@@ -140,7 +140,7 @@ class ReplyCommandsTest(FeedbackBatchTest):
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.enterContext(patch.object(batch, "_db"))
         self.fb = {name: self.enterContext(patch.object(batch.feedback, name, create=True))
-                   for name in ("add_reply", "hide_reply", "replies", "backfill_follows")}
+                   for name in ("add_reply", "hide_reply", "replies", "backfill_follows", "ask", "clear_reports", "all_notes")}
 
     def test_reply_dry_run_posts_nothing(self):
         batch.reply("gamma", "FB-2", "Fixed, thanks")
@@ -188,8 +188,51 @@ class ReplyCommandsTest(FeedbackBatchTest):
         batch.follow_backfill("prod", apply=True)
         self.assertIs(self.fb["backfill_follows"].call_args.kwargs["apply"], True)
 
+    def test_ask_dry_run_then_apply_and_off(self):
+        self.fb["ask"].return_value = {"id": "reply#note-2#0000000001-abcd1234"}
+        batch.ask("gamma", "FB-2", " Which phone? ")
+        self.fb["ask"].assert_not_called()
+        self.assertIn("Which phone?", self.out.getvalue())
+        batch.ask("gamma", "FB-2", " Which phone? ", apply=True)
+        self.assertEqual(self.fb["ask"].call_args.args[1:], (batch.TABLE, "gamma", "7656", "note-2", "Which phone?"))
+        self.assertIs(self.fb["ask"].call_args.kwargs["on"], True)
+        self.fb["ask"].reset_mock()
+        self.fb["ask"].return_value = None
+        batch.ask("gamma", "FB-2", on=False)
+        self.fb["ask"].assert_not_called()
+        batch.ask("gamma", "FB-2", on=False, apply=True)
+        self.assertIs(self.fb["ask"].call_args.kwargs["on"], False)
+        with self.assertRaises(SystemExit):
+            batch.ask("gamma", "FB-2", "")  # asking needs a question
+        with self.assertRaises(SystemExit):
+            batch.ask("gamma", "FB-1", "x")  # FB-1 is a prod note
+
+    def test_reports_lists_reported_replies_only(self):
+        self.fb["all_notes"].return_value = [{"id": "note-1", "seq": 1, "reports_pending": 0},
+                                             {"id": "note-2", "seq": 2, "reports_pending": 1}]
+        self.fb["replies"].return_value = [
+            {"id": "r1", "comment": "fine", "reports_open": False},
+            {"id": "r2", "comment": "rude", "reports_open": True, "report_count": 3, "hidden": True}]
+        batch.reports("gamma")
+        out = self.out.getvalue()
+        self.assertIn("FB-2", out)
+        self.assertIn("r2  x3  hidden  rude", out)
+        self.assertNotIn("r1", out)
+        self.assertNotIn("FB-1", out)
+        self.assertIn("1 notes with reported replies", out)
+
+    def test_clear_reports_dry_run_and_apply(self):
+        self.fb["clear_reports"].return_value = {"id": "r", "hidden": False}
+        batch.clear_reports("prod", "r")
+        self.fb["clear_reports"].assert_not_called()
+        batch.clear_reports("prod", "r", apply=True)
+        self.assertEqual(self.fb["clear_reports"].call_args.args[1:], (batch.TABLE, "prod", "7656", "r"))
+        batch.clear_reports("prod", "r", apply=True, admin="42")
+        self.assertEqual(self.fb["clear_reports"].call_args.args[3], "42")
+
     def test_env_is_required_on_the_command_line(self):
-        for cmd in (["reply", "--id", "FB-2", "--text", "x"], ["hide", "--reply", "r"], ["follow-backfill"]):
+        for cmd in (["reply", "--id", "FB-2", "--text", "x"], ["hide", "--reply", "r"], ["follow-backfill"],
+                    ["ask", "--id", "FB-2", "--off"], ["reports"], ["clear-reports", "--reply", "r"]):
             result = subprocess.run([sys.executable, str(Path(batch.__file__)), *cmd],
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)

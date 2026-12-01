@@ -80,7 +80,14 @@ panel's X or Escape.
 - **Replies.** Any signed-in player can reply to a note (1 to 2000 characters, 20 replies an hour).
   Replies open under the note. The admin can hide one; everyone else then sees "Hidden by the admin".
   Each reply is its own item in the table; the note keeps `reply_count`, `activity` (when it last
-  changed) and `activity_by` (who).
+  changed) and `activity_by` (who). Notes and replies by an admin (`ADMIN_STEAM_IDS`) carry a **Dev**
+  tag; the Lambda adds `author_admin` when it serves them, and it is never stored.
+- **Needs info.** The admin's `ask` command posts a question as a reply and sets `waiting` (`by`, `at`) on
+  the note, which shows a **Needs info** tag and a status filter of its own. The note stays open. The author
+  replying, resolving, backlogging or `ask --off` clears it.
+- **Report.** Any signed-in player can report another player's reply once (**Report**, then **Reported**).
+  The reply counts its reports and the note counts its replies with reports waiting (`reports_pending`);
+  only admins see those counts ("Reported ×N"). Hiding the reply or `clear-reports` clears them.
 - **Unread.** Writing, replying to or +1'ing a note follows it. A count on the site bar's Feedback link
   and a red badge on the Feedback button show followed notes that have a new reply or a status change
   by someone else. Opening a note's replies marks it seen.
@@ -90,8 +97,9 @@ panel's X or Escape.
 
 **The Feedback page.** `/feedback` (`site/pages/feedback.html`, linked in the site bar between About
 and What's new) lists every note for signed-in players, with the same filters, search and +1, and an
-**Everyone** / **Mine** toggle (Mine is the notes you wrote, replied to or +1'd). Reading still needs
-Steam sign-in.
+**Everyone** / **Mine** toggle (Mine is the notes you wrote, replied to or +1'd). It opens on status All,
+sorted by **Recent activity** (latest reply or status change first); the panel keeps Open and Newest.
+Reading still needs Steam sign-in.
 
 The feedback table has point-in-time recovery (35 days) and deletion protection, and is
 retained if its stack is deleted. The notes from before the table (FB-2 to FB-27) were copied
@@ -121,8 +129,9 @@ gamma and prod partitions and write only gamma's (and the FB-n counter); prod's
 ingest Lambda reads and writes only prod's, and the production digest Lambda reads both. Notes do not include screenshots.
 
 Besides notes and +1s the table holds `reply#<note id>#<created>-<hex>` items (the reply body as JSON,
-hidden flags) and `follow#<steam id>#<note id>` items (`at`, `seen`), in the same `env` partition. The
-POST actions are `reply`, `hide` (admin only) and `seen`; GET takes `?unread=1`, `scope=mine`, and
+hidden flags, report counts), `follow#<steam id>#<note id>` items (`at`, `seen`) and
+`report#<reply id>#<steam id>` items (`at`), in the same `env` partition. The
+POST actions are `reply`, `report`, `hide` (admin only) and `seen`; GET takes `?unread=1`, `scope=mine`, and
 `?id=` returns that note's replies. No new AWS resources and no IAM change.
 
 Note ids sort newest first, so a page is one query: on the table for the whole site,
@@ -145,7 +154,10 @@ Admin commands in `tools/feedback_batch.py`, each with `--env gamma|prod` (the a
 ```powershell
 infra/.venv/Scripts/python.exe tools/feedback_batch.py reply   --env gamma --id FB-12 --text "Thanks, fixed" --apply   # reply as the admin
 infra/.venv/Scripts/python.exe tools/feedback_batch.py replies --env gamma --id FB-12                            # list a note's replies
-infra/.venv/Scripts/python.exe tools/feedback_batch.py hide    --env gamma --reply "<reply id>" --apply          # hide a reply (--off shows it again)
+infra/.venv/Scripts/python.exe tools/feedback_batch.py hide    --env gamma --reply "<reply id>" --apply          # hide a reply and clear its reports (--off shows it again)
+infra/.venv/Scripts/python.exe tools/feedback_batch.py ask     --env gamma --id FB-12 --text "Which run?" --apply # ask the author; tags Needs info (--off clears)
+infra/.venv/Scripts/python.exe tools/feedback_batch.py reports --env gamma                                       # notes with reported replies
+infra/.venv/Scripts/python.exe tools/feedback_batch.py clear-reports --env gamma --reply "<reply id>" --apply    # keep the reply, drop its reports
 infra/.venv/Scripts/python.exe tools/feedback_batch.py follow-backfill --env gamma --apply                       # once per environment after deploy
 ```
 

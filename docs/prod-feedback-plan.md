@@ -144,6 +144,7 @@ Partition key `env`, sort key `sk`.
 | +1 | same as the note | `vote#<note id>#<steam id>` | `at` |
 | reply | same as the note | `reply#<note id>#<created>-<hex>` | `body` (JSON), hidden flags |
 | follow | same as the note | `follow#<steam id>#<note id>` | `at`, `seen` |
+| report | same as the note | `report#<reply id>#<steam id>` | `at` |
 | throttle | the stage's env | `rate#<steam id>#<UTC hour>` | `n`, `expires` |
 | FB-n counter | `counter` | `seq` | `value` |
 
