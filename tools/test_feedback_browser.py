@@ -188,6 +188,93 @@ def check_other_env(page, notes):
     page.get_by_label('Status').select_option('open')
 
 
+def check_board(page, notes, about, replies, state, name):
+    """The Feedback page: every note, Everyone / Mine, replies (hidden ones, admin Hide, the hourly limit)
+    and the unread count in the site bar, which goes away once the unread note is opened."""
+    base = {'env': 'gamma', 'resolved': False, 'path': '/', 'url': 'https://gamma.slay-my-stats.com/',
+            'target': {'kind': 'page'}, 'category': 'bug'}
+    first = 'feedback/1800002000-' + '1' * 32 + '.json'
+    second = 'feedback/1800001900-' + '2' * 32 + '.json'
+    notes[:] = [
+        {**base, 'id': first, 'created': 1800002000, 'author': 'player-1', 'author_name': 'Ana', 'comment': 'Board note one',
+         'following': True, 'unread': True, 'reply_count': 2, 'activity': 1800002400},
+        {**base, 'id': second, 'created': 1800001900, 'author': 'player-3', 'author_name': 'Cy', 'comment': 'Board note two', 'path': '/about',
+         'following': False, 'unread': False, 'reply_count': 0, 'activity': 1800001900}]
+    replies.clear()
+    replies[first] = [
+        {'id': 'reply-1-aaa', 'note': first, 'author': 'player-2', 'author_name': 'Bo', 'comment': 'Visible reply', 'created': 1800002100},
+        {'id': 'reply-2-bbb', 'note': first, 'author': 'player-2', 'author_name': 'Bo', 'comment': 'secret text', 'created': 1800002200,
+         'hidden': True, 'hidden_by': 'test', 'hidden_at': 1800002300}]
+    about['admin'] = False
+    state.update(unread_calls=0, limit=False, seen=[])
+    page.evaluate('sessionStorage.clear()')
+    page.goto('https://gamma.slay-my-stats.com/feedback')
+    board = page.locator('#feedback-board-host')
+    expect(board.locator('article')).to_have_count(2)
+    expect(board.get_by_role('button', name='Everyone', exact=True)).to_have_attribute('aria-pressed', 'true')
+    bar = page.locator('.site-link .fb-unread')
+    expect(bar).to_have_text('1')
+    assert state['unread_calls'] == 1, state
+    page.reload()
+    expect(board.locator('article')).to_have_count(2)
+    expect(bar).to_have_text('1')
+    assert state['unread_calls'] == 1, state  # the count is asked for at most every five minutes
+    page.wait_for_function("document.getElementById('gamma-feedback').shadowRoot.getElementById('launcher-unread').textContent === '1'")
+    article = board.locator(f'article[data-id="{first}"]')
+    expect(article.locator('.pill.new')).to_have_text('New')
+    expect(board.locator(f'article[data-id="{second}"] .pill.new')).to_have_count(0)
+    board.get_by_role('button', name='Mine', exact=True).click()
+    expect(board.locator('article')).to_have_count(1)
+    expect(board.get_by_role('button', name='Mine', exact=True)).to_have_attribute('aria-pressed', 'true')
+    board.get_by_role('button', name='Everyone', exact=True).click()
+    expect(board.locator('article')).to_have_count(2)
+    shot = ROOT / '.playwright-mcp' / f'feedback-board-{name}.png'
+    shot.parent.mkdir(exist_ok=True)
+    page.screenshot(path=str(shot))
+    scroll = page.evaluate('[document.documentElement.scrollWidth, innerWidth]')
+    assert scroll[0] <= scroll[1] + 1, ('sideways scroll', scroll)
+    if name == 'desktop':
+        columns = board.locator('#notes').evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")
+        assert columns >= 2, columns
+    # Opening the unread note shows its replies (a hidden one reads as hidden), clears New and the counts.
+    article.get_by_role('button', name='2 replies', exact=True).click()
+    expect(article.get_by_text('Visible reply')).to_be_visible()
+    expect(article.get_by_text('Hidden by the admin')).to_be_visible()
+    expect(article.get_by_text('secret text')).to_have_count(0)
+    expect(article.get_by_role('button', name='Hide', exact=True)).to_have_count(0)
+    expect(article.locator('.pill.new')).to_have_count(0)
+    expect(bar).to_be_hidden()
+    page.wait_for_function("document.getElementById('gamma-feedback').shadowRoot.getElementById('launcher-unread').hidden")
+    assert state['seen'] == [first], state
+    # A reply appears in the thread and bumps the count; the hourly limit says so.
+    article = board.locator(f'article[data-id="{first}"]')
+    article.get_by_label('Write a reply').fill('My answer')
+    article.get_by_role('button', name='Send', exact=True).click()
+    expect(article.get_by_text('My answer')).to_be_visible()
+    expect(article.get_by_role('button', name='3 replies', exact=True)).to_be_visible()
+    state['limit'] = True
+    article.get_by_label('Write a reply').fill('Too many')
+    article.get_by_role('button', name='Send', exact=True).click()
+    expect(article.get_by_text("You've replied a lot this hour. Try again later.")).to_be_visible()
+    state['limit'] = False
+    shot = ROOT / '.playwright-mcp' / f'feedback-board-replies-{name}.png'
+    page.screenshot(path=str(shot))
+    # The admin sees the real text of a hidden reply, with Unhide, and can hide the others.
+    about['admin'] = True
+    page.goto('https://gamma.slay-my-stats.com/feedback?feedback=' + urlquote(first, safe=''))
+    article = board.locator(f'article[data-id="{first}"]')
+    expect(article).to_have_class('focused')
+    article.get_by_role('button', name='3 replies', exact=True).click()
+    expect(article.get_by_text('secret text')).to_be_visible()
+    expect(article.get_by_role('button', name='Unhide', exact=True)).to_have_count(1)
+    expect(article.get_by_role('button', name='Hide', exact=True)).to_have_count(2)
+    article.get_by_role('button', name='Hide', exact=True).first.click()
+    expect(article.get_by_role('button', name='Unhide', exact=True)).to_have_count(2)
+    # The panel, from any page, leads here.
+    page.locator('#launcher').click()
+    expect(page.get_by_role('link', name='Open the feedback board', exact=True)).to_have_attribute('href', '/feedback')
+
+
 def main():
     with sync_playwright() as pw:
         for name, engine, options in [('desktop', pw.chromium, {'viewport': {'width': 1920, 'height': 1080}}),
@@ -202,6 +289,7 @@ def main():
 
             about = {'me': 'test', 'env': 'gamma', 'envs': ['gamma', 'prod'], 'admin': True}
             paging = {'split': False}
+            replies, state = {}, {'unread_calls': 0, 'limit': False, 'seen': []}
             vote_response = {}
 
             def route(request):
@@ -220,6 +308,26 @@ def main():
                         elif body.get('action') == 'edit':
                             note = next(item for item in notes if item['id'] == body['id'])
                             note['comment'] = body['comment'].strip()
+                        elif body.get('action') == 'reply':
+                            if state['limit']:
+                                request.fulfill(status=429, json={'message': 'rate limited'})
+                                return
+                            note = next(item for item in notes if item['id'] == body['id'])
+                            reply = {'id': f'reply-{len(replies.get(note["id"], [])) + 1}-new', 'note': note['id'], 'author': 'test',
+                                     'author_name': 'Me', 'comment': body['comment'].strip(), 'created': 1800000500}
+                            replies.setdefault(note['id'], []).append(reply)
+                            note['reply_count'] = len(replies[note['id']])
+                            request.fulfill(json={**about, 'note': dict(note), 'reply': reply})
+                            return
+                        elif body.get('action') == 'hide':
+                            reply = next(r for rs in replies.values() for r in rs if r['id'] == body['reply'])
+                            reply['hidden'] = body['hidden']
+                            request.fulfill(json={**about, 'reply': dict(reply)})
+                            return
+                        elif body.get('action') == 'seen':
+                            note = next(item for item in notes if item['id'] == body['id'])
+                            note['unread'] = False
+                            state['seen'].append(note['id'])
                         elif body.get('action') == 'backlog':
                             note = next(item for item in notes if item['id'] == body['id'])
                             if body['on']:
@@ -242,8 +350,14 @@ def main():
                         request.fulfill(json={**about, 'note': note})
                     else:
                         params = dict(parse_qsl(url.query))
+                        if 'unread' in params:
+                            state['unread_calls'] += 1
+                            ids = [item['id'] for item in notes if item.get('unread')]
+                            request.fulfill(json={**about, 'notes': [], 'unread': len(ids), 'ids': ids})
+                            return
                         shown = [item for item in notes
                                  if (params.get('scope') != 'page' or item['path'] == params.get('path'))
+                                 and (params.get('scope') != 'mine' or item.get('following'))
                                  and params.get('status', 'all') in ('all', 'resolved' if item['resolved'] else 'backlog' if item.get('backlog') else 'open')
                                  and params.get('category', item.get('category')) == item.get('category')
                                  and params.get('env', 'gamma') in ('both', item.get('env', 'gamma'))]
@@ -254,9 +368,13 @@ def main():
                             shown = shown[2:]
                         elif paging['split'] and len(shown) > 2:
                             shown, cursor = shown[:2], 'later'
-                        request.fulfill(json={**about, 'notes': shown, 'next': cursor, 'scope': params.get('scope', 'site')})
+                        extra = {}
+                        if 'id' in params:
+                            extra['replies'] = [{**r, 'comment': '' if r.get('hidden') and not about['admin'] else r['comment']}
+                                                for r in replies.get(params['id'], [])]
+                        request.fulfill(json={**about, 'notes': shown, 'next': cursor, 'scope': params.get('scope', 'site'), **extra})
                     return
-                file = DIST / ('index.html' if url.path == '/' else url.path.lstrip('/'))
+                file = DIST / ('index.html' if url.path in ('/', '/feedback') else url.path.lstrip('/'))
                 if file.is_file():
                     request.fulfill(path=str(file))
                 else:
@@ -483,6 +601,7 @@ def main():
             assert page.get_by_role('tab', name='Inbox', exact=True).get_attribute('aria-selected') == 'true'
             expect(page.locator('article.focused')).to_have_count(1)
             assert page.locator('.bucket[open]').count() == 1
+            check_board(page, notes, about, replies, state, name)
             assert not errors, errors
             print(f'{name}: passed; {output}')
             browser.close()

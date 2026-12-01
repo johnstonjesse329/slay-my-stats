@@ -193,13 +193,17 @@ def page_body(name: str, f: Path) -> str:
 
 def site_link_label(name: str, label: str) -> str:
     """A site bar label as HTML. What's new carries the newest post's date and id, so boot.js
-    can mark the link until this browser has seen that post."""
+    can mark the link until this browser has seen that post. Feedback carries an empty count
+    that site/feedback.js fills with the unread replies and notes."""
     out = html.escape(label)
     if name == POSTS_PAGE:
         newest = posts()[:1]
         if newest:
             out += (f'<span class="new-dot" data-latest="{newest[0]["date"]}-{newest[0]["id"]}" hidden>'
                     f'<span class="new-dot-text"> (new)</span></span>')
+    elif name == "feedback":
+        # site/feedback.js fills this with the notes you have not read yet, once it knows you are signed in.
+        out += ' <span class="fb-unread" hidden></span>'
     return out
 
 
