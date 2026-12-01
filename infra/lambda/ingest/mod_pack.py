@@ -13,11 +13,16 @@ computed and the public totals (users/_stats.json.gz, and users/_stats_acts.json
          "chars" | "cards" | "relics": {id: [runs, wins]},
          "picks": {char: {"cards" | "relics": {id: [picks, wins picked, offers, wins skipped]}}},
          "actPicks": {act: {char: {"cards" | "relics": {id: [picks, wins picked, offers, wins skipped]}}}},
-         "events": {event: {"v": visits, "o": {option: [taken, wins]}}}}}}
+         "events": {event: {"v": visits, "o": {option: [taken, wins]},
+                            "h": visits with a recorded history,
+                            "s": {stage: {choice: [taken, wins]}}}}}}}
 
-Events count the choice made on an event's first page, summed over characters. "v" is there
+"o" counts the choice made on an event's first page, summed over characters. "v" is there
 only where every visit offers every option (the event catalog flags the others), so that
-taken / v is a pick rate.
+taken / v is a pick rate. "s" is the choices made on every page, as the events page keeps
+them (stage and choice names are the page's own, e.g. "ALL.2": {"ALL.CLAM_ROLL": [n, wins]}),
+summed over characters without the grants; "h" is the visits that have a recorded history, so
+a stage's taken / h is a rate among those. Both are left out where no character has them.
 
 actPicks is picks split by act ("1" to "3"): only the offers made in that act, a boss reward
 counting toward the next act and one after the last boss left out. A total counted before the
@@ -100,6 +105,13 @@ def _events(picks: dict, fixed: set) -> dict:
                 have = into["o"].setdefault(option, [0, 0])
                 have[0] += taken
                 have[1] += wins
+            if ev.get("h"):
+                into["h"] = into.get("h", 0) + ev["h"]
+            for stage, choices in (ev.get("s") or {}).items():
+                for choice, (taken, wins, *_) in choices.items():
+                    have = into.setdefault("s", {}).setdefault(stage, {}).setdefault(choice, [0, 0])
+                    have[0] += taken
+                    have[1] += wins
     return out
 
 
