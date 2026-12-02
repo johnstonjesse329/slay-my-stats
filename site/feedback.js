@@ -962,7 +962,8 @@
     $('load-more').hidden=!nextCursor;
     $('copy').textContent=visible.length?`Copy all notes (${visible.length}${nextCursor?' loaded':''})`:'Copy all notes';
     $('copy').disabled=!visible.length;
-    say(groups.length?'':(status==='all'&&!filterKind&&!filterSource&&!query&&!filterAuthor?(scope==='page'?'No notes on this page yet.':'No notes yet.'):'No notes match.'),'inbox');
+    const unfiltered=!filterKind&&!filterSource&&!query&&!filterAuthor;
+    say(groups.length?'':unfiltered&&status==='all'?(scope==='page'?'No notes on this page yet.':'No notes yet.'):unfiltered&&status==='open'?'No open notes.':'No notes match.','inbox');
   }
   // Only the newest request may fill the list: two quick loads (tab then filter) must not both append.
   let loadId=0,loading=false;
