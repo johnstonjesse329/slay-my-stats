@@ -89,7 +89,8 @@ def _restore(entry):
 
 def upload_fights(store, key, showcase_since=0):
     """The runs of one upload, `{start_time: {"fights": [...], "facts": {...}}}`, or None when the
-    upload can't be read (logged, counted by refresh). Every run that passes the shape checks is
+    upload can't be read (logged, counted by refresh). A run whose fights can't be parsed is
+    logged (`benchmark_skipped_run`) and left out; the rest of the upload is kept. Every run that passes the shape checks is
     here whether or not it is published. `facts` is the run's showcase facts, only for a win
     since `showcase_since`. The entries are passed through JSON and back, so a first read and a
     later read from the cache give the benchmark identical values."""
@@ -106,7 +107,12 @@ def upload_fights(store, key, showcase_since=0):
                 continue
             if (isinstance(raw, dict) and isinstance(raw.get("start_time"), int)
                     and raw.get("map_point_history") and raw.get("players")):
-                parsed = run_fights({(steam_id, raw["start_time"]): raw})
+                try:
+                    parsed = run_fights({(steam_id, raw["start_time"]): raw})
+                except Exception as e:  # noqa: BLE001 -- one odd run must not cost the whole refresh
+                    print(json.dumps({"benchmark_skipped_run": key, "start_time": raw["start_time"],
+                                      "error": f"{type(e).__name__}: {e}"}))
+                    continue
                 entry = runs.setdefault(raw["start_time"], {})
                 entry["fights"] = parsed[0] if parsed else []
                 if raw.get("win") and raw["start_time"] >= showcase_since:
