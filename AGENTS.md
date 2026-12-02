@@ -54,7 +54,3 @@ devices unless the user explicitly requests another size:
 
 Inspect all three layouts. Prefer WebKit for the iPhone checks when available.
 Do not substitute generic desktop or phone dimensions for these baselines.
-
-# AWS profiles and operating workflow
-
-When the LambdaErrors alarm fires, run `python tools/lambda_errors.py --at <alarm time>` with the agent role (`sms-claude`) first.
