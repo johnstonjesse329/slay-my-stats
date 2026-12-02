@@ -8,6 +8,11 @@ Rebuild (drops and recreates the file, so it is idempotent; a couple of minutes)
 
     infra/.venv/Scripts/python.exe tools/run_db.py
     infra/.venv/Scripts/python.exe tools/run_db.py --db other.duckdb --telemetry none
+    infra/.venv/Scripts/python.exe tools/run_db.py --fetch-notes    (download the patch notes first)
+
+Patch notes are the game's public Steam announcements, kept in local_data/patch_notes/steam_news.json.
+`--fetch-notes` replaces that file before building; without it the build reads the copy on disk, and
+with no copy (or `--notes none`) `builds` and `changes` are empty.
 
 `run_id` = "<profile>-<ts>" is the key of every per-run table. A run that cannot be parsed is
 counted in `meta` under skipped:<reason> and left out; the build never stops on one bad run.
@@ -69,6 +74,20 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    runs.tel_run_key = tel_runs.run_key. Linked like the telemetry builder:
                    ids/<steam id> gives the profile for a 'steam_id' match, and a 'ts_unique'
                    match is the one non-multiplayer run at that ts with that character.
+  builds           one row per game version with patch notes: build, build_key, released (date of
+                   its first notes), channel ('beta' or 'main'), title, url. runs.build_key is the
+                   same sortable number (v0.113.1 -> 113001), so `runs.build_key >= x` means
+                   "played on that version or a later one". The main branch runs behind the beta
+                   one, so compare versions, never dates: a v0.111.1 run played after v0.113.0
+                   came out still has the v0.111 cards.
+  changes          one row per patch-note line that names something in bold: build, build_key,
+                   released, channel, verb (Buffed, Nerfed, Reworked, Changed, Added, Fixed, ...),
+                   kind (card, relic, potion, event, ...), name, card (the id, when the name is a
+                   card's), text (the line). A Major Update's notes list again what the betas
+                   before it changed. Notes only say what the studio wrote down.
+  card_last_change view: for each card, its newest change that is not a Fixed line (card, build,
+                   build_key, released, verb, text). Runs older than that build played a
+                   different card.
   meta             key / value: build time, rows per table, skipped runs by reason, files
   act3_boss_runs   view: solo_standard runs with one act 3 boss entry (Aeonglass, Doormaker,
                    Queen, Test Subject), a deck that rebuilds, and one fight with that
@@ -89,6 +108,15 @@ Example queries:
     JOIN runs USING (run_id) WHERE won AND tier = 'A8+' AND character = 'IRONCLAD'
     GROUP BY card ORDER BY runs DESC LIMIT 10;
 
+    -- every recorded change to one card, oldest first
+    SELECT build, released, channel, verb, text FROM changes
+    WHERE card = 'CARD.EXPECT_A_FIGHT' ORDER BY build_key;
+
+    -- runs that held a card as it is today (on or after its last change)
+    SELECT count(*), avg(won::INT) FROM runs r JOIN card_last_change l ON l.card = 'CARD.EXPECT_A_FIGHT'
+    WHERE r.build_key >= l.build_key
+      AND EXISTS (SELECT 1 FROM final_deck f WHERE f.run_id = r.run_id AND f.card = l.card);
+
     -- how often an elite fight was won, by deck size going in
     SELECT cards, count(*), avg(won::INT) FROM fights WHERE kind = 'elite' GROUP BY 1 ORDER BY 1;
 """
@@ -101,9 +129,11 @@ import hashlib
 import json
 import multiprocessing
 import os
+import re
 import shutil
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 REPO = Path(r"E:\GitHub repos\slay-my-stats")
@@ -111,6 +141,10 @@ DEFAULT_DATA = REPO / "local_data"
 DEFAULT_CARDS = REPO / "card_data.json"
 DEFAULT_TEL = Path(r"E:\GitHub repos\smst-wt-deck-diagnostics\local_data\deck_diagnostics\telemetry.duckdb")
 DEFAULT_DB = REPO / "local_data" / "run_db" / "runs.duckdb"
+DEFAULT_NOTES = REPO / "local_data" / "patch_notes" / "steam_news.json"
+NOTES_URL = ("https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=2868840&count=500&maxlength=0"
+             "&feeds=steam_community_announcements")
+NOTE_KINDS = ("card", "relic", "potion", "event", "power", "encounter", "enchantment", "tarot")
 NULL = r"\N"
 
 BOSS3 = {"ENCOUNTER.AEONGLASS_BOSS": "AEONGLASS", "ENCOUNTER.DOORMAKER_BOSS": "DOORMAKER",
@@ -447,6 +481,52 @@ def link_telemetry(con, data):
     return len(links), matched, dict(stat)
 
 
+def build_key(build):
+    """'v0.113.1' -> 113001: a number that sorts game versions (None when it is not a version)."""
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", build or "")
+    return int(m[1]) * 1_000_000 + int(m[2]) * 1000 + int(m[3]) if m else None
+
+
+def fetch_notes(path):
+    """Downloads the game's Steam announcements (public, no sign-in) to `path`."""
+    with urllib.request.urlopen(NOTES_URL, timeout=60) as r:
+        raw = r.read()
+    json.loads(raw)["appnews"]["newsitems"]  # a broken download must not replace a good copy
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(raw)
+
+
+def note_rows(news, card_ids):
+    """(builds, changes) from Steam news items. `card_ids` maps a lower-case card name to its id."""
+    builds, changes = {}, []
+    for it in sorted(news, key=lambda i: i.get("date") or 0):
+        m = re.search(r"v\d+\.\d+\.\d+", it.get("title") or "")
+        if not m:
+            continue
+        b, key = m[0], build_key(m[0])
+        day = datetime.datetime.fromtimestamp(it["date"], datetime.timezone.utc).date().isoformat()
+        channel = "beta" if "beta" in it["title"].lower() else "main"
+        builds.setdefault(b, (b, key, day, channel, it["title"], it.get("url")))
+        for line in (it.get("contents") or "").split("\n"):
+            if "[*]" not in line:
+                continue
+            line = line.split("[*]", 1)[1].strip()
+            bold = re.search(r"\[b\](.+?)\[/b\]", line)
+            if not bold:
+                continue
+            before, after = line[:bold.start()], line[bold.end():]
+            verb = re.match(r"([A-Za-z]+)\b", before)
+            kind = re.match(r"\s*([a-z]+)\b", after)
+            kind = kind[1] if kind and kind[1] in NOTE_KINDS else next(
+                (k for k in NOTE_KINDS if re.search(rf"\b{k}\b", before.lower())), None)
+            name = bold[1].strip()
+            card = card_ids.get(name.lower()) if kind in ("card", None) else None
+            changes.append((b, key, day, channel, verb[1] if verb else None, "card" if card else kind, name, card,
+                            re.sub(r"\[/?[a-zA-Z]+\]", "", line)))
+    return list(builds.values()), changes
+
+
 def build(args):
     import duckdb
     t0 = time.time()
@@ -479,6 +559,39 @@ def build(args):
                     f"NULL '\\N', HEADER false, AUTO_DETECT false)")
     con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
     con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
+    con.execute("ALTER TABLE runs ADD COLUMN build_key INTEGER")
+    keys = [(build_key(b), b) for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall()]
+    keys = [k for k in keys if k[0] is not None]
+    if keys:
+        con.executemany("UPDATE runs SET build_key = ? WHERE build = ?", keys)
+    con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
+                "title VARCHAR, url VARCHAR)")
+    con.execute("CREATE TABLE changes (build VARCHAR, build_key INTEGER, released DATE, channel VARCHAR, "
+                "verb VARCHAR, kind VARCHAR, name VARCHAR, card VARCHAR, text VARCHAR)")
+    notes = getattr(args, "notes", None)
+    notes = Path(notes) if notes and notes.lower() != "none" else None
+    notes_note = "patch notes skipped"
+    if notes and getattr(args, "fetch_notes", False):
+        fetch_notes(notes)
+    if notes and notes.exists():
+        news = json.load(open(notes, encoding="utf-8"))["appnews"]["newsitems"]
+        names = collections.Counter(n.lower() for (n,) in con.execute("SELECT name FROM cards").fetchall() if n)
+        ids = {n.lower(): c for c, n in con.execute("SELECT card, name FROM cards").fetchall()
+               if n and names[n.lower()] == 1}
+        b_rows, c_rows = note_rows(news, ids)
+        if b_rows:
+            con.executemany("INSERT INTO builds VALUES (?, ?, ?, ?, ?, ?)", b_rows)
+        if c_rows:
+            con.executemany("INSERT INTO changes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", c_rows)
+        stamp = datetime.datetime.fromtimestamp(notes.stat().st_mtime, datetime.timezone.utc)
+        notes_note = f"{notes} fetched {stamp:%Y-%m-%d}, newest {max((b[0] for b in b_rows), key=build_key, default=None)}"
+    elif notes:
+        notes_note = f"patch notes skipped: {notes} not found (run with --fetch-notes)"
+        print("WARNING:", notes_note, file=sys.stderr)
+    con.execute("""CREATE VIEW card_last_change AS
+        SELECT card, build, build_key, released, verb, text FROM changes
+        WHERE card IS NOT NULL AND coalesce(verb, '') <> 'Fixed'
+        QUALIFY row_number() OVER (PARTITION BY card ORDER BY build_key DESC) = 1""")
     tel_note = None
     tel = Path(args.telemetry) if args.telemetry and args.telemetry.lower() != "none" else None
     link = None
@@ -495,7 +608,8 @@ def build(args):
     shutil.rmtree(scratch, ignore_errors=True)
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
-            ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", tel_note or str(tel))]
+            ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", tel_note or str(tel)),
+            ("patch_notes", notes_note)]
     meta += [(f"skipped:{k}", str(v)) for k, v in sorted(skips.items())] or [("skipped", "0")]
     if link:
         meta.append(("tel_linked", f"{link[0]} of {link[1]} matched; by method {link[2]}"))
@@ -515,6 +629,8 @@ def main(argv=None):
     ap.add_argument("--data", default=str(DEFAULT_DATA), help="local_data folder holding users/ and ids/")
     ap.add_argument("--cards", default=str(DEFAULT_CARDS), help="card_data.json")
     ap.add_argument("--telemetry", default=str(DEFAULT_TEL), help="telemetry.duckdb, or 'none'")
+    ap.add_argument("--notes", default=str(DEFAULT_NOTES), help="Steam news JSON with the patch notes, or 'none'")
+    ap.add_argument("--fetch-notes", action="store_true", help="download the patch notes before building")
     ap.add_argument("--db", default=str(DEFAULT_DB), help="output DuckDB (recreated)")
     meta, _ = build(ap.parse_args(argv))
     for k, v in meta:
