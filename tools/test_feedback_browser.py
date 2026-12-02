@@ -252,8 +252,8 @@ def check_board(page, notes, about, replies, state, name):
     board.get_by_role('button', name='Collapse all').click()
     expect(board.locator('details.row[open]')).to_have_count(0)
     expect(board.get_by_role('button', name='Everyone', exact=True)).to_have_attribute('aria-pressed', 'true')
-    # The board opens on All notes by Recent activity (note one's reply is newer than note two).
-    expect(board.get_by_label('Status')).to_have_value('all')
+    # The board opens on Open notes by Recent activity (note one's reply is newer than note two).
+    expect(board.get_by_label('Status')).to_have_value('open')
     expect(board.get_by_label('Sort by')).to_have_value('activity')
     assert board.locator('article').evaluate_all('(articles) => articles.map(a => a.dataset.id)') == [first, second]
     options = board.get_by_label('Status').locator('option').all_inner_texts()
