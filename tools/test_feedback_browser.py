@@ -72,9 +72,9 @@ def check_find_and_plus(page, notes, name):
     page.get_by_label('Search notes').fill('stranger')
     wait_summary(page, '1 note of 3 loaded · 0 open · 1 place')
     page.get_by_label('Search notes').fill('')
-    page.get_by_label('Author').select_option('player-7252')
+    page.get_by_label('Author').fill('7252')
     wait_summary(page, '1 note of 3 loaded · 0 open · 1 place')
-    page.get_by_label('Author').select_option('')
+    page.get_by_label('Author').fill('')
     wait_summary(page, '3 notes · 2 open · 1 place')
     plus = page.locator('.plus').first
     count = page.locator('.vote-count').first
@@ -228,21 +228,14 @@ def check_board(page, notes, about, replies, state, name):
     expect(board.locator(f'article[data-id="{second}"] .pill.dup').first).to_be_hidden()
     expect(board.locator(f'article[data-id="{second}"] .plus')).to_be_visible()
     board.locator(f'details.row[data-id="{second}"] > summary').click()
-    expect(board.locator('#filter-source')).to_be_hidden()
-    expect(board.locator('#filter-author')).to_be_hidden()
-    expect(board.locator('#more')).to_have_attribute('aria-expanded', 'false')
-    board.locator('#more').click()
-    expect(board.locator('#more')).to_have_attribute('aria-expanded', 'true')
+    expect(board.locator(f'details.row[data-id="{second}"]')).not_to_have_attribute('open', '')
+    expect(board.locator('#more')).to_have_count(0)  # every filter shows in the one row
     expect(board.get_by_label('Source')).to_be_visible()
     expect(board.get_by_label('Author')).to_be_visible()
-    board.get_by_label('Author').select_option('player-3')
-    expect(board.locator('#more')).to_have_text('More (1)')
+    board.get_by_label('Author').fill('cy')
     expect(board.locator('details.row')).to_have_count(1)
-    board.get_by_label('Author').select_option('')
-    expect(board.locator('#more')).to_have_text('More')
+    board.get_by_label('Author').fill('')
     expect(board.locator('details.row')).to_have_count(2)
-    board.locator('#more').click()
-    expect(board.get_by_label('Source')).to_be_hidden()
     board.locator(f'details.row[data-id="{first}"] > summary').click()
     expect(board.locator(f'details.row[data-id="{first}"]')).to_have_attribute('open', '')
     expect(board.locator(f'article[data-id="{first}"]')).to_be_visible()
@@ -291,14 +284,12 @@ def check_board(page, notes, about, replies, state, name):
     scroll = page.evaluate('[document.documentElement.scrollWidth, innerWidth]')
     assert scroll[0] <= scroll[1] + 1, ('sideways scroll', scroll)
     expect(board.locator('#notes')).to_have_css('display', 'block')
-    # More reveals the hidden filters; one row open shows its whole note.
-    board.locator('#more').click()
+    # One row open shows its whole note.
     board.locator(f'details.row[data-id="{first}"] > summary').click()
     expect(article).to_be_visible()
     page.screenshot(path=str(out / f'feedback-board-list-{shot_name}-open.png'))
     scroll = page.evaluate('[document.documentElement.scrollWidth, innerWidth]')
     assert scroll[0] <= scroll[1] + 1, ('sideways scroll', scroll)
-    board.locator('#more').click()
     # Opening the unread note shows its replies (a hidden one reads as hidden), clears New and the counts.
     article.get_by_role('button', name='2 replies', exact=True).click()
     expect(article.get_by_text('Visible reply')).to_be_visible()
@@ -371,7 +362,6 @@ def real_shots(page, notes, replies, name):
     board = page.locator('#feedback-board-host')
     expect(board.locator('details.row').first).to_be_visible()
     page.screenshot(path=str(out / f'feedback-board-list-real-{name}.png'))
-    board.locator('#more').click()
     if busy:
         board.locator(f'details.row[data-id="{busy["id"]}"] > summary').click()
     elif notes:

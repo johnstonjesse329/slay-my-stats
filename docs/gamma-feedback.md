@@ -99,7 +99,7 @@ panel's X or Escape.
 and What's new) lists every note for signed-in players, one line each (click a line to open the note),
 with the same filters, search and +1, and an **Everyone** / **Mine** toggle (Mine is the notes you wrote, replied to or +1'd). It opens on status All,
 sorted by **Recent activity** (latest reply or status change first); the panel keeps Open and Newest.
-Source, environment and author filters sit behind **More**.
+All filters sit in one row above the list.
 Reading still needs Steam sign-in.
 
 The feedback table has point-in-time recovery (35 days) and deletion protection, and is
