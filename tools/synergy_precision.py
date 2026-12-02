@@ -132,7 +132,7 @@ def refine(item_id, item, export, made, need):
     made.discard("osty")
     need.discard("osty")
     osty_attack = "OstyAttack" in export.get("tags", []) or has(r"Osty deals NUMBER damage") or item_id == "CARD.SENTRY_MODE"
-    role("Osty health", source=has(r"\bSummon\b|Osty heals"), payoff=has(r"Osty's (?:current|Max) HP|If Osty is alive"))
+    role("Osty health", source=has(r"\bSummon\b|Osty heals"), payoff=has(r"Osty's (?:current|Max) HP|If Osty is alive|Whenever Osty loses HP"))
     role("Osty attacks", source=osty_attack,
          payoff=has(r"Whenever Osty (?:attacks|hits)|Osty has attacked|each other time he has attacked|other Osty Attacks"))
     role("Osty damage", source=has(r"Osty's attacks deal NUMBER additional damage"), payoff=osty_attack)

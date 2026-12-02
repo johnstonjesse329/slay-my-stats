@@ -1536,6 +1536,17 @@ const deckSynergyPoints = (links, counts) => links.some(Boolean) ? [{
   data: links.map((cards, i) => cards ? Math.max(...Object.values(counts).map(values => values[i])) : null),
 }] : [];
 
+// Types holding the same count would draw on top of each other, hiding all but one, so
+// tied lines are nudged apart. Only the drawn points move: tips read the real counts.
+function spreadTiedLines(keys, counts) {
+  const gap = Math.max(1, ...keys.flatMap(k => counts[k])) / 50;
+  return Object.fromEntries(keys.map(key => [key, counts[key].map((value, i) => {
+    const tied = keys.filter(k => counts[k][i] === value);
+    // A tie at zero spreads upward only, so no line drops below the axis.
+    return value + (tied.indexOf(key) - (value ? (tied.length - 1) / 2 : 0)) * gap;
+  })]));
+}
+
 function renderPartyComposition(run, panel) {
   const nodes = run.timeline || [];
   if (!nodes.length || !run.deckAdded) return;
@@ -1547,8 +1558,9 @@ function renderPartyComposition(run, panel) {
   const synergies = deckSynergyPickups(run, nodes);
   const points = deckSynergyPoints(synergies, counts);
   const changed = floorChangeTip(runFloorChanges(run), synergies);
+  const drawn = spreadTiedLines(keys, counts);
   const datasets = keys.map(key => ({
-    label: key, data: counts[key], borderColor: T.color[key], borderWidth: 2,
+    label: key, data: drawn[key], borderColor: T.color[key], borderWidth: 2,
     pointHoverRadius: 5, cubicInterpolationMode: "monotone",
   }));
   const tip = context => showFloorTip(context, i => {
@@ -4943,7 +4955,8 @@ function renderDetailKeepCharts(run, party = false) {
       borderWidth: 2, borderDash: dash || [], pointHoverRadius: 5,
       cubicInterpolationMode: "monotone",
     });
-    chart("deck", [...tKeys.map(k => deckLine(k, T.color[k], byT[k])), ...points], deckTip, null, [floorDotDensity]);
+    const drawn = spreadTiedLines(tKeys, byT);
+    chart("deck", [...tKeys.map(k => deckLine(k, T.color[k], drawn[k])), ...points], deckTip, null, [floorDotDensity]);
     if (points.length) document.getElementById("detail-keep-deck-legend").insertAdjacentHTML("beforeend", deckSynergyLegend);
   }
 
