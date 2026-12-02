@@ -30,7 +30,12 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    multiplayer, modded / has_modifiers / has_party, solo_standard,
                    deck_aligned, seed, build, floors, last_act, final_deck_size, killed_by,
                    tel_run_key, ...). solo_standard = mode standard, not multiplayer, no mods,
-                   modifiers or party. killed_by is derived: on a lost run whose last timeline
+                   modifiers or party. Our own mod (id SlayMyStats) is not a mod here: it only
+                   reads the run (owner, 2026-12-01: "Our own mod shouldn't be counting against us
+                   at all"). modded / n_mods / mods count the other mods only, gameplay_mods those
+                   of them that say they change gameplay, own_mod is true when ours was loaded.
+                   Only runs our mod sent carry a mod list, so a run without one is not known to
+                   be unmodded. killed_by is derived: on a lost run whose last timeline
                    entry ends at 0 HP, that entry's encounter (the record has no such field).
                    deck_aligned = len(finalDeck) == len(deckAdded) (deck rebuilds need it).
   timeline         one row per floor entered (act, floor, type, encounter, hp, damage, healed,
@@ -116,12 +121,15 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
                ("potionsForSale", "potion_for_sale"), ("potionsBought", "potion_bought"),
                ("potionsRewarded", "potion_rewarded"))
 
+# Our own mod only reads the run, so a run with it loaded is not a modded run.
+OWN_MOD = "SlayMyStats"
+
 SCHEMA = {
     "runs": """run_id VARCHAR PRIMARY KEY, profile VARCHAR, ts BIGINT, started TIMESTAMP, character VARCHAR,
         ascension INTEGER, tier VARCHAR, won BOOLEAN, mode VARCHAR, multiplayer BOOLEAN, modded BOOLEAN,
         n_mods INTEGER, has_modifiers BOOLEAN, has_party BOOLEAN, solo_standard BOOLEAN, deck_aligned BOOLEAN,
         seed VARCHAR, build VARCHAR, floors INTEGER, last_act INTEGER, minutes DOUBLE, gold_gained INTEGER,
-        final_deck_size INTEGER, final_relics INTEGER, strikes INTEGER, defends INTEGER, killed_by VARCHAR,
+        final_deck_size INTEGER, final_relics INTEGER, strikes INTEGER, defends INTEGER, killed_by VARCHAR, own_mod BOOLEAN, mods VARCHAR, gameplay_mods INTEGER,
         tel_run_key VARCHAR""",
     "timeline": """run_id VARCHAR, idx INTEGER, act INTEGER, floor INTEGER, type VARCHAR, encounter VARCHAR,
         fight VARCHAR, hp_before INTEGER, hp_after INTEGER, max_hp INTEGER, damage_taken INTEGER, healed INTEGER,
@@ -252,7 +260,9 @@ def parse_run(profile, r):
     fd = r.get("finalDeck") or []
     da = r.get("deckAdded") or []
     lost = [tuple(x) for x in r.get("cardsLost") or []]
-    mods, modifiers, party = r.get("mods") or [], r.get("modifiers") or [], r.get("party")
+    all_mods, modifiers, party = r.get("mods") or [], r.get("modifiers") or [], r.get("party")
+    mods = [m for m in all_mods if not (isinstance(m, dict) and m.get("id") == OWN_MOD)]
+    mod_ids = [str(m.get("id")) if isinstance(m, dict) else str(m) for m in mods]
     mp = bool(r.get("mp"))
     asc = _int(r.get("asc")) or 0
     solo_std = r.get("mode") == "standard" and not mp and not mods and not modifiers and not party
@@ -267,7 +277,8 @@ def parse_run(profile, r):
         len(mods), bool(modifiers), bool(party), solo_std, aligned_deck, r.get("seed"), r.get("build"),
         _int(r.get("floor")), max((t.get("act") or 0 for t in tl), default=None), r.get("mins"),
         _int(r.get("goldGained")), len(fd), len(r.get("finalRelics") or []), _int(r.get("strikes")),
-        _int(r.get("defends")), killed, None))
+        _int(r.get("defends")), killed, len(mods) < len(all_mods), ",".join(mod_ids) or None,
+        sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None))
     for i, t in enumerate(tl):
         out["timeline"].append((
             run_id, i, t.get("act"), t.get("floor"), t.get("type"), t.get("enc"), t.get("fight"),
