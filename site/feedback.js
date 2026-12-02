@@ -22,7 +22,7 @@
     dev: 'Maintainer', needsInfo: 'Needs info', recentActivity: 'Recent activity',
     report: 'Report', reported: 'Reported', reportedN: n => `Reported ×${n}`,
     // Board column titles, left to right; the date column names what the sort dates by.
-    columns: {id: 'ID', status: 'Status', kind: 'Type', note: 'Note', author: 'Author', votes: '+1', replies: 'Replies', active: 'Active', posted: 'Posted'},
+    columns: {id: 'ID', status: 'Status', kind: 'Type', note: 'Note', author: 'Author', votes: 'Upvotes', replies: 'Replies', active: 'Active', posted: 'Posted'},
   };
   // The inbox markup, for the panel and for the board page (its own shadow root).
   function inboxHtml(board) {
@@ -114,7 +114,7 @@
     .bucket-meta{color:#bcb8b0;font-size:11px;text-align:right}
     .bucket-body{padding:2px 11px 10px}
     .row{border-bottom:1px solid #2a2740}
-    #notes{--row-cols:10px 48px 84px 124px minmax(0,1fr) minmax(0,150px) 92px 34px 70px 46px}
+    #notes{--row-cols:10px 48px 84px 124px minmax(0,1fr) minmax(0,150px) 92px 58px 70px 46px}
     .row-head{display:grid;grid-template-columns:var(--row-cols);column-gap:10px;padding:2px 8px 5px;border-bottom:1px solid #2a2740;color:#bcb8b0;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
     .row-head > .num{text-align:right}.row-head > .who{text-align:right}
     .row > summary{display:grid;grid-template-columns:var(--row-cols);align-items:center;column-gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
