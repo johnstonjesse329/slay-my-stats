@@ -139,12 +139,54 @@ def net_taken(stats):
     return max(0, (stats.get("damage_taken") or 0) - (stats.get("hp_healed") or 0))
 
 
+_MAP_OK = {"Monster": {"monster"}, "Elite": {"elite"}, "Shop": {"shop"}, "Treasure": {"treasure"},
+           "RestSite": {"rest_site"},
+           "Unknown": {"unknown", "monster", "elite", "shop", "treasure"}}
+
+
+def _off_map_rooms(raw):
+    """True when the history has a room inserted off the path the mod recorded for its map.
+    Malformed maps are ignored."""
+    try:
+        maps = (raw.get("slay_my_stats_mod") or {}).get("maps")
+        history = raw.get("map_point_history") or []
+        if not isinstance(maps, list):
+            return False
+        for m in maps:
+            try:
+                act = m["act"]
+                if type(act) is not int or not 0 <= act < len(history):
+                    continue
+                types = {(p[0], p[1]): p[2] for p in m["points"]}
+                path = [types[(c[0], c[1])] for c in m["path"] if (c[0], c[1]) in types]
+                path = [t for t in path if isinstance(t, str)]
+                i = 0
+                for point in history[act]:
+                    kind = point.get("map_point_type")
+                    if kind in ("ancient", "boss"):
+                        continue
+                    if i >= len(path):
+                        break
+                    if kind in _MAP_OK.get(path[i], ()):
+                        i += 1
+                    else:
+                        return True
+            except (TypeError, KeyError, IndexError, AttributeError):
+                continue
+    except (TypeError, AttributeError):
+        return False
+    return False
+
+
 def run_fights(runs):
     """One list of fights per run. A co-op fight's damage taken is the party's mean,
     which is what its averages are built from; the page reads the local player's, and each
     keeps them all so --check can too. An abandoned run stays out of the history; the
     page still reads one, because its fights happened. A run in any mode but standard
-    stays out too: it plays by other rules."""
+    stays out too: it plays by other rules. A run that used a debug console command is left
+    out whole: one the mod reports (`slay_my_stats_mod.used_debug_command`), or one with a fight
+    that has no encounter ID or rooms entered off its map path, which is what the console's
+    room, fight and event commands leave."""
     out = []
     for raw in runs.values():
         party = len(raw.get("players") or [])
@@ -160,6 +202,15 @@ def run_fights(runs):
              if relic.get("id") == FUR_COAT and type(relic.get("floor_added_to_deck")) is int),
             default=math.inf,
         )
+        # The game marks a run once a debug console command runs in it (or a run file is
+        # dropped in); the mod passes that on. Older mods can't, so rooms off the map path
+        # and a fight with no encounter ID (what the room/fight/event commands leave) count too.
+        if (raw.get("slay_my_stats_mod") or {}).get("used_debug_command") is True:
+            continue
+        if any(room.get("monster_ids") and room.get("turns_taken") and not room.get("model_id")
+               for points in raw.get("map_point_history") or [] for point in points
+               for room in point.get("rooms") or []) or _off_map_rooms(raw):
+            continue
         fights = []
         floor = 0
         for act, points in enumerate(raw.get("map_point_history") or []):

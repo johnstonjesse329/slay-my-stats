@@ -70,6 +70,70 @@ class UploadFights(unittest.TestCase):
         self.assertIn(KEY, out.getvalue())
 
 
+class BadRuns(unittest.TestCase):
+    def test_fight_room_without_model_id_is_dropped(self):
+        good = run_doc(5)
+        bad_room = {"monster_ids": ["MONSTER.TOADPOLE"], "room_type": "monster", "turns_taken": 2}
+        raw = run_doc(6)
+        raw["map_point_history"][0][0] = {**raw["map_point_history"][0][0], "rooms": [bad_room]}
+        fights = benchmark.run_fights({("s", 6): raw, ("s", 5): good})
+        self.assertEqual(sorted(len(f) for f in fights), [2])
+
+    def with_maps(self, start, hist_types, maps):
+        raw = run_doc(start)
+        raw["map_point_history"] = [[
+            {**raw["map_point_history"][0][0], "map_point_type": t} for t in hist_types]]
+        raw["slay_my_stats_mod"] = {"maps": maps}
+        return raw
+
+    MAP = {"act": 0, "path": [[0, 0], [1, 0], [2, 0]],
+           "points": [[0, 0, "Monster", []], [1, 0, "Monster", []], [2, 0, "RestSite", []]]}
+
+    def test_inserted_room_off_the_map_drops_the_run(self):
+        bad = self.with_maps(9, ["monster", "monster", "monster", "rest_site"], [self.MAP])
+        fights = benchmark.run_fights({("s", 9): bad, ("s", 5): run_doc(5)})
+        self.assertEqual([len(f) for f in fights], [2])
+
+    def test_clean_run_with_maps_is_kept(self):
+        m = {"act": 0, "path": [[0, 0], [1, 0], [2, 0]],
+             "points": [[0, 0, "Monster", []], [1, 0, "Unknown", []], [2, 0, "RestSite", []]]}
+        raw = self.with_maps(9, ["ancient", "monster", "monster", "rest_site", "boss"], [m])
+        self.assertEqual([len(f) for f in benchmark.run_fights({("s", 9): raw})], [5])
+
+    def test_run_the_mod_marks_as_debug_command_is_dropped(self):
+        marked = run_doc(9)
+        marked["slay_my_stats_mod"] = {"used_debug_command": True}
+        unmarked = run_doc(5)
+        unmarked["slay_my_stats_mod"] = {"used_debug_command": False}
+        fights = benchmark.run_fights({("s", 9): marked, ("s", 5): unmarked})
+        self.assertEqual([len(f) for f in fights], [2])
+
+    def test_malformed_maps_do_not_raise_and_run_is_kept(self):
+        for maps in ("x", [None, 3, {"act": "a"}, {"act": 0, "path": 5, "points": []},
+                           {"act": 0, "path": [[1]], "points": [[1]]}, {"act": 9, "path": [], "points": []}]):
+            raw = self.with_maps(9, ["monster", "monster"], maps)
+            self.assertEqual([len(f) for f in benchmark.run_fights({("s", 9): raw})], [2])
+
+    def test_run_that_raises_while_parsing_is_skipped(self):
+        real = benchmark.run_fights
+
+        def flaky(runs):
+            if any(r["start_time"] == 7 for r in runs.values()):
+                raise KeyError("model_id")
+            return real(runs)
+
+        out = io.StringIO()
+        with mock.patch.object(benchmark, "run_fights", flaky), contextlib.redirect_stdout(out):
+            got = benchmark.upload_fights(FakeStore({KEY: upload(run_doc(7), run_doc(8))}), KEY)
+        self.assertEqual(list(got), [8])
+        self.assertIn("benchmark_skipped_run", out.getvalue())
+        self.assertIn("KeyError", out.getvalue())
+
+    def test_disappeared_upload_still_raises(self):
+        with self.assertRaises(RuntimeError):
+            benchmark.upload_fights(FakeStore({}), KEY)
+
+
 class Refresh(unittest.TestCase):
     def test_only_zero_damage_boss_wins_are_published_in_boss_tab(self):
         uploader = "76561198000000001"
