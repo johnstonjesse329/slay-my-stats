@@ -73,6 +73,7 @@ class SynergyTests(unittest.TestCase):
             ('CARD.TURBO', 'CARD.ITERATION', 'status'),
             ('CARD.OBLIVION', 'CARD.TIMES_UP', 'power:Doom'),
             ('CARD.BODYGUARD', 'CARD.UNLEASH', 'Osty health'),
+            ('CARD.REANIMATE', 'CARD.NECRO_MASTERY', 'Osty health'),
             ('CARD.CAPTURE_SPIRIT', 'CARD.SOUL_STORM', 'souls'),
             ('CARD.DYING_STAR', 'CARD.VEILPIERCER', 'ethereal'),
             ('CARD.GLOW', 'CARD.RADIATE', 'star gain'),
