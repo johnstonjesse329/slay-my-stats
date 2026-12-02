@@ -4581,9 +4581,9 @@ function renderKeepActs(run, nodes, measured) {
   coverage.hidden = !party || !acts.length;
   coverage.textContent = party ? "Party average" : "";
   box.style.display = acts.length || acts.unrated.length ? "" : "none";
-  // One metric on one line, as cells of the half-card's grid: icon and label take the slack,
-  // then the figure and either its mark and the average win's, or (a per-turn figure) its
-  // note. A sub line, when there is one, runs the half's width under it.
+  // One metric on one line, as cells of the half-card's grid: icon and label, the figure, then
+  // the average win's beside it or (a per-turn figure) its note. A sub line, when there is one,
+  // runs the half's width under it.
   const row = (icon, label, figure, { vs, note, sub } = {}) =>
     `<span class="ka-label">${icon}${label}</span><b class="ka-fig">${figure}</b>` +
     (vs || `<span class="ka-note">${note || ""}</span>`) +

@@ -1863,7 +1863,7 @@ h1 {
 .keep-kind { display: inline-flex; align-items: center; gap: 0.25rem; }
 /* A card is two halves: what the act took and how long it took against the average win, then
    what the deck did per turn. Each half is one grid whose rows are its cells in order (label
-   and icon take the slack, then the figure, then its mark and the average win's or its note),
+   and icon, then the figure, then the average win's or its note),
    so the columns line up down the half and a note is never squeezed. Where the card is wide
    the halves sit side by side, so a label is never a card's width away from its figure; a
    narrow card stacks them. A sub line runs the half's width under its row. */
