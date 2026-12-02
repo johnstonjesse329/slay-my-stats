@@ -341,6 +341,9 @@ def extra_synergy(item_id, item, made, need):
 def orb_synergy(export, item, made, need):
     """Separate orb types and operations; Plasma never benefits from Focus.
 
+    Glass gets Focus like Lightning (decompile Models/Orbs/GlassOrb.cs: ModifyOrbValue).
+    Cards that count the orbs held (Barrage) want any channel card and more slots.
+
     Generic Orb text used to connect every channel card to every kind of
     support, including allies' Plasma and unrelated passive effects.
     """
@@ -350,14 +353,18 @@ def orb_synergy(export, item, made, need):
     ops = export.get("orbOps", [])
     channels = {op.get("orb", "").lower() for op in ops if op.get("op") == "channel"}
     channels |= {h.get("channel", "").lower() for h in export.get("orbHooks", [])}
-    channels |= made & {"lightning", "frost", "dark"}
+    channels |= made & {"lightning", "frost", "dark", "glass"}
     if re.search(r"\bChannels? [^.\n]*Plasma", desc):
         channels.add("plasma")
     focus = bool(_rx(r"(?:[Gg]ain|with) N Focus").search(desc))
     slots = any(op.get("op") == "slots" for op in ops) or bool(_rx(r"(?:[Gg]ain N|additional) Orb Slots?").search(desc))
     evoke = any(op.get("op") == "evoke" for op in ops) or bool(re.search(r"(?:^|\n|, )Evoke\b", desc))
     passive = bool(re.search(r"(?:Trigger|trigger)[^.\n]*passive", desc)) and not re.search(r"Dark Orbs", desc)
-    for orb in ("lightning", "frost", "dark", "plasma"):
+    if channels or slots:
+        made.add("orb count")
+    if re.search(r"for each Channeled Orb", desc):
+        need.add("orb count")
+    for orb in ("lightning", "frost", "dark", "glass", "plasma"):
         if orb in channels:
             made.add(orb + " evoke")
             made.add(orb + " passive")

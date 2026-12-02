@@ -129,6 +129,13 @@ class SynergyTests(unittest.TestCase):
         self.assertFalse(any(' evoke' in k or ' focus' in k or ' slots' in k for row in ignition for k in row))
         self.assertNotIn('lightning evoke', self.links['cards']['CARD.DARKNESS'][1])
         self.assertNotIn('dark focus', self.links['cards'].get('CARD.HYPERBEAM', [[], []])[0])
+        # Glass orbs fill slots and take Focus like the other damage orbs.
+        self.pair('CARD.CAPACITOR', 'CARD.REFRACT', 'glass slots')
+        self.pair('CARD.GLASSWORK', 'CARD.DUALCAST', 'glass evoke')
+        self.assertIn('glass focus', self.links['cards']['CARD.REFRACT'][1])
+        # Barrage counts the orbs held: any channel card and more slots feed it.
+        self.pair('CARD.CAPACITOR', 'CARD.BARRAGE', 'orb count')
+        self.pair('CARD.COLD_SNAP', 'CARD.BARRAGE', 'orb count')
 
     def test_precision_pairs(self):
         pairs = [
