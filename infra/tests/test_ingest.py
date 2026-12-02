@@ -554,6 +554,31 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(maps, [{"act": 0, "w": 7, "h": 15, "path": [[1, 2], [2, 2]], "boss": [16, 3],
                                  "nodes": [[1, 2, "Monster", [[2, 2]]], [2, 2, "Elite", []]]}])
 
+    def test_suggestions_asked_for_are_kept_with_whether_they_were_followed(self):
+        reported = {"help": [
+            {"kind": "card", "floor": 4, "options": ["CARD.BASH", {"id": "CARD.ANGER", "upgrade": 1}, "<b>"],
+             "suggested": ["CARD.ANGER", "CARD.ANGER", "CARD.NOT_OFFERED"], "taken": "CARD.BASH"},
+            {"kind": "card", "floor": 6, "options": ["CARD.BASH"], "suggested": ["SKIP"], "taken": "SKIP"},
+            {"kind": "card", "floor": 8, "options": ["CARD.BASH"], "suggested": [], "taken": "CARD.BASH"},
+            {"kind": "map", "floor": 9, "act": 0, "options": [[5, 2], [5, 4]], "suggested": [[5, 4]], "taken": [5, 4]},
+            {"kind": "map", "floor": 10, "act": 0, "options": [[6, 2]], "suggested": [[6, 2]]},
+            {"kind": "relic", "floor": 3, "options": ["RELIC.X"]}, {"kind": "card", "floor": "x", "options": ["CARD.BASH"]},
+            {"kind": "map", "floor": 2, "options": [[1, 1]]}, {"kind": "card", "floor": 2, "options": []}, "NotHelp",
+        ]}
+        self.ingest(body_of(minimal_run(1700000001), minimal_run(1700000002, slay_my_stats_mod=reported)))
+        plain, helped = self.store.runs()
+        self.assertNotIn("help", plain)
+        self.assertEqual(helped["help"], [
+            {"kind": "card", "floor": 4, "options": [{"id": "CARD.BASH"}, {"id": "CARD.ANGER", "upgrade": 1}],
+             "suggested": ["CARD.ANGER"], "taken": "CARD.BASH", "followed": False},
+            {"kind": "card", "floor": 6, "options": [{"id": "CARD.BASH"}], "suggested": ["SKIP"],
+             "taken": "SKIP", "followed": True},
+            {"kind": "card", "floor": 8, "options": [{"id": "CARD.BASH"}], "suggested": [], "taken": "CARD.BASH"},
+            {"kind": "map", "floor": 9, "act": 0, "options": [[5, 2], [5, 4]], "suggested": [[5, 4]],
+             "taken": [5, 4], "followed": True},
+            {"kind": "map", "floor": 10, "act": 0, "options": [[6, 2]], "suggested": [[6, 2]]},
+        ])
+
     def test_what_a_mod_says_about_itself_is_cleaned_not_trusted(self):
         reported = {"mods": [
             {"id": "<img src=x onerror=alert(1)>", "version": "1.0 beta", "affects_gameplay": "yes"},
