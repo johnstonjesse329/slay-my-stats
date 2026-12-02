@@ -30,10 +30,11 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    multiplayer, modded / has_modifiers / has_party, solo_standard,
                    deck_aligned, seed, build, floors, last_act, final_deck_size, killed_by,
                    tel_run_key, ...). solo_standard = mode standard, not multiplayer, no mods,
-                   modifiers or party. Our own mod (id SlayMyStats) is not a mod here: it only
-                   reads the run (owner, 2026-12-01: "Our own mod shouldn't be counting against us
-                   at all"). modded / n_mods / mods count the other mods only, gameplay_mods those
-                   of them that say they change gameplay, own_mod is true when ours was loaded.
+                   modifiers or party. Our own mod (id SlayMyStats) is still a mod, so modded is
+                   true for any mod list, ours included; but it does not rule a run out of
+                   solo_standard (owner, 2026-12-01: "the point is our mod doesn't invalidate
+                   standard game runs"). own_mod is true when ours was loaded; n_mods / mods cover
+                   the other mods, gameplay_mods those of them that say they change gameplay.
                    Only runs our mod sent carry a mod list, so a run without one is not known to
                    be unmodded. killed_by is derived: on a lost run whose last timeline
                    entry ends at 0 HP, that entry's encounter (the record has no such field).
@@ -121,7 +122,7 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
                ("potionsForSale", "potion_for_sale"), ("potionsBought", "potion_bought"),
                ("potionsRewarded", "potion_rewarded"))
 
-# Our own mod only reads the run, so a run with it loaded is not a modded run.
+# Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"
 
 SCHEMA = {
@@ -273,7 +274,7 @@ def parse_run(profile, r):
     out = {k: [] for k in SCHEMA}
     out["runs"].append((
         run_id, profile, ts, datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-        r.get("char"), asc, "A0-7" if asc < 8 else "A8+", bool(r.get("won")), r.get("mode"), mp, bool(mods),
+        r.get("char"), asc, "A0-7" if asc < 8 else "A8+", bool(r.get("won")), r.get("mode"), mp, bool(all_mods),
         len(mods), bool(modifiers), bool(party), solo_std, aligned_deck, r.get("seed"), r.get("build"),
         _int(r.get("floor")), max((t.get("act") or 0 for t in tl), default=None), r.get("mins"),
         _int(r.get("goldGained")), len(fd), len(r.get("finalRelics") or []), _int(r.get("strikes")),
