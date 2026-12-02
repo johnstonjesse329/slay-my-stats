@@ -4635,30 +4635,33 @@ function renderKeepActs(run, nodes, measured) {
     const attrs = encounterTipAttrs(key, fmtNodeLabel(key)) || `title="${label}"`;
     return `<span class="keep-kind" ${attrs}>${nodeIconHtml(key, 27, kindOf(key))}${n}</span>`;
   }).join("");
-  // The run's rating first, across the grid: its totals on the same two meters, and how it is read.
+  // A total's fight turns and damage taken (two strings), each a line with its meter under it. The run's
+  // rating and every act card draw them with this, so their bars match.
+  const totals = x => {
+    const cuts = keepCuts(x.winTaken, x.cut.guard), { fast, slow } = keepTurnCuts(x);
+    const held = keepMark((x.winTaken + 1) / (x.taken + 1), x.cut.guard), speed = keepMark(x.winTurns / x.turns, x.cut.pace);
+    const taken = Math.round(x.taken);
+    return [row(keepIcon("turns", KEEP_DEMAND_COLOR), "Fight turns", x.turns, { vs: vs(x.winTurns, "turns") }) +
+      meter(x.turns, fast >= 1 ? fast + 1 : 0, slow, `Fight turns ${x.turns}: ${KEEP_WORDS[speed]}. Hype at ${fast} or fewer, Rough at ${slow} or more.`),
+      row(keepIcon("taken", KEEP_LINES.taken.color), "Damage taken", taken, { vs: vs(x.winTaken, "damage") }) +
+      meter(taken, cuts.hype >= 0 ? cuts.hype + 1 : 0, cuts.low, `Damage taken ${taken}: ${KEEP_WORDS[held]}. ${keepRule(x.winTaken, x.cut)}`)];
+  };
+  // The run's rating first, across the grid: its totals on the act cards' meters, and how it is read.
   const whole = runReadingOf(run);
-  const wholeMeters = whole ? keepReadingMeters(whole) : null;
   const wholeCard = whole ? `<div class="keep-run keep-act"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run)}</h3>` +
     `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game.</p>` +
-    `<div class="kr-meters">${wholeMeters.damage}${wholeMeters.turns}</div></div>` : "";
+    `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
   box.innerHTML = wholeCard + acts.map(a => {
     const log = a.log;
     const perTurn = v => (v / log.turns).toFixed(1);
-    const dmgCuts = keepCuts(a.winTaken, a.cut.guard), { fast: turnFast, slow: turnSlow } = keepTurnCuts(a);
     const pill = `<span class="run-reading ${a.verdict}">${keepBarsHtml(a.verdict, 3, KEEP_WORDS[a.verdict], ` aria-hidden="true"`)}${KEEP_WORDS[a.verdict]}</span>`;
     const perTurnRow = (icon, label, value, note) => row(icon, label, `${perTurn(value)}<small>/turn</small>`, { note });
     // Against the average win on the left, what the deck did per turn on the right; a card
     // too narrow for two columns stacks them.
     return `<div class="keep-act"><h3><span class="ka-title">Act ${a.act}<span class="keep-kinds">${kinds(a)}</span></span>${pill}</h3>` +
-      `<div class="ka-body"><div class="ka-half ka-main">` +
-      row(keepIcon("turns", KEEP_DEMAND_COLOR), "Fight turns", a.turns,
-        { vs: vs(a.winTurns, "turns") }) +
-      meter(a.turns, turnFast >= 1 ? turnFast + 1 : 0, turnSlow, `Fight turns ${a.turns}: ${KEEP_WORDS[a.speed]}. Hype at ${turnFast} or fewer, Rough at ${turnSlow} or more.`) +
-      row(keepIcon("taken", KEEP_LINES.taken.color), "Damage taken", Math.round(a.taken),
-        { vs: vs(a.winTaken, "damage") }) +
-      meter(Math.round(a.taken), dmgCuts.hype >= 0 ? dmgCuts.hype + 1 : 0, dmgCuts.low, `Damage taken ${Math.round(a.taken)}: ${KEEP_WORDS[a.held]}. ${keepRule(a.winTaken, a.cut)}`) + `</div>` +
+      `<div class="ka-body"><div class="ka-half ka-main">${totals(a).join("")}</div>` +
       (run.mp ? partyActFlowHtml(a, nodes, run, detailOwnerRun || run, row) : log ? `<div class="ka-half ka-flow">` + perTurnRow(keepIcon("damage", KEEP_LINES.damage.color), "Damage", log.removed, `${(log.removed / log.played).toFixed(1)}/card`) +
         perTurnRow(keepIcon("energy", KEEP_LINES.energy.color), "Card cost", log.energy, `paid ${perTurn(log.spent)}`) +
         perTurnRow(keepIcon("draw", KEEP_LINES.drawn.color), "Draw", log.drawn, "") +
