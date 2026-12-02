@@ -2020,6 +2020,37 @@ class PlayerStatsTests(unittest.TestCase):
 
 
 
+class FightCardCountTests(unittest.TestCase):
+    """A fight's card counts include cards held then but gone from the final deck."""
+
+    @staticmethod
+    def fights():
+        card = lambda cid, floor: {"id": cid, "floor_added_to_deck": floor}
+        elite = {"map_point_type": "elite", "rooms": [{"model_id": "ENCOUNTER.X_ELITE"}],
+                 "player_stats": [{"current_hp": 50, "max_hp": 80}]}
+        shop = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}],
+                "player_stats": [{"cards_removed": [card("CARD.STRIKE_IRONCLAD", 1)]}]}
+        event = {"map_point_type": "unknown", "rooms": [{"room_type": "event"}],
+                 "player_stats": [{"cards_transformed": [{"original_card": card("CARD.DEFEND_IRONCLAD", 1),
+                                                          "final_card": card("CARD.ANGER", 5)}]}]}
+        ancient = {"map_point_type": "ancient", "rooms": [{"room_type": "event"}], "player_stats": [{}]}
+        deck = [card("CARD.STRIKE_IRONCLAD", 1), card("CARD.DEFEND_IRONCLAD", 1), card("CARD.ANGER", 5)]
+        raw = minimal_run(1700000000, map_point_history=[[ancient, elite, shop, elite, event, elite]],
+                          players=[{"character": "CHARACTER.IRONCLAD", "deck": deck, "relics": []}])
+        return run.parse_run_data(raw)["fights"]
+
+    def test_a_card_removed_at_a_later_shop_still_counts_before_it_and_not_after(self):
+        first, second, _ = self.fights()
+        # Starting 2 Strikes + 2 Defends; the shop (between the fights) removes one Strike.
+        self.assertEqual((first["cards"], first["strikes"], first["defends"]), (4, 2, 2))
+        self.assertEqual((second["cards"], second["strikes"], second["defends"]), (3, 1, 2))
+
+    def test_a_transformed_card_counts_until_it_is_transformed_then_its_replacement_does(self):
+        _, second, third = self.fights()
+        self.assertEqual((third["cards"], third["strikes"], third["defends"]), (3, 1, 1))
+        self.assertEqual(second["cards"], 3)  # the Defend is still held, the new card not yet
+
+
 class RelicChoiceParsingTests(unittest.TestCase):
     """How each node records a relic choice, from the owner's raw runs."""
 

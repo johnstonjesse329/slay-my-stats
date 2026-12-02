@@ -353,8 +353,13 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
                       (damage and heals both occur during the fight;
                        backing them out gives entering HP)
         cards_before = cards in the final deck whose floor_added_to_deck
-                      is strictly less than the fight's floor index
-                      (floor index counted sequentially across all acts)
+                      is at most the fight's 0-based node index (the added
+                      floor is 1-based, so that is every earlier node;
+                      counted sequentially across all acts), plus cards lost
+                      later (removed or transformed, from extract_deck_history's
+                      cardsLost) that were added by then and lost at or after
+                      this node
+        strikes_before / defends_before = the same, for Strike / Defend cards
         relics_before = same logic applied to relics
         potions_before = accumulated potions picked up minus those used,
                          counting only events before this fight's floor
@@ -369,6 +374,10 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
     deck     = player.get("deck",   [])
     relics   = player.get("relics", [])
     killed   = data.get("killed_by_encounter", "")
+    # Cards held at a fight but gone from the final deck. Lost floors are the
+    # timeline floor + 1, so a card lost at node index i has lost == i + 1 and
+    # was still held entering node index f when lost > f.
+    cards_lost = extract_deck_history(data, player, local_idx)["cardsLost"]
 
     # Build a timeline of (floor_index, potion_delta) so we can count
     # potions held at the start of any given floor.
@@ -412,11 +421,18 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
             max_hp    = ps.get("max_hp",         0)
             hp_before = hp_after + dmg - healed
 
-            # Cards/relics owned strictly before entering this fight.
-            cards_before   = sum(1 for c in deck   if c.get("id") and c.get("floor_added_to_deck", 9999) < floor_idx)
+            # Cards and relics owned entering this fight.
+            # Cards held entering this fight: final-deck cards added on an earlier node
+            # (added floors are 1-based, so added <= floor_idx), plus cards lost later
+            # (removed or transformed) that were added by then and lost at or after this
+            # node (lost floor is also 1-based, so lost > floor_idx).
+            held = [(c.get("id"), c.get("floor_added_to_deck", 9999)) for c in deck if c.get("id")]
+            held += [(cid, added) for cid, added, lost in cards_lost if lost > floor_idx]
+            held_ids = [cid for cid, added in held if added <= floor_idx]
+            cards_before   = len(held_ids)
+            strikes_before = sum(1 for cid in held_ids if cid.startswith("CARD.STRIKE_"))
+            defends_before = sum(1 for cid in held_ids if cid.startswith("CARD.DEFEND_"))
             relics_before  = sum(1 for r in relics  if r.get("id") and r.get("floor_added_to_deck", 9999) < floor_idx)
-            strikes_before = sum(1 for c in deck   if c.get("id", "").startswith("CARD.STRIKE_") and c.get("floor_added_to_deck", 9999) < floor_idx)
-            defends_before = sum(1 for c in deck   if c.get("id", "").startswith("CARD.DEFEND_") and c.get("floor_added_to_deck", 9999) < floor_idx)
 
             # Potions held entering this floor = cumulative after the *previous* floor.
             potions_before = timeline_potions[floor_idx - 1] if floor_idx > 0 else 0
