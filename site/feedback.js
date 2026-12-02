@@ -21,21 +21,19 @@
     tooMany: "You've replied a lot this hour. Try again later.",
     dev: 'Maintainer', needsInfo: 'Needs info', recentActivity: 'Recent activity',
     report: 'Report', reported: 'Reported', reportedN: n => `Reported ×${n}`,
-    more: 'More', moreN: n => `More (${n})`,
   };
   // The inbox markup, for the panel and for the board page (its own shadow root).
   function inboxHtml(board) {
     const scopes = board
       ? `<button id="scope-site" type="button" aria-pressed="true">${TEXT.everyone}</button><button id="scope-mine" type="button" aria-pressed="false">${TEXT.mine}</button>`
       : `<button id="scope-site" type="button" aria-pressed="true">Whole site</button><button id="scope-page" type="button" aria-pressed="false">This page</button>`;
-    // On the board Source, Environment and Author sit in a row behind the More button.
+    // On the board every filter sits in the one row, each only as wide as its words.
     const source = `<select id="filter-source" aria-label="Source"><option value="">Any source</option><option value="website">Website</option><option value="mod">In-game</option></select>`;
     const env = `<select id="filter-env" aria-label="Environment" hidden></select>`;
-    const who = `<select id="filter-author" aria-label="Author"><option value="">Anyone</option></select>`;
+    const who = `<input id="filter-author" type="search" list="author-names" placeholder="Anyone" aria-label="Author" autocomplete="off"><datalist id="author-names"></datalist>`;
     const controls = `<div id="scope" role="group" aria-label="Inbox scope">${scopes}</div>
-      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select>${board ? '' : source + env}</div>
-      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select>${board ? `<button id="more" type="button" aria-expanded="false" aria-controls="more-row">${TEXT.more}</button>` : ''}</div>`
-      + (board ? `<div id="more-row" hidden>${source}${env}${who}</div>` : '');
+      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select>${source}${env}${board ? who : ''}</div>
+      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>`;
     return `<div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
       ${board ? `<div id="controls">${controls}</div>` : controls}
       <div id="notes"></div>
@@ -174,7 +172,7 @@
     .plus{padding:3px 9px;border-radius:999px;border:1px solid #82735b;color:#f4f0e7;font-size:12px;font-weight:700}
     .plus[aria-pressed="true"]{background:#d4af37;border-color:#d4af37;color:#16141f}
     .plus:disabled{opacity:.6;cursor:default}
-    #filters select{flex:1;background:#101316;color:#fff;border:1px solid #82735b;padding:6px 8px;border-radius:6px;font:inherit}
+    #filters select,#filters input{flex:1;background:#101316;color:#fff;border:1px solid #82735b;padding:6px 8px;border-radius:6px;font:inherit}
     #load-more{width:100%;margin:4px 0 0;background:#101316}
     #inbox-foot{display:flex;justify-content:space-between;gap:10px;margin-top:12px;padding-top:10px;border-top:1px solid #2a2740}
     #inbox-foot button{background:none;border:0;padding:0;color:#edc782;text-decoration:underline;font-size:12px}
@@ -880,11 +878,11 @@
     summary.append(note.reply_count?add('row-replies',replyLabel(note)):gap());
     summary.append(add('row-date',shortDate(sort==='activity'?lastActive(note):note.created)));
     details.append(summary,noteArticle(note));
-    details.addEventListener('toggle',()=>{setOpen(note.id,details.open);syncToggleAll();});
+    details.addEventListener('toggle',()=>{if(!details.isConnected) return;setOpen(note.id,details.open);syncToggleAll();});
     return details;
   }
   const searchable=note=>[note.comment,note.close_note,note.target?.text,note.mod_version,note.target?.fight?.encounter,note.target?.fight?.lastCard,note.path,author(note),author(note,'resolved_by')].filter(Boolean).join(' ').toLowerCase();
-  const shown=()=>notes.filter(note=>(scope!=='mine'||matchesFilter(note))&&(!filterAuthor||String(note.author)===filterAuthor)&&(!query||searchable(note).includes(query)));
+  const shown=()=>notes.filter(note=>(scope!=='mine'||matchesFilter(note))&&(!filterAuthor||author(note).toLowerCase().includes(filterAuthor))&&(!query||searchable(note).includes(query)));
   function renderInbox() {
     if(loading) return;
     const active=root.activeElement;
@@ -893,12 +891,12 @@
       : null;
     const authors=new Map();
     for(const note of notes) authors.set(String(note.author),author(note));
-    const select=$('filter-author');
-    select.replaceChildren(new Option('Anyone',''),...[...authors].sort((a,b)=>a[1].localeCompare(b[1])).map(([id,name])=>new Option(name,id)));
-    if(filterAuthor&&!authors.has(filterAuthor)) filterAuthor='';
-    select.value=filterAuthor;
+    // Author is typed (any part of a name); the list only suggests names already loaded.
+    $('author-names').replaceChildren(...[...new Set(authors.values())].sort((a,b)=>a.localeCompare(b)).map(name=>new Option(name)));
     const visible=shown();
     const groups=board?(sort==='newest'?[...visible].sort((a,b)=>b.created-a.created||a.id.localeCompare(b.id)):buckets(visible).flatMap(b=>b.notes)):buckets(visible);
+    // A row toggled just before this render has not fired its toggle event yet; keep what it shows.
+    if(board) for(const row of $('notes').querySelectorAll('details.row')) setOpen(row.dataset.id,row.open);
     $('notes').replaceChildren();
     if(board) for(const note of groups) $('notes').append(noteRow(note));
     else for(const bucket of groups) {
@@ -940,7 +938,6 @@
     $('filter-status').value=status;$('sort').value=sort;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
     $('summary').innerHTML=`<b>${visible.length}</b> note${visible.length===1?'':'s'}${nextCursor?'+':''}${visible.length<notes.length?` of ${notes.length} loaded`:''} · ${open} open${backlogged?` · ${backlogged} backlog`:''}${board?'':` · ${places} ${places===1?'place':'places'}`}`;
-    if(board){const n=[filterSource,envFilter&&envFilter!==writeEnv?envFilter:'',filterAuthor].filter(Boolean).length;$('more').textContent=n?TEXT.moreN(n):TEXT.more;}
     $('load-more').hidden=!nextCursor;
     $('copy').textContent=visible.length?`Copy all notes (${visible.length}${nextCursor?' loaded':''})`:'Copy all notes';
     $('copy').disabled=!visible.length;
@@ -998,11 +995,10 @@
   $('scope-site').onclick=()=>{if(scope!=='site'){scope='site';load(true);}};
   $('filter-status').onchange=e=>{status=e.target.value;load(true);};
   $('filter-kind').onchange=e=>{filterKind=e.target.value;load(true);};
-  if(board) $('more').onclick=()=>{const on=$('more-row').hidden;$('more-row').hidden=!on;$('more').setAttribute('aria-expanded',String(on));};
   $('filter-source').onchange=e=>{filterSource=e.target.value;load(true);};
   $('filter-env').onchange=e=>{envFilter=e.target.value===writeEnv?'':e.target.value;load(true);};
   $('search').oninput=e=>{query=e.target.value.trim().toLowerCase();renderInbox();};
-  $('filter-author').onchange=e=>{filterAuthor=e.target.value;renderInbox();};
+  $('filter-author').oninput=e=>{filterAuthor=e.target.value.trim().toLowerCase();renderInbox();};
   $('sort').onchange=e=>{sort=e.target.value;load(true);};
   inboxes.push({syncEnvSelect});
   if(envs.length) syncEnvSelect();
@@ -1135,11 +1131,11 @@
       #board{padding:0}
       #controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 10px}
       #controls #scope,#controls #filters,#controls #find{margin:0}
-      #controls #filters{flex:3 1 380px}#controls #find{flex:2 1 320px}
+      #controls #filters{flex:0 1 auto}#controls #find{flex:1 1 260px}
+      #controls #filters select,#controls #find select{flex:0 0 auto;width:auto}
+      #controls #find input{flex:1 1 160px}#controls #filter-author{flex:0 1 150px;min-width:110px}
+      @media(max-width:600px){#controls #filters > *{flex:1 1 auto!important}}
       #notes{border-top:1px solid #2a2740}
-      #more-row{display:flex;flex:1 1 100%;flex-wrap:wrap;gap:8px;margin:0}#more-row[hidden]{display:none}
-      #more-row select{flex:0 1 220px;min-width:140px;background:#101316;color:#fff;border:1px solid #82735b;padding:6px 8px;border-radius:6px;font:inherit}
-      #more{padding:6px 12px}
       #board-signed-out{padding:24px 0;text-align:center}
       #board-sign-in{background:#514635;border-color:#edc782;font-weight:700;padding:10px 16px}
           </style>
