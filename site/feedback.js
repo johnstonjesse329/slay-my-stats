@@ -21,6 +21,8 @@
     tooMany: "You've replied a lot this hour. Try again later.",
     dev: 'Maintainer', needsInfo: 'Needs info', recentActivity: 'Recent activity',
     report: 'Report', reported: 'Reported', reportedN: n => `Reported ×${n}`,
+    // Board column titles, left to right; the date column names what the sort dates by.
+    columns: {id: 'ID', status: 'Status', kind: 'Type', note: 'Note', author: 'Author', votes: '+1', replies: 'Replies', active: 'Active', posted: 'Posted'},
   };
   // The inbox markup, for the panel and for the board page (its own shadow root).
   function inboxHtml(board) {
@@ -112,7 +114,10 @@
     .bucket-meta{color:#bcb8b0;font-size:11px;text-align:right}
     .bucket-body{padding:2px 11px 10px}
     .row{border-bottom:1px solid #2a2740}
-    .row > summary{display:grid;grid-template-columns:10px 48px 84px 124px minmax(0,1fr) minmax(0,150px) 92px 34px 70px 46px;align-items:center;column-gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
+    #notes{--row-cols:10px 48px 84px 124px minmax(0,1fr) minmax(0,150px) 92px 34px 70px 46px}
+    .row-head{display:grid;grid-template-columns:var(--row-cols);column-gap:10px;padding:2px 8px 5px;border-bottom:1px solid #2a2740;color:#bcb8b0;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+    .row-head > .num{text-align:right}.row-head > .who{text-align:right}
+    .row > summary{display:grid;grid-template-columns:var(--row-cols);align-items:center;column-gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
     .row > summary > *{min-width:0;white-space:nowrap}
     .row > summary > .pill{justify-self:start}
     .row > summary::-webkit-details-marker{display:none}
@@ -129,6 +134,7 @@
     .row .note-head,.row .pill.dup{display:none}  /* the summary already shows these */
     @media(max-width:600px){
       .row > summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+      .row-head{display:none}
       .row > summary::before,.row > summary > .row-gap{display:none}
       .row-text-cell{flex:1 1 100%;order:1}
       .row-text{white-space:normal!important;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
@@ -856,6 +862,14 @@
   const isOpen=key=>expanded.has(key);  // panel groups and board rows both start closed
   const setOpen=(key,on)=>{if(on)expanded.add(key);else expanded.delete(key);};
   const shortDate=ts=>new Date(ts*1000).toLocaleDateString([],{month:'short',day:'numeric'});
+  // Titles over the board's columns, on the same grid as the rows (hidden on phones, where rows wrap).
+  function headRow() {
+    const head=document.createElement('div'),C=TEXT.columns;head.className='row-head';head.setAttribute('aria-hidden','true');
+    for(const [text,cls] of [['',''],[C.id,''],[C.status,''],[C.kind,''],[C.note,''],[C.author,'who'],['',''],[C.votes,'num'],[C.replies,'num'],[sort==='activity'?C.active:C.posted,'num']]){
+      const cell=document.createElement('span');cell.className=cls;cell.textContent=text;head.append(cell);
+    }
+    return head;
+  }
   // One line per note on the board; opening it shows the whole note.
   function noteRow(note) {
     const details=document.createElement('details'),summary=document.createElement('summary'),
@@ -898,6 +912,7 @@
     // A row toggled just before this render has not fired its toggle event yet; keep what it shows.
     if(board) for(const row of $('notes').querySelectorAll('details.row')) setOpen(row.dataset.id,row.open);
     $('notes').replaceChildren();
+    if(board&&groups.length) $('notes').append(headRow());
     if(board) for(const note of groups) $('notes').append(noteRow(note));
     else for(const bucket of groups) {
       const details=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('span'),
