@@ -2,3 +2,5 @@
 # Never part of the Lambda bundle.
 -r requirements.txt
 moto[dynamodb]>=5.0,<6.0
+# Analysis only: tools/run_db.py builds the local run database (see AGENTS.md).
+duckdb>=2.0,<3.0
