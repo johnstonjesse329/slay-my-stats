@@ -1868,7 +1868,7 @@ h1 {
    the halves sit side by side, so a label is never a card's width away from its figure; a
    narrow card stacks them. A sub line runs the half's width under its row. */
 .keep-act { container-type: inline-size; }
-.ka-body { display: grid; gap: 0.9rem 2rem; }
+.ka-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.9rem 2rem; }
 .ka-half { display: grid; column-gap: 0.5rem; row-gap: 0.5rem; align-items: baseline; align-content: start; }
 .ka-main { grid-template-columns: auto auto minmax(0, 1fr); }
 .ka-flow { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 0.9rem; }
@@ -3407,10 +3407,10 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .run-reading .keep-bars { flex: none; }
 .keep-key dt .keep-bars { margin-right: 0.3rem; }
 
-/* The whole run's card in the Keeping Up grid: both meters side by side, then its rule. */
+/* The whole run's card in the Keeping Up grid: its rule, then the same two meters as an act card. */
 .keep-run { grid-column: 1 / -1; }
-.kr-meters { display: flex; flex-wrap: wrap; gap: 0.2rem 2rem; font-size: var(--fs-sm); }
-.kr-meters .kt-row { flex: 1 1 220px; max-width: 360px; width: auto; margin: 0.3rem 0 0.2rem; }
+.kr-meters { display: flex; flex-wrap: wrap; gap: 0.9rem 2rem; margin-top: 0.5rem; }
+.kr-meters .ka-half { flex: 1 1 300px; }
 .kr-desc { margin: 0 0 0.2rem; color: var(--text-dim); font-size: var(--fs-sm); }
 
 /* A reading's hover: damage taken and fight turns, each on a Hype/Mid/Low meter. */
@@ -3569,11 +3569,10 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .ka-party caption { text-align: left; color: var(--text-dim); font-size: var(--fs-sm); padding-bottom: 0.25rem; }
 .ka-party th, .ka-party td { padding: 0.2rem 0.5rem; text-align: right; font-size: var(--fs-sm); }
 .ka-party thead th { color: var(--text-dim); font-weight: 400; }
-.ka-party tbody th { text-align: left; font-weight: 600; white-space: nowrap; }
-@media (max-width: 560px) {
-  .ka-party th, .ka-party td { padding-inline: 0.25rem; }
-  .ka-party tbody th { white-space: normal; overflow-wrap: anywhere; }
-}
+/* A long player name wraps so the table stays inside its act card. */
+.ka-party tbody th { text-align: left; font-weight: 600; overflow-wrap: anywhere; min-width: 5.5em; }
+@container (max-width: 520px) { .ka-party th, .ka-party td { padding-inline: 0.25rem; } }
+@container (max-width: 400px) { .ka-party th, .ka-party td { padding-inline: 0.1rem; font-size: 0.72rem; } .ka-party tbody th { min-width: 4em; } }
 
 /* Progressive table bodies (fillTableProgressively): the row that loads the next
    chunk, and doubles as a button for anyone who would rather click. */
