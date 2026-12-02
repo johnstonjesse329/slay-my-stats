@@ -111,6 +111,32 @@ class Removed(unittest.TestCase):
         self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 1, False, True, "Other", 1))
 
 
+NEWS = [
+    {"title": "Beta Patch Notes - v0.113.0", "date": 1794500000, "url": "u1", "contents":
+        "[list]\n[*]Reworked [b]Strike[/b] card: from Cost 1 to Cost 2\n[*]Fixed typo in [b]Strike[/b] card\n"
+        "[*]Buffed [b]Anchor[/b] relic: more Block\n[*]Added new card, [b]Optimism[/b]: Rare\n[*]No bold here\n[/list]"},
+    {"title": "Major Update #3 - v0.111.1", "date": 1794800000, "url": "u2", "contents":
+        "[*]Nerfed [b]Strike[/b] card: 5 damage"},
+    {"title": "The Neowsletter", "date": 1794900000, "contents": "[*]Buffed [b]Strike[/b] card"},
+]
+
+
+class Notes(unittest.TestCase):
+    def test_build_key_sorts_versions(self):
+        self.assertEqual(run_db.build_key("v0.113.1"), 113001)
+        self.assertLess(run_db.build_key("v0.99.1"), run_db.build_key("v0.100.0"))
+        self.assertIsNone(run_db.build_key(None))
+
+    def test_lines_become_changes(self):
+        builds, changes = run_db.note_rows(NEWS, {"strike": S})
+        self.assertEqual([(b[0], b[3]) for b in builds], [("v0.113.0", "beta"), ("v0.111.1", "main")])
+        self.assertEqual([(c[0], c[4], c[5], c[6], c[7]) for c in changes], [
+            ("v0.113.0", "Reworked", "card", "Strike", S), ("v0.113.0", "Fixed", "card", "Strike", S),
+            ("v0.113.0", "Buffed", "relic", "Anchor", None), ("v0.113.0", "Added", "card", "Optimism", None),
+            ("v0.111.1", "Nerfed", "card", "Strike", S)])
+        self.assertEqual(changes[0][8], "Reworked Strike card: from Cost 1 to Cost 2")
+
+
 class Build(unittest.TestCase):
     def test_end_to_end(self):
         import duckdb
@@ -118,18 +144,25 @@ class Build(unittest.TestCase):
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
-                json.dump({"runs": [run_one(), run_two(), {"ts": "bad"}]}, fh)
+                json.dump({"runs": [dict(run_one(), build="v0.113.1"), run_two(), {"ts": "bad"}]}, fh)
             (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic",
                                                             "energy": 1, "vars": {"Damage": 6}}}))
             db = tmp / "out" / "runs.duckdb"
+            (tmp / "news.json").write_text(json.dumps({"appnews": {"newsitems": NEWS}}))
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"),
-                                        "telemetry": "none", "db": str(db)}))
+                                        "telemetry": "none", "notes": str(tmp / "news.json"), "db": str(db)}))
             con = duckdb.connect(str(db), read_only=True)
             self.assertEqual(con.execute("select count(*) from runs").fetchone()[0], 2)
             self.assertEqual(con.execute("select count(*) from cards_lost where removed").fetchone()[0], 2)
             skipped = dict(con.execute("select key, value from meta where key like 'skipped%'").fetchall())
             self.assertEqual(sum(int(v) for v in skipped.values()), 1)
             self.assertEqual(con.execute("select damage from cards").fetchone()[0], 6)
+            # The newest change by version, not by date, and never a Fixed line: v0.113.0 beats the later v0.111.1.
+            self.assertEqual(con.execute("select build, verb from card_last_change where card = ?", [S]).fetchone(),
+                             ("v0.113.0", "Reworked"))
+            self.assertEqual(con.execute("select count(*) from builds").fetchone()[0], 2)
+            self.assertEqual(con.execute("select build_key from runs order by build_key nulls last").fetchall(),
+                             [(113001,), (None,)])
             con.close()
 
 
