@@ -19,17 +19,23 @@
     signedOut: 'Sign in through Steam to read and reply.',
     openBoard: 'Open the feedback board',
     tooMany: "You've replied a lot this hour. Try again later.",
-    dev: 'Dev', needsInfo: 'Needs info', recentActivity: 'Recent activity',
+    dev: 'Maintainer', needsInfo: 'Needs info', recentActivity: 'Recent activity',
     report: 'Report', reported: 'Reported', reportedN: n => `Reported ×${n}`,
+    more: 'More', moreN: n => `More (${n})`,
   };
   // The inbox markup, for the panel and for the board page (its own shadow root).
   function inboxHtml(board) {
     const scopes = board
       ? `<button id="scope-site" type="button" aria-pressed="true">${TEXT.everyone}</button><button id="scope-mine" type="button" aria-pressed="false">${TEXT.mine}</button>`
       : `<button id="scope-site" type="button" aria-pressed="true">Whole site</button><button id="scope-page" type="button" aria-pressed="false">This page</button>`;
+    // On the board Source, Environment and Author sit in a row behind the More button.
+    const source = `<select id="filter-source" aria-label="Source"><option value="">Any source</option><option value="website">Website</option><option value="mod">In-game</option></select>`;
+    const env = `<select id="filter-env" aria-label="Environment" hidden></select>`;
+    const who = `<select id="filter-author" aria-label="Author"><option value="">Anyone</option></select>`;
     const controls = `<div id="scope" role="group" aria-label="Inbox scope">${scopes}</div>
-      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select><select id="filter-source" aria-label="Source"><option value="">Any source</option><option value="website">Website</option><option value="mod">In-game</option></select><select id="filter-env" aria-label="Environment" hidden></select></div>
-      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes"><select id="filter-author" aria-label="Author"><option value="">Anyone</option></select><select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>`;
+      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select>${board ? '' : source + env}</div>
+      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select>${board ? `<button id="more" type="button" aria-expanded="false" aria-controls="more-row">${TEXT.more}</button>` : ''}</div>`
+      + (board ? `<div id="more-row" hidden>${source}${env}${who}</div>` : '');
     return `<div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
       ${board ? `<div id="controls">${controls}</div>` : controls}
       <div id="notes"></div>
@@ -107,6 +113,29 @@
     .bucket-label{font-weight:700;line-height:1.3}
     .bucket-meta{color:#bcb8b0;font-size:11px;text-align:right}
     .bucket-body{padding:2px 11px 10px}
+    .row{border-bottom:1px solid #2a2740}
+    .row > summary{display:flex;align-items:center;gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
+    .row > summary::-webkit-details-marker{display:none}
+    .row > summary:hover,.row[open] > summary{background:#1d2026}
+    .row > summary::before{content:'▸';color:#edc782;flex:none}
+    .row[open] > summary::before{content:'▾'}
+    .row-pills,.row-end{display:flex;align-items:center;gap:6px;flex:none;white-space:nowrap}
+    .row-pills .fbid{margin:0}
+    .row-text{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .row-end{color:#bcb8b0;font-size:12px}
+    .row-end .note-who{max-width:160px;margin:0}
+    .row-end .pill.dev{margin:0}
+    .row > article{padding:6px 12px 12px 26px;border-top:0}
+    .row .note-head,.row .pill.dup{display:none}  /* the summary already shows these */
+    @media(max-width:600px){
+      .row > summary{flex-wrap:wrap;gap:4px 8px}
+      .row > summary::before{display:none}
+      .row-pills{flex-wrap:wrap;white-space:normal}
+      .row-text{flex:1 1 55%;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+      .row-end{flex:1 1 100%;flex-wrap:wrap;white-space:normal}
+      .row-end .note-who{max-width:50%}
+      .row > article{padding-left:8px}
+    }
     article{padding:10px 0;border-top:1px solid #2a2740}article:first-child{border-top:0}
     #kinds{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
     #kinds button{padding:4px 10px;border-radius:999px;border:1px solid #4a4666;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
@@ -547,11 +576,11 @@
     const openUrl=new URL(note.path,ORIGIN);openUrl.searchParams.set('feedback',note.id);
     if(openUrl.origin===new URL(ORIGIN).origin)place.href=openUrl.href;place.textContent='Open location';
     meta.className='note-meta';
-    if(note.unread){const fresh=document.createElement('span');fresh.className='pill new';fresh.textContent=TEXT.isNew;meta.append(fresh);}
-    meta.append(pill);
-    if(note.waiting&&stateOf(note)==='open'){const tag=document.createElement('span');tag.className='pill waiting';tag.textContent=TEXT.needsInfo;meta.append(tag);}
-    if(note.env&&envs.length>1){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=ENV_NAMES[note.env]||note.env;meta.append(tag);}
-    if(note.category){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
+    if(note.unread){const fresh=document.createElement('span');fresh.className='pill new dup';fresh.textContent=TEXT.isNew;meta.append(fresh);}
+    pill.classList.add('dup');meta.append(pill);
+    if(note.waiting&&stateOf(note)==='open'){const tag=document.createElement('span');tag.className='pill waiting dup';tag.textContent=TEXT.needsInfo;meta.append(tag);}
+    if(note.env&&envs.length>1&&envFilter==='both'){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=ENV_NAMES[note.env]||note.env;meta.append(tag);}
+    if(note.category){const tag=document.createElement('span');tag.className='pill kind dup';tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
     meta.append(vote);
     if(note.source==='mod'){
       const tag=document.createElement('span');tag.className='pill kind';tag.textContent='Mod '+note.mod_version;
@@ -812,19 +841,44 @@
   const expanded=new Set();
   let focusId=null,triedSite=false;
   function syncToggleAll() {
-    const keys=[...$('notes').querySelectorAll('details.bucket')];
+    const keys=[...$('notes').querySelectorAll('details.bucket,details.row')];
     $('toggle-all').hidden=!keys.length;
     $('toggle-all').textContent=keys.length&&keys.every(d=>d.open)?'Collapse all':'Expand all';
   }
   $('toggle-all').onclick=()=>{
-    const all=[...$('notes').querySelectorAll('details.bucket')],open=!all.every(d=>d.open);
+    const all=[...$('notes').querySelectorAll('details.bucket,details.row')],open=!all.every(d=>d.open);
     for(const d of all) d.open=open;
   };
   // Search and author narrow the notes already loaded; Load more brings in older ones.
   let query='',filterAuthor='',sort=board?'activity':'newest';
-  const closedGroups=new Set();  // the board starts with every group open
-  const isOpen=key=>board?!closedGroups.has(key):expanded.has(key);
-  const setOpen=(key,on)=>{if(board){if(on)closedGroups.delete(key);else closedGroups.add(key);}else if(on)expanded.add(key);else expanded.delete(key);};
+  const isOpen=key=>expanded.has(key);  // panel groups and board rows both start closed
+  const setOpen=(key,on)=>{if(on)expanded.add(key);else expanded.delete(key);};
+  const shortDate=ts=>new Date(ts*1000).toLocaleDateString([],{month:'short',day:'numeric'});
+  // One line per note on the board; opening it shows the whole note.
+  function noteRow(note) {
+    const details=document.createElement('details'),summary=document.createElement('summary'),
+      add=(cls,text)=>{const el=document.createElement('span');el.className=cls;el.textContent=text;return el;},
+      pills=document.createElement('span'),end=document.createElement('span');
+    details.className='row';details.dataset.id=note.id;
+    if(focusId===note.id) setOpen(note.id,true);
+    details.open=isOpen(note.id);
+    pills.className='row-pills';
+    const id=fbId(note);if(id) pills.append(add('fbid',id));
+    pills.append(add('pill '+stateOf(note),note.resolved?(OUTCOMES[note.outcome]||'Resolved'):note.backlog?'Backlog':'Open'));
+    if(note.category) pills.append(add('pill kind',KINDS[note.category]||note.category));
+    if(note.waiting&&stateOf(note)==='open') pills.append(add('pill waiting',TEXT.needsInfo));
+    if(note.unread) pills.append(add('pill new',TEXT.isNew));
+    end.className='row-end';
+    const who=add('note-who'+(nameOf(note)?'':' bare'),author(note)),dev=nameTag(note,who);
+    end.append(who,...(dev?[dev]:[]));
+    if(note.plus_count) end.append(add('row-votes','✓ '+note.plus_count));
+    if(note.reply_count) end.append(add('row-replies',replyLabel(note)));
+    end.append(add('row-date',shortDate(sort==='activity'?lastActive(note):note.created)));
+    summary.append(pills,add('row-text',note.comment.replace(/\s+/g,' ')),end);
+    details.append(summary,noteArticle(note));
+    details.addEventListener('toggle',()=>{setOpen(note.id,details.open);syncToggleAll();});
+    return details;
+  }
   const searchable=note=>[note.comment,note.close_note,note.target?.text,note.mod_version,note.target?.fight?.encounter,note.target?.fight?.lastCard,note.path,author(note),author(note,'resolved_by')].filter(Boolean).join(' ').toLowerCase();
   const shown=()=>notes.filter(note=>(scope!=='mine'||matchesFilter(note))&&(!filterAuthor||String(note.author)===filterAuthor)&&(!query||searchable(note).includes(query)));
   function renderInbox() {
@@ -840,9 +894,10 @@
     if(filterAuthor&&!authors.has(filterAuthor)) filterAuthor='';
     select.value=filterAuthor;
     const visible=shown();
-    const groups=buckets(visible);
+    const groups=board?(sort==='newest'?[...visible].sort((a,b)=>b.created-a.created||a.id.localeCompare(b.id)):buckets(visible).flatMap(b=>b.notes)):buckets(visible);
     $('notes').replaceChildren();
-    for(const bucket of groups) {
+    if(board) for(const note of groups) $('notes').append(noteRow(note));
+    else for(const bucket of groups) {
       const details=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('span'),
         label=document.createElement('span'),by=document.createElement('span'),snippet=document.createElement('span'),
         meta=document.createElement('span'),body=document.createElement('div');
@@ -880,7 +935,8 @@
     const open=visible.filter(note=>stateOf(note)==='open').length,backlogged=visible.filter(note=>stateOf(note)==='backlog').length;
     $('filter-status').value=status;$('sort').value=sort;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
-    $('summary').innerHTML=`<b>${visible.length}</b> note${visible.length===1?'':'s'}${nextCursor?'+':''}${visible.length<notes.length?` of ${notes.length} loaded`:''} · ${open} open${backlogged?` · ${backlogged} backlog`:''} · ${places} ${places===1?'place':'places'}`;
+    $('summary').innerHTML=`<b>${visible.length}</b> note${visible.length===1?'':'s'}${nextCursor?'+':''}${visible.length<notes.length?` of ${notes.length} loaded`:''} · ${open} open${backlogged?` · ${backlogged} backlog`:''}${board?'':` · ${places} ${places===1?'place':'places'}`}`;
+    if(board){const n=[filterSource,envFilter&&envFilter!==writeEnv?envFilter:'',filterAuthor].filter(Boolean).length;$('more').textContent=n?TEXT.moreN(n):TEXT.more;}
     $('load-more').hidden=!nextCursor;
     $('copy').textContent=visible.length?`Copy all notes (${visible.length}${nextCursor?' loaded':''})`:'Copy all notes';
     $('copy').disabled=!visible.length;
@@ -938,6 +994,7 @@
   $('scope-site').onclick=()=>{if(scope!=='site'){scope='site';load(true);}};
   $('filter-status').onchange=e=>{status=e.target.value;load(true);};
   $('filter-kind').onchange=e=>{filterKind=e.target.value;load(true);};
+  if(board) $('more').onclick=()=>{const on=$('more-row').hidden;$('more-row').hidden=!on;$('more').setAttribute('aria-expanded',String(on));};
   $('filter-source').onchange=e=>{filterSource=e.target.value;load(true);};
   $('filter-env').onchange=e=>{envFilter=e.target.value===writeEnv?'':e.target.value;load(true);};
   $('search').oninput=e=>{query=e.target.value.trim().toLowerCase();renderInbox();};
@@ -1075,7 +1132,10 @@
       #controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:0 0 10px}
       #controls #scope,#controls #filters,#controls #find{margin:0}
       #controls #filters{flex:3 1 380px}#controls #find{flex:2 1 320px}
-      #notes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,420px),1fr));gap:0 14px;align-items:start}
+      #notes{border-top:1px solid #2a2740}
+      #more-row{display:flex;flex:1 1 100%;flex-wrap:wrap;gap:8px;margin:0}#more-row[hidden]{display:none}
+      #more-row select{flex:0 1 220px;min-width:140px;background:#101316;color:#fff;border:1px solid #82735b;padding:6px 8px;border-radius:6px;font:inherit}
+      #more{padding:6px 12px}
       #board-signed-out{padding:24px 0;text-align:center}
       #board-sign-in{background:#514635;border-color:#edc782;font-weight:700;padding:10px 16px}
           </style>

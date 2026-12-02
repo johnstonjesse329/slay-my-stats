@@ -80,7 +80,7 @@ panel's X or Escape.
 - **Replies.** Any signed-in player can reply to a note (1 to 2000 characters, 20 replies an hour).
   Replies open under the note. The admin can hide one; everyone else then sees "Hidden by the admin".
   Each reply is its own item in the table; the note keeps `reply_count`, `activity` (when it last
-  changed) and `activity_by` (who). Notes and replies by an admin (`ADMIN_STEAM_IDS`) carry a **Dev**
+  changed) and `activity_by` (who). Notes and replies by an admin (`ADMIN_STEAM_IDS`) carry a **Maintainer**
   tag; the Lambda adds `author_admin` when it serves them, and it is never stored.
 - **Needs info.** The admin's `ask` command posts a question as a reply and sets `waiting` (`by`, `at`) on
   the note, which shows a **Needs info** tag and a status filter of its own. The note stays open. The author
@@ -96,9 +96,10 @@ panel's X or Escape.
 - Notes load 25 at a time; **Load more** fetches the next page.
 
 **The Feedback page.** `/feedback` (`site/pages/feedback.html`, linked in the site bar between About
-and What's new) lists every note for signed-in players, with the same filters, search and +1, and an
-**Everyone** / **Mine** toggle (Mine is the notes you wrote, replied to or +1'd). It opens on status All,
+and What's new) lists every note for signed-in players, one line each (click a line to open the note),
+with the same filters, search and +1, and an **Everyone** / **Mine** toggle (Mine is the notes you wrote, replied to or +1'd). It opens on status All,
 sorted by **Recent activity** (latest reply or status change first); the panel keeps Open and Newest.
+Source, environment and author filters sit behind **More**.
 Reading still needs Steam sign-in.
 
 The feedback table has point-in-time recovery (35 days) and deletion protection, and is
