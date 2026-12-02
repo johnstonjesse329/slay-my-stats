@@ -4461,7 +4461,7 @@ function keepTipMeter(name, value, vs, aheadEnd, behindAt, cuts) {
   const aheadW = aheadEnd > 0 ? pct(aheadEnd) : 0, lowAt = pct(behindAt), at = pct(value);
   const zone = (tone, w) => `<span class='kt-zone ${tone}' style='flex:${w} 1 0'>${keepBarsHtml(tone, 3, KEEP_WORDS[tone], ` aria-hidden="true"`)}</span>`;
   const cut = (w, text, cls = "") => `<span class='kt-cut ${cls}' style='flex:${w} 1 0'>${text}</span>`;
-  return `<div class='kt-row'><div class='kt-head'><span>${name}</span><b>${value}</b><span class='kt-vs'>vs ${vs}</span></div>` +
+  return `<div class='kt-row'><div class='kt-head'><span>${name}</span><b>${value}</b><span class='kt-vs'>avg win ${vs}</span></div>` +
     `<div class='kt-bar'>${aheadW ? zone("ahead", aheadW) : ""}${zone("meeting", lowAt - aheadW)}${zone("behind", 100 - lowAt)}` +
     `<i class='kt-mark${at > 88 ? " last" : ""}' style='left:${at}%'></i></div>` +
     `<div class='kt-cuts'>${aheadW ? cut(aheadW, cuts[0]) : ""}${cut(lowAt - aheadW, "")}${cut(100 - lowAt, cuts[1], "low")}</div></div>`;
@@ -4572,12 +4572,12 @@ function renderKeepActs(run, nodes, measured) {
   // One metric on one line, as cells of the half-card's grid: icon and label take the slack,
   // then the figure and either its mark and the average win's, or (a per-turn figure) its
   // note. A sub line, when there is one, runs the half's width under it.
-  const row = (icon, label, figure, { mark, vs, note, sub } = {}) =>
+  const row = (icon, label, figure, { vs, note, sub } = {}) =>
     `<span class="ka-label">${icon}${label}</span><b class="ka-fig">${figure}</b>` +
-    (mark === undefined ? `<span class="ka-note">${note || ""}</span>` : `<span class="ka-mark">${mark}</span>${vs}`) +
+    (vs || `<span class="ka-note">${note || ""}</span>`) +
     (sub ? `<span class="ka-sub">${sub}</span>` : "");
   // The average win's figure, whole, with the exact average on hover.
-  const vs = (v, unit) => `<span class="ka-vs" title="Average win ${+v.toFixed(1)} ${unit}">vs ${v.toFixed(0)}</span>`;
+  const vs = (v, unit) => `<span class="ka-vs" title="Average win ${+v.toFixed(1)} ${unit}">avg win ${v.toFixed(0)}</span>`;
   // Damage taken on a three-zone meter the card's width: Hype, Mid, Rough, each with its mark
   // and (when it has room) its word, the act's own figure on a pointer, and the two cut points under the zone edges they belong to. The meter runs a
   // little past Rough.
@@ -4642,10 +4642,10 @@ function renderKeepActs(run, nodes, measured) {
     return `<div class="keep-act"><h3><span class="ka-title">Act ${a.act}<span class="keep-kinds">${kinds(a)}</span></span>${pill}</h3>` +
       `<div class="ka-body"><div class="ka-half ka-main">` +
       row(keepIcon("turns", KEEP_DEMAND_COLOR), "Fight turns", a.turns,
-        { mark: keepBarsHtml(a.speed, 3, `Fight turns: ${KEEP_WORDS[a.speed]}`), vs: vs(a.winTurns, "turns") }) +
+        { vs: vs(a.winTurns, "turns") }) +
       meter(a.turns, turnFast >= 1 ? turnFast + 1 : 0, turnSlow, `Fight turns ${a.turns}: ${KEEP_WORDS[a.speed]}. Hype at ${turnFast} or fewer, Rough at ${turnSlow} or more.`) +
       row(keepIcon("taken", KEEP_LINES.taken.color), "Damage taken", Math.round(a.taken),
-        { mark: keepBarsHtml(a.held, 3, `Damage taken: ${KEEP_WORDS[a.held]}`), vs: vs(a.winTaken, "damage") }) +
+        { vs: vs(a.winTaken, "damage") }) +
       meter(Math.round(a.taken), dmgCuts.hype >= 0 ? dmgCuts.hype + 1 : 0, dmgCuts.low, `Damage taken ${Math.round(a.taken)}: ${KEEP_WORDS[a.held]}. ${keepRule(a.winTaken, a.cut)}`) + `</div>` +
       (run.mp ? partyActFlowHtml(a, nodes, run, detailOwnerRun || run, row) : log ? `<div class="ka-half ka-flow">` + perTurnRow(keepIcon("damage", KEEP_LINES.damage.color), "Damage", log.removed, `${(log.removed / log.played).toFixed(1)}/card`) +
         perTurnRow(keepIcon("energy", KEEP_LINES.energy.color), "Card cost", log.energy, `paid ${perTurn(log.spent)}`) +
