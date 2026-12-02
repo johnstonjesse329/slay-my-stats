@@ -70,6 +70,35 @@ class UploadFights(unittest.TestCase):
         self.assertIn(KEY, out.getvalue())
 
 
+class BadRuns(unittest.TestCase):
+    def test_fight_room_without_model_id_is_dropped(self):
+        good = run_doc(5)
+        bad_room = {"monster_ids": ["MONSTER.TOADPOLE"], "room_type": "monster", "turns_taken": 2}
+        raw = run_doc(6)
+        raw["map_point_history"][0][0] = {**raw["map_point_history"][0][0], "rooms": [bad_room]}
+        fights = benchmark.run_fights({("s", 6): raw, ("s", 5): good})
+        self.assertEqual(sorted(len(f) for f in fights), [1, 2])
+
+    def test_run_that_raises_while_parsing_is_skipped(self):
+        real = benchmark.run_fights
+
+        def flaky(runs):
+            if any(r["start_time"] == 7 for r in runs.values()):
+                raise KeyError("model_id")
+            return real(runs)
+
+        out = io.StringIO()
+        with mock.patch.object(benchmark, "run_fights", flaky), contextlib.redirect_stdout(out):
+            got = benchmark.upload_fights(FakeStore({KEY: upload(run_doc(7), run_doc(8))}), KEY)
+        self.assertEqual(list(got), [8])
+        self.assertIn("benchmark_skipped_run", out.getvalue())
+        self.assertIn("KeyError", out.getvalue())
+
+    def test_disappeared_upload_still_raises(self):
+        with self.assertRaises(RuntimeError):
+            benchmark.upload_fights(FakeStore({}), KEY)
+
+
 class Refresh(unittest.TestCase):
     def test_only_zero_damage_boss_wins_are_published_in_boss_tab(self):
         uploader = "76561198000000001"
