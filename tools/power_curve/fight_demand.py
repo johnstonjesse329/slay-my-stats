@@ -144,7 +144,7 @@ def run_fights(runs):
     which is what its averages are built from; the page reads the local player's, and each
     keeps them all so --check can too. An abandoned run stays out of the history; the
     page still reads one, because its fights happened. A run in any mode but standard
-    stays out too: it plays by other rules."""
+    stays out too: it plays by other rules. A fight room without a model_id is dropped."""
     out = []
     for raw in runs.values():
         party = len(raw.get("players") or [])
@@ -171,7 +171,8 @@ def run_fights(runs):
                        for player in stats for choice in (player.get("relic_choices") or ())):
                     coat_floor = min(coat_floor, floor)
                 for room in point.get("rooms") or []:
-                    if room.get("monster_ids") and room.get("turns_taken"):
+                    # A fight room with no model_id can't be named, so it can't feed an encounter.
+                    if room.get("monster_ids") and room.get("turns_taken") and room.get("model_id"):
                         fights.append({
                             "enc": room["model_id"],
                             "ids": [m for m in room["monster_ids"] if m not in PETS],
