@@ -5,17 +5,16 @@ Reads no profile: the runs are made here (and written into a temp folder beside 
 for the end-to-end build), so the floor convention is what is under test.
 """
 import gzip
-import importlib.util
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-_SPEC = importlib.util.spec_from_file_location("run_db", Path(__file__).resolve().parent / "run_db.py")
-run_db = importlib.util.module_from_spec(_SPEC)
-sys.modules["run_db"] = run_db
-_SPEC.loader.exec_module(run_db)
+# The build's worker processes import run_db by name, and they inherit sys.path, not sys.modules: under
+# `python -m unittest` a module loaded by file path alone is missing there and the pool waits for ever.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_db  # noqa: E402
 
 S, D = "CARD.STRIKE_IRONCLAD", "CARD.DEFEND_IRONCLAD"
 
