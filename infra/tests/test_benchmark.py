@@ -77,7 +77,34 @@ class BadRuns(unittest.TestCase):
         raw = run_doc(6)
         raw["map_point_history"][0][0] = {**raw["map_point_history"][0][0], "rooms": [bad_room]}
         fights = benchmark.run_fights({("s", 6): raw, ("s", 5): good})
-        self.assertEqual(sorted(len(f) for f in fights), [1, 2])
+        self.assertEqual(sorted(len(f) for f in fights), [2])
+
+    def with_maps(self, start, hist_types, maps):
+        raw = run_doc(start)
+        raw["map_point_history"] = [[
+            {**raw["map_point_history"][0][0], "map_point_type": t} for t in hist_types]]
+        raw["slay_my_stats_mod"] = {"maps": maps}
+        return raw
+
+    MAP = {"act": 0, "path": [[0, 0], [1, 0], [2, 0]],
+           "points": [[0, 0, "Monster", []], [1, 0, "Monster", []], [2, 0, "RestSite", []]]}
+
+    def test_inserted_room_off_the_map_drops_the_run(self):
+        bad = self.with_maps(9, ["monster", "monster", "monster", "rest_site"], [self.MAP])
+        fights = benchmark.run_fights({("s", 9): bad, ("s", 5): run_doc(5)})
+        self.assertEqual([len(f) for f in fights], [2])
+
+    def test_clean_run_with_maps_is_kept(self):
+        m = {"act": 0, "path": [[0, 0], [1, 0], [2, 0]],
+             "points": [[0, 0, "Monster", []], [1, 0, "Unknown", []], [2, 0, "RestSite", []]]}
+        raw = self.with_maps(9, ["ancient", "monster", "monster", "rest_site", "boss"], [m])
+        self.assertEqual([len(f) for f in benchmark.run_fights({("s", 9): raw})], [5])
+
+    def test_malformed_maps_do_not_raise_and_run_is_kept(self):
+        for maps in ("x", [None, 3, {"act": "a"}, {"act": 0, "path": 5, "points": []},
+                           {"act": 0, "path": [[1]], "points": [[1]]}, {"act": 9, "path": [], "points": []}]):
+            raw = self.with_maps(9, ["monster", "monster"], maps)
+            self.assertEqual([len(f) for f in benchmark.run_fights({("s", 9): raw})], [2])
 
     def test_run_that_raises_while_parsing_is_skipped(self):
         real = benchmark.run_fights
