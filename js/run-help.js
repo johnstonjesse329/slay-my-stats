@@ -1,0 +1,125 @@
+// Suggestions asked for during a run: each card pick and map move where the player clicked the
+// mod's hot sauce bottle. The mod sends them with the run ("slay_my_stats_mod"."help") and the
+// parser keeps them as run.help (run.py, _help_used): the floor, everything on offer with the mark
+// each option carried (green, yellow, red or none), what was taken, and whether that followed a
+// suggestion. Marks are drawn as colour (the site's --win, --warn, --loss), never worded.
+//
+// This is a count of help asked for, not a score. Card picks and map moves are tallied apart. A
+// run without run.help shows nothing: an older mod, a run uploaded from files, or no clicks.
+
+const HELP_STYLE = `
+.run-help { margin: 1.25rem 0; }
+.run-help h2 { margin: 0 0 0.75rem; }
+.run-help-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 1rem; max-width: 34rem; }
+.run-help-count { background: var(--panel-2); border: 1px solid var(--hairline); border-radius: 8px; padding: 0.7rem 0.9rem; }
+.run-help-count b { display: block; font-size: 1.9rem; line-height: 1.1; color: var(--gold); font-family: var(--font-head); }
+.run-help-count span, .run-help-count small { font-size: var(--fs-sm); color: var(--text-dim); }
+.run-help-count small { display: block; }
+.run-help-scroll { overflow-x: auto; }
+.run-help-table { width: 100%; border-collapse: collapse; }
+.run-help-table th { text-align: left; font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600; padding: 0.3rem 0.4rem; }
+.run-help-table td { padding: 0.45rem 0.4rem; border-top: 1px solid var(--hairline); vertical-align: top; }
+.run-help-table td:first-child { white-space: nowrap; }
+.run-help-opt { display: inline-block; margin: 0 0.3rem 0.2rem 0; padding: 0 0.45rem; border: 1px solid var(--hairline); border-radius: 999px; }
+.run-help-opt-green { border-color: var(--win); color: var(--win); }
+.run-help-opt-yellow { border-color: var(--warn); color: var(--warn); }
+.run-help-opt-red { border-color: var(--loss); color: var(--loss); }
+.run-help-opt-taken { font-weight: 700; }
+.run-help-opt-taken.run-help-opt-green { background: color-mix(in srgb, var(--win) 22%, transparent); }
+.run-help-opt-taken.run-help-opt-yellow { background: color-mix(in srgb, var(--warn) 22%, transparent); }
+.run-help-opt-taken.run-help-opt-red { background: color-mix(in srgb, var(--loss) 22%, transparent); }
+.run-help-opt-taken.run-help-opt-none { background: var(--panel-2); }
+.run-help-yes { color: var(--win); }
+.run-help-no { color: var(--text-dim); }
+.run-help-none { color: var(--text-faint); font-style: italic; }
+`;
+
+const HELP_KINDS = [["card", "Card picks"], ["map", "Map moves"]];
+
+function helpTally(entries, kind) {
+  const rows = entries.filter(e => e.kind === kind);
+  const judged = rows.filter(e => e.followed != null);
+  return { asked: rows.length, judged: judged.length, followed: judged.filter(e => e.followed).length };
+}
+
+// What a map option is called: its node type from the act's map, and its column when another
+// option on the same screen has the same type.
+function helpMapNames(run, entry) {
+  const nodes = (run.maps || []).find(m => m.act === entry.act)?.nodes || [];
+  const type = ([r, c]) => MAP_TYPE_NAMES[nodes.find(n => n[0] === r && n[1] === c)?.[2]] || "Node";
+  const types = entry.options.map(type);
+  return at => {
+    const name = type(at);
+    return types.filter(t => t === name).length > 1 ? `${name} (column ${at[1] + 1})` : name;
+  };
+}
+
+const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow"]];
+
+// One option as a pill whose colour is its mark (green / yellow / red / none); bold and filled when taken.
+function helpPill(label, mark, taken) {
+  return `<span class="run-help-opt run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}">${escapeHtml(label)}</span>`;
+}
+
+function helpRowHtml(run, entry) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const card = entry.kind !== "map";
+  let options, name, takenList;
+  if (card) {
+    name = id => id === "SKIP" ? "Skip" : fmtCardLabel(id);
+    options = entry.options.map(o => ({ key: o.id, mark: o.mark || "none",
+      label: name(o.id) + (o.upgrade ? "+" + (o.upgrade > 1 ? o.upgrade : "") : "") }));
+    if (entry.skip) options.push({ key: "SKIP", mark: "green", label: "Skip" });
+    takenList = entry.taken;
+  } else {
+    const mapName = helpMapNames(run, entry);
+    name = mapName;
+    options = entry.options.map(o => ({ key: o, label: mapName(o),
+      mark: (HELP_MAP_MARKS.find(([k]) => entry[k] && same(entry[k], o)) || [0, "none"])[1] }));
+    takenList = entry.taken ? [entry.taken] : undefined;
+  }
+  const isTaken = o => (takenList || []).some(t => same(t, o.key));
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o))).join("");
+  let taken;
+  if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
+  else taken = takenList.map(t => {
+    const o = options.find(x => same(x.key, t));
+    return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true);
+  }).join("");
+  const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
+  const followed = entry.followed == null
+    ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
+    : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
+  const forWhat = entry.kind === "card" ? "Card pick" : entry.kind === "map" ? "Map move" : "";
+  return `<tr><td>Floor ${entry.floor}</td><td>${forWhat}</td>
+    <td>${offer}</td><td>${taken}</td><td>${followed}</td></tr>`;
+}
+
+function helpPanelHtml(run) {
+  const entries = run.help;
+  const counts = HELP_KINDS.map(([kind, label]) => {
+    const t = helpTally(entries, kind);
+    return `<div class="run-help-count"><span>${label}</span><b>${t.asked}</b>
+      <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small></div>`;
+  }).join("");
+  return `<section class="run-help chart-box" aria-label="Suggestions asked for">
+    <h2>Suggestions asked for</h2>
+    <div class="run-help-counts">${counts}</div>
+    <div class="run-help-scroll"><table class="run-help-table">
+      <thead><tr><th>Where</th><th>For</th><th>On offer (suggested in green)</th><th>Taken</th><th></th></tr></thead>
+      <tbody>${entries.map(e => helpRowHtml(run, e)).join("")}</tbody>
+    </table></div></section>`;
+}
+
+function renderRunHelp(run) {
+  const host = document.getElementById("detail-help");
+  if (!host) return;
+  if (!run.help?.length) { host.innerHTML = ""; return; }
+  if (!document.getElementById("run-help-style")) {
+    const style = document.createElement("style");
+    style.id = "run-help-style";
+    style.textContent = HELP_STYLE;
+    document.head.appendChild(style);
+  }
+  host.innerHTML = helpPanelHtml(run);
+}

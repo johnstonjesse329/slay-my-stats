@@ -1031,6 +1031,200 @@ def _act_maps(data: dict) -> list[dict]:
     return out
 
 
+_HELP_CARD = re.compile(r"CARD\.[A-Z0-9_]{1,60}")
+HELP_SKIP = "SKIP"
+MAX_HELP = 300
+MAX_HELP_OPTIONS = 12
+
+
+def _help_coord(value):
+    """[row, col] as a pair of small ints, or None."""
+    if (isinstance(value, list) and len(value) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 60 for v in value)):
+        return [value[0], value[1]]
+    return None
+
+
+_HELP_MARKS = ("green", "yellow", "red")
+
+
+def _help_int(value, low, high):
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _help_card_options(raw):
+    """Card-like options: a bare id, or {"id", "upgrade", "mark"}. Malformed ones are dropped."""
+    options = []
+    for o in raw[:MAX_HELP_OPTIONS]:
+        cid, up, mark = (o.get("id"), o.get("upgrade"), o.get("mark")) if isinstance(o, dict) else (o, 0, None)
+        if not (isinstance(cid, str) and _HELP_CARD.fullmatch(cid)):
+            continue
+        option = {"id": cid}
+        if _help_int(up, 1, 99):
+            option["upgrade"] = up
+        if mark in _HELP_MARKS:
+            option["mark"] = mark
+        options.append(option)
+    return options
+
+
+def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
+    """
+    What the run file itself says about card screens, by the mod's floor
+    numbering (1-based: the node's index + 1). Returns ({floor: ids on offer},
+    {floor: ids picked or bought}) from the tally parse_run_data already built.
+    """
+    offered, picked = {}, {}
+    for cid, rows in cards_offered.items():
+        for r in rows:
+            floor = r["floor"] + 1
+            offered.setdefault(floor, set()).add(cid)
+            if r.get("picked"):
+                picked.setdefault(floor, []).append(cid)
+    return offered, picked
+
+
+def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None) -> list[dict]:
+    """
+    Each decision the player asked the mod's suggestions for (the hot sauce
+    bottle), from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod
+    sends it:
+
+        {"kind": "card" | "shop" | "grid", "floor": 12,
+         "options": ["CARD.A", {"id": "CARD.B", "upgrade": 1, "mark": "green"}],
+         "skip": true, "taken": ["CARD.B"]}
+        {"kind": "map", "floor": 12, "act": 0, "options": [[5, 2], [5, 4]],
+         "elites": [5, 4], "safe": [5, 2], "shop": [5, 2],
+         "warned": [[7, 3, "red"]], "taken": [5, 2]}
+
+    An option is a bare id when it has no upgrade and no mark; "mark" is
+    green (recommended), yellow (soft recommendation) or red (said not to).
+    "skip" is true only on a card screen where skipping was the suggestion.
+    "taken" is optional: ids gained, ["SKIP"] for a skipped reward, [] where
+    nothing was gained; a map's is the [row, col] chosen. "elites"/"safe" are
+    the next node of each shown route, "shop" the first step of the way to the
+    nearest shop (a soft, yellow, recommendation), "warned" the elites the hint
+    warned about further on.
+
+    Anything that isn't this shape is dropped; this never raises. Each entry
+    comes back with the marks and picks as sent (so "followed" can be recounted
+    with another rule) plus the reading of it:
+
+      "taken"      what was taken, as a list of ids (["SKIP"] when a reward was
+                   skipped), or [row, col] on the map; left off when unknown.
+                   The run file is trusted where it can be joined: card rewards
+                   and shop buys come from the run's own card choices at that
+                   floor, the map move from the path walked. The mod's own
+                   "taken" is used where the run file cannot say (a grid: a
+                   removal, upgrade or transform; a map whose path is missing)
+                   and kept as "modTaken" whenever it was sent.
+      "takenFrom"  "run" or "mod"
+      "tookMarks"  the mark of each thing taken ("green", "yellow", "red",
+                   "none" for an unmarked one, "skip" for a skip), no repeats
+      "tookRed"    something we said not to was taken (map: a red-warned elite
+                   is on the path walked)
+      "followed"   took what we recommended; left off when nothing was
+                   recommended or what was taken isn't known
+
+    DRAFT READINGS, for the owner to approve:
+      * "skip": true counts as a recommendation to skip: skipping follows it.
+      * map: recommended = the next node of either shown route (elites, safe)
+        or the way to the shop (yellow); said not to = a red "warned" elite on
+        the path walked.
+      * an entry with nothing marked and no skip has no recommendation, so no
+        "followed"; an entry with only red marks has none either (it can still
+        have "tookRed").
+    Also a reading, not from the owner: taking a yellow counts as followed even
+    with a green on offer (the owner's ruling, rule to be tuned).
+    """
+    reported = data.get("slay_my_stats_mod")
+    entries = reported.get("help") if isinstance(reported, dict) else None
+    if not isinstance(entries, list):
+        return []
+    offered_at, picked_at = _help_run_picks(cards_offered or {})
+    paths = {m["act"]: m["path"] for m in (maps or []) if isinstance(m, dict) and m.get("path")}
+    out = []
+    for e in entries[:MAX_HELP]:
+        if not isinstance(e, dict) or e.get("kind") not in ("card", "shop", "grid", "map"):
+            continue
+        floor = e.get("floor")
+        if not _help_int(floor, 0, 200):
+            continue
+        raw = e.get("options") if isinstance(e.get("options"), list) else []
+        kind = e["kind"]
+        entry = {"kind": kind, "floor": floor}
+        if kind == "map":
+            act = e.get("act")
+            if not _help_int(act, 0, 40):
+                continue
+            options = [c for c in (_help_coord(o) for o in raw[:MAX_HELP_OPTIONS]) if c]
+            if not options:
+                continue
+            entry["act"] = act
+            entry["options"] = options
+            for key in ("elites", "safe", "shop"):
+                at = _help_coord(e.get(key))
+                if at and at in options:
+                    entry[key] = at
+            warned = []
+            for w in (e.get("warned") if isinstance(e.get("warned"), list) else [])[:MAX_HELP_OPTIONS]:
+                at = _help_coord(w[:2]) if isinstance(w, list) and len(w) == 3 else None
+                if at and w[2] in _HELP_MARKS:
+                    warned.append([at[0], at[1], w[2]])
+            if warned:
+                entry["warned"] = warned
+            mod_taken = _help_coord(e.get("taken"))
+            if mod_taken in options:
+                entry["modTaken"] = mod_taken
+            path = [c for c in (paths.get(act) or []) if isinstance(c, list)]
+            walked = next((c for c in path if c in options), None)
+            taken, source = (walked, "run") if walked else (entry.get("modTaken"), "mod")
+            green = [entry[k] for k in ("elites", "safe") if k in entry]
+            yellow = [entry["shop"]] if "shop" in entry else []
+            if taken:
+                entry["taken"], entry["takenFrom"] = taken, source
+                mark = "green" if taken in green else "yellow" if taken in yellow else "none"
+                entry["tookMarks"] = [mark]
+                if green or yellow:
+                    entry["followed"] = mark != "none"
+            # said not to: only the path walked can say; the mod's own path is
+            # all the run file has for the map, so this is from "maps".
+            if taken and path:
+                entry["tookRed"] = any(w[2] == "red" and [w[0], w[1]] in path for w in warned)
+                entry["tookMarks"] += ["red"] if entry["tookRed"] else []
+            out.append(entry)
+            continue
+        options = _help_card_options(raw)
+        if not options:
+            continue
+        entry["options"] = options
+        skip = kind == "card" and e.get("skip") is True
+        if skip:
+            entry["skip"] = True
+        ids = [o["id"] for o in options]
+        mod_taken = None
+        if isinstance(e.get("taken"), list):
+            mod_taken = [t for t in e["taken"][:MAX_HELP_OPTIONS] if isinstance(t, str) and (t in ids or t == HELP_SKIP)]
+            mod_taken = list(dict.fromkeys(mod_taken))
+            entry["modTaken"] = mod_taken
+        taken = source = None
+        if kind in ("card", "shop") and set(ids) & offered_at.get(floor, set()):
+            got = [i for i in dict.fromkeys(picked_at.get(floor, [])) if i in ids]
+            taken, source = (got if got or kind == "shop" else [HELP_SKIP]), "run"
+        elif mod_taken is not None:
+            taken, source = mod_taken, "mod"
+        if taken is not None:
+            entry["taken"], entry["takenFrom"] = taken, source
+            marks = {o["id"]: o.get("mark", "none") for o in options}
+            took = ["skip" if t == HELP_SKIP else marks.get(t, "none") for t in taken]
+            entry["tookMarks"] = list(dict.fromkeys(took))
+            entry["tookRed"] = "red" in took
+            if skip or any(o.get("mark") in ("green", "yellow") for o in options):
+                entry["followed"] = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
+        out.append(entry)
+    return out
+
+
 def party_seats(data: dict, players: list, local_idx: int) -> list:
     """Gameplay history by roster position. Missing seats never reuse another player's stats."""
     seats = [None] * len(players)
@@ -1246,6 +1440,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     mods = _loaded_mods(data)
     modifiers = _run_modifiers(data)
     maps = _act_maps(data)
+    help_used = _help_used(data, cards_offered, maps)
 
     return {
         "char":          char,
@@ -1282,6 +1477,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **({"mods": mods} if mods else {}),
         **({"modifiers": modifiers} if modifiers else {}),
         **({"maps": maps} if maps else {}),
+        **({"help": help_used} if help_used else {}),
     }
 
 
@@ -1318,6 +1514,7 @@ _JS_MODULES = [
     "seeds.js",
     "run-detail.js",
     "run-records.js",
+    "run-help.js",
     "card-face.js",
     "whatif.js",
     "map-bg.js",
@@ -2098,6 +2295,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str]] | 
       <div id="detail-timeline" tabindex="-1"></div>
       <div id="detail-maps" tabindex="-1"></div>
       <div id="detail-records"></div>
+      <div id="detail-help"></div>
       <section id="detail-floor-charts" tabindex="-1" aria-label="Floor charts">
       <h2 id="detail-keep-heading">Keeping Up by Floor</h2>
       <div class="detail-floor-controls">
