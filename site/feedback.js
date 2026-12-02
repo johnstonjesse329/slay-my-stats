@@ -114,26 +114,28 @@
     .bucket-meta{color:#bcb8b0;font-size:11px;text-align:right}
     .bucket-body{padding:2px 11px 10px}
     .row{border-bottom:1px solid #2a2740}
-    .row > summary{display:flex;align-items:center;gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
+    .row > summary{display:grid;grid-template-columns:10px 48px 84px 124px minmax(0,1fr) minmax(0,150px) 92px 34px 70px 46px;align-items:center;column-gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
+    .row > summary > *{min-width:0;white-space:nowrap}
+    .row > summary > .pill{justify-self:start}
     .row > summary::-webkit-details-marker{display:none}
     .row > summary:hover,.row[open] > summary{background:#1d2026}
     .row > summary::before{content:'▸';color:#edc782;flex:none}
     .row[open] > summary::before{content:'▾'}
-    .row-pills,.row-end{display:flex;align-items:center;gap:6px;flex:none;white-space:nowrap}
-    .row-pills .fbid{margin:0}
-    .row-text{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .row-end{color:#bcb8b0;font-size:12px}
-    .row-end .note-who{max-width:160px;margin:0}
-    .row-end .pill.dev{margin:0}
+    .row > summary .fbid{margin:0}
+    .row-text-cell{display:flex;align-items:center;gap:6px}
+    .row-text{min-width:0;overflow:hidden;text-overflow:ellipsis}
+    .row > summary .note-who{margin:0;justify-self:end;max-width:100%}
+    .row > summary .pill.dev{margin:0}
+    .row-votes,.row-replies,.row-date{color:#bcb8b0;font-size:12px;text-align:right}
     .row > article{padding:6px 12px 12px 26px;border-top:0}
     .row .note-head,.row .pill.dup{display:none}  /* the summary already shows these */
     @media(max-width:600px){
-      .row > summary{flex-wrap:wrap;gap:4px 8px}
-      .row > summary::before{display:none}
-      .row-pills{flex-wrap:wrap;white-space:normal}
-      .row-text{flex:1 1 55%;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-      .row-end{flex:1 1 100%;flex-wrap:wrap;white-space:normal}
-      .row-end .note-who{max-width:50%}
+      .row > summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+      .row > summary::before,.row > summary > .row-gap{display:none}
+      .row-text-cell{flex:1 1 100%;order:1}
+      .row-text{white-space:normal!important;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+      .row > summary .note-who,.row > summary .pill.dev,.row-votes,.row-replies,.row-date{order:2}
+      .row > summary .note-who{max-width:50%}
       .row > article{padding-left:8px}
     }
     article{padding:10px 0;border-top:1px solid #2a2740}article:first-child{border-top:0}
@@ -141,6 +143,8 @@
     #kinds button{padding:4px 10px;border-radius:999px;border:1px solid #4a4666;background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer}
     #kinds button[aria-checked="true"]{background:#d4af37;border-color:#d4af37;color:#16141f;font-weight:700}
     .pill.kind{background:#2a2740;color:#e8e4f4}
+    .pill.kind.cat-bug,.pill.kind.cat-feature,.pill.kind.cat-improvement,.pill.kind.cat-kudos{background:transparent;box-shadow:inset 0 0 0 1px currentColor}
+    .pill.cat-bug{color:#f0a08f}.pill.cat-feature{color:#8cc4ec}.pill.cat-improvement{color:#cfadf0}.pill.cat-kudos{color:#ecb0d2}
     .note-comment{margin:0 0 6px;white-space:pre-wrap;overflow-wrap:anywhere}
     .note-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin:0 0 4px;font-size:12px;color:#bcb8b0}
     .note-who{min-width:0;margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f4f0e7;font-weight:600}
@@ -151,7 +155,7 @@
     .note-meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin:0;font-size:11px;color:#bcb8b0}
     .note-meta a{margin-left:auto}
     .pill{padding:1px 7px;border-radius:999px;font-weight:700;font-size:10px;letter-spacing:.03em;text-transform:uppercase}
-    .pill.open{background:#e0c468;color:#191c20}.pill.resolved{background:#3a3460;color:#c9c4d8}.pill.backlog{background:#2f4a5c;color:#d6e8f2}.pill.waiting{background:#5c3a2f;color:#f2dcd0}.pill.dev{background:#3d5a3a;color:#dcefd6}
+    .pill.open{background:#2f4a5c;color:#d6e8f2}.pill.resolved{background:#4f7a45;color:#e6f5e0}.pill.backlog{background:#e0c468;color:#191c20}.pill.waiting{background:#a8433a;color:#fbe4e0}.pill.dev{background:#4a3f7a;color:#e2dcf7}
     .fbid{font-weight:700;font-size:11px;color:#bcb8b0;letter-spacing:.03em;margin-right:6px}
     .note-url{display:block;margin:6px 0 8px;color:#8f8a80;font-size:11px;overflow-wrap:anywhere}
     .note-actions{display:flex;gap:10px;align-items:center}
@@ -580,7 +584,7 @@
     pill.classList.add('dup');meta.append(pill);
     if(note.waiting&&stateOf(note)==='open'){const tag=document.createElement('span');tag.className='pill waiting dup';tag.textContent=TEXT.needsInfo;meta.append(tag);}
     if(note.env&&envs.length>1&&envFilter==='both'){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=ENV_NAMES[note.env]||note.env;meta.append(tag);}
-    if(note.category){const tag=document.createElement('span');tag.className='pill kind dup';tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
+    if(note.category){const tag=document.createElement('span');tag.className='pill kind dup cat-'+note.category;tag.textContent=KINDS[note.category]||note.category;meta.append(tag);}
     meta.append(vote);
     if(note.source==='mod'){
       const tag=document.createElement('span');tag.className='pill kind';tag.textContent='Mod '+note.mod_version;
@@ -858,23 +862,23 @@
   function noteRow(note) {
     const details=document.createElement('details'),summary=document.createElement('summary'),
       add=(cls,text)=>{const el=document.createElement('span');el.className=cls;el.textContent=text;return el;},
-      pills=document.createElement('span'),end=document.createElement('span');
+      gap=()=>add('row-gap','');  // keeps an empty column so the next cells stay lined up
     details.className='row';details.dataset.id=note.id;
     if(focusId===note.id) setOpen(note.id,true);
     details.open=isOpen(note.id);
-    pills.className='row-pills';
-    const id=fbId(note);if(id) pills.append(add('fbid',id));
-    pills.append(add('pill '+stateOf(note),note.resolved?(OUTCOMES[note.outcome]||'Resolved'):note.backlog?'Backlog':'Open'));
-    if(note.category) pills.append(add('pill kind',KINDS[note.category]||note.category));
-    if(note.waiting&&stateOf(note)==='open') pills.append(add('pill waiting',TEXT.needsInfo));
-    if(note.unread) pills.append(add('pill new',TEXT.isNew));
-    end.className='row-end';
+    const id=fbId(note),waiting=note.waiting&&stateOf(note)==='open',text=add('row-text',note.comment.replace(/\s+/g,' '));
+    summary.append(id?add('fbid',id):gap());
+    // Needs info replaces Open in the status column.
+    summary.append(waiting?add('pill waiting',TEXT.needsInfo):add('pill '+stateOf(note),note.resolved?(OUTCOMES[note.outcome]||'Resolved'):note.backlog?'Backlog':'Open'));
+    summary.append(note.category?add('pill kind cat-'+note.category,KINDS[note.category]||note.category):gap());
     const who=add('note-who'+(nameOf(note)?'':' bare'),author(note)),dev=nameTag(note,who);
-    end.append(who,...(dev?[dev]:[]));
-    if(note.plus_count) end.append(add('row-votes','✓ '+note.plus_count));
-    if(note.reply_count) end.append(add('row-replies',replyLabel(note)));
-    end.append(add('row-date',shortDate(sort==='activity'?lastActive(note):note.created)));
-    summary.append(pills,add('row-text',note.comment.replace(/\s+/g,' ')),end);
+    const cell=document.createElement('span');cell.className='row-text-cell';
+    if(note.unread) cell.append(add('pill new',TEXT.isNew));
+    cell.append(text);
+    summary.append(cell,who,dev||gap());
+    summary.append(note.plus_count?add('row-votes','+'+note.plus_count):gap());
+    summary.append(note.reply_count?add('row-replies',replyLabel(note)):gap());
+    summary.append(add('row-date',shortDate(sort==='activity'?lastActive(note):note.created)));
     details.append(summary,noteArticle(note));
     details.addEventListener('toggle',()=>{setOpen(note.id,details.open);syncToggleAll();});
     return details;

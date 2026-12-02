@@ -221,7 +221,7 @@ def check_board(page, notes, about, replies, state, name):
     expect(board.locator(f'details.row[data-id="{second}"] .row-replies')).to_have_count(0)
     expect(board.locator(f'details.row[data-id="{first}"] .row-votes')).to_have_count(0)  # zero votes are not shown
     expect(board.locator('#summary')).not_to_contain_text('place')
-    expect(board.locator(f'details.row[data-id="{second}"] .row-votes')).to_have_text('✓ 3')
+    expect(board.locator(f'details.row[data-id="{second}"] .row-votes')).to_have_text('+3')
     # An open row does not repeat the summary: no author line, no status/type pills.
     board.locator(f'details.row[data-id="{second}"] > summary').click()
     expect(board.locator(f'article[data-id="{second}"] .note-head')).to_be_hidden()
