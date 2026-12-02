@@ -102,6 +102,15 @@ class Removed(unittest.TestCase):
         self.assertTrue(run[14])  # solo_standard
         self.assertEqual(run[26], "ENCOUNTER.Y")
 
+    def test_own_mod_is_not_a_mod(self):
+        r = run_two()
+        r["mods"] = [{"id": "SlayMyStats", "version": "v0.0.6"}]
+        run = run_db.parse_run("p", r)["runs"][0]
+        self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (False, 0, True, True, None, 0))
+        r["mods"].append({"id": "Other", "version": "1", "gameplay": True})
+        run = run_db.parse_run("p", r)["runs"][0]
+        self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 1, False, True, "Other", 1))
+
 
 class Build(unittest.TestCase):
     def test_end_to_end(self):
