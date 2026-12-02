@@ -116,3 +116,31 @@ class GammaAuthTests(unittest.TestCase):
             for i in [0, 1, 3, 4, 5]:
                 self.assertEqual(responses[i]["statusCode"], 302)
                 self.assertEqual(responses[i]["headers"]["location"]["value"], "/auth/login")
+
+    @unittest.skipUnless(shutil.which("node"), "Node required for CloudFront runtime checks")
+    def test_edge_answers_signed_out_files_and_dot_paths_itself(self):
+        """Scanners ask for /.git/config, /wp-config.php and the like; signed out, anything that
+        isn't a page gets a 404 at the edge instead of a redirect that would send the burst on
+        to the sign-in function."""
+        tree = ast.parse((ROOT / "infra/slay_my_stats/slay_my_stats_stack.py").read_text())
+        template = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                        and any(isinstance(t, ast.Name) and t.id == "STEAM_GATE_CODE" for t in n.targets))
+        payload = SID + "." + str(int(time.time()) + 3600)
+        good = payload + "." + hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        junk = ["/.git/config", "/.env", "/.env.production", "/%2Egit/HEAD", "/%252Egit/config",
+                "/%25252Egit/credentials", "/.travis.yml", "/app/.git/HEAD", "/u/test/.env",
+                "/wp-config.php", "/secrets.yml", "/config.json", "/app.js", "/users/_index.json.gz",
+                "/mod/v1/pack.json.gz"]
+        pages = ["/", "/u/test", "/u/a.b", "/index.html", "/upload", "/whats-new/first-post", "/auth/login"]
+        code = template % (json.dumps([SID]), json.dumps(SECRET), "")
+        script = code + "\nprocess.stdout.write(JSON.stringify(" + json.dumps(junk + pages) + """.map(uri => [
+            handler({request: {uri: uri, cookies: {}}}),
+            handler({request: {uri: uri, cookies: {'__Host-gamma': {value: %s}}}})
+        ])));""" % json.dumps(good)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        responses = json.loads(result.stdout)
+        for uri, (signed_out, signed_in) in zip(junk + pages, responses):
+            self.assertEqual(signed_in["uri"], uri, uri)
+            self.assertEqual(signed_out["statusCode"], 404 if uri in junk else 302, uri)
+            self.assertNotIn("location", signed_out["headers"]) if uri in junk else \
+                self.assertEqual(signed_out["headers"]["location"]["value"], "/auth/login", uri)

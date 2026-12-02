@@ -195,16 +195,20 @@ def check_gamma_gate(host: str) -> list[str]:
     """Check the unauthenticated boundary without following redirects to Steam."""
     opener = urllib.request.build_opener(NoRedirect())
     problems = []
-    for path in ["/", "/u/smoke", "/app.js", "/users/_index.json.gz"]:
+    # Signed out, a page goes to sign-in and a file gets a 404 from the gate itself.
+    for path, page in [("/", True), ("/u/smoke", True), ("/app.js", False),
+                       ("/users/_index.json.gz", False), ("/.git/config", False)]:
         try:
             response = opener.open(f"https://{host}{path}", timeout=30)
         except urllib.error.HTTPError as e:
             response = e
         with response:
-            if response.code != 302 or response.headers.get("Location") != "/auth/login":
+            if page and (response.code != 302 or response.headers.get("Location") != "/auth/login"):
                 problems.append(f"{path}: gamma did not require sign-in")
+            if not page and (response.code != 404 or response.headers.get("Location")):
+                problems.append(f"{path}: gamma did not refuse a signed-out file request")
             if response.headers.get("Cache-Control") != "no-store":
-                problems.append(f"{path}: gamma login redirect can be cached")
+                problems.append(f"{path}: gamma's signed-out answer can be cached")
     return problems
 
 
