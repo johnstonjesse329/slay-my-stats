@@ -217,6 +217,10 @@ def check_board(page, notes, about, replies, state, name):
     # One closed line per note: its article is not shown until the row is opened.
     expect(board.locator('details.row[open]')).to_have_count(0)
     expect(board.locator(f'details.row[data-id="{first}"] .row-text')).to_have_text('Board note one')
+    if page.evaluate('innerWidth') > 600:
+        expect(board.locator('.row-head')).to_have_text('IDStatusTypeNoteAuthor+1RepliesActive', ignore_case=True)
+    else:
+        expect(board.locator('.row-head')).to_be_hidden()
     expect(board.locator(f'details.row[data-id="{first}"] .row-replies')).to_have_text('2 replies')
     expect(board.locator(f'details.row[data-id="{second}"] .row-replies')).to_have_count(0)
     expect(board.locator(f'details.row[data-id="{first}"] .row-votes')).to_have_count(0)  # zero votes are not shown
