@@ -217,6 +217,10 @@ def check_board(page, notes, about, replies, state, name):
     # One closed line per note: its article is not shown until the row is opened.
     expect(board.locator('details.row[open]')).to_have_count(0)
     expect(board.locator(f'details.row[data-id="{first}"] .row-text')).to_have_text('Board note one')
+    if page.evaluate('innerWidth') > 600:
+        expect(board.locator('.row-head')).to_have_text('IDStatusTypeNoteAuthorUpvotesRepliesActive', ignore_case=True)
+    else:
+        expect(board.locator('.row-head')).to_be_hidden()
     expect(board.locator(f'details.row[data-id="{first}"] .row-replies')).to_have_text('2 replies')
     expect(board.locator(f'details.row[data-id="{second}"] .row-replies')).to_have_count(0)
     expect(board.locator(f'details.row[data-id="{first}"] .row-votes')).to_have_count(0)  # zero votes are not shown
@@ -230,6 +234,10 @@ def check_board(page, notes, about, replies, state, name):
     board.locator(f'details.row[data-id="{second}"] > summary').click()
     expect(board.locator(f'details.row[data-id="{second}"]')).not_to_have_attribute('open', '')
     expect(board.locator('#more')).to_have_count(0)  # every filter shows in the one row
+    if page.evaluate('innerWidth') <= 600:  # phones fold the filters behind a button
+        expect(board.get_by_label('Source')).to_be_hidden()
+        board.locator('#filters-toggle').click()
+        expect(board.locator('#filters-toggle')).to_have_attribute('aria-expanded', 'true')
     expect(board.get_by_label('Source')).to_be_visible()
     expect(board.get_by_label('Author')).to_be_visible()
     board.get_by_label('Author').fill('cy')
@@ -362,6 +370,11 @@ def real_shots(page, notes, replies, name):
     board = page.locator('#feedback-board-host')
     expect(board.locator('details.row').first).to_be_visible()
     page.screenshot(path=str(out / f'feedback-board-list-real-{name}.png'))
+    page.screenshot(path=str(out / f'feedback-board-list-real-{name}-full.png'), full_page=True)
+    if page.evaluate('innerWidth') <= 600:
+        board.locator('#filters-toggle').click()
+        page.screenshot(path=str(out / f'feedback-board-list-real-{name}-filters.png'))
+        board.locator('#filters-toggle').click()
     if busy:
         board.locator(f'details.row[data-id="{busy["id"]}"] > summary').click()
     elif notes:

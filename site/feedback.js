@@ -21,6 +21,8 @@
     tooMany: "You've replied a lot this hour. Try again later.",
     dev: 'Maintainer', needsInfo: 'Needs info', recentActivity: 'Recent activity',
     report: 'Report', reported: 'Reported', reportedN: n => `Reported ×${n}`,
+    // Board column titles, left to right; the date column names what the sort dates by.
+    columns: {id: 'ID', status: 'Status', kind: 'Type', note: 'Note', author: 'Author', votes: 'Upvotes', replies: 'Replies', active: 'Active', posted: 'Posted'},
   };
   // The inbox markup, for the panel and for the board page (its own shadow root).
   function inboxHtml(board) {
@@ -33,7 +35,7 @@
     const who = `<input id="filter-author" type="search" list="author-names" placeholder="Anyone" aria-label="Author" autocomplete="off"><datalist id="author-names"></datalist>`;
     const controls = `<div id="scope" role="group" aria-label="Inbox scope">${scopes}</div>
       <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select>${source}${env}${board ? who : ''}</div>
-      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>`;
+      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>${board ? '<button id="filters-toggle" type="button" aria-expanded="false" aria-controls="filters">Filters</button>' : ''}`;
     return `<div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
       ${board ? `<div id="controls">${controls}</div>` : controls}
       <div id="notes"></div>
@@ -112,7 +114,10 @@
     .bucket-meta{color:#bcb8b0;font-size:11px;text-align:right}
     .bucket-body{padding:2px 11px 10px}
     .row{border-bottom:1px solid #2a2740}
-    .row > summary{display:grid;grid-template-columns:10px 48px 84px 124px minmax(0,1fr) minmax(0,150px) 92px 34px 70px 46px;align-items:center;column-gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
+    #notes{--row-cols:10px 48px 84px 124px minmax(0,1fr) minmax(0,150px) 92px 58px 70px 46px}
+    .row-head{display:grid;grid-template-columns:var(--row-cols);column-gap:10px;padding:2px 8px 5px;border-bottom:1px solid #2a2740;color:#bcb8b0;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+    .row-head > .num{text-align:right}.row-head > .who{text-align:right}
+    .row > summary{display:grid;grid-template-columns:var(--row-cols);align-items:center;column-gap:10px;padding:6px 8px;cursor:pointer;list-style:none;min-width:0}
     .row > summary > *{min-width:0;white-space:nowrap}
     .row > summary > .pill{justify-self:start}
     .row > summary::-webkit-details-marker{display:none}
@@ -128,12 +133,15 @@
     .row > article{padding:6px 12px 12px 26px;border-top:0}
     .row .note-head,.row .pill.dup{display:none}  /* the summary already shows these */
     @media(max-width:600px){
-      .row > summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
-      .row > summary::before,.row > summary > .row-gap{display:none}
-      .row-text-cell{flex:1 1 100%;order:1}
+      /* Phones: the note's words first, then everything else on one line under them. */
+      .row > summary{display:flex;flex-wrap:wrap;align-items:center;gap:3px 5px;padding:7px 4px}
+      .row > summary > .pill{padding:1px 5px;letter-spacing:0;font-size:9px}
+      .row-head{display:none}
+      .row > summary::before,.row > summary > .row-gap,.row > summary .pill.dev{display:none}
+      .row-text-cell{flex:1 1 100%;order:-1}
       .row-text{white-space:normal!important;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-      .row > summary .note-who,.row > summary .pill.dev,.row-votes,.row-replies,.row-date{order:2}
-      .row > summary .note-who{max-width:50%}
+      .row > summary .note-who{flex:1 1 0;min-width:0;max-width:none;font-size:13px}  /* shortens, so the line never wraps */
+      .row-votes,.row-replies,.row-date{flex:none}
       .row > article{padding-left:8px}
     }
     article{padding:10px 0;border-top:1px solid #2a2740}article:first-child{border-top:0}
@@ -856,6 +864,14 @@
   const isOpen=key=>expanded.has(key);  // panel groups and board rows both start closed
   const setOpen=(key,on)=>{if(on)expanded.add(key);else expanded.delete(key);};
   const shortDate=ts=>new Date(ts*1000).toLocaleDateString([],{month:'short',day:'numeric'});
+  // Titles over the board's columns, on the same grid as the rows (hidden on phones, where rows wrap).
+  function headRow() {
+    const head=document.createElement('div'),C=TEXT.columns;head.className='row-head';head.setAttribute('aria-hidden','true');
+    for(const [text,cls] of [['',''],[C.id,''],[C.status,''],[C.kind,''],[C.note,''],[C.author,'who'],['',''],[C.votes,'num'],[C.replies,'num'],[sort==='activity'?C.active:C.posted,'num']]){
+      const cell=document.createElement('span');cell.className=cls;cell.textContent=text;head.append(cell);
+    }
+    return head;
+  }
   // One line per note on the board; opening it shows the whole note.
   function noteRow(note) {
     const details=document.createElement('details'),summary=document.createElement('summary'),
@@ -898,6 +914,7 @@
     // A row toggled just before this render has not fired its toggle event yet; keep what it shows.
     if(board) for(const row of $('notes').querySelectorAll('details.row')) setOpen(row.dataset.id,row.open);
     $('notes').replaceChildren();
+    if(board&&groups.length) $('notes').append(headRow());
     if(board) for(const note of groups) $('notes').append(noteRow(note));
     else for(const bucket of groups) {
       const details=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('span'),
@@ -936,6 +953,10 @@
     }
     const open=visible.filter(note=>stateOf(note)==='open').length,backlogged=visible.filter(note=>stateOf(note)==='backlog').length;
     $('filter-status').value=status;$('sort').value=sort;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
+    if(board){  // Phones fold the filters away; the button says how many are set.
+      const set=(status!=='all')+!!filterKind+!!filterSource+!!envFilter+!!filterAuthor+(sort!=='activity');
+      $('filters-toggle').textContent=set?`Filters (${set})`:'Filters';$('filters-toggle').classList.toggle('active',!!set);
+    }
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
     $('summary').innerHTML=`<b>${visible.length}</b> note${visible.length===1?'':'s'}${nextCursor?'+':''}${visible.length<notes.length?` of ${notes.length} loaded`:''} · ${open} open${backlogged?` · ${backlogged} backlog`:''}${board?'':` · ${places} ${places===1?'place':'places'}`}`;
     $('load-more').hidden=!nextCursor;
@@ -1000,6 +1021,7 @@
   $('search').oninput=e=>{query=e.target.value.trim().toLowerCase();renderInbox();};
   $('filter-author').oninput=e=>{filterAuthor=e.target.value.trim().toLowerCase();renderInbox();};
   $('sort').onchange=e=>{sort=e.target.value;load(true);};
+  if($('filters-toggle')) $('filters-toggle').onclick=e=>{const open=$('controls').classList.toggle('open');e.currentTarget.setAttribute('aria-expanded',open);};
   inboxes.push({syncEnvSelect});
   if(envs.length) syncEnvSelect();
   return {load, say, syncEnvSelect, scope:()=>scope,
@@ -1134,7 +1156,25 @@
       #controls #filters{flex:0 1 auto}#controls #find{flex:1 1 260px}
       #controls #filters select,#controls #find select{flex:0 0 auto;width:auto}
       #controls #find input{flex:1 1 160px}#controls #filter-author{flex:0 1 150px;min-width:110px}
-      @media(max-width:600px){#controls #filters > *{flex:1 1 auto!important}}
+      #filters-toggle{display:none}
+      /* Phones: scope, search and a Filters button on one line; the button opens two more lines,
+         status, type and source; author, environment and sort. The two empty flex items (::before,
+         ::after) are the line breaks. Status, type and source share their line by how long their
+         words run; environment and sort keep their own width. */
+      @media(max-width:600px){
+        #controls{gap:6px}
+        #controls #filters-toggle{display:block;flex:none;padding:4px 8px}
+        #controls #filters-toggle.active{border-color:#edc782;color:#edc782}
+        #controls:not(.open) #filters > *,#controls:not(.open) #sort,#controls:not(.open)::before,#controls:not(.open)::after{display:none!important}
+        #controls #scope button{padding-left:10px;padding-right:10px}#controls #filters,#controls #find{display:contents}
+        #controls::before,#controls::after{content:'';flex:0 0 100%;height:0;margin:-3px 0}
+        #controls::before{order:1}#controls::after{order:3}
+        #controls #search{flex:1 1 120px!important;min-width:0}
+        #controls #filters > select{order:2;width:0;min-width:0;padding:4px 4px}
+        #controls #filter-status{flex:1 1 0!important}#controls #filter-kind{flex:1.6 1 0!important}#controls #filter-source{flex:1.9 1 0!important}
+        #controls #filter-author{order:4;flex:1 1 0!important;width:0;min-width:60px;padding:4px 6px}
+        #controls #filters > #filter-env,#controls #sort{order:4;flex:0 0 auto!important;width:auto;padding:4px 6px}
+      }
       #notes{border-top:1px solid #2a2740}
       #board-signed-out{padding:24px 0;text-align:center}
       #board-sign-in{background:#514635;border-color:#edc782;font-weight:700;padding:10px 16px}
