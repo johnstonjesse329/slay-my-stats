@@ -1,7 +1,8 @@
 // Suggestions asked for during a run: each card pick and map move where the player clicked the
 // mod's hot sauce bottle. The mod sends them with the run ("slay_my_stats_mod"."help") and the
-// parser keeps them as run.help (run.py, _help_used): the floor, everything on offer, what the mod
-// suggested, what was taken, and whether that followed a suggestion.
+// parser keeps them as run.help (run.py, _help_used): the floor, everything on offer with the mark
+// each option carried (green, yellow, red or none), what was taken, and whether that followed a
+// suggestion. Marks are drawn as colour (the site's --win, --warn, --loss), never worded.
 //
 // This is a count of help asked for, not a score. Card picks and map moves are tallied apart. A
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no clicks.
@@ -19,7 +20,15 @@ const HELP_STYLE = `
 .run-help-table th { text-align: left; font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600; padding: 0.3rem 0.4rem; }
 .run-help-table td { padding: 0.45rem 0.4rem; border-top: 1px solid var(--hairline); vertical-align: top; }
 .run-help-table td:first-child { white-space: nowrap; }
-.run-help-suggested { color: var(--win); font-weight: 600; }
+.run-help-opt { display: inline-block; margin: 0 0.3rem 0.2rem 0; padding: 0 0.45rem; border: 1px solid var(--hairline); border-radius: 999px; }
+.run-help-opt-green { border-color: var(--win); color: var(--win); }
+.run-help-opt-yellow { border-color: var(--warn); color: var(--warn); }
+.run-help-opt-red { border-color: var(--loss); color: var(--loss); }
+.run-help-opt-taken { font-weight: 700; }
+.run-help-opt-taken.run-help-opt-green { background: color-mix(in srgb, var(--win) 22%, transparent); }
+.run-help-opt-taken.run-help-opt-yellow { background: color-mix(in srgb, var(--warn) 22%, transparent); }
+.run-help-opt-taken.run-help-opt-red { background: color-mix(in srgb, var(--loss) 22%, transparent); }
+.run-help-opt-taken.run-help-opt-none { background: var(--panel-2); }
 .run-help-yes { color: var(--win); }
 .run-help-no { color: var(--text-dim); }
 .run-help-none { color: var(--text-faint); font-style: italic; }
@@ -45,25 +54,44 @@ function helpMapNames(run, entry) {
   };
 }
 
+const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow"]];
+
+// One option as a pill whose colour is its mark (green / yellow / red / none); bold and filled when taken.
+function helpPill(label, mark, taken) {
+  return `<span class="run-help-opt run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}">${escapeHtml(label)}</span>`;
+}
+
 function helpRowHtml(run, entry) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const suggested = o => entry.suggested.some(s => same(s, o));
-  let options, name;
-  if (entry.kind === "card") {
+  const card = entry.kind !== "map";
+  let options, name, takenList;
+  if (card) {
     name = id => id === "SKIP" ? "Skip" : fmtCardLabel(id);
-    options = entry.options.map(o => ({ key: o.id, label: name(o.id) + (o.upgrade ? "+" + (o.upgrade > 1 ? o.upgrade : "") : "") }));
-    if (suggested("SKIP")) options.push({ key: "SKIP", label: "Skip" });
+    options = entry.options.map(o => ({ key: o.id, mark: o.mark || "none",
+      label: name(o.id) + (o.upgrade ? "+" + (o.upgrade > 1 ? o.upgrade : "") : "") }));
+    if (entry.skip) options.push({ key: "SKIP", mark: "green", label: "Skip" });
+    takenList = entry.taken;
   } else {
-    name = helpMapNames(run, entry);
-    options = entry.options.map(o => ({ key: o, label: name(o) }));
+    const mapName = helpMapNames(run, entry);
+    name = mapName;
+    options = entry.options.map(o => ({ key: o, label: mapName(o),
+      mark: (HELP_MAP_MARKS.find(([k]) => entry[k] && same(entry[k], o)) || [0, "none"])[1] }));
+    takenList = entry.taken ? [entry.taken] : undefined;
   }
-  const offer = options.map(o => suggested(o.key)
-    ? `<span class="run-help-suggested" title="Suggested">${escapeHtml(o.label)}</span>` : escapeHtml(o.label)).join(", ");
-  const taken = entry.taken == null ? `<span class="run-help-none">Not recorded</span>` : escapeHtml(name(entry.taken));
+  const isTaken = o => (takenList || []).some(t => same(t, o.key));
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o))).join("");
+  let taken;
+  if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
+  else taken = takenList.map(t => {
+    const o = options.find(x => same(x.key, t));
+    return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true);
+  }).join("");
+  const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const followed = entry.followed == null
-    ? `<span class="run-help-none">${entry.suggested.length ? "" : "Nothing suggested"}</span>`
+    ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
-  return `<tr><td>Floor ${entry.floor}</td><td>${entry.kind === "card" ? "Card pick" : "Map move"}</td>
+  const forWhat = entry.kind === "card" ? "Card pick" : entry.kind === "map" ? "Map move" : "";
+  return `<tr><td>Floor ${entry.floor}</td><td>${forWhat}</td>
     <td>${offer}</td><td>${taken}</td><td>${followed}</td></tr>`;
 }
 

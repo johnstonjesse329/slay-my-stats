@@ -554,30 +554,117 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(maps, [{"act": 0, "w": 7, "h": 15, "path": [[1, 2], [2, 2]], "boss": [16, 3],
                                  "nodes": [[1, 2, "Monster", [[2, 2]]], [2, 2, "Elite", []]]}])
 
-    def test_suggestions_asked_for_are_kept_with_whether_they_were_followed(self):
-        reported = {"help": [
-            {"kind": "card", "floor": 4, "options": ["CARD.BASH", {"id": "CARD.ANGER", "upgrade": 1}, "<b>"],
-             "suggested": ["CARD.ANGER", "CARD.ANGER", "CARD.NOT_OFFERED"], "taken": "CARD.BASH"},
-            {"kind": "card", "floor": 6, "options": ["CARD.BASH"], "suggested": ["SKIP"], "taken": "SKIP"},
-            {"kind": "card", "floor": 8, "options": ["CARD.BASH"], "suggested": [], "taken": "CARD.BASH"},
-            {"kind": "map", "floor": 9, "act": 0, "options": [[5, 2], [5, 4]], "suggested": [[5, 4]], "taken": [5, 4]},
-            {"kind": "map", "floor": 10, "act": 0, "options": [[6, 2]], "suggested": [[6, 2]]},
-            {"kind": "relic", "floor": 3, "options": ["RELIC.X"]}, {"kind": "card", "floor": "x", "options": ["CARD.BASH"]},
-            {"kind": "map", "floor": 2, "options": [[1, 1]]}, {"kind": "card", "floor": 2, "options": []}, "NotHelp",
-        ]}
+    # --- the help record: parsed as the mod sends it, then read against the run file ---
+
+    def helped(self, entries, floors=(), maps=None):
+        """Parse a solo run whose nodes are `floors` (one list of (card, picked) per node, [] for none),
+        carrying the given help entries; returns the parsed run's help."""
+        nodes = [{"map_point_type": "monster", "rooms": [{"model_id": "ENCOUNTER.X"}],
+                  "player_stats": [{"card_choices": [{"card": {"id": c}, "was_picked": p} for c, p in offer]}]}
+                 for offer in floors] or [{}]
+        mod = {"help": entries, **({"maps": maps} if maps else {})}
+        run = handler.run.parse_run_data(
+            minimal_run(1700000002, map_point_history=[nodes], slay_my_stats_mod=mod), steam_id=STEAM_ID)
+        return run.get("help", [])
+
+    def test_help_options_as_strings_or_objects_with_marks(self):
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": [
+            "CARD.A", {"id": "CARD.B", "upgrade": 2, "mark": "yellow"}, {"id": "CARD.C", "mark": "purple"},
+            {"id": "<b>"}, 7, {"id": "CARD.D", "upgrade": True}]}])
+        self.assertEqual(entry["options"], [{"id": "CARD.A"}, {"id": "CARD.B", "upgrade": 2, "mark": "yellow"},
+                                            {"id": "CARD.C"}, {"id": "CARD.D"}])
+
+    def test_help_each_kind_is_parsed(self):
+        got = self.helped([
+            {"kind": "card", "floor": 1, "options": ["CARD.A"], "taken": ["CARD.A"]},
+            {"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.B"], "taken": []},
+            {"kind": "grid", "floor": 3, "options": ["CARD.A"], "taken": ["CARD.A"]},
+            {"kind": "map", "floor": 3, "act": 0, "options": [[5, 2]], "taken": [5, 2]},
+            {"kind": "relic", "floor": 3, "options": ["RELIC.X"]}])
+        self.assertEqual([e["kind"] for e in got], ["card", "shop", "grid", "map"])
+        self.assertEqual(got[2]["taken"], ["CARD.A"])            # a grid: only the mod can say
+        self.assertEqual(got[2]["takenFrom"], "mod")
+        self.assertEqual(got[1]["modTaken"], [])
+
+    def test_help_skip_suggested_and_skipped_is_followed(self):
+        entry, = self.helped([{"kind": "card", "floor": 1, "skip": True,
+                               "options": ["CARD.A", {"id": "CARD.B", "mark": "red"}]}],
+                             floors=[[("CARD.A", False), ("CARD.B", False)]])
+        self.assertEqual((entry["taken"], entry["takenFrom"], entry["followed"]), (["SKIP"], "run", True))
+        self.assertFalse(entry["tookRed"])
+        self.assertTrue(entry["skip"])
+
+    def test_help_took_a_green_then_a_yellow_with_a_green_on_offer(self):
+        options = [{"id": "CARD.A", "mark": "green"}, {"id": "CARD.B", "mark": "yellow"}, "CARD.C"]
+        green, = self.helped([{"kind": "card", "floor": 1, "options": options}],
+                             floors=[[("CARD.A", True), ("CARD.B", False), ("CARD.C", False)]])
+        self.assertEqual((green["tookMarks"], green["followed"]), (["green"], True))
+        yellow, = self.helped([{"kind": "card", "floor": 1, "options": options}],
+                              floors=[[("CARD.A", False), ("CARD.B", True), ("CARD.C", False)]])
+        self.assertEqual((yellow["tookMarks"], yellow["followed"], yellow["tookRed"]), (["yellow"], True, False))
+        other, = self.helped([{"kind": "card", "floor": 1, "options": options}],
+                             floors=[[("CARD.A", False), ("CARD.B", False), ("CARD.C", True)]])
+        self.assertEqual((other["taken"], other["tookMarks"], other["followed"]), (["CARD.C"], ["none"], False))
+
+    def test_help_took_a_red(self):
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": [
+            {"id": "CARD.A", "mark": "green"}, {"id": "CARD.B", "mark": "red"}]}],
+            floors=[[("CARD.A", False), ("CARD.B", True)]])
+        self.assertEqual((entry["tookMarks"], entry["tookRed"], entry["followed"]), (["red"], True, False))
+
+    def test_help_the_run_file_wins_over_what_the_mod_says_was_taken(self):
+        entry, = self.helped([{"kind": "card", "floor": 1, "taken": ["CARD.B"], "options": [
+            {"id": "CARD.A", "mark": "green"}, "CARD.B"]}], floors=[[("CARD.A", True), ("CARD.B", False)]])
+        self.assertEqual((entry["taken"], entry["modTaken"], entry["followed"]), (["CARD.A"], ["CARD.B"], True))
+
+    def test_help_an_entry_with_nothing_marked_is_not_counted(self):
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"]}],
+                             floors=[[("CARD.A", True), ("CARD.B", False)]])
+        self.assertEqual(entry["taken"], ["CARD.A"])
+        self.assertNotIn("followed", entry)
+
+    def test_help_shop_buys_come_from_the_run(self):
+        entry, = self.helped([{"kind": "shop", "floor": 1, "options": [
+            {"id": "CARD.A", "mark": "green"}, "CARD.B"]}], floors=[[("CARD.A", False), ("CARD.B", True)]])
+        self.assertEqual((entry["taken"], entry["followed"]), (["CARD.B"], False))
+
+    def test_help_map_routes_shop_warned_and_the_path_walked(self):
+        maps = [{"act": 0, "width": 7, "height": 15, "points": [[5, 2, "Monster", []]],
+                 "path": [[5, 4], [6, 4], [7, 3]]}]
+        entry = {"kind": "map", "floor": 4, "act": 0, "options": [[5, 2], [5, 4], [5, 5]],
+                 "elites": [5, 4], "safe": [5, 2], "shop": [5, 5], "warned": [[7, 3, "red"], [9, 9, "bogus"]],
+                 "taken": [5, 2]}
+        got, = self.helped([entry], maps=maps)
+        self.assertEqual((got["elites"], got["safe"], got["shop"]), ([5, 4], [5, 2], [5, 5]))
+        self.assertEqual(got["warned"], [[7, 3, "red"]])
+        self.assertEqual((got["taken"], got["takenFrom"], got["modTaken"]), ([5, 4], "run", [5, 2]))
+        self.assertEqual((got["followed"], got["tookRed"], got["tookMarks"]), (True, True, ["green", "red"]))
+        # no path in the run: the mod's own pick stands in, and a shop step is a yellow
+        entry["taken"] = [5, 5]
+        got, = self.helped([entry])
+        self.assertEqual((got["takenFrom"], got["tookMarks"], got["followed"]), ("mod", ["yellow"], True))
+        self.assertNotIn("tookRed", got)
+
+    def test_help_malformed_entries_are_dropped_and_never_raise(self):
+        bad = [{"kind": "card", "floor": "x", "options": ["CARD.A"]}, {"kind": "card", "floor": 2, "options": []},
+               {"kind": "card", "floor": 2, "options": "CARD.A"}, {"kind": "map", "floor": 2, "options": [[1, 1]]},
+               {"kind": "map", "floor": 2, "act": 0, "options": [[1, 1, 1], "x", [True, 1]]},
+               {"kind": "card", "floor": 99999, "options": ["CARD.A"]}, "NotHelp", None, 5]
+        self.assertEqual(self.helped(bad), [])
+        weird = {"kind": "card", "floor": 1, "options": ["CARD.A"], "skip": "yes", "taken": "CARD.A"}
+        got, = self.helped([weird])
+        self.assertNotIn("skip", got)
+        self.assertNotIn("modTaken", got)
+        self.assertEqual(self.helped("nope"), [])
+        self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 400)), 300)
+        self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": [f"CARD.C{i}" for i in range(30)]}])[0]["options"]), 12)
+
+    def test_help_survives_the_ingest_round_trip(self):
+        reported = {"help": [{"kind": "card", "floor": 4, "options": ["CARD.BASH"]}, "NotHelp"]}
         self.ingest(body_of(minimal_run(1700000001), minimal_run(1700000002, slay_my_stats_mod=reported)))
         plain, helped = self.store.runs()
         self.assertNotIn("help", plain)
-        self.assertEqual(helped["help"], [
-            {"kind": "card", "floor": 4, "options": [{"id": "CARD.BASH"}, {"id": "CARD.ANGER", "upgrade": 1}],
-             "suggested": ["CARD.ANGER"], "taken": "CARD.BASH", "followed": False},
-            {"kind": "card", "floor": 6, "options": [{"id": "CARD.BASH"}], "suggested": ["SKIP"],
-             "taken": "SKIP", "followed": True},
-            {"kind": "card", "floor": 8, "options": [{"id": "CARD.BASH"}], "suggested": [], "taken": "CARD.BASH"},
-            {"kind": "map", "floor": 9, "act": 0, "options": [[5, 2], [5, 4]], "suggested": [[5, 4]],
-             "taken": [5, 4], "followed": True},
-            {"kind": "map", "floor": 10, "act": 0, "options": [[6, 2]], "suggested": [[6, 2]]},
-        ])
+        self.assertEqual(helped["help"], [{"kind": "card", "floor": 4, "options": [{"id": "CARD.BASH"}]}])
 
     def test_what_a_mod_says_about_itself_is_cleaned_not_trusted(self):
         reported = {"mods": [
