@@ -183,9 +183,10 @@ def run_fights(runs):
     which is what its averages are built from; the page reads the local player's, and each
     keeps them all so --check can too. An abandoned run stays out of the history; the
     page still reads one, because its fights happened. A run in any mode but standard
-    stays out too: it plays by other rules. A run with a fight that has no encounter ID, or with
-    rooms entered off its map path (the dev console's room, fight and event commands do this),
-    is left out whole."""
+    stays out too: it plays by other rules. A run that used a debug console command is left
+    out whole: one the mod reports (`slay_my_stats_mod.used_debug_command`), or one with a fight
+    that has no encounter ID or rooms entered off its map path, which is what the console's
+    room, fight and event commands leave."""
     out = []
     for raw in runs.values():
         party = len(raw.get("players") or [])
@@ -201,7 +202,11 @@ def run_fights(runs):
              if relic.get("id") == FUR_COAT and type(relic.get("floor_added_to_deck")) is int),
             default=math.inf,
         )
-        # A fight room with no model_id can't be named, so it can't feed an encounter.
+        # The game marks a run once a debug console command runs in it (or a run file is
+        # dropped in); the mod passes that on. Older mods can't, so rooms off the map path
+        # and a fight with no encounter ID (what the room/fight/event commands leave) count too.
+        if (raw.get("slay_my_stats_mod") or {}).get("used_debug_command") is True:
+            continue
         if any(room.get("monster_ids") and room.get("turns_taken") and not room.get("model_id")
                for points in raw.get("map_point_history") or [] for point in points
                for room in point.get("rooms") or []) or _off_map_rooms(raw):

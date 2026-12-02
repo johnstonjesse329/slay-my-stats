@@ -100,6 +100,14 @@ class BadRuns(unittest.TestCase):
         raw = self.with_maps(9, ["ancient", "monster", "monster", "rest_site", "boss"], [m])
         self.assertEqual([len(f) for f in benchmark.run_fights({("s", 9): raw})], [5])
 
+    def test_run_the_mod_marks_as_debug_command_is_dropped(self):
+        marked = run_doc(9)
+        marked["slay_my_stats_mod"] = {"used_debug_command": True}
+        unmarked = run_doc(5)
+        unmarked["slay_my_stats_mod"] = {"used_debug_command": False}
+        fights = benchmark.run_fights({("s", 9): marked, ("s", 5): unmarked})
+        self.assertEqual([len(f) for f in fights], [2])
+
     def test_malformed_maps_do_not_raise_and_run_is_kept(self):
         for maps in ("x", [None, 3, {"act": "a"}, {"act": 0, "path": 5, "points": []},
                            {"act": 0, "path": [[1]], "points": [[1]]}, {"act": 9, "path": [], "points": []}]):
