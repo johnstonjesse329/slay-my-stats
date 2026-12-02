@@ -496,7 +496,7 @@
   // One inbox per place it is shown: the panel, and the board page. Each owns its list, filters and open threads.
   function makeInbox(root, board) {
   const $ = id => root.getElementById(id);
-  let notes = [], scope = 'site', status = board ? 'all' : 'open', filterKind = '', filterSource = '', envFilter = '', nextCursor = null;
+  let notes = [], scope = 'site', status = 'open', filterKind = '', filterSource = '', envFilter = '', nextCursor = null;
   const say = text => { $('inbox-status').textContent = text; };
   // The environment picker appears only when this inbox can read more than its own notes.
   function syncEnvSelect() {
@@ -954,7 +954,7 @@
     const open=visible.filter(note=>stateOf(note)==='open').length,backlogged=visible.filter(note=>stateOf(note)==='backlog').length;
     $('filter-status').value=status;$('sort').value=sort;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
     if(board){  // Phones fold the filters away; the button says how many are set.
-      const set=(status!=='all')+!!filterKind+!!filterSource+!!envFilter+!!filterAuthor+(sort!=='activity');
+      const set=(status!=='open')+!!filterKind+!!filterSource+!!envFilter+!!filterAuthor+(sort!=='activity');
       $('filters-toggle').textContent=set?`Filters (${set})`:'Filters';$('filters-toggle').classList.toggle('active',!!set);
     }
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
