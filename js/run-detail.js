@@ -928,6 +928,7 @@ function showRunCopy(run, owner, note = "", players = null) {
   renderDetailTimeline(run);
   renderDetailMaps(run);
   renderRunRecords(run);
+  renderRunHelp(run);
   renderPartySupport(owner, players?.map(p => p.run) || [run]);
   renderDetailHpChart(run);
   renderDetailGoldChart(run);
