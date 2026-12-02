@@ -71,6 +71,20 @@ branches. Assume they are, even when nothing shows it.
   on its upstream branch. Follow the cleanup rule in `AGENTS.md`,
   including checking and unlinking junctions before removing a worktree.
 
+## Run data questions go to the DuckDB
+
+Answer questions about run data (what winners pick, deck makeup, fight damage)
+from `local_data/run_db/runs.duckdb`, opened read-only, in the main session. Do
+not load run JSON in a script for this. Check its build date and newest run first
+and rebuild with `tools/run_db.py --fetch-notes` when it is stale.
+
+Cards get reworked between game versions. Before any figure about a card, read
+its history in the `changes` table and count only runs on or after its last
+change (`card_last_change`, `runs.build_key`). Give the version range and run
+count beside the figure. Querying, refreshing from production, game versions,
+turn logs and keeping the builder in step with the run record are in
+[AGENTS.md](AGENTS.md#run-database-duckdb).
+
 ## Screenshots
 
 The README screenshots (`images/site-overview.png`, `site-run-detail.png`,

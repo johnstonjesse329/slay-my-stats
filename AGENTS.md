@@ -54,3 +54,119 @@ devices unless the user explicitly requests another size:
 
 Inspect all three layouts. Prefer WebKit for the iPhone checks when available.
 Do not substitute generic desktop or phone dimensions for these baselines.
+
+# Run database (DuckDB)
+
+Questions about run data (what winners pick, deck makeup, fight damage, pick rates)
+are answered from the local DuckDB, not by loading run JSON in a script. It holds
+every published run from every player as SQL tables and answers in under a second.
+
+- File: `local_data/run_db/runs.duckdb` in the repo folder (ignored by git).
+- Builder: `tools/run_db.py`. Its docstring is the reference for tables, the floor
+  convention and example queries. `tools/test_run_db.py` covers it.
+- DuckDB is installed in `infra\.venv` (`infra/requirements-dev.txt` lists it).
+  Do not install it anywhere else.
+
+## Query it
+
+Open it read-only, so several sessions can read at once and nothing can change it:
+
+```powershell
+infra\.venv\Scripts\python.exe -c "import duckdb; c = duckdb.connect(r'E:\GitHub repos\slay-my-stats\local_data\run_db\runs.duckdb', read_only=True); print(c.execute('select count(*), max(started) from runs').fetchone()); print(c.execute('select * from meta').fetchall())"
+```
+
+- Filter on `runs.solo_standard` for single-player standard runs. Runs with only our
+  own mod loaded still count.
+- `fights` lists elite and boss fights only. `timeline` has every floor.
+- The card table's key column is `cards.card`.
+- Run quick queries in the main session. Do not hand them to a subagent.
+- Do not read `local_data/raw` or `gamma_raw` JSON for analysis. Those folders hold
+  a small part of the runs.
+- Never print Steam IDs. `local_data/ids/` file names are Steam IDs.
+
+## Game versions: a card is not the same card in every run
+
+The game is in early access and cards get reworked. A figure that mixes runs from
+before and after a rework describes a card that no longer exists. Expect a Fight
+has been three different cards: an energy card, then Block that grows with
+Strength, and from v0.113.0 Block plus cheaper Attacks. Before any figure about a
+card, relic or fight:
+
+1. Read its history: `SELECT build, released, channel, verb, text FROM changes WHERE card = '<id>' ORDER BY build_key`.
+   For relics, events and enemies, search `changes.name` or `changes.text`.
+2. Count only runs on or after its last real change: join `card_last_change` and
+   keep `runs.build_key >= card_last_change.build_key`. A `Changed` line can be a
+   wording fix, so read the text before trusting the cut-off.
+3. Report the version range, the date range and the run count beside the figure.
+   When the current version has few runs, say so. Do not pad the sample with runs
+   from an older version of the card.
+
+- `runs.started` is the date played and `runs.build` the game version.
+  `runs.build_key` is the same version as a number that sorts (v0.113.1 is 113001).
+- Compare versions, not dates. The main branch runs behind the beta branch, so a
+  v0.111.1 run played after v0.113.0 came out still has the v0.111 cards.
+- `builds` has one row per version with its release date and branch.
+- The `cards` table and the mod's card data describe the current game only.
+- Patch notes list what the studio wrote down. A rework can also arrive in a
+  Major Update summary without its own line, so when a pick rate or win rate
+  jumps between versions, treat it as a possible unlisted change and check.
+- With no cut-off to apply (a whole-deck or whole-run question), prefer recent
+  versions and state the range used.
+
+## Check it is fresh before relying on it
+
+The database is a snapshot. Before quoting numbers, read `built_utc` and
+`patch_notes` in `meta` and the newest `started` in `runs` (the command above
+prints them). Rebuild when any of them is older than the question needs, and
+always before a study that feeds a rule or a public number.
+
+## Refresh and rebuild
+
+Sources are the repo folder's `local_data/users/` and `local_data/ids/`, copied
+from production, `card_data.json`, and the game's public Steam patch notes. The
+sync only reads on the AWS side.
+
+```powershell
+$env:AWS_PROFILE = 'sms-claude'
+aws s3 sync s3://slay-my-stats-data/users/ "E:\GitHub repos\slay-my-stats\local_data\users" --exclude "_uploads/*" --only-show-errors
+aws s3 sync s3://slay-my-stats-data/ids/ "E:\GitHub repos\slay-my-stats\local_data\ids" --only-show-errors
+infra\.venv\Scripts\python.exe tools\run_db.py --fetch-notes
+```
+
+- Run the builder from a worktree that has `tools/run_db.py`, with the repo
+  folder's Python. It reads and writes the repo folder's `local_data/` by absolute
+  path, so which worktree does not matter.
+- `--fetch-notes` downloads the patch notes to
+  `local_data/patch_notes/steam_news.json` first. Without it the build uses the
+  copy on disk. Fetch after every game patch.
+- A rebuild drops and recreates the file (under 20 seconds for 14,500 runs). It
+  fails while another session holds the file open. Close your own connection and
+  try again. Do not delete the file by hand.
+- `users/_uploads/` is closed to the agent role on purpose. Leave the exclude in.
+- `local_data/users/` also feeds local previews, so a refresh changes what a
+  preview shows. That is wanted.
+- Rebuild after `card_data.json` changes (a game patch): card costs and types
+  come from it.
+
+## Turn logs
+
+The `tel_*` tables are copied from a second DuckDB of per-turn logs.
+`runs.tel_run_key` links a run to its log. Its builder,
+`tools/power_curve/telemetry_db.py`, is not on `gamma` yet: it lives on the
+`deck-diagnostics-backtest` branch, and `tools/run_db.py` points at that
+worktree's `local_data/deck_diagnostics/telemetry.duckdb` by default. Until it
+lands on `gamma`:
+
+- Pass `--telemetry none` to build without turn logs, or `--telemetry <path>` for
+  a copy elsewhere.
+- The turn-log tables can be older than the runs. Check the newest run in
+  `tel_runs` before using them.
+- One run's log can be read straight from production at
+  `telemetry/<steam id>/<run start time>.json.gz` in `slay-my-stats-data`.
+
+## When the run record changes
+
+When a change adds, renames or removes a field in the published run record
+(`run.py`, the ingest Lambda), update `tools/run_db.py` in the same change: the
+table, the docstring and `tools/test_run_db.py`. Then rebuild. The docstring's
+"Not loaded" list names what is left out on purpose.
