@@ -115,6 +115,12 @@ def main():
     store = handler.S3Store(bucket) if bucket else handler.DirStore(_DATA_DIR)
     dry_run = "--dry-run" in args
     strict = "--strict" in args
+    # Without the game data (card_data.json and relic_data.json are ignored, so a
+    # fresh worktree has neither) handler.known_ids() is empty and nothing is held:
+    # every modded run would join the profiles and the site-wide stats.
+    if handler.known_ids() is None:
+        sys.exit("No game data: copy card_data.json and relic_data.json from the repo folder "
+                 "first, or modded runs would be rebuilt into the profiles.")
 
     players = _players(store)
     if "--migrate" in args:
