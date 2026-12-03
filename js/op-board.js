@@ -38,17 +38,21 @@ const opBoardPeak = (run, key) => opBoardRecords(run)?.[key]?.n ?? -1;
 
 // Peak damage, peak Block, highest energy and largest hit as icon + number; each tip says what
 // it is and where (encounter, turn) as recordsPlace does. Icons: the character's own energy
-// icon (the game's), and the run page's damage / Block / card icons (keepIcon) where the game
-// has none for a record.
+// icon, and the game's attack intents and Block shield (DATA.statIcons, from
+// tools/bake_stat_icons.py); keepIcon only if those files are missing.
 function opBoardRecordsHtml(run) {
   const r = opBoardRecords(run);
   if (!r) return "";
+  const statIcon = name => {
+    const url = (DATA.statIcons || {})[name];
+    return url ? `<span class="opb-energy" aria-hidden="true" style="background-image:url(${url})"></span>` : "";
+  };
   const energyUrl = (DATA.energyIcons || {})[String(run.char).toLowerCase()] || (DATA.energyIcons || {}).colorless;
   const items = [
-    ["damageInTurn", OP_BOARD_TEXT.recordDamage, keepIcon("damage", "var(--loss)")],
-    ["blockInTurn", OP_BOARD_TEXT.recordBlock, keepIcon("blocked", "var(--op)")],
+    ["damageInTurn", OP_BOARD_TEXT.recordDamage, statIcon("damage") || keepIcon("damage", "var(--loss)")],
+    ["blockInTurn", OP_BOARD_TEXT.recordBlock, statIcon("block") || keepIcon("blocked", "var(--op)")],
     ["energyInTurn", OP_BOARD_TEXT.recordEnergy, energyUrl ? `<span class="opb-energy" aria-hidden="true" style="background-image:url(${energyUrl})"></span>` : keepIcon("energy", "var(--gold)")],
-    ["largestHit", OP_BOARD_TEXT.recordHit, keepIcon("played", "var(--gold)")],
+    ["largestHit", OP_BOARD_TEXT.recordHit, statIcon("hit") || keepIcon("played", "var(--gold)")],
   ];
   const html = items.filter(([key]) => r[key]?.n != null).map(([key, label, icon]) => {
     const row = r[key];

@@ -1646,6 +1646,20 @@ def build_energy_icons(url_for=Path.as_uri) -> dict[str, str]:
     }
 
 
+def build_stat_icons(url_for=Path.as_uri) -> dict[str, str]:
+    """
+    Record name ("damage", "hit", "block") -> the game icon tools/bake_stat_icons.py
+    writes to ui_icons/stat_<name>.png, for the OP board's turn records. Missing files
+    are left out; the board then draws its fallback.
+    """
+    if not _UI_ICONS_DIR.exists():
+        return {}
+    return {
+        p.stem.removeprefix("stat_"): url_for(p)
+        for p in sorted(_UI_ICONS_DIR.glob("stat_*.png"))
+    }
+
+
 def build_char_icons(url_for=Path.as_uri) -> dict[str, dict[str, str]]:
     """
     Character ("IRONCLAD", ...) -> {"icon": the game's 88px top-panel head, "select":
@@ -2411,6 +2425,7 @@ def build_html(runs: list[dict]) -> str:
     node_icons   = build_node_icons()
     card_final   = build_card_final_images()
     energy_icons = build_energy_icons()
+    stat_icons   = build_stat_icons()
     char_icons = build_char_icons()
     map_art      = build_map_art()
     card_data   = json.loads(_CARD_DATA_FILE.read_text(encoding="utf-8"))  if _CARD_DATA_FILE.exists()  else {}
@@ -2497,6 +2512,7 @@ def build_html(runs: list[dict]) -> str:
         "encounterArt":       build_encounter_art(),
         "cardFinal":          card_final,
         "energyIcons":        energy_icons,
+        "statIcons":          stat_icons,
         "charIcons":          char_icons,
         "mapArt":            map_art,
         "thumbRoots":         build_thumb_roots(),
