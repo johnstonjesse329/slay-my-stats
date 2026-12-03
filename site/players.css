@@ -387,3 +387,33 @@
   .site-modes.no-icons .fl-lane { grid-column: 2; }
   .site-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* The Players page (site/boot.js placeRoster): a grid of cards, each a link to a profile. */
+.site-page:has(#players-roster) { max-width: none; }
+.roster-controls { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.roster-controls .finder-input { flex: 1 1 14rem; max-width: 24rem; width: auto; }
+.roster-sort { padding: 0.35rem 0.6rem; background: var(--panel); color: var(--text); border: 1px solid var(--panel-border); border-radius: 6px; font: inherit; font-size: var(--fs-sm); }
+.roster-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 1rem; }
+.roster-chip { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.7rem 0.25rem 0.4rem; background: var(--panel); color: var(--text-dim); border: 1px solid var(--hairline); border-radius: 999px; font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+.roster-chip img { width: 20px; height: 20px; }
+.roster-chip[aria-pressed="true"] { color: var(--gold); border-color: var(--gold); background: rgba(224,196,104,0.08); }
+.roster-chip:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: 0.75rem; }
+.roster-card { display: flex; flex-direction: column; gap: 0.45rem; min-width: 0; padding: 0.8rem 0.9rem; background: var(--panel); border: 1px solid var(--hairline); border-radius: 8px; color: var(--text); text-decoration: none; }
+.site-page a.roster-card { color: var(--text); }
+.roster-card:hover, .roster-card:focus-visible { border-color: var(--gold); background: var(--panel-2); }
+.roster-card:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.rs-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
+.rs-name { font-weight: 700; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.rs-chars { display: flex; gap: 2px; flex: none; }
+.rs-chars img { width: 22px; height: 22px; }
+.rs-cleared { color: var(--text-dim); font-size: var(--fs-sm); }
+.rs-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.9rem; font-size: var(--fs-sm); }
+.rs-stat { display: inline-flex; align-items: center; gap: 0.35rem; }
+.rs-label { color: var(--text-faint); }
+.rs-stat b { font-variant-numeric: tabular-nums; }
+.rs-help { color: var(--text-dim); }
+.rs-highlight { color: var(--gold); font-size: var(--fs-sm); }
+.rs-when { color: var(--text-faint); font-size: var(--fs-xs); margin-top: auto; }
+.finder-list .finder-all a { color: var(--gold); justify-content: flex-start; }
+@media (max-width: 600px) { .roster-grid { grid-template-columns: minmax(0, 1fr); } }
