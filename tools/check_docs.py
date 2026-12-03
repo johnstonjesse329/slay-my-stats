@@ -48,6 +48,10 @@ DRAWN = {
     "DigestFunction": "daily digest",
     "BenchmarkFunction": "fight benchmark",
     "DigestLogGroup": "CloudWatch",
+    "RebuildFunction": "profile rebuild",
+    "RebuildWorkerFunction": "profile rebuild",
+    "RebuildLogGroup": "CloudWatch",
+    "RebuildWorkerLogGroup": "CloudWatch",
     "DigestDomainIdentity": "Amazon SES",
     "Dashboard": "dashboard",
 }

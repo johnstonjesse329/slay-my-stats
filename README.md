@@ -142,7 +142,8 @@ slay-my-stats/
 │   ├── test_whatif.py       Run Detail's "What if" panel, desktop and the iPhone 16 presets
 │   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would
-│   ├── rebuild_profiles.py  re-parse kept uploads into profiles (after a parser fix)
+│   ├── rebuild.py           rebuild profiles and recount the stats in AWS (the normal way)
+│   ├── rebuild_profiles.py  re-parse kept uploads into profiles (offline; after a parser fix)
 │   ├── build_event_catalog.py  event_catalog.json (event options, which acts each event belongs to, and its illustration)
 │   ├── derive_shop_prices.py  shop_prices.json: what a card costs in a shop, from the visits that bought
 │   │                          exactly one (a run's gold before the visit minus the gold after); also the
@@ -603,8 +604,11 @@ can be missing. `tools/visit_sources.py` reads the same logs by hand, for page-l
 
 ### Maintenance tools
 
-These work on `local_data/` (the dev server's store), or on the live bucket with `--bucket slay-my-stats-data`
-(needs AWS credentials). Each has `--dry-run`.
+`python tools/rebuild.py --env gamma|prod` rebuilds every profile twice and recounts the stats in AWS, in the rebuild
+Lambda (5 players at a time, so uploads keep their share of the account's concurrency); `--steam-id <id>` limits it
+to one player, `--stats-only` skips the rebuild, `--dry-run` writes nothing. It runs the code deployed on that stage.
+The tools below are the offline fallback: they work on `local_data/` (the dev server's store), or on the live bucket
+with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`.
 
 - `tools/rebuild_profiles.py` re-parses players' kept uploads after a fix to `run.py`'s parser. Bump
   `run.PARSER_VERSION` with the fix, then `--stale` rebuilds the profiles an older parser built. `--all`
@@ -621,10 +625,11 @@ These work on `local_data/` (the dev server's store), or on the live bucket with
 - `tools/remove_runs.py --slug <slug> --ts <ts> [--ts ...]` takes single runs off a profile (mod test runs, say):
   month files, kept raw uploads and telemetry, so a rebuild can't bring them back. `--dry-run` lists first. Delete the
   `.run` file from the game's history folder too, or the next upload sends it again.
-- `tools/rebuild_stats.py` recounts the site-wide stats and rewrites every player's seed file. Run it after any of the above.
+- `tools/rebuild_stats.py` recounts the site-wide stats and rewrites every player's seed file. Run it after any of the above
+  (`tools/rebuild.py` does, unless `--dry-run`).
 - `tools/seed_gamma.py` copies prod's run data into gamma's bucket as prod built it (adds only, never deletes). The
   process Lambda fires on uploads only, so the copied raw uploads aren't processed again. `--rebuild` then rebuilds
-  gamma's profiles and stats with the checkout's own code, so a change can be checked on gamma against real data;
+  gamma's profiles and stats with the code deployed on gamma (`--local` runs the checkout's own instead), so a change can be checked on gamma against real data;
   `--no-copy` only rebuilds.
 
 ## Development

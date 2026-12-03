@@ -1,0 +1,150 @@
+r"""Tests for the Lambda rebuild: recount_stats, the worker and the coordinator.
+
+    infra\.venv\Scripts\python.exe -m unittest infra/tests/test_rebuild.py
+
+The coordinator's call to the worker function (handler._invoke_worker) is replaced
+by a fake, so nothing here touches AWS.
+"""
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools"),
+                str(REPO / "infra" / "tests")]
+
+import handler  # noqa: E402
+from test_ingest import STEAM_ID, NOW, Uploads, body_of, minimal_run  # noqa: E402
+
+OTHER_ID = "76561198000000002"
+
+
+class RecountTests(Uploads, unittest.TestCase):
+    def test_recount_matches_a_one_at_a_time_tally(self):
+        self.ingest(body_of(minimal_run(1700000001), minimal_run(1700000002)))
+        self.ingest(body_of(minimal_run(1700000003)), steam_id=OTHER_ID, name="Other", now=NOW + 120)
+        # What tools/rebuild_stats.py always did, one player at a time.
+        players, _ = handler._read_index(self.store)
+        expected, seeds = handler.empty_stats(), {}
+        for p in players:
+            got = self.store.get(handler.blob_key(p["slug"]))
+            seeded = []
+            for _, runs in handler.stored_months(self.store, p["slug"], handler._unpack(got[0])):
+                handler.merge_stats(expected, handler.tally(runs, p["slug"]))
+                seeded += handler.seed_entries(runs)
+            seeds[p["slug"]] = seeded
+        solo, multi = expected["solo"]["runs"], expected["multi"]["runs"]
+        acts = handler.split_acts(expected)  # moves the per-act picks out of expected, as the recount does
+        self.store.delete(handler.STATS_KEY)
+        self.store.delete(handler.ACTS_KEY)
+        lines = []
+        result = handler.recount_stats(self.store, workers=3, report=lines.append)
+        self.assertEqual(result, {"players": 2, "allRuns": expected["allRuns"],
+                                  "solo": solo, "multi": multi})
+        self.assertEqual(result["allRuns"], 3)
+        self.assertEqual(self.store.json(handler.STATS_KEY), json.loads(json.dumps(expected)))
+        self.assertEqual(self.store.json(handler.ACTS_KEY), json.loads(json.dumps(acts)))
+        for slug, seeded in seeds.items():
+            self.assertEqual(self.store.json(handler.seeds_key(slug)), {"v": 1, "runs": seeded})
+        self.assertEqual(len(lines), 2)
+        self.assertIn("[2/2]", lines[1])
+
+
+class WorkerTests(Uploads, unittest.TestCase):
+    def test_worker_returns_summary_or_error_dict(self):
+        self.ingest(body_of(minimal_run(1700000001)))
+        with patch.object(handler, "_get_store", return_value=self.store):
+            ok = handler.rebuild_worker_handler({"steamId": STEAM_ID, "dryRun": False}, None)
+            self.assertEqual((ok["runs"], ok["fromRaw"]), (1, 1))
+            missing = handler.rebuild_worker_handler({"steamId": OTHER_ID}, None)
+        self.assertEqual(missing, {"steamId": OTHER_ID, "error": "no_profile",
+                                   "message": f"No profile for {OTHER_ID}."})
+
+
+class CoordinatorTests(Uploads, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.saved = handler._known
+        handler._known = frozenset({"CHARACTER.IRONCLAD"})
+        self.calls, self.live, self.peak = [], 0, 0
+        self.lock = threading.Lock()
+        self.busy_once = set()
+        self.patches = [
+            patch.object(handler, "_get_store", return_value=self.store),
+            patch.object(handler, "_invoke_worker", self.fake_invoke),
+            patch.dict(os.environ, {"REBUILD_PARALLEL": "3"}),
+        ]
+        for p in self.patches:
+            p.start()
+        for sid in ("76561198000000020", "76561198000000021", "76561198000000022",
+                    "76561198000000003", "76561198000000009"):
+            self.store.put(handler.id_key(sid), handler._pack({"slug": "p" + sid[-2:]}), {}, None)
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        handler._known = self.saved
+
+    def fake_invoke(self, steam_id, dry_run):
+        with self.lock:
+            self.live += 1
+            self.peak = max(self.peak, self.live)
+            self.calls.append((steam_id, dry_run))
+        time.sleep(0.02)
+        with self.lock:
+            self.live -= 1
+        if steam_id in self.busy_once:
+            self.busy_once.discard(steam_id)
+            return {"steamId": steam_id, "error": "busy", "message": "changed"}
+        if steam_id.endswith("22"):
+            return {"steamId": steam_id, "error": "no_profile", "message": "none"}
+        if steam_id.endswith("03"):
+            return {"steamId": steam_id, "error": "bad", "slug": "p03", "message": "broke"}
+        return {"slug": "p" + steam_id[-2:], "runs": 4, "held": 1, "dropped": 2}
+
+    def test_two_passes_in_order_with_capped_parallelism(self):
+        out = handler.rebuild_handler({"all": True, "stats": False}, None)
+        self.assertEqual(len(self.calls), 10)
+        self.assertEqual(len(set(s for s, _ in self.calls[:5])), 5)  # pass 1 finished before pass 2 began
+        self.assertEqual(set(s for s, _ in self.calls[:5]), set(s for s, _ in self.calls[5:]))
+        self.assertLessEqual(self.peak, 3)
+        self.assertGreater(self.peak, 1)
+        first = out["passes"][0]
+        self.assertEqual((first["rebuilt"], first["held"], first["dropped"]), (3, 3, 6))
+        self.assertEqual(first["failed"], [{"slug": "p03", "message": "broke"}])  # no_profile isn't a failure
+        self.assertNotIn("stats", out)
+        self.assertIn("elapsedSeconds", out)
+
+    def test_busy_is_retried_once_and_stats_follow(self):
+        self.busy_once = {"76561198000000020"}
+        out = handler.rebuild_handler({"steamIds": ["76561198000000020", "76561198000000021"], "passes": 1}, None)
+        self.assertEqual([s for s, _ in self.calls].count("76561198000000020"), 2)
+        self.assertEqual((out["passes"][0]["rebuilt"], out["passes"][0]["failed"]), (2, []))
+        self.assertEqual(out["stats"]["players"], 0)  # recounted from the (empty) index
+
+    def test_stats_only_skips_the_passes(self):
+        out = handler.rebuild_handler({"statsOnly": True}, None)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(out["passes"], [])
+        self.assertIn("stats", out)
+
+    def test_dry_run_passes_through_and_recounts_nothing(self):
+        out = handler.rebuild_handler({"steamIds": ["76561198000000020"], "dryRun": True}, None)
+        self.assertEqual({d for _, d in self.calls}, {True})
+        self.assertNotIn("stats", out)
+
+    def test_refuses_without_game_data(self):
+        handler._known = None
+        with patch.object(handler, "known_ids", return_value=None):
+            with self.assertRaises(RuntimeError):
+                handler.rebuild_handler({"all": True}, None)
+        self.assertEqual(self.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
