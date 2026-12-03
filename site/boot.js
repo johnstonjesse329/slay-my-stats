@@ -204,6 +204,7 @@
       encounterArt: catalog.encounterArt,
       cardFinal: catalog.cardFinal,
       energyIcons: catalog.energyIcons,
+      statIcons: catalog.statIcons,
       charIcons: catalog.charIcons,
       mapArt: catalog.mapArt,
       thumbRoots: catalog.thumbRoots,
