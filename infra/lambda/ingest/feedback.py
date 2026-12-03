@@ -151,35 +151,46 @@ def _steam_name(steam):
     return name
 
 
-_SLUGS = {}          # steam id -> (looked up at, slug or None); warm Lambdas reuse it
+_SLUGS = {}          # (bucket, steam id) -> (looked up at, slug or None); warm Lambdas reuse it
+_STORES = {}         # bucket -> S3Store
 
 
-def _profile_slug(steam):
-    """The slug of a player's published profile, or None (no profile, or the store could not be read)."""
-    cached = _SLUGS.get(steam)
+def _profile_slug(steam, env=None):
+    """The slug of a player's published profile, or None (no profile, or the store could not be read).
+
+    Profiles live in the data bucket of the site the player uploaded to, so the note's `env`
+    picks the bucket: a prod note on gamma reads the prod bucket (PROD_DATA_BUCKET), anything
+    else this Lambda's own DATA_BUCKET. On gamma the auth function may only GetObject ids/* and users/*."""
+    own = os.environ.get("DATA_BUCKET")
+    bucket = os.environ.get("PROD_DATA_BUCKET") if env == "prod" and os.environ.get("PROD_DATA_BUCKET") else own
+    cached = _SLUGS.get((bucket, steam))
     if cached and time.time() - cached[0] < NAME_TTL:
         return cached[1]
     try:
         import handler
-        store = handler._get_store()
+        if bucket == own:
+            store = handler._get_store()
+        else:
+            store = _STORES.get(bucket) or _STORES.setdefault(bucket, handler.S3Store(bucket))
         player = store.get(handler.id_key(steam))
         slug = player and handler._unpack(player[0]).get("slug")
         slug = slug if slug and store.get(handler.blob_key(slug)) else None
     except Exception:
         return None
-    _SLUGS[steam] = (time.time(), slug)
+    _SLUGS[(bucket, steam)] = (time.time(), slug)
     return slug
 
 
-def _named(note):
+def _named(note, env=None):
     """The note as sent to the page: who wrote and who resolved it, by Steam name. Names are looked
-    up per response, never stored on the note, so a rename shows up and nothing extra is kept."""
+    up per response, never stored on the note, so a rename shows up and nothing extra is kept.
+    `env` (default: the note's own) says whose bucket holds the author's profile."""
     out = dict(note)
     for field in ("author", "resolved_by"):
         name = note.get(field) and _steam_name(str(note[field]))
         if name:
             out[field + "_name"] = name
-    slug = note.get("author") and _profile_slug(str(note["author"]))
+    slug = note.get("author") and _profile_slug(str(note["author"]), env or note.get("env"))
     if slug:  # a site path, never the Steam ID, so it survives `_masked` for every reader
         out["author_page"] = "/u/" + urllib.parse.quote(slug, safe="")
     return out
@@ -935,7 +946,7 @@ def _get_view(db, table, readable, env, steam, event):
                 found = replies(db, table, e, params["id"])
                 mine = reported_by(db, table, e, steam, [r["id"] for r in found])
                 return {"notes": _with_votes(db, table, [_from_item(item)], steam), "next": None,
-                        "replies": [{**_named(r), **({"reported": True} if r["id"] in mine else {})}
+                        "replies": [{**_named(r, e), **({"reported": True} if r["id"] in mine else {})}
                                     for r in found]}
         return {"notes": [], "next": None, "replies": []}
     scope = params.get("scope", "site")
@@ -1035,7 +1046,7 @@ def _post(db, table, env, steam, admin, origin, event):
         return {"note": _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]}
     _throttle(db, table, env, steam, action == "create", action == "reply")
     if action == "report":
-        return {"reply": _named(report_reply(db, table, env, steam, reply_id))}
+        return {"reply": _named(report_reply(db, table, env, steam, reply_id), env)}
     out = {}
     if action == "create":
         _create(db, table, env, steam, note)
@@ -1043,7 +1054,7 @@ def _post(db, table, env, steam, admin, origin, event):
     elif action == "plus":
         _plus(db, table, env, note_id, steam, bool(data.get("on")))
     elif action == "reply":
-        out["reply"] = _named(add_reply(db, table, env, steam, note_id, comment))
+        out["reply"] = _named(add_reply(db, table, env, steam, note_id, comment), env)
     else:
         _change(db, table, env, note_id, steam, change, bump=action in ("resolve", "backlog"))
     out["note"] = _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]

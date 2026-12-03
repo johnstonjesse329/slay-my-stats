@@ -27,6 +27,8 @@ import handler  # noqa: E402
 import session  # noqa: E402
 from slay_my_stats.feedback_stack import INDEXES, TABLE_NAME  # noqa: E402
 
+REAL_PROFILE_SLUG = feedback._profile_slug  # setUp stubs the module's; this one is the real lookup
+
 ADMIN, OTHER = '76561198000000001', '76561198000000002'
 
 
@@ -193,7 +195,7 @@ class FeedbackTest(unittest.TestCase):
 
     def test_author_page_only_for_a_published_profile_and_never_the_id(self):
         nid = self.put(1)
-        with patch.object(feedback, '_profile_slug', side_effect=lambda steam: 'jess' if steam == ADMIN else None):
+        with patch.object(feedback, '_profile_slug', side_effect=lambda steam, env=None: 'jess' if steam == ADMIN else None):
             _, data = self.call(None, query='scope=site&status=all', steam=ADMIN)
             self.assertEqual([n.get('author_page') for n in data['notes'] if n['id'] == nid], ['/u/jess'])
             _, data = self.call(None, query='scope=site&status=all', steam=OTHER)
@@ -202,6 +204,38 @@ class FeedbackTest(unittest.TestCase):
             self.assertNotIn(ADMIN, json.dumps(data))
         _, data = self.call(None, query='scope=site&status=all', steam=OTHER)
         self.assertNotIn('author_page', [n for n in data['notes'] if n['id'] == nid][0])
+
+    def test_profile_slug_reads_the_bucket_of_the_notes_env(self):
+        class Store:
+            def __init__(self, bucket):
+                self.bucket = bucket
+                opened.append(bucket)
+
+            def get(self, key):
+                return (b'x',)
+
+        opened = []
+        own = Store('gamma-bucket')
+        feedback._SLUGS.clear()
+        feedback._STORES.clear()
+        env = {'DATA_BUCKET': 'gamma-bucket', 'PROD_DATA_BUCKET': 'prod-bucket'}
+        with patch.dict(os.environ, env), patch.object(handler, '_get_store', return_value=own),\
+                patch.object(handler, 'S3Store', Store),\
+                patch.object(handler, '_unpack', side_effect=lambda raw: {'slug': 'jess'}):
+            self.assertEqual(REAL_PROFILE_SLUG('1', 'gamma'), 'jess')
+            self.assertEqual(opened, ['gamma-bucket'])  # gamma notes: the Lambda's own store
+            self.assertEqual(REAL_PROFILE_SLUG('1', 'prod'), 'jess')
+            self.assertEqual(opened, ['gamma-bucket', 'prod-bucket'])  # prod notes: the prod bucket
+            REAL_PROFILE_SLUG('1', 'prod')
+            self.assertEqual(len(opened), 2)  # cached per bucket, store reused
+            self.assertEqual(set(feedback._SLUGS), {('gamma-bucket', '1'), ('prod-bucket', '1')})
+        with patch.dict(os.environ, {'DATA_BUCKET': 'prod-bucket'}, clear=False):
+            os.environ.pop('PROD_DATA_BUCKET', None)
+            with patch.object(handler, '_get_store', return_value=own), \
+                    patch.object(handler, '_unpack', side_effect=lambda raw: {'slug': 'jess'}):
+                feedback._SLUGS.clear()
+                REAL_PROFILE_SLUG('2', 'prod')  # on prod itself, prod notes use DATA_BUCKET
+                self.assertEqual(list(feedback._SLUGS), [('prod-bucket', '2')])
 
     def test_category_is_kept_and_checked(self):
         body = {'comment': 'x', 'path': '/'}
