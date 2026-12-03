@@ -187,6 +187,8 @@ function cardPopHide() {
 
 function cardPopShow(trigger) {
   if (cardPopTrigger === trigger) return;
+  // Not laid out (inside a shut panel or a hidden tab): nothing to pop beside.
+  if (!trigger.getClientRects().length) return;
   const id = trigger.dataset.cardPop;
   const upgrade = trigger.dataset.cardPopUp ? 1 : 0;
   const face = cardFaceAvailable() ? renderCardFace(id, upgrade, cardFaceWidth(210, 300)) : "";
@@ -242,8 +244,19 @@ document.addEventListener("pointerout", e => {
   const t = e.target.closest?.(CARD_POP_SEL);
   if (t && !t.contains(e.relatedTarget)) cardPopHide();
 });
+// A focused container pops its own first marked card -- never one inside a
+// hover panel it carries (a floor's "Also offered" faces, a node tooltip's
+// cards): those are other cards, and while the panel is shut they have no box,
+// so the pop would open on a card the run never took, at a stray spot.
+function ownCardPopTrigger(container) {
+  if (!container?.querySelectorAll || container === document.body) return null;
+  return [...container.querySelectorAll(CARD_POP_SEL)].find(el => {
+    const panel = el.closest(".node-tooltip, .card-tooltip-wrap");
+    return !panel || panel.contains(container);
+  }) || null;
+}
 document.addEventListener("focusin", e => {
-  const t = e.target.closest?.(CARD_POP_SEL) || e.target.querySelector?.(CARD_POP_SEL);
+  const t = e.target.closest?.(CARD_POP_SEL) || ownCardPopTrigger(e.target);
   if (t) cardPopShow(t);
 });
 document.addEventListener("focusout", e => {
