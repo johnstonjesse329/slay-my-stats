@@ -13,8 +13,12 @@ const OP_BOARD_TEXT = {
   sortAscension: "Ascension",
   range: (from, to, total) => `${from}\u2013${to} of ${total}`,
   multiplayer: "Multiplayer",
-  won: "W",
-  lost: "L",
+  sortPeakDamage: "Peak damage",
+  sortPeakBlock: "Peak Block",
+  recordDamage: "Peak damage in a turn",
+  recordBlock: "Peak Block in a turn",
+  recordEnergy: "Highest energy in a single turn",
+  recordHit: "Largest single card hit, overkill included",
 };
 
 const OP_BOARD_PAGE = 12, OP_BOARD_PAGE_PHONE = 6, OP_BOARD_SYNERGIES = 3, OP_BOARD_CARDS = 6, OP_BOARD_RELICS = 4;
@@ -24,7 +28,38 @@ const OP_BOARD_SORTS = {
   newest: (a, b) => b.ts - a.ts,
   oldest: (a, b) => a.ts - b.ts,
   ascension: (a, b) => runAsc(b) - runAsc(a) || b.ts - a.ts,
+  peakDamage: (a, b) => opBoardPeak(b, "damageInTurn") - opBoardPeak(a, "damageInTurn") || b.ts - a.ts,
+  peakBlock: (a, b) => opBoardPeak(b, "blockInTurn") - opBoardPeak(a, "blockInTurn") || b.ts - a.ts,
 };
+// A run's turn records: its own, or (local preview) the ones exported from this machine's files.
+const opBoardRecords = run => run.records || DATA.runRecords?.runs?.[run.ts]?.records || null;
+// A record's number, or -1 so runs without it sort last.
+const opBoardPeak = (run, key) => opBoardRecords(run)?.[key]?.n ?? -1;
+
+// Peak damage, peak Block, highest energy and largest hit as icon + number; each tip says what
+// it is and where (encounter, turn) as recordsPlace does. Icons: the character's own energy
+// icon (the game's), and the run page's damage / Block / card icons (keepIcon) where the game
+// has none for a record.
+function opBoardRecordsHtml(run) {
+  const r = opBoardRecords(run);
+  if (!r) return "";
+  const energyUrl = (DATA.energyIcons || {})[String(run.char).toLowerCase()] || (DATA.energyIcons || {}).colorless;
+  const items = [
+    ["damageInTurn", OP_BOARD_TEXT.recordDamage, keepIcon("damage", "var(--loss)")],
+    ["blockInTurn", OP_BOARD_TEXT.recordBlock, keepIcon("blocked", "var(--op)")],
+    ["energyInTurn", OP_BOARD_TEXT.recordEnergy, energyUrl ? `<span class="opb-energy" aria-hidden="true" style="background-image:url(${energyUrl})"></span>` : keepIcon("energy", "var(--gold)")],
+    ["largestHit", OP_BOARD_TEXT.recordHit, keepIcon("played", "var(--gold)")],
+  ];
+  const html = items.filter(([key]) => r[key]?.n != null).map(([key, label, icon]) => {
+    const row = r[key];
+    const name = row.enc ? encLabel({ enc: `ENCOUNTER.${row.enc}` }) : "";
+    const place = row.turn != null ? `${name ? name + ", " : ""}turn ${row.turn}` : "";
+    const tip = [label, place].filter(Boolean).join(String.fromCharCode(10));
+    return `<span class="opb-rec" tabindex="0" data-tip="${opBoardAttr(tip)}">${icon}<b>${row.n}</b></span>`;
+  }).join("");
+  return html ? `<div class="opb-records">${html}</div>` : "";
+}
+
 // Page numbers with gaps: 1 2 3 \u2026 9
 function opBoardPages(page, pages) {
   const keep = new Set([0, pages - 1, page - 1, page, page + 1]);
@@ -82,12 +117,11 @@ function opBoardRelicHtml(r) {
 function opBoardTileHtml(run) {
   const keys = opBoardKeys(run);
   const date = new Date(run.ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-  const result = typeof run.won === "boolean"
-    ? `<b class="opb-result" style="color:${run.won ? COLORS.win : COLORS.loss}">${run.won ? OP_BOARD_TEXT.won : OP_BOARD_TEXT.lost}</b>` : "";
   return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}" style="--char-color:${charColor(run.char)}">
-    <div class="opb-meta">${charLabelHtml(run.char)}<span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>${result}` +
+    <div class="opb-meta">${charLabelHtml(run.char)}<span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>` +
     `<span class="opb-date">${date}</span><span class="opb-pill">${runReadingHtml(run)}</span></div>
     ${keys.names.length || run.mp ? `<div class="opb-syn">${run.mp ? `<span class="opb-mp">${OP_BOARD_TEXT.multiplayer}</span>` : ""}${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
+    ${opBoardRecordsHtml(run)}
     <div class="opb-cards">${keys.cards.map(opBoardCardHtml).join("")}</div>
     ${keys.relics.length ? `<div class="opb-relics">${keys.relics.map(opBoardRelicHtml).join("")}</div>` : ""}
   </div>`;
@@ -96,7 +130,7 @@ function opBoardTileHtml(run) {
 function renderOpBoard(runs) {
   const box = document.getElementById("op-board");
   if (!box) return;
-  opBoardState.runs = runs.filter(run => run.mode !== "dread" && runReadingOf(run)?.op);
+  opBoardState.runs = runs.filter(run => run.mode !== "dread" && run.won === true && runReadingOf(run)?.op);
   paintOpBoard();
 }
 
@@ -119,7 +153,7 @@ function paintOpBoard() {
     : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
   box.innerHTML = `<h3>${OP_BOARD_TEXT.heading}</h3>
     <div class="opb-bar"><div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, opBoardState.runs.length, "")}${chars.map(char => tab(char, charLabelHtml(char), byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>
-    <select class="opb-sort" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension }).map(([k, l]) => `<option value="${k}"${k === opBoardState.sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>
+    <select class="opb-sort" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension, peakDamage: OP_BOARD_TEXT.sortPeakDamage, peakBlock: OP_BOARD_TEXT.sortPeakBlock }).map(([k, l]) => `<option value="${k}"${k === opBoardState.sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map(opBoardTileHtml).join("")}</div>
     ${pages > 1 ? `<div class="opb-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
 }
