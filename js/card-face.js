@@ -594,10 +594,13 @@ function cardSynergyRow(c, table) {
   return table.cardVariants?.[c.id]?.[upgrade] || table.cards[c.id];
 }
 
+const MIN_LINK_SOURCES = 2;
+
 function deckLinks(deck, relics) {
   const table = DATA.synergy;
   if (!table) return [];
-  const makers = {}, users = {};
+  const makers = {}, users = {}, copies = {};
+  deck.forEach(c => { copies[c.id] = (copies[c.id] || 0) + 1; });
   const add = (map, key, who) => { (map[key] = map[key] || new Map()).set(who.id, who); };
   const seen = [
     ...deck.map(c => ({ id: c.id, card: c, name: cardInfo(c.id)?.title || fmtCardLabel(c.id),
@@ -616,8 +619,10 @@ function deckLinks(deck, relics) {
       const feeders = m.filter(x => u.some(y => y.id !== x.id));
       return { key, feeders, users: u.filter(y => feeders.some(x => x.id !== y.id)) };
     })
+    // One source feeding a payoff is too thin to call a synergy (owner, 2026-12-02): needs 2,
+    // counting copies (two Survivors are two sources).
+    .filter(l => l.feeders.reduce((n, x) => n + (copies[x.id] || 1), 0) >= MIN_LINK_SOURCES && l.users.length &&
     // Every deck starts with its starter cards, so a link between starters only says nothing.
-    .filter(l => l.feeders.length && l.users.length &&
       [...l.feeders, ...l.users].some(x => cardInfo(x.id)?.rarity !== "Basic"))
     .sort((a, b) => (b.feeders.length + b.users.length) - (a.feeders.length + a.users.length));
 }
