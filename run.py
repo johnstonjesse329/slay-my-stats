@@ -1086,8 +1086,8 @@ def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
 
 def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None) -> list[dict]:
     """
-    Each decision the player asked the mod's suggestions for (the hot sauce
-    bottle), from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod
+    Each decision the player asked the mod's suggestions for (the yellow
+    question-mark button), from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod
     sends it:
 
         {"kind": "card" | "shop" | "grid", "floor": 12,

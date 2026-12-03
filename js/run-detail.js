@@ -412,6 +412,13 @@ function seedTryHtml(run) {
   return att ? `<span class="seed-try" data-tip="${ordinal(att.n)} of ${att.of} runs on this seed">#${att.n}</span>` : "";
 }
 
+// The help button's icon and the number of times it was clicked in this run (run.help), for the
+// run list; nothing on a run without any.
+function helpCountHtml(run) {
+  const n = run.help?.length || 0;
+  return n ? `<span class="help-count" title="Asked for help ${n} times"><img src="/advice_help.png" alt="">${n}</span>` : "";
+}
+
 // The run header's "Attempt 2 of 3", the other attempts as links to them.
 function attemptLineHtml(run) {
   const att = seedAttempt(run);
@@ -524,7 +531,7 @@ function renderDetailRunList(pageStep = 0) {
     const partyLabel = run.mp ? (party.length ? `Party: ${(named || party.map(char => ({ char }))).map(p => (p.label || fmtCharName(p.char)) + (p.name ? ` (${p.name})` : "")).join(", ")}` : "Multiplayer") : `Solo: ${fmtCharName(run.char)}`;
     const partyHtml = party.length ? party.slice(0, 4).map(c => charIconHtml(c)).join("") : (run.mp ? "Multi" : "Solo");
     return `<div class="detail-run-item${active ? " active" : ""}" data-ts="${run.ts}" tabindex="0">
-      <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}</span>
+      <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}${helpCountHtml(run)}</span>
       <span class="detail-run-asc" style="color:var(--text-dim)">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>
       <span class="detail-run-players" title="${escapeHtml(partyLabel)}" aria-label="${escapeHtml(partyLabel)}">${partyHtml}</span>
       <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.loss}">${won ? "W" : "L"}</span>
