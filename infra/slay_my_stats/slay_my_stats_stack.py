@@ -615,7 +615,10 @@ class SlayMyStatsStack(Stack):
             handler="handler.rebuild_worker_handler",
             code=ingest_code,
             timeout=Duration.minutes(5),
-            memory_size=1024,
+            # A heavy player's raw uploads unzip to hundreds of MB of JSON, some of it a
+            # single 11 MB line; at 1 GB the biggest ran out of memory and timed out.
+            # More memory also buys CPU (~1.7 vCPU at 3 GB).
+            memory_size=3008,
             log_group=rebuild_worker_log_group,
             # Someone whose runs were all held gets a profile made from their raw
             # uploads, which asks Steam for their name: the process function's key.
