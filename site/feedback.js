@@ -622,7 +622,7 @@
       for(const [value,label] of Object.entries(OUTCOMES)){const o=document.createElement('option');o.value=value;o.textContent=label;outcome.append(o);}
       outcome.setAttribute('aria-label','Outcome');
       text.maxLength=2000;text.setAttribute('aria-label','Close note');
-      commit.maxLength=40;commit.placeholder='Commit';commit.setAttribute('aria-label','Commit');
+      commit.maxLength=120;commit.placeholder='Commit URL';commit.setAttribute('aria-label','Commit URL');
       twin.maxLength=60;twin.placeholder='Duplicate of (note id)';twin.setAttribute('aria-label','Duplicate of');
       const fit=()=>{
         text.placeholder=outcome.value==='declined'?'Why not (required)':outcome.value==='done'?'What changed (required)':'Close note (optional)';
@@ -725,10 +725,13 @@
     const appendCommit = (line, commit) => {
       if (!commit) return;
       line.append(' · commit ');
-      if (/^[0-9a-f]{7,40}$/i.test(commit)) {
+      // New notes hold the full GitHub commit URL (site or mod repo); old ones a bare site-repo hash.
+      const parsed = /^https:\/\/github\.com\/johnstonjesse329\/(slay-my-stats(?:-mod)?)\/commit\/([0-9a-f]{7,40})$/i.exec(commit);
+      const bare = /^[0-9a-f]{7,40}$/i.test(commit);
+      if (parsed || bare) {
         const link = document.createElement('a');
-        link.href = 'https://github.com/johnstonjesse329/slay-my-stats/commit/' + commit;
-        link.textContent = commit;
+        link.href = parsed ? commit : 'https://github.com/johnstonjesse329/slay-my-stats/commit/' + commit;
+        link.textContent = parsed ? parsed[1] + '@' + parsed[2].slice(0, 7) : commit;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         line.append(link);

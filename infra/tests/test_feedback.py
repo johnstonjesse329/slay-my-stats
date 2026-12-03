@@ -360,19 +360,24 @@ class FeedbackTest(unittest.TestCase):
 
     def test_resolution_is_recorded_and_indexed(self):
         nid = self.put(1, category='bug')
-        status, note = self.resolve(nid, resolved=True, outcome='done', close_note=' Fixed the tip. ', resolved_in='ABC1234')
+        status, note = self.resolve(nid, resolved=True, outcome='done', close_note=' Fixed the tip. ', resolved_in='https://github.com/johnstonjesse329/slay-my-stats/commit/ABC1234')
         self.assertEqual(status, 200)
         self.assertEqual((note['resolved_by'], note['close_note'], note['resolved_in'], note['outcome']),
-                         (ADMIN, 'Fixed the tip.', 'abc1234', 'done'))
+                         (ADMIN, 'Fixed the tip.', 'https://github.com/johnstonjesse329/slay-my-stats/commit/abc1234', 'done'))
         self.assertIsInstance(note['resolved_at'], int)
         self.assertEqual(self.ids('scope=site&status=open'), [])
         self.assertEqual(self.ids('scope=site&status=resolved&category=bug'), [nid])
 
+    def test_mod_repo_commit_url_is_accepted(self):
+        url = 'https://github.com/johnstonjesse329/slay-my-stats-mod/commit/0E47AC3'
+        _, note = self.resolve(self.put(1), resolved=True, outcome='done', close_note='x', resolved_in=url)
+        self.assertEqual(note['resolved_in'], url.lower().replace('johnstonjesse329', 'johnstonjesse329'))
+
     def test_a_refused_resolve_says_what_is_missing(self):
         nid = self.put(1)
         cases = [
-            ({'outcome': 'done', 'resolved_in': 'abc1234'}, 'Done needs a note on what changed.'),
-            ({'outcome': 'done', 'close_note': 'x', 'resolved_in': 'not-a-hash'}, 'The commit should be a git hash'),
+            ({'outcome': 'done', 'resolved_in': 'https://github.com/johnstonjesse329/slay-my-stats/commit/abc1234'}, 'Done needs a note on what changed.'),
+            ({'outcome': 'done', 'close_note': 'x', 'resolved_in': 'not-a-hash'}, 'Paste the GitHub commit URL'),
             ({'outcome': 'declined'}, 'Declined needs a note saying why.'),
             ({'outcome': 'duplicate', 'duplicate_of': 'FB-3'}, 'Duplicate needs the id of the note it repeats.'),
             ({'outcome': 'shrug'}, 'That change could not be saved.'),
@@ -417,7 +422,7 @@ class FeedbackTest(unittest.TestCase):
 
     def test_reopen_keeps_the_resolution_in_history(self):
         nid = self.put(1)
-        self.resolve(nid, resolved=True, outcome='done', close_note='done', resolved_in='abc1234')
+        self.resolve(nid, resolved=True, outcome='done', close_note='done', resolved_in='https://github.com/johnstonjesse329/slay-my-stats-mod/commit/abc1234')
         _, reopened = self.resolve(nid, resolved=False)
         self.assertFalse(reopened['resolved'])
         self.assertNotIn('close_note', reopened)
@@ -467,7 +472,10 @@ class FeedbackTest(unittest.TestCase):
         for fields in ({'outcome': 'done', 'close_note': 'x', 'resolved_in': 'not a commit'},
                        {'outcome': 'declined', 'close_note': 'x' * 2001}, {'outcome': 'declined', 'close_note': 5},
                        {}, {'outcome': 'wontfix', 'close_note': 'x'},
-                       {'outcome': 'done', 'resolved_in': 'abc1234'},  # done without a commit is fine
+                       {'outcome': 'done', 'close_note': 'x', 'resolved_in': 'abc1234'},  # a bare hash is no longer accepted
+                       {'outcome': 'done', 'close_note': 'x', 'resolved_in': 'https://github.com/someone/slay-my-stats/commit/abc1234'},
+                       {'outcome': 'done', 'close_note': 'x', 'resolved_in': 'https://evil.example/johnstonjesse329/slay-my-stats/commit/abc1234'},
+                       {'outcome': 'done', 'resolved_in': 'https://github.com/johnstonjesse329/slay-my-stats/commit/abc1234'},  # done without a commit is fine
                        {'outcome': 'declined'}, {'outcome': 'declined', 'close_note': '  '},
                        {'outcome': 'duplicate'}, {'outcome': 'duplicate', 'duplicate_of': '../secret'}):
             self.assertEqual(self.resolve(nid, resolved=True, **fields)[0], 400, fields)
