@@ -451,10 +451,13 @@
         const best = e.bestAsc[c];
         const cell = el("span", { className: `rs-cell${best === undefined ? " none" : ""}`, title: charName(c) }, [
           el("span", { className: "rs-portrait" }, [
-            ...(icon ? [el("img", { src: icon, alt: charName(c) })] : []),
-            ...(e.dread[c] ? [el("img", { className: "rs-dread", src: "/ui_icons/dread.png", alt: "Dread" })] : []),
+            ...(icon ? [el("img", { className: "rs-face", src: icon, alt: charName(c) })] : []),
+            ...(best === 10 ? [el("img", { className: "rs-flame", src: "/ui_icons/ascension.png", alt: "" })] : []),
           ]),
-          el("span", { className: "rs-asc", textContent: best === undefined ? "–" : `A${best}` }),
+          el("span", { className: `rs-asc${best === 10 ? " top" : ""}`, textContent: best === undefined ? "–" : `A${best}` }),
+          el("img", e.dread[c]
+            ? { className: "rs-dreadmark lit", src: "/ui_icons/dread.png", alt: "Dread", title: "Dread" }
+            : { className: "rs-dreadmark", src: "/ui_icons/dread.png", alt: "" }),
         ]);
         return cell;
       });
