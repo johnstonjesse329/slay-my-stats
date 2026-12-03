@@ -50,17 +50,25 @@ class GammaAuthTests(unittest.TestCase):
 
     def test_login_and_signed_session(self):
         event = self.callback()
-        with patch.object(handler, "verify_openid", return_value=SID) as verify:
+        now = int(time.time())
+        with (
+            patch.object(handler, "verify_openid", return_value=SID) as verify,
+            patch.object(session.time, "time", return_value=now),
+        ):
             response = handler.gamma_auth_handler(event, None)
         verify.assert_called_once()
         self.assertEqual(response["headers"]["location"], "/")
         cookie = response["cookies"][0]
-        self.assertIn("Secure; HttpOnly; SameSite=Lax; Max-Age=43200", cookie)
-        token = cookie.split(";", 1)[0].split("=", 1)[1]
+        self.assertIn("Secure; HttpOnly; SameSite=Lax; Max-Age=2592000", cookie)
+        session_header = cookie.split(";", 1)[0]
+        token = session_header.split("=", 1)[1]
         sid, expiry, signature = token.split(".")
         self.assertEqual(sid, SID)
-        self.assertGreater(int(expiry), time.time())
+        self.assertEqual(int(expiry), now + 30 * 24 * 3600)
         self.assertEqual(signature, hmac.new(SECRET.encode(), (sid + "." + expiry).encode(), hashlib.sha256).hexdigest())
+        signed_in = self.event("/auth/me", cookies=[session_header])
+        self.assertEqual(session.steam_id(signed_in, now=int(expiry) - 1), SID)
+        self.assertIsNone(session.steam_id(signed_in, now=int(expiry)))
         self.assertIn("Max-Age=0", response["cookies"][1])
 
     def test_state_and_exact_callback_required(self):
