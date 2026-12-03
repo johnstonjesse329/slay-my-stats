@@ -44,15 +44,22 @@ function helpTally(entries, kinds) {
   return { asked: rows.length, judged: judged.length, followed: judged.filter(e => e.followed).length };
 }
 
-// What a map option is called: its node type from the act's map, and its column when another
-// option on the same screen has the same type.
+// What a map option is called: its node type from the act's map, and where it sits on the map
+// (left, middle, right; "2nd from left" past three) when another option on the same screen has
+// the same type.
 function helpMapNames(run, entry) {
   const nodes = (run.maps || []).find(m => m.act === entry.act)?.nodes || [];
   const type = ([r, c]) => MAP_TYPE_NAMES[nodes.find(n => n[0] === r && n[1] === c)?.[2]] || "Node";
-  const types = entry.options.map(type);
+  const nth = n => n + ([, "st", "nd", "rd"][(n % 100 >> 3 ^ 1) && n % 10] || "th");
   return at => {
     const name = type(at);
-    return types.filter(t => t === name).length > 1 ? `${name} (column ${at[1] + 1})` : name;
+    const cols = entry.options.filter(o => type(o) === name).map(o => o[1]).sort((a, b) => a - b);
+    if (cols.length < 2 || !cols.includes(at[1])) return name;
+    const i = cols.indexOf(at[1]);
+    const side = cols.length === 2 ? ["left", "right"][i]
+      : cols.length === 3 ? ["left", "middle", "right"][i]
+      : `${nth(i + 1)} from left`;
+    return `${name} (${side})`;
   };
 }
 
