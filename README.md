@@ -283,6 +283,8 @@ own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which
 | **Budget** `slay-my-stats-kill-switch` | A small monthly limit on actual cost, filtered to Lambda, CloudWatch and S3. Notifies SNS. | All of these stay inside the free tier at normal traffic, so spend past the limit means abuse. Route 53's fixed zone fee is left out so it can't trip it. |
 | **SNS topic + kill-switch Lambda** | Python 3.12, 128 MB. Only permission: `lambda:PutFunctionConcurrency` on the ingest, mod and process functions. | Sets their reserved concurrency to 0. Budgets evaluate a few times a day, so this bounds a sustained attack rather than stopping it instantly. Undo with `aws lambda delete-function-concurrency`. |
 
+When `LambdaErrors` fires, `infra\.venv\Scripts\python.exe tools/lambda_errors.py --at <alarm time, UTC>` names the failing function and the first error per request (read-only; run it with the `sms-claude` profile).
+
 Stack outputs: `SiteBucketName`, `DataBucketName`, `DistributionDomainName`, `IngestFunctionUrl` (which
 `tools/deploy.py` reads when building the site) and `ModIngestFunctionUrl` (which the mod's install and Workshop
 scripts read).
