@@ -599,6 +599,61 @@ class SlayMyStatsStack(Stack):
         )
         process_fn.add_environment("STEAM_API_KEY_PARAM_NAME", STEAM_API_KEY_PARAM_NAME)
 
+        # Rebuilding profiles and the site stats next to the data (tools/rebuild.py), where
+        # an S3 round trip is ~10-20 ms, not ~90 ms from a laptop. Invoked by hand only: no
+        # trigger, no URL. The worker rebuilds one player's profile; a function can't be
+        # granted invoke on itself, so the coordinator is a second function that fans the
+        # players out to it and then recounts the stats.
+        rebuild_worker_log_group = logs.LogGroup(
+            self, "RebuildWorkerLogGroup",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        rebuild_worker_fn = lambda_.Function(
+            self, "RebuildWorkerFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.rebuild_worker_handler",
+            code=ingest_code,
+            timeout=Duration.minutes(5),
+            memory_size=1024,
+            log_group=rebuild_worker_log_group,
+            # Someone whose runs were all held gets a profile made from their raw
+            # uploads, which asks Steam for their name: the process function's key.
+            environment={"DATA_BUCKET": data_bucket.bucket_name,
+                         "STEAM_API_KEY_PARAM_NAME": STEAM_API_KEY_PARAM_NAME},
+        )
+        data_bucket.grant_read_write(rebuild_worker_fn)
+        steam_api_key_param.grant_read(rebuild_worker_fn)
+        rebuild_worker_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["kms:Decrypt"],
+                resources=[self.format_arn(service="kms", resource="alias", resource_name="aws/ssm")],
+            )
+        )
+        rebuild_log_group = logs.LogGroup(
+            self, "RebuildLogGroup",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        rebuild_fn = lambda_.Function(
+            self, "RebuildFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            handler="handler.rebuild_handler",
+            code=ingest_code,
+            timeout=Duration.minutes(15),
+            memory_size=1024,
+            log_group=rebuild_log_group,
+            environment={
+                "DATA_BUCKET": data_bucket.bucket_name,
+                "REBUILD_WORKER_FUNCTION": rebuild_worker_fn.function_name,
+                # Workers in flight at once. The account's 10 concurrent runs are shared with
+                # uploads, and the coordinator itself holds one: keep this well under 9.
+                "REBUILD_PARALLEL": "5",
+            },
+        )
+        data_bucket.grant_read_write(rebuild_fn)
+        rebuild_worker_fn.grant_invoke(rebuild_fn)
+
         if not gamma:
             # Prod's sign-in key, and feedback's Steam names (looked up with the Web API key).
             ssm.StringParameter.from_secure_string_parameter_attributes(
@@ -1035,3 +1090,4 @@ class SlayMyStatsStack(Stack):
         CfnOutput(self, "DistributionDomainName", value=distribution.distribution_domain_name)
         CfnOutput(self, "IngestFunctionUrl", value=fn_url.url)
         CfnOutput(self, "ModIngestFunctionUrl", value=mod_fn_url.url)
+        CfnOutput(self, "RebuildFunctionName", value=rebuild_fn.function_name)

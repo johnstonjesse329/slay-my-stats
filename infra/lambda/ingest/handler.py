@@ -1985,6 +1985,54 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
     return summary
 
 
+def recount_stats(store, workers: int = 8, report=None) -> dict:
+    """Recount the site-wide stats from every profile and rewrite each player's
+    seed index (users/<slug>/_seeds.json.gz). Uploads only ever add their own
+    runs onto the stats; this rereads everyone, for a new figure, a removed
+    profile or a missed update. Players are read `workers` at a time and merged
+    in list order, so the totals match a one-at-a-time recount. `report(line)`
+    gets one line per player. Returns {"players", "allRuns", "solo", "multi"}.
+    The write is guarded by the etag read first, so an upload landing
+    mid-recount makes it fail (StoreConflict) rather than lose its tally."""
+    current = store.get(STATS_KEY)
+    current_acts = store.get(ACTS_KEY)
+    players, _ = _read_index(store)
+    total = empty_stats()
+
+    def read(p):
+        """Everything one player adds to the total, read and tallied off the main thread."""
+        got = store.get(blob_key(p["slug"]))
+        if got is None:
+            return None
+        tallies, seeded, count = [], [], 0
+        for _, runs in stored_months(store, p["slug"], _unpack(got[0])):
+            tallies.append(tally(runs, p["slug"]))
+            seeded += seed_entries(runs)
+            count += len(runs)
+        old = store.get(seeds_key(p["slug"]))
+        store.put(seeds_key(p["slug"]), _pack({"v": 1, "runs": seeded}), {}, old[2] if old else None)
+        return tallies, count, len(seeded)
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        for done, (p, result) in enumerate(zip(players, pool.map(read, players)), 1):
+            if result is None:
+                line = f"  [{done}/{len(players)}] {p['slug']}: listed but missing, skipped"
+            else:
+                tallies, count, seeded = result
+                for t in tallies:
+                    merge_stats(total, t)
+                line = f"  [{done}/{len(players)}] {p['slug']}: {count} runs, {seeded} seeded"
+            if report:
+                report(line)
+
+    acts = split_acts(total)  # the per-act picks are their own file (the home page doesn't fetch them)
+    store.put(STATS_KEY, _pack(total), {}, current[2] if current else None)
+    store.put(ACTS_KEY, _pack(acts), {}, current_acts[2] if current_acts else None)
+    return {"players": len(players), "allRuns": total["allRuns"],
+            "solo": total["solo"]["runs"], "multi": total["multi"]["runs"]}
+
+
 def save_profile(store, steam_id: str, slug: str | None, etag: str | None, name: str,
                  runs: list[dict], meta: dict, now: float, no_raw: list[int] | None = None) -> str:
     """Write a whole profile from a list of runs, replacing whatever was
@@ -2414,6 +2462,97 @@ def process_handler(event, context):
         result = process_upload(key, _get_store())
         log = {k: v for k, v in (result or {}).items() if k != "name"}
         print(json.dumps({"key": key, **log}))
+
+
+REBUILD_PARALLEL = 5  # workers in flight; the account's 10 concurrent runs are shared with uploads
+
+
+def rebuild_worker_handler(event, context):
+    """One player's profile rebuilt from their raw uploads (rebuild_profile), invoked
+    by rebuild_handler. Never raises for an IngestError: it comes back as
+    {"steamId", "error": code, "message"} ("no_profile" is not a failure)."""
+    steam_id = event["steamId"]
+    try:
+        return rebuild_profile(_get_store(), steam_id, dry_run=bool(event.get("dryRun")))
+    except IngestError as e:
+        return {"steamId": steam_id, "error": e.code, "message": e.message}
+
+
+def _invoke_worker(steam_id: str, dry_run: bool) -> dict:
+    """Run the worker function for one player and return its result."""
+    import boto3  # only on Lambda
+    from botocore.config import Config
+    client = boto3.client("lambda", config=Config(read_timeout=330, retries={"mode": "standard", "max_attempts": 8}))
+    resp = client.invoke(FunctionName=os.environ["REBUILD_WORKER_FUNCTION"], InvocationType="RequestResponse",
+                         Payload=json.dumps({"steamId": steam_id, "dryRun": dry_run}).encode())
+    out = json.loads(resp["Payload"].read() or b"null")
+    if resp.get("FunctionError") or not isinstance(out, dict):
+        return {"steamId": steam_id, "error": "worker_failed", "message": str((out or {}).get("errorMessage", out))}
+    return out
+
+
+def _rebuild_targets(store, event: dict) -> list[str]:
+    """Steam IDs to rebuild: the ones named, or (all) everyone with a profile or a raw upload."""
+    if event.get("steamIds"):
+        return [str(s) for s in event["steamIds"]]
+    ids = {k[len("ids/"):-len(".json.gz")] for k in store.list("ids/")}
+    raw = {k.split("/")[1] for k in store.list("raw/") if RAW_KEY_RE.match(k)}
+    return sorted(ids | raw)
+
+
+def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int) -> dict:
+    """Every target through the worker, `parallel` at a time; a `busy` result (an upload
+    landed mid-rebuild) is tried once more when the rest are done."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(sid):
+        try:
+            return _invoke_worker(sid, dry_run)
+        except Exception as e:  # a throttle that outlasted the retries, a timeout
+            return {"steamId": sid, "error": "invoke_failed", "message": str(e)[:300]}
+
+    with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
+        results = dict(zip(targets, pool.map(one, targets)))
+        busy = [s for s, r in results.items() if r.get("error") == "busy"]
+        results.update(zip(busy, pool.map(one, busy)))
+    out = {"rebuilt": 0, "failed": [], "held": 0, "dropped": 0}
+    for sid, r in results.items():
+        print(json.dumps({"steamId": sid, **{k: v for k, v in r.items() if k != "steamId"}}))
+        if r.get("error"):
+            if r["error"] != "no_profile":
+                out["failed"].append({"slug": r.get("slug") or sid, "message": r.get("message", r["error"])})
+            continue
+        out["rebuilt"] += 1
+        out["held"] += r.get("held", 0)
+        out["dropped"] += r.get("dropped", 0)
+    return out
+
+
+def rebuild_handler(event, context):
+    """Coordinator for a rebuild, invoked by hand (tools/rebuild.py). Options:
+    {"all": true} or {"steamIds": [...]} choose the players; "passes" (2) rebuilds
+    them that many times, each after the last finishes, since co-op links use the
+    clock gaps the games already linked; "stats" (true) recounts the site stats
+    after; "statsOnly" skips the passes; "dryRun" writes nothing (and recounts
+    nothing). Workers are invoked synchronously, at most REBUILD_PARALLEL (5) at once."""
+    started = time.time()
+    if known_ids() is None:
+        raise RuntimeError("No game data in this bundle (known_ids.json): modded runs would be rebuilt into the profiles.")
+    store = _get_store()
+    dry_run = bool(event.get("dryRun"))
+    parallel = int(os.environ.get("REBUILD_PARALLEL", REBUILD_PARALLEL))
+    summary = {"passes": []}
+    if not event.get("statsOnly"):
+        if not (event.get("all") or event.get("steamIds")):
+            raise ValueError('Say which players: {"all": true} or {"steamIds": [...]}.')
+        targets = _rebuild_targets(store, event)
+        for _ in range(int(event.get("passes", 2))):
+            summary["passes"].append(_rebuild_pass(targets, dry_run, parallel))
+    if event.get("stats", True) and not dry_run:
+        summary["stats"] = recount_stats(store)
+    summary["elapsedSeconds"] = round(time.time() - started, 1)
+    print(json.dumps({"summary": summary}))
+    return summary
 
 
 def _alert(subject: str, message: str) -> None:
