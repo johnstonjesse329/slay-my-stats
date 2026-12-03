@@ -3711,3 +3711,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .opb-pager .opb-num[aria-current="page"] { color: var(--text); border-color: var(--op); }
 @media (max-width: 700px) { .opb-pager .opb-num:not([aria-current]) { display: none; } .opb-pager .opb-gap { display: none; } .opb-range { flex-basis: 100%; text-align: center; } }
 @media (max-width: 420px) { .opb-meta { flex-wrap: wrap; } }
+.opb-records { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; font-size: var(--fs-sm); }
+.opb-rec { display: inline-flex; align-items: center; gap: 0.3rem; }
+.opb-rec b { font-variant-numeric: tabular-nums; }
+.opb-rec .keep-ico { width: 16px; height: 16px; }
+.opb-energy { width: 18px; height: 18px; flex: none; background: center / contain no-repeat; }
