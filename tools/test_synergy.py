@@ -23,6 +23,28 @@ class SynergyTests(unittest.TestCase):
         self.assertIn(key, self.links[section(maker)][maker][0], maker)
         self.assertIn(key, self.links[section(user)][user][1], user)
 
+    def test_strike_cards_and_card_draw(self):
+        for maker, user, key in [
+            ('CARD.POMMEL_STRIKE', 'CARD.HELLRAISER', 'Strike cards'),
+            ('CARD.STRIKE_IRONCLAD', 'CARD.PERFECTED_STRIKE', 'Strike cards'),
+            ('CARD.TWIN_STRIKE', 'RELIC.STRIKE_DUMMY', 'Strike cards'),
+            ('CARD.POMMEL_STRIKE', 'CARD.SPEEDSTER', 'card draw'),
+            ('CARD.POMMEL_STRIKE', 'CARD.MURDER', 'card draw'),
+            # The Fool has no power_data rows; its links come from titles and text.
+            ('CARD.RHYTHM_STRIKE', 'RELIC.STRIKE_DUMMY', 'Strike cards'),
+            ('CARD.RUMMAGE', 'CARD.AUTOMATION', 'card draw'),
+            # Draw that lands next turn or every turn still draws.
+            ('CARD.PREDATOR', 'CARD.SPEEDSTER', 'card draw'),
+            ('CARD.MACHINE_LEARNING', 'CARD.AUTOMATION', 'card draw'),
+        ]:
+            with self.subTest(maker=maker, user=user):
+                self.pair(maker, user, key)
+        # Drawing itself, or a Strike off the pile, is not a payoff on drawing cards.
+        for cid in ('CARD.HELLRAISER', 'CARD.KINGLY_KICK', 'CARD.VOID'):
+            with self.subTest(cid=cid):
+                self.assertNotIn('card draw', self.links['cards'].get(cid, [[], []])[1])
+        self.assertNotIn('Strike cards', self.links['cards']['CARD.BLUDGEON'][0])
+
     def test_fool_mechanics(self):
         for maker, user, key in [
             ('RELIC.SONG_BOW', 'CARD.HEAVY_SHOT', 'aim'),
