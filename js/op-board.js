@@ -4,15 +4,37 @@
 // Every word this board adds lives here (drafts until the owner approves them).
 const OP_BOARD_TEXT = {
   heading: "OP runs",
-  showAll: "Show all",
-  showLess: "Show less",
+  all: "All",
+  prev: "Prev",
+  next: "Next",
+  sortLabel: "Sort",
+  sortNewest: "Newest",
+  sortOldest: "Oldest",
+  sortAscension: "Ascension",
+  range: (from, to, total) => `${from}\u2013${to} of ${total}`,
   multiplayer: "Multiplayer",
   won: "W",
   lost: "L",
 };
 
-const OP_BOARD_FIRST = 12, OP_BOARD_SYNERGIES = 3, OP_BOARD_CARDS = 6, OP_BOARD_RELICS = 4;
-const opBoardState = { char: null, all: false, runs: [] };
+const OP_BOARD_PAGE = 12, OP_BOARD_PAGE_PHONE = 6, OP_BOARD_SYNERGIES = 3, OP_BOARD_CARDS = 6, OP_BOARD_RELICS = 4;
+const opBoardState = { char: "all", sort: "newest", page: 0, runs: [] };
+const opBoardPageSize = () => window.matchMedia("(max-width: 700px)").matches ? OP_BOARD_PAGE_PHONE : OP_BOARD_PAGE;
+const OP_BOARD_SORTS = {
+  newest: (a, b) => b.ts - a.ts,
+  oldest: (a, b) => a.ts - b.ts,
+  ascension: (a, b) => runAsc(b) - runAsc(a) || b.ts - a.ts,
+};
+// Page numbers with gaps: 1 2 3 \u2026 9
+function opBoardPages(page, pages) {
+  const keep = new Set([0, pages - 1, page - 1, page, page + 1]);
+  const out = [];
+  for (let i = 0; i < pages; i++) {
+    if (!keep.has(i)) { if (out[out.length - 1] !== null) out.push(null); continue; }
+    out.push(i);
+  }
+  return out;
+}
 
 // The synergies a run's deck has (strongest first, as the Overview table counts them) and the
 // cards and relics that feed them: rarest cards first, no starters.
@@ -62,8 +84,8 @@ function opBoardTileHtml(run) {
   const date = new Date(run.ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   const result = typeof run.won === "boolean"
     ? `<b class="opb-result" style="color:${run.won ? COLORS.win : COLORS.loss}">${run.won ? OP_BOARD_TEXT.won : OP_BOARD_TEXT.lost}</b>` : "";
-  return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}">
-    <div class="opb-meta"><span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>${result}` +
+  return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}" style="--char-color:${charColor(run.char)}">
+    <div class="opb-meta">${charLabelHtml(run.char)}<span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>${result}` +
     `<span class="opb-date">${date}</span>${run.mp ? `<span class="opb-mp">${OP_BOARD_TEXT.multiplayer}</span>` : ""}<span class="opb-pill">${runReadingHtml(run)}</span></div>
     ${keys.names.length ? `<div class="opb-syn">${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
     <div class="opb-cards">${keys.cards.map(opBoardCardHtml).join("")}</div>
@@ -74,8 +96,7 @@ function opBoardTileHtml(run) {
 function renderOpBoard(runs) {
   const box = document.getElementById("op-board");
   if (!box) return;
-  opBoardState.runs = runs.filter(run => run.mode !== "dread" && runReadingOf(run)?.op)
-    .sort((a, b) => b.ts - a.ts);
+  opBoardState.runs = runs.filter(run => run.mode !== "dread" && runReadingOf(run)?.op);
   paintOpBoard();
 }
 
@@ -86,21 +107,38 @@ function paintOpBoard() {
   box.hidden = !byChar.size;
   if (!byChar.size) { box.innerHTML = ""; return; }
   const chars = [...byChar.keys()].sort((a, b) => byChar.get(b).length - byChar.get(a).length);
-  if (!byChar.has(opBoardState.char)) { opBoardState.char = chars[0]; opBoardState.all = false; }
-  const shown = byChar.get(opBoardState.char);
-  const tiles = opBoardState.all ? shown : shown.slice(0, OP_BOARD_FIRST);
+  if (opBoardState.char !== "all" && !byChar.has(opBoardState.char)) opBoardState.char = "all";
+  const shown = [...(opBoardState.char === "all" ? opBoardState.runs : byChar.get(opBoardState.char))]
+    .sort(OP_BOARD_SORTS[opBoardState.sort]);
+  const size = opBoardPageSize(), pages = Math.ceil(shown.length / size);
+  opBoardState.page = Math.min(opBoardState.page, pages - 1);
+  const page = opBoardState.page;
+  const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === opBoardState.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${n}</span></button>`;
+  const step = (text, to) => `<button type="button" class="opb-step" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
+  const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">\u2026</span>`
+    : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
   box.innerHTML = `<h3>${OP_BOARD_TEXT.heading}</h3>
-    <div class="opb-tabs" role="tablist">${chars.map(char => `<button type="button" role="tab" class="opb-tab" aria-selected="${char === opBoardState.char}" data-char="${escapeHtml(char)}" style="--char-color:${charColor(char)}">${charLabelHtml(char)}<span class="opb-count">${byChar.get(char).length}</span></button>`).join("")}</div>
-    <div class="opb-grid">${tiles.map(opBoardTileHtml).join("")}</div>
-    ${shown.length > OP_BOARD_FIRST ? `<button type="button" class="toggle-btn opb-more" aria-expanded="${opBoardState.all}">${opBoardState.all ? OP_BOARD_TEXT.showLess : OP_BOARD_TEXT.showAll}</button>` : ""}`;
+    <div class="opb-bar"><div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, opBoardState.runs.length, "")}${chars.map(char => tab(char, charLabelHtml(char), byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>
+    <select class="opb-sort" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension }).map(([k, l]) => `<option value="${k}"${k === opBoardState.sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>
+    <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map(opBoardTileHtml).join("")}</div>
+    ${pages > 1 ? `<div class="opb-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
 }
 
 document.getElementById("op-board")?.addEventListener("click", e => {
   const tab = e.target.closest(".opb-tab");
-  if (tab) { opBoardState.char = tab.dataset.char; opBoardState.all = false; paintOpBoard(); return; }
-  if (e.target.closest(".opb-more")) { opBoardState.all = !opBoardState.all; paintOpBoard(); return; }
+  if (tab) { opBoardState.char = tab.dataset.char; opBoardState.page = 0; paintOpBoard(); return; }
+  const go = e.target.closest("[data-page]");
+  if (go && !go.disabled) {
+    opBoardState.page = +go.dataset.page; paintOpBoard();
+    const box = document.getElementById("op-board");
+    if (box.getBoundingClientRect().top < 0) box.scrollIntoView({ block: "start" });
+    return;
+  }
   const tile = e.target.closest(".opb-tile");
   if (tile) jumpToRun(+tile.dataset.ts);
+});
+document.getElementById("op-board")?.addEventListener("change", e => {
+  if (e.target.closest(".opb-sort")) { opBoardState.sort = e.target.value; opBoardState.page = 0; paintOpBoard(); }
 });
 document.getElementById("op-board")?.addEventListener("keydown", e => {
   const tile = e.target.closest?.(".opb-tile");
