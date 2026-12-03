@@ -246,6 +246,9 @@
   // on every page, and the root page can open on the stats instead of on a panel
   // of intro copy.
   const FINDER_LIMIT = 50;
+  // Search ignores case and accents (the bar's search and the Players page).
+  const fold = t => String(t).toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
+  const DAY = 86400;  // seconds; an empty search lists the players who uploaded within one
 
   // "updated" is epoch seconds, stamped by the ingest Lambda when it takes an
   // upload (infra/lambda/ingest/handler.py), so it dates the upload, not the
@@ -316,14 +319,16 @@
       input.placeholder = "No players yet";
       return players;
     }
-    // Most recently active first. Search ignores case and accents.
+    // Most recently active first.
     players.sort((a, b) => (b.updated || 0) - (a.updated || 0));
-    const fold = t => String(t).toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
 
     const render = () => {
       const q = fold(input.value.trim());
       const qSlug = q.replace(/[^a-z0-9]/g, "");
-      const hits = !q ? players : players.filter(p => fold(p.name).includes(q) || (qSlug && p.slug.includes(qSlug)));
+      // Nothing typed: only whoever uploaded in the last day. Typed: everyone.
+      const since = Date.now() / 1000 - DAY;
+      const hits = !q ? players.filter(p => (p.updated || 0) >= since)
+        : players.filter(p => fold(p.name).includes(q) || (qSlug && p.slug.includes(qSlug)));
       list.textContent = "";
       for (const p of hits.slice(0, FINDER_LIMIT)) {
         const runs = `${p.runs} run${p.runs === 1 ? "" : "s"}`;
@@ -335,14 +340,183 @@
           ]),
         ]));
       }
-      count.textContent = !hits.length ? "No players match."
-        : hits.length > FINDER_LIMIT ? `Showing ${FINDER_LIMIT} of ${hits.length} players — keep typing to narrow it down.`
-        : q ? `${hits.length} player${hits.length === 1 ? "" : "s"} match.`
-        : `${hits.length} player${hits.length === 1 ? "" : "s"}, most recently updated first.`;
+      count.textContent = q && !hits.length ? "No players match." : "";
+      list.append(el("li", { className: "finder-all" }, [el("a", { href: "/players", textContent: "All players →" })]));
     };
     input.addEventListener("input", render);
     render();
     return players;
+  }
+
+  // ---- Players roster (/players) ---------------------------------------------
+  //
+  // MOCK: the browser fetches every player's month files and counts them here.
+  // rosterEntry() is the one place the numbers are worked out, from a run list
+  // and a reader for a run's rating, returning plain numbers, so it can move
+  // server-side (next to the index) without the page changing.
+  const ROSTER_WEEK = 7 * 86400;
+
+  function rosterEntry(runs, readingOf, now = Date.now() / 1000) {
+    const out = { runs: runs.length, wins: 0, multi: 0, op: 0, help: 0,
+                  chars: {}, bestAsc: {}, topAsc: null, topChar: null, lastOp: 0 };
+    for (const run of runs) {
+      const dread = run.mode === "dread";
+      out.chars[run.char] = (out.chars[run.char] || 0) + 1;
+      if (run.won) out.wins++;
+      if (run.mp) out.multi++;
+      out.help += (run.help || []).length;
+      if (dread) continue;  // Dread gets no rating and counts for no ascension
+      if (run.won && !(out.bestAsc[run.char] >= run.asc)) out.bestAsc[run.char] = run.asc;
+      if (run.won && (out.topAsc === null || run.asc > out.topAsc)) { out.topAsc = run.asc; out.topChar = run.char; }
+      const reading = readingOf(run);
+      if (reading && reading.op) { out.op++; out.lastOp = Math.max(out.lastOp, run.ts || 0); }
+    }
+    out.opThisWeek = out.lastOp > 0 && now - out.lastOp <= ROSTER_WEEK;
+    return out;
+  }
+
+  // The profile app (/app.js) is what knows how to rate a run, and it only
+  // starts on a profile page. For the mock, one profile loads in a hidden frame
+  // and its runReadingOf / keepBarsHtml do the work, so the ratings are the
+  // profile pages' own.
+  // The fight benchmark the profile page reads (loadFightBenchmark) is put into
+  // the frame's DATA, whichever host this is, since the ratings need it.
+  function loadRater(slug, benchmark) {
+    return new Promise((resolve, reject) => {
+      const frame = el("iframe", { src: `/u/${slug}`, hidden: true, tabIndex: -1 });
+      frame.setAttribute("aria-hidden", "true");
+      document.body.append(frame);
+      const started = Date.now();
+      const tick = setInterval(() => {
+        let w = null;
+        try { w = frame.contentWindow; } catch (e) { /* not ready */ }
+        if (w && w.eval && w.DATA) {
+          try {
+            if (benchmark) w.DATA.fightDemand = benchmark;
+            const readingOf = w.eval("runReadingOf"), bars = w.eval("keepBarsHtml");
+            clearInterval(tick);
+            resolve({ readingOf, bars });
+            return;
+          } catch (e) { /* the script is still loading */ }
+        }
+        if (Date.now() - started > 60000) { clearInterval(tick); reject(new Error("no rater")); }
+      }, 100);
+    });
+  }
+
+  // The same month list a profile uses: /users/<slug>.json.gz names the months,
+  // /users/<slug>/<month>.json.gz holds each month's runs.
+  async function loadPlayerRuns(slug) {
+    try {
+      const resp = await fetch(`/users/${slug}.json.gz`, { cache: "no-cache" });
+      if (!resp.ok) return [];
+      const doc = await resp.json();
+      if (!doc.months) return doc.runs || [];
+      const parts = await Promise.all(Object.keys(doc.months).sort().map(async m => {
+        const r = await fetch(`/users/${slug}/${m}.json.gz`);
+        return r.ok ? ((await r.json()).runs || []) : [];
+      }));
+      return parts.flat();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function placeRoster(host) {
+    if (!host) return;
+    const [index, catalog] = await Promise.all([
+      loadIndex(),
+      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+    ]);
+    const players = (index && index.players) || [];
+    if (!players.length) return;
+    const started = performance.now();
+    const biggest = players.reduce((a, b) => ((b.runs || 0) > (a.runs || 0) ? b : a));
+    const benchmark = await fetch("/users/_fight-demand.json.gz", { cache: "no-cache" })
+      .then(r => (r.ok ? r.json() : null)).catch(() => null);
+    const rater = await loadRater(biggest.slug, benchmark && benchmark.cuts ? benchmark : null).catch(() => null);
+    const readingOf = rater ? rater.readingOf : () => null;
+    const bars = rater ? rater.bars : () => "";
+    const charIcons = catalog.charIcons || {};
+    const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
+    const charKey = c => stripPrefix(c || "", "CHARACTER.").toUpperCase();
+
+    const entries = await Promise.all(players.map(async p => {
+      const e = rosterEntry(await loadPlayerRuns(p.slug), readingOf);
+      return Object.assign(e, { slug: p.slug, name: p.name, updated: p.updated || 0 });
+    }));
+    window.rosterTiming = { ms: Math.round(performance.now() - started), players: entries.length };
+
+    const cardFor = e => {
+      const played = Object.keys(e.chars).sort((a, b) => e.chars[b] - e.chars[a]);
+      const cleared = Object.keys(e.bestAsc).sort((a, b) => e.bestAsc[b] - e.bestAsc[a])
+        .map(c => `${charName(c)} A${e.bestAsc[c]}`).join(" · ");
+      const highlight = e.topAsc !== null ? `Cleared A${e.topAsc} with ${charName(e.topChar)}`
+        : e.opThisWeek ? "OP run this week" : "";
+      const stat = (label, value) => el("span", { className: "rs-stat" }, [
+        el("span", { className: "rs-label", textContent: label }), el("b", { textContent: String(value) })]);
+      const op = el("span", { className: "rs-stat" });
+      op.innerHTML = `<span class="rs-label">OP</span>${bars("op", 4, "OP")}<b>${e.op}</b>`;
+      const stats = el("div", { className: "rs-stats" }, [stat("Wins", e.wins), stat("Multi", e.multi), op]);
+      if (e.help > 0) stats.append(el("span", { className: "rs-stat rs-help" }, [`Helper ×${e.help}`]));
+      return el("a", { className: "roster-card", href: `/u/${e.slug}` }, [
+        el("div", { className: "rs-head" }, [
+          el("span", { className: "rs-name", textContent: e.name }),
+          el("span", { className: "rs-chars" }, played.map(c => {
+            const icon = (charIcons[charKey(c)] || {}).icon;
+            return icon ? el("img", { src: icon, alt: charName(c), title: charName(c) }) : "";
+          }).filter(Boolean)),
+        ]),
+        ...(cleared ? [el("div", { className: "rs-cleared", textContent: cleared })] : []),
+        stats,
+        ...(highlight ? [el("div", { className: "rs-highlight", textContent: highlight })] : []),
+        el("div", { className: "rs-when", textContent: e.updated ? whenLabel(e.updated, true) : "" }),
+      ]);
+    };
+
+    const input = el("input", { type: "search", className: "finder-input", placeholder: "Search players",
+                               autocomplete: "off", spellcheck: false });
+    input.setAttribute("aria-label", "Search players");
+    const sort = el("select", { className: "roster-sort" }, [
+      el("option", { value: "recent", textContent: "Recent" }),
+      el("option", { value: "name", textContent: "Name" }),
+      el("option", { value: "runs", textContent: "Most runs" }),
+    ]);
+    sort.setAttribute("aria-label", "Sort");
+    const chars = [...new Set(entries.flatMap(e => Object.keys(e.chars)))].sort();
+    let char = null;
+    const chips = el("div", { className: "roster-chips" });
+    const chipFor = c => {
+      const icon = (charIcons[charKey(c)] || {}).icon;
+      const b = el("button", { type: "button", className: "roster-chip" }, [
+        ...(icon ? [el("img", { src: icon, alt: "" })] : []), charName(c)]);
+      b.setAttribute("aria-pressed", "false");
+      b.addEventListener("click", () => {
+        char = char === c ? null : c;
+        chips.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b && char !== null)));
+        render();
+      });
+      return b;
+    };
+    chars.forEach(c => chips.append(chipFor(c)));
+    const grid = el("div", { className: "roster-grid" });
+    const cards = new Map(entries.map(e => [e, cardFor(e)]));
+    const render = () => {
+      const q = fold(input.value.trim());
+      const qSlug = q.replace(/[^a-z0-9]/g, "");
+      const hits = entries.filter(e => (!q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug)))
+        && (!char || e.chars[char]));
+      const by = { recent: (a, b) => b.updated - a.updated, runs: (a, b) => b.runs - a.runs,
+                   name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) }[sort.value];
+      hits.sort(by);
+      grid.textContent = "";
+      hits.forEach(e => grid.append(cards.get(e)));
+    };
+    input.addEventListener("input", render);
+    sort.addEventListener("change", render);
+    host.textContent = "";
+    host.append(el("div", { className: "roster-controls" }, [input, sort]), chips, grid);
+    render();
   }
 
   // ---- The root page: the hero, then the stats -------------------------------
@@ -848,6 +1022,8 @@
     if (window.placeUploadPanel) window.placeUploadPanel();
     // What's new: reactions, requests, and the post a /whats-new/<id> link names (site/whats-new.js).
     if (name === "whats-new" && window.placeWhatsNew) window.placeWhatsNew(section, postId);
+    // Players: the roster of every profile (mock; see placeRoster).
+    if (name === "players") placeRoster(section.querySelector("#players-roster"));
     // Feedback: the board of every note (site/feedback.js).
     if (name === "feedback" && window.placeFeedbackBoard) window.placeFeedbackBoard(section.querySelector("#feedback-board"));
   }
