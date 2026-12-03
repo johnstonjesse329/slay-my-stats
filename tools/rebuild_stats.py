@@ -10,6 +10,9 @@ figure is added to the stats, a profile is removed, or a best-effort update
 was missed (the card and relic picks behind the Cards page's All players
 favorites were such a new figure). Run it by hand; nothing schedules it.
 
+Normally this runs in AWS: tools/rebuild.py --env gamma|prod --stats-only. This
+script is the offline fallback, and the way to recount local_data/.
+
 Usage:
     python tools/rebuild_stats.py
         Recount local_data/ (the dev server's store).
@@ -21,7 +24,6 @@ Usage:
 """
 
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -37,45 +39,10 @@ def main():
     args = sys.argv[1:]
     bucket = args[args.index("--bucket") + 1] if "--bucket" in args else None
     store = handler.S3Store(bucket) if bucket else handler.DirStore(_DATA_DIR)
-
-    current = store.get(handler.STATS_KEY)
-    current_acts = store.get(handler.ACTS_KEY)
-    players, _ = handler._read_index(store)
-    total = handler.empty_stats()
     workers = max(1, int(args[args.index("--workers") + 1]) if "--workers" in args else DEFAULT_WORKERS)
-
-    def read(p):
-        """Everything one player adds to the total, read and tallied off the main thread
-        and merged in player order below, so the result matches a one-at-a-time recount."""
-        got = store.get(handler.blob_key(p["slug"]))
-        if got is None:
-            return None
-        tallies, seeded, count = [], [], 0
-        for _, runs in handler.stored_months(store, p["slug"], handler._unpack(got[0])):
-            tallies.append(handler.tally(runs, p["slug"]))
-            seeded += handler.seed_entries(runs)
-            count += len(runs)
-        old = store.get(handler.seeds_key(p["slug"]))
-        store.put(handler.seeds_key(p["slug"]), handler._pack({"v": 1, "runs": seeded}), {}, old[2] if old else None)
-        return tallies, count, len(seeded)
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for done, (p, result) in enumerate(zip(players, pool.map(read, players)), 1):
-            if result is None:
-                print(f"  [{done}/{len(players)}] {p['slug']}: listed but missing, skipped", flush=True)
-                continue
-            tallies, count, seeded = result
-            for t in tallies:
-                handler.merge_stats(total, t)
-            print(f"  [{done}/{len(players)}] {p['slug']}: {count} runs, {seeded} seeded", flush=True)
-
-    # Overwrites whatever is there. An upload landing mid-recount makes this
-    # write fail rather than lose its tally; run it again.
-    acts = handler.split_acts(total)  # the per-act picks are their own file (the home page doesn't fetch them)
-    store.put(handler.STATS_KEY, handler._pack(total), {}, current[2] if current else None)
-    store.put(handler.ACTS_KEY, handler._pack(acts), {}, current_acts[2] if current_acts else None)
-    print(f"{len(players)} players, {total['allRuns']} runs ({total['solo']['runs']} solo, "
-          f"{total['multi']['runs']} multiplayer) -> {handler.STATS_KEY}, {handler.ACTS_KEY}")
+    r = handler.recount_stats(store, workers, report=lambda line: print(line, flush=True))
+    print(f"{r['players']} players, {r['allRuns']} runs ({r['solo']} solo, "
+          f"{r['multi']} multiplayer) -> {handler.STATS_KEY}, {handler.ACTS_KEY}")
 
 
 if __name__ == "__main__":
