@@ -62,7 +62,8 @@ HOME_INTRO = _HERE / "site" / "home-intro.html"
 # (dashboard.css asks for the fonts there; site/home-intro.html and the link
 # preview tags for the images). site/fonts/OFL.txt is Kreon's licence.
 SITE_FILES = (_HERE / "site" / "fonts" / "kreon-400.woff2", _HERE / "site" / "fonts" / "kreon-700.woff2",
-              _HERE / "site" / "home-preview.webp", _HERE / "site" / "og-preview.png")
+              _HERE / "site" / "home-preview.webp", _HERE / "site" / "og-preview.png",
+              _HERE / "site" / "advice_help.png")
 POST_SCREENSHOTS = _HERE / "site" / "whats-new" / "screenshots"
 SITE_URL = "https://slay-my-stats.com"
 SITE_DESCRIPTION = ("Slay your stats by uploading and reviewing your run history "
