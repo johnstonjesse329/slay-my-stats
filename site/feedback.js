@@ -898,7 +898,8 @@
     // Needs info replaces Open in the status column.
     summary.append(waiting?add('pill waiting',TEXT.needsInfo):add('pill '+stateOf(note),note.resolved?(OUTCOMES[note.outcome]||'Resolved'):note.backlog?'Backlog':'Open'));
     summary.append(note.category?add('pill kind cat-'+note.category,KINDS[note.category]||note.category):gap());
-    const who=add('note-who'+(nameOf(note)?'':' bare'),author(note)),dev=nameTag(note,who);
+    const who=add('note-who'+(nameOf(note)?'':' bare'),author(note));setWho(who,note);
+    const dev=nameTag(note,who);
     const cell=document.createElement('span');cell.className='row-text-cell';
     if(note.unread) cell.append(add('pill new',TEXT.isNew));
     cell.append(text);
