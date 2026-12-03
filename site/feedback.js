@@ -461,6 +461,16 @@
     if (name) names.set(id, name);
     return names.get(id) || '';
   };
+  // A name that links to the author's profile when they have a published one; else plain text.
+  const setWho = (el, note) => {
+    el.textContent = '';
+    const page = note.author_page;
+    if (typeof page === 'string' && /^\/u\/[^\/\?#]+$/.test(page)) {
+      const link = document.createElement('a');
+      link.href = page; link.textContent = author(note); link.className = 'note-who-link';
+      el.append(link);
+    } else el.textContent = author(note);
+  };
   const author = (note, field = 'author') => nameOf(note, field) || 'Steam …' + String(note[field]).slice(-4);
   const OUTCOMES = {done:'Done',declined:'Declined',duplicate:'Duplicate'};
   const editDrafts = new Map();
@@ -557,7 +567,7 @@
     comment.className='note-comment';comment.textContent=note.comment;
     pill.className='pill '+stateOf(note);pill.textContent=note.resolved?(OUTCOMES[note.outcome]||'Resolved'):note.backlog?'Backlog':'Open';
     time.textContent=when(note.created);
-    who.textContent=author(note);who.className='note-who'+(nameOf(note)?'':' bare');if(/^\d+$/.test(String(note.author)))who.title=String(note.author);
+    setWho(who,note);who.className='note-who'+(nameOf(note)?'':' bare');if(/^\d+$/.test(String(note.author)))who.title=String(note.author);
     head.className='note-head';
     // +1: one per person, tapped again to take back. The count is everyone who has agreed.
     // A note from another environment is shown read-only: its +1 and actions belong there.
@@ -776,7 +786,7 @@
     const row = document.createElement('div'), head = document.createElement('p'), who = document.createElement('span'),
       time = document.createElement('time'), text = document.createElement('p');
     row.className = 'reply' + (reply.hidden ? ' reply-hidden' : '');row.dataset.id = reply.id;
-    head.className = 'note-head';who.className = 'note-who' + (nameOf(reply) ? '' : ' bare');who.textContent = author(reply);
+    head.className = 'note-head';who.className = 'note-who' + (nameOf(reply) ? '' : ' bare');setWho(who, reply);
     time.textContent = when(reply.created);
     const dev = nameTag(reply, who);
     head.append(who, ...(dev ? [dev] : []), time);

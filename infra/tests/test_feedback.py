@@ -94,6 +94,9 @@ class FeedbackTest(unittest.TestCase):
         names = patch.object(feedback, '_steam_name', return_value=None)
         names.start()
         self.addCleanup(names.stop)
+        slugs = patch.object(feedback, '_profile_slug', return_value=None)
+        slugs.start()
+        self.addCleanup(slugs.stop)
 
     # --- helpers -------------------------------------------------------------------------
 
@@ -187,6 +190,18 @@ class FeedbackTest(unittest.TestCase):
             note = self.note({'comment': 'Hi', 'path': '/', 'url': 'https://gamma.test/', 'target': {}})
         self.assertEqual(note['author_name'], 'Jess')
         self.assertNotIn('author_name', json.loads(self.stored(note['id'])['body']['S']))
+
+    def test_author_page_only_for_a_published_profile_and_never_the_id(self):
+        nid = self.put(1)
+        with patch.object(feedback, '_profile_slug', side_effect=lambda steam: 'jess' if steam == ADMIN else None):
+            _, data = self.call(None, query='scope=site&status=all', steam=ADMIN)
+            self.assertEqual([n.get('author_page') for n in data['notes'] if n['id'] == nid], ['/u/jess'])
+            _, data = self.call(None, query='scope=site&status=all', steam=OTHER)
+            mine = [n for n in data['notes'] if n['id'] == nid][0]
+            self.assertEqual(mine['author_page'], '/u/jess')
+            self.assertNotIn(ADMIN, json.dumps(data))
+        _, data = self.call(None, query='scope=site&status=all', steam=OTHER)
+        self.assertNotIn('author_page', [n for n in data['notes'] if n['id'] == nid][0])
 
     def test_category_is_kept_and_checked(self):
         body = {'comment': 'x', 'path': '/'}
