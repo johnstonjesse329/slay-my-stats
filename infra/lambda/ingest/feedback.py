@@ -151,6 +151,26 @@ def _steam_name(steam):
     return name
 
 
+_SLUGS = {}          # steam id -> (looked up at, slug or None); warm Lambdas reuse it
+
+
+def _profile_slug(steam):
+    """The slug of a player's published profile, or None (no profile, or the store could not be read)."""
+    cached = _SLUGS.get(steam)
+    if cached and time.time() - cached[0] < NAME_TTL:
+        return cached[1]
+    try:
+        import handler
+        store = handler._get_store()
+        player = store.get(handler.id_key(steam))
+        slug = player and handler._unpack(player[0]).get("slug")
+        slug = slug if slug and store.get(handler.blob_key(slug)) else None
+    except Exception:
+        return None
+    _SLUGS[steam] = (time.time(), slug)
+    return slug
+
+
 def _named(note):
     """The note as sent to the page: who wrote and who resolved it, by Steam name. Names are looked
     up per response, never stored on the note, so a rename shows up and nothing extra is kept."""
@@ -159,6 +179,9 @@ def _named(note):
         name = note.get(field) and _steam_name(str(note[field]))
         if name:
             out[field + "_name"] = name
+    slug = note.get("author") and _profile_slug(str(note["author"]))
+    if slug:  # a site path, never the Steam ID, so it survives `_masked` for every reader
+        out["author_page"] = "/u/" + urllib.parse.quote(slug, safe="")
     return out
 
 
