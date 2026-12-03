@@ -11,11 +11,13 @@ adds and overwrites, never deletes: gamma's own test data stays. Prod's player
 list replaces gamma's, though, so players with only a gamma profile are put
 back on it afterwards. Prod's stats don't count those players' runs.
 
---rebuild then re-parses every profile with this checkout's parser and ingest
-handler, to check a parser or handler change against real data: run it from
-the worktree holding that code. Profiles are rebuilt twice: co-op links work
-out each pair of players' clock gap from the games already linked, so the
-second pass links what the first couldn't.
+--rebuild then re-parses every profile with the parser and ingest handler
+deployed on gamma (tools/rebuild.py --env gamma: the rebuild Lambda, which runs
+next to the data), so deploy the change under test first. Profiles are rebuilt
+twice: co-op links work out each pair of players' clock gap from the games
+already linked, so the second pass links what the first couldn't. --local runs
+this checkout's code from here instead (tools/rebuild_profiles.py and
+rebuild_stats.py), slower, for a change that isn't deployed.
 
 Usage:
     python tools/seed_gamma.py
@@ -24,6 +26,8 @@ Usage:
         Copy, then rebuild every profile (two passes) and recount the stats.
     python tools/seed_gamma.py --no-copy
         Rebuild and recount only (after a parser or handler change).
+    python tools/seed_gamma.py --rebuild --local
+        As --rebuild, but with this checkout's code run from here.
     python tools/seed_gamma.py --dry-run
         List what the copy would do; nothing is written.
 
@@ -87,10 +91,13 @@ def main():
     if not ("--rebuild" in args or "--no-copy" in args):
         print(f"Done: {GAMMA} seeded from {PROD}.")
         return
-    profiles = [sys.executable, "tools/rebuild_profiles.py", "--all", "--bucket", GAMMA]
-    _run(profiles)
-    _run(profiles)
-    _run([sys.executable, "tools/rebuild_stats.py", "--bucket", GAMMA])
+    if "--local" in args:
+        profiles = [sys.executable, "tools/rebuild_profiles.py", "--all", "--bucket", GAMMA]
+        _run(profiles)
+        _run(profiles)
+        _run([sys.executable, "tools/rebuild_stats.py", "--bucket", GAMMA])
+    else:
+        _run([sys.executable, "tools/rebuild.py", "--env", "gamma"])
     print(f"Done: {GAMMA} seeded from {PROD} and rebuilt.")
 
 

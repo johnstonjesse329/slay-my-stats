@@ -1,0 +1,87 @@
+"""
+tools/rebuild.py — Rebuild profiles and recount the site stats inside AWS.
+
+Runs the stage's rebuild Lambda (RebuildFunction), which re-parses each player's
+raw uploads through worker Lambdas next to the data, twice (the second pass links
+the co-op runs the first couldn't), then recounts users/_stats.json.gz and every
+seed index. The biggest profile took 28 s from a laptop, mostly S3 round trips;
+there it is a fraction of that. Waits for the result and prints it.
+
+Usage:
+    python tools/rebuild.py --env gamma
+        Rebuild every profile (two passes) and recount the stats.
+    python tools/rebuild.py --env prod --steam-id 76561198000000001
+        Rebuild only that player (repeat the flag for more), then recount.
+    python tools/rebuild.py --env gamma --stats-only
+        Only recount the stats.
+
+    --passes <n>         Rebuild passes (default 2).
+    --dry-run            Report what would change without writing (no recount).
+
+Uses the active AWS profile ($env:AWS_PROFILE). It needs lambda:InvokeFunction on
+the coordinator, which the owner-managed profile has. The offline fallbacks are
+tools/rebuild_profiles.py and tools/rebuild_stats.py.
+"""
+
+import argparse
+import json
+import os
+import sys
+
+STACKS = {"prod": "SlayMyStatsStack", "gamma": "SlayMyStatsGammaStack"}
+REGION = "us-west-2"
+
+
+def function_name(session, stack: str) -> str:
+    """The coordinator's name, from the stack's RebuildFunctionName output."""
+    cfn = session.client("cloudformation")
+    outputs = cfn.describe_stacks(StackName=stack)["Stacks"][0].get("Outputs", [])
+    for o in outputs:
+        if o["OutputKey"] == "RebuildFunctionName":
+            return o["OutputValue"]
+    sys.exit(f"{stack} has no RebuildFunctionName output: deploy this change to it first.")
+
+
+def show(summary: dict) -> None:
+    for i, p in enumerate(summary.get("passes", []), 1):
+        print(f"Pass {i}: {p['rebuilt']} rebuilt, {len(p['failed'])} failed, "
+              f"{p['held']} held, {p['dropped']} dropped")
+        for f in p["failed"]:
+            print(f"  {f['slug']}: {f['message']}")
+    s = summary.get("stats")
+    if s:
+        print(f"Stats: {s['players']} players, {s['allRuns']} runs ({s['solo']} solo, {s['multi']} multiplayer)")
+    print(f"{summary.get('elapsedSeconds')} s")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Rebuild profiles and stats in AWS.")
+    p.add_argument("--env", choices=sorted(STACKS), required=True)
+    p.add_argument("--steam-id", action="append", default=[])
+    p.add_argument("--stats-only", action="store_true")
+    p.add_argument("--passes", type=int, default=2)
+    p.add_argument("--dry-run", action="store_true")
+    a = p.parse_args(argv)
+
+    import boto3
+    from botocore.config import Config
+    session = boto3.Session(profile_name=os.environ.get("AWS_PROFILE"), region_name=REGION)
+    name = function_name(session, STACKS[a.env])
+    event = {"passes": a.passes, "dryRun": a.dry_run}
+    if a.stats_only:
+        event["statsOnly"] = True
+    elif a.steam_id:
+        event["steamIds"] = a.steam_id
+    else:
+        event["all"] = True
+    print(f"Invoking {name} ({a.env}) with {json.dumps(event)}", flush=True)
+    client = session.client("lambda", config=Config(read_timeout=900, retries={"max_attempts": 1}))
+    resp = client.invoke(FunctionName=name, InvocationType="RequestResponse", Payload=json.dumps(event).encode())
+    out = json.loads(resp["Payload"].read() or b"null")
+    if resp.get("FunctionError"):
+        sys.exit(f"The rebuild failed: {(out or {}).get('errorMessage', out)}")
+    show(out)
+
+
+if __name__ == "__main__":
+    main()

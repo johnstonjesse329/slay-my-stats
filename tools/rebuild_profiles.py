@@ -10,6 +10,10 @@ before floor 3 are omitted from the rebuilt profiles, including legacy runs.
 
 Site-wide stats aren't touched: run tools/rebuild_stats.py afterwards.
 
+Against a live bucket, tools/rebuild.py (the rebuild Lambda, which runs next to
+the data) is the normal way. This script is the offline fallback, and the way
+to rebuild local_data/.
+
 Usage:
     python tools/rebuild_profiles.py --stale
         Rebuild the profiles an older parser built.
