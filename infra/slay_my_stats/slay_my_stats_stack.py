@@ -129,6 +129,7 @@ def _ingest_asset_hash() -> str:
     return h.hexdigest()
 
 
+PROD_DATA_BUCKET = "slay-my-stats-data"  # prod's data bucket, which gamma reads (ids/, users/) for prod notes
 STEAM_API_KEY_PARAM_NAME ="/slay-my-stats/steam-api-key"
 # Signs prod's sign-in cookies (session.py). A SecureString created once by hand, like the
 # Steam API key (README "Deploying"); replacing its value signs everyone out.
@@ -831,6 +832,7 @@ class SlayMyStatsStack(Stack):
                     "GAMMA_SESSION_SECRET": session_key,
                     "GAMMA_ORIGIN": f"https://{domain_name}",
                     "DATA_BUCKET": data_bucket.bucket_name,
+                    "PROD_DATA_BUCKET": PROD_DATA_BUCKET,
                     "STEAM_API_KEY_PARAM_NAME": STEAM_API_KEY_PARAM_NAME,
                     # Feedback: gamma writes gamma notes and reads prod's too; only the
                     # owner is an admin.
@@ -845,6 +847,17 @@ class SlayMyStatsStack(Stack):
             # Feedback shows authors and resolvers by Steam name, looked up with the Web API key
             # (Steam's public profile page is unreliable from AWS addresses).
             steam_api_key_param.grant_read(auth_fn)
+            # Notes link their author's profile page, found by reading ids/<steam> and the profile
+            # blob in the bucket of the note's own site (gamma's, or prod's for prod notes).
+            # Read-only and only those prefixes: no ListBucket, _uploads or raw/.
+            auth_fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["s3:GetObject"],
+                    resources=[f"arn:aws:s3:::{bucket}/{prefix}"
+                               for bucket in (data_bucket.bucket_name, PROD_DATA_BUCKET)
+                               for prefix in ("ids/*", "users/*")],
+                )
+            )
             auth_fn.add_to_role_policy(
                 iam.PolicyStatement(
                     actions=["kms:Decrypt"],
