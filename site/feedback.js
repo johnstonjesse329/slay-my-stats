@@ -461,6 +461,16 @@
     if (name) names.set(id, name);
     return names.get(id) || '';
   };
+  // A name that links to the author's profile when they have a published one; else plain text.
+  const setWho = (el, note) => {
+    el.textContent = '';
+    const page = note.author_page;
+    if (typeof page === 'string' && /^\/u\/[^\/\?#]+$/.test(page)) {
+      const link = document.createElement('a');
+      link.href = page; link.textContent = author(note); link.className = 'note-who-link';
+      el.append(link);
+    } else el.textContent = author(note);
+  };
   const author = (note, field = 'author') => nameOf(note, field) || 'Steam …' + String(note[field]).slice(-4);
   const OUTCOMES = {done:'Done',declined:'Declined',duplicate:'Duplicate'};
   const editDrafts = new Map();
@@ -557,7 +567,7 @@
     comment.className='note-comment';comment.textContent=note.comment;
     pill.className='pill '+stateOf(note);pill.textContent=note.resolved?(OUTCOMES[note.outcome]||'Resolved'):note.backlog?'Backlog':'Open';
     time.textContent=when(note.created);
-    who.textContent=author(note);who.className='note-who'+(nameOf(note)?'':' bare');if(/^\d+$/.test(String(note.author)))who.title=String(note.author);
+    setWho(who,note);who.className='note-who'+(nameOf(note)?'':' bare');if(/^\d+$/.test(String(note.author)))who.title=String(note.author);
     head.className='note-head';
     // +1: one per person, tapped again to take back. The count is everyone who has agreed.
     // A note from another environment is shown read-only: its +1 and actions belong there.
@@ -622,7 +632,7 @@
       for(const [value,label] of Object.entries(OUTCOMES)){const o=document.createElement('option');o.value=value;o.textContent=label;outcome.append(o);}
       outcome.setAttribute('aria-label','Outcome');
       text.maxLength=2000;text.setAttribute('aria-label','Close note');
-      commit.maxLength=40;commit.placeholder='Commit';commit.setAttribute('aria-label','Commit');
+      commit.maxLength=120;commit.placeholder='Commit URL';commit.setAttribute('aria-label','Commit URL');
       twin.maxLength=60;twin.placeholder='Duplicate of (note id)';twin.setAttribute('aria-label','Duplicate of');
       const fit=()=>{
         text.placeholder=outcome.value==='declined'?'Why not (required)':outcome.value==='done'?'What changed (required)':'Close note (optional)';
@@ -725,10 +735,13 @@
     const appendCommit = (line, commit) => {
       if (!commit) return;
       line.append(' · commit ');
-      if (/^[0-9a-f]{7,40}$/i.test(commit)) {
+      // New notes hold the full GitHub commit URL (site or mod repo); old ones a bare site-repo hash.
+      const parsed = /^https:\/\/github\.com\/johnstonjesse329\/(slay-my-stats(?:-mod)?)\/commit\/([0-9a-f]{7,40})$/i.exec(commit);
+      const bare = /^[0-9a-f]{7,40}$/i.test(commit);
+      if (parsed || bare) {
         const link = document.createElement('a');
-        link.href = 'https://github.com/johnstonjesse329/slay-my-stats/commit/' + commit;
-        link.textContent = commit;
+        link.href = parsed ? commit : 'https://github.com/johnstonjesse329/slay-my-stats/commit/' + commit;
+        link.textContent = parsed ? parsed[1] + '@' + parsed[2].slice(0, 7) : commit;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         line.append(link);
@@ -773,7 +786,7 @@
     const row = document.createElement('div'), head = document.createElement('p'), who = document.createElement('span'),
       time = document.createElement('time'), text = document.createElement('p');
     row.className = 'reply' + (reply.hidden ? ' reply-hidden' : '');row.dataset.id = reply.id;
-    head.className = 'note-head';who.className = 'note-who' + (nameOf(reply) ? '' : ' bare');who.textContent = author(reply);
+    head.className = 'note-head';who.className = 'note-who' + (nameOf(reply) ? '' : ' bare');setWho(who, reply);
     time.textContent = when(reply.created);
     const dev = nameTag(reply, who);
     head.append(who, ...(dev ? [dev] : []), time);

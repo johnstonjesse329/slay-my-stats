@@ -306,6 +306,9 @@ def report():
                 print(f"    plan: {e['plan']}")
 
 
+SITE_COMMIT_URL = "https://github.com/johnstonjesse329/slay-my-stats/commit/"
+
+
 def _commit_exists(sha):
     return subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"], cwd=ROOT,
                           capture_output=True).returncode == 0
@@ -323,7 +326,10 @@ def resolve(apply, tags=()):
         if _source(e) != ENV:
             print(f"{tag(e)} skipped: production feedback uses the production release workflow")
             continue
-        fields = {"outcome": outcome, "close_note": e["close_note"], "resolved_in": e["commit"],
+        commit = e["commit"]
+        if commit and feedback.COMMIT.fullmatch(commit.strip().lower()):  # batch entries hold a bare site-repo hash
+            commit = SITE_COMMIT_URL + commit.strip().lower()
+        fields = {"outcome": outcome, "close_note": e["close_note"], "resolved_in": commit,
                   "duplicate_of": e["duplicate_of"]}
         try:
             fields = feedback._outcome(fields)
@@ -333,8 +339,9 @@ def resolve(apply, tags=()):
         except ValueError:
             print(f"{tag(e)} skipped: invalid close fields")
             continue
-        if fields["resolved_in"] and not _commit_exists(fields["resolved_in"]):
-            print(f"{tag(e)} skipped: commit {fields['resolved_in']} is not in this repo")
+        sha = fields["resolved_in"].removeprefix(SITE_COMMIT_URL)  # mod-repo URLs stay as they are: no local check
+        if fields["resolved_in"].startswith(SITE_COMMIT_URL) and not _commit_exists(sha):
+            print(f"{tag(e)} skipped: commit {sha} is not in this repo")
             continue
         if fields["duplicate_of"] and fields["duplicate_of"] not in ids:
             print(f"{tag(e)} skipped: duplicate_of is not a Gamma note in this batch")

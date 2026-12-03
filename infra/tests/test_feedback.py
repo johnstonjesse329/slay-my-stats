@@ -27,6 +27,8 @@ import handler  # noqa: E402
 import session  # noqa: E402
 from slay_my_stats.feedback_stack import INDEXES, TABLE_NAME  # noqa: E402
 
+REAL_PROFILE_SLUG = feedback._profile_slug  # setUp stubs the module's; this one is the real lookup
+
 ADMIN, OTHER = '76561198000000001', '76561198000000002'
 
 
@@ -94,6 +96,9 @@ class FeedbackTest(unittest.TestCase):
         names = patch.object(feedback, '_steam_name', return_value=None)
         names.start()
         self.addCleanup(names.stop)
+        slugs = patch.object(feedback, '_profile_slug', return_value=None)
+        slugs.start()
+        self.addCleanup(slugs.stop)
 
     # --- helpers -------------------------------------------------------------------------
 
@@ -187,6 +192,50 @@ class FeedbackTest(unittest.TestCase):
             note = self.note({'comment': 'Hi', 'path': '/', 'url': 'https://gamma.test/', 'target': {}})
         self.assertEqual(note['author_name'], 'Jess')
         self.assertNotIn('author_name', json.loads(self.stored(note['id'])['body']['S']))
+
+    def test_author_page_only_for_a_published_profile_and_never_the_id(self):
+        nid = self.put(1)
+        with patch.object(feedback, '_profile_slug', side_effect=lambda steam, env=None: 'jess' if steam == ADMIN else None):
+            _, data = self.call(None, query='scope=site&status=all', steam=ADMIN)
+            self.assertEqual([n.get('author_page') for n in data['notes'] if n['id'] == nid], ['/u/jess'])
+            _, data = self.call(None, query='scope=site&status=all', steam=OTHER)
+            mine = [n for n in data['notes'] if n['id'] == nid][0]
+            self.assertEqual(mine['author_page'], '/u/jess')
+            self.assertNotIn(ADMIN, json.dumps(data))
+        _, data = self.call(None, query='scope=site&status=all', steam=OTHER)
+        self.assertNotIn('author_page', [n for n in data['notes'] if n['id'] == nid][0])
+
+    def test_profile_slug_reads_the_bucket_of_the_notes_env(self):
+        class Store:
+            def __init__(self, bucket):
+                self.bucket = bucket
+                opened.append(bucket)
+
+            def get(self, key):
+                return (b'x',)
+
+        opened = []
+        own = Store('gamma-bucket')
+        feedback._SLUGS.clear()
+        feedback._STORES.clear()
+        env = {'DATA_BUCKET': 'gamma-bucket', 'PROD_DATA_BUCKET': 'prod-bucket'}
+        with patch.dict(os.environ, env), patch.object(handler, '_get_store', return_value=own),\
+                patch.object(handler, 'S3Store', Store),\
+                patch.object(handler, '_unpack', side_effect=lambda raw: {'slug': 'jess'}):
+            self.assertEqual(REAL_PROFILE_SLUG('1', 'gamma'), 'jess')
+            self.assertEqual(opened, ['gamma-bucket'])  # gamma notes: the Lambda's own store
+            self.assertEqual(REAL_PROFILE_SLUG('1', 'prod'), 'jess')
+            self.assertEqual(opened, ['gamma-bucket', 'prod-bucket'])  # prod notes: the prod bucket
+            REAL_PROFILE_SLUG('1', 'prod')
+            self.assertEqual(len(opened), 2)  # cached per bucket, store reused
+            self.assertEqual(set(feedback._SLUGS), {('gamma-bucket', '1'), ('prod-bucket', '1')})
+        with patch.dict(os.environ, {'DATA_BUCKET': 'prod-bucket'}, clear=False):
+            os.environ.pop('PROD_DATA_BUCKET', None)
+            with patch.object(handler, '_get_store', return_value=own), \
+                    patch.object(handler, '_unpack', side_effect=lambda raw: {'slug': 'jess'}):
+                feedback._SLUGS.clear()
+                REAL_PROFILE_SLUG('2', 'prod')  # on prod itself, prod notes use DATA_BUCKET
+                self.assertEqual(list(feedback._SLUGS), [('prod-bucket', '2')])
 
     def test_category_is_kept_and_checked(self):
         body = {'comment': 'x', 'path': '/'}
@@ -360,19 +409,24 @@ class FeedbackTest(unittest.TestCase):
 
     def test_resolution_is_recorded_and_indexed(self):
         nid = self.put(1, category='bug')
-        status, note = self.resolve(nid, resolved=True, outcome='done', close_note=' Fixed the tip. ', resolved_in='ABC1234')
+        status, note = self.resolve(nid, resolved=True, outcome='done', close_note=' Fixed the tip. ', resolved_in='https://github.com/johnstonjesse329/slay-my-stats/commit/ABC1234')
         self.assertEqual(status, 200)
         self.assertEqual((note['resolved_by'], note['close_note'], note['resolved_in'], note['outcome']),
-                         (ADMIN, 'Fixed the tip.', 'abc1234', 'done'))
+                         (ADMIN, 'Fixed the tip.', 'https://github.com/johnstonjesse329/slay-my-stats/commit/abc1234', 'done'))
         self.assertIsInstance(note['resolved_at'], int)
         self.assertEqual(self.ids('scope=site&status=open'), [])
         self.assertEqual(self.ids('scope=site&status=resolved&category=bug'), [nid])
 
+    def test_mod_repo_commit_url_is_accepted(self):
+        url = 'https://github.com/johnstonjesse329/slay-my-stats-mod/commit/0E47AC3'
+        _, note = self.resolve(self.put(1), resolved=True, outcome='done', close_note='x', resolved_in=url)
+        self.assertEqual(note['resolved_in'], url.lower().replace('johnstonjesse329', 'johnstonjesse329'))
+
     def test_a_refused_resolve_says_what_is_missing(self):
         nid = self.put(1)
         cases = [
-            ({'outcome': 'done', 'resolved_in': 'abc1234'}, 'Done needs a note on what changed.'),
-            ({'outcome': 'done', 'close_note': 'x', 'resolved_in': 'not-a-hash'}, 'The commit should be a git hash'),
+            ({'outcome': 'done', 'resolved_in': 'https://github.com/johnstonjesse329/slay-my-stats/commit/abc1234'}, 'Done needs a note on what changed.'),
+            ({'outcome': 'done', 'close_note': 'x', 'resolved_in': 'not-a-hash'}, 'Paste the GitHub commit URL'),
             ({'outcome': 'declined'}, 'Declined needs a note saying why.'),
             ({'outcome': 'duplicate', 'duplicate_of': 'FB-3'}, 'Duplicate needs the id of the note it repeats.'),
             ({'outcome': 'shrug'}, 'That change could not be saved.'),
@@ -417,7 +471,7 @@ class FeedbackTest(unittest.TestCase):
 
     def test_reopen_keeps_the_resolution_in_history(self):
         nid = self.put(1)
-        self.resolve(nid, resolved=True, outcome='done', close_note='done', resolved_in='abc1234')
+        self.resolve(nid, resolved=True, outcome='done', close_note='done', resolved_in='https://github.com/johnstonjesse329/slay-my-stats-mod/commit/abc1234')
         _, reopened = self.resolve(nid, resolved=False)
         self.assertFalse(reopened['resolved'])
         self.assertNotIn('close_note', reopened)
@@ -467,7 +521,10 @@ class FeedbackTest(unittest.TestCase):
         for fields in ({'outcome': 'done', 'close_note': 'x', 'resolved_in': 'not a commit'},
                        {'outcome': 'declined', 'close_note': 'x' * 2001}, {'outcome': 'declined', 'close_note': 5},
                        {}, {'outcome': 'wontfix', 'close_note': 'x'},
-                       {'outcome': 'done', 'resolved_in': 'abc1234'},  # done without a commit is fine
+                       {'outcome': 'done', 'close_note': 'x', 'resolved_in': 'abc1234'},  # a bare hash is no longer accepted
+                       {'outcome': 'done', 'close_note': 'x', 'resolved_in': 'https://github.com/someone/slay-my-stats/commit/abc1234'},
+                       {'outcome': 'done', 'close_note': 'x', 'resolved_in': 'https://evil.example/johnstonjesse329/slay-my-stats/commit/abc1234'},
+                       {'outcome': 'done', 'resolved_in': 'https://github.com/johnstonjesse329/slay-my-stats/commit/abc1234'},  # done without a commit is fine
                        {'outcome': 'declined'}, {'outcome': 'declined', 'close_note': '  '},
                        {'outcome': 'duplicate'}, {'outcome': 'duplicate', 'duplicate_of': '../secret'}):
             self.assertEqual(self.resolve(nid, resolved=True, **fields)[0], 400, fields)

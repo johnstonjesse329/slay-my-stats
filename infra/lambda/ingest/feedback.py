@@ -34,6 +34,7 @@ import uuid
 PAGE_SIZE = 25
 READ_LIMIT = 400  # items one request may read for a page view, which filters what it reads
 COMMIT = re.compile(r"[0-9a-f]{7,40}")
+COMMIT_URL = re.compile(r"https://github\.com/johnstonjesse329/(slay-my-stats|slay-my-stats-mod)/commit/([0-9a-f]{7,40})")
 CATEGORIES = {"bug": "Bug", "feature": "Feature request", "improvement": "Improvement idea", "kudos": "Kudos"}
 NOTE_ID = re.compile(r"feedback/\d{10}-[a-f0-9]{32}\.json")
 OUTCOMES = ("done", "declined", "duplicate")
@@ -53,7 +54,7 @@ INDEXES = {"base": "sk", "ByState": "st", "ByStateCategory": "stcat", "ByCategor
 def _outcome(data):
     """The validated close fields of a resolve request; ValueError when they do not fit.
 
-    done needs a close note (the commit is optional), declined needs a close note saying why, and
+    done needs a close note (the commit, a GitHub commit URL of either repo, is optional), declined needs a close note saying why, and
     duplicate needs the id of the note it repeats. Every user can read these, so an
     unexplained decline is refused here rather than left to the person closing it.
     """
@@ -65,8 +66,11 @@ def _outcome(data):
             or not isinstance(duplicate_of, str)):
         raise ValueError()
     close_note = close_note.strip()
-    if commit and not COMMIT.fullmatch(commit):
-        raise Refused(400, "The commit should be a git hash (7 to 40 characters, 0-9 and a-f).")
+    if commit:
+        match = COMMIT_URL.fullmatch(commit)  # a URL is rendered as a link, so only our two repos pass
+        if not match:
+            raise Refused(400, "Paste the GitHub commit URL (github.com/johnstonjesse329/slay-my-stats or slay-my-stats-mod, /commit/<hash>).")
+        commit = "https://github.com/johnstonjesse329/%s/commit/%s" % match.groups()
     if outcome == "done" and not close_note:
         raise Refused(400, "Done needs a note on what changed.")
     if outcome == "declined" and not close_note:
@@ -147,14 +151,48 @@ def _steam_name(steam):
     return name
 
 
-def _named(note):
+_SLUGS = {}          # (bucket, steam id) -> (looked up at, slug or None); warm Lambdas reuse it
+_STORES = {}         # bucket -> S3Store
+
+
+def _profile_slug(steam, env=None):
+    """The slug of a player's published profile, or None (no profile, or the store could not be read).
+
+    Profiles live in the data bucket of the site the player uploaded to, so the note's `env`
+    picks the bucket: a prod note on gamma reads the prod bucket (PROD_DATA_BUCKET), anything
+    else this Lambda's own DATA_BUCKET. On gamma the auth function may only GetObject ids/* and users/*."""
+    own = os.environ.get("DATA_BUCKET")
+    bucket = os.environ.get("PROD_DATA_BUCKET") if env == "prod" and os.environ.get("PROD_DATA_BUCKET") else own
+    cached = _SLUGS.get((bucket, steam))
+    if cached and time.time() - cached[0] < NAME_TTL:
+        return cached[1]
+    try:
+        import handler
+        if bucket == own:
+            store = handler._get_store()
+        else:
+            store = _STORES.get(bucket) or _STORES.setdefault(bucket, handler.S3Store(bucket))
+        player = store.get(handler.id_key(steam))
+        slug = player and handler._unpack(player[0]).get("slug")
+        slug = slug if slug and store.get(handler.blob_key(slug)) else None
+    except Exception:
+        return None
+    _SLUGS[(bucket, steam)] = (time.time(), slug)
+    return slug
+
+
+def _named(note, env=None):
     """The note as sent to the page: who wrote and who resolved it, by Steam name. Names are looked
-    up per response, never stored on the note, so a rename shows up and nothing extra is kept."""
+    up per response, never stored on the note, so a rename shows up and nothing extra is kept.
+    `env` (default: the note's own) says whose bucket holds the author's profile."""
     out = dict(note)
     for field in ("author", "resolved_by"):
         name = note.get(field) and _steam_name(str(note[field]))
         if name:
             out[field + "_name"] = name
+    slug = note.get("author") and _profile_slug(str(note["author"]), env or note.get("env"))
+    if slug:  # a site path, never the Steam ID, so it survives `_masked` for every reader
+        out["author_page"] = "/u/" + urllib.parse.quote(slug, safe="")
     return out
 
 
@@ -908,7 +946,7 @@ def _get_view(db, table, readable, env, steam, event):
                 found = replies(db, table, e, params["id"])
                 mine = reported_by(db, table, e, steam, [r["id"] for r in found])
                 return {"notes": _with_votes(db, table, [_from_item(item)], steam), "next": None,
-                        "replies": [{**_named(r), **({"reported": True} if r["id"] in mine else {})}
+                        "replies": [{**_named(r, e), **({"reported": True} if r["id"] in mine else {})}
                                     for r in found]}
         return {"notes": [], "next": None, "replies": []}
     scope = params.get("scope", "site")
@@ -1008,7 +1046,7 @@ def _post(db, table, env, steam, admin, origin, event):
         return {"note": _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]}
     _throttle(db, table, env, steam, action == "create", action == "reply")
     if action == "report":
-        return {"reply": _named(report_reply(db, table, env, steam, reply_id))}
+        return {"reply": _named(report_reply(db, table, env, steam, reply_id), env)}
     out = {}
     if action == "create":
         _create(db, table, env, steam, note)
@@ -1016,7 +1054,7 @@ def _post(db, table, env, steam, admin, origin, event):
     elif action == "plus":
         _plus(db, table, env, note_id, steam, bool(data.get("on")))
     elif action == "reply":
-        out["reply"] = _named(add_reply(db, table, env, steam, note_id, comment))
+        out["reply"] = _named(add_reply(db, table, env, steam, note_id, comment), env)
     else:
         _change(db, table, env, note_id, steam, change, bump=action in ("resolve", "backlog"))
     out["note"] = _with_votes(db, table, [_from_item(_get(db, table, env, note_id))], steam)[0]
