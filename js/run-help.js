@@ -1,20 +1,21 @@
-// Suggestions asked for during a run: each card pick and map move where the player clicked the
-// mod's hot sauce bottle. The mod sends them with the run ("slay_my_stats_mod"."help") and the
+// Suggestions asked for during a run: each card pick, shop and map move where the player clicked the
+// mod's yellow question-mark button in the top bar. The mod sends them with the run ("slay_my_stats_mod"."help") and the
 // parser keeps them as run.help (run.py, _help_used): the floor, everything on offer with the mark
 // each option carried (green, yellow, red or none), what was taken, and whether that followed a
 // suggestion. Marks are drawn as colour (the site's --win, --warn, --loss), never worded.
 //
-// This is a count of help asked for, not a score. Card picks and map moves are tallied apart. A
+// This is a count of help asked for, not a score. Card (card rewards and choose-a-card events), Shop and Path are tallied apart. A
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no clicks.
 
 const HELP_STYLE = `
 .run-help { margin: 1.25rem 0; }
 .run-help h2 { margin: 0 0 0.75rem; }
-.run-help-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-bottom: 1rem; max-width: 34rem; }
+.run-help-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; margin-bottom: 1rem; max-width: 42rem; }
 .run-help-count { background: var(--panel-2); border: 1px solid var(--hairline); border-radius: 8px; padding: 0.7rem 0.9rem; }
 .run-help-count b { display: block; font-size: 1.9rem; line-height: 1.1; color: var(--gold); font-family: var(--font-head); }
 .run-help-count span, .run-help-count small { font-size: var(--fs-sm); color: var(--text-dim); }
 .run-help-count small { display: block; }
+.run-help-count img { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
 .run-help-scroll { overflow-x: auto; }
 .run-help-table { width: 100%; border-collapse: collapse; }
 .run-help-table th { text-align: left; font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600; padding: 0.3rem 0.4rem; }
@@ -34,10 +35,11 @@ const HELP_STYLE = `
 .run-help-none { color: var(--text-faint); font-style: italic; }
 `;
 
-const HELP_KINDS = [["card", "Card picks"], ["map", "Map moves"]];
+const HELP_KINDS = [[["card", "grid"], "Card"], [["shop"], "Shop"], [["map"], "Path"]];
+const HELP_FOR = { card: "Card", grid: "Card", shop: "Shop", map: "Path" };
 
-function helpTally(entries, kind) {
-  const rows = entries.filter(e => e.kind === kind);
+function helpTally(entries, kinds) {
+  const rows = entries.filter(e => kinds.includes(e.kind));
   const judged = rows.filter(e => e.followed != null);
   return { asked: rows.length, judged: judged.length, followed: judged.filter(e => e.followed).length };
 }
@@ -90,7 +92,7 @@ function helpRowHtml(run, entry) {
   const followed = entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
-  const forWhat = entry.kind === "card" ? "Card pick" : entry.kind === "map" ? "Map move" : "";
+  const forWhat = HELP_FOR[entry.kind] || "";
   return `<tr><td>Floor ${entry.floor}</td><td>${forWhat}</td>
     <td>${offer}</td><td>${taken}</td><td>${followed}</td></tr>`;
 }
@@ -99,7 +101,7 @@ function helpPanelHtml(run) {
   const entries = run.help;
   const counts = HELP_KINDS.map(([kind, label]) => {
     const t = helpTally(entries, kind);
-    return `<div class="run-help-count"><span>${label}</span><b>${t.asked}</b>
+    return `<div class="run-help-count"><span><img src="/advice_help.png" alt="">${label}</span><b>${t.asked}</b>
       <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small></div>`;
   }).join("");
   return `<section class="run-help chart-box" aria-label="Suggestions asked for">
