@@ -354,24 +354,23 @@
   // rosterEntry() is the one place the numbers are worked out, from a run list
   // and a reader for a run's rating, returning plain numbers, so it can move
   // server-side (next to the index) without the page changing.
-  const ROSTER_WEEK = 7 * 86400;
+  // The six characters, in the order every card shows them.
+  const ROSTER_CHARS = ["IRONCLAD", "SILENT", "DEFECT", "NECROBINDER", "REGENT", "FOOL"];
 
-  function rosterEntry(runs, readingOf, now = Date.now() / 1000) {
-    const out = { runs: runs.length, wins: 0, multi: 0, op: 0, help: 0,
-                  chars: {}, bestAsc: {}, topAsc: null, topChar: null, lastOp: 0 };
+  // Plain numbers from one player's runs: wins (all modes), OP runs, the newest
+  // run's start (ts), and per character the highest ascension won in standard
+  // mode (bestAsc) and whether a Dread run was won (dread). Dread gets no rating.
+  function rosterEntry(runs, readingOf) {
+    const out = { runs: runs.length, wins: 0, op: 0, newest: 0, bestAsc: {}, dread: {} };
     for (const run of runs) {
-      const dread = run.mode === "dread";
-      out.chars[run.char] = (out.chars[run.char] || 0) + 1;
+      out.newest = Math.max(out.newest, run.ts || 0);
       if (run.won) out.wins++;
-      if (run.mp) out.multi++;
-      out.help += (run.help || []).length;
-      if (dread) continue;  // Dread gets no rating and counts for no ascension
-      if (run.won && !(out.bestAsc[run.char] >= run.asc)) out.bestAsc[run.char] = run.asc;
-      if (run.won && (out.topAsc === null || run.asc > out.topAsc)) { out.topAsc = run.asc; out.topChar = run.char; }
+      if (run.won && run.mode === "dread") out.dread[run.char] = true;
+      if (run.mode === "dread") continue;
+      if (run.won && run.mode === "standard" && !(out.bestAsc[run.char] >= run.asc)) out.bestAsc[run.char] = run.asc;
       const reading = readingOf(run);
-      if (reading && reading.op) { out.op++; out.lastOp = Math.max(out.lastOp, run.ts || 0); }
+      if (reading && reading.op) out.op++;
     }
-    out.opThisWeek = out.lastOp > 0 && now - out.lastOp <= ROSTER_WEEK;
     return out;
   }
 
@@ -439,7 +438,6 @@
     const bars = rater ? rater.bars : () => "";
     const charIcons = catalog.charIcons || {};
     const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
-    const charKey = c => stripPrefix(c || "", "CHARACTER.").toUpperCase();
 
     const entries = await Promise.all(players.map(async p => {
       const e = rosterEntry(await loadPlayerRuns(p.slug), readingOf);
@@ -448,29 +446,26 @@
     window.rosterTiming = { ms: Math.round(performance.now() - started), players: entries.length };
 
     const cardFor = e => {
-      const played = Object.keys(e.chars).sort((a, b) => e.chars[b] - e.chars[a]);
-      const cleared = Object.keys(e.bestAsc).sort((a, b) => e.bestAsc[b] - e.bestAsc[a])
-        .map(c => `${charName(c)} A${e.bestAsc[c]}`).join(" · ");
-      const highlight = e.topAsc !== null ? `Cleared A${e.topAsc} with ${charName(e.topChar)}`
-        : e.opThisWeek ? "OP run this week" : "";
-      const stat = (label, value) => el("span", { className: "rs-stat" }, [
-        el("span", { className: "rs-label", textContent: label }), el("b", { textContent: String(value) })]);
-      const op = el("span", { className: "rs-stat" });
-      op.innerHTML = `<span class="rs-label">OP</span>${bars("op", 4, "OP")}<b>${e.op}</b>`;
-      const stats = el("div", { className: "rs-stats" }, [stat("Wins", e.wins), stat("Multi", e.multi), op]);
-      if (e.help > 0) stats.append(el("span", { className: "rs-stat rs-help" }, [`Helper ×${e.help}`]));
+      const cells = ROSTER_CHARS.map(c => {
+        const icon = (charIcons[c] || {}).icon;
+        const best = e.bestAsc[c];
+        const cell = el("span", { className: `rs-cell${best === undefined ? " none" : ""}`, title: charName(c) }, [
+          el("span", { className: "rs-portrait" }, [
+            ...(icon ? [el("img", { src: icon, alt: charName(c) })] : []),
+            ...(e.dread[c] ? [el("img", { className: "rs-dread", src: "/ui_icons/dread.png", alt: "Dread" })] : []),
+          ]),
+          el("span", { className: "rs-asc", textContent: best === undefined ? "–" : `A${best}` }),
+        ]);
+        return cell;
+      });
+      const op = el("div", { className: "rs-tile" });
+      op.innerHTML = `<span class="rs-big">${bars("op", 4, "OP")}<b>${e.op}</b></span><span class="rs-label">OP runs</span>`;
+      const wins = el("div", { className: "rs-tile" });
+      wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">Wins</span>`;
       return el("a", { className: "roster-card", href: `/u/${e.slug}` }, [
-        el("div", { className: "rs-head" }, [
-          el("span", { className: "rs-name", textContent: e.name }),
-          el("span", { className: "rs-chars" }, played.map(c => {
-            const icon = (charIcons[charKey(c)] || {}).icon;
-            return icon ? el("img", { src: icon, alt: charName(c), title: charName(c) }) : "";
-          }).filter(Boolean)),
-        ]),
-        ...(cleared ? [el("div", { className: "rs-cleared", textContent: cleared })] : []),
-        stats,
-        ...(highlight ? [el("div", { className: "rs-highlight", textContent: highlight })] : []),
-        el("div", { className: "rs-when", textContent: e.updated ? whenLabel(e.updated, true) : "" }),
+        el("div", { className: "rs-name", textContent: e.name }),
+        el("div", { className: "rs-strip" }, cells),
+        el("div", { className: "rs-tiles" }, [wins, op]),
       ]);
     };
 
@@ -480,33 +475,16 @@
     const sort = el("select", { className: "roster-sort" }, [
       el("option", { value: "recent", textContent: "Recent" }),
       el("option", { value: "name", textContent: "Name" }),
-      el("option", { value: "runs", textContent: "Most runs" }),
     ]);
     sort.setAttribute("aria-label", "Sort");
-    const chars = [...new Set(entries.flatMap(e => Object.keys(e.chars)))].sort();
-    let char = null;
-    const chips = el("div", { className: "roster-chips" });
-    const chipFor = c => {
-      const icon = (charIcons[charKey(c)] || {}).icon;
-      const b = el("button", { type: "button", className: "roster-chip" }, [
-        ...(icon ? [el("img", { src: icon, alt: "" })] : []), charName(c)]);
-      b.setAttribute("aria-pressed", "false");
-      b.addEventListener("click", () => {
-        char = char === c ? null : c;
-        chips.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b && char !== null)));
-        render();
-      });
-      return b;
-    };
-    chars.forEach(c => chips.append(chipFor(c)));
     const grid = el("div", { className: "roster-grid" });
     const cards = new Map(entries.map(e => [e, cardFor(e)]));
     const render = () => {
       const q = fold(input.value.trim());
       const qSlug = q.replace(/[^a-z0-9]/g, "");
-      const hits = entries.filter(e => (!q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug)))
-        && (!char || e.chars[char]));
-      const by = { recent: (a, b) => b.updated - a.updated, runs: (a, b) => b.runs - a.runs,
+      const hits = entries.filter(e => !q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug)));
+      // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
+      const by = { recent: (a, b) => b.newest - a.newest,
                    name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) }[sort.value];
       hits.sort(by);
       grid.textContent = "";
@@ -515,7 +493,7 @@
     input.addEventListener("input", render);
     sort.addEventListener("change", render);
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sort]), chips, grid);
+    host.append(el("div", { className: "roster-controls" }, [input, sort]), grid);
     render();
   }
 
