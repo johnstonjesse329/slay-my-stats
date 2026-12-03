@@ -1648,7 +1648,7 @@ def build_energy_icons(url_for=Path.as_uri) -> dict[str, str]:
 
 def build_stat_icons(url_for=Path.as_uri) -> dict[str, str]:
     """
-    Record name ("damage", "hit", "block") -> the game icon tools/bake_stat_icons.py
+    Record name ("damage", "block") -> the game icon tools/bake_stat_icons.py
     writes to ui_icons/stat_<name>.png, for the OP board's turn records. Missing files
     are left out; the board then draws its fallback.
     """

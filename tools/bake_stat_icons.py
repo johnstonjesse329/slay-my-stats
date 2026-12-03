@@ -2,7 +2,6 @@
 tools/bake_stat_icons.py -- the game's own icons for the OP board's turn records.
 
     ui_icons/stat_damage.png  intent_attack_5 (the biggest attack intent): peak damage in a turn
-    ui_icons/stat_hit.png     intent_attack_2 (a single blade): largest single card hit
     ui_icons/stat_block.png   ui/combat/block.png (the health bar's Block shield): peak Block in a turn
 
 Each is cropped to its drawn pixels and scaled to 48 px on its long side. Energy needs no bake:
@@ -24,7 +23,6 @@ OUT = ROOT / "ui_icons"
 SIZE = 48
 ICONS = {
     "stat_damage.png": "images/packed/intents/attack/intent_attack_5.png",
-    "stat_hit.png": "images/packed/intents/attack/intent_attack_2.png",
     "stat_block.png": "images/ui/combat/block.png",
 }
 
