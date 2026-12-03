@@ -86,8 +86,8 @@ function opBoardTileHtml(run) {
     ? `<b class="opb-result" style="color:${run.won ? COLORS.win : COLORS.loss}">${run.won ? OP_BOARD_TEXT.won : OP_BOARD_TEXT.lost}</b>` : "";
   return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}" style="--char-color:${charColor(run.char)}">
     <div class="opb-meta">${charLabelHtml(run.char)}<span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>${result}` +
-    `<span class="opb-date">${date}</span>${run.mp ? `<span class="opb-mp">${OP_BOARD_TEXT.multiplayer}</span>` : ""}<span class="opb-pill">${runReadingHtml(run)}</span></div>
-    ${keys.names.length ? `<div class="opb-syn">${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
+    `<span class="opb-date">${date}</span><span class="opb-pill">${runReadingHtml(run)}</span></div>
+    ${keys.names.length || run.mp ? `<div class="opb-syn">${run.mp ? `<span class="opb-mp">${OP_BOARD_TEXT.multiplayer}</span>` : ""}${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
     <div class="opb-cards">${keys.cards.map(opBoardCardHtml).join("")}</div>
     ${keys.relics.length ? `<div class="opb-relics">${keys.relics.map(opBoardRelicHtml).join("")}</div>` : ""}
   </div>`;
