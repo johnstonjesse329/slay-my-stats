@@ -24,6 +24,7 @@ function updateAll() {
   renderPersonalBests();
   renderAscTracker();
   renderOverviewSynergies(filteredRuns);
+  renderOpBoard(filteredRuns);
 }
 
 

@@ -1505,6 +1505,7 @@ _JS_MODULES = [
     "aggregation.js",
     "render-helpers.js",
     "fight-tables.js",
+    "op-board.js",
     "update.js",
     "page-nav.js",
     "sticky-offsets.js",
@@ -2021,6 +2022,8 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str]] | 
     <div class="pivot-wrap"><table class="pivot" id="final-boss-win-table"></table></div>
   </div>
 </div>
+
+<div class="chart-box" id="op-board" hidden></div>
 
 <h2 class="group-head">Choices</h2>
 <div class="grid-2">
