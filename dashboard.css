@@ -69,6 +69,8 @@ html {
   --fs-md: 1rem;
   --fs-lg: 1.5rem;
   --fs-xl: 2rem;
+  /* A relic icon in a list of relics (a run's relics, an OP run tile): one size everywhere. */
+  --relic-icon: 48px;
 }
 
 body {
@@ -2798,8 +2800,8 @@ h1 {
   min-width: 0;
 }
 .relic-tile-art {
-  width: 44px;
-  height: 44px;
+  width: var(--relic-icon);
+  height: var(--relic-icon);
   object-fit: contain;
   flex-shrink: 0;
 }
@@ -3707,7 +3709,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
    relics stay last under the cards; the OP runs page (site/players.css) sets them side by side. */
 .opb-top, .opb-head { display: contents; }
 .opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; order: 1; }
-.opb-relic img { display: block; width: 3.33rem; height: 3.33rem; object-fit: contain; }
+.opb-relic img { display: block; width: var(--relic-icon); height: var(--relic-icon); object-fit: contain; }
 .opb-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.6rem 1rem; margin-top: 1rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .opb-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
 .opb-pager button:disabled { opacity: 0.4; cursor: default; }
