@@ -112,14 +112,20 @@ class Handler(unittest.TestCase):
 
     def test_publishes_the_picks_file(self):
         s3, out = self.run_handler({train.SCREENS_KEY: self.packed(screens(31))})
-        self.assertEqual([p["Key"] for p in s3.puts], ["mod/v1/picks.json.gz"])
-        put = s3.puts[0]
+        built = json.loads(gzip.decompress(s3.puts[0]["Body"]))["built"]
+        self.assertEqual([p["Key"] for p in s3.puts], [f"cache/pick-models/{built}.json.gz", "mod/v1/picks.json.gz"])
+        self.assertEqual(s3.puts[0]["Body"], s3.puts[1]["Body"])  # the archive is the same bytes
+        put = s3.puts[1]
         self.assertEqual((put["ContentType"], put["ContentEncoding"], put["CacheControl"]),
                          ("application/json", "gzip", "public, max-age=3600"))
         self.assertEqual(json.loads(gzip.decompress(put["Body"]))["runs"], 31)
         log = json.loads(out.strip().splitlines()[-1])
         self.assertEqual((log["pick_model"], log["runs"]), ("published", 31))
         self.assertIn("gate", log)
+        model = json.loads(gzip.decompress(put["Body"]))
+        self.assertIn("likely", model["tiers"])
+        self.assertEqual(set(model["tierRight"]), {"ALL", *train.CHARS})
+        self.assertEqual(set(model["tierRight"]["ALL"]), {"3", "2", "1"})
 
     def test_too_few_runs_publishes_nothing(self):
         s3, out = self.run_handler({train.SCREENS_KEY: self.packed(screens(5))})
