@@ -405,8 +405,15 @@
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 0.75rem; }
 .roster-card { container-type: inline-size; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; padding: 0.8rem 0.9rem; background: var(--panel); border: 1px solid var(--hairline); border-radius: 8px; color: var(--text); text-decoration: none; }
 .site-page a.roster-card { color: var(--text); }
-.roster-card:hover, .roster-card:focus-visible { border-color: var(--gold); background: var(--panel-2); }
-.roster-card:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+.roster-card { position: relative; }
+.roster-card:hover, .roster-card:focus-within { border-color: var(--gold); background: var(--panel-2); }
+/* The name is the card's link and stretches over the whole card; the OP tile is a second link raised above it. */
+.site-page a.rs-cardlink { color: var(--text); text-decoration: none; }
+.rs-cardlink::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+.rs-cardlink:focus-visible { outline: none; }
+.rs-cardlink:focus-visible::after { outline: 2px solid var(--gold); outline-offset: 1px; }
+.site-page a.rs-op { position: relative; z-index: 1; color: var(--text); text-decoration: none; }
+.rs-op:hover, .rs-op:focus-visible { border-color: var(--gold); }
 .rs-name { font-weight: 700; font-size: var(--fs-md); overflow-wrap: anywhere; }
 .rs-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.3rem; }
 .rs-cell { display: flex; flex-direction: column; align-items: center; gap: 0.15rem; min-width: 0; }
