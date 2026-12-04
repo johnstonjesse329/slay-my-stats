@@ -368,101 +368,59 @@
 
   // ---- Players roster (/players) ---------------------------------------------
   //
-  // MOCK: the browser fetches every player's month files and counts them here.
-  // rosterEntry() is the one place the numbers are worked out, from a run list
-  // and a reader for a run's rating, returning plain numbers, so it can move
-  // server-side (next to the index) without the page changing.
+  // Every figure comes from the public player list (users/_index.json.gz): the
+  // ingest Lambda keeps wins, a10, dread, last and chars on each entry (see
+  // the storage notes in infra/lambda/ingest/handler.py). The OP tile counts a
+  // player's rows in users/_op-runs.json.gz, fetched once.
   // The six characters, in the order every card shows them.
   const ROSTER_CHARS = ["IRONCLAD", "SILENT", "DEFECT", "NECROBINDER", "REGENT", "FOOL"];
 
-  // Plain numbers from one player's runs: wins (all modes), OP runs, the newest
-  // run's start (ts), and per character the highest ascension won in standard
-  // mode (bestAsc) and whether a Dread run was won (dread). Dread gets no rating.
-  function rosterEntry(runs, readingOf) {
-    const out = { runs: runs.length, wins: 0, a10: 0, dreadWins: 0, op: 0, newest: 0, bestAsc: {}, dread: {}, played: {} };
-    for (const run of runs) {
-      out.newest = Math.max(out.newest, run.ts || 0);
-      out.played[run.char] = true;
-      if (run.won) out.wins++;
-      if (run.won && run.asc === 10 && (run.mode === "standard" || run.mode === "dread")) out.a10++;
-      if (run.won && run.mode === "dread") { out.dread[run.char] = true; out.dreadWins++; }
-      if (run.mode === "dread") continue;
-      if (run.won && run.mode === "standard" && !(out.bestAsc[run.char] >= run.asc)) out.bestAsc[run.char] = run.asc;
-      const reading = readingOf(run);
-      if (reading && reading.op) out.op++;
+  // The index entry as the card and filters read it: chars is {character: [highest
+  // ascension won in standard mode or null, 1 if a Dread run was won]}.
+  function rosterEntry(p) {
+    const out = { slug: p.slug, name: p.name || p.slug, runs: p.runs || 0, wins: p.wins || 0, a10: p.a10 || 0,
+                  dreadWins: p.dread || 0, newest: p.last || 0, bestAsc: {}, dread: {}, played: {}, op: null };
+    for (const [id, cell] of Object.entries(p.chars || {})) {
+      const c = stripPrefix(id, "CHARACTER.");
+      out.played[c] = true;
+      if (cell && cell[0] !== null && cell[0] !== undefined) out.bestAsc[c] = cell[0];
+      if (cell && cell[1]) out.dread[c] = true;
     }
     return out;
   }
 
-  // The profile app (/app.js) is what knows how to rate a run, and it only
-  // starts on a profile page. For the mock, one profile loads in a hidden frame
-  // and its runReadingOf / keepBarsHtml do the work, so the ratings are the
-  // profile pages' own.
-  // The fight benchmark the profile page reads (loadFightBenchmark) is put into
-  // the frame's DATA, whichever host this is, since the ratings need it.
-  function loadRater(slug, benchmark) {
-    return new Promise((resolve, reject) => {
-      const frame = el("iframe", { src: `/u/${slug}`, hidden: true, tabIndex: -1 });
-      frame.setAttribute("aria-hidden", "true");
-      document.body.append(frame);
-      const started = Date.now();
-      const tick = setInterval(() => {
-        let w = null;
-        try { w = frame.contentWindow; } catch (e) { /* not ready */ }
-        if (w && w.eval && w.DATA) {
-          try {
-            if (benchmark) w.DATA.fightDemand = benchmark;
-            const readingOf = w.eval("runReadingOf"), bars = w.eval("keepBarsHtml");
-            clearInterval(tick);
-            resolve({ readingOf, bars });
-            return;
-          } catch (e) { /* the script is still loading */ }
-        }
-        if (Date.now() - started > 60000) { clearInterval(tick); reject(new Error("no rater")); }
-      }, 100);
-    });
-  }
-
-  // The same month list a profile uses: /users/<slug>.json.gz names the months,
-  // /users/<slug>/<month>.json.gz holds each month's runs.
-  async function loadPlayerRuns(slug) {
+  // OP wins per player, or null if the file isn't there.
+  async function loadOpCounts() {
     try {
-      const resp = await fetch(`/users/${slug}.json.gz`, { cache: "no-cache" });
-      if (!resp.ok) return [];
-      const doc = await resp.json();
-      if (!doc.months) return doc.runs || [];
-      const parts = await Promise.all(Object.keys(doc.months).sort().map(async m => {
-        const r = await fetch(`/users/${slug}/${m}.json.gz`);
-        return r.ok ? ((await r.json()).runs || []) : [];
-      }));
-      return parts.flat();
+      const resp = await fetch("/users/_op-runs.json.gz", { cache: "no-cache" });
+      if (!resp.ok) return null;
+      const counts = {};
+      for (const r of (await resp.json()).runs || []) counts[r.slug] = (counts[r.slug] || 0) + 1;
+      return counts;
     } catch (e) {
-      return [];
+      return null;
     }
   }
 
+  // The four lit rungs of an OP rating (the markup keepBarsHtml draws on profile pages).
+  const opBars = () => `<span class="keep-bars op" role="img" aria-label="OP">${
+    [1, 2, 3, 4].map(n => `<i style="--rung:${n / 4}" class="lit"></i>`).join("")}</span>`;
+
   async function placeRoster(host) {
     if (!host) return;
-    const [index, catalog] = await Promise.all([
+    const [index, catalog, opCounts] = await Promise.all([
       loadIndex(),
       fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      loadOpCounts(),
     ]);
     const players = (index && index.players) || [];
     if (!players.length) return;
     const started = performance.now();
-    const biggest = players.reduce((a, b) => ((b.runs || 0) > (a.runs || 0) ? b : a));
-    const benchmark = await fetch("/users/_fight-demand.json.gz", { cache: "no-cache" })
-      .then(r => (r.ok ? r.json() : null)).catch(() => null);
-    const rater = await loadRater(biggest.slug, benchmark && benchmark.cuts ? benchmark : null).catch(() => null);
-    const readingOf = rater ? rater.readingOf : () => null;
-    const bars = rater ? rater.bars : () => "";
     const charIcons = catalog.charIcons || {};
     const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
 
-    const entries = await Promise.all(players.map(async p => {
-      const e = rosterEntry(await loadPlayerRuns(p.slug), readingOf);
-      return Object.assign(e, { slug: p.slug, name: p.name, updated: p.updated || 0 });
-    }));
+    const entries = players.map(rosterEntry);
+    for (const e of entries) e.op = opCounts ? (opCounts[e.slug] || 0) : null;
     window.rosterTiming = { ms: Math.round(performance.now() - started), players: entries.length };
 
     const cardFor = e => {
@@ -480,16 +438,16 @@
         ]);
         return cell;
       });
-      const op = el("div", { className: "rs-tile" });
-      op.innerHTML = `<span class="rs-big">${bars("op", 4, "OP")}<b>${e.op}</b></span><span class="rs-label">OP runs</span>`;
+      const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}` });
+      op.innerHTML = `<span class="rs-big">${opBars()}<b>${e.op === null ? "–" : e.op}</b></span><span class="rs-label">OP runs</span>`;
       const wins = el("div", { className: "rs-tile" });
       wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">All wins</span>`;
       const a10 = el("div", { className: "rs-tile" });
       a10.innerHTML = `<span class="rs-big"><b>${e.a10}</b></span><span class="rs-label">A10 wins</span>`;
       const dw = el("div", { className: "rs-tile" });
       dw.innerHTML = `<span class="rs-big"><b>${e.dreadWins}</b></span><span class="rs-label">Dread wins</span>`;
-      return el("a", { className: "roster-card", href: `/u/${e.slug}` }, [
-        el("div", { className: "rs-name", textContent: e.name }),
+      return el("div", { className: "roster-card" }, [
+        el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, textContent: e.name })]),
         el("div", { className: "rs-strip" }, cells),
         el("div", { className: "rs-tiles" }, [a10, dw, wins, op]),
       ]);

@@ -809,7 +809,9 @@ class ProcessTests(Uploads, unittest.TestCase):
         self.ingest(body_of(minimal_run(1700000001)))
         blob = json.loads(gzip.decompress(self.store.objects["users/mrbean.json.gz"][0]))
         self.assertEqual(blob, {"v": 2, "name": "Mr. Bean!", "parser": run.PARSER_VERSION,
-                                "months": {"2023-11": [1700000001]}, "noRaw": []})
+                                "months": {"2023-11": [1700000001]}, "noRaw": [],
+                                "tally": {"2023-11": {"wins": 1, "a10": 0, "dread": 0, "last": 1700000001,
+                                                      "chars": {"IRONCLAD": [3, 0]}}}})
         month = json.loads(gzip.decompress(self.store.objects["users/mrbean/2023-11.json.gz"][0]))
         self.assertEqual((month["v"], [r["ts"] for r in month["runs"]]), (2, [1700000001]))
 
@@ -915,7 +917,9 @@ class ProcessTests(Uploads, unittest.TestCase):
         self.assertEqual((res["slug"], res["name"]), ("mrbean", "Mr. Bean!"))
         self.assertEqual(self.store.slug(), "mrbean")
         self.assertEqual(self.store.index(),
-                         [{"slug": "mrbean", "name": "Mr. Bean!", "runs": 1, "updated": int(NOW)}])
+                         [{"slug": "mrbean", "name": "Mr. Bean!", "runs": 1, "updated": int(NOW),
+                           "wins": 1, "a10": 0, "dread": 0, "last": 1700000001,
+                           "chars": {"IRONCLAD": [3, 0]}}])
 
     def test_steam_id_never_public(self):
         self.ingest(body_of(minimal_run(1700000001)))
@@ -2480,6 +2484,77 @@ class ActPickTests(unittest.TestCase):
         for grouped in solo["ascPicks"].values():
             handler._merge_picks(total, grouped["picks"])
         self.assertEqual(total, solo["picks"])
+
+
+class RosterTotalsTests(Uploads, unittest.TestCase):
+    def runs(self):
+        return [
+            minimal_run(1700000001, ascension=10),                                   # A10 standard win
+            minimal_run(1700000002, ascension=10, win=False),                        # a loss
+            minimal_run(1700000003, ascension=5, game_mode="dread"),                  # a dread win
+            minimal_run(1700000004, ascension=10, game_mode="dread"),                 # a10 dread win
+            minimal_run(1700000005, ascension=10, game_mode="daily"),                 # won, not a10 standard/dread
+            minimal_run(1700000006, ascension=2, win=False,
+                        players=[{"character": "CHARACTER.SILENT", "deck": [], "relics": []}]),
+        ]
+
+    def entry(self):
+        return self.store.index()[0]
+
+    def check(self, e):
+        self.assertEqual((e["wins"], e["a10"], e["dread"], e["last"]), (4, 2, 2, 1700000006))
+        self.assertEqual(e["chars"], {"IRONCLAD": [10, 1], "SILENT": [None, 0]})
+
+    def test_upload_fills_totals_and_later_upload_keeps_other_months(self):
+        self.ingest(body_of(*self.runs()))
+        self.check(self.entry())
+        # A new month: the older month's tally comes from the summary, not a re-read.
+        self.ingest(body_of(minimal_run(1710000000, ascension=7)), now=NOW + 120)
+        e = self.entry()
+        self.assertEqual((e["runs"], e["wins"], e["last"]), (7, 5, 1710000000))
+        self.assertEqual(e["chars"]["IRONCLAD"], [10, 1])
+        self.assertIn("2024-03", self.store.profile()["tally"])
+
+    def test_profile_from_before_tallies_reads_months_once(self):
+        self.ingest(body_of(*self.runs()))
+        slug, etag, doc = handler._read_profile(self.store, STEAM_ID)
+        del doc["tally"]
+        self.store.put(handler.blob_key(slug), handler._pack(doc), {}, etag)
+        self.ingest(body_of(minimal_run(1710000000, ascension=7)), now=NOW + 120)
+        self.assertEqual(self.entry()["wins"], 5)
+        self.assertEqual(set(self.store.profile()["tally"]), set(self.store.profile()["months"]))
+
+    def test_rebuild_and_reindex_fill_totals_and_keep_updated(self):
+        self.ingest(body_of(*self.runs()))
+        players, etag = handler._read_index(self.store)
+        for p in players:
+            for k in ("wins", "a10", "dread", "last", "chars"):
+                del p[k]
+        self.store.put(handler.INDEX_KEY, handler._pack({"v": 1, "players": players}), {}, etag)
+        self.assertEqual(handler.reindex_players(self.store), 1)
+        self.check(self.entry())
+        self.assertEqual(self.entry()["updated"], int(NOW))
+
+        players, etag = handler._read_index(self.store)
+        for p in players:
+            del p["chars"]
+        self.store.put(handler.INDEX_KEY, handler._pack({"v": 1, "players": players}), {}, etag)
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 500)
+        self.check(self.entry())
+        self.assertEqual(self.entry()["updated"], int(NOW))  # nothing dropped: not re-stamped
+
+    def test_removing_a_player_still_works(self):
+        self.ingest(body_of(*self.runs()))
+        self.assertEqual(len(self.store.index()), 1)
+        handler.remove_profile(self.store, "mrbean")
+        self.assertEqual(self.store.index(), [])
+
+    def test_removing_runs_updates_the_tally(self):
+        self.ingest(body_of(*self.runs()))
+        handler.remove_runs(self.store, "mrbean", [1700000004])
+        e = self.entry()
+        self.assertEqual((e["wins"], e["dread"], e["a10"], e["last"]), (3, 1, 1, 1700000006))
+        self.assertEqual(e["chars"]["IRONCLAD"], [10, 1])
 
 
 if __name__ == "__main__":
