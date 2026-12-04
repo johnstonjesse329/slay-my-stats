@@ -535,12 +535,12 @@ off. What ties them together for certain is the party's Steam IDs, which a copy 
 
 A reference for investigated missing IDs is kept in [tools/held-run-sources.md](tools/held-run-sources.md).
 
-A run that names a character, card or relic the game data doesn't have is held: it's left out of the profile
+A run that names a character, card, relic or event the game data doesn't have is held: it's left out of the profile
 and the stats, but kept in `raw/` like every upload. That helps remove modded characters and runs with
 content that materially alter the stats for the site.
 
 The list of what's known is cut from `card_data.json` and `relic_data.json` when the Lambda is bundled
-(`tools/build_known_ids.py`), plus `tools/retired_ids.json`: content the game has since removed, which older
+(`tools/build_known_ids.py`), with the events in `event_catalog.json` and the Ancients, plus `tools/retired_ids.json`: content the game has since removed, which older
 runs still carry. Only add to that file what the game's own files (`sts2.dll` at the game data's build) no
 longer have; not seeing something in runs proves nothing. A bundle made without the game data holds nothing.
 The check is a lookup of each ID in the run against that list, so it adds next to nothing to processing.
