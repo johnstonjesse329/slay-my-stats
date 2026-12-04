@@ -2099,8 +2099,37 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
             "unreadableUploads": unreadable, "held": held, "new": True}
 
 
+def _timed(items, timings: dict | None, step: str):
+    """`items` passed through, adding the seconds spent producing each one (not the
+    caller's work in between) to timings[step]. A None `timings` costs nothing."""
+    it = iter(items)
+    while True:
+        t = time.perf_counter()
+        try:
+            item = next(it)
+        except StopIteration:
+            break
+        finally:
+            if timings is not None:
+                timings[step] = timings.get(step, 0.0) + time.perf_counter() - t
+        yield item
+
+
+class _Clock:
+    """`with _Clock(timings, step):` adds the seconds the block took to timings[step]."""
+    def __init__(self, timings: dict | None, step: str):
+        self.timings, self.step = timings, step
+
+    def __enter__(self):
+        self.t = time.perf_counter()
+
+    def __exit__(self, *exc):
+        if self.timings is not None:
+            self.timings[self.step] = self.timings.get(self.step, 0.0) + time.perf_counter() - self.t
+
+
 def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: bool = False,
-                    lookup_name=None, *, strict: bool = False) -> dict:
+                    lookup_name=None, *, strict: bool = False, timings: dict | None = None) -> dict:
     """
     Re-parse every raw upload a player has made with the current parser and
     rewrite their profile from it; runs with no raw copy stay as they are.
@@ -2108,24 +2137,29 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
     run tools/rebuild_stats.py afterwards. Runs still naming content the game
     data lacks stay held (counted in "held"). Someone with raw uploads and no
     profile, because every run was held, gets one made, as an upload would.
+    Pass a dict as `timings` to have it filled with the seconds each step took:
+    read_summary, read_raw (store reads of the raw uploads), parse, read_months,
+    write_months, coop and put_summary (the summary and the player list).
     """
-    slug, etag, doc = _read_profile(store, steam_id)
+    with _Clock(timings, "read_summary"):
+        slug, etag, doc = _read_profile(store, steam_id)
     if doc is None:
         if not store.list(f"raw/{steam_id}/"):
             raise IngestError(404, "no_profile", f"No profile for {steam_id}.")
         return _replay_raw(store, steam_id, time.time() if now is None else now, dry_run, lookup_name, strict)
     unreadable, held = 0, {}
     with Spool() as spool:
-        for key, body in _raw_uploads(store, steam_id):  # oldest first: later copies win
+        for key, body in _timed(_raw_uploads(store, steam_id), timings, "read_raw"):  # oldest first: later copies win
             try:
-                spool_upload(body, steam_id, spool, held, keep_telemetry=False)
+                with _Clock(timings, "parse"):
+                    spool_upload(body, steam_id, spool, held, keep_telemetry=False)
             except IngestError:
                 unreadable += 1
         no_raw = _no_raw(doc) - spool.ts
         fresh_months = set(spool.months())
 
         def every_month():
-            for m, old in stored_months(store, slug, doc):
+            for m, old in _timed(stored_months(store, slug, doc), timings, "read_months"):
                 fresh_months.discard(m)
                 yield m, old
             for m in sorted(fresh_months):
@@ -2144,24 +2178,27 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
                 tally[m] = month_tally(runs)
             if dry_run:
                 continue
-            if runs:
-                _put_over(store, month_key(slug, m), _pack({"v": 2, "runs": runs}))
-            else:
-                store.delete(month_key(slug, m))
+            with _Clock(timings, "write_months"):
+                if runs:
+                    _put_over(store, month_key(slug, m), _pack({"v": 2, "runs": runs}))
+                else:
+                    store.delete(month_key(slug, m))
         summary = {"slug": slug, "runs": sum(len(ts) for ts in months.values()),
                    "fromRaw": len(spool.ts), "noRaw": len(no_raw), "dropped": dropped,
                    "unreadableUploads": unreadable, "held": held.get("runs", 0)}
         if dry_run:
             return summary
-        coop, coop_drop = spool.coop()
-        _update_coop(store, slug, coop, [*coop_drop, *early_coop])
-    try:
-        store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally)), {}, etag)
-    except StoreConflict:
-        raise IngestError(503, "busy", "The profile changed during the rebuild; run it again.")
-    # Always, so a rebuild fills the roster figures; "updated" only moves if runs were dropped.
-    _update_index(store, slug, doc["name"], summary["runs"], time.time() if now is None else now,
-                  run_totals(tally.values()), keep_updated=not dropped)
+        with _Clock(timings, "coop"):
+            coop, coop_drop = spool.coop()
+            _update_coop(store, slug, coop, [*coop_drop, *early_coop])
+    with _Clock(timings, "put_summary"):
+        try:
+            store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally)), {}, etag)
+        except StoreConflict:
+            raise IngestError(503, "busy", "The profile changed during the rebuild; run it again.")
+        # Always, so a rebuild fills the roster figures; "updated" only moves if runs were dropped.
+        _update_index(store, slug, doc["name"], summary["runs"], time.time() if now is None else now,
+                      run_totals(tally.values()), keep_updated=not dropped)
     return summary
 
 
@@ -2650,25 +2687,39 @@ def process_handler(event, context):
         print(json.dumps({"key": key, **log}))
 
 
-REBUILD_PARALLEL = 5  # workers in flight; the account's 10 concurrent runs are shared with uploads
+# Workers in flight at once. Matches the worker function's own reserved concurrency (the hard
+# ceiling, set in the stack), which uploads' caps never touch; the stack passes it in the
+# REBUILD_PARALLEL environment variable.
+REBUILD_PARALLEL = 60
 
 
 def rebuild_worker_handler(event, context):
     """One player's profile rebuilt from their raw uploads (rebuild_profile), invoked
     by rebuild_handler. Never raises for an IngestError: it comes back as
-    {"steamId", "error": code, "message"} ("no_profile" is not a failure)."""
+    {"steamId", "error": code, "message"} ("no_profile" is not a failure). A rebuild's result
+    carries "timings": seconds per step (see rebuild_profile), plus "total"."""
     steam_id = event["steamId"]
+    timings, started = {}, time.perf_counter()
     try:
-        return rebuild_profile(_get_store(), steam_id, dry_run=bool(event.get("dryRun")))
+        out = rebuild_profile(_get_store(), steam_id, dry_run=bool(event.get("dryRun")), timings=timings)
     except IngestError as e:
         return {"steamId": steam_id, "error": e.code, "message": e.message}
+    timings["total"] = time.perf_counter() - started
+    return {**out, "timings": {k: round(v, 2) for k, v in timings.items()}}
 
 
-def _invoke_worker(steam_id: str, dry_run: bool) -> dict:
-    """Run the worker function for one player and return its result."""
+def _worker_client(parallel: int):
+    """One Lambda client for every invoke of a pass (boto3 clients are thread-safe), with a
+    connection pool big enough that `parallel` threads don't wait on each other."""
     import boto3  # only on Lambda
     from botocore.config import Config
-    client = boto3.client("lambda", config=Config(read_timeout=330, retries={"mode": "standard", "max_attempts": 8}))
+    return boto3.client("lambda", config=Config(read_timeout=330, max_pool_connections=max(10, parallel),
+                                                retries={"mode": "standard", "max_attempts": 8}))
+
+
+def _invoke_worker(steam_id: str, dry_run: bool, client=None) -> dict:
+    """Run the worker function for one player and return its result."""
+    client = client or _worker_client(1)
     resp = client.invoke(FunctionName=os.environ["REBUILD_WORKER_FUNCTION"], InvocationType="RequestResponse",
                          Payload=json.dumps({"steamId": steam_id, "dryRun": dry_run}).encode())
     out = json.loads(resp["Payload"].read() or b"null")
@@ -2690,10 +2741,11 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int) -> dict:
     """Every target through the worker, `parallel` at a time; a `busy` result (an upload
     landed mid-rebuild) is tried once more when the rest are done."""
     from concurrent.futures import ThreadPoolExecutor
+    client = _worker_client(parallel)
 
     def one(sid):
         try:
-            return _invoke_worker(sid, dry_run)
+            return _invoke_worker(sid, dry_run, client)
         except Exception as e:  # a throttle that outlasted the retries, a timeout
             return {"steamId": sid, "error": "invoke_failed", "message": str(e)[:300]}
 
@@ -2702,6 +2754,7 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int) -> dict:
         busy = [s for s, r in results.items() if r.get("error") == "busy"]
         results.update(zip(busy, pool.map(one, busy)))
     out = {"rebuilt": 0, "failed": [], "held": 0, "dropped": 0}
+    timed = []
     for sid, r in results.items():
         print(json.dumps({"steamId": sid, **{k: v for k, v in r.items() if k != "steamId"}}))
         if r.get("error"):
@@ -2711,6 +2764,9 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int) -> dict:
         out["rebuilt"] += 1
         out["held"] += r.get("held", 0)
         out["dropped"] += r.get("dropped", 0)
+        if r.get("timings"):
+            timed.append({"steamId": sid, "seconds": r["timings"].get("total", 0), "timings": r["timings"]})
+    out["slowest"] = sorted(timed, key=lambda t: -t["seconds"])[:5]
     return out
 
 
@@ -2720,7 +2776,7 @@ def rebuild_handler(event, context):
     them that many times, each after the last finishes, since co-op links use the
     clock gaps the games already linked; "stats" (true) recounts the site stats
     after; "statsOnly" skips the passes; "dryRun" writes nothing (and recounts
-    nothing). Workers are invoked synchronously, at most REBUILD_PARALLEL (5) at once."""
+    nothing). Workers are invoked synchronously, at most REBUILD_PARALLEL (60) at once."""
     started = time.time()
     if known_ids() is None:
         raise RuntimeError("No game data in this bundle (known_ids.json): modded runs would be rebuilt into the profiles.")

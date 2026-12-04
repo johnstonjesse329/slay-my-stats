@@ -48,6 +48,9 @@ def show(summary: dict) -> None:
               f"{p['held']} held, {p['dropped']} dropped")
         for f in p["failed"]:
             print(f"  {f['slug']}: {f['message']}")
+        for w in p.get("slowest", []):
+            steps = ", ".join(f"{k} {v}" for k, v in w["timings"].items() if k != "total")
+            print(f"  slowest {w['steamId']}: {w['seconds']} s ({steps})")
     s = summary.get("stats")
     if s:
         print(f"Stats: {s['players']} players, {s['allRuns']} runs ({s['solo']} solo, {s['multi']} multiplayer)")
