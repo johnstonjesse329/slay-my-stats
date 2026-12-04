@@ -74,7 +74,11 @@ _RESERVED_PAGES = {"u", "users", "ids", "api", "index", "card_final", "card_port
                    "relic_images", "potion_images", "event_images", "enchantment_images", "ui_icons", "thumbs",
                    "encounter_art",
                    "card_chrome"}
-_NAV_LABEL = re.compile(r"^\s*<!--\s*nav:\s*([^;]+?)\s*(?:;[^>]*)?-->")
+# <!-- nav: Label --> or <!-- nav: Label; group: browse -->. The browse group sits at the left of the
+# site bar, after the player search; every other page goes right.
+_NAV_LABEL = re.compile(r"^\s*<!--\s*nav:\s*([^;]+?)\s*(?:;\s*group:\s*([a-z]+)\s*)?-->")
+# Order of the browse links in the bar, by page name; any other browse page follows by name.
+BROWSE_ORDER = ("players", "op-runs")
 
 # What's new: site/whats-new/<YYYY-MM-DD>-<id>.html is one post, served on the What's new
 # page (site/pages/whats-new.html) where that page says <!-- posts -->, newest first, and
@@ -106,6 +110,12 @@ def site_pages() -> list[tuple[str, Path, str | None]]:
         label = _NAV_LABEL.match(first_line)
         pages.append((name, f, label.group(1) if label else None))
     return pages
+
+
+def nav_group(f: Path) -> str:
+    """The site bar group a page asks for in its nav comment: "browse" or "" (the right side)."""
+    label = _NAV_LABEL.match(f.read_text(encoding="utf-8").split("\n", 1)[0])
+    return (label.group(2) or "") if label else ""
 
 
 def posts() -> list[dict]:
@@ -717,9 +727,15 @@ def build_index_html() -> str:
     itself (vendor/chart.umd.js): a blocking script from a CDN that hangs
     leaves the whole page blank.
     """
-    links = [(f"/{name}", site_link_label(name, label)) for name, _, label in site_pages() if label]
-    # Pages go in name order, but Upload, drawn as a button (upload.css), stays at the end.
-    links.sort(key=lambda link: link[0] == "/upload")
+    # (href, label, group): "browse" at the left after the search, "more" on the right (folded into a
+    # More menu on narrow screens), "primary" the Upload button, last on the right and always shown.
+    links = []
+    for name, f, label in site_pages():
+        if label:
+            group = "browse" if nav_group(f) == "browse" else "primary" if name == "upload" else "more"
+            links.append((f"/{name}", site_link_label(name, label), group))
+    rank = {"browse": 0, "more": 1, "primary": 2}
+    links.sort(key=lambda l: (rank[l[2]], BROWSE_ORDER.index(l[0][1:]) if l[0][1:] in BROWSE_ORDER else len(BROWSE_ORDER)))
     body = run.dashboard_body_html(site_links=links)
     shared_scripts = "\n".join(f'<script src="{asset(name)}"></script>' for name in SHARED_JS)
     # Every URL serves this same file, so a shared link says what the site is

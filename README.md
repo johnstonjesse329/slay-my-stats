@@ -57,7 +57,7 @@ by clicking their headings. Each post has its own
 link (`/whats-new/<id>`). Anyone can read it. Signed in through Steam, you can react to a post with one
 of six of the game's icons (Rest Site, Elite, Red Skull, Glass Eye, Unknown, Happy Flower), and a post that closes
 feedback notes says how many players asked for it, with "You asked for this" for those who did. The site bar marks
-What's new with a dot until that browser has opened it since the newest post. Posts are files in `site/whats-new/`
+What's new with a dot until that browser has opened it since the newest post. On narrow screens the dot shows on the bar's More menu, which holds About, Feedback and What's new; Players, OP runs and Upload runs stay on the bar. Posts are files in `site/whats-new/`
 (see [its README](site/whats-new/README.md)).
 
 The filter bar is sticky on every page. Overview uses the same bar with only Modes, Build and Date
@@ -321,7 +321,7 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 | `users/<slug>.json.gz` | yes | profile summary: `{"v":2, "name", "parser", "months": {"YYYY-MM": [start times]}, "noRaw"}` |
 | `users/<slug>/<YYYY-MM>.json.gz` | yes | that month's parsed runs: `{"v":2, "runs"}` |
 | `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered, compact, for the Seeds page's All players toggle |
-| `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, for the home page's search |
+| `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, plus the totals the Players page shows (wins, A10 wins, Dread wins, newest run, best ascension and Dread win per character), for the home page's search and the Players page |
 | `users/_stats.json.gz` | yes | site-wide running totals for the home page (see below) |
 | `users/_stats_acts.json.gz` | yes | the card and relic pick tallies split by act, kept apart so the home page does not fetch them |
 | `users/_uploads/<id>.json.gz` | yes | one upload's result (counts, or why it failed), which the page that sent it polls. The id is random; expires after 7 days. |
