@@ -3703,7 +3703,10 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .opb-cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.3rem; align-items: start; }
 .opb-card { display: block; min-width: 0; }
 .opb-card img { display: block; width: 100%; height: auto; border-radius: 4px; }
-.opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+/* .opb-top holds the header and the relics: on the profile board it lays nothing out, and the
+   relics stay last under the cards; the OP runs page (site/players.css) sets them side by side. */
+.opb-top, .opb-head { display: contents; }
+.opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; order: 1; }
 .opb-relic img { display: block; width: 3.33rem; height: 3.33rem; object-fit: contain; }
 .opb-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.6rem 1rem; margin-top: 1rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .opb-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
