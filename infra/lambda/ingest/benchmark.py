@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import time
@@ -43,9 +44,10 @@ from run import local_player_index
 from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _measured_rows, _pack,
                      _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines, telemetry_key)
 import mod_pack
+import pick_screens
 import showcase
 from tools.power_curve import fight_demand
-from tools.power_curve.fight_demand import cuts_of, rating_mix, run_fights, table
+from tools.power_curve.fight_demand import act_readings, cuts_of, rating_mix, run_fights, run_reading, table
 
 
 BENCHMARK_KEY = "users/_fight-demand.json.gz"
@@ -53,6 +55,9 @@ SHOWCASE_KEY = "users/_showcase.json.gz"
 OP_RUNS_KEY = "users/_op-runs.json.gz"
 TILE_RECORDS = ("damageInTurn", "blockInTurn", "energyInTurn")  # what the OP board tile shows
 UPLOAD_CACHE_KEY = "cache/benchmark-uploads.json.gz"
+PICK_SCREENS_KEY = "cache/pick-screens.json.gz"
+PICK_CARDS_FILE = Path(__file__).with_name("pick_cards.json")  # tools/pick_model/cards.py, bundled with the Lambda
+PICK_MAX_DECK = 70
 READ_WORKERS = 8
 
 
@@ -63,7 +68,8 @@ def _code_version():
     rather than breaking the import. power_data.json is not here: only `table` reads it, and
     `run_fights` doesn't."""
     h = hashlib.sha256(b"upload-cache-1")
-    for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE):
+    for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
+                 pick_screens.__file__, PICK_CARDS_FILE):
         try:
             h.update(Path(path).read_bytes())
         except Exception:  # noqa: BLE001 -- a missing file must never stop the job
@@ -72,6 +78,21 @@ def _code_version():
 
 
 CACHE_VERSION = _code_version()
+
+
+_pick_cards = []
+
+
+def pick_cards():
+    """The card table's `cards` map for pick_screens, read once; {} when the bundle has no
+    pick_cards.json (the runs then carry no pick screens)."""
+    if not _pick_cards:
+        try:
+            _pick_cards.append(json.loads(PICK_CARDS_FILE.read_text(encoding="utf-8"))["cards"])
+        except Exception as e:  # noqa: BLE001 -- no table, no pick entries; never a failure
+            print(json.dumps({"pick_cards_unreadable": f"{type(e).__name__}: {e}"}))
+            _pick_cards.append({})
+    return _pick_cards[0]
 
 
 def published_starts(store, steam_id):
@@ -183,6 +204,14 @@ def upload_fights(store, key, showcase_since=0):
                     continue
                 entry = runs.setdefault(raw["start_time"], {})
                 entry["fights"] = parsed[0] if parsed else []
+                if raw.get("win") and pick_cards():
+                    try:
+                        pick = pick_screens.run_screens(raw, pick_cards())
+                        if pick:
+                            entry["pick"] = pick
+                    except Exception as e:  # noqa: BLE001 -- the screens are extra; never cost the run
+                        print(json.dumps({"pick_screens_failed": key, "start_time": raw["start_time"],
+                                          "error": f"{type(e).__name__}: {e}"}))
                 if raw.get("win"):
                     multiplayer = len(raw["players"]) > 1
                     slot = local_player_index(raw, steam_id) if multiplayer else None
@@ -268,7 +297,7 @@ def refresh(event, context):
     previous = store.get(BENCHMARK_KEY)
     cache, cache_etag, cache_usable = load_upload_cache(store)
     keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
-    by_run, facts, tiles = {}, {}, {}
+    by_run, facts, tiles, picks = {}, {}, {}, {}
     skipped = 0
     showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
 
@@ -297,6 +326,11 @@ def refresh(event, context):
         upload_tiles = {(steam_id, start): entry["tile"] for start, entry in runs.items()
                         if start in published[steam_id] and "tile" in entry}
         by_run.update(fights)
+        upload_picks = {(steam_id, start): entry["pick"] for start, entry in runs.items()
+                        if start in published[steam_id] and "pick" in entry}
+        for run_id in fights.keys() - upload_picks.keys():
+            picks.pop(run_id, None)
+        picks.update(upload_picks)
         for run_id in fights.keys() - upload_facts.keys():
             facts.pop(run_id, None)
         facts.update(upload_facts)
@@ -311,6 +345,7 @@ def refresh(event, context):
     publish_showcase(store, by_run, facts, benchmark, time.time())
     publish_op_runs(store, by_run, tiles, benchmark, time.time())
     publish_mod_pack(store, benchmark, time.time())
+    publish_pick_screens(store, by_run, picks, benchmark, time.time())
     print(json.dumps({"benchmark_runs": len(runs), "encounters": len(encounters),
                       "skipped_uploads": skipped, "uploads_read": len(missing),
                       "uploads_cached": len(active_keys) - len(missing)}))
@@ -361,6 +396,42 @@ def publish_op_runs(store, by_run, tiles, benchmark, now):
         print(json.dumps({"op_runs": len(rows)}))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"op_runs_failed": f"{type(e).__name__}: {e}"}))
+
+
+def publish_pick_screens(store, by_run, picks, benchmark, now):
+    """The strong winning runs' card reward screens, for the pick model's training
+    (PICK_SCREENS_KEY), then the training function is started when PICK_MODEL_FUNCTION names it.
+    A run counts when it is rated OP (weight 2), Hype, "ahead" (weight 1), or Mid, "meeting" (weight 1),
+    is not past PICK_MAX_DECK cards and is of a build since its character's last big card change. The runs
+    carry an index, never a Steam id, and "top" for OP and Hype: the model is trained on all of them and
+    checked only against top runs it has not seen (adding Mid wins raised that check, 2026-12-04). Best effort: a failure is logged and costs nothing else."""
+    try:
+        runs = []
+        for run_id, pick in picks.items():
+            fights = by_run.get(run_id)
+            if not fights or pick["deck_size"] > PICK_MAX_DECK or not pick_screens.current(pick["character"], pick["build"]):
+                continue
+            reading = run_reading(act_readings(fights, benchmark["encounters"], benchmark["cuts"]), benchmark["cuts"])
+            if not reading or not (reading["op"] or reading["verdict"] in ("ahead", "meeting")):
+                continue
+            runs.append({"run": str(len(runs)), "character": pick["character"], "ascension": pick["ascension"],
+                         "build": pick["build"], "wt": 2 if reading["op"] else 1,
+                         "top": bool(reading["op"] or reading["verdict"] == "ahead"), "screens": pick["screens"]})
+        previous = store.get(PICK_SCREENS_KEY)
+        store.put(PICK_SCREENS_KEY, _pack({"v": 1, "built": int(now), "runs": runs}), {}, previous[2] if previous else None)
+        started = False
+        function = os.environ.get("PICK_MODEL_FUNCTION")
+        if function:
+            try:
+                import boto3
+                boto3.client("lambda").invoke(FunctionName=function, InvocationType="Event", Payload=b"{}")
+                started = True
+            except Exception as e:  # noqa: BLE001
+                print(json.dumps({"pick_model_start_failed": f"{type(e).__name__}: {e}"}))
+        print(json.dumps({"pick_screens_candidates": len(picks), "pick_screens_runs": len(runs),
+                          "pick_model_started": started}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"pick_screens_failed": f"{type(e).__name__}: {e}"}))
 
 
 def publish_mod_pack(store, benchmark, now):

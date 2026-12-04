@@ -574,6 +574,39 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(entry["options"], [{"id": "CARD.A"}, {"id": "CARD.B", "upgrade": 2, "mark": "yellow"},
                                             {"id": "CARD.C"}, {"id": "CARD.D"}])
 
+    def test_help_call_is_kept_and_scored_against_what_was_taken(self):
+        call = {"model": 1764800000, "pick": 1, "bars": 2, "conf": 0.52, "take": [0.18, 0.52], "skip": 0.31}
+        floors = [[("CARD.A", False), ("CARD.B", True)]]
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": call}], floors=floors)
+        self.assertEqual(entry["call"], call)
+        self.assertTrue(entry["followedCall"])
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": call}],
+                             floors=[[("CARD.A", True), ("CARD.B", False)]])
+        self.assertFalse(entry["followedCall"])
+        skip = dict(call, pick=-1)
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": skip}],
+                             floors=[[("CARD.A", False), ("CARD.B", False)]])
+        self.assertTrue(entry["followedCall"])
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": skip}], floors=floors)
+        self.assertFalse(entry["followedCall"])
+
+    def test_help_call_without_taken_has_no_followed_call(self):
+        call = {"model": 5, "pick": 0, "bars": 1, "conf": 0.4, "take": [0.4], "skip": 0.2}
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"], "call": call}])
+        self.assertEqual(entry["call"], call)
+        self.assertNotIn("followedCall", entry)
+
+    def test_help_malformed_call_is_dropped_but_the_entry_stays(self):
+        good = {"model": 5, "pick": 0, "bars": 1, "conf": 0.4, "take": [0.4, 0.1], "skip": 0.2}
+        bad = [dict(good, pick=2), dict(good, pick=-2), dict(good, bars=4), dict(good, bars=0), dict(good, conf=1.5),
+               dict(good, skip=-0.1), dict(good, take=[0.4]), dict(good, take=[0.4, "x"]), dict(good, model=True),
+               dict(good, model="5"), dict(good, conf=True), {k: v for k, v in good.items() if k != "skip"}, "call", [1]]
+        for b in bad:
+            entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "taken": ["CARD.A"], "call": b}])
+            self.assertNotIn("call", entry, b)
+            self.assertNotIn("followedCall", entry, b)
+            self.assertEqual(entry["taken"], ["CARD.A"])
+
     def test_help_each_kind_is_parsed(self):
         got = self.helped([
             {"kind": "card", "floor": 1, "options": ["CARD.A"], "taken": ["CARD.A"]},

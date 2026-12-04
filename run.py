@@ -1068,6 +1068,20 @@ def _help_card_options(raw):
     return options
 
 
+def _help_call(raw, n_options):
+    """The model's recorded suggestion, as sent, when every part of it is well formed; else None."""
+    if not isinstance(raw, dict):
+        return None
+    def num(v):
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1
+    pick, take = raw.get("pick"), raw.get("take")
+    if not (_help_int(raw.get("model"), 0, 2**53) and _help_int(pick, -1, n_options - 1) and _help_int(raw.get("bars"), 1, 3)
+            and num(raw.get("conf")) and num(raw.get("skip"))
+            and isinstance(take, list) and len(take) == n_options and all(num(t) for t in take)):
+        return None
+    return {k: raw[k] for k in ("model", "pick", "bars", "conf", "take", "skip")}
+
+
 def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
     """
     What the run file itself says about card screens, by the mod's floor
@@ -1092,7 +1106,9 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
 
         {"kind": "card" | "shop" | "grid", "floor": 12,
          "options": ["CARD.A", {"id": "CARD.B", "upgrade": 1, "mark": "green"}],
-         "skip": true, "taken": ["CARD.B"]}
+         "skip": true, "taken": ["CARD.B"],
+         "call": {"model": 1764800000, "pick": 1, "bars": 2, "conf": 0.52,
+                  "take": [0.18, 0.52], "skip": 0.31}}
         {"kind": "map", "floor": 12, "act": 0, "options": [[5, 2], [5, 4]],
          "elites": [5, 4], "safe": [5, 2], "shop": [5, 2],
          "warned": [[7, 3, "red"]], "taken": [5, 2]}
@@ -1104,7 +1120,10 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     nothing was gained; a map's is the [row, col] chosen. "elites"/"safe" are
     the next node of each shown route, "shop" the first step of the way to the
     nearest shop (a soft, yellow, recommendation), "warned" the elites the hint
-    warned about further on.
+    warned about further on. A card entry's optional "call" is the pick model's
+    one suggestion on that screen: "model" its `built`, "pick" -1 for Skip or the
+    index into "options", "bars" 1-3, "conf" its confidence, "take" the chance of
+    taking each option and "skip" the chance of skipping.
 
     Anything that isn't this shape is dropped; this never raises. Each entry
     comes back with the marks and picks as sent (so "followed" can be recounted
@@ -1125,6 +1144,10 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                    is on the path walked)
       "followed"   took what we recommended; left off when nothing was
                    recommended or what was taken isn't known
+      "call"       the pick model's recorded suggestion, as sent; a "call" that
+                   is malformed in any part is dropped, the entry stays
+      "followedCall"  took the call's pick (["SKIP"] taken for a call of Skip);
+                   only where "call" is kept and "taken" is known
 
     DRAFT READINGS, for the owner to approve:
       * "skip": true counts as a recommendation to skip: skipping follows it.
@@ -1134,6 +1157,8 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
       * an entry with nothing marked and no skip has no recommendation, so no
         "followed"; an entry with only red marks has none either (it can still
         have "tookRed").
+      * "followedCall": taking the suggested card counts, as does skipping when
+        Skip was suggested; taking another card or any other reward does not.
     Also a reading, not from the owner: taking a yellow counts as followed even
     with a green on offer (the owner's ruling, rule to be tuned).
     """
@@ -1202,6 +1227,9 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         if skip:
             entry["skip"] = True
         ids = [o["id"] for o in options]
+        call = _help_call(e.get("call"), len(options)) if kind == "card" and len(options) == len(raw[:MAX_HELP_OPTIONS]) else None
+        if call:
+            entry["call"] = call
         mod_taken = None
         if isinstance(e.get("taken"), list):
             mod_taken = [t for t in e["taken"][:MAX_HELP_OPTIONS] if isinstance(t, str) and (t in ids or t == HELP_SKIP)]
@@ -1221,6 +1249,8 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
             entry["tookRed"] = "red" in took
             if skip or any(o.get("mark") in ("green", "yellow") for o in options):
                 entry["followed"] = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
+            if call:
+                entry["followedCall"] = taken == [HELP_SKIP] if call["pick"] < 0 else ids[call["pick"]] in taken
         out.append(entry)
     return out
 
