@@ -280,7 +280,24 @@
     return navSearch;  // the player list, or null when the index wouldn't load
   }
 
+  // The More menu (the bar's About, Feedback and What's new on narrow screens; on wide ones its
+  // links are plain bar links and the button is hidden). Closes on a press outside, on Escape
+  // (focus back to the button) and when a link in it is followed.
+  function wireMoreMenu() {
+    const wrap = document.querySelector(".site-more");
+    const btn = wrap?.querySelector(".site-more-btn");
+    if (!btn) return;
+    const setOpen = open => { wrap.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); };
+    btn.addEventListener("click", () => setOpen(!wrap.classList.contains("open")));
+    document.addEventListener("pointerdown", e => { if (!wrap.contains(e.target)) setOpen(false); });
+    wrap.addEventListener("keydown", e => {
+      if (e.key === "Escape" && wrap.classList.contains("open")) { setOpen(false); btn.focus(); }
+    });
+    wrap.addEventListener("click", e => { if (e.target.closest("a")) setOpen(false); });
+  }
+
   async function buildNavSearch() {
+    wireMoreMenu();
     const brand = document.querySelector(".site-nav .site-brand");
     if (!brand) return null;
     const input = el("input", { type: "search", className: "finder-input", id: "finder-input",
@@ -1042,7 +1059,7 @@
     }
     // Any bar entry pointing at this page, whether it is a plain .site-link
     // (about) or the Upload page's button (upload.css).
-    document.querySelectorAll(`.site-links a[href='/${name}']`)
+    document.querySelectorAll(`.site-browse a[href='/${name}'], .site-links a[href='/${name}']`)
       .forEach(a => a.setAttribute("aria-current", "page"));
     const main = document.getElementById("main-content");
     if (!main) return;

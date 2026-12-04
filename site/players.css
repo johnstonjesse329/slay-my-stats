@@ -167,7 +167,13 @@
   color: var(--gold); text-decoration: none; white-space: nowrap;
 }
 .site-brand:hover { color: var(--gold-bright); }
+.site-browse { display: flex; align-items: center; gap: 1.25rem; margin-left: 1.5rem; }
 .site-links { display: flex; align-items: center; gap: 1.25rem; margin-left: auto; }
+.site-link { white-space: nowrap; }
+/* Wide: the More wrapper is not a box and its links are plain bar links; the button is for narrow screens. */
+.site-more { display: contents; }
+.site-more-menu { display: flex; align-items: center; gap: 1.25rem; }
+.site-more-btn { display: none; }
 .site-link {
   font-size: 0.9rem; font-weight: 600; color: var(--text-dim); text-decoration: none;
   padding: 0.35rem 0; border-bottom: 2px solid transparent;
@@ -177,11 +183,42 @@
 .site-github { display: flex; color: var(--text-dim); }
 .site-github:hover { color: var(--text); }
 .site-brand:focus-visible, .site-link:focus-visible, .site-github:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+/* Narrow: two rows. The name and the right-hand links (More, Upload runs, GitHub) on the first; the
+   browse links and the search on the second. About, Feedback and What's new fold into the More menu. */
+@media (max-width: 1000px), (orientation: landscape) and (max-height: 500px) {
+  .site-nav {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "brand brand right" "browse search search";
+    align-items: center; column-gap: 0.9rem; row-gap: 0.6rem;
+  }
+  .site-brand { grid-area: brand; }
+  .site-links { grid-area: right; gap: 0.9rem; }
+  .site-browse { grid-area: browse; margin: 0; gap: 1rem; }
+  .nav-search { grid-area: search; margin: 0; flex: none; }
+  .site-more { display: block; position: relative; }
+  .site-more-btn {
+    display: inline-flex; align-items: center; font: inherit; font-size: 0.9rem; font-weight: 600;
+    color: var(--text-dim); background: none; border: 0; padding: 0.35rem 0; cursor: pointer;
+    border-bottom: 2px solid transparent; white-space: nowrap;
+  }
+  .site-more-btn:hover, .site-more.open .site-more-btn { color: var(--text); }
+  .site-more-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+  /* The What's new dot, or the Feedback count, waiting inside the menu shows on the button. */
+  .more-dot { display: none; width: 7px; height: 7px; margin-left: 0.3rem; border-radius: 50%;
+    background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); vertical-align: 0.35em; }
+  .site-more:has(.new-dot:not([hidden]), .fb-unread:not([hidden])) .more-dot { display: inline-block; }
+  .site-more-menu {
+    display: none; position: absolute; right: 0; top: calc(100% + 0.5rem); z-index: 70;
+    flex-direction: column; align-items: stretch; gap: 0; min-width: 11rem; padding: 0.3rem;
+    background: var(--panel-glass); border: 1px solid var(--panel-border); border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.5);
+  }
+  .site-more.open .site-more-menu { display: flex; }
+  .site-more-menu .site-link { padding: 0.55rem 0.8rem; border-bottom: 0; border-radius: 6px; }
+  .site-more-menu .site-link:hover { background: rgba(224,196,104,0.08); }
+}
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) {
-  .site-nav { --gutter: 14px; margin-bottom: 1.25rem; flex-wrap: wrap; }
-  .site-links { gap: 1rem; }
-  /* No room beside the links on a phone: the search takes its own row. */
-  .nav-search { order: 3; flex: 1 1 100%; margin: 0.6rem 0 0; }
+  .site-nav { --gutter: 14px; margin-bottom: 1.25rem; }
 }
 
 /* Whose page this is. Every number below depends on it, and a shared link
