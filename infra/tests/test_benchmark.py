@@ -79,6 +79,24 @@ class UploadFights(unittest.TestCase):
         self.assertNotIn("fights", got[6]["tile"])
         self.assertEqual(len(benchmark.run_fights({("s", 5): daily})), 0)
 
+    def test_a_possible_fur_coat_fight_stays_omitted_from_the_op_rating_only_with_the_logs_evidence(self):
+        enc = {"E": {"count": 2}}
+        fights = [{"enc": "E", "floor": 4, "possible_fur_coat": True}, {"enc": "E", "floor": 5, "possible_fur_coat": True},
+                  {"enc": "E", "floor": 6, "possible_fur_coat": True}, {"enc": "E", "floor": 7}]
+        got = benchmark.rated_fights(fights, {"4": 1, "5": 3, "7": 1}, enc)
+        self.assertEqual([f.get("possible_fur_coat") for f in got], [True, False, False, None])
+        self.assertTrue(fights[1]["possible_fur_coat"])  # the benchmark's own fights are untouched
+        self.assertFalse(benchmark.rated_fights(fights[:1], None, enc)[0]["possible_fur_coat"])
+
+    def test_the_tile_of_a_run_with_possible_fur_coat_fights_carries_the_logs_removed_hp_by_floor(self):
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT", "relics": [{"id": "RELIC.FUR_COAT"}]}],
+               "telemetry": {"v": 3}}
+        with mock.patch.object(benchmark, "clean_telemetry", return_value={"v": 3}),                 mock.patch.object(benchmark.run_module, "parse_run_data", return_value={}),                 mock.patch.object(benchmark, "_measured_rows", return_value=[{"floor": 4, "removed": 1}, {"floor": 5}]):
+            tile = benchmark.tile_facts(raw, "76561198000000001", None, raw["players"][0], None,
+                                        [{"possible_fur_coat": True}])
+            self.assertEqual(tile["coat"], {"4": 1})
+            self.assertNotIn("coat", benchmark.tile_facts(raw, "76561198000000001", None, raw["players"][0], None, [{}]))
+
     def test_the_tile_keeps_only_the_three_records_it_draws(self):
         log = {"log": []}
         found = {"damageInTurn": {"n": 40, "enc": "A", "turn": 2}, "cardsInTurn": {"n": 9}, "blockInTurn": None,
