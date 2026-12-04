@@ -1622,6 +1622,67 @@ class CoopLinkTests(Uploads, unittest.TestCase):
         self.assertIn("1700000000", self.links("mrbean"))
         self.assertIn("1700000001", self.links("pal"))
 
+    def _ambiguous_games(self):
+        """Pal's clock runs 20 minutes fast (three games on other seeds show it); two quick
+        abandons 15 minutes apart pair up only once that gap is known."""
+        for n in range(3):
+            self.upload(STEAM_ID, coop_copy(1690000000 + n * 86400, seed=f"OTHER{n}"), now=NOW + 120 * n)
+            self.upload(PAL_ID, coop_copy(1690001200 + n * 86400, seed=f"OTHER{n}"), now=NOW + 120 * n)
+        self.upload(STEAM_ID, coop_copy(1700000000, was_abandoned=True, win=False),
+                    coop_copy(1700000900, was_abandoned=True, win=False), now=NOW + 600)
+        self.upload(PAL_ID, coop_copy(1700001200, was_abandoned=True, win=False),
+                    coop_copy(1700002100, was_abandoned=True, win=False), now=NOW + 600)
+
+    def _wipe_coop(self):
+        for key in self.store.list("coop/") + self.store.list("users/mrbean/_coop") + self.store.list("users/pal/_coop"):
+            self.store.delete(key)
+
+    def test_links_pass_matches_a_second_full_pass(self):
+        self._ambiguous_games()
+        want = self.links("mrbean")
+        self.assertEqual(want["1700000000"]["with"][0]["ts"], 1700001200)
+        lookup = lambda s: self.NAMES[s]  # noqa: E731
+
+        def snapshot():
+            return {k: v[0] for k, v in self.store.objects.items()}
+
+        outcomes = {}
+        for flow in ("full", "links"):
+            self._wipe_coop()
+            for sid in (STEAM_ID, PAL_ID):
+                handler.rebuild_profile(self.store, sid, lookup_name=lookup)
+            first = {s: self.links(s) for s in ("mrbean", "pal")}
+            for sid in (STEAM_ID, PAL_ID):
+                if flow == "full":
+                    handler.rebuild_profile(self.store, sid, lookup_name=lookup)
+                else:
+                    out = handler.refresh_profile_links(self.store, sid)
+                    self.assertEqual(out["seeds"], 4)
+            outcomes[flow] = ({s: self.links(s) for s in ("mrbean", "pal")}, snapshot())
+        self.assertNotEqual(first["mrbean"], want)  # the first pass alone leaves the unclear pair unlinked
+        self.assertEqual(outcomes["links"][0], outcomes["full"][0])
+        self.assertEqual(outcomes["links"][1], outcomes["full"][1])  # every object, byte for byte
+        self.assertEqual(outcomes["links"][0]["mrbean"], want)
+
+    def test_links_pass_parses_and_writes_nothing_but_links(self):
+        self._ambiguous_games()
+        for key in self.store.list("users/mrbean/_coop") + self.store.list("users/pal/_coop"):
+            self.store.delete(key)  # coop/<seed> stays: only the links are stale
+        before = {k: v for k, v in self.store.objects.items() if not k.startswith("users/mrbean/_coop")}
+        written = []
+        real_put = self.store.put
+        self.store.put = lambda key, *a, **k: (written.append(key), real_put(key, *a, **k))[1]
+        with patch.object(handler, "spool_upload", side_effect=AssertionError("parsed")), \
+                patch.object(handler, "_raw_uploads", side_effect=AssertionError("read raw")):
+            out = handler.refresh_profile_links(self.store, STEAM_ID)
+        self.assertEqual(out["slug"], "mrbean")
+        self.assertEqual(out["multiplayerRuns"], 5)
+        self.assertTrue(written)
+        self.assertEqual({k for k in written if not k.startswith("users/mrbean/_coop")}, set())
+        self.assertEqual({k: v for k, v in self.store.objects.items() if k in before}, before)
+        with self.assertRaises(handler.IngestError):
+            handler.refresh_profile_links(self.store, "76561198000000099")  # secrets-ok
+
 
 class DigestTests(Uploads, unittest.TestCase):
     def setUp(self):
