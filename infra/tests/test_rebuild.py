@@ -160,6 +160,15 @@ class WorkerTests(Uploads, unittest.TestCase):
         self.assertEqual(missing, {"steamId": OTHER_ID, "error": "no_profile",
                                    "message": f"No profile for {OTHER_ID}."})
 
+    def test_worker_links_mode_returns_links_summary_and_timings(self):
+        self.ingest(body_of(minimal_run(1700000001)))
+        with patch.object(handler, "_get_store", return_value=self.store):
+            out = handler.rebuild_worker_handler({"steamId": STEAM_ID, "links": True}, None)
+            self.assertEqual((out["slug"], out["multiplayerRuns"], out["seeds"]), ("mrbean", 0, 0))
+            self.assertEqual(set(out["timings"]), {"read_summary", "read_months", "links", "total"})
+            missing = handler.rebuild_worker_handler({"steamId": OTHER_ID, "links": True}, None)
+        self.assertEqual(missing["error"], "no_profile")
+
 
 class CoordinatorTests(Uploads, unittest.TestCase):
     def setUp(self):
@@ -167,6 +176,7 @@ class CoordinatorTests(Uploads, unittest.TestCase):
         self.saved = handler._known
         handler._known = frozenset({"CHARACTER.IRONCLAD"})
         self.calls, self.live, self.peak = [], 0, 0
+        self.link_calls = []
         self.lock = threading.Lock()
         self.busy_once = set()
         self.patches = [
@@ -186,11 +196,12 @@ class CoordinatorTests(Uploads, unittest.TestCase):
             p.stop()
         handler._known = self.saved
 
-    def fake_invoke(self, steam_id, dry_run, client=None):
+    def fake_invoke(self, steam_id, dry_run, client=None, links=False):
         with self.lock:
             self.live += 1
             self.peak = max(self.peak, self.live)
             self.calls.append((steam_id, dry_run))
+            self.link_calls.append((steam_id, links))
         time.sleep(0.02)
         with self.lock:
             self.live -= 1
@@ -221,6 +232,20 @@ class CoordinatorTests(Uploads, unittest.TestCase):
         self.assertEqual(first["slowest"][0], {"steamId": "76561198000000021", "seconds": 2.1,
                                                "timings": {"parse": 1.05, "total": 2.1}})
         self.assertIn("elapsedSeconds", out)
+        # Pass 1 is the full rebuild, pass 2 only refreshes links.
+        self.assertEqual({l for _, l in self.link_calls[:5]}, {False})
+        self.assertEqual({l for _, l in self.link_calls[5:]}, {True})
+        self.assertEqual([p["links"] for p in out["passes"]], [False, True])
+
+    def test_passes_option_counts_one_full_plus_link_passes(self):
+        handler.rebuild_handler({"steamIds": ["76561198000000020"], "passes": 3, "stats": False}, None)
+        self.assertEqual(self.link_calls, [("76561198000000020", False), ("76561198000000020", True),
+                                           ("76561198000000020", True)])
+
+    def test_dry_run_skips_the_links_pass(self):
+        out = handler.rebuild_handler({"steamIds": ["76561198000000020"], "dryRun": True}, None)
+        self.assertEqual(self.link_calls, [("76561198000000020", False)])
+        self.assertEqual(len(out["passes"]), 1)
 
     def test_busy_is_retried_once_and_stats_follow(self):
         self.busy_once = {"76561198000000020"}
