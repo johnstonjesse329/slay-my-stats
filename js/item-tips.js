@@ -333,6 +333,27 @@ function buildRelicTooltip(id, descOverride) {
   </div>`;
 }
 
+// Relic tip -- the one hover tooltip for a relic icon that has no popup of its
+// own in the markup. Mark the trigger with relicTipAttrs(id) (and tabindex="0");
+// the delegated listeners below open buildRelicTooltip(id) in the shared
+// floating box, which loads the tooltip's deferred art. Don't put the tooltip's
+// HTML in data-tip: that bubble is for text and leaves the art unloaded.
+function relicTipAttrs(id) {
+  return `data-relic-tip="${id}"`;
+}
+function relicTipOpen(e) {
+  const t = e.target.closest?.("[data-relic-tip]");
+  if (t) showFloatingHtmlTooltip(t, buildRelicTooltip(t.dataset.relicTip));
+}
+function relicTipClose(e) {
+  const t = e.target.closest?.("[data-relic-tip]");
+  if (t && !t.contains(e.relatedTarget)) hideFloatingHtmlTooltip();
+}
+document.addEventListener("pointerover", e => { if (e.pointerType === "mouse") relicTipOpen(e); });
+document.addEventListener("pointerout", e => { if (e.pointerType === "mouse") relicTipClose(e); });
+document.addEventListener("focusin", relicTipOpen);
+document.addEventListener("focusout", relicTipClose);
+
 // Resolves {{Placeholder}} tokens in a card or relic description.
 //
 // Shared by cards, relics and potions: each ships a `vars` map read from the
