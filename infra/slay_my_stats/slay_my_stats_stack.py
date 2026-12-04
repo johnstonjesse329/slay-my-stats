@@ -30,6 +30,7 @@ from aws_cdk import (
 )
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -68,6 +69,14 @@ SYNERGY_SOURCES = [Path(__file__).resolve().parents[2] / name
                                 # the mod snapshot's archetype tables
                                 *(f"tools/power_curve/{m}.py" for m in
                                   ("archetypes", "power_curve", "approaches", "gamma_curves")))]
+# The daily pick model's trainer (infra/lambda/pick_model/train.py) and what its card table is built from.
+PICK_DIR = Path(__file__).resolve().parents[1] / "lambda" / "pick_model"
+PICK_CARDS_PY = Path(__file__).resolve().parents[2] / "tools" / "pick_model" / "cards.py"
+PICK_SOLVES = PICK_CARDS_PY.with_name("solves.json")
+# scikit-learn is the one dependency the trainer has, and Lambda has none of it. Pinned (with what it
+# resolves to, as of 1.9.1) so the layer is the same on every deploy and isn't reinstalled for nothing.
+PICK_LAYER_REQUIREMENTS = ["scikit-learn==1.9.1", "numpy==2.5.5", "scipy==1.18.1", "joblib==1.6.0",
+                           "threadpoolctl==3.8.0", "narwhals==2.30.0", "cloudpickle==3.1.3"]
 # Hand-written site pages: site/pages/<name>.html is served at /<name>.
 # tools/deploy.py checks the names (build_site.site_pages()) before cdk
 # runs; each page gets its own CloudFront behavior below.
@@ -118,6 +127,68 @@ class _CopyIngestSources:
             build_site.write_showcase_synergy(Path(output_dir) / "showcase_synergy.json")
             build_site.write_mod_synergy(Path(output_dir) / "mod_synergy.json")
         return True
+
+
+def build_pick_layer(output_dir: str) -> None:
+    """Linux wheels of the trainer's requirements into <output_dir>/python, shrunk to fit.
+    Installed unpacked they are 257 MB, over Lambda's 250 MB for function and layers together;
+    the packages' own test suites are the bulk of what can go (about 60 MB), and with the sources
+    Cython compiled from they leave roughly 190 MB."""
+    target = Path(output_dir) / "python"
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--target", str(target),
+         "--platform", "manylinux_2_28_x86_64", "--platform", "manylinux2014_x86_64",
+         "--python-version", "3.12", "--implementation", "cp", "--only-binary=:all:", "--no-cache-dir",
+         "--disable-pip-version-check", *PICK_LAYER_REQUIREMENTS],
+        check=True)
+    for tests in list(target.rglob("tests")):
+        if tests.is_dir():
+            shutil.rmtree(tests, ignore_errors=True)
+    for pycache in list(target.rglob("__pycache__")):
+        shutil.rmtree(pycache, ignore_errors=True)
+    for pattern in ("*.pyx", "*.pxd", "*.pxi", "*.pyi", "*.c", "*.cpp", "*.h"):
+        for f in target.rglob(pattern):
+            f.unlink()
+    # NumPy's headers are for compiling against it
+    shutil.rmtree(target / "numpy" / "_core" / "include", ignore_errors=True)
+
+
+@jsii.implements(ILocalBundling)
+class _BuildPickLayer:
+    def try_bundle(self, output_dir: str, *, image=None, **_kwargs) -> bool:
+        build_pick_layer(output_dir)
+        return True
+
+
+@jsii.implements(ILocalBundling)
+class _CopyPickSources:
+    def try_bundle(self, output_dir: str, *, image=None, **_kwargs) -> bool:
+        for src in sorted(PICK_DIR.glob("*.py")):
+            shutil.copy(src, output_dir)
+        # The card table the trainer reads is cut from the local game data and the mod's synergy
+        # table, like the ingest bundle's. Without game data it is left out and the function
+        # logs that and stops, which leaves the last published picks.json.gz in place.
+        if POWER_DATA.exists() and CARD_DATA.exists():
+            import importlib.util
+            sys.path.insert(0, str(SYNERGY_SOURCES[0].parent))
+            import build_site
+            out = Path(output_dir)
+            build_site.write_mod_synergy(out / "synergy_in.json")
+            spec = importlib.util.spec_from_file_location("pick_cards", PICK_CARDS_PY)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.write(out / "pick_cards.json", CARD_DATA, out / "synergy_in.json", PICK_SOLVES)
+            (out / "synergy_in.json").unlink()
+        return True
+
+
+def _pick_asset_hash() -> str:
+    import hashlib
+    h = hashlib.sha256()
+    for p in (*sorted(PICK_DIR.glob("*.py")), PICK_CARDS_PY, PICK_SOLVES, CARD_DATA, POWER_DATA, *SYNERGY_SOURCES):
+        if p.exists():
+            h.update(p.read_bytes())
+    return h.hexdigest()
 
 
 def _ingest_asset_hash() -> str:
@@ -867,6 +938,45 @@ class SlayMyStatsStack(Stack):
             data_bucket.grant_read_write(benchmark_fn, "users/_op-runs.json.gz")  # the OP runs page
             data_bucket.grant_read_write(benchmark_fn, "cache/benchmark-uploads.json.gz")  # parsed uploads
             data_bucket.grant_read_write(benchmark_fn, "mod/v1/*")  # the mod's snapshot
+            # The mod's pick model (train.py), trained from the pick screens the benchmark just
+            # saved and started by it, so it never reads a stale file. 2 GB for the boosted trees'
+            # held-out passes (8 folds, 3 seeds), the 15 minutes' worth of Lambda's ceiling in case.
+            pick_layer = lambda_.LayerVersion(
+                self, "PickModelLayer",
+                code=lambda_.Code.from_asset(
+                    str(PICK_DIR),
+                    bundling=BundlingOptions(image=DockerImage.from_registry("unused"), local=_BuildPickLayer()),
+                    # The requirements are the whole input, not the folder it is built beside.
+                    asset_hash=" ".join(PICK_LAYER_REQUIREMENTS),
+                ),
+                compatible_runtimes=[lambda_.Runtime.PYTHON_3_12],
+            )
+            pick_log_group = logs.LogGroup(
+                self, "PickModelLogGroup",
+                retention=logs.RetentionDays.ONE_WEEK,
+                removal_policy=RemovalPolicy.DESTROY,
+            )
+            pick_fn = lambda_.Function(
+                self, "PickModelFunction",
+                runtime=lambda_.Runtime.PYTHON_3_12,
+                handler="train.handler",
+                code=lambda_.Code.from_asset(
+                    str(PICK_DIR),
+                    bundling=BundlingOptions(image=DockerImage.from_registry("unused"), local=_CopyPickSources()),
+                    asset_hash=_pick_asset_hash(),
+                ),
+                layers=[pick_layer],
+                timeout=Duration.minutes(15),
+                memory_size=2048,
+                log_group=pick_log_group,
+                environment={"DATA_BUCKET": data_bucket.bucket_name},
+            )
+            data_bucket.grant_read(pick_fn, "cache/pick-screens.json.gz")
+            data_bucket.grant_write(pick_fn, "mod/v1/picks.json.gz")
+            data_bucket.grant_write(pick_fn, "cache/pick-models/*")
+            pick_fn.grant_invoke(benchmark_fn)
+            benchmark_fn.add_environment("PICK_MODEL_FUNCTION", pick_fn.function_name)
+            data_bucket.grant_read_write(benchmark_fn, "cache/pick-screens.json.gz")
             scheduler.Schedule(
                 self, "BenchmarkSchedule",
                 schedule=scheduler.ScheduleExpression.cron(
