@@ -538,8 +538,6 @@
       none.hidden = hits.length > 0;
       levelSeg.mark(level);
       charSeg.mark(char);
-      // With no level chosen the character only narrows to who has played it, so it reads as secondary.
-      charSeg.group.classList.toggle("dim", level === "everyone");
       const next = new URLSearchParams(location.search);
       level === "everyone" ? next.delete("level") : next.set("level", level);
       char === "any" ? next.delete("char") : next.set("char", char);
