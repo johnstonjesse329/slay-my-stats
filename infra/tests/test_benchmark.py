@@ -65,9 +65,19 @@ class UploadFights(unittest.TestCase):
             got = benchmark.upload_fights(FakeStore({KEY: gz(*(json.dumps(r).encode() for r in runs))}), KEY)
         self.assertEqual(got[1]["tile"], {
             "slot": None, "char": "SILENT", "asc": 7, "mode": "daily", "relics": ["RELIC.X"],
-            "deck": [["CARD.A", 0], ["CARD.B", 1, {"TinkerTimeType": 3}]]})
+            "deck": [["CARD.A", 0], ["CARD.B", 1, {"TinkerTimeType": 3}]],
+            "fights": [{"build": (0, 106)}]})
         self.assertNotIn("tile", got[2])
         self.assertNotIn("tile", got[3])
+
+    def test_a_daily_win_keeps_its_own_fights_for_the_op_rating_and_stays_out_of_the_benchmark(self):
+        daily = {**run_doc(5), "game_mode": "daily"}
+        got = benchmark.upload_fights(FakeStore({KEY: upload(daily, run_doc(6))}), KEY)
+        self.assertEqual(got[5]["fights"], [])
+        self.assertEqual(len(got[5]["tile"]["fights"]), 2)
+        self.assertIsInstance(got[5]["tile"]["fights"][0]["build"], tuple)
+        self.assertNotIn("fights", got[6]["tile"])
+        self.assertEqual(len(benchmark.run_fights({("s", 5): daily})), 0)
 
     def test_the_tile_keeps_only_the_three_records_it_draws(self):
         log = {"log": []}

@@ -16,7 +16,8 @@ a re-read. `facts` (the showcase's) exist only for a winning run inside the show
 upload was first read; the window only moves forward, so a run outside it never comes back in.
 `tile` (the OP runs page's) exists for every won run that is not Dread, whenever it was played:
 what the profile's OP board tile draws (character, ascension, final deck and relics, turn
-records) and the uploader's seat. Whether the run is OP is decided each night, with the showcase's
+records) and the uploader's seat. A run of another mode than standard (daily, custom, Blitz) has
+no fights in the benchmark, so its tile also carries its own `fights`, which only its OP rating reads. Whether the run is OP is decided each night, with the showcase's
 rating, so the file users/_op-runs.json.gz is rebuilt from the cache with no re-read:
 
     {"v": 1, "built": <seconds>, "runs": [{"slug", "name", "ts", "char", "asc", "mode", "mp"?,
@@ -98,11 +99,12 @@ def _restore(entry):
     return entry
 
 
-def tile_facts(raw, steam_id, slot, player):
+def tile_facts(raw, steam_id, slot, player, fights=None):
     """What the OP runs page draws for one won run: the uploader's character, ascension, final
     deck and relics, and the three turn records the profile's OP board tile shows. Compact: a card
     is [id, upgrade] (a third item when it carries props), a relic is its id. `slot` is the
-    uploader's seat in a multiplayer run (None for solo)."""
+    uploader's seat in a multiplayer run (None for solo). `fights` are those of a run in a mode the
+    benchmark leaves out, kept here so the OP rating can read them."""
     deck = []
     for card in player.get("deck") or []:
         if isinstance(card, dict) and card.get("id"):
@@ -120,10 +122,19 @@ def tile_facts(raw, steam_id, slot, player):
     except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh
         print(json.dumps({"op_runs_records_failed": f"{type(e).__name__}: {e}"}))
         found = None
+    if fights:
+        tile["fights"] = fights
     rec = {k: found[k] for k in TILE_RECORDS if found and found.get(k)}
     if rec:
         tile["rec"] = rec
     return tile
+
+
+def _restore_tile(entry):
+    """`_restore` for the fights a tile carries."""
+    for fight in entry.get("tile", {}).get("fights", ()):
+        fight["build"] = tuple(fight["build"])
+    return entry
 
 
 def upload_fights(store, key, showcase_since=0):
@@ -161,7 +172,10 @@ def upload_fights(store, key, showcase_since=0):
                     player = raw["players"][slot or 0]
                     if raw.get("game_mode", "standard") != "dread" and isinstance(player, dict):
                         try:
-                            entry["tile"] = tile_facts(raw, steam_id, slot, player)
+                            own = None
+                            if raw.get("game_mode", "standard") != "standard":
+                                own = run_fights({(steam_id, raw["start_time"]): raw}, any_mode=True)
+                            entry["tile"] = tile_facts(raw, steam_id, slot, player, own[0] if own else None)
                         except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
                             print(json.dumps({"op_runs_tile_failed": f"{type(e).__name__}: {e}"}))
                 if raw.get("win") and raw["start_time"] >= showcase_since:
@@ -185,7 +199,7 @@ def upload_fights(store, key, showcase_since=0):
     except IngestError as e:
         print(json.dumps({"benchmark_skipped_upload": key, "error": f"{e.code}: {e}"}))
         return None
-    return {int(start): _restore(entry) for start, entry in json.loads(json.dumps(runs)).items()}
+    return {int(start): _restore_tile(_restore(entry)) for start, entry in json.loads(json.dumps(runs)).items()}
 
 
 def load_upload_cache(store):
@@ -202,7 +216,7 @@ def load_upload_cache(store):
         uploads = {}
         for key, upload in doc["uploads"].items():
             uploads[key] = None if upload is None else {
-                int(start): _restore(entry) for start, entry in upload["runs"].items()}
+                int(start): _restore_tile(_restore(entry)) for start, entry in upload["runs"].items()}
         return uploads, got[2], True
     except Exception as e:  # noqa: BLE001 -- a bad cache is a cold start, never a failure
         print(json.dumps({"benchmark_cache_unreadable": f"{type(e).__name__}: {e}"}))
@@ -291,7 +305,7 @@ def publish_op_runs(store, by_run, tiles, benchmark, now):
     try:
         encounters, cuts = benchmark["encounters"], benchmark["cuts"]
         found = [(run_id, tile) for run_id, tile in tiles.items()
-                 if showcase.is_op(by_run[run_id], encounters, cuts, tile["slot"])]
+                 if showcase.is_op(tile.get("fights") or by_run[run_id], encounters, cuts, tile["slot"])]
         with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
             steam_ids = list(dict.fromkeys(run_id[0] for run_id, _ in found))
             names = dict(zip(steam_ids, pool.map(partial(profile_name, store), steam_ids)))

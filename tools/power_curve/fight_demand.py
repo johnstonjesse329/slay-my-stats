@@ -178,7 +178,7 @@ def _off_map_rooms(raw):
     return False
 
 
-def run_fights(runs):
+def run_fights(runs, any_mode=False):
     """One list of fights per run. A co-op fight's damage taken is the party's mean,
     which is what its averages are built from; the page reads the local player's, and each
     keeps them all so --check can too. An abandoned run stays out of the history; the
@@ -186,7 +186,8 @@ def run_fights(runs):
     stays out too: it plays by other rules. A run that used a debug console command is left
     out whole: one the mod reports (`slay_my_stats_mod.used_debug_command`), or one with a fight
     that has no encounter ID or rooms entered off its map path, which is what the console's
-    room, fight and event commands leave."""
+    room, fight and event commands leave. `any_mode` keeps the runs of other modes too (the OP runs
+    page rates them as a profile does); the benchmark never passes it."""
     out = []
     for raw in runs.values():
         party = len(raw.get("players") or [])
@@ -194,7 +195,7 @@ def run_fights(runs):
             continue
         # A daily, custom, Blitz or Dread run plays by other rules, so what its winners
         # took says nothing about a normal fight.
-        if raw.get("game_mode", "standard") != "standard":
+        if raw.get("game_mode", "standard") != "standard" and not any_mode:
             continue
         build = tuple(int(n) for n in re.findall(r"\d+", raw.get("build_id") or ""))
         coat_floor = min(
