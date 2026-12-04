@@ -55,6 +55,11 @@ Storage (the data bucket; CloudFront serves users/* only):
                             Written before the summary lists them.
     users/_index.json.gz    public player list: {"v":1, "players":[{slug,
                             name, runs, updated}]}, for search
+    users/_op-runs.json.gz  public: every OP win of every published profile, all
+                            time, newest first, for the OP runs page. Written
+                            nightly by benchmark.py: {"v":1, "built", "runs":[
+                            {slug, name, ts, char, asc, mode, mp?, deck, relics,
+                            rec?}]}.
     users/_uploads/<id>.json.gz
                             public result of one upload, polled by the page
                             that made it. Counts and the slug only; the id
