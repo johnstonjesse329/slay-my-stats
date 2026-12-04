@@ -69,7 +69,7 @@ html {
   --fs-md: 1rem;
   --fs-lg: 1.5rem;
   --fs-xl: 2rem;
-  /* A relic icon shown before any hover (a run's relics and ancient boons, an OP run tile): one size everywhere. */
+  /* A relic or map icon shown before any hover (a run's relics, ancient boons and map nodes, an OP run tile): one size everywhere. */
   --relic-icon: 36px;
 }
 
@@ -2116,8 +2116,8 @@ h1 {
   justify-content: center;
 }
 .node-icon-img {
-  width: 36px;
-  height: 36px;
+  width: var(--relic-icon);
+  height: var(--relic-icon);
   object-fit: contain;
   image-rendering: pixelated;
 }
@@ -2856,7 +2856,7 @@ h1 {
     cursor: pointer;
   }
   #detail-deck-relics .relic-tile-text { display: none; }
-  #detail-deck-relics .relic-tile-art { width: 100%; height: 100%; }
+  #detail-deck-relics .relic-tile-art { width: var(--relic-icon); height: var(--relic-icon); }
   #detail-deck-relics .relic-tile:focus { outline: 1px solid var(--gold); }
   #detail-deck-relics .relic-tile:hover > .relic-tooltip-wrap,
   #detail-deck-relics .relic-tile:focus-within > .relic-tooltip-wrap {
