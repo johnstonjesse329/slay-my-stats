@@ -1,13 +1,14 @@
 """
-tools/build_known_ids.py — Which characters, cards and relics are core game content, for the ingest Lambda.
+tools/build_known_ids.py — Which characters, cards, relics and events are core game content, for the ingest Lambda.
 
 A run that names anything else came from a mod, or from a patch newer than our game data. The
 process Lambda holds such a run back: it stays in raw/ and joins the profile when a rebuild
 (tools/rebuild_profiles.py) runs after the game data catches up. The game data is Mega Crit's and
 stays out of the repo, so this table is cut from the local card_data.json and relic_data.json
 when the Lambda bundle is made (infra/slay_my_stats/slay_my_stats_stack.py) and lands beside the
-handler as known_ids.json, never committed. Content the game has since removed is listed by hand
-in tools/retired_ids.json.
+handler as known_ids.json, never committed. Events come from event_catalog.json (checked in; the
+Events page's catalog, tools/build_event_catalog.py) plus the events it leaves out, listed below.
+Content the game has since removed is listed by hand in tools/retired_ids.json.
 
     python tools/build_known_ids.py
 """
@@ -17,22 +18,31 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parent.parent
 CARDS = _ROOT / "card_data.json"
 RELICS = _ROOT / "relic_data.json"
+EVENTS = _ROOT / "event_catalog.json"
 RETIRED = Path(__file__).resolve().with_name("retired_ids.json")
+# Game events event_catalog.json leaves out, since the Events page doesn't list them: the Ancients
+# (localization ancients.json) and the Fake Merchant (events.json). Runs name them as "EVENT.X".
+EVENTS_OUTSIDE_CATALOG = ("EVENT.DARV", "EVENT.NEOW", "EVENT.NONUPEIPE", "EVENT.OROBAS", "EVENT.PAEL",
+                          "EVENT.TANX", "EVENT.TEZCATARA", "EVENT.THE_ARCHITECT", "EVENT.VAKUU",
+                          "EVENT.FAKE_MERCHANT")
 OUT = _ROOT / "infra" / "lambda" / "ingest" / "known_ids.json"
 
 
-def build(cards: dict, relics: dict, retired: dict) -> list[str]:
-    """Every known ID, sorted: cards and relics as the game names them ("CARD.X", "RELIC.X"),
-    characters as "CHARACTER.X" (a character is a card pool written in capitals: IRONCLAD, not
-    colorless), and the retired IDs."""
+def build(cards: dict, relics: dict, retired: dict, events: dict | None = None) -> list[str]:
+    """Every known ID, sorted: cards, relics and events as the game names them ("CARD.X",
+    "RELIC.X", "EVENT.X"), characters as "CHARACTER.X" (a character is a card pool written in
+    capitals: IRONCLAD, not colorless), and the retired IDs. Without events, none are listed
+    and the ingest Lambda checks none."""
     chars = {f"CHARACTER.{c['pool']}" for c in cards.values()
              if isinstance(c, dict) and isinstance(c.get("pool"), str) and c["pool"].isupper()}
-    return sorted(set(cards) | set(relics) | chars | {k for k in retired if not k.startswith("_")})
+    known_events = set(events) | set(EVENTS_OUTSIDE_CATALOG) if events else set()
+    return sorted(set(cards) | set(relics) | chars | known_events
+                  | {k for k in retired if not k.startswith("_")})
 
 
 def load() -> list[str]:
     read = lambda p: json.loads(p.read_text(encoding="utf-8"))
-    return build(read(CARDS), read(RELICS), read(RETIRED))
+    return build(read(CARDS), read(RELICS), read(RETIRED), read(EVENTS) if EVENTS.is_file() else None)
 
 
 def write(path: Path = OUT) -> Path:
