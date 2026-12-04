@@ -95,6 +95,7 @@ import urllib.parse
 import urllib.request
 import zlib
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 
 # Bundled next to this file in the Lambda asset (see the stack's bundling);
@@ -453,7 +454,7 @@ class Spool:
         self._dir = tempfile.TemporaryDirectory()
         self._files = {}
         self.ts = set()
-        self._telemetry = {}
+        self._telemetry = {}  # ts -> path of that run's gzip JSON file in _dir
         self._coop = {}       # ts -> co-op entry (see coop_entry), later copies winning
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
 
@@ -473,12 +474,22 @@ class Spool:
         return list(self._coop.values()), [(seed, ts) for ts, seed in self._coop_drop.items()]
 
     def add_telemetry(self, ts: int, telemetry: dict) -> None:
-        """A run's cleaned per-turn log, held until the merge has a store to put
-        it in. Small by construction (clean_telemetry caps it), and one per run."""
-        self._telemetry[ts] = telemetry
+        """A run's cleaned event log, written to the spool's temp dir until the
+        merge has a store to put it in. A heavy player's logs run to hundreds of
+        MB, so they are kept on disk, never in memory; a later copy of the same
+        run replaces the earlier file."""
+        path = self._telemetry.get(ts)
+        if path is None:
+            path = os.path.join(self._dir.name, f"telemetry-{ts}.json.gz")
+            self._telemetry[ts] = path
+        with gzip.GzipFile(path, "wb", compresslevel=1) as f:
+            f.write(json.dumps(telemetry, separators=(",", ":")).encode())
 
-    def telemetry(self) -> dict:
-        return self._telemetry
+    def telemetry(self):
+        """(ts, cleaned log) for each run, one read from disk at a time."""
+        for ts, path in list(self._telemetry.items()):
+            with gzip.open(path, "rb") as f:
+                yield ts, json.loads(f.read())
 
     def __enter__(self):
         return self
@@ -601,13 +612,16 @@ def _ends_before_floor_three(parsed: dict) -> bool:
 
 
 def spool_upload(body: bytes, steam_id: str, spool: Spool,
-                 held: dict | None = None) -> tuple[int, int, int, int]:
+                 held: dict | None = None,
+                 keep_telemetry: bool = True) -> tuple[int, int, int, int]:
     """Parse every run in the upload into the spool; returns (count good,
     count rejected, count that looked like .run files at all -- rejected ones
     included, since a run the parser can't handle yet may be the parser's
     fault). A run naming a character, card or relic the game data doesn't know
     is held: left out, counted in `held` ({"runs": n, "ids": {id: runs}}), and
-    kept in raw/ for a rebuild once the game data has it."""
+    kept in raw/ for a rebuild once the game data has it. `keep_telemetry` False
+    (a rebuild, which never writes telemetry) still reads each run's cleaned log
+    for its measured rows and records, but doesn't store it."""
     good, rejected, run_shaped, held_n, skipped_early = 0, 0, 0, 0, 0
     for line_number, line in enumerate(iter_upload_lines(body), start=1):
         if line_number > MAX_RUNS_PER_UPLOAD:
@@ -655,7 +669,8 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
         if ok:
             cleaned = clean_telemetry(telemetry)
             if cleaned:
-                spool.add_telemetry(ts, cleaned)
+                if keep_telemetry:
+                    spool.add_telemetry(ts, cleaned)
                 # What each fight did, read once here and kept on the run, so the page
                 # draws its energy and card-draw charts without fetching the log.
                 rows = _measured_rows(cleaned, parsed)
@@ -722,13 +737,62 @@ TELEMETRY_MAX_EVENTS = 200_000
 TELEMETRY_MAX_ARGS = 32
 TELEMETRY_MAX_LIST = 240
 TELEMETRY_MAX_DEPTH = 6
+MAX_SAFE_INT = 2 ** 53
 
 
 def _sanitize(value, depth: int = 0):
     """Any JSON the mod sends, bounded. Deep because a turn snapshot is objects
-    inside objects, but bounded at every level: this arrives from a game process."""
+    inside objects, but bounded at every level: this arrives from a game process.
+    Hot path (over a million events per heavy player): json only yields exact
+    dict/list/str/int/float/bool/None, so those are matched by `type(x) is` and
+    scalars are settled inline, without a call; anything else takes the isinstance
+    route below so a subclass is still read the same way."""
     if depth > TELEMETRY_MAX_DEPTH:
         return None
+    t = type(value)
+    if t is str:
+        return value[:TELEMETRY_MAX_NAME]
+    if t is bool:
+        return value
+    if t is int:
+        return value if -MAX_SAFE_INT < value < MAX_SAFE_INT else 0
+    if t is dict:
+        deeper = depth + 1
+        if deeper > TELEMETRY_MAX_DEPTH:
+            return {}  # every child is past the depth limit, so dropped
+        out = {}
+        for k, v in islice(value.items(), TELEMETRY_MAX_ARGS):
+            tv = type(v)
+            if tv is int:
+                clean = v if -MAX_SAFE_INT < v < MAX_SAFE_INT else 0
+            elif tv is str:
+                clean = v[:TELEMETRY_MAX_NAME]
+            else:
+                clean = _sanitize(v, deeper)
+            if clean is not None:
+                out[str(k)[:TELEMETRY_MAX_NAME]] = clean
+        return out
+    if t is list:
+        deeper = depth + 1
+        if deeper > TELEMETRY_MAX_DEPTH:
+            return []
+        out = []
+        for x in value[:TELEMETRY_MAX_LIST]:
+            tx = type(x)
+            if tx is int:
+                clean = x if -MAX_SAFE_INT < x < MAX_SAFE_INT else 0
+            elif tx is str:
+                clean = x[:TELEMETRY_MAX_NAME]
+            else:
+                clean = _sanitize(x, deeper)
+            if clean is not None:
+                out.append(clean)
+        return out
+    if t is float:
+        return value if math.isfinite(value) and abs(value) < 1e9 else 0
+    if value is None:
+        return None
+    # Not something json.loads makes: the original reading, subclasses included.
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
@@ -750,6 +814,11 @@ def _sanitize(value, depth: int = 0):
     return None
 
 
+def _whole(v) -> int:
+    """An event's counter: the int itself, 0 for anything else (a bool included)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
 def clean_event_log(obj) -> dict | None:
     """
     The mod's v3 telemetry: every event a run produced, kept whole because the
@@ -768,22 +837,23 @@ def clean_event_log(obj) -> dict | None:
     if not isinstance(log, list):
         return None
 
-    def num(v) -> int:
-        return v if isinstance(v, int) and not isinstance(v, bool) else 0
-
-    def name(v) -> str:
-        return v[:TELEMETRY_MAX_NAME] if isinstance(v, str) else ""
-
     out = []
+    append = out.append
+    max_name = TELEMETRY_MAX_NAME
     for e in log[:TELEMETRY_MAX_EVENTS]:
         if not isinstance(e, dict):
             continue
-        kind = name(e.get("k"))
+        kind = e.get("k")
+        kind = kind[:max_name] if isinstance(kind, str) else ""
         if not kind:
             continue
-        args = _sanitize(e.get("a")) or {}
-        out.append({"q": num(e.get("q")), "f": num(e.get("f")), "t": num(e.get("t")),
-                    "k": kind, "a": args if isinstance(args, dict) else {}})
+        a = e.get("a")
+        args = (_sanitize(a) if a else None) or {}
+        q, f, t = e.get("q"), e.get("f"), e.get("t")
+        append({"q": q if type(q) is int else _whole(q),
+                "f": f if type(f) is int else _whole(f),
+                "t": t if type(t) is int else _whole(t),
+                "k": kind, "a": args if isinstance(args, dict) else {}})
     truncated = bool(obj.get("truncated")) or len(log) > len(out)
     out = _drop_abandoned_fights(out)
     if not out:
@@ -1822,7 +1892,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
 
         # What each run's deck actually did, one small object per run, so the
         # site only pays for it when someone opens that run.
-        for ts, telemetry in spool.telemetry().items():
+        for ts, telemetry in spool.telemetry():
             _put_over(store, telemetry_key(steam_id, ts), _pack(telemetry))
 
         # The summary last. Another upload may have added to the same months
@@ -1907,7 +1977,7 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
             if dry_run:
                 with Spool() as spool:
                     h = {}
-                    spool_upload(body, steam_id, spool, h)
+                    spool_upload(body, steam_id, spool, h, keep_telemetry=False)
                     added, held = added + len(spool.ts), held + h.get("runs", 0)
                 continue
             res = _merge_upload(store, steam_id, body, now, lookup_name or lookup_steam_name)
@@ -1940,7 +2010,7 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
     with Spool() as spool:
         for key, body in _raw_uploads(store, steam_id):  # oldest first: later copies win
             try:
-                spool_upload(body, steam_id, spool, held)
+                spool_upload(body, steam_id, spool, held, keep_telemetry=False)
             except IngestError:
                 unreadable += 1
         no_raw = _no_raw(doc) - spool.ts

@@ -616,9 +616,11 @@ class SlayMyStatsStack(Stack):
             code=ingest_code,
             timeout=Duration.minutes(5),
             # A heavy player's raw uploads unzip to hundreds of MB of JSON, some of it a
-            # single 11 MB line; at 1 GB the biggest ran out of memory and timed out.
-            # More memory also buys CPU (~1.7 vCPU at 3 GB).
-            memory_size=3008,
+            # single 11 MB line. The rebuild keeps no telemetry in memory now, so the
+            # heaviest player fits easily. 1,769 MB is where Lambda gives one full vCPU,
+            # and the work is CPU-bound, so this costs about the same as less memory
+            # running for longer.
+            memory_size=1769,
             log_group=rebuild_worker_log_group,
             # Someone whose runs were all held gets a profile made from their raw
             # uploads, which asks Steam for their name: the process function's key.
