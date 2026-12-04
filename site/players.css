@@ -409,11 +409,11 @@
 .rs-cell.none .rs-asc { color: var(--text-faint); opacity: 0.6; }
 .rs-dreadmark { width: 100%; max-width: 22px; height: auto; display: block; filter: grayscale(1); opacity: 0.22; }
 .rs-dreadmark.lit { filter: none; opacity: 1; }
-.rs-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
+.rs-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.3rem; }
 .rs-tile { display: flex; flex-direction: column; align-items: center; gap: 0.1rem; min-width: 0; padding: 0.4rem 0.2rem; background: var(--bg-mid); border: 1px solid var(--hairline); border-radius: 6px; }
 .rs-big { display: inline-flex; align-items: center; gap: 0.3rem; }
-.rs-big b { font-size: 1.3rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.rs-big b { font-size: 1.2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .rs-big .keep-bars { height: 16px; }
-.rs-label { color: var(--text-faint); font-size: var(--fs-xs); }
+.rs-label { color: var(--text-faint); font-size: var(--fs-xs); text-align: center; line-height: 1.15; }
 .finder-list .finder-all a { color: var(--gold); justify-content: flex-start; }
 @media (max-width: 600px) { .roster-grid { grid-template-columns: minmax(0, 1fr); } }
