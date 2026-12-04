@@ -416,6 +416,6 @@
 .rs-big .keep-bars { height: 16px; }
 .rs-label { color: var(--text-faint); font-size: var(--fs-xs); text-align: center; line-height: 1.15; white-space: nowrap; }
 .finder-list .finder-all a { color: var(--gold); justify-content: flex-start; }
-/* A card narrower than about 21rem (a phone, or two columns on a tablet) shrinks its tile labels to stay on one line. */
-@container (max-width: 21rem) { .rs-label { font-size: 0.68rem; } .rs-big b { font-size: 1.1rem; } }
+/* A card whose content box is under 19rem wide (a phone, or two columns on a tablet; the card is 29px wider) shrinks its tile labels to stay on one line. */
+@container (max-width: 19rem) { .rs-label { font-size: 0.68rem; } .rs-big b { font-size: 1.1rem; } }
 @media (max-width: 600px) { .roster-grid { grid-template-columns: minmax(0, 1fr); } }
