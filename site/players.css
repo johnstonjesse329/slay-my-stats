@@ -433,6 +433,8 @@
 @media (max-width: 1100px) { #op-runs .opb-grid { grid-template-columns: minmax(0, 1fr); } }
 /* Cards wrap at the run page's deck face size (--opb-face-w, set by placeOpRuns); on a phone
    three even columns, as the run page's deck does. */
+/* Every run on this page is OP, so the tiles drop the rating badge. */
+#op-runs .opb-pill { display: none; }
 /* Relics beside the header, in the space the name and tags leave on the right. */
 #op-runs .opb-top { display: flex; align-items: center; gap: 0.6rem 1.25rem; }
 #op-runs .opb-head { display: flex; flex-direction: column; gap: 0.6rem; flex: 1; min-width: 0; }
