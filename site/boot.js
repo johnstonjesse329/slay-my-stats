@@ -239,14 +239,13 @@
     return node;
   }
 
-  // ---- Player search (in the site bar, on every page) -----------------------
+  // ---- The player list -------------------------------------------------------
   //
-  // /users/_index.json.gz lists every profile as {slug, name, runs, updated}
-  // (no Steam IDs), small enough to search in the browser. The field sits in the
-  // site bar with its matches dropping down under it, so it is in the same place
-  // on every page, and the root page can open on the stats instead of on a panel
-  // of intro copy.
-  const FINDER_LIMIT = 50;
+  // /users/_index.json.gz lists every profile as {slug, name, runs, updated, ...}
+  // (no Steam IDs), small enough to search in the browser: the Players page and
+  // the OP runs page search it, and the root page's recent uploads read it.
+  // Search ignores case and accents.
+  const fold = t => String(t).toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
 
   // "updated" is epoch seconds, stamped by the ingest Lambda when it takes an
   // upload (infra/lambda/ingest/handler.py), so it dates the upload, not the
@@ -256,7 +255,7 @@
     long ? { day: "numeric", month: "short", year: "numeric" }
          : { day: "numeric", month: "short" });
 
-  // One fetch per page load. The bar's search wants this list, the root page's
+  // One fetch per page load. The Players page wants this list, the root page's
   // "Players" card wants it, and a profile's run count comes from it -- sharing
   // one request is what keeps their numbers from disagreeing.
   let indexPromise = null;
@@ -269,81 +268,331 @@
     return indexPromise;
   }
 
-  // Built once however many times it is asked for: main() wants it on every
-  // route, and the root page asks again for the list its stats need.
-  let navSearch = null;
-  function showNavSearch() {
-    if (!navSearch) navSearch = buildNavSearch();
-    return navSearch;  // the player list, or null when the index wouldn't load
+  // The players, most recently active first, or null when the index wouldn't load.
+  async function loadPlayers() {
+    const index = await loadIndex();
+    if (index === null) return null;
+    return (index.players || []).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   }
 
-  async function buildNavSearch() {
-    const brand = document.querySelector(".site-nav .site-brand");
-    if (!brand) return null;
-    const input = el("input", { type: "search", className: "finder-input", id: "finder-input",
-                               placeholder: "Search players", autocomplete: "off", spellcheck: false });
-    const list = el("ul", { className: "finder-list", id: "finder-list" });
-    const count = el("p", { className: "finder-count", role: "status" });
-    const search = el("div", { className: "nav-search" }, [
-      el("label", { htmlFor: "finder-input", className: "finder-label", textContent: "Search players" }),
-      input,
-      el("div", { className: "finder-drop" }, [count, list]),
-    ]);
-    brand.after(search);
+  // The More menu (the bar's About, Feedback and What's new on narrow screens; on wide ones its
+  // links are plain bar links and the button is hidden). Closes on a press outside, on Escape
+  // (focus back to the button) and when a link in it is followed.
+  function wireMoreMenu() {
+    const wrap = document.querySelector(".site-more");
+    const btn = wrap?.querySelector(".site-more-btn");
+    if (!btn) return;
+    const setOpen = open => { wrap.classList.toggle("open", open); btn.setAttribute("aria-expanded", String(open)); };
+    btn.addEventListener("click", () => setOpen(!wrap.classList.contains("open")));
+    document.addEventListener("pointerdown", e => { if (!wrap.contains(e.target)) setOpen(false); });
+    wrap.addEventListener("keydown", e => {
+      if (e.key === "Escape" && wrap.classList.contains("open")) { setOpen(false); btn.focus(); }
+    });
+    wrap.addEventListener("click", e => { if (e.target.closest("a")) setOpen(false); });
+  }
 
-    // The matches are a dropdown, so they take up room only while they are being
-    // read. Closing on blur would race the click on a result -- the field loses
-    // focus before the link's click lands -- so close on a press outside the
-    // search, or on Escape. Wired before the fetch so the field answers at once.
-    const setOpen = open => search.classList.toggle("open", open);
-    input.addEventListener("focus", () => setOpen(true));
-    input.addEventListener("input", () => setOpen(true));
-    input.addEventListener("keydown", e => { if (e.key === "Escape") { setOpen(false); input.blur(); } });
-    document.addEventListener("pointerdown", e => { if (!search.contains(e.target)) setOpen(false); });
 
-    const index = await loadIndex();
-    if (index === null) {
-      // The field is the only thing that can report this now -- the count line
-      // is inside the dropdown, which never opens without a list to show.
-      count.textContent = "Couldn't load the player list. Please try again later.";
-      input.disabled = true;
-      input.placeholder = "Player list unavailable";
+
+  // ---- Players roster (/players) ---------------------------------------------
+  //
+  // Every figure comes from the public player list (users/_index.json.gz): the
+  // ingest Lambda keeps wins, a10, dread, last and chars on each entry (see
+  // the storage notes in infra/lambda/ingest/handler.py). The OP tile counts a
+  // player's rows in users/_op-runs.json.gz, fetched once.
+  // The six characters, in the order every card shows them.
+  const ROSTER_CHARS = ["IRONCLAD", "SILENT", "DEFECT", "NECROBINDER", "REGENT", "FOOL"];
+
+  // The index entry as the card and filters read it: chars is {character: [highest
+  // ascension won in standard mode or null, 1 if a Dread run was won]}.
+  function rosterEntry(p) {
+    const out = { slug: p.slug, name: p.name || p.slug, runs: p.runs || 0, wins: p.wins || 0, a10: p.a10 || 0,
+                  dreadWins: p.dread || 0, newest: p.last || 0, bestAsc: {}, dread: {}, played: {}, op: null };
+    for (const [id, cell] of Object.entries(p.chars || {})) {
+      const c = stripPrefix(id, "CHARACTER.");
+      out.played[c] = true;
+      if (cell && cell[0] !== null && cell[0] !== undefined) out.bestAsc[c] = cell[0];
+      if (cell && cell[1]) out.dread[c] = true;
+    }
+    return out;
+  }
+
+  // OP wins per player, or null if the file isn't there.
+  async function loadOpCounts() {
+    try {
+      const resp = await fetch("/users/_op-runs.json.gz", { cache: "no-cache" });
+      if (!resp.ok) return null;
+      const counts = {};
+      for (const r of (await resp.json()).runs || []) counts[r.slug] = (counts[r.slug] || 0) + 1;
+      return counts;
+    } catch (e) {
       return null;
     }
-    const players = index.players || [];
-    if (!players.length) {
-      count.textContent = "No one has uploaded yet — be the first.";
-      input.disabled = true;
-      input.placeholder = "No players yet";
-      return players;
-    }
-    // Most recently active first. Search ignores case and accents.
-    players.sort((a, b) => (b.updated || 0) - (a.updated || 0));
-    const fold = t => String(t).toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
+  }
 
+  // The four lit rungs of an OP rating (the markup keepBarsHtml draws on profile pages).
+  const opBars = () => `<span class="keep-bars op" role="img" aria-label="OP">${
+    [1, 2, 3, 4].map(n => `<i style="--rung:${n / 4}" class="lit"></i>`).join("")}</span>`;
+
+  // A row of buttons, one pressed at a time: [value, children, tip?] each. Returns the group
+  // element and mark(value), which presses one. Used by the Players roster and the OP runs page.
+  function segmented(options, current, onPick) {
+    const group = el("div", { className: "roster-seg", role: "group" });
+    const buttons = options.map(([value, kids, tip]) => {
+      const b = el("button", { type: "button", className: "roster-seg-btn" }, kids);
+      if (tip) { b.setAttribute("data-tip", tip); b.setAttribute("aria-label", tip); }
+      b.addEventListener("click", () => onPick(value));
+      group.append(b);
+      return [value, b];
+    });
+    const mark = value => buttons.forEach(([v, b]) => b.setAttribute("aria-pressed", String(v === value)));
+    mark(current);
+    return { group, mark };
+  }
+
+  const ROSTER_PAGE = 25;  // Players page cards per page
+  async function placeRoster(host) {
+    if (!host) return;
+    const [index, catalog, opCounts] = await Promise.all([
+      loadIndex(),
+      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      loadOpCounts(),
+    ]);
+    const players = (index && index.players) || [];
+    if (!players.length) return;
+    const started = performance.now();
+    const charIcons = catalog.charIcons || {};
+    const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
+
+    const entries = players.map(rosterEntry);
+    for (const e of entries) e.op = opCounts ? (opCounts[e.slug] || 0) : null;
+    window.rosterTiming = { ms: Math.round(performance.now() - started), players: entries.length };
+
+    const cardFor = e => {
+      const cells = ROSTER_CHARS.map(c => {
+        const icon = (charIcons[c] || {}).icon;
+        const best = e.bestAsc[c];
+        const cell = el("span", { className: `rs-cell${best === undefined ? " none" : ""}`, title: charName(c) }, [
+          el("span", { className: "rs-portrait" }, [
+            ...(icon ? [el("img", { className: "rs-face", src: icon, alt: charName(c) })] : []),
+          ]),
+          el("span", { className: `rs-asc${best === 10 ? " top" : ""}`, textContent: best === undefined ? "–" : `A${best}` }),
+          el("img", e.dread[c]
+            ? { className: "rs-dreadmark lit", src: "/ui_icons/dread.png", alt: "Dread", title: "Dread" }
+            : { className: "rs-dreadmark", src: "/ui_icons/dread.png", alt: "" }),
+        ]);
+        return cell;
+      });
+      const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}` });
+      op.innerHTML = `<span class="rs-big">${opBars()}<b>${e.op === null ? "–" : e.op}</b></span><span class="rs-label">OP runs</span>`;
+      const wins = el("div", { className: "rs-tile" });
+      wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">All wins</span>`;
+      const a10 = el("div", { className: "rs-tile" });
+      a10.innerHTML = `<span class="rs-big"><b>${e.a10}</b></span><span class="rs-label">A10 wins</span>`;
+      const dw = el("div", { className: "rs-tile" });
+      dw.innerHTML = `<span class="rs-big"><b>${e.dreadWins}</b></span><span class="rs-label">Dread wins</span>`;
+      return el("div", { className: "roster-card" }, [
+        el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, textContent: e.name })]),
+        el("div", { className: "rs-strip" }, cells),
+        el("div", { className: "rs-tiles" }, [wins, a10, dw, op]),
+      ]);
+    };
+
+    const input = el("input", { type: "search", className: "finder-input", placeholder: "Search players",
+                               autocomplete: "off", spellcheck: false });
+    input.setAttribute("aria-label", "Search players");
+    const sort = el("select", { className: "roster-sort" }, [
+      el("option", { value: "recent", textContent: "Recent" }),
+      el("option", { value: "name", textContent: "Name" }),
+    ]);
+    sort.setAttribute("aria-label", "Sort");
+
+    // Level and character: one choice each, kept in the address (?level=a10&char=fool).
+    const query = new URLSearchParams(location.search);
+    let level = ["a10", "dread"].includes(query.get("level")) ? query.get("level") : "everyone";
+    const charValues = ["any", ...ROSTER_CHARS.map(c => c.toLowerCase()), "all"];
+    let char = charValues.includes(query.get("char")) ? query.get("char") : "any";
+    // Pages of ROSTER_PAGE cards, the page kept in the address (?page=2); any filter change goes back to the first.
+    let page = Math.max(0, (parseInt(query.get("page"), 10) || 1) - 1);
+    const levelSeg = segmented([["everyone", ["Everyone"]], ["a10", ["A10"]], ["dread", ["Dread"]]], level, v => { level = v; page = 0; render(); });
+    const charSeg = segmented([
+      ["any", ["Any"]],
+      ...ROSTER_CHARS.map(c => [c.toLowerCase(),
+        [el("img", { src: (charIcons[c] || {}).icon || "", alt: "" })], charName(c)]),
+      ["all", ["All 6"]],
+    ], char, v => { char = v; page = 0; render(); });
+    charSeg.group.classList.add("roster-chars");
+
+    const cleared = (e, c) => level === "dread" ? !!e.dread[c] : (e.bestAsc[c] === 10 || !!e.dread[c]);
+    const passes = e => {
+      const key = ROSTER_CHARS.find(c => c.toLowerCase() === char);
+      if (level === "everyone") return !key || !!e.played[key];
+      if (char === "any") return ROSTER_CHARS.some(c => cleared(e, c));
+      if (char === "all") return ROSTER_CHARS.every(c => cleared(e, c));
+      return cleared(e, key);
+    };
+    const grid = el("div", { className: "roster-grid" });
+    const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
+    none.setAttribute("role", "status");
+    // The same pager as the OP runs board (.opb-pager, dashboard.css), and its words.
+    const pager = el("nav", { className: "opb-pager", hidden: true });
+    pager.setAttribute("aria-label", "Pages");
+    const pagerHtml = (pages, total) => {
+      const keep = new Set([0, pages - 1, page - 1, page, page + 1]);
+      const nums = [];
+      for (let i = 0; i < pages; i++) {
+        if (keep.has(i)) nums.push(`<button type="button" class="opb-num" data-page="${i}"${i === page ? ` aria-current="page"` : ""}>${i + 1}</button>`);
+        else if (nums[nums.length - 1] !== "gap") nums.push("gap");
+      }
+      const step = (text, to) => `<button type="button" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
+      const from = page * ROSTER_PAGE + 1, to = Math.min(total, (page + 1) * ROSTER_PAGE);
+      return `${step("Prev", page - 1)}<span class="opb-nums">${nums.map(n => n === "gap" ? `<span class="opb-gap">…</span>` : n).join("")}</span>`
+        + `${step("Next", page + 1)}<span class="opb-range">${from}–${to} of ${total}</span>`;
+    };
+    pager.addEventListener("click", e => {
+      const go = e.target.closest("[data-page]");
+      if (!go || go.disabled) return;
+      page = +go.dataset.page;
+      render();
+      if (grid.getBoundingClientRect().top < 0) host.scrollIntoView({ block: "start" });
+    });
+    const cards = new Map(entries.map(e => [e, cardFor(e)]));
     const render = () => {
       const q = fold(input.value.trim());
       const qSlug = q.replace(/[^a-z0-9]/g, "");
-      const hits = !q ? players : players.filter(p => fold(p.name).includes(q) || (qSlug && p.slug.includes(qSlug)));
-      list.textContent = "";
-      for (const p of hits.slice(0, FINDER_LIMIT)) {
-        const runs = `${p.runs} run${p.runs === 1 ? "" : "s"}`;
-        const updated = whenLabel(p.updated);
-        list.append(el("li", {}, [
-          el("a", { href: `/u/${p.slug}` }, [
-            el("span", { className: "finder-name", textContent: p.name }),
-            el("span", { className: "finder-runs", textContent: updated ? `${runs} · ${updated}` : runs }),
-          ]),
-        ]));
-      }
-      count.textContent = !hits.length ? "No players match."
-        : hits.length > FINDER_LIMIT ? `Showing ${FINDER_LIMIT} of ${hits.length} players — keep typing to narrow it down.`
-        : q ? `${hits.length} player${hits.length === 1 ? "" : "s"} match.`
-        : `${hits.length} player${hits.length === 1 ? "" : "s"}, most recently updated first.`;
+      const hits = entries.filter(e => (!q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug))) && passes(e));
+      // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
+      const by = { recent: (a, b) => b.newest - a.newest,
+                   name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) }[sort.value];
+      hits.sort(by);
+      const pages = Math.max(1, Math.ceil(hits.length / ROSTER_PAGE));
+      page = Math.min(page, pages - 1);
+      grid.textContent = "";
+      hits.slice(page * ROSTER_PAGE, (page + 1) * ROSTER_PAGE).forEach(e => grid.append(cards.get(e)));
+      none.hidden = hits.length > 0;
+      pager.hidden = pages < 2;
+      pager.innerHTML = pages < 2 ? "" : pagerHtml(pages, hits.length);
+      levelSeg.mark(level);
+      charSeg.mark(char);
+      const next = new URLSearchParams(location.search);
+      level === "everyone" ? next.delete("level") : next.set("level", level);
+      char === "any" ? next.delete("char") : next.set("char", char);
+      page ? next.set("page", String(page + 1)) : next.delete("page");
+      const qs = next.toString();
+      history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
     };
-    input.addEventListener("input", render);
+    window.rosterFilter = { count: () => grid.children.length };
+    input.addEventListener("input", () => { page = 0; render(); });
+    sort.addEventListener("change", () => { page = 0; render(); });
+    host.textContent = "";
+    host.append(el("div", { className: "roster-controls" }, [input, sort, levelSeg.group, charSeg.group]), grid, none, pager);
     render();
-    return players;
+  }
+
+  // ---- OP runs (/op-runs) ----------------------------------------------------
+  //
+  // Every OP win of every player: users/_op-runs.json.gz, built nightly by
+  // infra/lambda/ingest/benchmark.py. The tiles, pager and sorts are the profile's OP board
+  // (opBoardHtml in js/op-board.js), so the page loads the dashboard bundle (/app.js) with an
+  // empty profile for its functions; this page adds the search and character controls.
+  function loadBoardScript() {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "/app.js";
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error("no app"));
+      document.body.appendChild(script);
+    });
+  }
+
+  async function placeOpRuns(host, dashboard) {
+    if (!host) return;
+    const [catalog, doc] = await Promise.all([
+      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+    const rows = (doc && doc.runs) || [];
+    if (!rows.length) return;
+    // The dashboard's functions and the popouts (js/item-tips.js) read a global DATA: a profile's
+    // with no runs, as on the root page.
+    window.DATA = buildData(catalog, []);
+    // The bundle wires up the dashboard's elements as it loads, so they have to exist: a hidden copy.
+    document.body.append(el("div", { hidden: true, innerHTML: dashboard || "" }));
+    if (!(await loadBoardScript().then(() => true, () => false))) return;
+    const reading = keepRunReadings;
+    const runs = rows.map(r => {
+      const run = { char: r.char, asc: r.asc, ts: r.ts, build: r.build, mp: !!r.mp, mode: r.mode, won: true,
+        finalDeck: r.deck.map(([id, upgrade, props]) => (props ? { id, upgrade, props } : { id, upgrade })),
+        finalRelics: r.relics.map(id => ({ id })), records: r.rec || null, player: { slug: r.slug, name: r.name } };
+      reading.set(run, { op: true, verdict: "ahead" });  // the file holds OP wins only
+      return run;
+    });
+    const charIcons = catalog.charIcons || {};
+    const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
+
+    const query = new URLSearchParams(location.search);
+    let selected = runs.some(r => r.player.slug === query.get("player")) ? query.get("player") : "";
+    const charValues = ["any", ...ROSTER_CHARS.map(c => c.toLowerCase())];
+    let char = charValues.includes(query.get("char")) ? query.get("char") : "any";
+    const input = el("input", { type: "search", className: "finder-input", placeholder: "Search players",
+                               autocomplete: "off", spellcheck: false });
+    input.setAttribute("aria-label", "Search players");
+    if (selected) input.value = runs.find(r => r.player.slug === selected).player.name;
+    const charSeg = segmented([
+      ["any", ["Any"]],
+      ...ROSTER_CHARS.map(c => [c.toLowerCase(),
+        [el("img", { src: (charIcons[c] || {}).icon || "", alt: "" })], charName(c)]),
+    ], char, v => { char = v; state.page = 0; render(); });
+    charSeg.group.classList.add("roster-chars");
+
+    const state = { char: "all", sort: "newest", page: 0, runs: [] };
+    const board = el("div", { className: "chart-box" });
+    const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
+    none.setAttribute("role", "status");
+    const render = () => {
+      const q = fold(input.value.trim());
+      const qSlug = q.replace(/[^a-z0-9]/g, "");
+      const key = char === "any" ? "" : char.toUpperCase();
+      const named = runs.filter(r => selected ? r.player.slug === selected
+        : !q || fold(r.player.name).includes(q) || (qSlug && r.player.slug.includes(qSlug)));
+      state.runs = named.filter(r => !key || r.char === key);
+      const phone = window.matchMedia("(max-width: 700px)").matches;
+      const html = opBoardHtml(state, { tabs: false, heading: false, sort: false,
+        size: phone ? OP_BOARD_PAGE_PHONE : OP_BOARD_PAGE });
+      board.innerHTML = html;
+      board.hidden = !html;
+      none.hidden = !!html;
+      charSeg.mark(char);
+      // One player named is kept in the address (?player=<slug>), the character too (?char=fool).
+      const slugs = new Set(named.map(r => r.player.slug));
+      const next = new URLSearchParams(location.search);
+      slugs.size === 1 ? next.set("player", [...slugs][0]) : next.delete("player");
+      char === "any" ? next.delete("char") : next.set("char", char);
+      const qs = next.toString();
+      history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
+    };
+    input.addEventListener("input", () => { selected = ""; state.page = 0; render(); });
+    // The sort sits in the filter bar with the search and character filter, not on the board.
+    const sortHost = el("span", { innerHTML: opBoardSortHtml(state.sort, "roster-sort") });
+    sortHost.addEventListener("change", () => { state.sort = sortHost.firstElementChild.value; state.page = 0; render(); });
+    // A tile opens its run on the player's profile; the player's name is its own link.
+    const open = tile => { location.href = `/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`; };
+    board.addEventListener("click", e => {
+      const go = e.target.closest("[data-page]");
+      if (go && !go.disabled) {
+        state.page = +go.dataset.page; render();
+        if (board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: "start" });
+        return;
+      }
+      const tile = e.target.closest(".opb-tile");
+      if (tile && !e.target.closest("a")) open(tile);
+    });
+    board.addEventListener("keydown", e => {
+      const tile = e.target.closest?.(".opb-tile");
+      if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile); }
+    });
+    host.textContent = "";
+    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, sortHost]), board, none);
+    render();
   }
 
   // ---- The root page: the hero, then the stats -------------------------------
@@ -362,8 +611,7 @@
     });
     main.textContent = "";
     main.append(intro);
-    // The same list the bar's search just loaded.
-    const players = await showNavSearch();
+    const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
     if (players && players.length) {
@@ -402,9 +650,8 @@
 
   // ---- Recent uploads (the root page, under the stats) ----------------------
   //
-  // The same list the bar's search sorts, shown without having to open its
-  // dropdown: the front door should send someone who just uploaded straight to
-  // their own page. Capped, because the block is read on a phone.
+  // The players, most recently active first: the front door should send someone
+  // who just uploaded straight to their own page. Capped, because the block is read on a phone.
   const RECENT_LIMIT = 5;
 
   function showRecentUploads(main, players) {
@@ -762,7 +1009,7 @@
   function showNoProfile() {
     showFallback("There's no player at this address.");
     const main = document.getElementById("main-content");
-    if (main) main.append(el("p", {}, [el("a", { href: "/", textContent: "Find a player" })]));
+    if (main) main.append(el("p", {}, [el("a", { href: "/players", textContent: "Find a player" })]));
   }
 
   function showNoRuns() {
@@ -826,16 +1073,18 @@
   }
 
   async function showSitePage(name, postId) {
+    // The dashboard's markup, which the bundle wires up at load; the OP runs page keeps it hidden.
+    const dashboard = name === "op-runs" ? document.getElementById("main-content")?.innerHTML : "";
     showFallback("");
     const html = await fetchFragment(`/page-${name}.html`);
     if (html === null) {
       showFallback("There's no page at this address.");
-      document.getElementById("main-content")?.append(el("p", {}, [el("a", { href: "/", textContent: "Find a player" })]));
+      document.getElementById("main-content")?.append(el("p", {}, [el("a", { href: "/players", textContent: "Find a player" })]));
       return;
     }
     // Any bar entry pointing at this page, whether it is a plain .site-link
     // (about) or the Upload page's button (upload.css).
-    document.querySelectorAll(`.site-links a[href='/${name}']`)
+    document.querySelectorAll(`.site-browse a[href='/${name}'], .site-links a[href='/${name}']`)
       .forEach(a => a.setAttribute("aria-current", "page"));
     const main = document.getElementById("main-content");
     if (!main) return;
@@ -849,6 +1098,10 @@
     if (window.placeUploadPanel) window.placeUploadPanel();
     // What's new: reactions, requests, and the post a /whats-new/<id> link names (site/whats-new.js).
     if (name === "whats-new" && window.placeWhatsNew) window.placeWhatsNew(section, postId);
+    // Players: the roster of every profile (mock; see placeRoster).
+    if (name === "players") placeRoster(section.querySelector("#players-roster"));
+    // OP runs: every OP win of every player (see placeOpRuns).
+    if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"), dashboard);
     // Feedback: the board of every note (site/feedback.js).
     if (name === "feedback" && window.placeFeedbackBoard) window.placeFeedbackBoard(section.querySelector("#feedback-board"));
   }
@@ -876,9 +1129,7 @@
   // ---- Entry point ---------------------------------------------------------
 
   async function main() {
-    // The bar's search is on every page, so it belongs to no one renderer in
-    // particular -- start it before the route picks one.
-    showNavSearch();
+    wireMoreMenu();
     if (location.pathname === "/" || location.pathname === "/index.html") {
       showFinder();
       window.noteView();

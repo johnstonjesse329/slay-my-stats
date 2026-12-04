@@ -53,6 +53,60 @@ class UploadFights(unittest.TestCase):
         facts = benchmark.upload_fights(FakeStore({KEY: gz(json.dumps(raw).encode())}), KEY)[1]["facts"]
         self.assertFalse(facts["boss_no_damage"])
 
+    def test_a_win_that_is_not_dread_carries_the_op_runs_tile_and_other_runs_do_not(self):
+        uploader = "76561198000000001"
+        card = {"id": "CARD.B", "current_upgrade_level": 1,
+                "props": {"ints": [{"name": "TinkerTimeType", "value": 3}]}}
+        win = {**RUN, "win": True, "ascension": 7, "game_mode": "daily", "players": [
+            {"id": uploader, "character": "CHARACTER.SILENT", "deck": [{"id": "CARD.A"}, card, {}],
+             "relics": [{"id": "RELIC.X"}, {}]}]}
+        runs = [win, {**win, "start_time": 2, "win": False}, {**win, "start_time": 3, "game_mode": "dread"}]
+        with mock.patch.object(benchmark, "run_fights", return_value=[[{"build": (0, 106)}]]):
+            got = benchmark.upload_fights(FakeStore({KEY: gz(*(json.dumps(r).encode() for r in runs))}), KEY)
+        self.assertEqual(got[1]["tile"], {
+            "slot": None, "char": "SILENT", "asc": 7, "mode": "daily", "relics": ["RELIC.X"],
+            "deck": [["CARD.A", 0], ["CARD.B", 1, {"TinkerTimeType": 3}]],
+            "fights": [{"build": (0, 106)}]})
+        self.assertNotIn("tile", got[2])
+        self.assertNotIn("tile", got[3])
+
+    def test_a_daily_win_keeps_its_own_fights_for_the_op_rating_and_stays_out_of_the_benchmark(self):
+        daily = {**run_doc(5), "game_mode": "daily"}
+        got = benchmark.upload_fights(FakeStore({KEY: upload(daily, run_doc(6))}), KEY)
+        self.assertEqual(got[5]["fights"], [])
+        self.assertEqual(len(got[5]["tile"]["fights"]), 2)
+        self.assertIsInstance(got[5]["tile"]["fights"][0]["build"], tuple)
+        self.assertNotIn("fights", got[6]["tile"])
+        self.assertEqual(len(benchmark.run_fights({("s", 5): daily})), 0)
+
+    def test_a_possible_fur_coat_fight_stays_omitted_from_the_op_rating_only_with_the_logs_evidence(self):
+        enc = {"E": {"count": 2}}
+        fights = [{"enc": "E", "floor": 4, "possible_fur_coat": True}, {"enc": "E", "floor": 5, "possible_fur_coat": True},
+                  {"enc": "E", "floor": 6, "possible_fur_coat": True}, {"enc": "E", "floor": 7}]
+        got = benchmark.rated_fights(fights, {"4": 1, "5": 3, "7": 1}, enc)
+        self.assertEqual([f.get("possible_fur_coat") for f in got], [True, False, False, None])
+        self.assertTrue(fights[1]["possible_fur_coat"])  # the benchmark's own fights are untouched
+        self.assertFalse(benchmark.rated_fights(fights[:1], None, enc)[0]["possible_fur_coat"])
+
+    def test_the_tile_of_a_run_with_possible_fur_coat_fights_carries_the_logs_removed_hp_by_floor(self):
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT", "relics": [{"id": "RELIC.FUR_COAT"}]}],
+               "telemetry": {"v": 3}}
+        with mock.patch.object(benchmark, "clean_telemetry", return_value={"v": 3}),                 mock.patch.object(benchmark.run_module, "parse_run_data", return_value={}),                 mock.patch.object(benchmark, "_measured_rows", return_value=[{"floor": 4, "removed": 1}, {"floor": 5}]):
+            tile = benchmark.tile_facts(raw, "76561198000000001", None, raw["players"][0], None,
+                                        [{"possible_fur_coat": True}])
+            self.assertEqual(tile["coat"], {"4": 1})
+            self.assertNotIn("coat", benchmark.tile_facts(raw, "76561198000000001", None, raw["players"][0], None, [{}]))
+
+    def test_the_tile_keeps_only_the_three_records_it_draws(self):
+        log = {"log": []}
+        found = {"damageInTurn": {"n": 40, "enc": "A", "turn": 2}, "cardsInTurn": {"n": 9}, "blockInTurn": None,
+                 "energyInTurn": {"n": 6, "turn": 3}}
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT"}], "telemetry": log}
+        with mock.patch.object(benchmark, "clean_telemetry", return_value=log),                 mock.patch.object(benchmark, "_run_records", return_value=found):
+            tile = benchmark.tile_facts(raw, "76561198000000001", None, raw["players"][0])
+        self.assertEqual(tile["rec"], {"damageInTurn": {"n": 40, "enc": "A", "turn": 2},
+                                       "energyInTurn": {"n": 6, "turn": 3}})
+
     def fights(self, body, key=KEY):
         with mock.patch.object(benchmark, "run_fights", return_value=[[{"build": (0, 106)}]]):
             return benchmark.upload_fights(FakeStore({key: body}), key)
@@ -326,6 +380,45 @@ class IncrementalRefresh(unittest.TestCase):
         self.assertEqual((second["uploads_read"], second["uploads_cached"]), (0, 3))
         self.assertEqual(self.outputs(self.store), published)
         self.assertEqual(published, self.cold())
+
+    def op_runs(self, store=None):
+        return benchmark._unpack((store or self.store).objects[benchmark.OP_RUNS_KEY])
+
+    def test_the_op_runs_file_lists_every_op_win_newest_first_and_is_the_same_warm_and_cold(self):
+        # a2 is the one run that is not OP; a loss and a Dread win never have a tile.
+        op = lambda fights, encounters, cuts, slot=None: fights[0]["each"] != [9]
+        with mock.patch.object(benchmark.showcase, "is_op", op):
+            self.refresh()
+            first = self.store.objects[benchmark.OP_RUNS_KEY]
+            doc = self.op_runs()
+            self.assertEqual((doc["v"], doc["built"]), (1, NOW))
+            self.assertEqual([(r["slug"], r["name"], r["ts"]) for r in doc["runs"]],
+                             [("slug1", "Name1", self.a1), ("slug1", "Name1", NOW - 150), ("slug2", "Name2", self.b1)])
+            self.assertEqual(doc["runs"][0]["deck"], [["CARD.A", 0]])
+            self.assertEqual((doc["runs"][0]["char"], doc["runs"][0]["asc"], doc["runs"][0]["mode"]), ("SILENT", 1, "standard"))
+            self.assertNotIn("mp", doc["runs"][0])
+            self.assertEqual(doc["runs"][0]["build"], "v0.106.1")
+            self.store.gets.clear()
+            self.refresh()
+            self.assertEqual(self.store.raw_gets(), [])
+            self.assertEqual(self.store.objects[benchmark.OP_RUNS_KEY], first)
+            fresh = MemStore({k: v for k, v in self.store.objects.items() if k != benchmark.UPLOAD_CACHE_KEY})
+            self.refresh(fresh)
+            self.assertEqual(fresh.objects[benchmark.OP_RUNS_KEY], first)
+
+    def test_an_unpublished_run_is_not_in_the_op_runs_file(self):
+        with mock.patch.object(benchmark.showcase, "is_op", return_value=True):
+            self.store.objects.update(profile(PLAYER_B, []))
+            self.refresh()
+        self.assertEqual({r["slug"] for r in self.op_runs()["runs"]}, {"slug1"})
+
+    def test_a_failed_op_runs_build_costs_nothing_else(self):
+        self.store.fail_put.add(benchmark.OP_RUNS_KEY)
+        with mock.patch.object(benchmark.showcase, "is_op", return_value=True):
+            self.refresh()
+        self.assertTrue(any("op_runs_failed" in line for line in self.store.log))
+        self.assertIn(benchmark.SHOWCASE_KEY, self.store.objects)
+        self.assertNotIn(benchmark.OP_RUNS_KEY, self.store.objects)
 
     def test_a_new_upload_is_the_only_one_read(self):
         self.refresh()

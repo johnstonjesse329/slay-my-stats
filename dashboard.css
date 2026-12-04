@@ -69,6 +69,8 @@ html {
   --fs-md: 1rem;
   --fs-lg: 1.5rem;
   --fs-xl: 2rem;
+  /* A relic or map icon shown before any hover (a run's relics, ancient boons and map nodes, an OP run tile): one size everywhere. */
+  --relic-icon: 36px;
 }
 
 body {
@@ -2114,8 +2116,8 @@ h1 {
   justify-content: center;
 }
 .node-icon-img {
-  width: 36px;
-  height: 36px;
+  width: var(--relic-icon);
+  height: var(--relic-icon);
   object-fit: contain;
   image-rendering: pixelated;
 }
@@ -2798,8 +2800,8 @@ h1 {
   min-width: 0;
 }
 .relic-tile-art {
-  width: 44px;
-  height: 44px;
+  width: var(--relic-icon);
+  height: var(--relic-icon);
   object-fit: contain;
   flex-shrink: 0;
 }
@@ -2854,7 +2856,7 @@ h1 {
     cursor: pointer;
   }
   #detail-deck-relics .relic-tile-text { display: none; }
-  #detail-deck-relics .relic-tile-art { width: 100%; height: 100%; }
+  #detail-deck-relics .relic-tile-art { width: var(--relic-icon); height: var(--relic-icon); }
   #detail-deck-relics .relic-tile:focus { outline: 1px solid var(--gold); }
   #detail-deck-relics .relic-tile:hover > .relic-tooltip-wrap,
   #detail-deck-relics .relic-tile:focus-within > .relic-tooltip-wrap {
@@ -3466,7 +3468,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .run-boon-stat { flex-direction: row-reverse; align-items: center; gap: 0.6rem; margin-left: -0.5rem; padding-left: 1rem; border-left: 1px solid var(--hairline); }
 .run-boon-stat .run-headline-label { font-size: var(--fs-sm); }
 .run-boon-icons { height: auto; gap: 10px; }
-.run-boon-icon { width: 24px; height: 24px; }
+.run-boon-icon { width: var(--relic-icon); height: var(--relic-icon); }
 
 /* On a phone the boons get a row of their own under the numbers: title above, icon and name
    pairs wrapping beneath it, a hairline above instead of beside. */
@@ -3693,17 +3695,22 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .opb-tile:hover, .opb-tile:focus-visible { border-color: var(--op); }
 .opb-meta { display: flex; flex-wrap: nowrap; white-space: nowrap; align-items: center; gap: 0.3rem 0.45rem; font-size: var(--fs-sm); color: var(--text-dim); }
 .opb-asc { display: inline-flex; align-items: center; }
+.opb-player { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: var(--fs-md); font-weight: 600; text-decoration: none; }
+.opb-player:hover, .opb-player:focus-visible { text-decoration: underline; }
 .opb-pill { margin-left: auto; }
-.opb-mp { padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-xs); line-height: 1.4; }
-.opb-syn { display: flex; flex-wrap: wrap; gap: 0.35rem; font-size: var(--fs-xs); }
+.opb-mp { padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-sm); line-height: 1.4; }
+.opb-syn { display: flex; flex-wrap: wrap; gap: 0.35rem; font-size: var(--fs-sm); }
 .opb-syn span { padding: 0.1rem 0.5rem; border-radius: 999px; background: rgba(255,255,255,0.08); }
 .opb-syn .opb-mp { padding: 0.1rem 0.4rem; border-radius: 4px; background: none; }
 .opb-cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.3rem; align-items: start; }
 .opb-card { display: block; min-width: 0; }
 .opb-card img { display: block; width: 100%; height: auto; border-radius: 4px; }
-.opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.opb-relic img { display: block; width: 2rem; height: 2rem; object-fit: contain; }
-.opb-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.6rem 1rem; margin-top: 1rem; color: var(--text-dim); font-size: 0.9rem; }
+/* .opb-top holds the header and the relics: on the profile board it lays nothing out, and the
+   relics stay last under the cards; the OP runs page (site/players.css) sets them side by side. */
+.opb-top, .opb-head { display: contents; }
+.opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; order: 1; }
+.opb-relic img { display: block; width: var(--relic-icon); height: var(--relic-icon); object-fit: contain; }
+.opb-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.6rem 1rem; margin-top: 1rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .opb-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
 .opb-pager button:disabled { opacity: 0.4; cursor: default; }
 .opb-nums { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.3rem; }
