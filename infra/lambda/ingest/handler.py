@@ -54,7 +54,18 @@ Storage (the data bucket; CloudFront serves users/* only):
                             parsed runs (UTC start time), sorted by ts.
                             Written before the summary lists them.
     users/_index.json.gz    public player list: {"v":1, "players":[{slug,
-                            name, runs, updated}]}, for search
+                            name, runs, updated, wins, a10, dread, last,
+                            chars}]}, for search and the Players page.
+                            wins: won runs (all modes); a10: won asc-10
+                            runs in standard or dread mode; dread: won
+                            dread runs; last: newest run's ts; chars:
+                            {CHARACTER: [highest asc of a won standard
+                            run or null, 1 if a dread run was won else 0]}
+                            for every character played. Worked out from
+                            the whole run history (see run_totals) and
+                            kept as a small tally per month in the summary
+                            ("tally"), so an upload only re-reads the
+                            months it touched.
     users/_uploads/<id>.json.gz
                             public result of one upload, polled by the page
                             that made it. Counts and the slug only; the id
@@ -1199,13 +1210,74 @@ def _claim_slug(store, steam_id: str, name: str, data: bytes, meta: dict) -> str
     return slug
 
 
-def _update_index(store, slug: str, name: str, runs: int, now: float) -> None:
+def month_tally(runs: list[dict]) -> dict:
+    """The roster figures of one month's runs (see run_totals)."""
+    out = {"wins": 0, "a10": 0, "dread": 0, "last": 0, "chars": {}}
+    for r in runs:
+        out["last"] = max(out["last"], int(r.get("ts") or 0))
+        cell = out["chars"].setdefault(r.get("char"), [None, 0])
+        if not r.get("won"):
+            continue
+        out["wins"] += 1
+        mode = r.get("mode")
+        if r.get("asc") == 10 and mode in ("standard", "dread"):
+            out["a10"] += 1
+        if mode == "dread":
+            out["dread"] += 1
+            cell[1] = 1
+        elif mode == "standard" and isinstance(r.get("asc"), int):
+            if cell[0] is None or r["asc"] > cell[0]:
+                cell[0] = r["asc"]
+    return out
+
+
+def run_totals(tallies) -> dict:
+    """A player's roster figures from their per-month tallies (month_tally).
+    wins: won runs, all modes; a10: won asc-10 runs, standard or dread;
+    dread: won dread runs; last: newest run's ts; chars: {character: [highest
+    asc of a won standard run or None, 1 if a dread run was won]}."""
+    out = {"wins": 0, "a10": 0, "dread": 0, "last": 0, "chars": {}}
+    for t in tallies:
+        for k in ("wins", "a10", "dread"):
+            out[k] += t.get(k, 0)
+        out["last"] = max(out["last"], t.get("last", 0))
+        for c, (asc, dread) in t.get("chars", {}).items():
+            cur = out["chars"].setdefault(c, [None, 0])
+            if asc is not None and (cur[0] is None or asc > cur[0]):
+                cur[0] = asc
+            cur[1] = max(cur[1], dread)
+    out["chars"] = dict(sorted(out["chars"].items()))
+    return out
+
+
+def _tallies_for(store, slug: str, months, known: dict) -> dict:
+    """month -> tally for every month in `months`: from `known` where it has
+    one, otherwise read from the month file (a profile from before tallies
+    needs this once; the summary written next keeps them)."""
+    out = {}
+    for m in months:
+        if m in known:
+            out[m] = known[m]
+        else:
+            got = store.get(month_key(slug, m))
+            out[m] = month_tally(_unpack(got[0])["runs"] if got else [])
+    return out
+
+
+def _update_index(store, slug: str, name: str, runs: int, now: float, totals: dict | None = None,
+                  keep_updated: bool = False) -> None:
     """Upsert this player into the public list. Best effort: the profile is
-    already saved, and the next upload rewrites this entry anyway."""
+    already saved, and the next upload rewrites this entry anyway. `totals`
+    is run_totals() of their history; without it the roster figures already
+    in the entry are kept. keep_updated leaves an existing "updated" alone."""
     for _ in range(INDEX_RETRIES):
         players, etag = _read_index(store)
+        old = next((p for p in players if p["slug"] == slug), {})
         players = [p for p in players if p["slug"] != slug]
-        players.append({"slug": slug, "name": name, "runs": runs, "updated": int(now)})
+        entry = {k: old[k] for k in ("wins", "a10", "dread", "last", "chars") if k in old}
+        entry.update(totals or {})
+        updated = old["updated"] if keep_updated and "updated" in old else int(now)
+        players.append({"slug": slug, "name": name, "runs": runs, "updated": updated, **entry})
         players.sort(key=lambda p: p["slug"])
         try:
             store.put(INDEX_KEY, _pack({"v": 1, "players": players}), {}, etag)
@@ -1213,6 +1285,27 @@ def _update_index(store, slug: str, name: str, runs: int, now: float) -> None:
         except StoreConflict:
             continue
     print(json.dumps({"warning": "index_update_failed", "slug": slug}))
+
+
+def reindex_players(store, report=None) -> int:
+    """Fill every index entry's roster figures from the month files, without
+    re-parsing anything or touching a profile (tools/rebuild_profiles.py
+    --index; a rebuild does the same as it goes). "updated" is kept. Returns
+    the number of entries written."""
+    players, _ = _read_index(store)
+    done = 0
+    for p in players:
+        got = store.get(blob_key(p["slug"]))
+        if got is None:
+            continue
+        doc = _unpack(got[0])
+        tallies = [month_tally(runs) for _, runs in stored_months(store, p["slug"], doc)]
+        _update_index(store, p["slug"], p["name"], p["runs"], p.get("updated", 0), run_totals(tallies),
+                      keep_updated=True)
+        done += 1
+        if report:
+            report(p["slug"])
+    return done
 
 
 # ---------------------------------------------------------------------------
@@ -1731,9 +1824,12 @@ def _total(doc: dict) -> int:
     return sum(len(ts) for ts in doc.get("months", {}).values())
 
 
-def _summary(name: str, months: dict, no_raw, parser: int) -> dict:
-    return {"v": 2, "name": name, "parser": parser, "months": dict(sorted(months.items())),
-            "noRaw": sorted(no_raw)}
+def _summary(name: str, months: dict, no_raw, parser: int, tally: dict | None = None) -> dict:
+    out = {"v": 2, "name": name, "parser": parser, "months": dict(sorted(months.items())),
+           "noRaw": sorted(no_raw)}
+    if tally is not None:  # month -> month_tally(), for the index's roster figures
+        out["tally"] = dict(sorted(tally.items()))
+    return out
 
 
 def stored_months(store, slug: str, doc: dict):
@@ -1770,13 +1866,15 @@ def merge_runs(old_runs: list[dict], new_runs: list[dict]) -> tuple[list[dict], 
 
 def _merge_month(store, slug: str, month: str, new_runs: list[dict]) -> tuple[list[int], list[dict], int, bool]:
     """Merge runs into one month file. Returns (every ts now in the month,
-    runs added, count already there, whether the file changed)."""
+    runs added, count already there, whether the file changed). The month's
+    month_tally is left in `_merge_month.tally` for the caller."""
     key = month_key(slug, month)
     for _ in range(MERGE_RETRIES):
         got = store.get(key)
         old = _unpack(got[0])["runs"] if got else []
         merged, added, already = merge_runs(old, new_runs)
         ts = [r["ts"] for r in merged]
+        _merge_month.tally = month_tally(merged)
         if merged == old:
             return ts, added, already, False
         try:
@@ -1863,10 +1961,12 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
 
         # One month at a time: merged into its file, written, then dropped.
         months, delta, changed, seeded = {}, empty_stats(), False, []
+        tallied = {}  # month -> month_tally of the months this upload touched
         builds = {}  # game build -> runs this upload added
         for m in spool.months():
             ts, added, already, wrote = _merge_month(store, slug, m, spool.runs(m))
             months[m] = ts
+            tallied[m] = _merge_month.tally
             result["added"] += len(added)
             result["duplicates"] += already
             changed |= wrote
@@ -1904,7 +2004,10 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
             merged = dict(cur.get("months", {}))
             for m, ts in months.items():
                 merged[m] = sorted(set(merged.get(m, [])) | set(ts))
-            new = _summary(name, merged, _no_raw(cur) - spool.ts, cur.get("parser", run.PARSER_VERSION))
+            # Months this upload didn't touch keep the tally the summary has;
+            # only a profile from before tallies reads them (once).
+            month_tallies = _tallies_for(store, slug, merged, {**cur.get("tally", {}), **tallied})
+            new = _summary(name, merged, _no_raw(cur) - spool.ts, cur.get("parser", run.PARSER_VERSION), month_tallies)
             try:
                 store.put(blob_key(slug), _pack(new), {}, got[2])
                 break
@@ -1912,7 +2015,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
                 continue
         else:
             raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
-    _update_index(store, slug, name, _total(new), now)
+    _update_index(store, slug, name, _total(new), now, run_totals(new["tally"].values()))
     _update_seeds(store, slug, seeded)
     if delta["allRuns"]:
         _update_stats(store, delta)
@@ -2023,7 +2126,7 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
             for m in sorted(fresh_months):
                 yield m, []
 
-        months, dropped, early_coop = {}, 0, []
+        months, dropped, early_coop, tally = {}, 0, [], {}
         for m, old in every_month():
             early = [r for r in old if _ends_before_floor_three(r)]
             no_raw.difference_update(r["ts"] for r in early)
@@ -2033,6 +2136,7 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
             dropped += len({r["ts"] for r in old} - {r["ts"] for r in runs})
             if runs:
                 months[m] = [r["ts"] for r in runs]
+                tally[m] = month_tally(runs)
             if dry_run:
                 continue
             if runs:
@@ -2047,11 +2151,12 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
         coop, coop_drop = spool.coop()
         _update_coop(store, slug, coop, [*coop_drop, *early_coop])
     try:
-        store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION)), {}, etag)
+        store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally)), {}, etag)
     except StoreConflict:
         raise IngestError(503, "busy", "The profile changed during the rebuild; run it again.")
-    if dropped:
-        _update_index(store, slug, doc["name"], summary["runs"], time.time() if now is None else now)
+    # Always, so a rebuild fills the roster figures; "updated" only moves if runs were dropped.
+    _update_index(store, slug, doc["name"], summary["runs"], time.time() if now is None else now,
+                  run_totals(tally.values()), keep_updated=not dropped)
     return summary
 
 
@@ -2130,11 +2235,12 @@ def save_profile(store, steam_id: str, slug: str | None, etag: str | None, name:
     for m in old_months - by_month.keys():
         store.delete(month_key(slug, m))
     months = {m: [r["ts"] for r in month_runs] for m, month_runs in by_month.items()}
+    tally = {m: month_tally(month_runs) for m, month_runs in by_month.items()}
     try:
-        store.put(blob_key(slug), _pack(_summary(name, months, no_raw, run.PARSER_VERSION)), meta, etag)
+        store.put(blob_key(slug), _pack(_summary(name, months, no_raw, run.PARSER_VERSION, tally)), meta, etag)
     except StoreConflict:
         raise IngestError(409, "conflict", "Another upload for this profile landed at the same time. Try again.")
-    _update_index(store, slug, name, len(runs), now)
+    _update_index(store, slug, name, len(runs), now, run_totals(tally.values()))
     return slug
 
 
@@ -2229,6 +2335,7 @@ def remove_runs(store, slug: str, ts_list, dry_run: bool = False) -> dict:
                 store.delete(key)
 
     months = {m: list(ts) for m, ts in doc.get("months", {}).items()}
+    tally = dict(doc.get("tally", {}))
     coop_drop = []
     for m in sorted(months):
         hit = want & set(months[m])
@@ -2244,9 +2351,11 @@ def remove_runs(store, slug: str, ts_list, dry_run: bool = False) -> dict:
         if runs:
             _put_over(store, month_key(slug, m), _pack({"v": 2, "runs": runs}))
             months[m] = [r["ts"] for r in runs]
+            tally[m] = month_tally(runs)
         else:
             store.delete(month_key(slug, m))
             del months[m]
+            tally.pop(m, None)
 
     for s in steam_ids:
         for ts in sorted(want):
@@ -2263,11 +2372,13 @@ def remove_runs(store, slug: str, ts_list, dry_run: bool = False) -> dict:
     if coop_drop:
         _update_coop(store, slug, [], coop_drop)
     no_raw = set(doc.get("noRaw", [])) - want
+    tally = _tallies_for(store, slug, months, tally)
     try:
-        store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, doc.get("parser", 0))), got[3], got[2])
+        store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, doc.get("parser", 0), tally)), got[3], got[2])
     except StoreConflict:
         raise IngestError(503, "busy", "The profile changed meanwhile; run it again.")
-    _update_index(store, slug, doc["name"], sum(len(ts) for ts in months.values()), time.time())
+    _update_index(store, slug, doc["name"], sum(len(ts) for ts in months.values()), time.time(),
+                  run_totals(tally.values()))
     return out
 
 
