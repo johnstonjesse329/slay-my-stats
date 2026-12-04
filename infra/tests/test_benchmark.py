@@ -397,6 +397,7 @@ class IncrementalRefresh(unittest.TestCase):
             self.assertEqual(doc["runs"][0]["deck"], [["CARD.A", 0]])
             self.assertEqual((doc["runs"][0]["char"], doc["runs"][0]["asc"], doc["runs"][0]["mode"]), ("SILENT", 1, "standard"))
             self.assertNotIn("mp", doc["runs"][0])
+            self.assertEqual(doc["runs"][0]["build"], "v0.106.1")
             self.store.gets.clear()
             self.refresh()
             self.assertEqual(self.store.raw_gets(), [])

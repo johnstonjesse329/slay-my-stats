@@ -563,7 +563,7 @@
     if (!(await loadBoardScript().then(() => true, () => false))) return;
     const reading = keepRunReadings;
     const runs = rows.map(r => {
-      const run = { char: r.char, asc: r.asc, ts: r.ts, mp: !!r.mp, mode: r.mode, won: true,
+      const run = { char: r.char, asc: r.asc, ts: r.ts, build: r.build, mp: !!r.mp, mode: r.mode, won: true,
         finalDeck: r.deck.map(([id, upgrade, props]) => (props ? { id, upgrade, props } : { id, upgrade })),
         finalRelics: r.relics.map(id => ({ id })), records: r.rec || null, player: { slug: r.slug, name: r.name } };
       reading.set(run, { op: true, verdict: "ahead" });  // the file holds OP wins only
