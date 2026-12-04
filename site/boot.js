@@ -349,6 +349,7 @@
     return { group, mark };
   }
 
+  const ROSTER_PAGE = 25;  // Players page cards per page
   async function placeRoster(host) {
     if (!host) return;
     const [index, catalog, opCounts] = await Promise.all([
@@ -410,13 +411,15 @@
     let level = ["a10", "dread"].includes(query.get("level")) ? query.get("level") : "everyone";
     const charValues = ["any", ...ROSTER_CHARS.map(c => c.toLowerCase()), "all"];
     let char = charValues.includes(query.get("char")) ? query.get("char") : "any";
-    const levelSeg = segmented([["everyone", ["Everyone"]], ["a10", ["A10"]], ["dread", ["Dread"]]], level, v => { level = v; render(); });
+    // Pages of ROSTER_PAGE cards, the page kept in the address (?page=2); any filter change goes back to the first.
+    let page = Math.max(0, (parseInt(query.get("page"), 10) || 1) - 1);
+    const levelSeg = segmented([["everyone", ["Everyone"]], ["a10", ["A10"]], ["dread", ["Dread"]]], level, v => { level = v; page = 0; render(); });
     const charSeg = segmented([
       ["any", ["Any"]],
       ...ROSTER_CHARS.map(c => [c.toLowerCase(),
         [el("img", { src: (charIcons[c] || {}).icon || "", alt: "" })], charName(c)]),
       ["all", ["All 6"]],
-    ], char, v => { char = v; render(); });
+    ], char, v => { char = v; page = 0; render(); });
     charSeg.group.classList.add("roster-chars");
 
     const cleared = (e, c) => level === "dread" ? !!e.dread[c] : (e.bestAsc[c] === 10 || !!e.dread[c]);
@@ -430,6 +433,28 @@
     const grid = el("div", { className: "roster-grid" });
     const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
     none.setAttribute("role", "status");
+    // The same pager as the OP runs board (.opb-pager, dashboard.css), and its words.
+    const pager = el("nav", { className: "opb-pager", hidden: true });
+    pager.setAttribute("aria-label", "Pages");
+    const pagerHtml = (pages, total) => {
+      const keep = new Set([0, pages - 1, page - 1, page, page + 1]);
+      const nums = [];
+      for (let i = 0; i < pages; i++) {
+        if (keep.has(i)) nums.push(`<button type="button" class="opb-num" data-page="${i}"${i === page ? ` aria-current="page"` : ""}>${i + 1}</button>`);
+        else if (nums[nums.length - 1] !== "gap") nums.push("gap");
+      }
+      const step = (text, to) => `<button type="button" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
+      const from = page * ROSTER_PAGE + 1, to = Math.min(total, (page + 1) * ROSTER_PAGE);
+      return `${step("Prev", page - 1)}<span class="opb-nums">${nums.map(n => n === "gap" ? `<span class="opb-gap">…</span>` : n).join("")}</span>`
+        + `${step("Next", page + 1)}<span class="opb-range">${from}–${to} of ${total}</span>`;
+    };
+    pager.addEventListener("click", e => {
+      const go = e.target.closest("[data-page]");
+      if (!go || go.disabled) return;
+      page = +go.dataset.page;
+      render();
+      if (grid.getBoundingClientRect().top < 0) host.scrollIntoView({ block: "start" });
+    });
     const cards = new Map(entries.map(e => [e, cardFor(e)]));
     const render = () => {
       const q = fold(input.value.trim());
@@ -439,22 +464,27 @@
       const by = { recent: (a, b) => b.newest - a.newest,
                    name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) }[sort.value];
       hits.sort(by);
+      const pages = Math.max(1, Math.ceil(hits.length / ROSTER_PAGE));
+      page = Math.min(page, pages - 1);
       grid.textContent = "";
-      hits.forEach(e => grid.append(cards.get(e)));
+      hits.slice(page * ROSTER_PAGE, (page + 1) * ROSTER_PAGE).forEach(e => grid.append(cards.get(e)));
       none.hidden = hits.length > 0;
+      pager.hidden = pages < 2;
+      pager.innerHTML = pages < 2 ? "" : pagerHtml(pages, hits.length);
       levelSeg.mark(level);
       charSeg.mark(char);
       const next = new URLSearchParams(location.search);
       level === "everyone" ? next.delete("level") : next.set("level", level);
       char === "any" ? next.delete("char") : next.set("char", char);
+      page ? next.set("page", String(page + 1)) : next.delete("page");
       const qs = next.toString();
       history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
     };
     window.rosterFilter = { count: () => grid.children.length };
-    input.addEventListener("input", render);
-    sort.addEventListener("change", render);
+    input.addEventListener("input", () => { page = 0; render(); });
+    sort.addEventListener("change", () => { page = 0; render(); });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sort, levelSeg.group, charSeg.group]), grid, none);
+    host.append(el("div", { className: "roster-controls" }, [input, sort, levelSeg.group, charSeg.group]), grid, none, pager);
     render();
   }
 
