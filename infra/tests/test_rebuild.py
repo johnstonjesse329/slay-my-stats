@@ -55,6 +55,97 @@ class RecountTests(Uploads, unittest.TestCase):
         self.assertIn("[2/2]", lines[1])
 
 
+class RawOrderTests(Uploads, unittest.TestCase):
+    def test_raw_uploads_come_in_key_order_however_the_reads_finish(self):
+        keys = [f"raw/{STEAM_ID}/2026010{i}T000000Z-{i:016d}.ndjson.gz" for i in range(1, 8)]
+        for k in keys:
+            self.store.put(k, k.encode(), {}, None)
+        real_get = self.store.get
+
+        def slow_get(key):  # the earlier the key, the later its read finishes
+            if key in keys:
+                time.sleep(0.01 * (len(keys) - keys.index(key)))
+            return real_get(key)
+
+        with patch.object(self.store, "get", slow_get):
+            got = list(handler._raw_uploads(self.store, STEAM_ID))
+        self.assertEqual([k for k, _ in got], keys)
+        self.assertEqual([b for _, b in got], [k.encode() for k in keys])
+
+    def test_more_uploads_than_the_read_window(self):
+        keys = [f"raw/{STEAM_ID}/20260101T000000Z-{i:016d}.ndjson.gz" for i in range(handler.IO_THREADS * 3 + 5)]
+        for k in keys:
+            self.store.put(k, k.encode(), {}, None)
+        self.assertEqual([k for k, _ in handler._raw_uploads(self.store, STEAM_ID)], keys)
+
+
+class StatsWorkerTests(Uploads, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.ingest(body_of(minimal_run(1700000001), minimal_run(1700000002)))
+        self.ingest(body_of(minimal_run(1700000003)), steam_id=OTHER_ID, name="Other", now=NOW + 120)
+        self.patches = [patch.object(handler, "_get_store", return_value=self.store),
+                        patch.dict(os.environ, {"REBUILD_WORKER_FUNCTION": "worker"})]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+
+    def fake_client(self, calls):
+        class Body:
+            def __init__(self, out):
+                self.out = out
+
+            def read(self):
+                return json.dumps(self.out).encode()
+
+        def invoke(FunctionName, InvocationType, Payload):
+            event = json.loads(Payload)
+            calls.append(event)
+            time.sleep(0.03 if event["slug"] == handler._read_index(self.store)[0][0]["slug"] else 0)
+            return {"Payload": Body(handler.rebuild_worker_handler(event, None))}
+
+        return type("Client", (), {"invoke": staticmethod(invoke)})
+
+    def test_stats_event_writes_seeds_and_a_temp_tally(self):
+        slug = handler._read_index(self.store)[0][0]["slug"]
+        out = handler.rebuild_worker_handler({"stats": True, "slug": slug}, None)
+        self.assertEqual(out["tmpKey"], f"rebuild-tmp/stats/{slug}.json.gz")
+        self.assertEqual((out["slug"], out["count"]), (slug, 2))
+        self.assertEqual(len(self.store.json(out["tmpKey"])), 1)  # one month
+        self.assertIn("runs", self.store.json(handler.seeds_key(slug)))
+        self.assertEqual(handler.rebuild_worker_handler({"stats": True, "slug": "nobody"}, None),
+                         {"slug": "nobody", "missing": True})
+
+    def test_merge_in_list_order_matches_a_local_recount(self):
+        handler.recount_stats(self.store)
+        local = self.store.json(handler.STATS_KEY), self.store.json(handler.ACTS_KEY)
+        merged, calls = [], []
+        real_merge = handler.merge_stats
+
+        def spy(total, delta):
+            merged.append(delta["allRuns"])
+            return real_merge(total, delta)
+
+        client = self.fake_client(calls)
+        with patch.object(handler, "merge_stats", spy):
+            res = handler.recount_stats(
+                self.store, 8, read=lambda slug: handler._stats_from_worker(self.store, slug, client))
+        self.assertEqual((self.store.json(handler.STATS_KEY), self.store.json(handler.ACTS_KEY)), local)
+        self.assertEqual(res["allRuns"], 3)
+        self.assertEqual(merged, [2, 1])  # the first listed player first, though it finished last
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.store.list("rebuild-tmp/"), [])  # temp tallies are gone
+
+    def test_coordinator_recounts_through_workers(self):
+        client = self.fake_client([])
+        with patch.object(handler, "known_ids", return_value={"x"}),                 patch.object(handler, "_worker_client", lambda parallel: client):
+            out = handler.rebuild_handler({"statsOnly": True}, None)
+        self.assertEqual((out["stats"]["players"], out["stats"]["allRuns"]), (2, 3))
+
+
 class WorkerTests(Uploads, unittest.TestCase):
     def test_worker_returns_summary_or_error_dict(self):
         self.ingest(body_of(minimal_run(1700000001)))
