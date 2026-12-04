@@ -65,9 +65,37 @@ class UploadFights(unittest.TestCase):
             got = benchmark.upload_fights(FakeStore({KEY: gz(*(json.dumps(r).encode() for r in runs))}), KEY)
         self.assertEqual(got[1]["tile"], {
             "slot": None, "char": "SILENT", "asc": 7, "mode": "daily", "relics": ["RELIC.X"],
-            "deck": [["CARD.A", 0], ["CARD.B", 1, {"TinkerTimeType": 3}]]})
+            "deck": [["CARD.A", 0], ["CARD.B", 1, {"TinkerTimeType": 3}]],
+            "fights": [{"build": (0, 106)}]})
         self.assertNotIn("tile", got[2])
         self.assertNotIn("tile", got[3])
+
+    def test_a_daily_win_keeps_its_own_fights_for_the_op_rating_and_stays_out_of_the_benchmark(self):
+        daily = {**run_doc(5), "game_mode": "daily"}
+        got = benchmark.upload_fights(FakeStore({KEY: upload(daily, run_doc(6))}), KEY)
+        self.assertEqual(got[5]["fights"], [])
+        self.assertEqual(len(got[5]["tile"]["fights"]), 2)
+        self.assertIsInstance(got[5]["tile"]["fights"][0]["build"], tuple)
+        self.assertNotIn("fights", got[6]["tile"])
+        self.assertEqual(len(benchmark.run_fights({("s", 5): daily})), 0)
+
+    def test_a_possible_fur_coat_fight_stays_omitted_from_the_op_rating_only_with_the_logs_evidence(self):
+        enc = {"E": {"count": 2}}
+        fights = [{"enc": "E", "floor": 4, "possible_fur_coat": True}, {"enc": "E", "floor": 5, "possible_fur_coat": True},
+                  {"enc": "E", "floor": 6, "possible_fur_coat": True}, {"enc": "E", "floor": 7}]
+        got = benchmark.rated_fights(fights, {"4": 1, "5": 3, "7": 1}, enc)
+        self.assertEqual([f.get("possible_fur_coat") for f in got], [True, False, False, None])
+        self.assertTrue(fights[1]["possible_fur_coat"])  # the benchmark's own fights are untouched
+        self.assertFalse(benchmark.rated_fights(fights[:1], None, enc)[0]["possible_fur_coat"])
+
+    def test_the_tile_of_a_run_with_possible_fur_coat_fights_carries_the_logs_removed_hp_by_floor(self):
+        raw = {**RUN, "win": True, "players": [{"character": "CHARACTER.SILENT", "relics": [{"id": "RELIC.FUR_COAT"}]}],
+               "telemetry": {"v": 3}}
+        with mock.patch.object(benchmark, "clean_telemetry", return_value={"v": 3}),                 mock.patch.object(benchmark.run_module, "parse_run_data", return_value={}),                 mock.patch.object(benchmark, "_measured_rows", return_value=[{"floor": 4, "removed": 1}, {"floor": 5}]):
+            tile = benchmark.tile_facts(raw, "76561198000000001", None, raw["players"][0], None,
+                                        [{"possible_fur_coat": True}])
+            self.assertEqual(tile["coat"], {"4": 1})
+            self.assertNotIn("coat", benchmark.tile_facts(raw, "76561198000000001", None, raw["players"][0], None, [{}]))
 
     def test_the_tile_keeps_only_the_three_records_it_draws(self):
         log = {"log": []}

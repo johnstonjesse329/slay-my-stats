@@ -535,40 +535,33 @@
   //
   // Every OP win of every player: users/_op-runs.json.gz, built nightly by
   // infra/lambda/ingest/benchmark.py. The tiles, pager and sorts are the profile's OP board
-  // (opBoardHtml in js/op-board.js), drawn by the functions of a hidden profile frame as the
-  // roster does for ratings; this page adds the search and character controls.
-  function loadBoardFrame(slug) {
+  // (opBoardHtml in js/op-board.js), so the page loads the dashboard bundle (/app.js) with an
+  // empty profile for its functions; this page adds the search and character controls.
+  function loadBoardScript() {
     return new Promise((resolve, reject) => {
-      const frame = el("iframe", { src: `/u/${slug}`, hidden: true, tabIndex: -1 });
-      frame.setAttribute("aria-hidden", "true");
-      document.body.append(frame);
-      const started = Date.now();
-      const tick = setInterval(() => {
-        try {
-          const w = frame.contentWindow;
-          if (w && w.eval && w.DATA && w.eval("typeof opBoardHtml") === "function") { clearInterval(tick); resolve(w); return; }
-        } catch (e) { /* the script is still loading */ }
-        if (Date.now() - started > 60000) { clearInterval(tick); reject(new Error("no board")); }
-      }, 100);
+      const script = document.createElement("script");
+      script.src = "/app.js";
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error("no app"));
+      document.body.appendChild(script);
     });
   }
 
-  async function placeOpRuns(host) {
+  async function placeOpRuns(host, dashboard) {
     if (!host) return;
-    const [index, catalog, doc] = await Promise.all([
-      loadIndex(),
+    const [catalog, doc] = await Promise.all([
       fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
       fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     const rows = (doc && doc.runs) || [];
-    const withRuns = ((index && index.players) || []).filter(p => p.runs > 0);
-    if (!rows.length || !withRuns.length) return;
-    // The card and relic popouts (js/item-tips.js) read a global DATA, as on the root page.
+    if (!rows.length) return;
+    // The dashboard's functions and the popouts (js/item-tips.js) read a global DATA: a profile's
+    // with no runs, as on the root page.
     window.DATA = buildData(catalog, []);
-    // Any profile will do to draw tiles; the smallest loads fastest.
-    const w = await loadBoardFrame(withRuns.reduce((a, b) => (b.runs < a.runs ? b : a)).slug).catch(() => null);
-    if (!w) return;
-    const reading = w.eval("keepRunReadings");
+    // The bundle wires up the dashboard's elements as it loads, so they have to exist: a hidden copy.
+    document.body.append(el("div", { hidden: true, innerHTML: dashboard || "" }));
+    if (!(await loadBoardScript().then(() => true, () => false))) return;
+    const reading = keepRunReadings;
     const runs = rows.map(r => {
       const run = { char: r.char, asc: r.asc, ts: r.ts, mp: !!r.mp, mode: r.mode, won: true,
         finalDeck: r.deck.map(([id, upgrade, props]) => (props ? { id, upgrade, props } : { id, upgrade })),
@@ -606,8 +599,8 @@
         : !q || fold(r.player.name).includes(q) || (qSlug && r.player.slug.includes(qSlug)));
       state.runs = named.filter(r => !key || r.char === key);
       const phone = window.matchMedia("(max-width: 700px)").matches;
-      const html = w.opBoardHtml(state, { tabs: false, heading: false,
-        size: w.eval(phone ? "OP_BOARD_PAGE_PHONE" : "OP_BOARD_PAGE") });
+      const html = opBoardHtml(state, { tabs: false, heading: false,
+        size: phone ? OP_BOARD_PAGE_PHONE : OP_BOARD_PAGE });
       board.innerHTML = html;
       board.hidden = !html;
       none.hidden = !!html;
@@ -1125,6 +1118,8 @@
   }
 
   async function showSitePage(name, postId) {
+    // The dashboard's markup, which the bundle wires up at load; the OP runs page keeps it hidden.
+    const dashboard = name === "op-runs" ? document.getElementById("main-content")?.innerHTML : "";
     showFallback("");
     const html = await fetchFragment(`/page-${name}.html`);
     if (html === null) {
@@ -1151,7 +1146,7 @@
     // Players: the roster of every profile (mock; see placeRoster).
     if (name === "players") placeRoster(section.querySelector("#players-roster"));
     // OP runs: every OP win of every player (see placeOpRuns).
-    if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"));
+    if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"), dashboard);
     // Feedback: the board of every note (site/feedback.js).
     if (name === "feedback" && window.placeFeedbackBoard) window.placeFeedbackBoard(section.querySelector("#feedback-board"));
   }
