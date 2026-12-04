@@ -12,7 +12,9 @@ Site-wide stats aren't touched: run tools/rebuild_stats.py afterwards.
 
 Against a live bucket, tools/rebuild.py (the rebuild Lambda, which runs next to
 the data) is the normal way. This script is the offline fallback, and the way
-to rebuild local_data/.
+to rebuild local_data/. Like the Lambda, it rebuilds every profile once, then only
+refreshes each rebuilt player's multiplayer links (nothing re-parsed), so ambiguous
+games link using the clock gaps the first pass learned.
 
 Usage:
     python tools/rebuild_profiles.py --stale
@@ -208,6 +210,7 @@ def main():
             return steam_id, None, e
 
     rebuilt = failed = 0
+    rebuilt_ids = []
     print(f"{len(targets)} candidate(s), {workers} at a time.", flush=True)
     # Players are independent and the work is mostly waiting on S3, so a few at once;
     # map keeps the report in order.
@@ -222,6 +225,7 @@ def main():
             if s is None:
                 continue
             rebuilt += 1
+            rebuilt_ids.append(steam_id)
             line = f"  [{done}/{len(targets)}] {s['slug']}: {s['runs']} runs ({s['fromRaw']} re-parsed, {s['noRaw']} without a raw copy)"
             if s["dropped"]:
                 line += f", {s['dropped']} dropped (no longer parse, or now held)"
@@ -232,6 +236,26 @@ def main():
             if s["unreadableUploads"]:
                 line += f", {s['unreadableUploads']} unreadable uploads"
             print(line, flush=True)
+
+    if rebuilt_ids and not dry_run:
+        # Second pass, as in the rebuild Lambda: the months and summaries are final, but
+        # multiplayer links of ambiguous games use the clock gaps the first pass linked,
+        # so only each player's links are refreshed (nothing is re-parsed).
+        def relink(steam_id):
+            try:
+                return steam_id, handler.refresh_profile_links(store, steam_id), None
+            except handler.IngestError as e:
+                return steam_id, None, e
+
+        linked = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for steam_id, s, err in pool.map(relink, rebuilt_ids):
+                if err:
+                    print(f"  links {players.get(steam_id) or steam_id}: {err.message}", flush=True)
+                    failed += 1
+                else:
+                    linked += 1
+        print(f"{linked} profile(s) had their multiplayer links refreshed.")
 
     print(f"{rebuilt} profile(s) {'would be ' if dry_run else ''}rebuilt with parser v{run.PARSER_VERSION}.")
     if rebuilt and not dry_run:
