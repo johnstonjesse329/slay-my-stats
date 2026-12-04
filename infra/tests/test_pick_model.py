@@ -6,6 +6,8 @@ import random
 import sys
 import tempfile
 import unittest
+
+import numpy as np
 from pathlib import Path
 from unittest import mock
 
@@ -87,6 +89,19 @@ class Trainer(unittest.TestCase):
         for g in self.model["gate"].values():
             self.assertEqual(len(g["pick"]), 2)
             self.assertEqual(len(g["skip"]), 2)
+
+    def test_only_top_runs_are_scored(self):
+        doc = screens(24)
+        for r in doc["runs"][16:]:
+            r["top"] = False  # Mid wins: trained on, never checked against
+        cards = train.Cards(CARDS)
+        df, names = train.build_rows(doc["runs"], cards, cards.g)
+        top = np.array([r.get("top", True) for r in doc["runs"]])
+        pc, ps = train.held_out(df, names, top)
+        scored = df.c["top"].astype(bool)
+        self.assertTrue((pc[~scored] == 0).all())
+        self.assertTrue((pc[scored] > 0).all())
+        self.assertEqual(set(ps), set(df.c["screen"][scored].tolist()))
 
     def test_same_input_same_file(self):
         again, _ = train.train(screens(16), CARDS)

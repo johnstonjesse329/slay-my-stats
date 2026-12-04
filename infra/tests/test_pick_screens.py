@@ -125,7 +125,7 @@ class PickRuns(unittest.TestCase):
         self.assertIn("fights", runs[5])
         self.assertNotIn("pick", runs[5])
 
-    def test_publishes_op_double_hype_single_and_the_rest_not(self):
+    def test_publishes_op_double_hype_and_mid_single_and_the_rest_not(self):
         def pick(character="FOOL", build="v0.114.0", size=20):
             return {"character": character, "ascension": 3, "build": build, "deck_size": size,
                     "screens": [{"act": 1, "floor": 2, "deck": [["CARD.STRIKE", 0]], "offered": [["CARD.X", 0, True]]}]}
@@ -142,8 +142,9 @@ class PickRuns(unittest.TestCase):
             benchmark.publish_pick_screens(store, by_run, picks, {"encounters": {}, "cuts": {}}, NOW)
         doc = benchmark._unpack(store.objects[benchmark.PICK_SCREENS_KEY])
         self.assertEqual((doc["v"], doc["built"]), (1, NOW))
-        self.assertEqual([(r["run"], r["wt"]) for r in doc["runs"]], [("0", 2), ("1", 1)])
-        self.assertEqual(set(doc["runs"][0]), {"run", "character", "ascension", "build", "wt", "screens"})
+        self.assertEqual([(r["run"], r["wt"], r["top"]) for r in doc["runs"]],
+                         [("0", 2, True), ("1", 1, True), ("2", 1, False)])  # OP, Hype, Mid
+        self.assertEqual(set(doc["runs"][0]), {"run", "character", "ascension", "build", "wt", "top", "screens"})
 
     def test_starts_the_training_function_when_named(self):
         client = mock.Mock()

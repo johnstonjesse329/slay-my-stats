@@ -1,6 +1,6 @@
 """The mod's pick model, trained daily from the benchmark's pick screens.
 
-Reads cache/pick-screens.json.gz (pick_screens.py: the winning OP and Hype runs' reward screens),
+Reads cache/pick-screens.json.gz (pick_screens.py: the winning OP, Hype and Mid runs' reward screens; held-out checks use OP and Hype only),
 fits the gradient-boosted trees the mod scores an offer with, and publishes mod/v1/picks.json.gz (and keeps a private copy, cache/pick-models/<built>.json.gz).
 Inputs are only what the mod knows on a reward screen: character, ascension, act, floor, deck, offer.
 screen_rows is mirrored line for line by the mod's PickModel.cs, and the trees are exported as plain
@@ -121,6 +121,8 @@ def build_rows(runs, card, G, names=None):
     cols["picked"] = np.array([x["picked"] for x in rows], dtype=np.float64)
     cols["wt"] = np.array([x["wt"] for x in rows], dtype=np.float64)
     cols["run"] = np.array([x["run"] for x in rows], dtype=np.int64)
+    top = np.array([bool(r.get("top", True)) for r in runs])
+    cols["top"] = top[cols["run"]] if len(rows) else np.zeros(0, dtype=bool)
     cols["screen"] = np.array([x["screen"] for x in rows], dtype=np.int64)
     cols["ch"] = np.array([code(CHARS, x["ch"]) for x in rows], dtype=np.int64)
     cols["cardi"] = np.array([index[x["card"]] for x in rows], dtype=np.int64)
@@ -214,12 +216,15 @@ def predict(cm, sm, tr, te, names):
     return pc, st, sm.predict_proba(SX)[:, 1]
 
 
-def held_out(df, names, runs_n):
-    """Each run scored by models that never saw it: 8 folds by run, 3 seeds, averaged."""
+def held_out(df, names, top):
+    """Each top run (OP, Hype) scored by models that never saw it: 8 folds by run, 3 seeds, averaged. The other
+    runs (Mid wins) are in every training fold and are never scored. top: one bool per run."""
     pc = np.zeros(df.n)
     ps = {}
     for seed in (0, 1, 2):
-        fold = (np.random.RandomState(seed).permutation(runs_n) % 8)[df.c["run"]]
+        by_run = np.full(len(top), -1)
+        by_run[top] = np.random.RandomState(seed).permutation(int(top.sum())) % 8
+        fold = by_run[df.c["run"]]
         for k in range(8):
             tr = df.take(fold != k)
             cm, sm = fit(tr, names, seed)
@@ -289,8 +294,10 @@ def train(doc, cards_doc):
     G = cards.g
     runs = doc["runs"]
     df, names = build_rows(runs, cards, G)
-    pc, ps = held_out(df, names, len(runs))
-    gate, right, tiers, tier_right = gates(df, pc, ps)
+    top = np.array([bool(r.get("top", True)) for r in runs])
+    pc, ps = held_out(df, names, top)
+    scored = df.c["top"].astype(bool)
+    gate, right, tiers, tier_right = gates(df.take(scored), pc[scored], ps)
     cm, sm = fit(df, names)
     assert not any(bool(x["is_categorical"]) for it in cm._predictors for x in it[0].nodes)
     base = float(np.average(df.c["picked"], weights=df.c["wt"]))
@@ -337,7 +344,7 @@ def handler(event, context):
         print(json.dumps({"pick_model": "skipped", "why": "no pick screens yet"}))
         return
     doc = json.loads(gzip.decompress(raw))
-    runs = len(doc.get("runs", []))
+    runs = sum(1 for r in doc.get("runs", []) if r.get("top", True))  # the runs it is checked against
     if runs < MIN_RUNS:
         print(json.dumps({"pick_model": "skipped", "why": "too few runs", "runs": runs}))
         return

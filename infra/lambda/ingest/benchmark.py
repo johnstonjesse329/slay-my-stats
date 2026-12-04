@@ -265,9 +265,10 @@ def refresh(event, context):
 def publish_pick_screens(store, by_run, picks, benchmark, now):
     """The strong winning runs' card reward screens, for the pick model's training
     (PICK_SCREENS_KEY), then the training function is started when PICK_MODEL_FUNCTION names it.
-    A run counts when it is rated OP (weight 2) or Hype, "ahead" (weight 1), is not past
-    PICK_MAX_DECK cards and is of a build since its character's last big card change. The runs
-    carry an index, never a Steam id. Best effort: a failure is logged and costs nothing else."""
+    A run counts when it is rated OP (weight 2), Hype, "ahead" (weight 1), or Mid, "meeting" (weight 1),
+    is not past PICK_MAX_DECK cards and is of a build since its character's last big card change. The runs
+    carry an index, never a Steam id, and "top" for OP and Hype: the model is trained on all of them and
+    checked only against top runs it has not seen (adding Mid wins raised that check, 2026-12-04). Best effort: a failure is logged and costs nothing else."""
     try:
         runs = []
         for run_id, pick in picks.items():
@@ -275,10 +276,11 @@ def publish_pick_screens(store, by_run, picks, benchmark, now):
             if not fights or pick["deck_size"] > PICK_MAX_DECK or not pick_screens.current(pick["character"], pick["build"]):
                 continue
             reading = run_reading(act_readings(fights, benchmark["encounters"], benchmark["cuts"]), benchmark["cuts"])
-            if not reading or not (reading["op"] or reading["verdict"] == "ahead"):
+            if not reading or not (reading["op"] or reading["verdict"] in ("ahead", "meeting")):
                 continue
             runs.append({"run": str(len(runs)), "character": pick["character"], "ascension": pick["ascension"],
-                         "build": pick["build"], "wt": 2 if reading["op"] else 1, "screens": pick["screens"]})
+                         "build": pick["build"], "wt": 2 if reading["op"] else 1,
+                         "top": bool(reading["op"] or reading["verdict"] == "ahead"), "screens": pick["screens"]})
         previous = store.get(PICK_SCREENS_KEY)
         store.put(PICK_SCREENS_KEY, _pack({"v": 1, "built": int(now), "runs": runs}), {}, previous[2] if previous else None)
         started = False
