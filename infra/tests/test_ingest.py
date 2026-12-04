@@ -1223,6 +1223,28 @@ class ProcessTests(Uploads, unittest.TestCase):
         self.assertEqual(merged["solo"]["records"]["fastestWin"]["mins"], 15)
 
 
+class SpoolTelemetryTests(unittest.TestCase):
+    def test_round_trips_through_disk_later_copy_wins(self):
+        a = {"v": 3, "log": [{"q": 1, "f": 0, "t": 0, "k": "fight0", "a": {}}], "truncated": False}
+        b = {"v": 3, "log": [{"q": 2, "f": 0, "t": 0, "k": "fight0", "a": {"x": 1}}], "truncated": False}
+        with handler.Spool() as spool:
+            spool.add_telemetry(100, a)
+            spool.add_telemetry(200, a)
+            spool.add_telemetry(100, b)
+            self.assertEqual(dict(spool.telemetry()), {100: b, 200: a})
+
+    def test_spool_upload_can_skip_keeping_telemetry(self):
+        ev = [{"k": "fight0", "f": 1, "t": 0, "q": 0, "a": {"enc": "ENCOUNTER.JAW_WORM"}},
+              {"k": "fight1", "f": 1, "t": 1, "q": 1, "a": {}}]
+        r = minimal_run(1700000001)
+        r["telemetry"] = {"v": 3, "log": ev}
+        body = body_of(r)
+        for keep, want in ((True, [1700000001]), (False, [])):
+            with handler.Spool() as spool:
+                handler.spool_upload(body, STEAM_ID, spool, keep_telemetry=keep)
+                self.assertEqual([ts for ts, _ in spool.telemetry()], want)
+
+
 class RebuildTests(Uploads, unittest.TestCase):
     def test_rebuild_reparses_raw_and_keeps_legacy_runs(self):
         legacy = handler.run.parse_run_data(minimal_run(1600000000), steam_id=STEAM_ID)
