@@ -70,7 +70,7 @@ class Trainer(unittest.TestCase):
         for key in ("v", "built", "runs", "features", "skipFeatures", "chars", "generic", "rare", "basic", "cards", "prior",
                     "card", "skip", "sure", "gate", "bar", "minScreens"):
             self.assertIn(key, m)
-        self.assertEqual((m["v"], m["built"], m["runs"], m["bar"], m["minScreens"]), (1, 1796256000, 16, 0.66, 20))
+        self.assertEqual((m["v"], m["built"], m["runs"], m["bar"], m["minScreens"]), (1, 1796256000, 16, 0.66, 10))
         self.assertEqual(m["cards"], CARDS["cards"])
         self.assertEqual(set(m["prior"]["tables"]), {"p_card", "p_card_act", "p_card_fit"})
 
