@@ -658,7 +658,7 @@ class SlayMyStatsStack(Stack):
             handler="handler.rebuild_handler",
             code=ingest_code,
             timeout=Duration.minutes(15),
-            memory_size=1024,
+            memory_size=1769,  # merging the players' stat tallies is CPU; 1,769 MB is one full vCPU
             log_group=rebuild_log_group,
             reserved_concurrent_executions=1,  # the coordinator: one rebuild at a time
             environment={

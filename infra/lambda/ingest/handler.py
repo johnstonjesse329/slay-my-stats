@@ -1074,8 +1074,10 @@ def _update_coop(store, slug: str, entries: list[dict], drop=()) -> None:
         by_seed.setdefault(e["seed"], ([], set()))[0].append({k: v for k, v in e.items() if k != "seed"})
     for seed, ts in drop:
         by_seed.setdefault(seed, ([], set()))[1].add(ts)
-    refresh = {}  # slug -> {seed: ts to take off its links}
-    for seed, (add, gone) in sorted(by_seed.items()):
+    def one_seed(item):
+        """Rewrite one seed's file; returns (seed, gone, old + new runs, the runs of this
+        profile that were replaced)."""
+        seed, (add, gone) = item
         key = coop_key(seed)
         replaced = {e["ts"] for e in add} | gone
         for _ in range(MERGE_RETRIES):
@@ -1096,14 +1098,35 @@ def _update_coop(store, slug: str, entries: list[dict], drop=()) -> None:
                 continue
         else:
             raise IngestError(503, "busy", "Co-op links are busy. Try again shortly.")
+        return seed, gone, old + new, replaced
+
+    refresh = {}  # slug -> {seed: ts to take off its links}
+    # Each seed is its own file, so they are rewritten side by side.
+    for seed, gone, both, replaced in _parallel(one_seed, sorted(by_seed.items())):
         # Everyone who may have shared a game with these runs, before or after this change.
-        buckets = {coop_bucket(r) for r in old + new if r["slug"] == slug and r["ts"] in replaced}
-        for r in old + new:
+        buckets = {coop_bucket(r) for r in both if r["slug"] == slug and r["ts"] in replaced}
+        for r in both:
             if r["slug"] != slug and coop_bucket(r) in buckets:
                 refresh.setdefault(r["slug"], {}).setdefault(seed, set())
         refresh.setdefault(slug, {}).setdefault(seed, set()).update(gone)
-    for member, seeds in sorted(refresh.items()):
-        _refresh_links(store, member, seeds)
+    # Likewise each profile's links file is its own object.
+    _parallel(lambda item: _refresh_links(store, *item), sorted(refresh.items()))
+
+
+# Threads for the S3 round trips of one profile's co-op update and raw uploads.
+IO_THREADS = 16
+
+
+def _parallel(fn, items, threads: int = IO_THREADS) -> list:
+    """[fn(item) for item in items], run `threads` at a time when there is more than
+    one; results come back in the order of `items`, and the first failure (in that
+    order) is raised."""
+    items = list(items)
+    if len(items) < 2:
+        return [fn(i) for i in items]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(threads, len(items))) as pool:
+        return list(pool.map(fn, items))
 
 
 def _refresh_links(store, member: str, seeds: dict) -> None:
@@ -1116,10 +1139,11 @@ def _refresh_links(store, member: str, seeds: dict) -> None:
         got = store.get(key)
         before = _unpack(got[0]).get("runs", {}) if got else {}
         runs = dict(before)
-        for seed, gone in sorted(seeds.items()):
+        # The seed files, fetched side by side (still after the links file was read).
+        recs = _parallel(lambda seed: store.get(coop_key(seed)), sorted(seeds))
+        for (seed, gone), rec in zip(sorted(seeds.items()), recs):
             for ts in gone:
                 runs.pop(str(ts), None)
-            rec = store.get(coop_key(seed))
             listed = _unpack(rec[0])["runs"] if rec else []
             by_bucket = {}
             for e in listed:
@@ -2074,11 +2098,21 @@ def process_upload(key: str, store, now: float | None = None, lookup_name=None) 
 
 
 def _raw_uploads(store, steam_id: str):
-    """A player's raw uploads as sent, oldest first."""
-    for key in sorted(store.list(f"raw/{steam_id}/")):
-        got = store.get(key) if RAW_KEY_RE.match(key) else None
-        if got is not None:
-            yield key, got[0]
+    """A player's raw uploads as sent, oldest first. They are fetched IO_THREADS at a
+    time, but handed over in key order, so later copies still win."""
+    keys = [k for k in sorted(store.list(f"raw/{steam_id}/")) if RAW_KEY_RE.match(k)]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(IO_THREADS, len(keys)))) as pool:
+        # Submitted a window at a time, so a heavy player's uploads aren't all held at once.
+        window = IO_THREADS * 2
+        pending = [pool.submit(store.get, k) for k in keys[:window]]
+        for i, key in enumerate(keys):
+            got = pending[i].result()
+            pending[i] = None
+            if i + window < len(keys):
+                pending.append(pool.submit(store.get, keys[i + window]))
+            if got is not None:
+                yield key, got[0]
 
 
 def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, strict: bool = False) -> dict:
@@ -2208,42 +2242,53 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
     return summary
 
 
-def recount_stats(store, workers: int = 8, report=None) -> dict:
+def player_stats(store, slug: str):
+    """What one player adds to the site stats: (a tally per month, run count, seed entries
+    listed), or None when their profile is missing. Also rewrites their seed index
+    (users/<slug>/_seeds.json.gz). The one step of recount_stats that is per player, so
+    it can run here or in a rebuild worker."""
+    got = store.get(blob_key(slug))
+    if got is None:
+        return None
+    tallies, seeded, count = [], [], 0
+    for _, runs in stored_months(store, slug, _unpack(got[0])):
+        tallies.append(tally(runs, slug))
+        seeded += seed_entries(runs)
+        count += len(runs)
+    old = store.get(seeds_key(slug))
+    store.put(seeds_key(slug), _pack({"v": 1, "runs": seeded}), {}, old[2] if old else None)
+    return tallies, count, len(seeded)
+
+
+def recount_stats(store, workers: int = 8, report=None, read=None) -> dict:
     """Recount the site-wide stats from every profile and rewrite each player's
     seed index (users/<slug>/_seeds.json.gz). Uploads only ever add their own
     runs onto the stats; this rereads everyone, for a new figure, a removed
     profile or a missed update. Players are read `workers` at a time and merged
-    in list order, so the totals match a one-at-a-time recount. `report(line)`
-    gets one line per player. Returns {"players", "allRuns", "solo", "multi"}.
+    in list order, so the totals match a one-at-a-time recount. `read(slug)`
+    (default: player_stats on `store`) does the per-player part, which the
+    rebuild coordinator hands to its workers; its tallies may be a function
+    that fetches them, called as that player is merged. `report(line)` gets one line per
+    player. Returns {"players", "allRuns", "solo", "multi"}.
     The write is guarded by the etag read first, so an upload landing
     mid-recount makes it fail (StoreConflict) rather than lose its tally."""
     current = store.get(STATS_KEY)
     current_acts = store.get(ACTS_KEY)
     players, _ = _read_index(store)
     total = empty_stats()
+    read = read or (lambda slug: player_stats(store, slug))
 
-    def read(p):
-        """Everything one player adds to the total, read and tallied off the main thread."""
-        got = store.get(blob_key(p["slug"]))
-        if got is None:
-            return None
-        tallies, seeded, count = [], [], 0
-        for _, runs in stored_months(store, p["slug"], _unpack(got[0])):
-            tallies.append(tally(runs, p["slug"]))
-            seeded += seed_entries(runs)
-            count += len(runs)
-        old = store.get(seeds_key(p["slug"]))
-        store.put(seeds_key(p["slug"]), _pack({"v": 1, "runs": seeded}), {}, old[2] if old else None)
-        return tallies, count, len(seeded)
+    def one(p):
+        return read(p["slug"])
 
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for done, (p, result) in enumerate(zip(players, pool.map(read, players)), 1):
+        for done, (p, result) in enumerate(zip(players, pool.map(one, players)), 1):
             if result is None:
                 line = f"  [{done}/{len(players)}] {p['slug']}: listed but missing, skipped"
             else:
                 tallies, count, seeded = result
-                for t in tallies:
+                for t in (tallies() if callable(tallies) else tallies):
                     merge_stats(total, t)
                 line = f"  [{done}/{len(players)}] {p['slug']}: {count} runs, {seeded} seeded"
             if report:
@@ -2704,6 +2749,8 @@ def rebuild_worker_handler(event, context):
     by rebuild_handler. Never raises for an IngestError: it comes back as
     {"steamId", "error": code, "message"} ("no_profile" is not a failure). A rebuild's result
     carries "timings": seconds per step (see rebuild_profile), plus "total"."""
+    if event.get("stats"):
+        return _worker_stats(_get_store(), event["slug"])
     steam_id = event["steamId"]
     timings, started = {}, time.perf_counter()
     try:
@@ -2712,6 +2759,43 @@ def rebuild_worker_handler(event, context):
         return {"steamId": steam_id, "error": e.code, "message": e.message}
     timings["total"] = time.perf_counter() - started
     return {**out, "timings": {k: round(v, 2) for k, v in timings.items()}}
+
+
+STATS_TMP_PREFIX = "rebuild-tmp/stats/"
+
+
+def _worker_stats(store, slug: str) -> dict:
+    """One player's part of the stats recount (player_stats), for the coordinator. The
+    month tallies of a heavy player run to ~6 MB of JSON, as big as a synchronous
+    response may be, so they go to rebuild-tmp/stats/<slug>.json.gz and the answer
+    is {"slug", "count", "seeded", "tmpKey"}, or {"slug", "missing": true}."""
+    got = player_stats(store, slug)
+    if got is None:
+        return {"slug": slug, "missing": True}
+    tallies, count, seeded = got
+    key = f"{STATS_TMP_PREFIX}{slug}.json.gz"
+    _put_over(store, key, _pack(tallies))
+    return {"slug": slug, "count": count, "seeded": seeded, "tmpKey": key}
+
+
+def _stats_from_worker(store, slug: str, client):
+    """player_stats for `slug`, computed by a worker. The tallies come back as a function
+    that reads them from the temp file (and deletes it), so the coordinator holds one
+    player's at a time."""
+    resp = client.invoke(FunctionName=os.environ["REBUILD_WORKER_FUNCTION"], InvocationType="RequestResponse",
+                         Payload=json.dumps({"stats": True, "slug": slug}).encode())
+    out = json.loads(resp["Payload"].read() or b"null")
+    if resp.get("FunctionError") or not isinstance(out, dict):
+        raise RuntimeError(f"stats worker failed for {slug}: {(out or {}).get('errorMessage', out) if isinstance(out, dict) else out}")
+    if out.get("missing"):
+        return None
+
+    def tallies():
+        got = store.get(out["tmpKey"])
+        store.delete(out["tmpKey"])
+        return _unpack(got[0])
+
+    return tallies, out["count"], out["seeded"]
 
 
 def _worker_client(parallel: int):
@@ -2781,7 +2865,7 @@ def rebuild_handler(event, context):
     {"all": true} or {"steamIds": [...]} choose the players; "passes" (2) rebuilds
     them that many times, each after the last finishes, since co-op links use the
     clock gaps the games already linked; "stats" (true) recounts the site stats
-    after; "statsOnly" skips the passes; "dryRun" writes nothing (and recounts
+    after (per player in the workers, merged here); "statsOnly" skips the passes; "dryRun" writes nothing (and recounts
     nothing). Workers are invoked synchronously, at most REBUILD_PARALLEL (60) at once."""
     started = time.time()
     if known_ids() is None:
@@ -2797,7 +2881,8 @@ def rebuild_handler(event, context):
         for _ in range(int(event.get("passes", 2))):
             summary["passes"].append(_rebuild_pass(targets, dry_run, parallel))
     if event.get("stats", True) and not dry_run:
-        summary["stats"] = recount_stats(store)
+        client = _worker_client(parallel)
+        summary["stats"] = recount_stats(store, parallel, read=lambda slug: _stats_from_worker(store, slug, client))
     summary["elapsedSeconds"] = round(time.time() - started, 1)
     print(json.dumps({"summary": summary}))
     return summary
