@@ -561,9 +561,6 @@
     // The bundle wires up the dashboard's elements as it loads, so they have to exist: a hidden copy.
     document.body.append(el("div", { hidden: true, innerHTML: dashboard || "" }));
     if (!(await loadBoardScript().then(() => true, () => false))) return;
-    // Cards at the run page's deck size (js/card-face.js TILE_FACE_W), wrapping, so their text reads the same.
-    if (typeof TILE_FACE_W === "string") host.style.setProperty("--opb-face-w", TILE_FACE_W);
-    host.dataset.noHoverPop = "";  // the faces are full size here: no hover copy
     const reading = keepRunReadings;
     const runs = rows.map(r => {
       const run = { char: r.char, asc: r.asc, ts: r.ts, build: r.build, mp: !!r.mp, mode: r.mode, won: true,

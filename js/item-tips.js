@@ -237,8 +237,7 @@ function cardPopShow(trigger) {
 document.addEventListener("pointerover", e => {
   if (e.pointerType !== "mouse") return;
   const t = e.target.closest?.(CARD_POP_SEL);
-  // A page whose faces are already full size (the OP runs page) opts out of the hover copy; taps and focus still pop.
-  if (t && !t.closest("[data-no-hover-pop]")) cardPopShow(t);
+  if (t) cardPopShow(t);
 });
 document.addEventListener("pointerout", e => {
   if (e.pointerType !== "mouse") return;

@@ -105,7 +105,7 @@ const opBoardAttr = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;"
 
 function opBoardCardHtml(c) {
   const face = typeof cardFaceAvailable === "function" && cardFaceAvailable()
-    ? renderCardFace(c.id, c.upgrade, "100%", { props: c.props }) : "";
+    ? renderCardFace(c.id, c.upgrade, "100%", { thumb: "lg", props: c.props }) : "";
   const src = cardImgSrc(c.id);
   const inner = face || (src ? `<img loading="lazy" class="opb-card-art" src="${thumbSrc(src)}" alt="${opBoardAttr(cardInfo(c.id)?.title || fmtCardLabel(c.id))}">` : "");
   return inner ? `<span class="opb-card" ${cardPopAttrs(c.id, c.upgrade)} tabindex="0">${inner}</span>` : "";
