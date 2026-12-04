@@ -5,7 +5,7 @@ social stats. You can [upload your run history by hand](https://slay-my-stats.co
 or install the [Slay My Stats mod](https://github.com/johnstonjesse329/slay-my-stats-mod#install)
 for automatic uploads, more detailed fight logs, and in-game stats.
 Your profile lives at `/u/<name>`, named after your Steam name, and anyone can
-find it by searching on the home page.
+find it on the Players page.
 
 **Overview:** totals, the ascension tracker (each character's highest win, the game's Dread gem past A10; its header counts the characters with an A10 win and a Dread win, solo and multiplayer, and the longest A10 and Dread win streaks), then a table of each character's win rates and records.
 
@@ -57,7 +57,7 @@ by clicking their headings. Each post has its own
 link (`/whats-new/<id>`). Anyone can read it. Signed in through Steam, you can react to a post with one
 of six of the game's icons (Rest Site, Elite, Red Skull, Glass Eye, Unknown, Happy Flower), and a post that closes
 feedback notes says how many players asked for it, with "You asked for this" for those who did. The site bar marks
-What's new with a dot until that browser has opened it since the newest post. Posts are files in `site/whats-new/`
+What's new with a dot until that browser has opened it since the newest post. On narrow screens the dot shows on the bar's More menu, which holds About, Feedback and What's new; Players, OP runs and Upload runs stay on the bar. Posts are files in `site/whats-new/`
 (see [its README](site/whats-new/README.md)).
 
 The filter bar is sticky on every page. Overview uses the same bar with only Modes, Build and Date
@@ -229,7 +229,7 @@ browser keeps them for a year and only a month that changed is downloaded again.
 the CSS and the other scripts) carry a hash of their content in the name (`app.5d4c14bd6b.js`) and are cached for a year too;
 `index.html`, which names them, is checked on every visit, so a deploy reaches everyone at once.
 
-**The home page** reads two small files the Lambda also updates on each upload: the player list for search, and
+**The home page** reads two small files the Lambda also updates on each upload: the player list for its recent uploads, and
 the site-wide running totals (see [Site-wide stats](#site-wide-stats)).
 
 **Server-side code** is just the upload Lambdas (one checks the Steam sign-in and hands out an upload URL, one
@@ -321,7 +321,7 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 | `users/<slug>.json.gz` | yes | profile summary: `{"v":2, "name", "parser", "months": {"YYYY-MM": [start times]}, "noRaw"}` |
 | `users/<slug>/<YYYY-MM>.json.gz` | yes | that month's parsed runs: `{"v":2, "runs"}` |
 | `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered, compact, for the Seeds page's All players toggle |
-| `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, for the home page's search |
+| `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, plus the totals the Players page shows (wins, A10 wins, Dread wins, newest run, best ascension and Dread win per character), for the home page's recent uploads and the Players page |
 | `users/_stats.json.gz` | yes | site-wide running totals for the home page (see below) |
 | `users/_stats_acts.json.gz` | yes | the card and relic pick tallies split by act, kept apart so the home page does not fetch them |
 | `users/_uploads/<id>.json.gz` | yes | one upload's result (counts, or why it failed), which the page that sent it polls. The id is random; expires after 7 days. |
@@ -995,6 +995,7 @@ to `users/_fight-demand.json.gz`, including how many solo runs of each character
 for the Overview's "Run readings by character" chart.
 It keeps a private cache of each upload's parsed fights (`cache/benchmark-uploads.json.gz`, not served by the site), so a night's run only reads the uploads it hasn't seen.
 The cache rebuilds itself after a change to the parsing code.
+The same refresh publishes `users/_op-runs.json.gz`, every OP win of every published profile with what its tile shows (character, ascension, final deck and relics, turn records, kept per upload in the same cache), which the OP runs page (`/op-runs`, `site/pages/op-runs.html`) draws with the profile OP board's tiles (`js/op-board.js`).
 The same refresh publishes the mod's snapshot under `mod/v1/` (`mod_pack.py`).
 To rebuild only that snapshot from the saved benchmark and totals, invoke the benchmark Lambda with
 `aws lambda invoke --function-name <benchmark fn> --payload '{"only":"mod_pack"}' --cli-binary-format raw-in-base64-out out.json`.
