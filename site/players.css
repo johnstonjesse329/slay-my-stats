@@ -1,36 +1,4 @@
-/* The player search in the site bar, and the one-line intro above the stats
-   (site/boot.js showFinder). Live site only, like upload.css. */
-
-/* The field sits where the site's name leaves room, and its matches drop down
-   under it, so the root page opens on the stats rather than on a panel of intro
-   copy. The label stays in the markup for screen readers; the placeholder
-   carries it visually. It is on every page, so it must not be the thing that
-   pushes the links right -- .site-links does that with a margin-left. */
-.nav-search {
-  position: relative;
-  flex: 0 1 300px;
-  margin-left: 1.5rem;
-}
-/* The Players page has its own search, so the bar's is hidden there; it keeps its room, so the
-   links beside it stay where they are on every page. */
-.site-nav:has(.site-browse a[href='/players'][aria-current='page']) .nav-search { visibility: hidden; }
-.nav-search .finder-label {
-  position: absolute; width: 1px; height: 1px; overflow: hidden;
-  clip: rect(0 0 0 0); white-space: nowrap;
-}
-.nav-search .finder-input { font-size: 0.9rem; padding: 0.35rem 0.7rem; }
-.finder-drop {
-  display: none;
-  position: absolute; top: calc(100% + 0.4rem); left: 0; right: 0;
-  max-height: 60vh; overflow-y: auto;
-  background: var(--panel-glass);
-  border: 1px solid var(--panel-border);
-  border-radius: 8px;
-  padding: 0.3rem 0.7rem;
-  box-shadow: 0 12px 32px rgba(0,0,0,0.5);
-  z-index: 60;
-}
-.nav-search.open .finder-drop { display: block; }
+/* The site bar's links and the home page's intro (site/boot.js showFinder). Live site only, like upload.css. */
 
 /* The home page's hero: what you get and how to start, beside a real player
    page. The first thing a stranger sees, so it is the only big type on the site. */
@@ -119,7 +87,6 @@
   text-align: center; vertical-align: 0.1em; }
 .fb-unread[hidden] { display: none; }
 .new-dot-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.finder-label { display: block; font-size: 0.85rem; color: var(--text-dim); margin-bottom: 0.35rem; }
 .finder-input {
   font: inherit;
   width: 100%;
@@ -130,23 +97,6 @@
   padding: 0.55rem 0.75rem;
 }
 .finder-input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
-.finder-count { color: var(--text-dim); font-size: var(--fs-xs); margin: 0.15rem 0 0.1rem; }
-.finder-list { list-style: none; margin: 0; padding: 0; }
-.finder-list li + li { border-top: 1px solid var(--hairline); }
-.finder-list a {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 1rem;
-  padding: 0.4rem 0.2rem;
-  color: var(--text);
-  text-decoration: none;
-  border-radius: 4px;
-}
-.finder-list a:hover, .finder-list a:focus-visible { background: rgba(224,196,104,0.08); color: var(--gold); }
-.finder-list a:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
-.finder-name { font-weight: 600; overflow-wrap: anywhere; }
-.finder-runs { color: var(--text-dim); font-size: var(--fs-xs); white-space: nowrap; }
 
 /* The site nav (run.py's home_links): the site's name and its pages, full
    width across the top, above whatever page this is. The negative margins
@@ -159,7 +109,7 @@
   background: var(--panel-glass);
   border-bottom: 1px solid var(--panel-border);
   backdrop-filter: blur(6px);
-  /* backdrop-filter makes this its own stacking context, so the search dropdown's z-index only
+  /* backdrop-filter makes this its own stacking context, so a z-index inside it only
      counts inside it. Without a z-index of its own the whole bar painted under any tab's sticky
      heads and hover cards (z-index 1-200). Above those, below the lightbox and chart tooltips. */
   position: relative; z-index: 300;
@@ -187,17 +137,16 @@
 .site-github:hover { color: var(--text); }
 .site-brand:focus-visible, .site-link:focus-visible, .site-github:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
 /* Narrow: two rows. The name and the right-hand links (More, Upload runs, GitHub) on the first; the
-   browse links and the search on the second. About, Feedback and What's new fold into the More menu. */
+   browse links on the second. About, Feedback and What's new fold into the More menu. */
 @media (max-width: 1000px), (orientation: landscape) and (max-height: 500px) {
   .site-nav {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas: "brand brand right" "browse search search";
+    grid-template-areas: "brand brand right" "browse browse browse";
     align-items: center; column-gap: 0.9rem; row-gap: 0.6rem;
   }
   .site-brand { grid-area: brand; }
   .site-links { grid-area: right; gap: 0.9rem; }
   .site-browse { grid-area: browse; margin: 0; gap: 1rem; }
-  .nav-search { grid-area: search; margin: 0; flex: none; }
   .site-more { display: block; position: relative; }
   .site-more-btn {
     display: inline-flex; align-items: center; font: inherit; font-size: 0.9rem; font-weight: 600;
@@ -311,8 +260,8 @@
 .site-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 
 /* Recent uploads (boot.js showRecentUploads): the front door's list of who
-   uploaded last, so a recent uploader can reach their own page without opening
-   the search dropdown. Reuses .site-list's panel and .site-row-name. The rows
+   uploaded last, so a recent uploader can reach their own page in one click.
+   Reuses .site-list's panel and .site-row-name. The rows
    are links, so they carry more height than a stats row -- on a phone a row is
    the tap target -- and no side padding, which keeps their names on the same
    left edge as the panels above. */
@@ -489,7 +438,6 @@
 .rs-big b { font-size: 1.2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .rs-big .keep-bars { height: 16px; }
 .rs-label { color: var(--text-faint); font-size: var(--fs-xs); text-align: center; line-height: 1.15; white-space: nowrap; }
-.finder-list .finder-all a { color: var(--gold); justify-content: flex-start; }
 /* A card whose content box is under 19rem wide (a phone, or two columns on a tablet; the card is 29px wider) shrinks its tile labels to stay on one line. */
 @container (max-width: 19rem) { .rs-label { font-size: 0.68rem; } .rs-big b { font-size: 1.1rem; } }
 @media (max-width: 600px) {

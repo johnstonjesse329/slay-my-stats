@@ -239,17 +239,13 @@
     return node;
   }
 
-  // ---- Player search (in the site bar, on every page) -----------------------
+  // ---- The player list -------------------------------------------------------
   //
-  // /users/_index.json.gz lists every profile as {slug, name, runs, updated}
-  // (no Steam IDs), small enough to search in the browser. The field sits in the
-  // site bar with its matches dropping down under it, so it is in the same place
-  // on every page, and the root page can open on the stats instead of on a panel
-  // of intro copy.
-  const FINDER_LIMIT = 50;
-  // Search ignores case and accents (the bar's search and the Players page).
+  // /users/_index.json.gz lists every profile as {slug, name, runs, updated, ...}
+  // (no Steam IDs), small enough to search in the browser: the Players page and
+  // the OP runs page search it, and the root page's recent uploads read it.
+  // Search ignores case and accents.
   const fold = t => String(t).toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
-  const DAY = 86400;  // seconds; an empty search lists the players who uploaded within one
 
   // "updated" is epoch seconds, stamped by the ingest Lambda when it takes an
   // upload (infra/lambda/ingest/handler.py), so it dates the upload, not the
@@ -259,7 +255,7 @@
     long ? { day: "numeric", month: "short", year: "numeric" }
          : { day: "numeric", month: "short" });
 
-  // One fetch per page load. The bar's search wants this list, the root page's
+  // One fetch per page load. The Players page wants this list, the root page's
   // "Players" card wants it, and a profile's run count comes from it -- sharing
   // one request is what keeps their numbers from disagreeing.
   let indexPromise = null;
@@ -272,12 +268,11 @@
     return indexPromise;
   }
 
-  // Built once however many times it is asked for: main() wants it on every
-  // route, and the root page asks again for the list its stats need.
-  let navSearch = null;
-  function showNavSearch() {
-    if (!navSearch) navSearch = buildNavSearch();
-    return navSearch;  // the player list, or null when the index wouldn't load
+  // The players, most recently active first, or null when the index wouldn't load.
+  async function loadPlayers() {
+    const index = await loadIndex();
+    if (index === null) return null;
+    return (index.players || []).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   }
 
   // The More menu (the bar's About, Feedback and What's new on narrow screens; on wide ones its
@@ -296,75 +291,7 @@
     wrap.addEventListener("click", e => { if (e.target.closest("a")) setOpen(false); });
   }
 
-  async function buildNavSearch() {
-    wireMoreMenu();
-    const brand = document.querySelector(".site-nav .site-brand");
-    if (!brand) return null;
-    const input = el("input", { type: "search", className: "finder-input", id: "finder-input",
-                               placeholder: "Search players", autocomplete: "off", spellcheck: false });
-    const list = el("ul", { className: "finder-list", id: "finder-list" });
-    const count = el("p", { className: "finder-count", role: "status" });
-    const search = el("div", { className: "nav-search" }, [
-      el("label", { htmlFor: "finder-input", className: "finder-label", textContent: "Search players" }),
-      input,
-      el("div", { className: "finder-drop" }, [count, list]),
-    ]);
-    brand.after(search);
 
-    // The matches are a dropdown, so they take up room only while they are being
-    // read. Closing on blur would race the click on a result -- the field loses
-    // focus before the link's click lands -- so close on a press outside the
-    // search, or on Escape. Wired before the fetch so the field answers at once.
-    const setOpen = open => search.classList.toggle("open", open);
-    input.addEventListener("focus", () => setOpen(true));
-    input.addEventListener("input", () => setOpen(true));
-    input.addEventListener("keydown", e => { if (e.key === "Escape") { setOpen(false); input.blur(); } });
-    document.addEventListener("pointerdown", e => { if (!search.contains(e.target)) setOpen(false); });
-
-    const index = await loadIndex();
-    if (index === null) {
-      // The field is the only thing that can report this now -- the count line
-      // is inside the dropdown, which never opens without a list to show.
-      count.textContent = "Couldn't load the player list. Please try again later.";
-      input.disabled = true;
-      input.placeholder = "Player list unavailable";
-      return null;
-    }
-    const players = index.players || [];
-    if (!players.length) {
-      count.textContent = "No one has uploaded yet — be the first.";
-      input.disabled = true;
-      input.placeholder = "No players yet";
-      return players;
-    }
-    // Most recently active first.
-    players.sort((a, b) => (b.updated || 0) - (a.updated || 0));
-
-    const render = () => {
-      const q = fold(input.value.trim());
-      const qSlug = q.replace(/[^a-z0-9]/g, "");
-      // Nothing typed: only whoever uploaded in the last day. Typed: everyone.
-      const since = Date.now() / 1000 - DAY;
-      const hits = !q ? players.filter(p => (p.updated || 0) >= since)
-        : players.filter(p => fold(p.name).includes(q) || (qSlug && p.slug.includes(qSlug)));
-      list.textContent = "";
-      for (const p of hits.slice(0, FINDER_LIMIT)) {
-        const runs = `${p.runs} run${p.runs === 1 ? "" : "s"}`;
-        const updated = whenLabel(p.updated);
-        list.append(el("li", {}, [
-          el("a", { href: `/u/${p.slug}` }, [
-            el("span", { className: "finder-name", textContent: p.name }),
-            el("span", { className: "finder-runs", textContent: updated ? `${runs} · ${updated}` : runs }),
-          ]),
-        ]));
-      }
-      count.textContent = q && !hits.length ? "No players match." : "";
-      list.append(el("li", { className: "finder-all" }, [el("a", { href: "/players", textContent: "All players →" })]));
-    };
-    input.addEventListener("input", render);
-    render();
-    return players;
-  }
 
   // ---- Players roster (/players) ---------------------------------------------
   //
@@ -654,8 +581,7 @@
     });
     main.textContent = "";
     main.append(intro);
-    // The same list the bar's search just loaded.
-    const players = await showNavSearch();
+    const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
     if (players && players.length) {
@@ -694,9 +620,8 @@
 
   // ---- Recent uploads (the root page, under the stats) ----------------------
   //
-  // The same list the bar's search sorts, shown without having to open its
-  // dropdown: the front door should send someone who just uploaded straight to
-  // their own page. Capped, because the block is read on a phone.
+  // The players, most recently active first: the front door should send someone
+  // who just uploaded straight to their own page. Capped, because the block is read on a phone.
   const RECENT_LIMIT = 5;
 
   function showRecentUploads(main, players) {
@@ -1054,7 +979,7 @@
   function showNoProfile() {
     showFallback("There's no player at this address.");
     const main = document.getElementById("main-content");
-    if (main) main.append(el("p", {}, [el("a", { href: "/", textContent: "Find a player" })]));
+    if (main) main.append(el("p", {}, [el("a", { href: "/players", textContent: "Find a player" })]));
   }
 
   function showNoRuns() {
@@ -1124,7 +1049,7 @@
     const html = await fetchFragment(`/page-${name}.html`);
     if (html === null) {
       showFallback("There's no page at this address.");
-      document.getElementById("main-content")?.append(el("p", {}, [el("a", { href: "/", textContent: "Find a player" })]));
+      document.getElementById("main-content")?.append(el("p", {}, [el("a", { href: "/players", textContent: "Find a player" })]));
       return;
     }
     // Any bar entry pointing at this page, whether it is a plain .site-link
@@ -1174,9 +1099,7 @@
   // ---- Entry point ---------------------------------------------------------
 
   async function main() {
-    // The bar's search is on every page, so it belongs to no one renderer in
-    // particular -- start it before the route picks one.
-    showNavSearch();
+    wireMoreMenu();
     if (location.pathname === "/" || location.pathname === "/index.html") {
       showFinder();
       window.noteView();
