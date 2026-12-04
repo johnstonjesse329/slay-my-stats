@@ -361,10 +361,11 @@
   // run's start (ts), and per character the highest ascension won in standard
   // mode (bestAsc) and whether a Dread run was won (dread). Dread gets no rating.
   function rosterEntry(runs, readingOf) {
-    const out = { runs: runs.length, wins: 0, op: 0, newest: 0, bestAsc: {}, dread: {} };
+    const out = { runs: runs.length, wins: 0, a10: 0, op: 0, newest: 0, bestAsc: {}, dread: {} };
     for (const run of runs) {
       out.newest = Math.max(out.newest, run.ts || 0);
       if (run.won) out.wins++;
+      if (run.won && run.asc === 10 && (run.mode === "standard" || run.mode === "dread")) out.a10++;
       if (run.won && run.mode === "dread") out.dread[run.char] = true;
       if (run.mode === "dread") continue;
       if (run.won && run.mode === "standard" && !(out.bestAsc[run.char] >= run.asc)) out.bestAsc[run.char] = run.asc;
@@ -452,7 +453,6 @@
         const cell = el("span", { className: `rs-cell${best === undefined ? " none" : ""}`, title: charName(c) }, [
           el("span", { className: "rs-portrait" }, [
             ...(icon ? [el("img", { className: "rs-face", src: icon, alt: charName(c) })] : []),
-            ...(best === 10 ? [el("img", { className: "rs-flame", src: "/ui_icons/ascension.png", alt: "" })] : []),
           ]),
           el("span", { className: `rs-asc${best === 10 ? " top" : ""}`, textContent: best === undefined ? "–" : `A${best}` }),
           el("img", e.dread[c]
@@ -464,11 +464,13 @@
       const op = el("div", { className: "rs-tile" });
       op.innerHTML = `<span class="rs-big">${bars("op", 4, "OP")}<b>${e.op}</b></span><span class="rs-label">OP runs</span>`;
       const wins = el("div", { className: "rs-tile" });
-      wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">Wins</span>`;
+      wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">All wins</span>`;
+      const a10 = el("div", { className: "rs-tile" });
+      a10.innerHTML = `<span class="rs-big"><b>${e.a10}</b></span><span class="rs-label">A10 wins</span>`;
       return el("a", { className: "roster-card", href: `/u/${e.slug}` }, [
         el("div", { className: "rs-name", textContent: e.name }),
         el("div", { className: "rs-strip" }, cells),
-        el("div", { className: "rs-tiles" }, [wins, op]),
+        el("div", { className: "rs-tiles" }, [a10, wins, op]),
       ]);
     };
 
