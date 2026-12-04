@@ -406,6 +406,22 @@
   const opBars = () => `<span class="keep-bars op" role="img" aria-label="OP">${
     [1, 2, 3, 4].map(n => `<i style="--rung:${n / 4}" class="lit"></i>`).join("")}</span>`;
 
+  // A row of buttons, one pressed at a time: [value, children, tip?] each. Returns the group
+  // element and mark(value), which presses one. Used by the Players roster and the OP runs page.
+  function segmented(options, current, onPick) {
+    const group = el("div", { className: "roster-seg", role: "group" });
+    const buttons = options.map(([value, kids, tip]) => {
+      const b = el("button", { type: "button", className: "roster-seg-btn" }, kids);
+      if (tip) { b.setAttribute("data-tip", tip); b.setAttribute("aria-label", tip); }
+      b.addEventListener("click", () => onPick(value));
+      group.append(b);
+      return [value, b];
+    });
+    const mark = value => buttons.forEach(([v, b]) => b.setAttribute("aria-pressed", String(v === value)));
+    mark(current);
+    return { group, mark };
+  }
+
   async function placeRoster(host) {
     if (!host) return;
     const [index, catalog, opCounts] = await Promise.all([
@@ -467,19 +483,6 @@
     let level = ["a10", "dread"].includes(query.get("level")) ? query.get("level") : "everyone";
     const charValues = ["any", ...ROSTER_CHARS.map(c => c.toLowerCase()), "all"];
     let char = charValues.includes(query.get("char")) ? query.get("char") : "any";
-    const segmented = (options, current, onPick) => {
-      const group = el("div", { className: "roster-seg", role: "group" });
-      const buttons = options.map(([value, kids, tip]) => {
-        const b = el("button", { type: "button", className: "roster-seg-btn" }, kids);
-        if (tip) { b.setAttribute("data-tip", tip); b.setAttribute("aria-label", tip); }
-        b.addEventListener("click", () => onPick(value));
-        group.append(b);
-        return [value, b];
-      });
-      const mark = value => buttons.forEach(([v, b]) => b.setAttribute("aria-pressed", String(v === value)));
-      mark(current);
-      return { group, mark };
-    };
     const levelSeg = segmented([["everyone", ["Everyone"]], ["a10", ["A10"]], ["dread", ["Dread"]]], level, v => { level = v; render(); });
     const charSeg = segmented([
       ["any", ["Any"]],
@@ -525,6 +528,120 @@
     sort.addEventListener("change", render);
     host.textContent = "";
     host.append(el("div", { className: "roster-controls" }, [input, sort, levelSeg.group, charSeg.group]), grid, none);
+    render();
+  }
+
+  // ---- OP runs (/op-runs) ----------------------------------------------------
+  //
+  // Every OP win of every player: users/_op-runs.json.gz, built nightly by
+  // infra/lambda/ingest/benchmark.py. The tiles, pager and sorts are the profile's OP board
+  // (opBoardHtml in js/op-board.js), drawn by the functions of a hidden profile frame as the
+  // roster does for ratings; this page adds the search and character controls.
+  function loadBoardFrame(slug) {
+    return new Promise((resolve, reject) => {
+      const frame = el("iframe", { src: `/u/${slug}`, hidden: true, tabIndex: -1 });
+      frame.setAttribute("aria-hidden", "true");
+      document.body.append(frame);
+      const started = Date.now();
+      const tick = setInterval(() => {
+        try {
+          const w = frame.contentWindow;
+          if (w && w.eval && w.DATA && w.eval("typeof opBoardHtml") === "function") { clearInterval(tick); resolve(w); return; }
+        } catch (e) { /* the script is still loading */ }
+        if (Date.now() - started > 60000) { clearInterval(tick); reject(new Error("no board")); }
+      }, 100);
+    });
+  }
+
+  async function placeOpRuns(host) {
+    if (!host) return;
+    const [index, catalog, doc] = await Promise.all([
+      loadIndex(),
+      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+    const rows = (doc && doc.runs) || [];
+    const withRuns = ((index && index.players) || []).filter(p => p.runs > 0);
+    if (!rows.length || !withRuns.length) return;
+    // The card and relic popouts (js/item-tips.js) read a global DATA, as on the root page.
+    window.DATA = buildData(catalog, []);
+    // Any profile will do to draw tiles; the smallest loads fastest.
+    const w = await loadBoardFrame(withRuns.reduce((a, b) => (b.runs < a.runs ? b : a)).slug).catch(() => null);
+    if (!w) return;
+    const reading = w.eval("keepRunReadings");
+    const runs = rows.map(r => {
+      const run = { char: r.char, asc: r.asc, ts: r.ts, mp: !!r.mp, mode: r.mode, won: true,
+        finalDeck: r.deck.map(([id, upgrade, props]) => (props ? { id, upgrade, props } : { id, upgrade })),
+        finalRelics: r.relics.map(id => ({ id })), records: r.rec || null, player: { slug: r.slug, name: r.name } };
+      reading.set(run, { op: true, verdict: "ahead" });  // the file holds OP wins only
+      return run;
+    });
+    const charIcons = catalog.charIcons || {};
+    const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
+
+    const query = new URLSearchParams(location.search);
+    let selected = runs.some(r => r.player.slug === query.get("player")) ? query.get("player") : "";
+    const charValues = ["any", ...ROSTER_CHARS.map(c => c.toLowerCase())];
+    let char = charValues.includes(query.get("char")) ? query.get("char") : "any";
+    const input = el("input", { type: "search", className: "finder-input", placeholder: "Search players",
+                               autocomplete: "off", spellcheck: false });
+    input.setAttribute("aria-label", "Search players");
+    if (selected) input.value = runs.find(r => r.player.slug === selected).player.name;
+    const charSeg = segmented([
+      ["any", ["Any"]],
+      ...ROSTER_CHARS.map(c => [c.toLowerCase(),
+        [el("img", { src: (charIcons[c] || {}).icon || "", alt: "" })], charName(c)]),
+    ], char, v => { char = v; state.page = 0; render(); });
+    charSeg.group.classList.add("roster-chars");
+
+    const state = { char: "all", sort: "newest", page: 0, runs: [] };
+    const board = el("div", { className: "chart-box" });
+    const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
+    none.setAttribute("role", "status");
+    const render = () => {
+      const q = fold(input.value.trim());
+      const qSlug = q.replace(/[^a-z0-9]/g, "");
+      const key = char === "any" ? "" : char.toUpperCase();
+      const named = runs.filter(r => selected ? r.player.slug === selected
+        : !q || fold(r.player.name).includes(q) || (qSlug && r.player.slug.includes(qSlug)));
+      state.runs = named.filter(r => !key || r.char === key);
+      const phone = window.matchMedia("(max-width: 700px)").matches;
+      const html = w.opBoardHtml(state, { tabs: false, heading: false,
+        size: w.eval(phone ? "OP_BOARD_PAGE_PHONE" : "OP_BOARD_PAGE") });
+      board.innerHTML = html;
+      board.hidden = !html;
+      none.hidden = !!html;
+      charSeg.mark(char);
+      // One player named is kept in the address (?player=<slug>), the character too (?char=fool).
+      const slugs = new Set(named.map(r => r.player.slug));
+      const next = new URLSearchParams(location.search);
+      slugs.size === 1 ? next.set("player", [...slugs][0]) : next.delete("player");
+      char === "any" ? next.delete("char") : next.set("char", char);
+      const qs = next.toString();
+      history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
+    };
+    input.addEventListener("input", () => { selected = ""; state.page = 0; render(); });
+    board.addEventListener("change", e => {
+      if (e.target.closest(".opb-sort")) { state.sort = e.target.value; state.page = 0; render(); }
+    });
+    // A tile opens its run on the player's profile; the player's name is its own link.
+    const open = tile => { location.href = `/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`; };
+    board.addEventListener("click", e => {
+      const go = e.target.closest("[data-page]");
+      if (go && !go.disabled) {
+        state.page = +go.dataset.page; render();
+        if (board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: "start" });
+        return;
+      }
+      const tile = e.target.closest(".opb-tile");
+      if (tile && !e.target.closest("a")) open(tile);
+    });
+    board.addEventListener("keydown", e => {
+      const tile = e.target.closest?.(".opb-tile");
+      if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile); }
+    });
+    host.textContent = "";
+    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group]), board, none);
     render();
   }
 
@@ -1033,6 +1150,8 @@
     if (name === "whats-new" && window.placeWhatsNew) window.placeWhatsNew(section, postId);
     // Players: the roster of every profile (mock; see placeRoster).
     if (name === "players") placeRoster(section.querySelector("#players-roster"));
+    // OP runs: every OP win of every player (see placeOpRuns).
+    if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"));
     // Feedback: the board of every note (site/feedback.js).
     if (name === "feedback" && window.placeFeedbackBoard) window.placeFeedbackBoard(section.querySelector("#feedback-board"));
   }
