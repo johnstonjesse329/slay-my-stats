@@ -1,5 +1,5 @@
-"""Publish a daily fight benchmark, the home page showcase and the mod's snapshot from the
-production run uploads. Invoked with `{"only": "mod_pack"}` it republishes just the mod's snapshot.
+"""Publish a daily fight benchmark, the home page showcase, the OP runs page's file and the mod's
+snapshot from the production run uploads. Invoked with `{"only": "mod_pack"}` it republishes just the mod's snapshot.
 
 Reading and parsing the raw uploads is the part that grows with history, and a raw upload never
 changes (its key carries a timestamp and a random id). So the parsed result of each upload is kept
@@ -14,6 +14,15 @@ that passes the shape checks, whoever has published it: which runs count is deci
 the players' profiles, so a run unpublished later drops out and one published later returns without
 a re-read. `facts` (the showcase's) exist only for a winning run inside the showcase window when the
 upload was first read; the window only moves forward, so a run outside it never comes back in.
+`tile` (the OP runs page's) exists for every won run that is not Dread, whenever it was played:
+what the profile's OP board tile draws (character, ascension, final deck and relics, turn
+records) and the uploader's seat. Whether the run is OP is decided each night, with the showcase's
+rating, so the file users/_op-runs.json.gz is rebuilt from the cache with no re-read:
+
+    {"v": 1, "built": <seconds>, "runs": [{"slug", "name", "ts", "char", "asc", "mode", "mp"?,
+        "deck": [[card id, upgrade level, props?], ...], "relics": [relic id, ...],
+        "rec": {"damageInTurn": ..., "blockInTurn": ..., "energyInTurn": ...}?}, ...]}  # newest first
+
 The version is a hash of the sources that decide an entry (see _code_version), so a deploy that
 changes the parsing starts the next run from an empty cache."""
 
@@ -27,8 +36,8 @@ import time
 
 import run as run_module
 from run import local_player_index
-from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _pack, _unpack,
-                     blob_key, id_key, iter_upload_lines, telemetry_key)
+from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _pack, _run_records,
+                     _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines, telemetry_key)
 import mod_pack
 import showcase
 from tools.power_curve import fight_demand
@@ -37,6 +46,8 @@ from tools.power_curve.fight_demand import cuts_of, rating_mix, run_fights, tabl
 
 BENCHMARK_KEY = "users/_fight-demand.json.gz"
 SHOWCASE_KEY = "users/_showcase.json.gz"
+OP_RUNS_KEY = "users/_op-runs.json.gz"
+TILE_RECORDS = ("damageInTurn", "blockInTurn", "energyInTurn")  # what the OP board tile shows
 UPLOAD_CACHE_KEY = "cache/benchmark-uploads.json.gz"
 READ_WORKERS = 8
 
@@ -87,12 +98,41 @@ def _restore(entry):
     return entry
 
 
+def tile_facts(raw, steam_id, slot, player):
+    """What the OP runs page draws for one won run: the uploader's character, ascension, final
+    deck and relics, and the three turn records the profile's OP board tile shows. Compact: a card
+    is [id, upgrade] (a third item when it carries props), a relic is its id. `slot` is the
+    uploader's seat in a multiplayer run (None for solo)."""
+    deck = []
+    for card in player.get("deck") or []:
+        if isinstance(card, dict) and card.get("id"):
+            item = [card["id"], card.get("current_upgrade_level", 0)]
+            props = run_module._card_props(card)
+            if props:
+                item.append(props)
+            deck.append(item)
+    tile = {"slot": slot, "char": run_module.strip_prefix(player.get("character") or "", "CHARACTER."),
+            "asc": raw.get("ascension") or 0, "mode": raw.get("game_mode", "standard"),
+            "deck": deck, "relics": [r["id"] for r in player.get("relics") or [] if isinstance(r, dict) and r.get("id")]}
+    try:
+        cleaned = clean_telemetry(raw.get("telemetry"))
+        found = _run_records(cleaned, raw, steam_id) if cleaned else None
+    except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh
+        print(json.dumps({"op_runs_records_failed": f"{type(e).__name__}: {e}"}))
+        found = None
+    rec = {k: found[k] for k in TILE_RECORDS if found and found.get(k)}
+    if rec:
+        tile["rec"] = rec
+    return tile
+
+
 def upload_fights(store, key, showcase_since=0):
     """The runs of one upload, `{start_time: {"fights": [...], "facts": {...}}}`, or None when the
     upload can't be read (logged, counted by refresh). A run whose fights can't be parsed is
     logged (`benchmark_skipped_run`) and left out; the rest of the upload is kept. Every run that passes the shape checks is
     here whether or not it is published. `facts` is the run's showcase facts, only for a win
-    since `showcase_since`. The entries are passed through JSON and back, so a first read and a
+    since `showcase_since`. `tile` is the OP runs page's facts (tile_facts) for every win that
+    is not Dread. The entries are passed through JSON and back, so a first read and a
     later read from the cache give the benchmark identical values."""
     steam_id = RAW_KEY_RE.fullmatch(key)[1]
     body = store.get(key)
@@ -115,10 +155,17 @@ def upload_fights(store, key, showcase_since=0):
                     continue
                 entry = runs.setdefault(raw["start_time"], {})
                 entry["fights"] = parsed[0] if parsed else []
-                if raw.get("win") and raw["start_time"] >= showcase_since:
+                if raw.get("win"):
                     multiplayer = len(raw["players"]) > 1
                     slot = local_player_index(raw, steam_id) if multiplayer else None
                     player = raw["players"][slot or 0]
+                    if raw.get("game_mode", "standard") != "dread" and isinstance(player, dict):
+                        try:
+                            entry["tile"] = tile_facts(raw, steam_id, slot, player)
+                        except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
+                            print(json.dumps({"op_runs_tile_failed": f"{type(e).__name__}: {e}"}))
+                if raw.get("win") and raw["start_time"] >= showcase_since:
+                    # `multiplayer`, `slot` and `player` are those just read
                     facts = entry["facts"] = {
                         "ts": raw["start_time"], "char": player.get("character"),
                         "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
@@ -177,7 +224,8 @@ def refresh(event, context):
     showcase and republishes only the mod's snapshot from the benchmark already saved at
     BENCHMARK_KEY and the stored totals. Any other event does the full refresh: it reads the
     uploads of players with published runs that the upload cache (UPLOAD_CACHE_KEY) doesn't hold,
-    saves the cache, then builds the benchmark from the published runs of every cached upload."""
+    saves the cache, then builds the benchmark from the published runs of every cached upload and,
+    from the same runs, the showcase, the OP runs file and the mod's snapshot."""
     store = _get_store()
     if isinstance(event, dict) and event.get("only") == "mod_pack":
         saved = store.get(BENCHMARK_KEY)
@@ -188,7 +236,7 @@ def refresh(event, context):
     previous = store.get(BENCHMARK_KEY)
     cache, cache_etag, cache_usable = load_upload_cache(store)
     keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
-    by_run, facts = {}, {}
+    by_run, facts, tiles = {}, {}, {}
     skipped = 0
     showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
 
@@ -214,20 +262,56 @@ def refresh(event, context):
         fights = {(steam_id, start): entry["fights"] for start, entry in runs.items() if start in published[steam_id]}
         upload_facts = {(steam_id, start): entry["facts"] for start, entry in runs.items()
                         if start in published[steam_id] and "facts" in entry}
+        upload_tiles = {(steam_id, start): entry["tile"] for start, entry in runs.items()
+                        if start in published[steam_id] and "tile" in entry}
         by_run.update(fights)
         for run_id in fights.keys() - upload_facts.keys():
             facts.pop(run_id, None)
         facts.update(upload_facts)
+        for run_id in fights.keys() - upload_tiles.keys():
+            tiles.pop(run_id, None)
+        tiles.update(upload_tiles)
     runs = [fights for fights in by_run.values() if fights]
     encounters = table(runs)
     cuts = cuts_of(runs, encounters)
     benchmark = {"encounters": encounters, "cuts": cuts, "ratings": rating_mix(runs, encounters, cuts)}
     store.put(BENCHMARK_KEY, _pack(benchmark), {}, previous[2] if previous else None)
     publish_showcase(store, by_run, facts, benchmark, time.time())
+    publish_op_runs(store, by_run, tiles, benchmark, time.time())
     publish_mod_pack(store, benchmark, time.time())
     print(json.dumps({"benchmark_runs": len(runs), "encounters": len(encounters),
                       "skipped_uploads": skipped, "uploads_read": len(missing),
                       "uploads_cached": len(active_keys) - len(missing)}))
+
+
+def publish_op_runs(store, by_run, tiles, benchmark, now):
+    """users/_op-runs.json.gz: every OP win of every published profile, all time, newest first, for
+    the OP runs page. OP is the showcase's rating (showcase.is_op) of a won run that is not Dread.
+    Best effort, like the showcase: a failure is logged and never costs the benchmark."""
+    try:
+        encounters, cuts = benchmark["encounters"], benchmark["cuts"]
+        found = [(run_id, tile) for run_id, tile in tiles.items()
+                 if showcase.is_op(by_run[run_id], encounters, cuts, tile["slot"])]
+        with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
+            steam_ids = list(dict.fromkeys(run_id[0] for run_id, _ in found))
+            names = dict(zip(steam_ids, pool.map(partial(profile_name, store), steam_ids)))
+        rows = []
+        for (steam_id, ts), tile in found:
+            if not names[steam_id]:
+                continue
+            row = {"slug": names[steam_id][0], "name": names[steam_id][1], "ts": ts, "char": tile["char"],
+                   "asc": tile["asc"], "mode": tile["mode"], "deck": tile["deck"], "relics": tile["relics"]}
+            if tile["slot"] is not None:
+                row["mp"] = True
+            if tile.get("rec"):
+                row["rec"] = tile["rec"]
+            rows.append(row)
+        rows.sort(key=lambda row: -row["ts"])
+        previous = store.get(OP_RUNS_KEY)
+        store.put(OP_RUNS_KEY, _pack({"v": 1, "built": int(now), "runs": rows}), {}, previous[2] if previous else None)
+        print(json.dumps({"op_runs": len(rows)}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"op_runs_failed": f"{type(e).__name__}: {e}"}))
 
 
 def publish_mod_pack(store, benchmark, now):

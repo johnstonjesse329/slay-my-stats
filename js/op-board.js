@@ -1,5 +1,8 @@
 // OP runs board on the Overview: the player's OP-rated runs, newest first, grouped by character.
 // No ranking or scores. Reads the runs Overview already shows, so its filters apply.
+// The all-players OP runs page (/op-runs, site/boot.js) draws the same tiles, pager and sorts
+// through opBoardHtml, with its own search and character controls instead of the tabs; a run
+// there carries `player` ({slug, name}), which adds the player's name to the tile.
 
 // Every word this board adds lives here (drafts until the owner approves them).
 const OP_BOARD_TEXT = {
@@ -118,8 +121,10 @@ function opBoardRelicHtml(r) {
 
 function opBoardTileHtml(run) {
   const keys = opBoardKeys(run);
+  const player = run.player ? `<a class="opb-player" href="/u/${encodeURIComponent(run.player.slug)}">${escapeHtml(run.player.name)}</a>` : "";
   const date = new Date(run.ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-  return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}" style="--char-color:${charColor(run.char)}">
+  return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}"${run.player ? ` data-slug="${opBoardAttr(run.player.slug)}"` : ""} style="--char-color:${charColor(run.char)}">
+    ${player}
     <div class="opb-meta">${charLabelHtml(run.char)}<span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>` +
     `<span class="opb-date">${date}</span><span class="opb-pill">${runReadingHtml(run)}</span></div>
     ${keys.names.length || run.mp ? `<div class="opb-syn">${run.mp ? `<span class="opb-mp">${OP_BOARD_TEXT.multiplayer}</span>` : ""}${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
@@ -138,24 +143,33 @@ function renderOpBoard(runs) {
 
 function paintOpBoard() {
   const box = document.getElementById("op-board");
+  const html = opBoardHtml(opBoardState);
+  box.hidden = !html;
+  box.innerHTML = html;
+}
+
+// The board's markup for a state ({char, sort, page, runs}), "" with no runs. It sets state.char
+// back to "all" when the character has no runs and keeps state.page in range. Options: `tabs`
+// false leaves out the character tabs (the page has its own control), `heading` false the
+// heading, `size` is the tiles per page.
+function opBoardHtml(state, { tabs = true, heading = true, size = opBoardPageSize() } = {}) {
   const byChar = new Map();
-  opBoardState.runs.forEach(run => { if (!byChar.has(run.char)) byChar.set(run.char, []); byChar.get(run.char).push(run); });
-  box.hidden = !byChar.size;
-  if (!byChar.size) { box.innerHTML = ""; return; }
+  state.runs.forEach(run => { if (!byChar.has(run.char)) byChar.set(run.char, []); byChar.get(run.char).push(run); });
+  if (!byChar.size) return "";
   const chars = [...byChar.keys()].sort((a, b) => byChar.get(b).length - byChar.get(a).length);
-  if (opBoardState.char !== "all" && !byChar.has(opBoardState.char)) opBoardState.char = "all";
-  const shown = [...(opBoardState.char === "all" ? opBoardState.runs : byChar.get(opBoardState.char))]
-    .sort(OP_BOARD_SORTS[opBoardState.sort]);
-  const size = opBoardPageSize(), pages = Math.ceil(shown.length / size);
-  opBoardState.page = Math.min(opBoardState.page, pages - 1);
-  const page = opBoardState.page;
-  const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === opBoardState.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${n}</span></button>`;
+  if (state.char !== "all" && !byChar.has(state.char)) state.char = "all";
+  const shown = [...(state.char === "all" ? state.runs : byChar.get(state.char))]
+    .sort(OP_BOARD_SORTS[state.sort]);
+  const pages = Math.ceil(shown.length / size);
+  state.page = Math.max(0, Math.min(state.page, pages - 1));
+  const page = state.page;
+  const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === state.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${n}</span></button>`;
   const step = (text, to) => `<button type="button" class="opb-step" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
-  const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">\u2026</span>`
+  const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">…</span>`
     : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
-  box.innerHTML = `<h3>${OP_BOARD_TEXT.heading}</h3>
-    <div class="opb-bar"><div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, opBoardState.runs.length, "")}${chars.map(char => tab(char, charLabelHtml(char), byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>
-    <select class="opb-sort" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension, peakDamage: OP_BOARD_TEXT.sortPeakDamage, peakBlock: OP_BOARD_TEXT.sortPeakBlock }).map(([k, l]) => `<option value="${k}"${k === opBoardState.sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>
+  return `${heading ? `<h3>${OP_BOARD_TEXT.heading}</h3>` : ""}
+    <div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, charLabelHtml(char), byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
+    <select class="opb-sort" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension, peakDamage: OP_BOARD_TEXT.sortPeakDamage, peakBlock: OP_BOARD_TEXT.sortPeakBlock }).map(([k, l]) => `<option value="${k}"${k === state.sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>
     <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map(opBoardTileHtml).join("")}</div>
     ${pages > 1 ? `<div class="opb-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
 }

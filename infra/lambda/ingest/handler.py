@@ -66,6 +66,11 @@ Storage (the data bucket; CloudFront serves users/* only):
                             kept as a small tally per month in the summary
                             ("tally"), so an upload only re-reads the
                             months it touched.
+    users/_op-runs.json.gz  public: every OP win of every published profile, all
+                            time, newest first, for the OP runs page. Written
+                            nightly by benchmark.py: {"v":1, "built", "runs":[
+                            {slug, name, ts, char, asc, mode, mp?, deck, relics,
+                            rec?}]}.
     users/_uploads/<id>.json.gz
                             public result of one upload, polled by the page
                             that made it. Counts and the slug only; the id
