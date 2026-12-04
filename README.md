@@ -5,7 +5,7 @@ social stats. You can [upload your run history by hand](https://slay-my-stats.co
 or install the [Slay My Stats mod](https://github.com/johnstonjesse329/slay-my-stats-mod#install)
 for automatic uploads, more detailed fight logs, and in-game stats.
 Your profile lives at `/u/<name>`, named after your Steam name, and anyone can
-find it by searching on the home page.
+find it on the Players page.
 
 **Overview:** totals, the ascension tracker (each character's highest win, the game's Dread gem past A10; its header counts the characters with an A10 win and a Dread win, solo and multiplayer, and the longest A10 and Dread win streaks), then a table of each character's win rates and records.
 
@@ -229,7 +229,7 @@ browser keeps them for a year and only a month that changed is downloaded again.
 the CSS and the other scripts) carry a hash of their content in the name (`app.5d4c14bd6b.js`) and are cached for a year too;
 `index.html`, which names them, is checked on every visit, so a deploy reaches everyone at once.
 
-**The home page** reads two small files the Lambda also updates on each upload: the player list for search, and
+**The home page** reads two small files the Lambda also updates on each upload: the player list for its recent uploads, and
 the site-wide running totals (see [Site-wide stats](#site-wide-stats)).
 
 **Server-side code** is just the upload Lambdas (one checks the Steam sign-in and hands out an upload URL, one
@@ -321,7 +321,7 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 | `users/<slug>.json.gz` | yes | profile summary: `{"v":2, "name", "parser", "months": {"YYYY-MM": [start times]}, "noRaw"}` |
 | `users/<slug>/<YYYY-MM>.json.gz` | yes | that month's parsed runs: `{"v":2, "runs"}` |
 | `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered, compact, for the Seeds page's All players toggle |
-| `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, plus the totals the Players page shows (wins, A10 wins, Dread wins, newest run, best ascension and Dread win per character), for the home page's search and the Players page |
+| `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, plus the totals the Players page shows (wins, A10 wins, Dread wins, newest run, best ascension and Dread win per character), for the home page's recent uploads and the Players page |
 | `users/_stats.json.gz` | yes | site-wide running totals for the home page (see below) |
 | `users/_stats_acts.json.gz` | yes | the card and relic pick tallies split by act, kept apart so the home page does not fetch them |
 | `users/_uploads/<id>.json.gz` | yes | one upload's result (counts, or why it failed), which the page that sent it polls. The id is random; expires after 7 days. |
