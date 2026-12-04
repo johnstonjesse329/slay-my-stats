@@ -3704,7 +3704,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .opb-card { display: block; min-width: 0; }
 .opb-card img { display: block; width: 100%; height: auto; border-radius: 4px; }
 .opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.opb-relic img { display: block; width: 2.66rem; height: 2.66rem; object-fit: contain; }
+.opb-relic img { display: block; width: 3.33rem; height: 3.33rem; object-fit: contain; }
 .opb-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.6rem 1rem; margin-top: 1rem; color: var(--text-dim); font-size: 0.9rem; }
 .opb-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
 .opb-pager button:disabled { opacity: 0.4; cursor: default; }
