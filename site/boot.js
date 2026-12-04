@@ -361,12 +361,12 @@
   // run's start (ts), and per character the highest ascension won in standard
   // mode (bestAsc) and whether a Dread run was won (dread). Dread gets no rating.
   function rosterEntry(runs, readingOf) {
-    const out = { runs: runs.length, wins: 0, a10: 0, op: 0, newest: 0, bestAsc: {}, dread: {} };
+    const out = { runs: runs.length, wins: 0, a10: 0, dreadWins: 0, op: 0, newest: 0, bestAsc: {}, dread: {} };
     for (const run of runs) {
       out.newest = Math.max(out.newest, run.ts || 0);
       if (run.won) out.wins++;
       if (run.won && run.asc === 10 && (run.mode === "standard" || run.mode === "dread")) out.a10++;
-      if (run.won && run.mode === "dread") out.dread[run.char] = true;
+      if (run.won && run.mode === "dread") { out.dread[run.char] = true; out.dreadWins++; }
       if (run.mode === "dread") continue;
       if (run.won && run.mode === "standard" && !(out.bestAsc[run.char] >= run.asc)) out.bestAsc[run.char] = run.asc;
       const reading = readingOf(run);
@@ -467,10 +467,12 @@
       wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">All wins</span>`;
       const a10 = el("div", { className: "rs-tile" });
       a10.innerHTML = `<span class="rs-big"><b>${e.a10}</b></span><span class="rs-label">A10 wins</span>`;
+      const dw = el("div", { className: "rs-tile" });
+      dw.innerHTML = `<span class="rs-big"><b>${e.dreadWins}</b></span><span class="rs-label">Dread wins</span>`;
       return el("a", { className: "roster-card", href: `/u/${e.slug}` }, [
         el("div", { className: "rs-name", textContent: e.name }),
         el("div", { className: "rs-strip" }, cells),
-        el("div", { className: "rs-tiles" }, [a10, wins, op]),
+        el("div", { className: "rs-tiles" }, [a10, dw, wins, op]),
       ]);
     };
 
