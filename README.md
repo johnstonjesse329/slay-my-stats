@@ -282,7 +282,7 @@ own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which
 | **Dashboard** `slay-my-stats` | Production only, last two weeks by default. | Every alarm's state in both regions; players, total players, runs added and feedback filed per day (from the digest); Lambda invocations; DynamoDB capacity used by both tables; the data bucket's size and object count. |
 | **Edge alarms** (`SlayMyStatsEdgeAlarmsStack`) | Its own stack in us-east-1, where CloudFront's metrics are; production's distribution only. An alarm on any 5xx in 5 minutes, and one on 20,000 requests in an hour; both notify that stack's own SNS topic, with the same email subscription. Deployed by hand: `infra\.venv\Scripts\python.exe tools/deploy.py --edge-alarms`. | The site erroring, or traffic far past anything seen so far, emails you. No 4xx alarm: a signed-out visit's `/auth/me` is a 401. |
 | **Budget** `slay-my-stats-kill-switch` | A small monthly limit on actual cost, filtered to Lambda, CloudWatch and S3. Notifies SNS. | All of these stay inside the free tier at normal traffic, so spend past the limit means abuse. Route 53's fixed zone fee is left out so it can't trip it. |
-| **SNS topic + kill-switch Lambda** | Python 3.12, 128 MB. Only permission: `lambda:PutFunctionConcurrency` on the ingest, mod and process functions. | Sets their reserved concurrency to 0. Budgets evaluate a few times a day, so this bounds a sustained attack rather than stopping it instantly. Undo with `aws lambda delete-function-concurrency`. |
+| **SNS topic + kill-switch Lambda** | Python 3.12, 128 MB. Only permission: `lambda:PutFunctionConcurrency` on the ingest, mod and process functions. | Sets their reserved concurrency to 0. Budgets evaluate a few times a day, so this bounds a sustained attack rather than stopping it instantly. Undo by putting each function's cap back (`aws lambda put-function-concurrency --function-name <fn> --reserved-concurrent-executions <cap>`), not with `delete-function-concurrency`, which would drop the cost cap too. A later deploy only resets it if the cap in the template changes. Standing caps: process 10, mod 20, ingest 20, rebuild worker 60, rebuild coordinator 1. |
 
 When `LambdaErrors` fires, `infra\.venv\Scripts\python.exe tools/lambda_errors.py --at <alarm time, UTC>` names the failing function and the first error per request (read-only; run it with the `sms-claude` profile).
 
@@ -442,10 +442,10 @@ with a 5 MiB compressed limit.
 
   ```sh
   aws lambda put-function-concurrency --function-name <ModIngestFunction> --reserved-concurrent-executions 0
-  aws lambda delete-function-concurrency --function-name <ModIngestFunction>
+  aws lambda put-function-concurrency --function-name <ModIngestFunction> --reserved-concurrent-executions 20
   ```
 
-  The mod keeps its runs queued and tries again next launch. The budget kill switch sets it to 0 too.
+  The mod keeps its runs queued and tries again next launch. The budget kill switch sets it to 0 too. Undo with the second command: it puts the cap of 20 back, where deleting the setting would remove the cap.
 - **Backfill.** At each launch the mod POSTs the same ticket to `/mod/runs` and gets back the `ts` of every
   run on the player's profile, read from the profile summary. It then uploads the runs from the game's normal
   (unmodded) history that aren't there, through `/mod` as usual, a batch at a time until the site has them all.
@@ -605,7 +605,7 @@ can be missing. `tools/visit_sources.py` reads the same logs by hand, for page-l
 ### Maintenance tools
 
 `python tools/rebuild.py --env gamma|prod` rebuilds every profile twice and recounts the stats in AWS, in the rebuild
-Lambda (5 players at a time, so uploads keep their share of the account's concurrency); `--steam-id <id>` limits it
+Lambda (60 players at a time, the rebuild worker's own cap, so uploads keep theirs; it prints the five slowest players with their per-step timings); `--steam-id <id>` limits it
 to one player, `--stats-only` skips the rebuild, `--dry-run` writes nothing. It runs the code deployed on that stage.
 The tools below are the offline fallback: they work on `local_data/` (the dev server's store), or on the live bucket
 with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`.

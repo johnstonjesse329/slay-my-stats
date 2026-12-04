@@ -158,6 +158,14 @@ MOD_REFUSALS_ALARM = (10, Duration.minutes(15))
 KILL_SWITCH_BUDGET_USD = 1
 # The data bucket alarm: far past its size (24 MB on 2026-11-17), well under the 5 GB free tier.
 DATA_BUCKET_ALARM_BYTES = 2**30
+# Standing reserved-concurrency caps: the most copies of each function that run at once, and
+# so what a flood of requests can cost. The account limit is 1,000 (raised from 10); Lambda
+# keeps 100 of it unreserved. One stack reserves 10 + 20 + 20 + 60 + 1 = 111, gamma and prod
+# together 222, so both fit with plenty to spare.
+PROCESS_CONCURRENCY = 10  # processing uploads: 1 GB, up to 5 minutes each, the costly one
+MOD_CONCURRENCY = 20  # the game mod's uploads
+INGEST_CONCURRENCY = 20  # the website's uploads
+REBUILD_WORKERS = 60  # profile rebuild workers in flight at once (tools/rebuild.py)
 KILL_SWITCH_SERVICES = ["AWS Lambda", "AmazonCloudWatch", "Amazon Simple Storage Service"]
 
 KILL_SWITCH_CODE = """
@@ -207,7 +215,7 @@ function handler(event) {
     // Signed out, only a page is worth sending to sign-in. A file (/app.js, /wp-config.php) or
     // a path part that starts with a dot (/.git/config, /.env, also sent as %%2e or %%252e) is
     // a script or a scanner, and gets its answer here: redirecting it would send a whole burst
-    // on to the sign-in function, which shares the account's 10 concurrent runs with prod.
+    // on to the sign-in function, which is capped (INGEST_CONCURRENCY) and shares the account's concurrency with prod.
     // Profile names under /u/ may hold a dot, so those always count as pages.
     var uri = request.uri;
     var file = /\\.[^\\/.]+$/.test(uri) && !/\\.html$/i.test(uri) && uri.indexOf('/u/') !== 0;
@@ -491,6 +499,7 @@ class SlayMyStatsStack(Stack):
             timeout=Duration.seconds(15),
             memory_size=256,
             log_group=ingest_log_group,
+            reserved_concurrent_executions=INGEST_CONCURRENCY,
             environment={
                 "DATA_BUCKET": data_bucket.bucket_name,
                 # The website's way in only: /mod is the mod function's.
@@ -550,9 +559,9 @@ class SlayMyStatsStack(Stack):
         failure_fn.add_environment("ALERT_TOPIC_ARN", alert_topic.topic_arn)
         # S3 invokes this directly. No queue in between: Lambda polling one
         # costs SQS requests even while nothing is uploaded. How many copies
-        # run at once is capped only by the account's concurrency limit (10);
-        # the sign-in and per-IP limits in authorize() gate every upload, and
-        # the kill switch below is the backstop.
+        # run at once is capped by PROCESS_CONCURRENCY, which is also the cost cap:
+        # 1 GB for up to 5 minutes a run. The sign-in and per-IP limits in
+        # authorize() gate every upload, and the kill switch below is the backstop.
         process_fn = lambda_.Function(
             self, "ProcessFunction",
             runtime=lambda_.Runtime.PYTHON_3_12,
@@ -566,6 +575,7 @@ class SlayMyStatsStack(Stack):
             environment={"DATA_BUCKET": data_bucket.bucket_name},
             retry_attempts=2,
             on_failure=lambda_destinations.LambdaDestination(failure_fn),
+            reserved_concurrent_executions=PROCESS_CONCURRENCY,
         )
         data_bucket.grant_read_write(process_fn)  # and delete: junk uploads aren't kept
         # Uploads arrive as form POSTs (presign_post); PUT is kept for writing
@@ -622,6 +632,7 @@ class SlayMyStatsStack(Stack):
             # running for longer.
             memory_size=1769,
             log_group=rebuild_worker_log_group,
+            reserved_concurrent_executions=REBUILD_WORKERS,
             # Someone whose runs were all held gets a profile made from their raw
             # uploads, which asks Steam for their name: the process function's key.
             environment={"DATA_BUCKET": data_bucket.bucket_name,
@@ -648,12 +659,13 @@ class SlayMyStatsStack(Stack):
             timeout=Duration.minutes(15),
             memory_size=1024,
             log_group=rebuild_log_group,
+            reserved_concurrent_executions=1,  # the coordinator: one rebuild at a time
             environment={
                 "DATA_BUCKET": data_bucket.bucket_name,
                 "REBUILD_WORKER_FUNCTION": rebuild_worker_fn.function_name,
-                # Workers in flight at once. The account's 10 concurrent runs are shared with
-                # uploads, and the coordinator itself holds one: keep this well under 9.
-                "REBUILD_PARALLEL": "5",
+                # Workers in flight at once: as many as the worker function's own reserved
+                # concurrency, which is the hard ceiling and leaves uploads' caps untouched.
+                "REBUILD_PARALLEL": str(REBUILD_WORKERS),
             },
         )
         data_bucket.grant_read_write(rebuild_fn)
@@ -678,8 +690,9 @@ class SlayMyStatsStack(Stack):
         # own, so it can be shut off alone without taking the website's
         # uploads with it (README "Mod uploads"):
         #   aws lambda put-function-concurrency --reserved-concurrent-executions 0
-        # The kill switch below throttles it too. No standing cap above 0:
-        # the account's concurrency limit is 10, and Lambda keeps 10 unreserved.
+        # The kill switch below throttles it too. Its standing cap is MOD_CONCURRENCY;
+        # to turn it back on after setting 0, restore the cap:
+        #   aws lambda put-function-concurrency --function-name <fn> --reserved-concurrent-executions <cap>
         # It needs the key, to ask Steam whose ticket it was handed.
         mod_log_group = logs.LogGroup(
             self, "ModIngestLogGroup",
@@ -694,6 +707,7 @@ class SlayMyStatsStack(Stack):
             timeout=Duration.seconds(15),
             memory_size=256,
             log_group=mod_log_group,
+            reserved_concurrent_executions=MOD_CONCURRENCY,
             environment={
                 "DATA_BUCKET": data_bucket.bucket_name,
                 "ENTRY": "mod",
@@ -932,7 +946,10 @@ class SlayMyStatsStack(Stack):
         # mod and process functions' reserved concurrency to 0, so every further
         # request or upload is throttled before it runs. Budgets only evaluate a few times a day, so
         # this bounds a sustained attack rather than stopping it instantly.
-        # Undo manually: aws lambda delete-function-concurrency.
+        # Undo manually by restoring each function's cap, not by deleting it (that would
+        # remove the cost cap too): aws lambda put-function-concurrency --function-name <fn>
+        # --reserved-concurrent-executions <cap>. A later deploy does not reset a
+        # kill-switched function unless the cap value in this template changes.
         kill_switch_topic = sns.Topic(self, "KillSwitchTopic")
         kill_switch_topic.add_to_resource_policy(
             iam.PolicyStatement(
@@ -973,7 +990,7 @@ class SlayMyStatsStack(Stack):
         # leaving one spare. Lambda's region-wide Errors and Throttles cover every function, both
         # stages', in one metric each: an uncaught error anywhere (sign-in, uploads, feedback,
         # processing, the digest, the kill switch) or a throttle (the kill switch fired, or the
-        # account's concurrency ran out).
+        # a function hit its own reserved cap, or the account's concurrency ran out).
         if not gamma:
             five = Duration.minutes(5)
             def lambda_total(name):
@@ -991,7 +1008,7 @@ class SlayMyStatsStack(Stack):
                 ("LambdaErrors", lambda_total("Errors"), 1,
                  "A function (prod or gamma) is failing"),
                 ("LambdaThrottles", lambda_total("Throttles"), 1,
-                 "Functions are being turned away (kill switch or concurrency limit)"),
+                 "Functions are being turned away (kill switch, a function's own cap or the account limit)"),
                 ("FeedbackWriteThrottles", feedback_metric("WriteThrottleEvents"), 1,
                  "Feedback can't be saved (table write capacity)"),
                 ("FeedbackReadThrottles", feedback_metric("ReadThrottleEvents"), 1,

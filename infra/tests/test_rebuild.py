@@ -61,6 +61,10 @@ class WorkerTests(Uploads, unittest.TestCase):
         with patch.object(handler, "_get_store", return_value=self.store):
             ok = handler.rebuild_worker_handler({"steamId": STEAM_ID, "dryRun": False}, None)
             self.assertEqual((ok["runs"], ok["fromRaw"]), (1, 1))
+            steps = {"read_summary", "read_raw", "parse", "read_months", "write_months", "coop", "put_summary", "total"}
+            self.assertEqual(set(ok["timings"]), steps)
+            self.assertTrue(all(v >= 0 and v == round(v, 2) for v in ok["timings"].values()))
+            self.assertGreaterEqual(ok["timings"]["total"], ok["timings"]["parse"])
             missing = handler.rebuild_worker_handler({"steamId": OTHER_ID}, None)
         self.assertEqual(missing, {"steamId": OTHER_ID, "error": "no_profile",
                                    "message": f"No profile for {OTHER_ID}."})
@@ -77,6 +81,7 @@ class CoordinatorTests(Uploads, unittest.TestCase):
         self.patches = [
             patch.object(handler, "_get_store", return_value=self.store),
             patch.object(handler, "_invoke_worker", self.fake_invoke),
+            patch.object(handler, "_worker_client", lambda parallel: None),
             patch.dict(os.environ, {"REBUILD_PARALLEL": "3"}),
         ]
         for p in self.patches:
@@ -90,7 +95,7 @@ class CoordinatorTests(Uploads, unittest.TestCase):
             p.stop()
         handler._known = self.saved
 
-    def fake_invoke(self, steam_id, dry_run):
+    def fake_invoke(self, steam_id, dry_run, client=None):
         with self.lock:
             self.live += 1
             self.peak = max(self.peak, self.live)
@@ -105,7 +110,10 @@ class CoordinatorTests(Uploads, unittest.TestCase):
             return {"steamId": steam_id, "error": "no_profile", "message": "none"}
         if steam_id.endswith("03"):
             return {"steamId": steam_id, "error": "bad", "slug": "p03", "message": "broke"}
-        return {"slug": "p" + steam_id[-2:], "runs": 4, "held": 1, "dropped": 2}
+        # The worker's slower players: the higher the last digits, the longer it took.
+        total = int(steam_id[-2:]) / 10
+        return {"slug": "p" + steam_id[-2:], "runs": 4, "held": 1, "dropped": 2,
+                "timings": {"parse": total / 2, "total": total}}
 
     def test_two_passes_in_order_with_capped_parallelism(self):
         out = handler.rebuild_handler({"all": True, "stats": False}, None)
@@ -118,6 +126,9 @@ class CoordinatorTests(Uploads, unittest.TestCase):
         self.assertEqual((first["rebuilt"], first["held"], first["dropped"]), (3, 3, 6))
         self.assertEqual(first["failed"], [{"slug": "p03", "message": "broke"}])  # no_profile isn't a failure
         self.assertNotIn("stats", out)
+        self.assertEqual([w["steamId"] for w in first["slowest"]], ["76561198000000021", "76561198000000020", "76561198000000009"])
+        self.assertEqual(first["slowest"][0], {"steamId": "76561198000000021", "seconds": 2.1,
+                                               "timings": {"parse": 1.05, "total": 2.1}})
         self.assertIn("elapsedSeconds", out)
 
     def test_busy_is_retried_once_and_stats_follow(self):
