@@ -70,7 +70,7 @@ html {
   --fs-lg: 1.5rem;
   --fs-xl: 2rem;
   /* A relic icon shown before any hover (a run's relics and ancient boons, an OP run tile): one size everywhere. */
-  --relic-icon: 48px;
+  --relic-icon: 36px;
 }
 
 body {
