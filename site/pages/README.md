@@ -8,6 +8,10 @@ it in a new tab.
 To list a page in the site bar, make its first line `<!-- nav: Label -->`. Pages without it are still there,
 just not linked from the bar.
 
+The bar has two groups. Pages marked `<!-- nav: Label; group: browse -->` (Players, OP runs) sit at the left, after the
+player search; every other page sits at the right, with Upload runs last. On narrow screens (1000px and under) the
+right-hand pages except Upload runs fold into a "More" menu, which carries the What's new dot.
+
 File names: lowercase letters, digits and dashes only, and not a name the site already uses (`u`, `users`,
 `api`, or an art folder like `thumbs`). The build stops with a message if one isn't allowed.
 

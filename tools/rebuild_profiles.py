@@ -33,6 +33,12 @@ Usage:
         way to give runs uploaded before those numbers their charts, and to
         re-derive them after the reading changes.
 
+    python tools/rebuild_profiles.py --index
+        Only fill the roster figures (wins, a10, dread, last, chars) of every
+        entry in users/_index.json.gz from the stored month files. Nothing is
+        re-parsed and no profile is touched; the way to enrich a local_data/
+        index without S3. A rebuild fills them for the profiles it rebuilds.
+
     --dry-run            Report what would change without writing.
     --strict             Fail if a profile could not be rebuilt.
     --workers <n>        Players rebuilt at once (default 8).
@@ -119,6 +125,10 @@ def main():
     store = handler.S3Store(bucket) if bucket else handler.DirStore(_DATA_DIR)
     dry_run = "--dry-run" in args
     strict = "--strict" in args
+    if "--index" in args:
+        n = handler.reindex_players(store)
+        print(f"{n} index entr{'y' if n == 1 else 'ies'} given roster figures.")
+        return
     # Without the game data (card_data.json and relic_data.json are ignored, so a
     # fresh worktree has neither) handler.known_ids() is empty and nothing is held:
     # every modded run would join the profiles and the site-wide stats.
