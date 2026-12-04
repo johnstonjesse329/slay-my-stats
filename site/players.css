@@ -11,6 +11,9 @@
   flex: 0 1 300px;
   margin-left: 1.5rem;
 }
+/* The Players page has its own search, so the bar's is hidden there; it keeps its room, so the
+   links beside it stay where they are on every page. */
+.site-nav:has(.site-browse a[href='/players'][aria-current='page']) .nav-search { visibility: hidden; }
 .nav-search .finder-label {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip: rect(0 0 0 0); white-space: nowrap;
