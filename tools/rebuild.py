@@ -2,21 +2,23 @@
 tools/rebuild.py — Rebuild profiles and recount the site stats inside AWS.
 
 Runs the stage's rebuild Lambda (RebuildFunction), which re-parses each player's
-raw uploads through worker Lambdas next to the data, twice (the second pass links
-the co-op runs the first couldn't), then recounts users/_stats.json.gz and every
+raw uploads through worker Lambdas next to the data, then a second pass that only
+refreshes every player's multiplayer links (nothing is re-parsed; the links of
+ambiguous games use the clock gaps the first pass linked), then recounts users/_stats.json.gz and every
 seed index. The biggest profile took 28 s from a laptop, mostly S3 round trips;
 there it is a fraction of that. Waits for the result and prints it.
 
 Usage:
     python tools/rebuild.py --env gamma
-        Rebuild every profile (two passes) and recount the stats.
+        Rebuild every profile (a full pass, then a links-only pass) and recount the stats.
     python tools/rebuild.py --env prod --steam-id 76561198000000001
         Rebuild only that player (repeat the flag for more), then recount.
     python tools/rebuild.py --env gamma --stats-only
         Only recount the stats.
 
-    --passes <n>         Rebuild passes (default 2).
-    --dry-run            Report what would change without writing (no recount).
+    --passes <n>         One full rebuild plus n-1 links-only passes (default 2).
+    --dry-run            Report what would change without writing (no recount;
+                         full pass only).
 
 Uses the active AWS profile ($env:AWS_PROFILE). It needs lambda:InvokeFunction on
 the coordinator, which the owner-managed profile has. The offline fallbacks are
@@ -44,8 +46,11 @@ def function_name(session, stack: str) -> str:
 
 def show(summary: dict) -> None:
     for i, p in enumerate(summary.get("passes", []), 1):
-        print(f"Pass {i}: {p['rebuilt']} rebuilt, {len(p['failed'])} failed, "
-              f"{p['held']} held, {p['dropped']} dropped")
+        if p.get("links"):
+            print(f"Pass {i} (links only): {p['rebuilt']} refreshed, {len(p['failed'])} failed")
+        else:
+            print(f"Pass {i}: {p['rebuilt']} rebuilt, {len(p['failed'])} failed, "
+                  f"{p['held']} held, {p['dropped']} dropped")
         for f in p["failed"]:
             print(f"  {f['slug']}: {f['message']}")
         for w in p.get("slowest", []):

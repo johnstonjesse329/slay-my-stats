@@ -1179,6 +1179,28 @@ def _coop_runs(runs) -> list[tuple[str, int]]:
     return [(r["seed"], r["ts"]) for r in runs if r.get("mp") and isinstance(r.get("seed"), str) and r["seed"]]
 
 
+def refresh_profile_links(store, steam_id: str, timings: dict | None = None) -> dict:
+    """Only a player's multiplayer links (users/<slug>/_coop.json.gz), refreshed from
+    coop/<seed> as it stands, for every multiplayer run on their stored months.
+    Nothing is parsed and no month, summary, coop/ or index object is written. This is
+    the second rebuild pass: after the first has listed every player's runs in coop/,
+    the links of games whose copies are ambiguous can use the clock gaps learned from
+    the games that did link. Returns {"slug", "multiplayerRuns", "seeds"};
+    IngestError 404 "no_profile" when there is no profile."""
+    with _Clock(timings, "read_summary"):
+        slug, _, doc = _read_profile(store, steam_id)
+    if doc is None:
+        raise IngestError(404, "no_profile", f"No profile for {steam_id}.")
+    seeds, count = set(), 0
+    for _, runs in _timed(stored_months(store, slug, doc), timings, "read_months"):
+        found = _coop_runs(runs)
+        count += len(found)
+        seeds.update(seed for seed, _ in found)
+    with _Clock(timings, "links"):
+        _refresh_links(store, slug, {seed: set() for seed in seeds})
+    return {"slug": slug, "multiplayerRuns": count, "seeds": len(seeds)}
+
+
 def steam_limit_key(steam_id: str) -> str:
     return f"limits/steam/{steam_id}.json.gz"
 
@@ -2748,13 +2770,18 @@ def rebuild_worker_handler(event, context):
     """One player's profile rebuilt from their raw uploads (rebuild_profile), invoked
     by rebuild_handler. Never raises for an IngestError: it comes back as
     {"steamId", "error": code, "message"} ("no_profile" is not a failure). A rebuild's result
-    carries "timings": seconds per step (see rebuild_profile), plus "total"."""
+    carries "timings": seconds per step (see rebuild_profile), plus "total".
+    {"steamId", "links": true} only refreshes that player's multiplayer links
+    (refresh_profile_links; timings: read_summary, read_months, links, total)."""
     if event.get("stats"):
         return _worker_stats(_get_store(), event["slug"])
     steam_id = event["steamId"]
     timings, started = {}, time.perf_counter()
     try:
-        out = rebuild_profile(_get_store(), steam_id, dry_run=bool(event.get("dryRun")), timings=timings)
+        if event.get("links"):
+            out = refresh_profile_links(_get_store(), steam_id, timings=timings)
+        else:
+            out = rebuild_profile(_get_store(), steam_id, dry_run=bool(event.get("dryRun")), timings=timings)
     except IngestError as e:
         return {"steamId": steam_id, "error": e.code, "message": e.message}
     timings["total"] = time.perf_counter() - started
@@ -2807,11 +2834,15 @@ def _worker_client(parallel: int):
                                                 retries={"mode": "standard", "max_attempts": 8}))
 
 
-def _invoke_worker(steam_id: str, dry_run: bool, client=None) -> dict:
-    """Run the worker function for one player and return its result."""
+def _invoke_worker(steam_id: str, dry_run: bool, client=None, links: bool = False) -> dict:
+    """Run the worker function for one player (a full rebuild, or with `links` only
+    the refresh of their multiplayer links) and return its result."""
     client = client or _worker_client(1)
+    event = {"steamId": steam_id, "dryRun": dry_run}
+    if links:
+        event["links"] = True
     resp = client.invoke(FunctionName=os.environ["REBUILD_WORKER_FUNCTION"], InvocationType="RequestResponse",
-                         Payload=json.dumps({"steamId": steam_id, "dryRun": dry_run}).encode())
+                         Payload=json.dumps(event).encode())
     out = json.loads(resp["Payload"].read() or b"null")
     if resp.get("FunctionError") or not isinstance(out, dict):
         return {"steamId": steam_id, "error": "worker_failed", "message": str((out or {}).get("errorMessage", out))}
@@ -2827,15 +2858,16 @@ def _rebuild_targets(store, event: dict) -> list[str]:
     return sorted(ids | raw)
 
 
-def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int) -> dict:
+def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool = False) -> dict:
     """Every target through the worker, `parallel` at a time; a `busy` result (an upload
-    landed mid-rebuild) is tried once more when the rest are done."""
+    landed mid-rebuild) is tried once more when the rest are done. With `links` it is
+    the links-only pass (the worker refreshes multiplayer links, parses nothing)."""
     from concurrent.futures import ThreadPoolExecutor
     client = _worker_client(parallel)
 
     def one(sid):
         try:
-            return _invoke_worker(sid, dry_run, client)
+            return _invoke_worker(sid, dry_run, client, links=links)
         except Exception as e:  # a throttle that outlasted the retries, a timeout
             return {"steamId": sid, "error": "invoke_failed", "message": str(e)[:300]}
 
@@ -2843,7 +2875,7 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int) -> dict:
         results = dict(zip(targets, pool.map(one, targets)))
         busy = [s for s, r in results.items() if r.get("error") == "busy"]
         results.update(zip(busy, pool.map(one, busy)))
-    out = {"rebuilt": 0, "failed": [], "held": 0, "dropped": 0}
+    out = {"rebuilt": 0, "failed": [], "held": 0, "dropped": 0, "links": links}
     timed = []
     for sid, r in results.items():
         print(json.dumps({"steamId": sid, **{k: v for k, v in r.items() if k != "steamId"}}))
@@ -2862,11 +2894,16 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int) -> dict:
 
 def rebuild_handler(event, context):
     """Coordinator for a rebuild, invoked by hand (tools/rebuild.py). Options:
-    {"all": true} or {"steamIds": [...]} choose the players; "passes" (2) rebuilds
-    them that many times, each after the last finishes, since co-op links use the
-    clock gaps the games already linked; "stats" (true) recounts the site stats
+    {"all": true} or {"steamIds": [...]} choose the players; "passes" (2) is one full
+    rebuild plus (passes - 1) links-only passes, each after the last finishes: the
+    runs, months and summaries come out the same in a second full pass, but
+    multiplayer links of ambiguous games use the clock gaps the games already linked
+    in the first, so the later passes only refresh every player's links
+    (refresh_profile_links; nothing re-parsed). "stats" (true) recounts the site stats
     after (per player in the workers, merged here); "statsOnly" skips the passes; "dryRun" writes nothing (and recounts
-    nothing). Workers are invoked synchronously, at most REBUILD_PARALLEL (60) at once."""
+    nothing; it runs the full pass only, since the links pass has nothing new to read
+    when pass 1 wrote nothing). Workers are invoked synchronously, at most
+    REBUILD_PARALLEL (60) at once."""
     started = time.time()
     if known_ids() is None:
         raise RuntimeError("No game data in this bundle (known_ids.json): modded runs would be rebuilt into the profiles.")
@@ -2878,8 +2915,10 @@ def rebuild_handler(event, context):
         if not (event.get("all") or event.get("steamIds")):
             raise ValueError('Say which players: {"all": true} or {"steamIds": [...]}.')
         targets = _rebuild_targets(store, event)
-        for _ in range(int(event.get("passes", 2))):
-            summary["passes"].append(_rebuild_pass(targets, dry_run, parallel))
+        for n in range(int(event.get("passes", 2))):
+            if n and dry_run:
+                break
+            summary["passes"].append(_rebuild_pass(targets, dry_run, parallel, links=bool(n)))
     if event.get("stats", True) and not dry_run:
         client = _worker_client(parallel)
         summary["stats"] = recount_stats(store, parallel, read=lambda slug: _stats_from_worker(store, slug, client))
