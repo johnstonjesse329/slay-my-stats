@@ -105,7 +105,7 @@ const opBoardAttr = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;"
 
 function opBoardCardHtml(c) {
   const face = typeof cardFaceAvailable === "function" && cardFaceAvailable()
-    ? renderCardFace(c.id, c.upgrade, "100%", { thumb: true, props: c.props }) : "";
+    ? renderCardFace(c.id, c.upgrade, "100%", { thumb: "lg", props: c.props }) : "";
   const src = cardImgSrc(c.id);
   const inner = face || (src ? `<img loading="lazy" class="opb-card-art" src="${thumbSrc(src)}" alt="${opBoardAttr(cardInfo(c.id)?.title || fmtCardLabel(c.id))}">` : "");
   return inner ? `<span class="opb-card" ${cardPopAttrs(c.id, c.upgrade)} tabindex="0">${inner}</span>` : "";
@@ -116,7 +116,7 @@ function opBoardRelicHtml(r) {
   if (!src) return "";
   const tip = buildRelicTooltip(r.id);
   const name = relicInfo(r.id)?.title || fmtRelicLabel(r.id);
-  return `<span class="opb-relic" tabindex="0"${tip ? ` data-tip="${opBoardAttr(tip)}"` : ""}><img loading="lazy" src="${thumbSrc(src)}" alt="${opBoardAttr(name)}"></span>`;
+  return `<span class="opb-relic" tabindex="0"${tip ? ` data-tip="${opBoardAttr(tip)}"` : ""}><img loading="lazy" src="${src}" alt="${opBoardAttr(name)}"></span>`;
 }
 
 function opBoardTileHtml(run) {
