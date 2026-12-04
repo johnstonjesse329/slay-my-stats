@@ -1505,6 +1505,7 @@ _JS_MODULES = [
     "aggregation.js",
     "render-helpers.js",
     "fight-tables.js",
+    "op-board.js",
     "update.js",
     "page-nav.js",
     "sticky-offsets.js",
@@ -1642,6 +1643,20 @@ def build_energy_icons(url_for=Path.as_uri) -> dict[str, str]:
     return {
         p.stem.removeprefix("energy_"): url_for(p)
         for p in sorted(_UI_ICONS_DIR.glob("energy_*.png"))
+    }
+
+
+def build_stat_icons(url_for=Path.as_uri) -> dict[str, str]:
+    """
+    Record name ("damage", "block") -> the game icon tools/bake_stat_icons.py
+    writes to ui_icons/stat_<name>.png, for the OP board's turn records. Missing files
+    are left out; the board then draws its fallback.
+    """
+    if not _UI_ICONS_DIR.exists():
+        return {}
+    return {
+        p.stem.removeprefix("stat_"): url_for(p)
+        for p in sorted(_UI_ICONS_DIR.glob("stat_*.png"))
     }
 
 
@@ -2021,6 +2036,8 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str]] | 
     <div class="pivot-wrap"><table class="pivot" id="final-boss-win-table"></table></div>
   </div>
 </div>
+
+<div class="chart-box" id="op-board" hidden></div>
 
 <h2 class="group-head">Choices</h2>
 <div class="grid-2">
@@ -2408,6 +2425,7 @@ def build_html(runs: list[dict]) -> str:
     node_icons   = build_node_icons()
     card_final   = build_card_final_images()
     energy_icons = build_energy_icons()
+    stat_icons   = build_stat_icons()
     char_icons = build_char_icons()
     map_art      = build_map_art()
     card_data   = json.loads(_CARD_DATA_FILE.read_text(encoding="utf-8"))  if _CARD_DATA_FILE.exists()  else {}
@@ -2494,6 +2512,7 @@ def build_html(runs: list[dict]) -> str:
         "encounterArt":       build_encounter_art(),
         "cardFinal":          card_final,
         "energyIcons":        energy_icons,
+        "statIcons":          stat_icons,
         "charIcons":          char_icons,
         "mapArt":            map_art,
         "thumbRoots":         build_thumb_roots(),
