@@ -74,7 +74,7 @@ _RESERVED_PAGES = {"u", "users", "ids", "api", "index", "card_final", "card_port
                    "relic_images", "potion_images", "event_images", "enchantment_images", "ui_icons", "thumbs",
                    "encounter_art",
                    "card_chrome"}
-_NAV_LABEL = re.compile(r"^\s*<!--\s*nav:\s*(.+?)\s*-->")
+_NAV_LABEL = re.compile(r"^\s*<!--\s*nav:\s*([^;]+?)\s*(?:;[^>]*)?-->")
 
 # What's new: site/whats-new/<YYYY-MM-DD>-<id>.html is one post, served on the What's new
 # page (site/pages/whats-new.html) where that page says <!-- posts -->, newest first, and

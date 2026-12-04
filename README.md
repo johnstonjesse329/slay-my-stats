@@ -995,6 +995,7 @@ to `users/_fight-demand.json.gz`, including how many solo runs of each character
 for the Overview's "Run readings by character" chart.
 It keeps a private cache of each upload's parsed fights (`cache/benchmark-uploads.json.gz`, not served by the site), so a night's run only reads the uploads it hasn't seen.
 The cache rebuilds itself after a change to the parsing code.
+The same refresh publishes `users/_op-runs.json.gz`, every OP win of every published profile with what its tile shows (character, ascension, final deck and relics, turn records, kept per upload in the same cache), which the OP runs page (`/op-runs`, `site/pages/op-runs.html`) draws with the profile OP board's tiles (`js/op-board.js`).
 The same refresh publishes the mod's snapshot under `mod/v1/` (`mod_pack.py`).
 To rebuild only that snapshot from the saved benchmark and totals, invoke the benchmark Lambda with
 `aws lambda invoke --function-name <benchmark fn> --payload '{"only":"mod_pack"}' --cli-binary-format raw-in-base64-out out.json`.
