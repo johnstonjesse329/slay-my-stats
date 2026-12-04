@@ -152,7 +152,12 @@ function paintOpBoard() {
 // back to "all" when the character has no runs and keeps state.page in range. Options: `tabs`
 // false leaves out the character tabs (the page has its own control), `heading` false the
 // heading, `size` is the tiles per page.
-function opBoardHtml(state, { tabs = true, heading = true, size = opBoardPageSize() } = {}) {
+// The sort menu; the OP runs page puts it in its own filter bar (cls), so the board leaves it out (sort: false).
+function opBoardSortHtml(sort, cls = "opb-sort") {
+  return `<select class="${cls}" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension, peakDamage: OP_BOARD_TEXT.sortPeakDamage, peakBlock: OP_BOARD_TEXT.sortPeakBlock }).map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+}
+
+function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = opBoardPageSize() } = {}) {
   const byChar = new Map();
   state.runs.forEach(run => { if (!byChar.has(run.char)) byChar.set(run.char, []); byChar.get(run.char).push(run); });
   if (!byChar.size) return "";
@@ -168,8 +173,8 @@ function opBoardHtml(state, { tabs = true, heading = true, size = opBoardPageSiz
   const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">…</span>`
     : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
   return `${heading ? `<h3>${OP_BOARD_TEXT.heading}</h3>` : ""}
-    <div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, charLabelHtml(char), byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
-    <select class="opb-sort" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension, peakDamage: OP_BOARD_TEXT.sortPeakDamage, peakBlock: OP_BOARD_TEXT.sortPeakBlock }).map(([k, l]) => `<option value="${k}"${k === state.sort ? " selected" : ""}>${l}</option>`).join("")}</select></div>
+    ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, charLabelHtml(char), byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
+    ${sort ? opBoardSortHtml(state.sort) : ""}</div>` : ""}
     <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map(opBoardTileHtml).join("")}</div>
     ${pages > 1 ? `<div class="opb-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
 }

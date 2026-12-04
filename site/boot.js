@@ -602,7 +602,7 @@
         : !q || fold(r.player.name).includes(q) || (qSlug && r.player.slug.includes(qSlug)));
       state.runs = named.filter(r => !key || r.char === key);
       const phone = window.matchMedia("(max-width: 700px)").matches;
-      const html = opBoardHtml(state, { tabs: false, heading: false,
+      const html = opBoardHtml(state, { tabs: false, heading: false, sort: false,
         size: phone ? OP_BOARD_PAGE_PHONE : OP_BOARD_PAGE });
       board.innerHTML = html;
       board.hidden = !html;
@@ -617,9 +617,9 @@
       history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
     };
     input.addEventListener("input", () => { selected = ""; state.page = 0; render(); });
-    board.addEventListener("change", e => {
-      if (e.target.closest(".opb-sort")) { state.sort = e.target.value; state.page = 0; render(); }
-    });
+    // The sort sits in the filter bar with the search and character filter, not on the board.
+    const sortHost = el("span", { innerHTML: opBoardSortHtml(state.sort, "roster-sort") });
+    sortHost.addEventListener("change", () => { state.sort = sortHost.firstElementChild.value; state.page = 0; render(); });
     // A tile opens its run on the player's profile; the player's name is its own link.
     const open = tile => { location.href = `/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`; };
     board.addEventListener("click", e => {
@@ -637,7 +637,7 @@
       if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile); }
     });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group]), board, none);
+    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, sortHost]), board, none);
     render();
   }
 
