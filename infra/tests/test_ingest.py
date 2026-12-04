@@ -1349,9 +1349,9 @@ class RebuildTests(Uploads, unittest.TestCase):
 
 
 class HoldTests(Uploads, unittest.TestCase):
-    """Runs naming a character, card or relic the game data lacks are held, not processed."""
+    """Runs naming a character, card, relic or event the game data lacks are held, not processed."""
     KNOWN = frozenset({"CHARACTER.IRONCLAD", "CHARACTER.SILENT", "CARD.STRIKE_IRONCLAD",
-                       "CARD.FOLLOW_THROUGH", "RELIC.BURNING_BLOOD"})
+                       "CARD.FOLLOW_THROUGH", "RELIC.BURNING_BLOOD", "EVENT.NEOW", "EVENT.TRASH_HEAP"})
 
     def setUp(self):
         super().setUp()
@@ -1401,6 +1401,24 @@ class HoldTests(Uploads, unittest.TestCase):
         res = self.ingest(body)
         self.assertEqual(self.store.objects[self.last_key][0], body)
         self.assertEqual((res["added"], res["held"]), (0, 1))
+
+    def test_a_modded_event_is_held(self):
+        modded = self.run_with(1700000001)
+        modded["map_point_history"] = [[{}, {"rooms": [{"model_id": "EVENT.BUTT_WALL", "room_type": "event"}]}, {}]]
+        core = self.run_with(1700000002)
+        core["map_point_history"] = [[{"rooms": [{"model_id": "EVENT.NEOW", "room_type": "event"}]},
+                                      {"rooms": [{"model_id": "EVENT.TRASH_HEAP", "room_type": "event"}]}, {}]]
+        res = self.ingest(body_of(modded, core))
+        self.assertEqual((res["added"], res["held"], res["heldIds"]), (1, 1, ["EVENT.BUTT_WALL"]))
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1700000002])
+
+    def test_events_go_unchecked_without_known_events(self):
+        handler._known = self.KNOWN - {"EVENT.NEOW", "EVENT.TRASH_HEAP"}
+        modded = self.run_with(1700000001)
+        modded["map_point_history"] = [[{}, {"rooms": [{"model_id": "EVENT.BUTT_WALL", "room_type": "event"}]}, {}]]
+        res = self.ingest(body_of(modded))
+        self.assertEqual(res["added"], 1)
+        self.assertNotIn("held", res)
 
     def test_retired_content_is_known(self):
         res = self.ingest(body_of(self.run_with(1700000001, cards=["CARD.FOLLOW_THROUGH"])))
@@ -1470,6 +1488,9 @@ class HoldTests(Uploads, unittest.TestCase):
             {"RELIC.BURNING_BLOOD": {}}, {"_about": "notes", "CARD.SCARE": "v0.109.1"})
         self.assertEqual(ids, ["CARD.BASH", "CARD.MADNESS", "CARD.SCARE", "CHARACTER.IRONCLAD",
                                "RELIC.BURNING_BLOOD"])
+        with_events = build_known_ids.build({}, {}, {}, {"EVENT.TRASH_HEAP": {}})
+        self.assertIn("EVENT.TRASH_HEAP", with_events)
+        self.assertIn("EVENT.NEOW", with_events)  # an Ancient: not in the Events page's catalog
 
     def test_the_digest_names_what_was_held(self):
         self.store.clock = NOW

@@ -574,10 +574,12 @@ _known = None
 # A character, card or relic as a run names it, for instance "CARD.STRIKE_IRONCLAD".
 # Mods name theirs in their own ways ("CHARACTER.CLOUD-CLOUD"), so anything up to the quote.
 _GAME_ID_RE = re.compile(r'"((?:CHARACTER|CARD|RELIC)\.[^"\\]+)"')
+# An event the run visited: a whole string "EVENT.X" (a room's model_id), anywhere in the run.
+_EVENT_ID_RE = re.compile(r'"(EVENT\.[A-Z0-9_]+)"')
 
 
 def known_ids() -> frozenset | None:
-    """Every core character, card and relic ID (tools/build_known_ids.py), built from the
+    """Every core character, card, relic and event ID (tools/build_known_ids.py), built from the
     game data when the bundle is made; in the repo, cut from it on the spot. None with
     neither: then nothing is held, rather than every run."""
     global _known
@@ -614,13 +616,17 @@ def _version_key(v) -> tuple:
 
 
 def unknown_ids(data: dict, known: frozenset | None = None) -> set[str]:
-    """The characters, cards and relics in a run that aren't core game content: from a
-    mod, or from a patch newer than our game data. Every player's, in co-op, since a
-    modded teammate means a modded game."""
+    """The characters, cards, relics and events in a run that aren't core game content: from
+    a mod, or from a patch newer than our game data. Every player's, in co-op, since a
+    modded teammate means a modded game. Events are checked only when the known IDs list
+    some (a table built without event_catalog.json has none)."""
     known = known_ids() if known is None else known
     if not known:
         return set()
-    return {m for m in _GAME_ID_RE.findall(json.dumps(data.get("players") or [])) if m not in known}
+    found = set(_GAME_ID_RE.findall(json.dumps(data.get("players") or [])))
+    if any(k.startswith("EVENT.") for k in known):
+        found |= set(_EVENT_ID_RE.findall(json.dumps(data.get("map_point_history") or [])))
+    return {m for m in found if m not in known}
 
 
 def _ends_before_floor_three(parsed: dict) -> bool:

@@ -52,7 +52,7 @@ FIGHT_DEMAND_PY = DERIVE_PY.with_name("fight_demand.py")
 POWER_DATA = Path(__file__).resolve().parents[2] / "power_data.json"
 CARDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_measured_cards.py"
 CARD_DATA = Path(__file__).resolve().parents[2] / "card_data.json"
-# And which characters, cards and relics are core game content, so runs from mods or a
+# And which characters, cards, relics and events are core game content, so runs from mods or a
 # newer patch are held back (tools/build_known_ids.py).
 IDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_known_ids.py"
 RELIC_DATA = Path(__file__).resolve().parents[2] / "relic_data.json"
@@ -60,6 +60,7 @@ RELIC_DATA = Path(__file__).resolve().parents[2] / "relic_data.json"
 # the digest flags uploads from a newer build.
 PROVENANCE = Path(__file__).resolve().parents[2] / "data_provenance.json"
 RETIRED_IDS = Path(__file__).resolve().parents[2] / "tools" / "retired_ids.json"
+EVENT_CATALOG = Path(__file__).resolve().parents[2] / "event_catalog.json"  # known events too
 # The deck-synergy table the home page showcase names a run's synergies with: build_site.py's
 # build_synergy(), written into the bundle (and so hashed through the files it is built from).
 SYNERGY_SOURCES = [Path(__file__).resolve().parents[2] / name
@@ -123,7 +124,7 @@ def _ingest_asset_hash() -> str:
     import hashlib
     h = hashlib.sha256()
     for p in (*sorted(INGEST_DIR.glob("*.py")), RUN_PY, DERIVE_PY, CARDS_PY, CARD_DATA,
-              IDS_PY, RELIC_DATA, RETIRED_IDS, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, *SYNERGY_SOURCES):
+              IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, *SYNERGY_SOURCES):
         if p.exists():
             h.update(p.read_bytes())
     return h.hexdigest()
