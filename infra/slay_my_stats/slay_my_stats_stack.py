@@ -957,6 +957,7 @@ class SlayMyStatsStack(Stack):
             )
             data_bucket.grant_read(pick_fn, "cache/pick-screens.json.gz")
             data_bucket.grant_write(pick_fn, "mod/v1/picks.json.gz")
+            data_bucket.grant_write(pick_fn, "cache/pick-models/*")
             pick_fn.grant_invoke(benchmark_fn)
             benchmark_fn.add_environment("PICK_MODEL_FUNCTION", pick_fn.function_name)
             data_bucket.grant_read_write(benchmark_fn, "cache/pick-screens.json.gz")

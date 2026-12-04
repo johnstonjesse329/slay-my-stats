@@ -327,6 +327,7 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 | `users/_uploads/<id>.json.gz` | yes | one upload's result (counts, or why it failed), which the page that sent it polls. The id is random; expires after 7 days. |
 | `users/<slug>/_coop.json.gz` | yes | the profile's co-op runs that other profiles have a copy of: `{"v":1, "runs": {"<ts>": {"i", "with": [{"slug", "ts", "i"}]}}}`, `i` being the party slot (see [Co-op links](#co-op-links)) |
 | `mod/v1/pack.json.gz` | yes, at `/mod/` | the mod's daily stats snapshot: fight lines, card and relic win and pick totals and event choice totals; kept an hour |
+| `cache/pick-models/<built>.json.gz` | no | a private copy of each published pick model, so a suggestion the mod recorded (with that `built`) can be re-scored with the exact model |
 | `mod/v1/synergy.<hash>.json` | yes, at `/mod/` | the synergy tables the snapshot names; named by content, kept a year |
 | `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP and Hype runs' card rewards; kept an hour |
 | `cache/pick-screens.json.gz` | no | those runs' reward screens (deck, offer, what was taken), handed from the benchmark to the pick model Lambda |
@@ -1000,7 +1001,8 @@ The cache rebuilds itself after a change to the parsing code.
 The same refresh publishes the mod's snapshot under `mod/v1/` (`mod_pack.py`).
 It also hands the card-reward screens of won runs rated OP or Hype (solo, standard, on each character's current
 card balance, `pick_screens.py`) to the pick model Lambda (`infra/lambda/pick_model/train.py`, with scikit-learn in a
-layer), which trains the model and publishes `mod/v1/picks.json.gz` with each character's accuracy on held-out runs.
+layer), which trains the model and publishes `mod/v1/picks.json.gz` with each character's accuracy on held-out runs, plus the confidence tiers
+(`tiers.likely`, and `tierRight`: how often each of the 3, 2 and 1 bar suggestions was right on held-out runs) and a private copy under `cache/pick-models/`.
 The mod downloads it daily beside the snapshot; a mod release carries a starter copy.
 To rebuild only that snapshot from the saved benchmark and totals, invoke the benchmark Lambda with
 `aws lambda invoke --function-name <benchmark fn> --payload '{"only":"mod_pack"}' --cli-binary-format raw-in-base64-out out.json`.

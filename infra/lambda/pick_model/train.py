@@ -1,7 +1,7 @@
 """The mod's pick model, trained daily from the benchmark's pick screens.
 
 Reads cache/pick-screens.json.gz (pick_screens.py: the winning OP and Hype runs' reward screens),
-fits the gradient-boosted trees the mod scores an offer with, and publishes mod/v1/picks.json.gz.
+fits the gradient-boosted trees the mod scores an offer with, and publishes mod/v1/picks.json.gz (and keeps a private copy, cache/pick-models/<built>.json.gz).
 Inputs are only what the mod knows on a reward screen: character, ascension, act, floor, deck, offer.
 screen_rows is mirrored line for line by the mod's PickModel.cs, and the trees are exported as plain
 node lists it walks, so the feature order here is part of the file's contract.
@@ -28,6 +28,7 @@ warnings.filterwarnings("ignore")
 
 SCREENS_KEY = "cache/pick-screens.json.gz"
 PICKS_KEY = "mod/v1/picks.json.gz"
+ARCHIVE_PREFIX = "cache/pick-models/"  # a private copy of every published model, named by its `built`; never served
 CARDS_FILE = Path(__file__).with_name("pick_cards.json")
 MIN_RUNS = 30  # fewer winning runs than this and the model would be noise: nothing is published
 M = 8  # prior smoothing: a card's table counts as this many picks at the overall rate
@@ -229,7 +230,18 @@ def held_out(df, names, runs_n):
     return pc, ps
 
 
+def wmedian(x, w):
+    """The weighted median: the first value where the weights up to it reach half the total."""
+    o = np.argsort(x, kind="stable")
+    cw = np.cumsum(w[o])
+    return float(x[o][np.searchsorted(cw, cw[-1] / 2)])
+
+
 def gates(df, pc, ps):
+    """(gate, share right, tiers, tierRight): the per-character sure-call record, the overall right-call rate, and the
+    confidence bars. The suggestion on every screen is the sure call where the character's gate is on, else the model's best
+    guess (Skip when its skip chance is at least the best card's); 3 bars for a sure call, else 2 when max(best card, skip)
+    reaches tiers.likely (the weighted median of that on the screens that are not sure calls), else 1."""
     start, sid = bounds(df)
     n = np.diff(np.r_[start, df.n])
     wt = df.c["wt"][start]; took = np.maximum.reduceat(df.c["picked"], start); ch = df.c["ch"][start]
@@ -243,7 +255,24 @@ def gates(df, pc, ps):
         a = x & (pmax >= TP); b = x & (psv >= TS) & (pmax < TP)
         gate[name] = dict(pick=[int(wt[a].sum()), round(float(np.average(best[a], weights=wt[a])), 3) if a.any() else 0],
                           skip=[int(wt[b].sum()), round(float(np.average(1 - took[b], weights=wt[b])), 3) if b.any() else 0])
-    return gate, float(np.average(ok_all, weights=wt))
+    # the mod's GateOn: right at least BAR of the time over at least MIN_SCREENS screens
+    on_pick = np.array([gate[c]["pick"][1] >= BAR and gate[c]["pick"][0] >= MIN_SCREENS for c in CHARS])[ch]
+    on_skip = np.array([gate[c]["skip"][1] >= BAR and gate[c]["skip"][0] >= MIN_SCREENS for c in CHARS])[ch]
+    sure_pick = (pmax >= TP) & on_pick
+    sure_skip = (pmax < TP) & (psv >= TS) & on_skip
+    sure = sure_pick | sure_skip
+    conf = np.maximum(pmax, psv)
+    likely = round(wmedian(conf[~sure], wt[~sure]), 3) if (~sure).any() else 0.5
+    bars = np.where(sure, 3, np.where(conf >= likely, 2, 1))
+    right = np.where(sure_pick, best, np.where(sure_skip, 1 - took, ok_all))
+    tier_right = {}
+    for name, x in [("ALL", np.ones(len(ch), dtype=bool))] + [(c, ch == i) for i, c in enumerate(CHARS)]:
+        row = {}
+        for b in (3, 2, 1):
+            m = x & (bars == b)
+            row[str(b)] = [round(float(wt[m].sum()), 1), round(float(np.average(right[m], weights=wt[m])), 3) if m.any() else 0]
+        tier_right[name] = row
+    return gate, float(np.average(ok_all, weights=wt)), dict(likely=likely), tier_right
 
 
 def trees(m):
@@ -261,7 +290,7 @@ def train(doc, cards_doc):
     runs = doc["runs"]
     df, names = build_rows(runs, cards, G)
     pc, ps = held_out(df, names, len(runs))
-    gate, right = gates(df, pc, ps)
+    gate, right, tiers, tier_right = gates(df, pc, ps)
     cm, sm = fit(df, names)
     assert not any(bool(x["is_categorical"]) for it in cm._predictors for x in it[0].nodes)
     base = float(np.average(df.c["picked"], weights=df.c["wt"]))
@@ -281,7 +310,7 @@ def train(doc, cards_doc):
         pri[n] = {"|".join(map(str, k)): v for k, v in sorted(rows.items())}
     model = dict(v=VERSION, built=int(doc["built"]), runs=len(runs), features=FEAT, skipFeatures=SFEAT, chars=CHARS, generic=cards.generic, rare=4, basic=1,
                  cards=cards.raw, prior=dict(m=M, base=base, tables=pri), card=trees(cm), skip=trees(sm), sure=dict(pick=TP, skip=TS), gate=gate,
-                 bar=BAR, minScreens=MIN_SCREENS)
+                 bar=BAR, minScreens=MIN_SCREENS, tiers=tiers, tierRight=tier_right)
     return model, dict(right_call=round(right, 4), offers=df.n, screens=int(len(set(df.c["screen"]))))
 
 
@@ -315,10 +344,12 @@ def handler(event, context):
     start = time.time()
     model, held = train(doc, json.loads(CARDS_FILE.read_text(encoding="utf-8")))
     data = encode(model)
+    # A private copy under its own name, so a suggestion recorded with this `built` can be re-scored with the exact model.
+    s3.put_object(Bucket=bucket, Key=f"{ARCHIVE_PREFIX}{model['built']}.json.gz", Body=data, ContentType="application/json", ContentEncoding="gzip")
     # Same headers as the rest of mod/v1 (mod_pack.py): the mod fetches it from the CDN.
     s3.put_object(Bucket=bucket, Key=PICKS_KEY, Body=data, ContentType="application/json", ContentEncoding="gzip",
                   CacheControl="public, max-age=3600")
-    print(json.dumps({"pick_model": "published", "runs": runs, **held, "gate": model["gate"], "bytes": len(data), "seconds": round(time.time() - start)}))
+    print(json.dumps({"pick_model": "published", "runs": runs, **held, "gate": model["gate"], "tiers": model["tiers"], "bytes": len(data), "seconds": round(time.time() - start)}))
 
 
 def main():
@@ -330,7 +361,7 @@ def main():
     model, held = train(read_json(a.screens), read_json(a.cards))
     data = encode(model)
     Path(a.out).write_bytes(data)
-    print(json.dumps({"runs": model["runs"], **held, "gate": model["gate"], "bytes": len(data)}))
+    print(json.dumps({"runs": model["runs"], **held, "gate": model["gate"], "tiers": model["tiers"], "tierRight": model["tierRight"], "bytes": len(data)}))
 
 
 if __name__ == "__main__":
