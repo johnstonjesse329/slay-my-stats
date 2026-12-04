@@ -124,13 +124,13 @@ function opBoardTileHtml(run) {
   const player = run.player ? `<a class="opb-player" href="/u/${encodeURIComponent(run.player.slug)}">${escapeHtml(run.player.name)}</a>` : "";
   const date = new Date(run.ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}"${run.player ? ` data-slug="${opBoardAttr(run.player.slug)}"` : ""} style="--char-color:${charColor(run.char)}">
-    ${player}
+    <div class="opb-top"><div class="opb-head">${player}
     <div class="opb-meta">${charLabelHtml(run.char)}<span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>` +
     `<span class="opb-date">${date}</span><span class="opb-pill">${runReadingHtml(run)}</span></div>
     ${keys.names.length || run.mp ? `<div class="opb-syn">${run.mp ? `<span class="opb-mp">${OP_BOARD_TEXT.multiplayer}</span>` : ""}${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
-    ${opBoardRecordsHtml(run)}
+    ${opBoardRecordsHtml(run)}</div>
+    ${keys.relics.length ? `<div class="opb-relics">${keys.relics.map(opBoardRelicHtml).join("")}</div>` : ""}</div>
     <div class="opb-cards">${keys.cards.map(opBoardCardHtml).join("")}</div>
-    ${keys.relics.length ? `<div class="opb-relics">${keys.relics.map(opBoardRelicHtml).join("")}</div>` : ""}
   </div>`;
 }
 
