@@ -226,6 +226,7 @@ def run_fights(runs, any_mode=False):
                     if room.get("monster_ids") and room.get("turns_taken"):
                         fights.append({
                             "enc": room["model_id"],
+                            "floor": floor,
                             "ids": [m for m in room["monster_ids"] if m not in PETS],
                             "t": room["turns_taken"],
                             "taken": statistics.mean(net_taken(s) for s in stats),
