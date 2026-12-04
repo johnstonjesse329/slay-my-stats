@@ -400,35 +400,22 @@
     const input = el("input", { type: "search", className: "finder-input", placeholder: "Search players",
                                autocomplete: "off", spellcheck: false });
     input.setAttribute("aria-label", "Search players");
-    const sort = el("select", { className: "roster-sort" }, [
-      el("option", { value: "recent", textContent: "Recent" }),
-      el("option", { value: "name", textContent: "Name" }),
-    ]);
-    sort.setAttribute("aria-label", "Sort");
-
-    // Level and character: one choice each, kept in the address (?level=a10&char=fool).
+    // One choice: who's active (Recent) or who's best (most A10 wins, most Dread wins), kept in the
+    // address (?sort=dread). Sorting, not filtering: everyone stays on the page.
     const query = new URLSearchParams(location.search);
-    let level = ["a10", "dread"].includes(query.get("level")) ? query.get("level") : "everyone";
-    const charValues = ["any", ...ROSTER_CHARS.map(c => c.toLowerCase()), "all"];
-    let char = charValues.includes(query.get("char")) ? query.get("char") : "any";
-    // Pages of ROSTER_PAGE cards, the page kept in the address (?page=2); any filter change goes back to the first.
+    const SORTS = { recent: "Recent", a10: "A10 wins", dread: "Dread wins" };
+    let sortBy = SORTS[query.get("sort")] ? query.get("sort") : "recent";
+    // Pages of ROSTER_PAGE cards, the page kept in the address (?page=2); a new search or sort goes back to the first.
     let page = Math.max(0, (parseInt(query.get("page"), 10) || 1) - 1);
-    const levelSeg = segmented([["everyone", ["Everyone"]], ["a10", ["A10"]], ["dread", ["Dread"]]], level, v => { level = v; page = 0; render(); });
-    const charSeg = segmented([
-      ["any", ["Any"]],
-      ...ROSTER_CHARS.map(c => [c.toLowerCase(),
-        [el("img", { src: (charIcons[c] || {}).icon || "", alt: "" })], charName(c)]),
-      ["all", ["All 6"]],
-    ], char, v => { char = v; page = 0; render(); });
-    charSeg.group.classList.add("roster-chars");
-
-    const cleared = (e, c) => level === "dread" ? !!e.dread[c] : (e.bestAsc[c] === 10 || !!e.dread[c]);
-    const passes = e => {
-      const key = ROSTER_CHARS.find(c => c.toLowerCase() === char);
-      if (level === "everyone") return !key || !!e.played[key];
-      if (char === "any") return ROSTER_CHARS.some(c => cleared(e, c));
-      if (char === "all") return ROSTER_CHARS.every(c => cleared(e, c));
-      return cleared(e, key);
+    const sortSeg = segmented(Object.entries(SORTS).map(([v, label]) => [v, [label]]), sortBy,
+                              v => { sortBy = v; page = 0; render(); });
+    sortSeg.group.setAttribute("aria-label", "Sort");
+    // Ties: A10 wins go to more Dread wins, Dread wins to more A10 wins, then the newest run.
+    // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
+    const order = {
+      recent: (a, b) => b.newest - a.newest,
+      a10: (a, b) => b.a10 - a.a10 || b.dreadWins - a.dreadWins || b.newest - a.newest,
+      dread: (a, b) => b.dreadWins - a.dreadWins || b.a10 - a.a10 || b.newest - a.newest,
     };
     const grid = el("div", { className: "roster-grid" });
     const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
@@ -459,11 +446,8 @@
     const render = () => {
       const q = fold(input.value.trim());
       const qSlug = q.replace(/[^a-z0-9]/g, "");
-      const hits = entries.filter(e => (!q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug))) && passes(e));
-      // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
-      const by = { recent: (a, b) => b.newest - a.newest,
-                   name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) }[sort.value];
-      hits.sort(by);
+      const hits = entries.filter(e => !q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug)));
+      hits.sort(order[sortBy]);
       const pages = Math.max(1, Math.ceil(hits.length / ROSTER_PAGE));
       page = Math.min(page, pages - 1);
       grid.textContent = "";
@@ -471,20 +455,19 @@
       none.hidden = hits.length > 0;
       pager.hidden = pages < 2;
       pager.innerHTML = pages < 2 ? "" : pagerHtml(pages, hits.length);
-      levelSeg.mark(level);
-      charSeg.mark(char);
+      sortSeg.mark(sortBy);
       const next = new URLSearchParams(location.search);
-      level === "everyone" ? next.delete("level") : next.set("level", level);
-      char === "any" ? next.delete("char") : next.set("char", char);
+      next.delete("level");  // the old filters (?level=a10&char=fool): dropped, the page opens on Recent
+      next.delete("char");
+      sortBy === "recent" ? next.delete("sort") : next.set("sort", sortBy);
       page ? next.set("page", String(page + 1)) : next.delete("page");
       const qs = next.toString();
       history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
     };
     window.rosterFilter = { count: () => grid.children.length };
     input.addEventListener("input", () => { page = 0; render(); });
-    sort.addEventListener("change", () => { page = 0; render(); });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sort, levelSeg.group, charSeg.group]), grid, none, pager);
+    host.append(el("div", { className: "roster-controls" }, [input, sortSeg.group]), grid, none, pager);
     render();
   }
 
@@ -1098,7 +1081,7 @@
     if (window.placeUploadPanel) window.placeUploadPanel();
     // What's new: reactions, requests, and the post a /whats-new/<id> link names (site/whats-new.js).
     if (name === "whats-new" && window.placeWhatsNew) window.placeWhatsNew(section, postId);
-    // Players: the roster of every profile (mock; see placeRoster).
+    // Players: the roster of every profile (see placeRoster).
     if (name === "players") placeRoster(section.querySelector("#players-roster"));
     // OP runs: every OP win of every player (see placeOpRuns).
     if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"), dashboard);
