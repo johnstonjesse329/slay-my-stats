@@ -3679,3 +3679,40 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 
 /* The Act filter on Cards and Relics: hidden until the site totals carry per-act offers. */
 .filter-bar[hidden], .filter-bar .filter-group[hidden] { display: none; }
+
+/* OP runs board (js/op-board.js): a tab per character, a grid of run tiles under it. */
+#op-board[hidden] { display: none; }
+.opb-bar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.6rem; margin-bottom: 1rem; }
+.opb-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
+.opb-sort { padding: 0.35rem 0.6rem; border: 1px solid var(--hairline); border-radius: 6px; background: var(--panel-2); color: var(--text); font: inherit; }
+.opb-tab { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.8rem; border: 1px solid var(--hairline); border-radius: 999px; background: var(--panel-2); color: var(--text); font: inherit; cursor: pointer; }
+.opb-tab[aria-selected="true"] { border-color: var(--char-color, var(--op)); background: rgba(255,255,255,0.08); }
+.opb-count { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.opb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 0.9rem; }
+.opb-tile { display: flex; flex-direction: column; gap: 0.6rem; min-width: 0; padding: 0.75rem; border: 1px solid var(--hairline); border-left: 4px solid var(--char-color, var(--hairline)); border-radius: 8px; background: var(--panel-2); cursor: pointer; }
+.opb-tile:hover, .opb-tile:focus-visible { border-color: var(--op); }
+.opb-meta { display: flex; flex-wrap: nowrap; white-space: nowrap; align-items: center; gap: 0.3rem 0.45rem; font-size: var(--fs-sm); color: var(--text-dim); }
+.opb-asc { display: inline-flex; align-items: center; }
+.opb-pill { margin-left: auto; }
+.opb-mp { padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-xs); line-height: 1.4; }
+.opb-syn { display: flex; flex-wrap: wrap; gap: 0.35rem; font-size: var(--fs-xs); }
+.opb-syn span { padding: 0.1rem 0.5rem; border-radius: 999px; background: rgba(255,255,255,0.08); }
+.opb-syn .opb-mp { padding: 0.1rem 0.4rem; border-radius: 4px; background: none; }
+.opb-cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.3rem; align-items: start; }
+.opb-card { display: block; min-width: 0; }
+.opb-card img { display: block; width: 100%; height: auto; border-radius: 4px; }
+.opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.opb-relic img { display: block; width: 2rem; height: 2rem; object-fit: contain; }
+.opb-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.6rem 1rem; margin-top: 1rem; color: var(--text-dim); font-size: 0.9rem; }
+.opb-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
+.opb-pager button:disabled { opacity: 0.4; cursor: default; }
+.opb-nums { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.3rem; }
+.opb-pager .opb-num { min-width: 2.5rem; padding: 0.3rem 0.4rem; }
+.opb-pager .opb-num[aria-current="page"] { color: var(--text); border-color: var(--op); }
+@media (max-width: 700px) { .opb-pager .opb-num:not([aria-current]) { display: none; } .opb-pager .opb-gap { display: none; } .opb-range { flex-basis: 100%; text-align: center; } }
+@media (max-width: 420px) { .opb-meta { flex-wrap: wrap; } }
+.opb-records { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; font-size: var(--fs-sm); }
+.opb-rec { display: inline-flex; align-items: center; gap: 0.3rem; }
+.opb-rec b { font-variant-numeric: tabular-nums; }
+.opb-rec .keep-ico { width: 16px; height: 16px; }
+.opb-energy { width: 18px; height: 18px; flex: none; background: center / contain no-repeat; }

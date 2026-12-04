@@ -615,7 +615,12 @@ class SlayMyStatsStack(Stack):
             handler="handler.rebuild_worker_handler",
             code=ingest_code,
             timeout=Duration.minutes(5),
-            memory_size=1024,
+            # A heavy player's raw uploads unzip to hundreds of MB of JSON, some of it a
+            # single 11 MB line. The rebuild keeps no telemetry in memory now, so the
+            # heaviest player fits easily. 1,769 MB is where Lambda gives one full vCPU,
+            # and the work is CPU-bound, so this costs about the same as less memory
+            # running for longer.
+            memory_size=1769,
             log_group=rebuild_worker_log_group,
             # Someone whose runs were all held gets a profile made from their raw
             # uploads, which asks Steam for their name: the process function's key.
