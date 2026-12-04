@@ -361,9 +361,10 @@
   // run's start (ts), and per character the highest ascension won in standard
   // mode (bestAsc) and whether a Dread run was won (dread). Dread gets no rating.
   function rosterEntry(runs, readingOf) {
-    const out = { runs: runs.length, wins: 0, a10: 0, dreadWins: 0, op: 0, newest: 0, bestAsc: {}, dread: {} };
+    const out = { runs: runs.length, wins: 0, a10: 0, dreadWins: 0, op: 0, newest: 0, bestAsc: {}, dread: {}, played: {} };
     for (const run of runs) {
       out.newest = Math.max(out.newest, run.ts || 0);
+      out.played[run.char] = true;
       if (run.won) out.wins++;
       if (run.won && run.asc === 10 && (run.mode === "standard" || run.mode === "dread")) out.a10++;
       if (run.won && run.mode === "dread") { out.dread[run.char] = true; out.dreadWins++; }
@@ -484,23 +485,72 @@
       el("option", { value: "name", textContent: "Name" }),
     ]);
     sort.setAttribute("aria-label", "Sort");
+
+    // Level and character: one choice each, kept in the address (?level=a10&char=fool).
+    const query = new URLSearchParams(location.search);
+    let level = ["a10", "dread"].includes(query.get("level")) ? query.get("level") : "everyone";
+    const charValues = ["any", ...ROSTER_CHARS.map(c => c.toLowerCase()), "all"];
+    let char = charValues.includes(query.get("char")) ? query.get("char") : "any";
+    const segmented = (options, current, onPick) => {
+      const group = el("div", { className: "roster-seg", role: "group" });
+      const buttons = options.map(([value, kids, tip]) => {
+        const b = el("button", { type: "button", className: "roster-seg-btn" }, kids);
+        if (tip) { b.setAttribute("data-tip", tip); b.setAttribute("aria-label", tip); }
+        b.addEventListener("click", () => onPick(value));
+        group.append(b);
+        return [value, b];
+      });
+      const mark = value => buttons.forEach(([v, b]) => b.setAttribute("aria-pressed", String(v === value)));
+      mark(current);
+      return { group, mark };
+    };
+    const levelSeg = segmented([["everyone", ["Everyone"]], ["a10", ["A10"]], ["dread", ["Dread"]]], level, v => { level = v; render(); });
+    const charSeg = segmented([
+      ["any", ["Any"]],
+      ...ROSTER_CHARS.map(c => [c.toLowerCase(),
+        [el("img", { src: (charIcons[c] || {}).icon || "", alt: "" })], charName(c)]),
+      ["all", ["All 6"]],
+    ], char, v => { char = v; render(); });
+    charSeg.group.classList.add("roster-chars");
+
+    const cleared = (e, c) => level === "dread" ? !!e.dread[c] : (e.bestAsc[c] === 10 || !!e.dread[c]);
+    const passes = e => {
+      const key = ROSTER_CHARS.find(c => c.toLowerCase() === char);
+      if (level === "everyone") return !key || !!e.played[key];
+      if (char === "any") return ROSTER_CHARS.some(c => cleared(e, c));
+      if (char === "all") return ROSTER_CHARS.every(c => cleared(e, c));
+      return cleared(e, key);
+    };
     const grid = el("div", { className: "roster-grid" });
+    const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
+    none.setAttribute("role", "status");
     const cards = new Map(entries.map(e => [e, cardFor(e)]));
     const render = () => {
       const q = fold(input.value.trim());
       const qSlug = q.replace(/[^a-z0-9]/g, "");
-      const hits = entries.filter(e => !q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug)));
+      const hits = entries.filter(e => (!q || fold(e.name).includes(q) || (qSlug && e.slug.includes(qSlug))) && passes(e));
       // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
       const by = { recent: (a, b) => b.newest - a.newest,
                    name: (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) }[sort.value];
       hits.sort(by);
       grid.textContent = "";
       hits.forEach(e => grid.append(cards.get(e)));
+      none.hidden = hits.length > 0;
+      levelSeg.mark(level);
+      charSeg.mark(char);
+      // With no level chosen the character only narrows to who has played it, so it reads as secondary.
+      charSeg.group.classList.toggle("dim", level === "everyone");
+      const next = new URLSearchParams(location.search);
+      level === "everyone" ? next.delete("level") : next.set("level", level);
+      char === "any" ? next.delete("char") : next.set("char", char);
+      const qs = next.toString();
+      history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
     };
+    window.rosterFilter = { count: () => grid.children.length };
     input.addEventListener("input", render);
     sort.addEventListener("change", render);
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sort]), grid);
+    host.append(el("div", { className: "roster-controls" }, [input, sort, levelSeg.group, charSeg.group]), grid, none);
     render();
   }
 
