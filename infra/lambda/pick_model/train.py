@@ -34,7 +34,7 @@ MIN_RUNS = 30  # fewer winning runs than this and the model would be noise: noth
 M = 8  # prior smoothing: a card's table counts as this many picks at the overall rate
 TP, TS = 0.65, 0.55  # a sure pick / sure skip: the model's chance on the screen at least this
 BAR = 0.66  # the right-call rate a character's calls must reach, which the mod reads
-MIN_SCREENS = 20  # calls a character needs before the mod shows them
+MIN_SCREENS = 10  # weighted held-out screens a gate needs; 20 switched off Defect at 11 of 11 right (owner, 2026-12-04)
 VERSION = 1
 EARLY_STOPPING = False  # only the equivalence check against the prototype sets this to "auto"
 
