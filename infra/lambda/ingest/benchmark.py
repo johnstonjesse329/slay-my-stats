@@ -23,7 +23,7 @@ A run of a Fur Coat holder whose fights include one the Fur Coat may have marked
 marked, as the page's furCoatFight does (the benchmark itself omits every possible one). Whether the run is OP is decided each night, with the showcase's
 rating, so the file users/_op-runs.json.gz is rebuilt from the cache with no re-read:
 
-    {"v": 1, "built": <seconds>, "runs": [{"slug", "name", "ts", "char", "asc", "mode", "mp"?,
+    {"v": 1, "built": <seconds>, "runs": [{"slug", "name", "ts", "char", "asc", "mode", "build"?, "mp"?,
         "deck": [[card id, upgrade level, props?], ...], "relics": [relic id, ...],
         "rec": {"damageInTurn": ..., "blockInTurn": ..., "energyInTurn": ...}?}, ...]}  # newest first
 
@@ -120,6 +120,8 @@ def tile_facts(raw, steam_id, slot, player, fights=None, rated=()):
     tile = {"slot": slot, "char": run_module.strip_prefix(player.get("character") or "", "CHARACTER."),
             "asc": raw.get("ascension") or 0, "mode": raw.get("game_mode", "standard"),
             "deck": deck, "relics": [r["id"] for r in player.get("relics") or [] if isinstance(r, dict) and r.get("id")]}
+    if raw.get("build_id"):
+        tile["build"] = raw["build_id"]
     try:
         cleaned = clean_telemetry(raw.get("telemetry"))
         found = _run_records(cleaned, raw, steam_id) if cleaned else None
@@ -346,6 +348,8 @@ def publish_op_runs(store, by_run, tiles, benchmark, now):
                 continue
             row = {"slug": names[steam_id][0], "name": names[steam_id][1], "ts": ts, "char": tile["char"],
                    "asc": tile["asc"], "mode": tile["mode"], "deck": tile["deck"], "relics": tile["relics"]}
+            if tile.get("build"):
+                row["build"] = tile["build"]  # so the page draws the run with its own build's cards
             if tile["slot"] is not None:
                 row["mp"] = True
             if tile.get("rec"):
