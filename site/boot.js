@@ -393,7 +393,7 @@
       return el("div", { className: "roster-card" }, [
         el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, textContent: e.name })]),
         el("div", { className: "rs-strip" }, cells),
-        el("div", { className: "rs-tiles" }, [a10, dw, wins, op]),
+        el("div", { className: "rs-tiles" }, [wins, a10, dw, op]),
       ]);
     };
 
