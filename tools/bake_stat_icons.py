@@ -1,8 +1,9 @@
 """
-tools/bake_stat_icons.py -- the game's own icons for the OP board's turn records.
+tools/bake_stat_icons.py -- the game's own icons for the OP board's turn records and deck size.
 
     ui_icons/stat_damage.png  intent_attack_5 (the biggest attack intent): peak damage in a turn
     ui_icons/stat_block.png   ui/combat/block.png (the health bar's Block shield): peak Block in a turn
+    ui_icons/stat_deck.png    top_bar_deck (the top bar's deck button): cards in the final deck
 
 Each is cropped to its drawn pixels and scaled to 48 px on its long side. Energy needs no bake:
 it uses the character's energy icon, already in ui_icons/.
@@ -24,6 +25,7 @@ SIZE = 48
 ICONS = {
     "stat_damage.png": "images/packed/intents/attack/intent_attack_5.png",
     "stat_block.png": "images/ui/combat/block.png",
+    "stat_deck.png": "images/packed/common_ui/top_bar/top_bar_deck.png",
 }
 
 

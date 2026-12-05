@@ -21,6 +21,7 @@ const OP_BOARD_TEXT = {
   recordDamage: "Peak damage in a turn",
   recordBlock: "Peak Block in a turn",
   recordEnergy: "Highest energy in a single turn",
+  deckSize: "Cards in deck",
 };
 
 const OP_BOARD_PAGE = 12, OP_BOARD_PAGE_PHONE = 6, OP_BOARD_SYNERGIES = 3, OP_BOARD_CARDS = 6, OP_BOARD_RELICS = 4;
@@ -38,13 +39,13 @@ const opBoardRecords = run => run.records || DATA.runRecords?.runs?.[run.ts]?.re
 // A record's number, or -1 so runs without it sort last.
 const opBoardPeak = (run, key) => opBoardRecords(run)?.[key]?.n ?? -1;
 
-// Peak damage, peak Block and highest energy in a turn as icon + number; each tip says what
-// it is and where (encounter, turn) as recordsPlace does. Icons: the character's own energy
-// icon, and the game's attack intents and Block shield (DATA.statIcons, from
-// tools/bake_stat_icons.py); keepIcon only if those files are missing.
+// The final deck's size, then peak damage, peak Block and highest energy in a turn, as icon +
+// number; each record's tip says what it is and where (encounter, turn) as recordsPlace does.
+// Icons: the game's top-bar deck, attack intent and Block shield (DATA.statIcons, from
+// tools/bake_stat_icons.py) and the character's own energy icon; keepIcon only if those files
+// are missing (the deck size then goes without an icon).
 function opBoardRecordsHtml(run) {
-  const r = opBoardRecords(run);
-  if (!r) return "";
+  const r = opBoardRecords(run) || {};
   const statIcon = name => {
     const url = (DATA.statIcons || {})[name];
     return url ? `<span class="opb-energy" aria-hidden="true" style="background-image:url(${url})"></span>` : "";
@@ -55,7 +56,9 @@ function opBoardRecordsHtml(run) {
     ["blockInTurn", OP_BOARD_TEXT.recordBlock, statIcon("block") || keepIcon("blocked", "var(--op)")],
     ["energyInTurn", OP_BOARD_TEXT.recordEnergy, energyUrl ? `<span class="opb-energy" aria-hidden="true" style="background-image:url(${energyUrl})"></span>` : keepIcon("energy", "var(--gold)")],
   ];
-  const html = items.filter(([key]) => r[key]?.n != null).map(([key, label, icon]) => {
+  const deck = run.finalDeck?.length
+    ? `<span class="opb-rec" tabindex="0" data-tip="${OP_BOARD_TEXT.deckSize}">${statIcon("deck")}<b>${run.finalDeck.length}</b></span>` : "";
+  const html = deck + items.filter(([key]) => r[key]?.n != null).map(([key, label, icon]) => {
     const row = r[key];
     const name = row.enc ? encLabel({ enc: `ENCOUNTER.${row.enc}` }) : "";
     const place = row.turn != null ? `${name ? name + ", " : ""}turn ${row.turn}` : "";
