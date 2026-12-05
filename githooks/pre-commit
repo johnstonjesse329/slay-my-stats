@@ -30,3 +30,9 @@ fi
 if git diff --cached --name-only | grep -qE '^(infra/slay_my_stats/|docs/|README.md|tools/check_docs.py)'; then
     "$py" "$root/tools/check_docs.py" || exit 1
 fi
+
+# Font sizes stay on the type scale (AGENTS.md, "Styling"): when a stylesheet or
+# a file that writes inline styles is part of the commit (see tools/check_styles.py).
+if git diff --cached --name-only | grep -qE '^(dashboard\.css|site/.*\.(css|js)|js/.*\.js|run\.py|tools/check_styles\.py)$'; then
+    "$py" "$root/tools/check_styles.py" || exit 1
+fi

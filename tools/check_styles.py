@@ -1,0 +1,180 @@
+"""
+Keeps the site on its type scale: fails (exit 1) when
+  - a font-size outside a phone/narrow block is not one of the tokens
+    var(--fs-xs|sm|md|lg|xl) (dashboard.css :root), or
+  - any font-size, phone blocks included, is below --fs-xs (13px), the floor.
+
+    python tools/check_styles.py
+
+What it reads: the site's stylesheets (dashboard.css, site/*.css) with their
+@media/@container context, plus every `font-size:` written inline in the
+page's JS and HTML templates (js/*.js, site/*.js, run.py), which count as
+"outside a phone block" because they apply at every width. The rule itself,
+and which token is for what, is in AGENTS.md ("Styling").
+
+A phone/narrow block is an @media whose every branch caps the width at 900px
+or less (or the height at 600px or less, the landscape-phone case), or any
+@container (max-width: ...) query. Inside one, a raw size is fine as long as
+it is at least the floor; em/% sizes there must be 1em or more, since the
+check can't tell what they resolve to.
+
+A real exception goes in ALLOW below with the reason beside it. Keep it short:
+an entry is for something that is not body text (a glyph, a count inside a
+badge, the hero headline), never for "it looked better smaller".
+"""
+import pathlib, re, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CSS_FILES = [ROOT / "dashboard.css", *sorted((ROOT / "site").glob("*.css"))]
+INLINE_FILES = [*sorted((ROOT / "js").glob("*.js")), *sorted((ROOT / "site").glob("*.js")), ROOT / "run.py"]
+
+TOKENS = {"xs", "sm", "md", "lg", "xl"}
+FLOOR_PX = 13.0  # --fs-xs: 0.8125rem
+NARROW_MAX_WIDTH = 900
+NARROW_MAX_HEIGHT = 600
+
+# (file relative to the repo, text the CSS selector -- or, in JS/py, the line --
+#  must contain, reason). "*" covers the whole file.
+ALLOW = [
+    ("site/players.css", ".finder-intro h1", "home hero headline: one fluid clamp(), bigger than xl on wide screens"),
+    ("site/players.css", ".fb-unread", "unread count inside the 1.15rem gold badge on the Feedback link"),
+    ("site/players.css", ".site-brand", "site wordmark, sized to the nav bar rather than to a text level"),
+    ("dashboard.css", ".detail-run-sort.asc > span::after", "sort-direction arrow glyph, half the header's size"),
+    ("dashboard.css", ".ks-zone b", "zone labels printed inside a 14px-tall bar segment"),
+    ("dashboard.css", ".kt-zone", "zone labels printed inside a 14px-tall bar segment"),
+    ("dashboard.css", ".synergy-archetype > summary::after", "the +/- expand glyph"),
+    ("dashboard.css", ".synergy-flow-arrow", "arrow glyph between the two synergy columns"),
+    ("dashboard.css", ".act-map-large-head button", "close (x) glyph on the enlarged act map"),
+    ("site/feedback.js", "*", "feedback widget: its own shadow-DOM styles in px, not yet on the scale (follow-up)"),
+]
+
+TOKEN_RE = re.compile(r"^var\(--fs-([a-z]+)\)$")
+NUM_RE = re.compile(r"^(\d*\.?\d+)(px|rem|em|%)$")
+KEYWORDS = {"inherit", "initial", "unset", "revert"}
+
+
+def _px(value):
+    """A plain px/rem size in px, or None when it isn't one."""
+    m = NUM_RE.match(value)
+    if not m or m.group(2) not in ("px", "rem"):
+        return None
+    n = float(m.group(1))
+    return n * 16 if m.group(2) == "rem" else n
+
+
+def _branch_is_narrow(branch):
+    for feat, num, unit in re.findall(r"max-(width|height)\s*:\s*(\d*\.?\d+)(px|rem|em)", branch):
+        px = float(num) * (16 if unit in ("rem", "em") else 1)
+        if feat == "width" and px <= NARROW_MAX_WIDTH:
+            return True
+        if feat == "height" and px <= NARROW_MAX_HEIGHT:
+            return True
+    return False
+
+
+def _prelude_is_narrow(prelude):
+    p = prelude.strip()
+    if p.startswith("@container"):
+        return "max-width" in p
+    if p.startswith("@media"):
+        branches = [b for b in p[len("@media"):].split(",") if b.strip()]
+        return bool(branches) and all(_branch_is_narrow(b) for b in branches)
+    return False
+
+
+def _allowed(rel, where):
+    return any(f == rel and (key == "*" or key in where) for f, key, _ in ALLOW)
+
+
+def judge(value, narrow):
+    """Why this font-size value breaks the rule, or None if it's fine."""
+    v = value.strip().removesuffix("!important").strip()
+    m = TOKEN_RE.match(v)
+    if m:
+        return None if m.group(1) in TOKENS else f"unknown token {v}"
+    if v in KEYWORDS:
+        return None
+    px = _px(v)
+    if px is not None and px < FLOOR_PX:
+        return f"{v} is below the floor (--fs-xs, 13px)"
+    if not narrow:
+        return f"{v} is not a type-scale token"
+    if px is not None:
+        return None
+    m = NUM_RE.match(v)
+    if m and m.group(2) in ("em", "%") and float(m.group(1)) >= (1 if m.group(2) == "em" else 100):
+        return None
+    return f"{v} in a phone block can't be shown to clear the floor; use a token"
+
+
+def _blank_comments(text):
+    # Same length and line breaks, so offsets still map to line numbers.
+    return re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+
+
+def scan_css(path):
+    rel = path.relative_to(ROOT).as_posix()
+    text = _blank_comments(path.read_text(encoding="utf-8"))
+    problems = []
+    stack = []  # (prelude, narrow)
+    start = 0   # where the current prelude or declaration began
+    for i, ch in enumerate(text):
+        if ch == "{":
+            prelude = " ".join(text[start:i].split())
+            narrow = _prelude_is_narrow(prelude) or any(n for _, n in stack)
+            stack.append((prelude, narrow))
+            start = i + 1
+        elif ch in ";}":
+            decl = text[start:i]
+            selector = stack[-1][0] if stack else ""
+            narrow = bool(stack) and stack[-1][1]
+            m = re.match(r"\s*(font-size|font)\s*:\s*(.+?)\s*$", decl, flags=re.S)
+            if m:
+                prop, value = m.groups()
+                if prop == "font":
+                    # Only the shorthand's size part matters: "600 0.9rem/1.2 serif" -> 0.9rem.
+                    sm = re.search(r"(?:^|\s)(\d*\.?\d+(?:px|rem|em|%))(?:/|\s|$)", value)
+                    value = sm.group(1) if sm else None
+                why = value and judge(value, narrow)
+                if why and not _allowed(rel, selector):
+                    line = text.count("\n", 0, start + len(decl) - len(decl.lstrip())) + 1
+                    problems.append(f"{rel}:{line}: {selector} {{ font-size: {value} }} -- {why}")
+            if ch == "}" and stack:
+                stack.pop()
+            start = i + 1
+    return problems
+
+
+def scan_inline(path):
+    rel = path.relative_to(ROOT).as_posix()
+    problems = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        for value in re.findall(r"font-size\s*:\s*([^;\"'`}]+)", line):
+            if "${" in value:
+                continue  # a size computed in JS: not a literal to check
+            why = judge(value, narrow=False)
+            if why and not _allowed(rel, line):
+                problems.append(f"{rel}:{n}: font-size: {value.strip()} -- {why}")
+    return problems
+
+
+def main():
+    problems = []
+    for path in CSS_FILES:
+        problems += scan_css(path)
+    for path in INLINE_FILES:
+        if path.exists():
+            problems += scan_inline(path)
+    if problems:
+        print("check_styles: font sizes off the type scale (see AGENTS.md, Styling):", file=sys.stderr)
+        for p in problems:
+            print("  " + p, file=sys.stderr)
+        print(f"{len(problems)} problem(s). Use var(--fs-*), or add a real exception to ALLOW "
+              "in tools/check_styles.py with its reason.", file=sys.stderr)
+        return 1
+    print(f"check_styles: OK ({len(CSS_FILES)} stylesheets, {len(INLINE_FILES)} inline sources)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

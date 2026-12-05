@@ -8,6 +8,13 @@ the architecture diagram (`docs/slay-my-stats-architecture.drawio`, then re-expo
 catches the AWS part (a resource missing from the diagram, or drawn but gone); the
 pre-commit hook runs it whenever infra, docs or the README are in a commit.
 
+## Styling: the type scale and the shared controls
+
+Font sizes are `var(--fs-*)` tokens (xs 13px is the floor), segmented choices reuse
+`.roster-seg`, tabs/pagers/toggles are `.pill`. The rules and which level is for
+what are in [AGENTS.md](AGENTS.md#styling); `python tools/check_styles.py` enforces
+the sizes and the pre-commit hook runs it when CSS, JS or `run.py` are in a commit.
+
 ## What's new copy comes from the owner
 
 The What's new page intro and every post in `site/whats-new/` are the owner's words, not ours.

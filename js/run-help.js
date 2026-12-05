@@ -12,7 +12,7 @@ const HELP_STYLE = `
 .run-help h2 { margin: 0 0 0.75rem; }
 .run-help-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; margin-bottom: 1rem; max-width: 42rem; }
 .run-help-count { background: var(--panel-2); border: 1px solid var(--hairline); border-radius: 8px; padding: 0.7rem 0.9rem; }
-.run-help-count b { display: block; font-size: 1.9rem; line-height: 1.1; color: var(--gold); font-family: var(--font-head); }
+.run-help-count b { display: block; font-size: var(--fs-xl); line-height: 1.1; color: var(--gold); font-family: var(--font-head); }
 .run-help-count span, .run-help-count small { font-size: var(--fs-sm); color: var(--text-dim); }
 .run-help-count small { display: block; }
 .run-help-count img { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
