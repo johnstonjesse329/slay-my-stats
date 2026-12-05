@@ -61,6 +61,25 @@ class T(unittest.TestCase):
         self.assertIn(".d", found[1])
         self.assertIn(".e", found[2])
 
+    def test_scan_inline(self):
+        js = (":host{font:12px/1.45 system-ui;}\n"
+              ":host{font:var(--fs-sm)/1.45 system-ui;}\n"
+              "el.style.fontSize = x; s = `.a{font-size:11px}`;\n"
+              ".b{font-size:${size}px}\n")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / "x.js"
+            path.write_text(js, encoding="utf-8")
+            old = cs.ROOT
+            cs.ROOT = root
+            try:
+                found = cs.scan_inline(path)
+            finally:
+                cs.ROOT = old
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(found[0].startswith("x.js:1: "), found)
+        self.assertTrue(found[1].startswith("x.js:3: "), found)
+
     def test_tree_passes(self):
         self.assertEqual(cs.main(), 0)
 
