@@ -1500,6 +1500,8 @@ h1 {
 /* A seed this profile played more than once: each attempt's number by its character, and in the
    header "Attempt 2 of 3" with the others as links. */
 .seed-try { margin-left: 0.35em; font-size: var(--fs-sm); font-weight: 600; color: var(--gold); }
+/* On a phone the run list's attempt number sits under the name, so the row keeps its width. */
+@media (max-width: 700px) { .detail-run-char .seed-try { display: block; margin-left: 0; } }
 .rh-attempts { color: var(--text); font-size: var(--fs-sm); display: inline-flex; align-items: baseline; gap: 0.3em; }
 .rh-attempt-links { display: inline-flex; gap: 0.35em; margin-left: 0.4em; }
 .rh-attempt-here { color: var(--text-dim); }

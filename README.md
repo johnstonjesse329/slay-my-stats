@@ -63,7 +63,7 @@ What's new with a dot until that browser has opened it since the newest post. On
 The filter bar is sticky on every page. Overview uses the same bar with only Modes, Build and Date
 unlocked, so Daily and Blitz can be viewed apart from Standard and Dread; the other filters are greyed out
 at their defaults and apply on the other pages. Overview keeps its own modes, builds and dates, and the
-filters set on Runs, Cards, Relics and Seeds are restored when you leave it. The summary line shows the
+filters set on Runs, Cards, Relics and Seeds are restored when you leave it. Runs and Seeds open on every game mode, so a player who mostly plays Daily or Custom sees their own runs; Cards, Relics and Events open on Standard and Dread, the modes their all-players columns count, and each of the two groups keeps its own Modes ticks (`runModes` and `modes` in a saved filter). A run that isn't Standard carries its mode's tag (Daily, Blitz, Dread, Custom) in the run header. The summary line shows the
 matching run count and selections, and selections that differ from the built-in defaults highlight the bar.
 Reset filters also clears the saved default in
 that browser. Saving All builds includes future patches; a saved build selection with
