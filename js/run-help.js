@@ -30,6 +30,7 @@ const HELP_STYLE = `
 .run-help-opt-taken.run-help-opt-yellow { background: color-mix(in srgb, var(--warn) 22%, transparent); }
 .run-help-opt-taken.run-help-opt-red { background: color-mix(in srgb, var(--loss) 22%, transparent); }
 .run-help-opt-taken.run-help-opt-none { background: var(--panel-2); }
+.run-help-opt[data-card-pop] { cursor: help; }
 .run-help-yes { color: var(--win); }
 .run-help-no { color: var(--text-dim); }
 .run-help-none { color: var(--text-faint); font-style: italic; }
@@ -66,8 +67,11 @@ function helpMapNames(run, entry) {
 const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow"]];
 
 // One option as a pill whose colour is its mark (green / yellow / red / none); bold and filled when taken.
-function helpPill(label, mark, taken) {
-  return `<span class="run-help-opt run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}">${escapeHtml(label)}</span>`;
+// `card` ({id, upgrade}) makes it open the shared card pop on hover, focus or tap (item-tips.js).
+function helpPill(label, mark, taken, card) {
+  const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}`;
+  const pop = card ? ` tabindex="0" ${cardPopAttrs(card.id, card.upgrade)}` : "";
+  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}</span>`;
 }
 
 function helpRowHtml(run, entry) {
@@ -76,7 +80,7 @@ function helpRowHtml(run, entry) {
   let options, name, takenList;
   if (card) {
     name = id => id === "SKIP" ? "Skip" : fmtCardLabel(id);
-    options = entry.options.map(o => ({ key: o.id, mark: o.mark || "none",
+    options = entry.options.map(o => ({ key: o.id, mark: o.mark || "none", card: { id: o.id, upgrade: o.upgrade || 0 },
       label: name(o.id) + (o.upgrade ? "+" + (o.upgrade > 1 ? o.upgrade : "") : "") }));
     if (entry.skip) options.push({ key: "SKIP", mark: "green", label: "Skip" });
     takenList = entry.taken;
@@ -88,12 +92,13 @@ function helpRowHtml(run, entry) {
     takenList = entry.taken ? [entry.taken] : undefined;
   }
   const isTaken = o => (takenList || []).some(t => same(t, o.key));
-  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o))).join("");
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card)).join("");
   let taken;
   if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
   else taken = takenList.map(t => {
     const o = options.find(x => same(x.key, t));
-    return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true);
+    return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true,
+      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const followed = entry.followed == null
