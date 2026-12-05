@@ -1324,13 +1324,13 @@ h1 {
   /* minmax(0, ...): a bare 1fr never shrinks below its content, and a drawn
      chart canvas is content, so narrowing the window (or zooming in) left
      the timeline as wide as before, clipped off the right edge. */
-  grid-template-columns: var(--run-list-width, 398px) minmax(0, 1fr);
+  grid-template-columns: minmax(398px, min-content) minmax(0, 1fr);
   gap: 1.5rem;
   align-items: start;
 }
-/* 398px fits the widest columns (Necrobinder, A10, four party heads, F48, an OP tag, a two-digit
-   month and day) beside a scrollbar. A variable, so the phone layout's single
-   column still wins. */
+/* The run list column is as wide as its widest row needs (min-content: a date with a year, four
+   party heads and a rating together pass 398px), and never under 398px. The list reserves its
+   scrollbar (scrollbar-gutter), so that width is counted too and no sideways scrollbar appears. */
 
 /* ---- Run list (left column) ---- */
 
@@ -1421,6 +1421,7 @@ h1 {
   border-top-color: var(--gold-glow);
   border-radius: 8px;
   min-height: 0;
+  scrollbar-gutter: stable;
   /* About 15 rows (the header row, then rows of 2.15rem) so the filters beside it stay in view. */
   max-height: calc(1.85rem + 15 * 2.15rem);
   overflow-y: auto;
