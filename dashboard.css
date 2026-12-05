@@ -61,8 +61,8 @@ html {
   /* The type scale. Which level is for what, and the rule (tokens only outside
      phone blocks, xs is the floor everywhere): AGENTS.md, "Styling". Enforced by
      tools/check_styles.py. */
-  --fs-xs: 0.8125rem;
-  --fs-sm: 0.875rem;
+  --fs-xs: 0.875rem;
+  --fs-sm: 0.9375rem;
   --fs-md: 1rem;
   --fs-lg: 1.5rem;
   --fs-xl: 2rem;
@@ -3666,7 +3666,12 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 @container (max-width: 25rem) {
   .event-pie { width: 4.75rem; height: 4.75rem; }
   .event-body { gap: 0.65rem; }
-  .event-opt { grid-template-columns: minmax(0, 1fr) 1.6rem 2.6rem 5.4rem; gap: 0.1rem 0.35rem; font-size: 0.82rem; }
+  /* Too narrow for name and figures side by side: the name gets the whole first line, the figures
+     sit under it (indented past the dot), so a three-word option isn't stacked one word per line. */
+  .event-opt { grid-template-columns: auto auto minmax(0, 1fr); gap: 0.1rem 0.6rem; }
+  .event-opt-name { grid-column: 1 / -1; }
+  .event-opt-n { padding-left: 1.05rem; }
+  .event-opt-wl { text-align: left; }
 }
 @container (max-width: 19rem) {
   .event-body { display: block; }

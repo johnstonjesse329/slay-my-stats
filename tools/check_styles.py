@@ -2,7 +2,7 @@
 Keeps the site on its type scale: fails (exit 1) when
   - a font-size outside a phone/narrow block is not one of the tokens
     var(--fs-xs|sm|md|lg|xl) (dashboard.css :root), or
-  - any font-size, phone blocks included, is below --fs-xs (13px), the floor.
+  - any font-size, phone blocks included, is below --fs-xs (14px), the floor.
 
     python tools/check_styles.py
 
@@ -29,7 +29,7 @@ CSS_FILES = [ROOT / "dashboard.css", *sorted((ROOT / "site").glob("*.css"))]
 INLINE_FILES = [*sorted((ROOT / "js").glob("*.js")), *sorted((ROOT / "site").glob("*.js")), ROOT / "run.py"]
 
 TOKENS = {"xs", "sm", "md", "lg", "xl"}
-FLOOR_PX = 13.0  # --fs-xs: 0.8125rem
+FLOOR_PX = 14.0  # --fs-xs: 0.875rem
 NARROW_MAX_WIDTH = 900
 NARROW_MAX_HEIGHT = 600
 
@@ -96,7 +96,7 @@ def judge(value, narrow):
         return None
     px = _px(v)
     if px is not None and px < FLOOR_PX:
-        return f"{v} is below the floor (--fs-xs, 13px)"
+        return f"{v} is below the floor (--fs-xs, 14px)"
     if not narrow:
         return f"{v} is not a type-scale token"
     if px is not None:

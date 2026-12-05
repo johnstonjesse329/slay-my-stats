@@ -467,7 +467,7 @@
 .rs-big .keep-bars { height: 16px; }
 .rs-label { color: var(--text-faint); font-size: var(--fs-xs); text-align: center; line-height: 1.15; white-space: nowrap; }
 /* A card whose content box is under 19rem wide (a phone, or two columns on a tablet; the card is 29px wider): the tiles drop their side padding so
-   the labels, already at the type floor, still fit one line on a 360px phone, and may wrap below that rather than spill out of the tile. */
+   the labels (already at the type floor) get the most room, and a long one ("Dread wins" on a phone) wraps to a second line rather than spill out of the tile. */
 @container (max-width: 19rem) { .rs-tiles { gap: 0.2rem; } .rs-tile { padding-inline: 0; } .rs-label { white-space: normal; } }
 @media (max-width: 600px) {
   .roster-chars { display: flex; flex: 1 1 100%; }
