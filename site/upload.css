@@ -16,13 +16,13 @@
   text-decoration: none;
 }
 .upload-btn { padding: 0.65rem 1.25rem; }
-.site-links .site-link[href='/upload'] { font-size: 0.85rem; padding: 0.35rem 0.8rem; }
+.site-links .site-link[href='/upload'] { font-size: var(--fs-sm); padding: 0.35rem 0.8rem; }
 .upload-btn:hover, .site-links .site-link[href='/upload']:hover { color: var(--bg-deep); background: var(--gold-bright); border-color: var(--gold-bright); }
 .upload-btn:focus-visible, .upload-link:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 
 .upload-link {
   font: inherit;
-  font-size: 0.85rem;
+  font-size: var(--fs-sm);
   color: var(--text-dim);
   background: none;
   border: none;
@@ -51,10 +51,10 @@
   border: 1px solid var(--hairline);
   border-radius: 4px;
   padding: 0.2rem 0.45rem;
-  font-size: 0.82rem;
+  font-size: var(--fs-xs);
   user-select: all;
 }
-.upload-note { color: var(--text-dim); font-size: 0.85rem; }
+.upload-note { color: var(--text-dim); font-size: var(--fs-sm); }
 .upload-steps { margin: 0 0 0.75rem 1.4rem; line-height: 1.5; }
 .upload-steps li { margin-bottom: 0.9rem; padding-left: 0.2rem; }
 .upload-steps li::marker { color: var(--gold); font-weight: 700; }
@@ -65,7 +65,7 @@
   border-radius: 4px 0 0 4px; border-right: none; padding: 0.4rem 0.6rem;
 }
 .upload-copy {
-  font: inherit; font-size: 0.82rem; font-weight: 600; white-space: nowrap;
+  font: inherit; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
   color: var(--gold);
   background: rgba(224,196,104,0.10);
   border: 1px solid color-mix(in srgb, var(--gold) 55%, transparent);
