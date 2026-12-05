@@ -110,9 +110,13 @@ let sharedTsTo         = TS_NO_UPPER_BOUND;
 // buttons that visibly use them render.
 const SHARED_FILTER_STORAGE_KEY = "sts2_filter_prefs";
 let sharedFiltersLoaded = false;
+// `modes` are the pick pages' (Cards, Relics, Events): Standard and Dread, the modes their
+// all-players columns count. `runModes` are the run lists' (Runs, Seeds): every mode, so a
+// player who mostly plays Daily or Custom sees their own runs (see modeKeyOf in page-nav.js).
 const SHARED_FILTER_HARDCODED_DEFAULTS = {
   char: "ALL", ascGranular: false, allBuilds: true, builds: [...DATA.builds],
-  players: "all", modes: ["standard", "dread"], mods: "all", tsFrom: 0, tsTo: TS_NO_UPPER_BOUND,
+  players: "all", modes: ["standard", "dread"], runModes: ["standard", "daily", "blitz", "dread", "custom"],
+  mods: "all", tsFrom: 0, tsTo: TS_NO_UPPER_BOUND,
 };
 
 // Game modes with their own rules and stats (no map in Blitz, a separate ascension
