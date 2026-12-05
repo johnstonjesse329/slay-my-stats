@@ -136,6 +136,22 @@
 .site-github { display: flex; color: var(--text-dim); }
 .site-github:hover { color: var(--text); }
 .site-brand:focus-visible, .site-link:focus-visible, .site-github:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+/* A profile page: its tabs (boot.js joinPageTabs) join the bar after the browse links, past a
+   divider, drawn as bar links; the bar sticks so they stay in reach, as the tab strip did. */
+.site-nav.has-tabs { position: sticky; top: 0; }
+.site-nav .page-tabs {
+  position: static; display: flex; align-items: center; gap: 1.25rem;
+  margin: 0 0 0 0.25rem; padding: 0 0 0 1.5rem; background: none;
+  border: 0; border-left: 1px solid var(--panel-border);
+}
+.site-nav .page-tab {
+  font-family: inherit; font-size: 0.9rem; font-weight: 600; color: var(--text-dim);
+  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  margin: 0; padding: 0.35rem 0; min-height: 0; flex: none; white-space: nowrap;
+}
+.site-nav .page-tab:hover { color: var(--text); }
+.site-nav .page-tab.active { color: var(--gold); background: none; border-bottom-color: var(--gold); }
+.site-nav .page-tab:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
 /* Narrow: two rows. The name and the right-hand links (More, Upload runs, GitHub) on the first; the
    browse links on the second. About, Feedback and What's new fold into the More menu. */
 @media (max-width: 1000px), (orientation: landscape) and (max-height: 500px) {
@@ -147,6 +163,14 @@
   .site-brand { grid-area: brand; }
   .site-links { grid-area: right; gap: 0.9rem; }
   .site-browse { grid-area: browse; margin: 0; gap: 1rem; }
+  /* The profile's tabs get a row of their own, scrolling sideways if they don't fit. */
+  .site-nav.has-tabs { grid-template-areas: "brand brand right" "browse browse browse" "tabs tabs tabs"; }
+  .site-nav .page-tabs {
+    grid-area: tabs; margin: 0; padding: 0.5rem 0 0; gap: 1.1rem;
+    border-left: 0; border-top: 1px solid var(--panel-border);
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .site-nav .page-tab { min-height: 36px; }
   .site-more { display: block; position: relative; }
   .site-more-btn {
     display: inline-flex; align-items: center; font: inherit; font-size: 0.9rem; font-weight: 600;
