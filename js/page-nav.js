@@ -118,6 +118,19 @@ document.getElementById("shared-filter-summary").addEventListener("click", e => 
 let pageFilterStash = null;
 let overviewFilterState = null;
 
+// The Modes ticks are kept per group of pages: the run lists (Runs, Seeds) keep `runModes`, the
+// pick pages (Cards, Relics, Events) `modes`. sharedActiveModes holds the ticks on show, which
+// belong to `modesShown` ("overview" while Overview shows its own); groupModes keeps both lists.
+const modeKeyOf = page => (page === "detail" || page === "seeds" ? "runModes" : "modes");
+let modesShown = "modes";
+let groupModes = { modes: [...SHARED_FILTER_HARDCODED_DEFAULTS.modes], runModes: [...SHARED_FILTER_HARDCODED_DEFAULTS.runModes] };
+function showModeGroup(page) {
+  if (page === "overview" || modesShown === "overview" || modeKeyOf(page) === modesShown) return;
+  groupModes[modesShown] = [...sharedActiveModes];
+  modesShown = modeKeyOf(page);
+  setSharedModes(groupModes[modesShown]);
+}
+
 function syncOverviewFilters(page) {
   if (page === "overview" && !pageFilterStash) {
     pageFilterStash = liveSharedFilterState();
@@ -138,6 +151,7 @@ function showPage(page) {
   if (!PAGES.includes(page)) page = "overview";
   currentPage = page;
   syncOverviewFilters(page);
+  showModeGroup(page);
   PAGES.forEach(p => {
     document.getElementById("page-" + p).style.display = p === page ? "" : "none";
     document.getElementById("tab-"  + p).classList.toggle("active", p === page);
@@ -204,12 +218,12 @@ function openRunLink(ts, view = "") {
     if (!sharedActiveBuilds.has(run.build)) widen.builds = [...DATA.builds];
     if (run.ts < state.tsFrom || run.ts > state.tsTo) { widen.tsFrom = 0; widen.tsTo = TS_NO_UPPER_BOUND; }
     if (state.players !== "all" && (state.players === "multi") !== !!run.mp) widen.players = "all";
-    if (!state.modes.includes(runModeOf(run))) widen.modes = [...state.modes, runModeOf(run)];
+    if (!state.runModes.includes(runModeOf(run))) widen.runModes = [...state.runModes, runModeOf(run)];
     if (!modsShowRun(state.mods, run)) widen.mods = "all";
     if (!runHasDetailTags(run)) { detailTags.clear(); changed.push("tags"); }
     if (!playedWithAll(run)) { detailPartners.clear(); changed.push("played with"); }
     if (!matchesDetailAct(run)) { detailActs.clear(); changed.push("act reached"); }
-    const names = { char: "character", ascs: "ascension", builds: "build", tsFrom: "date", players: "players", modes: "mode", mods: "mods" };
+    const names = { char: "character", ascs: "ascension", builds: "build", tsFrom: "date", players: "players", runModes: "mode", mods: "mods" };
     Object.keys(names).forEach(key => { if (key in widen) changed.push(names[key]); });
     if (Object.keys(widen).length > 0) {
       applySharedFilterState({ ...state, ...widen }, "detail");
@@ -555,7 +569,11 @@ function liveSharedFilterState() {
     builds: [...sharedActiveBuilds],
     allBuilds: sharedActiveBuilds.size === DATA.builds.length,
     players: sharedActivePlayers,
-    modes:  [...sharedActiveModes],
+    // On Overview its own ticks are `modes`, and the run lists' sit at their default, like the
+    // filters Overview locks.
+    ...(modesShown === "overview"
+      ? { modes: [...sharedActiveModes], runModes: [...SHARED_FILTER_HARDCODED_DEFAULTS.runModes] }
+      : { ...groupModes, [modesShown]: [...sharedActiveModes] }),
     mods:   sharedActiveMods,
     tsFrom: sharedTsFrom,
     tsTo:   sharedTsTo,
@@ -620,7 +638,15 @@ function applySharedFilterState(state, targetPage = currentPage) {
 
   setSharedMods(state.mods ?? "all");
   const modeState = savedModeState(state);
-  setSharedModes(modeState.modes);
+  if (targetPage === "overview" && pageFilterStash) {
+    // Overview's own ticks (syncOverviewFilters); the page groups' wait in the stash.
+    modesShown = "overview";
+    setSharedModes(modeState.modes);
+  } else {
+    groupModes = { modes: modeState.modes, runModes: state.runModes };
+    modesShown = modeKeyOf(targetPage);
+    setSharedModes(groupModes[modesShown]);
+  }
   setSharedPlayers(modeState.players);
 
   sharedTsFrom = state.tsFrom;
@@ -681,6 +707,8 @@ function normalizeSharedFilterState(state) {
     allBuilds: state.allBuilds === true || !Array.isArray(state.builds),
     players: ["all", "solo", "multi"].includes(mode.players) ? mode.players : "all",
     modes: Array.isArray(mode.modes) ? mode.modes.filter(m => ALL_MODES.includes(m)) : [...base.modes],
+    // Saves and links from before the run lists had their own ticks open them on every mode.
+    runModes: Array.isArray(state.runModes) ? state.runModes.filter(m => ALL_MODES.includes(m)) : [...base.runModes],
     mods: ["all", "vanilla", "modded"].includes(state.mods) ? state.mods : "all",
     tsFrom: Number.isSafeInteger(state.tsFrom) && state.tsFrom >= 0 ? state.tsFrom : base.tsFrom,
     tsTo: Number.isSafeInteger(state.tsTo) && state.tsTo >= 0 ? state.tsTo : base.tsTo,
@@ -792,10 +820,17 @@ function sameModeState(a, b) {
   return a.players === b.players && a.modes.length === b.modes.length && a.modes.every(m => b.modes.includes(m));
 }
 
+// The run lists' ticks; a state from before they had their own means every mode.
+function sameRunModes(a, b) {
+  const list = st => [...new Set(Array.isArray(st.runModes) ? st.runModes : SHARED_FILTER_HARDCODED_DEFAULTS.runModes)].sort().join(",");
+  return list(a) === list(b);
+}
+
 function sharedFilterStateEquals(a, b) {
   const aBuilds = savedBuilds(a), bBuilds = savedBuilds(b);
   return a.char === b.char
     && sameModeState(savedModeState(a), savedModeState(b))
+    && sameRunModes(a, b)
     && (a.mods ?? "all") === (b.mods ?? "all")
     && sameAscState(savedAscState(a), savedAscState(b))
     && a.tsFrom === b.tsFrom

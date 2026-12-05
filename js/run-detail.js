@@ -153,9 +153,11 @@ function customTagHtml(run, focusable = false) {
   return `<span class="run-custom-tag" data-tip="${tip}"${focusable ? ` tabindex="0"` : ""}>Custom</span>`;
 }
 
-// The other modes with rules of their own get a tag too: Blitz plainly, Dread (the game's
-// pinnacle, past A10) in red so an attempt stands out.
+// The other modes with rules of their own get a tag too: Daily and Blitz plainly, Dread (the
+// game's pinnacle, past A10) in its own colours so an attempt stands out. The run header shows
+// it; the run list leaves it out, to keep its columns narrow.
 function modeTagHtml(run) {
+  if (run.mode === "daily") return `<span class="run-mode-tag">Daily</span>`;
   if (run.mode === "blitz") return `<span class="run-mode-tag">Blitz</span>`;
   if (run.mode === "dread") return `<span class="run-mode-tag run-dread-tag">Dread</span>`;
   return "";
