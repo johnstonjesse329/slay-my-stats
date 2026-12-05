@@ -253,6 +253,8 @@
   padding: 1rem 1.25rem;
 }
 .site-list h3 { color: var(--gold); font-size: 1rem; margin-bottom: 0.25rem; }
+/* A home page section's own title (Runs worth a look, Recent uploads): the size of "Across all players". */
+.site-list > h2 { color: var(--gold); font-size: var(--fs-lg); margin-bottom: 0.25rem; }
 .site-note { color: var(--text-dim); font-size: var(--fs-xs); margin-bottom: 0.6rem; line-height: 1.4; }
 .site-list ul, .site-list ol { list-style: none; margin: 0; padding: 0; }
 .site-list li {
@@ -306,31 +308,31 @@
    character in its colour, the tab's figure, deck synergies, when). Reuses the
    recent-uploads row. Tabs wrap on a phone and keep a tap-sized height. */
 .showcase { margin-top: 1.5rem; }
-.showcase-mode-filter {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem;
-  color: var(--text-dim); font-size: 0.9rem;
-}
+/* The mode switch is the Players / OP runs pages' segmented control (.roster-seg). */
+.showcase-mode-filter { display: flex; }
 .showcase-mode-filter[hidden] { display: none; }
-.showcase-mode-filter button {
-  min-height: 2.75rem; padding: 0.3rem 0.65rem; cursor: pointer;
-  color: var(--text); background: transparent;
-  border: 1px solid var(--hairline); border-radius: 0.5rem; font: inherit;
-}
-.showcase-mode-filter button[aria-pressed="true"] { color: var(--gold); border-color: var(--gold); background: rgba(224,196,104,0.12); }
-.showcase-mode-filter button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
-.showcase-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.5rem 0 0.6rem; }
+/* The featured OP runs: the OP runs page's tiles, three a row on a wide screen. */
+.showcase-op { margin: 0.9rem 0 0.4rem; }
+.showcase-op[hidden] { display: none; }
+.showcase-op .opb-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 1400px) { .showcase-op .opb-grid { grid-template-columns: minmax(0, 1fr); } }
+/* A phone shows the newest one, so the lists below stay in reach. */
+@media (max-width: 700px) { .showcase-op .opb-tile:nth-child(n+2) { display: none; } }
+.showcase-op-all { display: block; margin-top: 0.5rem; text-align: right; color: var(--gold); font-size: var(--fs-sm); text-decoration: none; }
+.showcase-op-all:hover, .showcase-op-all:focus-visible { text-decoration: underline; }
+.showcase-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.9rem 0 0.6rem; }
 .showcase-tabs button {
   min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer;
-  background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; font-size: 0.9rem;
+  background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; font-size: var(--fs-sm);
 }
 .showcase-tabs button[aria-selected="true"] { color: var(--gold); border-color: var(--gold); background: rgba(224,196,104,0.08); }
-.showcase-runs { width: 100%; border-collapse: collapse; }
-.showcase-pager { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-top: 0.6rem; color: var(--text-dim); font-size: 0.9rem; }
+.showcase-runs { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.showcase-pager { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-top: 0.6rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .showcase-pager[hidden] { display: none; }
 .showcase-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
 .showcase-pager button:disabled { opacity: 0.4; cursor: default; }
 .showcase-runs th {
-  text-align: left; font-weight: 500; font-size: 0.78rem; letter-spacing: 0.04em; text-transform: uppercase;
+  text-align: left; font-weight: 500; font-size: var(--fs-xs); letter-spacing: 0.04em; text-transform: uppercase;
   color: var(--text-dim); padding: 0.3rem 0.75rem; border-bottom: 1px solid var(--hairline);
 }
 .showcase-runs td { padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--hairline); vertical-align: middle; }
@@ -342,23 +344,25 @@
 .showcase-runs .site-row-name { color: var(--text); text-decoration: none; }
 .showcase-runs .site-row-name::after { content: ""; position: absolute; inset: 0; }
 .showcase-runs .site-row-name:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+/* Every column hugs its content but the synergies, which take the spare width (a phone sets its own widths). */
+@media (min-width: 641px) { .showcase-runs :is(th, td):not(.showcase-syn) { width: 1%; } }
 .showcase-player { white-space: nowrap; }
-.showcase-run-mode { display: block; color: var(--text-dim); }
+.showcase-run-mode { display: block; color: var(--text-dim); font-size: var(--fs-xs); }
 .showcase-char-icon { width: 1.4rem; height: 1.4rem; margin-right: 0.5rem; vertical-align: middle; }
 .showcase-char { font-weight: 600; white-space: nowrap; }
 .showcase-asc { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.showcase-syn { color: var(--text-dim); font-size: 0.85rem; width: 45%; }
+.showcase-syn { color: var(--text-dim); }
 .showcase-mobile-syn { display: none; }
 .showcase-figure { color: var(--gold); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.showcase-runs .recent-meta { color: var(--text-dim); font-size: 0.82rem; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.showcase-runs .recent-meta { color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .showcase-runs th:last-child { text-align: right; }
 @media (max-width: 640px) {
   /* Keep the player and synergy names readable and let figures and dates wrap. */
   .showcase-runs { table-layout: fixed; }
   .showcase-syn { display: none; }
-  .showcase-mobile-syn { display: block; color: var(--text-dim); font-size: 0.78rem; }
+  .showcase-mobile-syn { display: block; color: var(--text-dim); font-size: var(--fs-xs); }
   .showcase-runs td, .showcase-runs th { padding-left: 0.3rem; padding-right: 0.3rem; }
-  .showcase-runs th { font-size: 0.7rem; letter-spacing: normal; text-transform: none; }
+  .showcase-runs th { letter-spacing: normal; text-transform: none; }
   .showcase-runs th:first-child { width: 30%; }
   .showcase-runs th:nth-child(2) { width: 23%; }
   .showcase-runs th:nth-child(3) { width: 18%; }
@@ -408,17 +412,17 @@
    read it); one tile a row as it narrows. */
 #op-runs .opb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 1100px) { #op-runs .opb-grid { grid-template-columns: minmax(0, 1fr); } }
-/* Every run on this page is OP, so the tiles drop the rating badge. */
-#op-runs .opb-pill { display: none; }
+/* Every run on this page (and in the home page's featured strip) is OP, so the tiles drop the rating badge. */
+:is(#op-runs, .showcase-op) .opb-pill { display: none; }
 /* Relics beside the header, in the space the name and tags leave on the right. */
-#op-runs .opb-top { display: flex; align-items: center; gap: 0.6rem 1.25rem; }
-#op-runs .opb-head { display: flex; flex-direction: column; gap: 0.6rem; flex: 1; min-width: 0; }
-#op-runs .opb-relics { order: 0; flex: none; max-width: 45%; justify-content: flex-end; }
+:is(#op-runs, .showcase-op) .opb-top { display: flex; align-items: center; gap: 0.6rem 1.25rem; }
+:is(#op-runs, .showcase-op) .opb-head { display: flex; flex-direction: column; gap: 0.6rem; flex: 1; min-width: 0; }
+:is(#op-runs, .showcase-op) .opb-relics { order: 0; flex: none; max-width: 45%; justify-content: flex-end; }
 @media (max-width: 560px) {
-  #op-runs .opb-top { flex-direction: column; align-items: stretch; }
-  #op-runs .opb-relics { max-width: none; justify-content: flex-start; }
+  :is(#op-runs, .showcase-op) .opb-top { flex-direction: column; align-items: stretch; }
+  :is(#op-runs, .showcase-op) .opb-relics { max-width: none; justify-content: flex-start; }
   /* Six faces in a phone-wide row would be too small to tap: three a row, as the run page's deck. */
-  #op-runs .opb-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  :is(#op-runs, .showcase-op) .opb-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 }
 .roster-controls { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
 .roster-controls .finder-input { flex: 1 1 14rem; max-width: 24rem; width: auto; }
