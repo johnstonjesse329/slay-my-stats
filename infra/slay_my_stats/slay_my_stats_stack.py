@@ -70,6 +70,8 @@ SYNERGY_SOURCES = [Path(__file__).resolve().parents[2] / name
                                 *(f"tools/power_curve/{m}.py" for m in
                                   ("archetypes", "power_curve", "approaches", "gamma_curves")))]
 # The daily pick model's trainer (infra/lambda/pick_model/train.py) and what its card table is built from.
+# The mod's card-suggestion data, published beside the snapshot (mod_pack.py).
+MOD_ADVICE = Path(__file__).resolve().parents[2] / "mod_advice.json"
 PICK_DIR = Path(__file__).resolve().parents[1] / "lambda" / "pick_model"
 PICK_CARDS_PY = Path(__file__).resolve().parents[2] / "tools" / "pick_model" / "cards.py"
 PICK_SOLVES = PICK_CARDS_PY.with_name("solves.json")
@@ -92,6 +94,8 @@ class _CopyIngestSources:
             shutil.copy(src, output_dir)
         shutil.copy(RUN_PY, output_dir)
         shutil.copy(DERIVE_PY, output_dir)
+        if MOD_ADVICE.exists():  # the mod's advice file; without it the pack names none
+            shutil.copy(MOD_ADVICE, output_dir)
         benchmark_dir = Path(output_dir) / "tools" / "power_curve"
         benchmark_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy(FIGHT_DEMAND_PY, benchmark_dir)
@@ -195,7 +199,8 @@ def _ingest_asset_hash() -> str:
     import hashlib
     h = hashlib.sha256()
     for p in (*sorted(INGEST_DIR.glob("*.py")), RUN_PY, DERIVE_PY, CARDS_PY, CARD_DATA,
-              IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, *SYNERGY_SOURCES):
+              IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, MOD_ADVICE,
+              *SYNERGY_SOURCES):
         if p.exists():
             h.update(p.read_bytes())
     return h.hexdigest()
