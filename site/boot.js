@@ -495,6 +495,46 @@
     });
   }
 
+  // The OP runs file's rows as the board's runs, each marked OP with its player attached, or null
+  // if the bundle won't load. The dashboard's functions and the popouts (js/item-tips.js) read a
+  // global DATA: a profile's with no runs. The bundle wires up the dashboard's elements as it
+  // loads, so they have to exist: a hidden copy of the page's markup (dashboard).
+  let opBoardRuns = null;
+  async function loadOpBoardRuns(catalog, rows, dashboard) {
+    if (opBoardRuns) return opBoardRuns;
+    if (!window.DATA) window.DATA = buildData(catalog, []);
+    document.body.append(el("div", { hidden: true, innerHTML: dashboard || "" }));
+    // The bundle reports its Overview as a page view when it loads; this page isn't one.
+    const noteView = window.noteView;
+    window.noteView = () => {};
+    const loaded = await loadBoardScript().then(() => true, () => false);
+    window.noteView = noteView;
+    if (!loaded) return null;
+    const reading = keepRunReadings;
+    opBoardRuns = rows.map(r => {
+      const run = { char: r.char, asc: r.asc, ts: r.ts, build: r.build, mp: !!r.mp, mode: r.mode, won: true,
+        finalDeck: r.deck.map(([id, upgrade, props]) => (props ? { id, upgrade, props } : { id, upgrade })),
+        finalRelics: r.relics.map(id => ({ id })), records: r.rec || null, player: { slug: r.slug, name: r.name } };
+      reading.set(run, { op: true, verdict: "ahead" });  // the file holds OP wins only
+      return run;
+    });
+    return opBoardRuns;
+  }
+
+  // A tile in box opens its run on the player's profile in a new tab (click, Enter or Space), so
+  // the page keeps its filters and place; the player's name is its own link (also a new tab).
+  function openOpTilesInNewTab(box) {
+    const open = tile => { window.open(`/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`, "_blank", "noopener"); };
+    box.addEventListener("click", e => {
+      const tile = e.target.closest(".opb-tile");
+      if (tile && !e.target.closest("a")) open(tile);
+    });
+    box.addEventListener("keydown", e => {
+      const tile = e.target.closest?.(".opb-tile");
+      if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile); }
+    });
+  }
+
   async function placeOpRuns(host, dashboard) {
     if (!host) return;
     const [catalog, doc] = await Promise.all([
@@ -503,20 +543,8 @@
     ]);
     const rows = (doc && doc.runs) || [];
     if (!rows.length) return;
-    // The dashboard's functions and the popouts (js/item-tips.js) read a global DATA: a profile's
-    // with no runs, as on the root page.
-    window.DATA = buildData(catalog, []);
-    // The bundle wires up the dashboard's elements as it loads, so they have to exist: a hidden copy.
-    document.body.append(el("div", { hidden: true, innerHTML: dashboard || "" }));
-    if (!(await loadBoardScript().then(() => true, () => false))) return;
-    const reading = keepRunReadings;
-    const runs = rows.map(r => {
-      const run = { char: r.char, asc: r.asc, ts: r.ts, build: r.build, mp: !!r.mp, mode: r.mode, won: true,
-        finalDeck: r.deck.map(([id, upgrade, props]) => (props ? { id, upgrade, props } : { id, upgrade })),
-        finalRelics: r.relics.map(id => ({ id })), records: r.rec || null, player: { slug: r.slug, name: r.name } };
-      reading.set(run, { op: true, verdict: "ahead" });  // the file holds OP wins only
-      return run;
-    });
+    const runs = await loadOpBoardRuns(catalog, rows, dashboard);
+    if (!runs) return;
     const charIcons = catalog.charIcons || {};
     const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
 
@@ -581,23 +609,14 @@
     // The sort sits in the filter bar with the search and character filter, not on the board.
     const sortHost = el("span", { innerHTML: opBoardSortHtml(state.sort, "roster-sort") });
     sortHost.addEventListener("change", () => { state.sort = sortHost.firstElementChild.value; state.page = 0; render(); });
-    // A tile opens its run on the player's profile in a new tab, so the page keeps its filters and
-    // place; the player's name is its own link (also a new tab).
-    const open = tile => { window.open(`/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`, "_blank", "noopener"); };
     board.addEventListener("click", e => {
       const go = e.target.closest("[data-page]");
       if (go && !go.disabled) {
         state.page = +go.dataset.page; render();
         if (board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: "start" });
-        return;
       }
-      const tile = e.target.closest(".opb-tile");
-      if (tile && !e.target.closest("a")) open(tile);
     });
-    board.addEventListener("keydown", e => {
-      const tile = e.target.closest?.(".opb-tile");
-      if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile); }
-    });
+    openOpTilesInNewTab(board);
     host.textContent = "";
     const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
       ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
@@ -608,6 +627,8 @@
 
   // ---- The root page: the hero, then the stats -------------------------------
   async function showFinder() {
+    // The dashboard's markup, which the bundle wires up at load (the showcase's OP tiles load it).
+    const dashboard = document.getElementById("main-content")?.innerHTML || "";
     showFallback("");
     const main = document.getElementById("main-content");
     if (!main) return;
@@ -626,7 +647,7 @@
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
     if (players && players.length) {
-      await showShowcase(main);
+      await showShowcase(main, dashboard);
       await showSiteStats(main);
       showRecentUploads(main, players);
     }
@@ -671,7 +692,7 @@
       .slice(0, RECENT_LIMIT);
     if (!recent.length) return;
     main.append(el("section", { className: "site-list recent-uploads" }, [
-      el("h3", { textContent: "Recent uploads" }),
+      el("h2", { textContent: "Recent uploads" }),
       el("p", { className: "site-note", textContent: "Most recent first." }),
       el("ul", {}, recent.map(p => el("li", {}, [
         el("a", { href: `/u/${p.slug}` }, [
@@ -689,17 +710,19 @@
   // top 30 per figure tab and all matches for the other tabs, 10 to a page. A tab with no runs
   // in any mode is left out. A row leads with its character's head and
   // colour (from /catalog.json, as the stats below use) and ends with the deck's synergy names
-  // (r.syn; a row from an older file has none).
+  // (r.syn; a row from an older file has none). Above the tabs, the newest OP runs as the OP
+  // runs page's tiles (users/_op-runs.json.gz), in the modes that page opens on; the file's "op"
+  // tab is that page's job now, so it isn't drawn.
   const SHOWCASE_PAGE = 10;  // rows per view; a tab with more gets Prev / Next
+  const SHOWCASE_OP_TILES = 3;  // featured OP runs
   const SHOWCASE_TABS = [
-    ["op", "OP runs", null],
     ["boss_no_damage", "Flawless final boss", null, "The player shown took 0 damage in the final boss fight."],
     ["held", "Peak Block in a turn", n => `${n} Block`],
     ["hit", "Biggest hit in a turn", n => `${n} damage`],
     ["deck", "Most cards in a deck", n => `${n} cards`],
   ];
 
-  async function showShowcase(main) {
+  async function showShowcase(main, dashboard) {
     let data;
     try {
       const resp = await fetch("/users/_showcase.json.gz", { cache: "no-cache" });
@@ -719,22 +742,39 @@
     if (!tabs.length) return;
     const modeLabels = { all: "All runs", solo: "Solo", multiplayer: "Multiplayer" };
     let selectedMode = "all";
-    const modeFilter = el("div", { className: "showcase-mode-filter", hidden: !data.modes, role: "group" }, [
-      el("span", { textContent: "Mode" }),
-    ]);
-    modeFilter.setAttribute("aria-label", "Mode");
-    for (const [value, textContent] of Object.entries(modeLabels)) {
-      const button = el("button", { type: "button", value, textContent });
-      button.setAttribute("aria-pressed", String(value === selectedMode));
-      button.addEventListener("click", () => {
-        if (value === selectedMode) return;
-        selectedMode = value;
-        modeFilter.querySelectorAll("button").forEach(choice =>
-          choice.setAttribute("aria-pressed", String(choice === button)));
-        select(current);
+    // The same segmented buttons as the Players and OP runs pages' filters.
+    const modeSeg = segmented(Object.entries(modeLabels).map(([value, label]) => [value, [label]]), selectedMode, value => {
+      if (value === selectedMode) return;
+      selectedMode = value;
+      modeSeg.mark(value);
+      paintFeatured();
+      select(current);
+    });
+    modeSeg.group.setAttribute("aria-label", "Mode");
+    const modeFilter = el("div", { className: "showcase-mode-filter", hidden: !data.modes }, [modeSeg.group]);
+
+    // The featured OP runs: drawn once the bundle has loaded, and again on a mode change.
+    const featured = el("div", { className: "showcase-op", hidden: true });
+    let opRuns = null;
+    const paintFeatured = () => {
+      if (!opRuns) return;
+      const shown = opRuns.filter(r => OP_DEFAULT_MODES.includes(opModeOf(r))
+          && (selectedMode === "all" || r.mp === (selectedMode === "multiplayer")))
+        .sort((a, b) => b.ts - a.ts).slice(0, SHOWCASE_OP_TILES);
+      featured.hidden = !shown.length;
+      const players = { solo: "?players=solo", multiplayer: "?players=multi" }[selectedMode] || "";
+      featured.innerHTML = `<div class="opb-grid">${shown.map(opBoardTileHtml).join("")}</div>`;
+      featured.append(el("a", { className: "showcase-op-all", href: `/op-runs${players}`, target: "_blank", rel: "noopener",
+                                textContent: "See all OP runs →" }));
+    };
+    openOpTilesInNewTab(featured);
+    fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+      .then(async doc => {
+        const rows = (doc && doc.runs) || [];
+        if (!rows.length) return;
+        opRuns = await loadOpBoardRuns(catalog, rows, dashboard);
+        paintFeatured();
       });
-      modeFilter.append(button);
-    }
     const tablist = el("div", { className: "showcase-tabs", role: "tablist" });
     const head = el("tr", {});
     const body = el("tbody", {});
@@ -799,9 +839,9 @@
       tablist.append(button);
     }
     main.append(el("section", { className: "site-list showcase" }, [
-      el("h3", { textContent: "Runs worth a look" }),
+      el("h2", { textContent: "Runs worth a look" }),
       el("p", { className: "site-note", textContent: "Wins from the last 30 days." }),
-      modeFilter, tablist, categoryNote, panel, empty, pager,
+      modeFilter, featured, tablist, categoryNote, panel, empty, pager,
     ]));
     select(tabs[0][0]);
   }
