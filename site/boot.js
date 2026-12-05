@@ -1037,6 +1037,18 @@
     if (entry && entry.updated) bits.push(`updated ${whenLabel(entry.updated, true)}`);
     document.getElementById("player-meta").textContent = bits.join(" · ");
     head.hidden = false;
+    joinPageTabs();
+  }
+
+  // One bar on a profile: the page tabs (Overview, Runs, ...) move into the site nav after the browse
+  // links, so the site's pages and this profile's pages read as one menu (players.css .site-nav.has-tabs).
+  function joinPageTabs() {
+    const nav = document.querySelector(".site-nav");
+    const tabs = document.querySelector(".page-tabs");
+    if (!nav || !tabs || nav.contains(tabs)) return;
+    nav.querySelector(".site-browse").after(tabs);
+    nav.classList.add("has-tabs");
+    if (typeof syncFilterBarOffset === "function") syncFilterBarOffset();
   }
 
   function showError() {
