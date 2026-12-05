@@ -1034,6 +1034,7 @@ def _act_maps(data: dict) -> list[dict]:
 _HELP_CARD = re.compile(r"CARD\.[A-Z0-9_]{1,60}")
 HELP_SKIP = "SKIP"
 MAX_HELP = 300
+MAX_HELP_RULES = 40  # longest "rules" kept: "advice.<10 hex>.json" is 21, "built-in:<rev>" is shorter
 MAX_HELP_OPTIONS = 12
 
 
@@ -1123,7 +1124,10 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     warned about further on. A card entry's optional "call" is the pick model's
     one suggestion on that screen: "model" its `built`, "pick" -1 for Skip or the
     index into "options", "bars" 1-3, "conf" its confidence, "take" the chance of
-    taking each option and "skip" the chance of skipping.
+    taking each option and "skip" the chance of skipping. An entry's optional
+    "rules" (string, at most MAX_HELP_RULES characters) names the advice file the
+    mod's marks came from ("advice.<hash>.json", or "built-in:<rev>"); kept as
+    "rules", dropped when it is not a string. It is not shown on the site.
 
     Anything that isn't this shape is dropped; this never raises. Each entry
     comes back with the marks and picks as sent (so "followed" can be recounted
@@ -1178,6 +1182,9 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         raw = e.get("options") if isinstance(e.get("options"), list) else []
         kind = e["kind"]
         entry = {"kind": kind, "floor": floor}
+        rules = e.get("rules")  # which advice file the mod used: its name, or "built-in:<rev>"
+        if isinstance(rules, str) and rules:
+            entry["rules"] = rules[:MAX_HELP_RULES]
         if kind == "map":
             act = e.get("act")
             if not _help_int(act, 0, 40):
