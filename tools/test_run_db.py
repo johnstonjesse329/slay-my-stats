@@ -165,6 +165,37 @@ class Build(unittest.TestCase):
                              [(113001,), (None,)])
             con.close()
 
+    def test_jobs_tables_and_deck_view(self):
+        import duckdb
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [run_one()]}, fh)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"},
+                                                        "CARD.A": {"title": "A", "type": "Attack", "rarity": "Common"}}))
+            (tmp / "jobs").mkdir()
+            (tmp / "jobs" / "card_jobs.json").write_text(json.dumps({
+                S: {"jobs": ["damage"], "evidence": {"damage": "Strike.cs:1"}},
+                "CARD.A": {"jobs": ["damage-all", "makes:Strength"], "evidence": {}}}))
+            (tmp / "jobs" / "relic_jobs.json").write_text(json.dumps({"RELIC.X": {"jobs": ["energy"]}}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "jobs": str(tmp / "jobs"), "db": str(db)}))
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select card, kind, target, evidence from card_jobs order by card, job").fetchall(),
+                             [("CARD.A", "damage-all", None, None), ("CARD.A", "makes", "Strength", None),
+                              (S, "damage", None, "Strike.cs:1")])
+            self.assertEqual(con.execute("select count(*) from relic_jobs").fetchone()[0], 1)
+            # A Basic damage card is not single-target damage; the all-enemy card counts once per copy.
+            deck = con.execute("select size, basics, damage_all, single_target from deck_jobs_at_fight "
+                               "order by floor desc limit 1").fetchone()
+            want = con.execute("select sum(copies), sum(case when card = ? then copies else 0 end), "
+                               "sum(case when card = 'CARD.A' then copies else 0 end) from deck_at_fight "
+                               "where floor = (select max(floor) from deck_at_fight)", [S]).fetchone()
+            self.assertEqual(deck, (want[0], want[1], want[2], 0))
+            con.close()
+
 
 if __name__ == "__main__":
     unittest.main()
