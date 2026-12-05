@@ -183,6 +183,7 @@ paths:
 ├── potion_data.json         potion metadata
 ├── card_variants.json       what a card's saved per-instance state makes it (e.g. Mad Science's roll)
 ├── enchantments_data.json   enchantment titles and per-amount text
+├── mod_advice.json          the mod's card-suggestion data, published by mod_pack.py as `mod/v1/advice.<hash>.json` (checked by infra/tests/test_mod_pack.py)
 ├── power_data.json          what each power does, for the offline deck-strength formula (also feeds the run page's "Synergies" via build_site.py's build_synergy)
 ├── deck_strength.json       every card's and relic's numbers, for the offline tools; the site doesn't read it
 ├── fight_demand.json        each encounter's HP and what winning runs did on it (averages, and the best tenth), per ascension tier, and the quarters of winning acts, for the Runs page's Keeping Up section
@@ -329,6 +330,7 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 | `mod/v1/pack.json.gz` | yes, at `/mod/` | the mod's daily stats snapshot: fight lines, card and relic win and pick totals and event choice totals; kept an hour |
 | `cache/pick-models/<built>.json.gz` | no | a private copy of each published pick model, so a suggestion the mod recorded (with that `built`) can be re-scored with the exact model |
 | `mod/v1/synergy.<hash>.json` | yes, at `/mod/` | the synergy tables the snapshot names; named by content, kept a year |
+| `mod/v1/advice.<hash>.json` | yes, at `/mod/` | the mod's card-suggestion data the snapshot names (`mod_advice.json` at the repo root); named by content, kept a year, never deleted |
 | `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP, Hype and Mid runs' card rewards; kept an hour |
 | `cache/pick-screens.json.gz` | no | those runs' reward screens (deck, offer, what was taken), handed from the benchmark to the pick model Lambda |
 | `ids/<steamid>.json.gz` | no | `{"slug"}`, so an upload finds its profile |
@@ -1000,7 +1002,7 @@ for the Overview's "Run readings by character" chart.
 It keeps a private cache of each upload's parsed fights (`cache/benchmark-uploads.json.gz`, not served by the site), so a night's run only reads the uploads it hasn't seen.
 The cache rebuilds itself after a change to the parsing code.
 The same refresh publishes `users/_op-runs.json.gz`, every OP win of every published profile with what its tile shows (character, ascension, final deck and relics, turn records, kept per upload in the same cache), which the OP runs page (`/op-runs`, `site/pages/op-runs.html`) draws with the profile OP board's tiles (`js/op-board.js`).
-The same refresh publishes the mod's snapshot under `mod/v1/` (`mod_pack.py`).
+The same refresh publishes the mod's snapshot under `mod/v1/` (`mod_pack.py`), with the synergy file and the advice file it names. A changed `mod_advice.json` rides in the Lambda bundle at deploy and is published by the next refresh (or `{"only":"mod_pack"}`).
 It also hands the card-reward screens of won runs rated OP, Hype or Mid (solo, standard, on each character's current
 card balance, `pick_screens.py`) to the pick model Lambda (`infra/lambda/pick_model/train.py`, with scikit-learn in a
 layer), which trains the model and publishes `mod/v1/picks.json.gz` with each character's accuracy on held-out runs, plus the confidence tiers

@@ -607,6 +607,21 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
             self.assertNotIn("followedCall", entry, b)
             self.assertEqual(entry["taken"], ["CARD.A"])
 
+    def test_help_rules_is_kept_capped_and_optional(self):
+        base = {"kind": "card", "floor": 1, "options": ["CARD.A"]}
+        plain, = self.helped([base])
+        self.assertNotIn("rules", plain)  # no field: parses as before
+        for rules in ("advice.0a1b2c3d4e.json", "built-in:7"):
+            entry, = self.helped([dict(base, rules=rules)])
+            self.assertEqual(entry, dict(plain, rules=rules))
+        entry, = self.helped([dict(base, rules="x" * 500)])
+        self.assertEqual(entry["rules"], "x" * handler.run.MAX_HELP_RULES)
+        for rules in (7, True, None, ["a"], {"a": 1}, ""):
+            entry, = self.helped([dict(base, rules=rules)])
+            self.assertEqual(entry, plain, rules)
+        mapped, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2]], "rules": "built-in:1"}])
+        self.assertEqual(mapped["rules"], "built-in:1")
+
     def test_help_each_kind_is_parsed(self):
         got = self.helped([
             {"kind": "card", "floor": 1, "options": ["CARD.A"], "taken": ["CARD.A"]},

@@ -7,7 +7,7 @@
 reads the totals from users/_stats.json.gz; this counts them from the published profiles.
 
 --gamma publishes mod/v1/ in gamma's bucket from gamma's totals and fight lines, since
-gamma has no benchmark Lambda. Needs AWS credentials (`aws login`). It never writes to prod.
+gamma has no benchmark Lambda. Both write the advice file (mod_advice.json) beside the pack. Needs AWS credentials (`aws login`). It never writes to prod.
 """
 import gzip
 import json
@@ -63,7 +63,8 @@ def publish_gamma(store=None):
     acts = store.get(handler.ACTS_KEY)
     with tempfile.TemporaryDirectory() as folder:
         static = game_data(Path(folder))
-    mod_pack.publish(store, benchmark, stats, time.time(), static, handler._unpack(acts[0]) if acts else None)
+    mod_pack.publish(store, benchmark, stats, time.time(), static, handler._unpack(acts[0]) if acts else None,
+                     mod_pack.advice_data(ROOT / "mod_advice.json"))
 
 
 def main(data: Path, out: Path):
@@ -74,10 +75,13 @@ def main(data: Path, out: Path):
     acts = handler.split_acts(stats)
     benchmark = read(data / "users" / "_fight-demand.json.gz")
     out.mkdir(parents=True, exist_ok=True)
-    pack, name, body = mod_pack.build(benchmark, stats, game_data(out), time.time(), acts)
+    pack, name, body, advice_name, advice_body = mod_pack.build(
+        benchmark, stats, game_data(out), time.time(), acts, mod_pack.advice_data(ROOT / "mod_advice.json"))
     packed = mod_pack.encode(pack)
     (out / "pack.json.gz").write_bytes(packed)
     (out / name).write_bytes(body)
+    if advice_name:
+        (out / advice_name).write_bytes(advice_body)
 
     def kb(value):
         return f"{len(mod_pack.encode(value)) / 1024:.0f} KB"
