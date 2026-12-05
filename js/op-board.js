@@ -114,9 +114,8 @@ function opBoardCardHtml(c) {
 function opBoardRelicHtml(r) {
   const src = relicImgSrc(r.id);
   if (!src) return "";
-  const tip = buildRelicTooltip(r.id);
   const name = relicInfo(r.id)?.title || fmtRelicLabel(r.id);
-  return `<span class="opb-relic" tabindex="0"${tip ? ` data-tip="${opBoardAttr(tip)}"` : ""}><img loading="lazy" src="${src}" alt="${opBoardAttr(name)}"></span>`;
+  return `<span class="opb-relic" tabindex="0" ${relicTipAttrs(opBoardAttr(r.id))}><img loading="lazy" src="${thumbSrc(src)}" alt="${opBoardAttr(name)}"></span>`;
 }
 
 function opBoardTileHtml(run) {
