@@ -400,6 +400,11 @@
 .roster-controls .finder-input { flex: 1 1 14rem; max-width: 24rem; width: auto; }
 .roster-sort { padding: 0.35rem 0.6rem; background: var(--panel); color: var(--text); border: 1px solid var(--panel-border); border-radius: 6px; font: inherit; font-size: var(--fs-sm); }
 .roster-controls { align-items: center; }
+/* The search, filters and sort follow the scroll on Players and OP runs, as the filter bar does on
+   a profile. The row covers the section's side padding so tiles don't show beside it as they pass. On a
+   phone the row wraps to three lines, so there it scrolls away with the page. */
+.roster-controls { position: sticky; top: 0; z-index: 220; margin-inline: -1.5rem; padding: 0.5rem 1.5rem; margin-top: -0.5rem; margin-bottom: 0.25rem; background: var(--panel); }
+@media (max-width: 700px), (max-height: 599px) { .roster-controls { position: static; } }
 .roster-seg { display: inline-flex; border: 1px solid var(--panel-border); border-radius: 6px; overflow: hidden; }
 .roster-seg-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; padding: 0.3rem 0.7rem; background: var(--panel); color: var(--text-dim); border: 0; font: inherit; font-size: var(--fs-sm); white-space: nowrap; cursor: pointer; }
 .roster-seg-btn + .roster-seg-btn { border-left: 1px solid var(--hairline); }
