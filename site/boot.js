@@ -316,13 +316,20 @@
     return out;
   }
 
-  // OP wins per player, or null if the file isn't there.
+  // The modes the OP runs page shows, and the Players OP tile counts, unless another mode is
+  // picked there: the same two a profile opens on (js/update.js).
+  const OP_DEFAULT_MODES = ["standard", "dread"];
+  const opModeOf = r => r.mode || "standard";
+
+  // OP wins per player in those modes, or null if the file isn't there.
   async function loadOpCounts() {
     try {
       const resp = await fetch("/users/_op-runs.json.gz", { cache: "no-cache" });
       if (!resp.ok) return null;
       const counts = {};
-      for (const r of (await resp.json()).runs || []) counts[r.slug] = (counts[r.slug] || 0) + 1;
+      for (const r of (await resp.json()).runs || []) {
+        if (OP_DEFAULT_MODES.includes(opModeOf(r))) counts[r.slug] = (counts[r.slug] || 0) + 1;
+      }
       return counts;
     } catch (e) {
       return null;
@@ -526,6 +533,11 @@
         [el("img", { src: (charIcons[c] || {}).icon || "", alt: "" })], charName(c)]),
     ], char, v => { char = v; state.page = 0; render(); });
     charSeg.group.classList.add("roster-chars");
+    // Daily, Blitz and Custom runs stay out unless picked from the mode menu (?mode=daily). It
+    // lists only the modes the file holds, under the names the profile's mode filter uses.
+    const otherModes = ["daily", "blitz", "custom"].filter(m => runs.some(r => r.mode === m));
+    let mode = otherModes.includes(query.get("mode")) ? query.get("mode") : "standard";
+    const inMode = r => (mode === "standard" ? OP_DEFAULT_MODES.includes(opModeOf(r)) : r.mode === mode);
 
     const state = { char: "all", sort: "newest", page: 0, runs: [] };
     const board = el("div", { className: "chart-box" });
@@ -535,7 +547,7 @@
       const q = fold(input.value.trim());
       const qSlug = q.replace(/[^a-z0-9]/g, "");
       const key = char === "any" ? "" : char.toUpperCase();
-      const named = runs.filter(r => selected ? r.player.slug === selected
+      const named = runs.filter(inMode).filter(r => selected ? r.player.slug === selected
         : !q || fold(r.player.name).includes(q) || (qSlug && r.player.slug.includes(qSlug)));
       state.runs = named.filter(r => !key || r.char === key);
       const phone = window.matchMedia("(max-width: 700px)").matches;
@@ -550,6 +562,7 @@
       const next = new URLSearchParams(location.search);
       slugs.size === 1 ? next.set("player", [...slugs][0]) : next.delete("player");
       char === "any" ? next.delete("char") : next.set("char", char);
+      mode === "standard" ? next.delete("mode") : next.set("mode", mode);
       const qs = next.toString();
       history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
     };
@@ -574,7 +587,10 @@
       if (tile && e.target === tile && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(tile); }
     });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, sortHost]), board, none);
+    const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
+      ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
+    modeHost.addEventListener("change", () => { mode = modeHost.firstElementChild.value; state.page = 0; render(); });
+    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, modeHost, sortHost]), board, none);
     render();
   }
 
