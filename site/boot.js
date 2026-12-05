@@ -625,7 +625,7 @@
     render();
   }
 
-  // ---- The root page: the hero, the stats, then the showcase -------------------------------
+  // ---- The root page: hero, recent uploads, stat tiles, showcase, stat charts ----------------
   async function showFinder() {
     // The dashboard's markup, which the bundle wires up at load (the showcase's OP tiles load it).
     const dashboard = document.getElementById("main-content")?.innerHTML || "";
@@ -647,9 +647,10 @@
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
     if (players && players.length) {
-      await showSiteStats(main);
-      await showShowcase(main, dashboard);
       showRecentUploads(main, players);
+      const charts = await showSiteStats(main);
+      await showShowcase(main, dashboard);
+      if (charts) main.append(charts);
     }
   }
 
@@ -1035,6 +1036,9 @@
     main.append(el("section", { className: "site-stats" }, [
       el("h2", { textContent: "Across all players" }),
       el("div", { className: "cards site-cards" }, cards),
+    ]));
+    // The charts go under the showcase, so the caller appends them after it.
+    return el("section", { className: "site-stats" }, [
       el("div", { className: "site-lists" }, [
         el("section", { className: "site-list site-chars" }, [
           el("h3", { textContent: "Win rate by character" }),
@@ -1054,7 +1058,7 @@
           modeRows(ranked(pooled(solo.relics, multi.relics)), relicName, relicIcon, buildRelicTooltip,
             { solo: solo.relics || {}, multi: multi.relics || {} }), 100),
       ]),
-    ]));
+    ]);
   }
 
   function showNoProfile() {
