@@ -154,8 +154,8 @@ function customTagHtml(run, focusable = false) {
 }
 
 // The other modes with rules of their own get a tag too: Daily and Blitz plainly, Dread (the
-// game's pinnacle, past A10) in its own colours so an attempt stands out. The run header and
-// each row of the run list show it.
+// game's pinnacle, past A10) in its own colours so an attempt stands out. The run header shows
+// it; the run list leaves it out, to keep its columns narrow.
 function modeTagHtml(run) {
   if (run.mode === "daily") return `<span class="run-mode-tag">Daily</span>`;
   if (run.mode === "blitz") return `<span class="run-mode-tag">Blitz</span>`;
@@ -527,7 +527,7 @@ function renderDetailRunList(pageStep = 0) {
     const partyLabel = run.mp ? (party.length ? `Party: ${(named || party.map(char => ({ char }))).map(p => (p.label || fmtCharName(p.char)) + (p.name ? ` (${p.name})` : "")).join(", ")}` : "Multiplayer") : `Solo: ${fmtCharName(run.char)}`;
     const partyHtml = party.length ? party.slice(0, 4).map(c => charIconHtml(c)).join("") : (run.mp ? "Multi" : "Solo");
     return `<div class="detail-run-item${active ? " active" : ""}" data-ts="${run.ts}" tabindex="0">
-      <span class="detail-run-char">${charLabelHtml(run.char)}<span class="detail-run-extras">${seedTryHtml(run)}${modeTagHtml(run)}${customTagHtml(run)}</span></span>
+      <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}</span>
       <span class="detail-run-asc" style="color:var(--text-dim)">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>
       <span class="detail-run-players" title="${escapeHtml(partyLabel)}" aria-label="${escapeHtml(partyLabel)}">${partyHtml}</span>
       <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.loss}">${won ? "W" : "L"}</span>
