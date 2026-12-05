@@ -4,12 +4,25 @@
 // The filter bar clears the sticky page tabs. Other sticky controls clear
 // the height of the tabs and, when it is sticky, the filter bar.
 
+// On a profile the tabs sit inside the site nav (boot.js joinPageTabs), and the nav is what sticks.
+function stickyTabsBar() {
+  const tabs = document.querySelector(".page-tabs");
+  return (tabs && tabs.closest(".site-nav")) || tabs;
+}
+
 function syncFilterBarOffset() {
   const bar = document.getElementById("shared-filter-bar");
   if (!bar) return;
-  const tabs = document.querySelector(".page-tabs");
+  const tabs = stickyTabsBar();
+  // On narrow screens the nav is rows (players.css grid) and only its tabs row stays on screen: the
+  // nav sticks at minus the height of the rows above the tabs, so those scroll away.
+  let lift = 0;
+  if (tabs && tabs.classList.contains("site-nav") && getComputedStyle(tabs).display === "grid") {
+    lift = Math.floor(tabs.querySelector(".page-tabs").offsetTop);
+  }
+  if (tabs && tabs.classList.contains("site-nav")) tabs.style.top = `${-lift}px`;
   const tabsHeight = tabs && getComputedStyle(tabs).position === "sticky"
-    ? Math.ceil(tabs.getBoundingClientRect().height) : 0;
+    ? Math.ceil(tabs.getBoundingClientRect().height) - lift : 0;
   const barHeight = getComputedStyle(bar).position === "sticky"
     ? Math.ceil(bar.getBoundingClientRect().height) : 0;
   document.documentElement.style.setProperty("--page-tabs-h", `${tabsHeight}px`);
@@ -22,7 +35,7 @@ function syncFilterBarOffset() {
   if (typeof ResizeObserver === "function") {
     const ro = new ResizeObserver(syncFilterBarOffset);
     ro.observe(bar);
-    const tabs = document.querySelector(".page-tabs");
+    const tabs = stickyTabsBar();
     if (tabs) ro.observe(tabs);
   }
   window.addEventListener("resize", syncFilterBarOffset);
