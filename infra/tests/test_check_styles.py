@@ -33,7 +33,8 @@ class T(unittest.TestCase):
         self.assertIn("unknown token", cs.judge("var(--fs-xxl)", narrow=False))
         self.assertIn("below the floor", cs.judge("12px", narrow=True))
         self.assertIn("below the floor", cs.judge("0.7rem", narrow=False))
-        self.assertIsNone(cs.judge("0.85rem", narrow=True))   # 13.6px in a phone block
+        self.assertIsNone(cs.judge("0.9rem", narrow=True))    # 14.4px in a phone block
+        self.assertIn("below the floor", cs.judge("0.85rem", narrow=True))  # 13.6px
         self.assertIsNone(cs.judge("1.1em", narrow=True))
         self.assertIsNotNone(cs.judge("0.9em", narrow=True))  # can't prove it clears the floor
 
@@ -50,7 +51,7 @@ class T(unittest.TestCase):
         css = """/* font-size: 9px in a comment is ignored */
 .a { color: red; font-size: 0.9rem; }
 .b { font-size: var(--fs-md); }
-@media (max-width: 700px) { .c { font-size: 0.85rem; } .d { font-size: 11px; } }
+@media (max-width: 700px) { .c { font-size: 0.9rem; } .d { font-size: 11px; } }
 @media (min-width: 1000px) { .e { font: 600 1.1rem/1.2 serif; } }
 .f { font: inherit; }
 """

@@ -62,8 +62,8 @@ from the type scale in `dashboard.css` `:root`:
 
 | Token | Size | For |
 |---|---|---|
-| `--fs-xs` | 13px | tags, counts, uppercase labels, phone table headers. The floor: no text is smaller, phone blocks included. |
-| `--fs-sm` | 14px | secondary text, descriptions, nav links, buttons and pills |
+| `--fs-xs` | 14px | tags, counts, uppercase labels, phone table headers. The floor: no text is smaller, phone blocks included. |
+| `--fs-sm` | 15px | secondary text, descriptions, nav links, buttons and pills |
 | `--fs-md` | 16px | names, primary text, small headings (h2, h3), a number inside a tile or a header row |
 | `--fs-lg` | 24px | headline numbers (the Overview cards), page titles |
 | `--fs-xl` | 32px | the biggest numbers (run records), a player's name on their page |
@@ -71,7 +71,7 @@ from the type scale in `dashboard.css` `:root`:
 - Outside a phone/narrow block, every `font-size` is `var(--fs-*)`. A phone/narrow
   block is an `@media` that caps the width at 900px or less (or the height at
   600px, landscape phones) or any `@container (max-width: ...)`. Inside one a raw
-  size is fine if it is at least 13px.
+  size is fine if it is at least 14px.
 - `python tools/check_styles.py` enforces both rules over `dashboard.css`,
   `site/*.css` and inline `font-size` in `js/`, `site/*.js` and `run.py`. The
   pre-commit hook runs it when any of those are in a commit. A real exception (a
