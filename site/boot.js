@@ -389,7 +389,8 @@
         ]);
         return cell;
       });
-      const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}` });
+      // Card links open in a new tab, so the roster (search, sort, scroll) stays where it was.
+      const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}`, target: "_blank", rel: "noopener" });
       op.innerHTML = `<span class="rs-big">${opBars()}<b>${e.op === null ? "–" : e.op}</b></span><span class="rs-label">OP runs</span>`;
       const wins = el("div", { className: "rs-tile" });
       wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">All wins</span>`;
@@ -398,7 +399,7 @@
       const dw = el("div", { className: "rs-tile" });
       dw.innerHTML = `<span class="rs-big"><b>${e.dreadWins}</b></span><span class="rs-label">Dread wins</span>`;
       return el("div", { className: "roster-card" }, [
-        el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, textContent: e.name })]),
+        el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, target: "_blank", rel: "noopener", textContent: e.name })]),
         el("div", { className: "rs-strip" }, cells),
         el("div", { className: "rs-tiles" }, [wins, a10, dw, op]),
       ]);
@@ -538,6 +539,14 @@
     const otherModes = ["daily", "blitz", "custom"].filter(m => runs.some(r => r.mode === m));
     let mode = otherModes.includes(query.get("mode")) ? query.get("mode") : "standard";
     const inMode = r => (mode === "standard" ? OP_DEFAULT_MODES.includes(opModeOf(r)) : r.mode === mode);
+    // Solo or multiplayer runs (?players=solo), the profile filter's All / Solo / Multi. Shown
+    // once the file holds a multiplayer run.
+    const hasMulti = runs.some(r => r.mp);
+    let party = hasMulti && ["solo", "multi"].includes(query.get("players")) ? query.get("players") : "all";
+    const inParty = r => party === "all" || (party === "multi") === r.mp;
+    const partySeg = segmented([["all", ["All"]], ["solo", ["Solo"]], ["multi", ["Multi"]]],
+      party, v => { party = v; state.page = 0; render(); });
+    partySeg.group.setAttribute("aria-label", "Players");
 
     const state = { char: "all", sort: "newest", page: 0, runs: [] };
     const board = el("div", { className: "chart-box" });
@@ -547,7 +556,7 @@
       const q = fold(input.value.trim());
       const qSlug = q.replace(/[^a-z0-9]/g, "");
       const key = char === "any" ? "" : char.toUpperCase();
-      const named = runs.filter(inMode).filter(r => selected ? r.player.slug === selected
+      const named = runs.filter(inMode).filter(inParty).filter(r => selected ? r.player.slug === selected
         : !q || fold(r.player.name).includes(q) || (qSlug && r.player.slug.includes(qSlug)));
       state.runs = named.filter(r => !key || r.char === key);
       const phone = window.matchMedia("(max-width: 700px)").matches;
@@ -557,12 +566,14 @@
       board.hidden = !html;
       none.hidden = !!html;
       charSeg.mark(char);
+      partySeg.mark(party);
       // One player named is kept in the address (?player=<slug>), the character too (?char=fool).
       const slugs = new Set(named.map(r => r.player.slug));
       const next = new URLSearchParams(location.search);
       slugs.size === 1 ? next.set("player", [...slugs][0]) : next.delete("player");
       char === "any" ? next.delete("char") : next.set("char", char);
       mode === "standard" ? next.delete("mode") : next.set("mode", mode);
+      party === "all" ? next.delete("players") : next.set("players", party);
       const qs = next.toString();
       history.replaceState(null, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
     };
@@ -590,7 +601,7 @@
     const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
       ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
     modeHost.addEventListener("change", () => { mode = modeHost.firstElementChild.value; state.page = 0; render(); });
-    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, modeHost, sortHost]), board, none);
+    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost, sortHost]), board, none);
     render();
   }
 
