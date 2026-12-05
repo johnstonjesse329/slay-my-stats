@@ -69,6 +69,18 @@ Tables (all keyed by run_id; idx is list order, 0-based):
   cards            card_data.json reference: name, pool (character / colour), type, rarity,
                    energy, costs_x, description, damage, block, hit_count, cards_drawn,
                    energy_gain, vars (JSON) and the upgraded energy / damage / block
+  card_jobs        what each card does, read from the game's decompiled code (local_data/
+                   sim_learn/card_jobs.json, written by card_jobs.py, not yet in this repo):
+                   card, job, kind, target, evidence. job is the full tag ('damage',
+                   'damage-all', 'block', 'draw', 'energy', 'scaling', 'makes:Strength',
+                   'pays-off:Discard', ...); kind / target split it at ':'; evidence is the
+                   source file:line it came from. One row per job; a card with none has no rows.
+  relic_jobs       the same for relics (relic_jobs.json): relic, job, kind, target, evidence.
+  deck_jobs_at_fight view: per run_id, floor, the deck going into that fight counted by job,
+                   copies included: size, basics (Basic rarity), damage_all, single_target (damage
+                   but not damage-all, Basic excluded), block (block or damage-reduction, Basic
+                   excluded), draw, energy, scaling, powers. Counts only what card_jobs knows, so
+                   poison to all, Shiv spread and orbs are not damage_all.
   tel_*            the telemetry tables copied unchanged (tel_runs, tel_fights, tel_turns,
                    tel_plays, tel_draws, tel_deck_at_fight, tel_card_play_rate);
                    runs.tel_run_key = tel_runs.run_key. Linked like the telemetry builder:
@@ -142,6 +154,7 @@ DEFAULT_CARDS = REPO / "card_data.json"
 DEFAULT_TEL = Path(r"E:\GitHub repos\smst-wt-deck-diagnostics\local_data\deck_diagnostics\telemetry.duckdb")
 DEFAULT_DB = REPO / "local_data" / "run_db" / "runs.duckdb"
 DEFAULT_NOTES = REPO / "local_data" / "patch_notes" / "steam_news.json"
+DEFAULT_JOBS = REPO / "local_data" / "sim_learn"
 NOTES_URL = ("https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=2868840&count=500&maxlength=0"
              "&feeds=steam_community_announcements")
 NOTE_KINDS = ("card", "relic", "potion", "event", "power", "encounter", "enchantment", "tarot")
@@ -439,6 +452,59 @@ def card_rows(path):
     return rows
 
 
+def job_rows(path, key):
+    """(id, job, kind, target, evidence) rows from a card_jobs.json / relic_jobs.json file."""
+    rows = []
+    for item, v in json.load(open(path, encoding="utf-8")).items():
+        ev = v.get("evidence") or {}
+        for job in v.get("jobs") or []:
+            kind, _, target = job.partition(":")
+            rows.append((item, job, kind, target or None, ev.get(job)))
+    return rows
+
+
+DECK_JOBS_VIEW = """CREATE VIEW deck_jobs_at_fight AS
+    WITH j AS (SELECT card, bool_or(job = 'damage-all') aoe, bool_or(job = 'damage') dmg,
+                      bool_or(job IN ('block', 'damage-reduction')) blk, bool_or(job = 'draw') drw,
+                      bool_or(job = 'energy') nrg, bool_or(job = 'scaling') scl
+               FROM card_jobs GROUP BY card)
+    SELECT d.run_id, d.floor, sum(d.copies) size,
+           sum(CASE WHEN c.rarity = 'Basic' THEN d.copies ELSE 0 END) basics,
+           sum(CASE WHEN j.aoe THEN d.copies ELSE 0 END) damage_all,
+           sum(CASE WHEN j.dmg AND NOT j.aoe AND coalesce(c.rarity, '') <> 'Basic' THEN d.copies ELSE 0 END) single_target,
+           sum(CASE WHEN j.blk AND coalesce(c.rarity, '') <> 'Basic' THEN d.copies ELSE 0 END) block,
+           sum(CASE WHEN j.drw THEN d.copies ELSE 0 END) draw,
+           sum(CASE WHEN j.nrg THEN d.copies ELSE 0 END) energy,
+           sum(CASE WHEN j.scl THEN d.copies ELSE 0 END) scaling,
+           sum(CASE WHEN c.type = 'Power' THEN d.copies ELSE 0 END) powers
+    FROM deck_at_fight d LEFT JOIN j USING (card) LEFT JOIN cards c USING (card)
+    GROUP BY d.run_id, d.floor"""
+
+
+def load_jobs(con, folder):
+    """card_jobs / relic_jobs tables and the deck_jobs_at_fight view; empty tables when the files are missing."""
+    for t, key in (("card_jobs", "card"), ("relic_jobs", "relic")):
+        con.execute(f"CREATE TABLE {t} ({key} VARCHAR, job VARCHAR, kind VARCHAR, target VARCHAR, evidence VARCHAR)")
+    con.execute(DECK_JOBS_VIEW)
+    folder = Path(folder) if folder and str(folder).lower() != "none" else None
+    if not folder:
+        return "jobs skipped"
+    found = []
+    for t, key in (("card_jobs", "card"), ("relic_jobs", "relic")):
+        f = folder / f"{t}.json"
+        if f.exists():
+            rows = job_rows(f, key)
+            if rows:
+                con.executemany(f"INSERT INTO {t} VALUES (?, ?, ?, ?, ?)", rows)
+            stamp = datetime.datetime.fromtimestamp(f.stat().st_mtime, datetime.timezone.utc)
+            found.append(f"{f.name} {stamp:%Y-%m-%d}")
+    if not found:
+        note = f"jobs skipped: no card_jobs.json / relic_jobs.json in {folder}"
+        print("WARNING:", note, file=sys.stderr)
+        return note
+    return f"{folder}: " + ", ".join(found)
+
+
 def pseudonym(value):
     return hashlib.sha256(value.encode()).hexdigest()[:12]
 
@@ -604,12 +670,13 @@ def build(args):
     else:
         tel_note = f"telemetry skipped: {tel} not found" if tel else "telemetry skipped"
         print("WARNING:", tel_note, file=sys.stderr)
+    jobs_note = load_jobs(con, getattr(args, "jobs", None))
     con.execute(VIEW)
     shutil.rmtree(scratch, ignore_errors=True)
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
             ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", tel_note or str(tel)),
-            ("patch_notes", notes_note)]
+            ("patch_notes", notes_note), ("jobs", jobs_note)]
     meta += [(f"skipped:{k}", str(v)) for k, v in sorted(skips.items())] or [("skipped", "0")]
     if link:
         meta.append(("tel_linked", f"{link[0]} of {link[1]} matched; by method {link[2]}"))
@@ -630,6 +697,7 @@ def main(argv=None):
     ap.add_argument("--cards", default=str(DEFAULT_CARDS), help="card_data.json")
     ap.add_argument("--telemetry", default=str(DEFAULT_TEL), help="telemetry.duckdb, or 'none'")
     ap.add_argument("--notes", default=str(DEFAULT_NOTES), help="Steam news JSON with the patch notes, or 'none'")
+    ap.add_argument("--jobs", default=str(DEFAULT_JOBS), help="folder holding card_jobs.json / relic_jobs.json, or 'none'")
     ap.add_argument("--fetch-notes", action="store_true", help="download the patch notes before building")
     ap.add_argument("--db", default=str(DEFAULT_DB), help="output DuckDB (recreated)")
     meta, _ = build(ap.parse_args(argv))
