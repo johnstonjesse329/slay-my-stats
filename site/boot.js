@@ -581,8 +581,9 @@
     // The sort sits in the filter bar with the search and character filter, not on the board.
     const sortHost = el("span", { innerHTML: opBoardSortHtml(state.sort, "roster-sort") });
     sortHost.addEventListener("change", () => { state.sort = sortHost.firstElementChild.value; state.page = 0; render(); });
-    // A tile opens its run on the player's profile; the player's name is its own link.
-    const open = tile => { location.href = `/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`; };
+    // A tile opens its run on the player's profile in a new tab, so the page keeps its filters and
+    // place; the player's name is its own link (also a new tab).
+    const open = tile => { window.open(`/u/${encodeURIComponent(tile.dataset.slug)}#detail/${tile.dataset.ts}`, "_blank", "noopener"); };
     board.addEventListener("click", e => {
       const go = e.target.closest("[data-page]");
       if (go && !go.disabled) {
