@@ -7601,6 +7601,7 @@
   "ui_icons/map/scroll_underdocks.webp": "7d63eca8560633c7b740e59ece7316978daa1e85218b7fd56d25fb6f6598999d",
   "ui_icons/map_scroll.webp": "c284f0ec58a39f677f6a7e4d8a789a882319556d632bb3db8ef849a957789ae5",
   "ui_icons/stat_block.png": "af2c97cb10470c8f56e0d667ac6f3a958c4dc0aad4ec694b49f1364531d9655d",
-  "ui_icons/stat_damage.png": "9862db3c551b80b9ebfd2c19338f3ac67d07eecf0631692bc46d251fd71bc086"
+  "ui_icons/stat_damage.png": "9862db3c551b80b9ebfd2c19338f3ac67d07eecf0631692bc46d251fd71bc086",
+  "ui_icons/stat_deck.png": "0b175138582dd901f8bc148c8c24515fdc8d6f5cb2e77c853b271ef4f84294e9"
  }
 }
