@@ -45,7 +45,8 @@ ALLOW = [
     ("dashboard.css", ".synergy-archetype > summary::after", "the +/- expand glyph"),
     ("dashboard.css", ".synergy-flow-arrow", "arrow glyph between the two synergy columns"),
     ("dashboard.css", ".act-map-large-head button", "close (x) glyph on the enlarged act map"),
-    ("site/feedback.js", "*", "feedback widget: its own shadow-DOM styles in px, not yet on the scale (follow-up)"),
+    ("site/feedback.js", "#close{display:flex", "close (x) glyph in the 30px round button"),
+    ("site/feedback.js", "#launcher:not(.sent){width:44px", "pencil glyph of the icon-only phone launcher"),
 ]
 
 TOKEN_RE = re.compile(r"^var\(--fs-([a-z]+)\)$")
@@ -149,7 +150,10 @@ def scan_inline(path):
     rel = path.relative_to(ROOT).as_posix()
     problems = []
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        for value in re.findall(r"font-size\s*:\s*([^;\"'`}]+)", line):
+        # font-size: and the size in a font: shorthand (font: 14px/1.45 ... -> 14px)
+        values = re.findall(r"font-size\s*:\s*([^;\"'`}]+)", line)
+        values += re.findall(r"(?<![-\w])font\s*:\s*(var\([^)]*\)|[\d.]+(?:px|rem|em|%))", line)
+        for value in values:
             if "${" in value:
                 continue  # a size computed in JS: not a literal to check
             why = judge(value, narrow=False)
