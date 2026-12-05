@@ -163,6 +163,7 @@ slay-my-stats/
 │   ├── diff_game_data.py    what changed in the cards, relics and potions between two game versions
 │   ├── extract_power_data.py  power_data.json, from the game DLL
 │   ├── synergy_precision.py   trims the broad card-text synergy matches to the ones a deck's play justifies
+│   ├── check_styles.py      fails on a font size off the type scale (run by the pre-commit hook)
 │   ├── power_curve/         offline deck-strength tools: the sim, the formula and its fit (see its README)
 │   └── requirements.txt     pipeline requirements
 ├── githooks/pre-push        runs tools/deploy.py when main or gamma is pushed

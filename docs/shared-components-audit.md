@@ -20,7 +20,7 @@ counts character columns in two tables only.
 | 7 | A-level/Dread label built by hand (page-nav.js:290, run-detail.js:222 using `run.asc` not `runAsc`) | 3 | `ascHtml(asc)` beside `ascLabel` | done: `ascHtml` in `data.js` |
 | 8 | Title-casing ids (`fmtCharName`, boot.js, item-tips.js, run-detail.js, Python `.title()`) | ~8 | one `titleCaseId`; `.char-label` gets explicit `nowrap` | done: `titleCaseId` in `tooltip.js`, `.char-label` nowrap |
 | 9 | Sortable headers (seeds.js vs cards-page.js, different arrows and default direction) | 2 | `makeSortableHeader` | open |
-| 10 | About 8 button/pill CSS patterns with no `.btn` base; px sizes below `--fs-xs` | ~8 | `.btn`/`.pill` base, normalise outliers | open |
+| 10 | About 8 button/pill CSS patterns with no `.btn` base; px sizes below `--fs-xs` | ~8 | `.btn`/`.pill` base, normalise outliers | done: `.pill` base in `dashboard.css` (8 patterns on it), sizes on the type scale, `tools/check_styles.py`; rules in AGENTS.md "Styling" |
 
 Also: legend icons use a different lookup (lowercase keys) from `charIconUrl`
 (uppercase), touch handling lives in three places (a shared `pointer.js`), and canvas

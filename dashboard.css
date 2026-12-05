@@ -58,14 +58,11 @@ html {
   --ember:        #d97a3a;
   --text:         #e6e2f2;
   --text-dim:     #d2cdea;
-  /* The type scale: font-sizes outside the phone @media blocks should be one
-     of these, so text at the same level reads the same size page to page.
-     xs is the floor — no text goes below it anywhere in the dashboard (phone
-     blocks included). xs: tags, counts, uppercase labels. sm: secondary text,
-     descriptions. md: names and primary text. lg/xl: headline numbers and
-     titles. */
-  --fs-xs: 0.8125rem;
-  --fs-sm: 0.875rem;
+  /* The type scale. Which level is for what, and the rule (tokens only outside
+     phone blocks, xs is the floor everywhere): AGENTS.md, "Styling". Enforced by
+     tools/check_styles.py. */
+  --fs-xs: 0.875rem;
+  --fs-sm: 0.9375rem;
   --fs-md: 1rem;
   --fs-lg: 1.5rem;
   --fs-xl: 2rem;
@@ -483,7 +480,7 @@ h1 {
 .card .label .what { color: var(--text); }
 .card .label .detail { color: var(--text); }
 /* Gold marks what the stat is, so the figure beside it is plain white. */
-#summary-cards .card .value { color: var(--text); white-space: nowrap; font-size: 1.25rem; }
+#summary-cards .card .value { color: var(--text); white-space: nowrap; font-size: var(--fs-lg); }
 /* The name is the main item now, so it is not the small print beside a big number. */
 #summary-cards .card .label { font-size: var(--fs-md); }
 .card .sub   { font-size: var(--fs-sm); color: var(--text-dim); margin-top: 0.1rem; }
@@ -651,7 +648,8 @@ h1 {
 }
 
 .chart-more[hidden] { display: none; }
-.chart-more { display: block; margin: 0.5rem auto 0; padding: 0.4rem 1rem; background: transparent; color: var(--gold); border: 1px solid var(--gold); border-radius: 999px; font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+/* A pill (base above), gold because it is the chart's one action. */
+.chart-more { display: flex; width: fit-content; margin: 0.5rem auto 0; color: var(--gold); border-color: var(--gold); }
 @media (max-width: 700px) {
   .re-rows .fl-lane { height: 22px; }
   .re-rows .fl-value { font-size: var(--fs-sm); color: var(--text); top: 2px; }
@@ -962,6 +960,32 @@ h1 {
 }
 .filter-ascensions { min-width: 0; flex-wrap: wrap; }
 #shared-asc-checkboxes { display: flex; flex-wrap: wrap; gap: 0.4rem; min-width: 0; }
+/* ---- Pill: the one outlined, rounded button (AGENTS.md, "Styling") ----
+   Tabs, pagers, "show more", the party toggles. New code adds class="pill";
+   the older classes in the list share it without a markup change. :where()
+   keeps this at zero specificity, so a pattern's own rule (layout, a compact
+   padding, a character-coloured border) always wins over the base. */
+:where(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
+       .showcase-pager button, .party-tab, .party-toggle button) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem;
+  padding: 0.3rem 0.9rem;
+  border: 1px solid var(--hairline); border-radius: 999px;
+  background: transparent; color: var(--text-dim);
+  font: inherit; font-size: var(--fs-sm); text-decoration: none;
+  cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}
+:where(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
+       .showcase-pager button, .party-tab, .party-toggle button):where(:hover, :focus-visible) { color: var(--text); }
+:where(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
+       .showcase-pager button, .party-tab, .party-toggle button):where([aria-selected="true"], [aria-pressed="true"]) {
+  color: var(--gold); border-color: var(--gold); background: rgba(224, 196, 104, 0.1);
+}
+:where(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
+       .showcase-pager button, .party-tab, .party-toggle button):disabled { opacity: 0.4; cursor: default; }
+/* A pill that sits in a line of text or a heading row: same shape, less padding. */
+:where(.pill-sm, .party-tab, .party-toggle button) { padding: 0.2rem 0.7rem; }
+
 .toggle-btn {
   font-size: var(--fs-sm);
   color: var(--text-dim);
@@ -1603,7 +1627,7 @@ h1 {
 .run-copy-link-icon { display: none; }
 .rh-date { color:var(--text-dim); font-size: var(--fs-sm); }
 .rh-seed { color:var(--text); font-size: var(--fs-sm); font-family: monospace; }
-.rh-seed-label { margin-right: 0.4em; color: var(--text-dim); font-family: inherit; text-transform: uppercase; font-size: 0.85em; letter-spacing: 0.05em; }
+.rh-seed-label { margin-right: 0.4em; color: var(--text-dim); font-family: inherit; text-transform: uppercase; font-size: var(--fs-xs); letter-spacing: 0.05em; }
 
 /* A multiplayer run's party: each slot's character, with the player's name where the site has
    their copy of the game. The profile's own slot, each partner's and "Everyone" are tabs: the one
@@ -1616,26 +1640,18 @@ h1 {
   padding-bottom: 0.6rem;
   font-size: var(--fs-sm);
 }
-.party-label { color: var(--text-dim); text-transform: uppercase; font-size: 0.85em; letter-spacing: 0.05em; margin-right: 0.25rem; }
+.party-label { color: var(--text-dim); text-transform: uppercase; font-size: var(--fs-xs); letter-spacing: 0.05em; margin-right: 0.25rem; }
 .party-member { display: inline-flex; align-items: center; gap: 0.35rem; max-width: 100%; }
 .party-member .char-icon, .party-toggle .char-icon { flex: none; margin-right: 0; }
 .party-color-key { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--player-color); }
 .party-member .fl-swatch { flex: none; }
 .party-none { padding: 0.2rem 0.4rem; color: var(--text-dim); }
 .party-name { overflow-wrap: anywhere; }
-.party-tab {
-  font: inherit;
-  color: inherit;
-  background: transparent;
-  border: 1px solid var(--panel-border);
-  border-radius: 999px;
-  padding: 0.2rem 0.7rem 0.2rem 0.35rem;
-  cursor: pointer;
-}
+/* A pill (base above); the player's colour dot sits in the left padding. */
+.party-tab { color: inherit; padding-left: 0.35rem; }
 .party-tab.party-all { padding-left: 0.7rem; }
 .party-tab .party-name { color: var(--text-dim); font-weight: 600; }
 .party-tab:hover .party-name, .party-tab:focus-visible .party-name { color: var(--text); }
-.party-tab[aria-pressed="true"] { border-color: var(--gold); background: rgba(224, 196, 104, 0.12); }
 .party-tab[aria-pressed="true"] .party-name { color: var(--gold); }
 .party-profile-link { display: inline-flex; color: var(--text-dim); margin-left: -0.2rem; padding: 0.2rem; }
 .party-profile-link:hover, .party-profile-link:focus-visible { color: var(--gold-bright); }
@@ -1697,7 +1713,7 @@ h1 {
   gap: 0.6rem 2rem;
 }
 .rh-stats-phone { display: none; }
-.detail-run-header-stats .run-headline-value { font-size: 1.125rem; }
+.detail-run-header-stats .run-headline-value { font-size: var(--fs-md); }
 .detail-run-header-stats .run-headline-label { font-size: var(--fs-xs); }
 
 .run-stat-group {
@@ -1941,7 +1957,7 @@ h1 {
 .range-meta { color: var(--text-dim); }
 .range-clear {
   margin-left: auto; border: 0; background: none; color: var(--text-dim);
-  font: inherit; font-size: 1rem; line-height: 1; padding: 2px 6px; cursor: pointer; border-radius: 6px;
+  font: inherit; font-size: var(--fs-md); line-height: 1; padding: 2px 6px; cursor: pointer; border-radius: 6px;
 }
 .range-clear:hover, .range-clear:focus-visible { color: var(--text); background: #ffffff14; }
 .range-groups { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
@@ -1967,7 +1983,7 @@ h1 {
   border: 1px solid var(--hairline);
   border-radius: 10px;
   padding: 12px 14px;
-  font-size: 0.9375rem;
+  font-size: var(--fs-sm);
   line-height: 1.35;
   color: var(--text);
   box-shadow: 0 6px 24px #0008;
@@ -1985,15 +2001,15 @@ h1 {
 .floor-tip.docked.docked-top { bottom: auto; top: calc(8px + env(safe-area-inset-top)); }
 .floor-tip.docked::before { display: none; }
 /* Tight rows, so a floor's table and the chips after it fit the sheet without scrolling. */
-.floor-tip.docked { padding: 10px 12px; font-size: 0.875rem; }
-.floor-tip.docked .ft-head { margin-bottom: 3px; font-size: 0.9375rem; }
+.floor-tip.docked { padding: 10px 12px; font-size: var(--fs-sm); }
+.floor-tip.docked .ft-head { margin-bottom: 3px; font-size: var(--fs-md); }
 .floor-tip.docked th, .floor-tip.docked td { padding: 1px 5px; }
 .floor-tip.docked th:first-child, .floor-tip.docked td:first-child { padding-left: 0; }
 /* The strip between the box and the pointer, so crossing it never leaves the box. */
 .floor-tip::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 12px; }
 .floor-tip.above::before { top: auto; bottom: -12px; }
 .floor-tip .ft-row { display: flex; gap: 14px; align-items: flex-start; }
-.floor-tip .ft-head { margin-bottom: 6px; font-size: 1rem; white-space: nowrap; }
+.floor-tip .ft-head { margin-bottom: 6px; font-size: var(--fs-md); white-space: nowrap; }
 .floor-tip .ft-head .node-icon-img { vertical-align: middle; }
 .floor-tip:not(.docked):has(.ft-party-player, .ft-party-overall) { max-height: min(420px, calc(100dvh - 16px)); overflow: auto; overscroll-behavior: contain; }
 .ft-party-player + .ft-party-player { border-top: 1px solid var(--hairline); }
@@ -2020,7 +2036,7 @@ h1 {
 .party-support-filters { gap: 0.5rem 1rem; }
 .party-support-breakdown { display: inline-flex; align-items: center; gap: 0.35rem; }
 .party-support-coverage { margin-top: 0.45rem; }
-.party-support-table table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.party-support-table table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .party-support-table :is(th, td) { padding: 6px; border-bottom: 1px solid var(--hairline); }
 .party-support-table thead th { line-height: 1.2; }
 .party-support-example { cursor: help; text-decoration: underline dotted; text-underline-offset: 0.2em; }
@@ -2066,7 +2082,7 @@ h1 {
 .floor-tip .ft-you { width: 4px; height: 18px; border-radius: 2px; }
 /* What this fight cost, in a line, then the lanes it is read against, then the key to their marks. */
 .floor-tip .ft-lost { border-left: 1px solid var(--hairline); padding-left: 12px; margin: 8px 0 2px; }
-.floor-tip .ft-lost-big { font-size: 1.0625rem; font-weight: 600; white-space: nowrap; }
+.floor-tip .ft-lost-big { font-size: var(--fs-md); font-weight: 600; white-space: nowrap; }
 .floor-tip .ft-worse { color: var(--loss); }
 .floor-tip .ft-lanelabel { color: var(--text-dim); font-size: var(--fs-xs); margin-top: 8px; }
 .floor-tip .ft-lanelabel + .ft-lane { margin-top: 4px; }
@@ -3447,7 +3463,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .act-map-head small, .act-map-large-head small { color: #b4aed6; font-weight: 400; }
 .act-map-body { padding: 0 14px 14px; display: flex; justify-content: center; }
 .act-map-body svg { border-radius: 8px; width: min(340px, calc((100vh - 7rem) * 0.4757)); max-width: 100%; height: auto; }
-.act-map-styles { margin: -4px 14px 8px; color: var(--gold, #e8c46a); font-weight: 600; font-size: 0.9em; }
+.act-map-styles { margin: -4px 14px 8px; color: var(--gold, #e8c46a); font-weight: 600; font-size: var(--fs-sm); }
 .act-map-route { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 14px 10px; cursor: auto; }
 .act-map-route > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 5px 10px; background: rgba(255, 255, 255, 0.05); border-radius: 6px; }
 .act-map-route dt { color: #b4aed6; white-space: nowrap; }
@@ -3460,7 +3476,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .act-map-large svg { display: block; margin: 0 auto; border-radius: 8px; height: calc(100vh - 6rem); width: auto; max-width: 92vw; }
 /* An ancient boon's name beside its icon, so the icons read without hovering. */
 .run-boon-wrap { display: inline-flex; align-items: center; gap: 6px; }
-.run-boon-name { font-size: var(--fs-sm, 0.85rem); color: var(--text, #e8e4ff); white-space: nowrap; }
+.run-boon-name { font-size: var(--fs-sm); color: var(--text, #e8e4ff); white-space: nowrap; }
 
 /* The boons are one row led by their title, not icons with a dim caption hung underneath. */
 .run-boon-stat { flex-direction: row-reverse; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem 0.9rem; }
@@ -3488,9 +3504,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 /* The charts' own toggle, in the Keeping Up by Floor heading: just you, or every player. */
 .party-toggle { display: inline-flex; gap: 0.3rem; margin: 0 0 0.6rem; }
 .party-toggle:empty { display: none; }
-.party-toggle button { font: inherit; color: var(--text-dim); background: none; border: 1px solid var(--border, #3a3c42); border-radius: 6px; padding: 0.2rem 0.7rem; cursor: pointer; }
-.party-toggle button:hover, .party-toggle button:focus-visible { color: var(--text); }
-.party-toggle button[aria-pressed="true"] { border-color: var(--gold); background: rgba(224, 196, 104, 0.12); color: var(--gold); }
+/* Its buttons are pills (base above). */
 
 /* The player and act controls share a sticky row bounded by the floor charts. */
 #detail-keep-heading { margin: 16px 0 8px; }
@@ -3505,7 +3519,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .party-floor-player { border: 1px solid var(--hairline); min-width: 0; padding: 8px 10px; border-radius: 8px; }
 .party-floor-player h4 { display: flex; gap: 5px; align-items: center; border-inline-start: 3px solid var(--player-color); margin: 0 0 4px; padding-inline-start: 7px; }
 .party-floor-player .chart-wrap { height: 218px; min-height: 0; }
-.party-floor-player .floor-legend { margin: 2px 0 0; padding: 0; font-size: 0.82em; }
+.party-floor-player .floor-legend { margin: 2px 0 0; padding: 0; font-size: var(--fs-xs); }
 .party-floor-player .floor-legend .fl-items { gap: 3px 10px; }
 .party-floor-focus { display: none; }
 @media (min-width: 761px) {
@@ -3552,7 +3566,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 @media (max-width: 760px) {
   .detail-section-nav { gap: 0.35rem; padding: 0.4rem; }
   .detail-section-nav-label { display: none; }
-  .detail-section-nav .toggle-btn { padding: 0.3rem 0.45rem; font-size: 0.8rem; }
+  .detail-section-nav .toggle-btn { padding: 0.3rem 0.45rem; font-size: var(--fs-xs); }
   #detail-content, .detail-section-nav { --detail-nav-h: 40px; }
 }
 #detail-content [tabindex="-1"] { scroll-margin-top: calc(var(--filter-bar-h, 0px) + var(--detail-nav-h) + 1rem); }
@@ -3577,14 +3591,13 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 /* A long player name wraps so the table stays inside its act card. */
 .ka-party tbody th { text-align: left; font-weight: 600; overflow-wrap: anywhere; min-width: 5.5em; }
 @container (max-width: 520px) { .ka-party th, .ka-party td { padding-inline: 0.25rem; } }
-@container (max-width: 400px) { .ka-party th, .ka-party td { padding-inline: 0.1rem; font-size: 0.72rem; } .ka-party tbody th { min-width: 4em; } }
+@container (max-width: 400px) { .ka-party th, .ka-party td { padding-inline: 0.1rem; font-size: var(--fs-xs); } .ka-party tbody th { min-width: 4em; } }
 
 /* Progressive table bodies (fillTableProgressively): the row that loads the next
    chunk, and doubles as a button for anyone who would rather click. */
 .table-more td { padding: 0.6rem 0.6rem 0.3rem; text-align: center; border-bottom: none; }
-.table-more-btn { background: var(--panel-2); color: var(--text-dim); border: 1px solid var(--hairline); border-radius: 6px; padding: 0.4rem 1.1rem; font: inherit; font-size: var(--fs-sm); cursor: pointer; }
-.table-more-btn:hover { color: var(--text); border-color: var(--gold-dim, var(--hairline)); }
-.table-more-left { color: var(--text-dim); opacity: 0.75; margin-left: 0.5rem; font-size: 0.9em; }
+/* .table-more-btn is a pill (base above). */
+.table-more-left { color: var(--text-dim); opacity: 0.75; margin-left: 0.5rem; font-size: var(--fs-xs); }
 
 /* Events page: one card per event, yours beside all players' (stacks on a phone). */
 .events-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; margin: 0.4rem 0 0.9rem; }
@@ -3594,7 +3607,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 @media (min-width: 1200px) {
   #events-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-.events-act-head { grid-column: 1 / -1; font-size: var(--fs-lg, 1.15rem); color: var(--text); border-bottom: 1px solid var(--hairline); padding-bottom: 0.25rem; margin: 0.3rem 0 0; }
+.events-act-head { grid-column: 1 / -1; font-size: var(--fs-lg); color: var(--text); border-bottom: 1px solid var(--hairline); padding-bottom: 0.25rem; margin: 0.3rem 0 0; }
 .events-act-head:first-child { margin-top: 0; }
 .event-card { min-width: 0; background: var(--panel-2); border: 1px solid var(--hairline); border-radius: 10px; padding: 0.9rem 1.1rem 1rem; }
 .event-card h3 { font-size: var(--fs-md); color: var(--gold-bright); margin-bottom: 0.6rem; }
@@ -3655,7 +3668,12 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 @container (max-width: 25rem) {
   .event-pie { width: 4.75rem; height: 4.75rem; }
   .event-body { gap: 0.65rem; }
-  .event-opt { grid-template-columns: minmax(0, 1fr) 1.6rem 2.6rem 5.4rem; gap: 0.1rem 0.35rem; font-size: 0.82rem; }
+  /* Too narrow for name and figures side by side: the name gets the whole first line, the figures
+     sit under it (indented past the dot), so a three-word option isn't stacked one word per line. */
+  .event-opt { grid-template-columns: auto auto minmax(0, 1fr); gap: 0.1rem 0.6rem; }
+  .event-opt-name { grid-column: 1 / -1; }
+  .event-opt-n { padding-left: 1.05rem; }
+  .event-opt-wl { text-align: left; }
 }
 @container (max-width: 19rem) {
   .event-body { display: block; }
@@ -3679,7 +3697,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .relics-list { max-width: 1400px; }
 #relics-table td, #cards-table-main td { padding-top: 0.25rem; padding-bottom: 0.25rem; }
 
-@media (max-width: 700px) { table.fav-card-table thead th[scope="col"] { font-size: 0.7rem; padding-left: 0.15rem; padding-right: 0.15rem; } }
+@media (max-width: 700px) { table.fav-card-table thead th[scope="col"] { font-size: var(--fs-xs); padding-left: 0.15rem; padding-right: 0.15rem; } }
 
 
 /* The Act filter on Cards and Relics: hidden until the site totals carry per-act offers. */
@@ -3690,7 +3708,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .opb-bar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.6rem; margin-bottom: 1rem; }
 .opb-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
 .opb-sort { padding: 0.35rem 0.6rem; border: 1px solid var(--hairline); border-radius: 6px; background: var(--panel-2); color: var(--text); font: inherit; }
-.opb-tab { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.8rem; border: 1px solid var(--hairline); border-radius: 999px; background: var(--panel-2); color: var(--text); font: inherit; cursor: pointer; }
+/* A pill (base above), filled, with the character's colour as its selected border. */
+.opb-tab { gap: 0.5rem; background: var(--panel-2); color: var(--text); }
 .opb-tab[aria-selected="true"] { border-color: var(--char-color, var(--op)); background: rgba(255,255,255,0.08); }
 .opb-count { color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .opb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 0.9rem; }
@@ -3714,8 +3733,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .opb-relics { display: flex; flex-wrap: wrap; gap: 0.4rem; order: 1; }
 .opb-relic img { display: block; width: var(--relic-icon); height: var(--relic-icon); object-fit: contain; }
 .opb-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.6rem 1rem; margin-top: 1rem; color: var(--text-dim); font-size: var(--fs-sm); }
-.opb-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
-.opb-pager button:disabled { opacity: 0.4; cursor: default; }
+/* Pager buttons are pills (base above), tall enough to tap. */
+.opb-pager button { min-height: 2.5rem; }
 .opb-nums { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.3rem; }
 .opb-pager .opb-num { min-width: 2.5rem; padding: 0.3rem 0.4rem; }
 .opb-pager .opb-num[aria-current="page"] { color: var(--text); border-color: var(--op); }

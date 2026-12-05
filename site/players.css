@@ -10,7 +10,7 @@
   margin: 1.5rem 0 3.5rem;
 }
 .finder-intro h1 { color: var(--gold-bright); font-size: clamp(1.75rem, 2.9vw, 2.5rem); line-height: 1.15; margin-bottom: 0.9rem; }
-.finder-intro p { color: var(--text-dim); font-size: 1.05rem; line-height: 1.5; margin-bottom: 1.5rem; }
+.finder-intro p { color: var(--text-dim); font-size: var(--fs-md); line-height: 1.5; margin-bottom: 1.5rem; }
 .hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; }
 .hero-link { color: var(--gold); font-weight: 600; }
 .hero-link:hover { color: var(--gold-bright); }
@@ -40,8 +40,8 @@
 }
 /* The Feedback page is a board, not prose: it takes the whole width (site/feedback.js fills the board). */
 .site-page:has(#feedback-board) { max-width: none; }
-.site-page h1 { color: var(--gold); font-size: 1.5rem; margin-bottom: 0.75rem; }
-.site-page h2 { color: var(--gold); font-size: 1.1rem; margin: 1.25rem 0 0.5rem; }
+.site-page h1 { color: var(--gold); font-size: var(--fs-lg); margin-bottom: 0.75rem; }
+.site-page h2 { color: var(--gold); font-size: var(--fs-md); margin: 1.25rem 0 0.5rem; }
 .site-page p { line-height: 1.5; margin-bottom: 0.75rem; }
 .site-page a { color: var(--gold); }
 .site-page ul, .site-page ol { line-height: 1.5; margin: 0 0 0.75rem 1.5rem; }
@@ -128,7 +128,7 @@
 .site-more-menu { display: flex; align-items: center; gap: 1.25rem; }
 .site-more-btn { display: none; }
 .site-link {
-  font-size: 0.9rem; font-weight: 600; color: var(--text-dim); text-decoration: none;
+  font-size: var(--fs-sm); font-weight: 600; color: var(--text-dim); text-decoration: none;
   padding: 0.35rem 0; border-bottom: 2px solid transparent;
 }
 .site-link:hover { color: var(--text); }
@@ -145,7 +145,7 @@
   border: 0; border-left: 1px solid var(--panel-border);
 }
 .site-nav .page-tab {
-  font-family: inherit; font-size: 0.9rem; font-weight: 600; color: var(--text-dim);
+  font-family: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--text-dim);
   background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
   margin: 0; padding: 0.35rem 0; min-height: 0; flex: none; white-space: nowrap;
 }
@@ -173,7 +173,7 @@
   .site-nav .page-tab { min-height: 36px; }
   .site-more { display: block; position: relative; }
   .site-more-btn {
-    display: inline-flex; align-items: center; font: inherit; font-size: 0.9rem; font-weight: 600;
+    display: inline-flex; align-items: center; font: inherit; font-size: var(--fs-sm); font-weight: 600;
     color: var(--text-dim); background: none; border: 0; padding: 0.35rem 0; cursor: pointer;
     border-bottom: 2px solid transparent; white-space: nowrap;
   }
@@ -201,7 +201,7 @@
    otherwise carries no owner. boot.js's showPlayerName fills it; it stays
    hidden on the root page, where there is no profile to name. */
 .player-head { margin-bottom: 1.5rem; }
-.player-head h1 { font-size: 2rem; line-height: 1.15; margin-bottom: 0.15rem; overflow-wrap: anywhere; }
+.player-head h1 { font-size: var(--fs-xl); line-height: 1.15; margin-bottom: 0.15rem; overflow-wrap: anywhere; }
 .player-head p { color: var(--text-dim); font-size: var(--fs-sm); }
 
 /* Site-wide stats under the finder (boot.js showSiteStats). The cards reuse
@@ -252,18 +252,18 @@
   border-radius: 10px;
   padding: 1rem 1.25rem;
 }
-.site-list h3 { color: var(--gold); font-size: 1rem; margin-bottom: 0.25rem; }
+.site-list h3 { color: var(--gold); font-size: var(--fs-md); margin-bottom: 0.25rem; }
 /* A home page section's own title (Runs worth a look, Recent uploads): the size of "Across all players". */
 .site-list > h2 { color: var(--gold); font-size: var(--fs-lg); margin-bottom: 0.25rem; }
 .site-note { color: var(--text-dim); font-size: var(--fs-xs); margin-bottom: 0.6rem; line-height: 1.4; }
 .site-list ul, .site-list ol { list-style: none; margin: 0; padding: 0; }
 .site-list li {
   display: flex; align-items: center; gap: 0.75rem;
-  padding: 0.3rem 0; font-size: 0.9rem;
+  padding: 0.3rem 0; font-size: var(--fs-sm);
 }
 .site-list li + li { border-top: 1px solid var(--hairline); }
 .site-row-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.site-row-num { color: var(--text-dim); font-size: 0.82rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.site-row-num { color: var(--text-dim); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* The lanes are dashboard.css's .fl-* (the player pages' fight lanes). On the home page
    the character card and the three lists share a 2×2 grid, so a list's name column is
    narrower and the lane keeps the room the value needs. */
@@ -302,7 +302,7 @@
 .recent-uploads li a:hover,
 .recent-uploads li a:focus-visible { background: rgba(224,196,104,0.08); color: var(--gold); }
 .recent-uploads li a:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
-.recent-uploads .recent-meta { color: var(--text-dim); font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+.recent-uploads .recent-meta { color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 
 /* Showcase (boot.js showShowcase): tabs over a short list of runs, each row a link (character head, name,
    character in its colour, the tab's figure, deck synergies, when). Reuses the
@@ -321,16 +321,12 @@
 .showcase-op-all { display: block; margin-top: 0.5rem; text-align: right; color: var(--gold); font-size: var(--fs-sm); text-decoration: none; }
 .showcase-op-all:hover, .showcase-op-all:focus-visible { text-decoration: underline; }
 .showcase-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.9rem 0 0.6rem; }
-.showcase-tabs button {
-  min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer;
-  background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; font-size: var(--fs-sm);
-}
-.showcase-tabs button[aria-selected="true"] { color: var(--gold); border-color: var(--gold); background: rgba(224,196,104,0.08); }
+/* Tabs and pager buttons are pills (dashboard.css), tall enough to tap. */
+.showcase-tabs button { min-height: 2.5rem; }
 .showcase-runs { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
 .showcase-pager { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-top: 0.6rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .showcase-pager[hidden] { display: none; }
-.showcase-pager button { min-height: 2.5rem; padding: 0.3rem 0.9rem; border-radius: 999px; cursor: pointer; background: transparent; color: var(--text-dim); border: 1px solid var(--hairline); font: inherit; }
-.showcase-pager button:disabled { opacity: 0.4; cursor: default; }
+.showcase-pager button { min-height: 2.5rem; }
 .showcase-runs th {
   text-align: left; font-weight: 500; font-size: var(--fs-xs); letter-spacing: 0.04em; text-transform: uppercase;
   color: var(--text-dim); padding: 0.3rem 0.75rem; border-bottom: 1px solid var(--hairline);
@@ -467,11 +463,12 @@
 .rs-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.3rem; }
 .rs-tile { display: flex; flex-direction: column; align-items: center; gap: 0.1rem; min-width: 0; padding: 0.4rem 0.2rem; background: var(--bg-mid); border: 1px solid var(--hairline); border-radius: 6px; }
 .rs-big { display: inline-flex; align-items: center; gap: 0.3rem; }
-.rs-big b { font-size: 1.2rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.rs-big b { font-size: var(--fs-md); line-height: 1.1; font-variant-numeric: tabular-nums; }
 .rs-big .keep-bars { height: 16px; }
 .rs-label { color: var(--text-faint); font-size: var(--fs-xs); text-align: center; line-height: 1.15; white-space: nowrap; }
-/* A card whose content box is under 19rem wide (a phone, or two columns on a tablet; the card is 29px wider) shrinks its tile labels to stay on one line. */
-@container (max-width: 19rem) { .rs-label { font-size: 0.68rem; } .rs-big b { font-size: 1.1rem; } }
+/* A card whose content box is under 19rem wide (a phone, or two columns on a tablet; the card is 29px wider): the tiles drop their side padding so
+   the labels (already at the type floor) get the most room, and a long one ("Dread wins" on a phone) wraps to a second line rather than spill out of the tile. */
+@container (max-width: 19rem) { .rs-tiles { gap: 0.2rem; } .rs-tile { padding-inline: 0; } .rs-label { white-space: normal; } }
 @media (max-width: 600px) {
   .roster-chars { display: flex; flex: 1 1 100%; }
   .roster-chars .roster-seg-btn { flex: 1 1 0; min-width: 0; padding: 0.2rem 0.1rem; }

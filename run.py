@@ -2001,7 +2001,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
     <div class="filter-group" data-overview="unlocked">
       <span class="filter-label">Date</span>
       <input type="date" id="shared-date-from" aria-label="Start date">
-      <span style="color:var(--text-dim);font-size:0.85rem" aria-hidden="true">→</span>
+      <span style="color:var(--text-dim);font-size:var(--fs-sm)" aria-hidden="true">→</span>
       <input type="date" id="shared-date-to" aria-label="End date">
       <div class="sep"></div>
       <button class="toggle-btn" id="shared-date-7d">7d</button>

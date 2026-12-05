@@ -55,6 +55,37 @@ devices unless the user explicitly requests another size:
 Inspect all three layouts. Prefer WebKit for the iPhone checks when available.
 Do not substitute generic desktop or phone dimensions for these baselines.
 
+# Styling
+
+Text at the same level reads the same size on every page. Font sizes come
+from the type scale in `dashboard.css` `:root`:
+
+| Token | Size | For |
+|---|---|---|
+| `--fs-xs` | 14px | tags, counts, uppercase labels, phone table headers. The floor: no text is smaller, phone blocks included. |
+| `--fs-sm` | 15px | secondary text, descriptions, nav links, buttons and pills |
+| `--fs-md` | 16px | names, primary text, small headings (h2, h3), a number inside a tile or a header row |
+| `--fs-lg` | 24px | headline numbers (the Overview cards), page titles |
+| `--fs-xl` | 32px | the biggest numbers (run records), a player's name on their page |
+
+- Outside a phone/narrow block, every `font-size` is `var(--fs-*)`. A phone/narrow
+  block is an `@media` that caps the width at 900px or less (or the height at
+  600px, landscape phones) or any `@container (max-width: ...)`. Inside one a raw
+  size is fine if it is at least 14px.
+- `python tools/check_styles.py` enforces both rules over `dashboard.css`,
+  `site/*.css` and inline `font-size` in `js/`, `site/*.js` and `run.py`. The
+  pre-commit hook runs it when any of those are in a commit. A real exception (a
+  glyph, a count inside a badge, the hero headline) goes in its `ALLOW` list with
+  the reason; "looked better smaller" is not one.
+- One of a few choices side by side (a mode switch, a sort): reuse the segmented
+  control, `.roster-seg` with `.roster-seg-btn` buttons (`site/players.css`).
+- Tabs, pagers, "show more" and small toggles are pills: `class="pill"` (add
+  `pill-sm` in a line of text or a heading row), base in `dashboard.css`. Selected
+  is `aria-selected="true"` or `aria-pressed="true"`; off is `disabled`. A pattern
+  that needs its own colour or layout keeps a rule for just that on top.
+- The filter chips (`.toggle-btn`, `.char-btn`) and the gold upload button
+  (`.upload-btn`) are the other two looks. Don't add a fourth button style.
+
 # Run database (DuckDB)
 
 Questions about run data (what winners pick, deck makeup, fight damage, pick rates)
