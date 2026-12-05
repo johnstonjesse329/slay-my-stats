@@ -625,7 +625,7 @@
     render();
   }
 
-  // ---- The root page: the hero, then the stats -------------------------------
+  // ---- The root page: the hero, the stats, then the showcase -------------------------------
   async function showFinder() {
     // The dashboard's markup, which the bundle wires up at load (the showcase's OP tiles load it).
     const dashboard = document.getElementById("main-content")?.innerHTML || "";
@@ -647,8 +647,8 @@
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
     if (players && players.length) {
-      await showShowcase(main, dashboard);
       await showSiteStats(main);
+      await showShowcase(main, dashboard);
       showRecentUploads(main, players);
     }
   }
