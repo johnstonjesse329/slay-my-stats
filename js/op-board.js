@@ -120,7 +120,7 @@ function opBoardRelicHtml(r) {
 
 function opBoardTileHtml(run) {
   const keys = opBoardKeys(run);
-  const player = run.player ? `<a class="opb-player" href="/u/${encodeURIComponent(run.player.slug)}">${escapeHtml(run.player.name)}</a>` : "";
+  const player = run.player ? `<a class="opb-player" href="/u/${encodeURIComponent(run.player.slug)}" target="_blank" rel="noopener">${escapeHtml(run.player.name)}</a>` : "";
   const date = new Date(run.ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}"${run.player ? ` data-slug="${opBoardAttr(run.player.slug)}"` : ""} style="--char-color:${charColor(run.char)}">
     <div class="opb-top"><div class="opb-head">${player}
