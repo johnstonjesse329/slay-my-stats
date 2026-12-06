@@ -3,7 +3,7 @@
 // =========================================================================
 // The lookups and markup behind a card face or a relic's tooltip, moved here
 // from card-face.js and run-detail.js so the front page's site-wide stats
-// can show the same popouts. Its own file, like map-bg.js, so that page can
+// can show the same popouts. Its own file, so that page can
 // load it without app.js (build_site.py serves it on its own); run.py's local
 // file inlines it with the rest. Everything reads the global DATA, which
 // boot.js builds from /catalog.json on both pages.
@@ -126,7 +126,7 @@ function loadDeferredImages(root) {
   }
 }
 
-// A tooltip's .card-tooltip-wrap / .relic-tooltip-wrap sits right inside
+// A tooltip's .card-tooltip-wrap / .relic-tooltip-wrap / .node-tooltip sits right inside
 // the element that opens it, so walk up a few levels from whatever the
 // pointer or focus landed on and load the art of any tooltip found there.
 function loadTooltipArtNear(target) {
@@ -134,6 +134,12 @@ function loadTooltipArtNear(target) {
     for (const child of el.children) {
       if (child.classList.contains("card-tooltip-wrap") || child.classList.contains("relic-tooltip-wrap")) {
         loadDeferredImages(child);
+      } else if (child.classList.contains("node-tooltip")) {
+        // A map node's tooltip: its fight art only (its cards load with their own tooltips).
+        for (const img of child.querySelectorAll(".encounter-art[data-src]")) {
+          img.src = img.dataset.src;
+          img.removeAttribute("data-src");
+        }
       }
     }
   }

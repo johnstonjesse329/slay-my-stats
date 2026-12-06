@@ -1,79 +1,139 @@
 /* The site bar's links and the home page's intro (site/boot.js showFinder). Live site only, like upload.css. */
 
-/* The home page's hero: what you get and how to start, beside a real player
-   page. The first thing a stranger sees, so it is the only big type on the site. */
-.finder-intro {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, min(56.5rem, 66%));
-  align-items: center;
-  gap: 2.5rem;
-  margin: 1.5rem 0 3.5rem;
+/* The band: the first thing on every page (boot.js showBand, showPlayerName). The game's map is its
+   art, brightened and faded in from the left so the title reads on the plain end. Three kinds:
+   the root page's tall hero, a profile's band (name, meta, and on Overview the totals), and a
+   64px title band on every other page. */
+.player-head {
+  position: relative; overflow: hidden;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 2.5rem;
+  min-height: 96px; margin: 0 0 0.75rem; padding: 22px 28px;
+  background: var(--band); border: 1px solid var(--line); border-radius: var(--r-band);
 }
-.finder-intro h1 { color: var(--gold-bright); font-size: clamp(1.75rem, 2.9vw, 2.5rem); line-height: 1.15; margin-bottom: 0.9rem; }
-.finder-intro p { color: var(--text-dim); font-size: var(--fs-md); line-height: 1.5; margin-bottom: 1.5rem; }
-.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.5rem; }
-.hero-link { color: var(--gold); font-weight: 600; }
-.hero-link:hover { color: var(--gold-bright); }
-.hero-link:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+.player-head::before {
+  content: ""; position: absolute; inset: 0 -9% 0 30%;
+  background: url(/ui_icons/map_scroll.webp) 50% 31% / 100% auto;
+  filter: brightness(2.6) contrast(1.15) saturate(1.25); opacity: 0.9;
+  -webkit-mask: linear-gradient(90deg, transparent 0, #000 38%); mask: linear-gradient(90deg, transparent 0, #000 38%);
+}
+.player-head::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, var(--band) 30%, rgba(21, 18, 43, 0.25) 70%, rgba(21, 18, 43, 0.5));
+}
+.player-head > * { position: relative; z-index: 1; grid-column: 1; }
+.player-head[hidden], .player-head [hidden] { display: none; }
+.player-head h1 { color: #fff; line-height: 1.05; margin: 0; overflow-wrap: anywhere; }
+.player-head p { color: var(--text-dim); font-size: var(--fs-md); }
+/* Every page but the root and a profile: the page's own title on a slim band. */
+.player-head.band-title { min-height: 64px; padding: 12px 28px; }
+.player-head.band-title h1 { font-size: var(--fs-xl); line-height: 1.1; }
+/* A profile: the name, its meta, and on Overview the upload summary and the four total tiles. */
+.player-head.band-profile h1 { font-size: var(--fs-asc); }
+.player-head.band-profile p { margin: 0.25rem 0 0; }
+.player-head #summary-cards {
+  grid-column: 2; grid-row: 1 / span 3; margin: 0;
+  display: grid; grid-template-columns: repeat(4, auto); gap: 14px;
+}
+.player-head #summary-cards .card {
+  display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 4px; min-width: 180px;
+  padding: 12px 18px; background: rgba(13, 11, 28, 0.92); border: 1px solid var(--line); border-radius: 10px;
+}
+.player-head #summary-cards .value { font-size: var(--fs-num); font-weight: 700; line-height: 1; color: #fff; }
+.player-head #summary-cards .label, .player-head #summary-cards .label b { font-size: var(--fs-xs); font-weight: 400; color: var(--text-dim); }
+body:not([data-page="overview"]) .player-head #summary-cards,
+body:not([data-page="overview"]) .player-head #overview-history-summary { display: none; }
+/* The root page: a tall hero. The headline, the sentence and the two actions over the plain
+   left end, the product preview on the right with the map showing around it. */
+.player-head.band-hero { grid-template-columns: minmax(0, 1fr) minmax(0, 540px); column-gap: 3rem; padding: 56px 96px 56px 44px; min-height: 0; }
+.player-head.band-hero::before { inset: 0 -9% 0 36%; opacity: 1; filter: brightness(2.9) contrast(1.2) saturate(1.3); -webkit-mask: linear-gradient(90deg, transparent 0, #000 30%); mask: linear-gradient(90deg, transparent 0, #000 30%); }
+.player-head.band-hero::after { background: linear-gradient(90deg, var(--band) 0, var(--band) 34%, rgba(21, 18, 43, 0.1) 60%, rgba(21, 18, 43, 0.1)); }
+.player-head.band-hero .hero-copy { align-self: center; }
+.player-head.band-hero .hero-shot { grid-column: 2; grid-row: 1; justify-self: end; width: 100%; }
+.player-head.band-hero h1 { font-size: var(--fs-hero); line-height: 1.08; margin: 0 0 1.25rem; max-width: 15em; }
+.player-head.band-hero p { font-size: var(--fs-lead); line-height: 1.5; margin: 0 0 1.9rem; max-width: 34em; }
+.hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 0.9rem; }
+.hero-link {
+  display: inline-block; padding: 13px 22px; font-size: var(--fs-fig); font-weight: 600; color: #fff; text-decoration: none;
+  background: rgba(13, 11, 28, 0.7); border: 1px solid var(--line); border-radius: var(--r-ctl); transition: background .15s;
+}
+.hero-link:hover { background: var(--raise); }
 .hero-shot { display: block; }
-.hero-shot img {
-  display: block; width: 100%; height: auto;
-  border: 1px solid var(--panel-border); border-radius: 10px;
-  box-shadow: 0 12px 32px rgba(0,0,0,0.5);
-}
-@media (max-width: 1300px) {
-  .finder-intro { grid-template-columns: minmax(0, 1fr) minmax(0, 52%); }
-}
+.hero-shot img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-panel); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55); }
 @media (max-width: 900px) {
-  .finder-intro { grid-template-columns: minmax(0, 1fr); margin: 0.5rem 0 2.5rem; }
-  .hero-shot { display: none; }
+  .player-head.band-hero { grid-template-columns: minmax(0, 1fr); padding: 26px 20px; }
+  .player-head.band-hero h1 { font-size: 34px; }
+  .player-head.band-hero p { font-size: 17px; }
+  .player-head.band-hero .hero-shot { display: none; }
+  .player-head.band-hero::before { inset: 0 0 0 62%; opacity: 0.55; }
+  .player-head.band-hero::after { background: linear-gradient(90deg, var(--band) 62%, rgba(21, 18, 43, 0.5)); }
+  .player-head.band-profile { grid-template-columns: minmax(0, 1fr); padding: 18px 20px; }
+  .player-head.band-profile h1 { font-size: var(--fs-xl); }
+  .player-head #summary-cards { grid-column: 1; grid-row: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; }
+  .player-head #summary-cards .card { min-width: 0; padding: 10px 14px; }
+  .player-head #summary-cards .value { font-size: var(--fs-lg); }
+}
+@media (max-width: 700px) {
+  .site-page { padding: 20px 18px; }
+  .player-head.band-title { padding: 12px 18px; }
+  .player-head.band-hero h1 { font-size: 34px; }
 }
 
+/* A hand-written page (Upload, About, What's new, Feedback): the band above carries its title; the
+   page itself is a panel 1200px wide, left-aligned with the band, its text held to 75 characters.
+   The roster and the OP runs are data pages: the full width, tiles straight on the page. */
 .site-page {
-  max-width: 44rem;
-  margin-inline: auto;
-  background: linear-gradient(165deg, var(--panel-2-glass) 0%, var(--panel-glass) 100%);
-  border: 1px solid var(--panel-border);
-  border-top-color: var(--gold-glow);
-  border-radius: 10px;
-  padding: 1.25rem 1.5rem;
+  max-width: 1200px; margin: 14px 0 0; padding: 28px 36px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel);
 }
-/* The Feedback page is a board, not prose: it takes the whole width (site/feedback.js fills the board). */
-.site-page:has(#feedback-board) { max-width: none; }
-.site-page h1 { color: var(--gold); font-size: var(--fs-lg); margin-bottom: 0.75rem; }
-.site-page h2 { color: var(--gold); font-size: var(--fs-md); margin: 1.25rem 0 0.5rem; }
-.site-page p { line-height: 1.5; margin-bottom: 0.75rem; }
-.site-page a { color: var(--gold); }
-.site-page ul, .site-page ol { line-height: 1.5; margin: 0 0 0.75rem 1.5rem; }
+.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#feedback-board) {
+  max-width: none; padding: 0; background: none; border: 0;
+}
+.site-page:has(#feedback-board) { max-width: 1200px; }
+.site-page:has(#players-roster), .site-page:has(#op-runs) { margin-top: 0; }
+#feedback-board { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 26px 28px; }
+.site-page .chart-box { padding: 0; background: none; border: 0; }
+.site-page a.opb-player { color: #fff; }
+.site-page h2 { color: #fff; font-size: var(--fs-sec); margin: 1.6rem 0 0.5rem; }
+.site-page p, .site-page li { font-size: var(--fs-md); line-height: 1.6; margin-bottom: 0.75rem; max-width: 75ch; }
+.site-page a { color: var(--teal); }
+.site-page ul, .site-page ol { margin: 0 0 0.75rem 1.5rem; }
+/* About: the intro runs the page's width, its sections sit in two columns on a wide screen. */
+.about-secs { display: block; }
+@media (min-width: 1400px) { .about-secs { column-count: 2; column-gap: 3.5rem; } }
+.about-sec { break-inside: avoid; min-width: 0; padding-bottom: 0.25rem; }
+.about-sec > h2:first-child { margin-top: 0; }
+.about-intro + .about-secs { margin-top: 1.25rem; }
 /* The Upload page's own call to action (site/upload.js handles the click). */
 .site-page .upload-btn { color: var(--bg-deep); text-decoration: none; }
 
 /* What's new (site/pages/whats-new.html; posts from site/whats-new/, reactions by site/whats-new.js).
    Each post is a section of the page under a hairline, its title its own link. */
-.site-page .post { border-top: 1px solid var(--hairline); margin-top: 1.25rem; padding-top: 1.1rem; scroll-margin-top: 1rem; }
-.site-page .post-head { cursor: pointer; color: var(--gold); }
+.site-page .post { border-top: 1px solid var(--line); margin-top: 1.25rem; padding-top: 1.1rem; scroll-margin-top: 1rem; }
+.site-page .post-head { cursor: pointer; color: #fff; }
+.site-page .post-head h2 { font-size: var(--fs-sec); }
+.site-page .post-head h2 a { color: #fff; }
+.site-page .post-head::marker { color: var(--text-dim); }
 .site-page .post-head h2 { display: inline; margin: 0; }
 .site-page .post-head:hover h2 { text-decoration: underline; }
-.site-page .post-head:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
-.site-page .post-head time { display: inline-block; margin-inline-start: 0.75rem; color: var(--text-faint); font-size: var(--fs-sm); }
+.site-page .post-head time { display: inline-block; margin-inline-start: 0.75rem; color: var(--text-dim); font-size: var(--fs-xs); }
 .site-page .post-content { margin-top: 0.5rem; }
 .post-screenshots { display: grid; gap: 0.75rem; margin: 1rem 0; }
-.post-screenshots img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+.post-screenshots img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-panel); }
 /* The post a /whats-new/<id> link opened. */
-.site-page .post-focus { border-left: 3px solid var(--gold); margin-left: -1rem; padding-left: calc(1rem - 3px); }
+.site-page .post-focus { border-left: 3px solid var(--text-dim); margin-left: -1rem; padding-left: calc(1rem - 3px); }
 .site-page .posts-missing { color: var(--text-faint); font-size: var(--fs-sm); }
 .post-asked { display: inline-block; margin: 0 0 0.6rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .post-reactions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.5rem; }
 .post-reactions[hidden] { display: none; }
 .react {
-  display: inline-flex; align-items: center; gap: 0.3rem; min-height: 2.1rem; padding: 0.15rem 0.6rem;
-  border: 1px solid var(--hairline); border-radius: 999px; background: var(--panel);
+  display: inline-flex; align-items: center; gap: 0.3rem; min-height: 40px; padding: 0.15rem 0.75rem;
+  border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent;
   color: var(--text-dim); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
+  transition: background .15s, color .15s;
 }
 .react img { width: 22px; height: 22px; object-fit: contain; }
-.react:hover { border-color: var(--panel-border); color: var(--text); }
-.react[aria-pressed="true"] { border-color: var(--gold); background: rgba(224, 196, 104, 0.14); color: var(--gold-bright); }
-.react:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.react:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+.react[aria-pressed="true"] { border-color: transparent; background: var(--raise); color: #fff; }
 .react-count { font-variant-numeric: tabular-nums; }
 .react-count:empty { display: none; }
 .react-status { color: var(--text-faint); font-size: var(--fs-xs); }
@@ -90,13 +150,13 @@
 .finder-input {
   font: inherit;
   width: 100%;
+  height: 40px;
   color: var(--text);
-  background: rgba(0,0,0,0.3);
-  border: 1px solid var(--panel-border);
-  border-radius: 6px;
-  padding: 0.55rem 0.75rem;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  padding: 0 0.75rem;
 }
-.finder-input:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
 
 /* The site nav (run.py's home_links): the site's name and its pages, full
    width across the top, above whatever page this is. The negative margins
@@ -106,8 +166,8 @@
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   margin: calc(-1 * var(--gutter)) calc(-1 * var(--gutter)) 1.75rem;
   padding: 0.55rem var(--gutter);
-  background: var(--panel-glass);
-  border-bottom: 1px solid var(--panel-border);
+  background: rgba(11, 10, 23, 0.86);
+  border-bottom: 1px solid var(--line);
   backdrop-filter: blur(6px);
   /* backdrop-filter makes this its own stacking context, so a z-index inside it only
      counts inside it. Without a z-index of its own the whole bar painted under any tab's sticky
@@ -120,38 +180,42 @@
   color: var(--gold); text-decoration: none; white-space: nowrap;
 }
 .site-brand:hover { color: var(--gold-bright); }
-.site-browse { display: flex; align-items: center; gap: 1.25rem; margin-left: 1.5rem; }
-.site-links { display: flex; align-items: center; gap: 1.25rem; margin-left: auto; }
+.site-browse { display: flex; align-items: center; gap: 0.25rem; margin-left: 1rem; }
+.site-links { display: flex; align-items: center; gap: 0.25rem; margin-left: auto; }
 .site-link { white-space: nowrap; }
 /* Wide: the More wrapper is not a box and its links are plain bar links; the button is for narrow screens. */
 .site-more { display: contents; }
-.site-more-menu { display: flex; align-items: center; gap: 1.25rem; }
+.site-more-menu { display: flex; align-items: center; gap: 0.25rem; }
 .site-more-btn { display: none; }
+/* A nav entry is a pill: transparent and dim, a lighter wash on hover, and the current
+   page the same raised fill with white text as a selected tab. */
 .site-link {
   font-size: var(--fs-sm); font-weight: 600; color: var(--text-dim); text-decoration: none;
-  padding: 0.35rem 0; border-bottom: 2px solid transparent;
+  padding: 0.4rem 0.75rem; border-radius: var(--r-ctl);
+  transition: background .15s, color .15s;
 }
-.site-link:hover { color: var(--text); }
-.site-link[aria-current="page"] { color: var(--gold); border-bottom-color: var(--gold); }
-.site-github { display: flex; color: var(--text-dim); }
-.site-github:hover { color: var(--text); }
-.site-brand:focus-visible, .site-link:focus-visible, .site-github:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+.site-link:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+.site-link[aria-current="page"] { background: var(--raise); color: #fff; }
+.site-github { display: flex; color: var(--text-dim); margin-left: 0.5rem; }
+.site-github:hover { color: #fff; }
+/* Focus: a 2px gold ring, 2px off the control, everywhere on the site. */
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 /* A profile page: its tabs (boot.js joinPageTabs) join the bar after the browse links, past a
    divider, drawn as bar links; the bar sticks so they stay in reach, as the tab strip did. */
 .site-nav.has-tabs { position: sticky; top: 0; }
 .site-nav .page-tabs {
-  position: static; display: flex; align-items: center; gap: 1.25rem;
-  margin: 0 0 0 0.25rem; padding: 0 0 0 1.5rem; background: none;
-  border: 0; border-left: 1px solid var(--panel-border);
+  position: static; display: flex; align-items: center; gap: 0.25rem;
+  margin: 0 0 0 0.5rem; padding: 0 0 0 1rem; background: none;
+  border: 0; border-left: 1px solid var(--line);
 }
 .site-nav .page-tab {
   font-family: inherit; font-size: var(--fs-sm); font-weight: 600; color: var(--text-dim);
-  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
-  margin: 0; padding: 0.35rem 0; min-height: 0; flex: none; white-space: nowrap;
+  background: none; border: 0; border-radius: var(--r-ctl);
+  margin: 0; padding: 0.4rem 0.75rem; min-height: 0; flex: none; white-space: nowrap;
+  transition: background .15s, color .15s;
 }
-.site-nav .page-tab:hover { color: var(--text); }
-.site-nav .page-tab.active { color: var(--gold); background: none; border-bottom-color: var(--gold); }
-.site-nav .page-tab:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+.site-nav .page-tab:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+.site-nav .page-tab.active { background: var(--raise); color: #fff; }
 /* Narrow: two rows. The name and the right-hand links (More, Upload runs, GitHub) on the first; the
    browse links on the second. About, Feedback and What's new fold into the More menu. */
 @media (max-width: 1000px), (orientation: landscape) and (max-height: 500px) {
@@ -166,19 +230,18 @@
   /* The profile's tabs get a row of their own, scrolling sideways if they don't fit. */
   .site-nav.has-tabs { grid-template-areas: "brand brand right" "browse browse browse" "tabs tabs tabs"; }
   .site-nav .page-tabs {
-    grid-area: tabs; margin: 0; padding: 0.5rem 0 0; gap: 1.1rem;
-    border-left: 0; border-top: 1px solid var(--panel-border);
+    grid-area: tabs; margin: 0; padding: 0.5rem 0 0; gap: 0.25rem;
+    border-left: 0; border-top: 1px solid var(--line);
     overflow-x: auto; scrollbar-width: none;
   }
   .site-nav .page-tab { min-height: 36px; }
   .site-more { display: block; position: relative; }
   .site-more-btn {
     display: inline-flex; align-items: center; font: inherit; font-size: var(--fs-sm); font-weight: 600;
-    color: var(--text-dim); background: none; border: 0; padding: 0.35rem 0; cursor: pointer;
-    border-bottom: 2px solid transparent; white-space: nowrap;
+    color: var(--text-dim); background: none; border: 0; border-radius: var(--r-ctl); padding: 0.4rem 0.75rem; cursor: pointer;
+    white-space: nowrap;
   }
-  .site-more-btn:hover, .site-more.open .site-more-btn { color: var(--text); }
-  .site-more-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 4px; }
+  .site-more-btn:hover, .site-more.open .site-more-btn { background: rgba(255, 255, 255, 0.06); color: #fff; }
   /* The What's new dot, or the Feedback count, waiting inside the menu shows on the button. */
   .more-dot { display: none; width: 7px; height: 7px; margin-left: 0.3rem; border-radius: 50%;
     background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); vertical-align: 0.35em; }
@@ -186,12 +249,12 @@
   .site-more-menu {
     display: none; position: absolute; right: 0; top: calc(100% + 0.5rem); z-index: 70;
     flex-direction: column; align-items: stretch; gap: 0; min-width: 11rem; padding: 0.3rem;
-    background: var(--panel-glass); border: 1px solid var(--panel-border); border-radius: 8px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-inset);
     box-shadow: 0 12px 32px rgba(0,0,0,0.5);
   }
   .site-more.open .site-more-menu { display: flex; }
-  .site-more-menu .site-link { padding: 0.55rem 0.8rem; border-bottom: 0; border-radius: 6px; }
-  .site-more-menu .site-link:hover { background: rgba(224,196,104,0.08); }
+  .site-more-menu .site-link { padding: 0.55rem 0.8rem; }
+  .site-more-menu .site-link:hover { background: rgba(255, 255, 255, 0.06); }
 }
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) {
   .site-nav { --gutter: 14px; margin-bottom: 1.25rem; }
@@ -200,45 +263,22 @@
 /* Whose page this is. Every number below depends on it, and a shared link
    otherwise carries no owner. boot.js's showPlayerName fills it; it stays
    hidden on the root page, where there is no profile to name. */
-.player-head { margin-bottom: 1.5rem; }
-.player-head h1 { font-size: var(--fs-xl); line-height: 1.15; margin-bottom: 0.15rem; overflow-wrap: anywhere; }
-.player-head p { color: var(--text-dim); font-size: var(--fs-sm); }
 
-/* Site-wide stats under the finder (boot.js showSiteStats). The cards reuse
-   dashboard.css's .cards/.card. */
-.site-stats { margin-top: 2.5rem; }
-.site-stats h2 { color: var(--gold); margin-bottom: 1rem; }
+/* Site-wide stats under the finder (boot.js showSiteStats): a heading on the page, then big-number
+   tiles. The cards reuse dashboard.css's .cards/.card. Their markup is label, value, sub; a tile reads
+   the value first, its label under it, then the sub. */
+.site-stats { margin-top: 2rem; }
+.site-stats h2 { color: #fff; font-size: var(--fs-sec); margin-bottom: 0.75rem; }
 /* The .site-stats prefix is deliberate: it outranks dashboard.css's .cards and
    its breakpoints regardless of which stylesheet is linked first. */
-.site-stats .site-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-
-/* One row of four, each card the same bar as the player pages -- label left,
-   value right -- with the sub on a second line.
-
-   The sub stays in the card rather than moving to a data-tip, and on its own
-   line rather than inline. Here it is content, not a footnote: the solo /
-   multiplayer / daily split and the win and loss counts. The markup is label,
-   value, sub; a bar reads label, value, then the sub underneath, hence order.
-
-   A bar's first line needs its label and value side by side, and the widest
-   sub ("Runs uploaded") needs 370px, so the bars wait for a wide screen. Below
-   the breakpoint the stacked card needs no such room. */
-@media (min-width: 1290px) {
-  .site-stats .site-cards { column-gap: 0.75rem; }
-  .site-stats .site-cards .card {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    column-gap: 0.6rem;
-    padding: 0.5rem 0.75rem;
-  }
-  .site-stats .site-cards .card .label { order: 1; margin: 0; flex: 0 0 auto; }
-  .site-stats .site-cards .card .value { order: 2; margin-left: auto; line-height: 1; }
-  .site-stats .site-cards .card .sub {
-    order: 3; flex: 0 0 100%; margin: 0;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
+.site-stats .site-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.site-stats .site-cards .card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  padding: 18px 22px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel);
 }
+.site-stats .site-cards .card .value { order: 1; margin: 0; font-size: var(--fs-num); font-weight: 700; line-height: 1.1; color: #fff; font-variant-numeric: tabular-nums; }
+.site-stats .site-cards .card .label { order: 2; margin: 0; font-size: var(--fs-xs); color: var(--text-dim); }
+.site-stats .site-cards .card .sub { order: 3; margin: 0; font-size: var(--fs-xs); color: var(--text-dim); }
 
 /* Two across wherever four stacked cards would crowd. This has to come after
    the base rule above -- the selectors weigh the same, so source order is what
@@ -247,14 +287,14 @@
   .site-stats .site-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .site-list {
-  background: linear-gradient(165deg, var(--panel-2-glass) 0%, var(--panel-glass) 100%);
-  border: 1px solid var(--panel-border);
-  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
   padding: 1rem 1.25rem;
 }
-.site-list h3 { color: var(--gold); font-size: var(--fs-md); margin-bottom: 0.25rem; }
-/* A home page section's own title (Runs worth a look, Recent uploads): the size of "Across all players". */
-.site-list > h2 { color: var(--gold); font-size: var(--fs-lg); margin-bottom: 0.25rem; }
+.site-list h3 { color: #fff; font-size: var(--fs-sec); margin-bottom: 0.25rem; }
+/* A home page section's own title (Runs worth a look, Recent uploads): a heading on the page. */
+.site-list > h2 { color: #fff; font-size: var(--fs-sec); margin-bottom: 0.75rem; }
 .site-note { color: var(--text-dim); font-size: var(--fs-xs); margin-bottom: 0.6rem; line-height: 1.4; }
 .site-list ul, .site-list ol { list-style: none; margin: 0; padding: 0; }
 .site-list li {
@@ -285,31 +325,38 @@
 .site-modes-gap { grid-column: 1 / -1; height: 0.35rem; }
 .site-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
 
-/* Recent uploads (boot.js showRecentUploads): the front door's list of who
-   uploaded last, so a recent uploader can reach their own page in one click.
-   Reuses .site-list's panel and .site-row-name. The rows
-   are links, so they carry more height than a stats row -- on a phone a row is
-   the tap target -- and no side padding, which keeps their names on the same
-   left edge as the panels above. */
-.recent-uploads { margin-top: 2rem; }
-.recent-uploads li { padding: 0; }
+/* Recent uploads (boot.js showRecentUploads): the front door's list of who uploaded last, so a recent
+   uploader can reach their own page in one click. A heading on the page over a row of clickable tiles
+   (the links are the tap targets, so they carry the height). */
+.recent-uploads { margin-top: 2rem; padding: 0; background: none; border: 0; border-radius: 0; }
+.recent-uploads > h2 { margin-bottom: 0.75rem; }
+.recent-uploads > .site-note { margin: -0.4rem 0 0.75rem; }
+.recent-uploads ul { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
+.recent-uploads li { display: block; padding: 0; }
+.recent-uploads li + li { border-top: 0; }
 .recent-uploads li a {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 0.15rem 0.75rem; flex: 1 1 auto; min-width: 0;
-  min-height: 2.75rem; padding: 0.3rem 0;
-  color: var(--text); text-decoration: none; border-radius: 4px;
+  display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 6px; height: 100%;
+  min-width: 0; padding: 16px 20px;
+  color: var(--text); text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel);
+  transition: background .15s, transform .15s cubic-bezier(.2, .8, .2, 1);
 }
-.recent-uploads li a:hover,
-.recent-uploads li a:focus-visible { background: rgba(224,196,104,0.08); color: var(--gold); }
-.recent-uploads li a:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.recent-uploads .site-row-name { flex: 0 0 auto; font-size: var(--fs-fig); font-weight: 600; color: #fff; }
 .recent-uploads .recent-meta { color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.recent-uploads li a:focus-visible { background: var(--panel-2); }
+@media (hover: hover) {
+  .recent-uploads li a:hover { background: var(--panel-2); transform: translateY(-2px); }
+}
+@media (max-width: 1100px) { .recent-uploads ul { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .recent-uploads ul { grid-template-columns: minmax(0, 1fr); } }
 
-/* Showcase (boot.js showShowcase): tabs over a short list of runs, each row a link (character head, name,
-   character in its colour, the tab's figure, deck synergies, when). Reuses the
-   recent-uploads row. Tabs wrap on a phone and keep a tap-sized height. */
-.showcase { margin-top: 1.5rem; }
+/* Showcase (boot.js showShowcase): a heading on the page, a segmented mode switch, the newest OP runs
+   as tiles, then tabs over a short table of runs (character head, name, character in its colour, the
+   tab's figure, deck synergies, when). Tabs wrap on a phone and keep a tap-sized height. */
+.showcase { margin-top: 2rem; padding: 0; background: none; border: 0; border-radius: 0; }
+.showcase > h2 { margin-bottom: 0.75rem; }
+.showcase > .site-note { margin: -0.4rem 0 0.75rem; }
 /* The mode switch is the Players / OP runs pages' segmented control (.roster-seg). */
-.showcase-mode-filter { display: flex; }
+.showcase-mode-filter { display: flex; margin: 0 0 16px; }
 .showcase-mode-filter[hidden] { display: none; }
 /* The featured OP runs: the OP runs page's tiles, three a row on a wide screen. */
 .showcase-op { margin: 0.9rem 0 0.4rem; }
@@ -318,28 +365,27 @@
 @media (max-width: 1400px) { .showcase-op .opb-grid { grid-template-columns: minmax(0, 1fr); } }
 /* A phone shows the newest one, so the lists below stay in reach. */
 @media (max-width: 700px) { .showcase-op .opb-tile:nth-child(n+2) { display: none; } }
-.showcase-op-all { display: block; margin-top: 0.5rem; text-align: right; color: var(--gold); font-size: var(--fs-sm); text-decoration: none; }
+.showcase-op-all { display: inline-block; margin: 12px 0 24px; color: var(--teal); font-size: var(--fs-md); text-decoration: none; }
 .showcase-op-all:hover, .showcase-op-all:focus-visible { text-decoration: underline; }
-.showcase-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.9rem 0 0.6rem; }
-/* Tabs and pager buttons are pills (dashboard.css), tall enough to tap. */
-.showcase-tabs button { min-height: 2.5rem; }
-.showcase-runs { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+/* Tabs: one segmented control (the pill base in dashboard.css, grouped here). */
+.showcase-tabs { box-sizing: border-box; display: inline-flex; flex-wrap: nowrap; max-width: 100%; margin: 0 0 12px; overflow: hidden; background: var(--inset); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+.showcase-tabs button { border: 0; border-radius: 0; }
+.showcase-tabs button:not([aria-selected="true"]) { background: transparent; }
+.showcase-tabs button:not([aria-selected="true"]):hover { background: rgba(255, 255, 255, 0.06); }
 .showcase-pager { display: flex; align-items: center; justify-content: center; gap: 1rem; margin-top: 0.6rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .showcase-pager[hidden] { display: none; }
-.showcase-pager button { min-height: 2.5rem; }
+.showcase-runs { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-md); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
 .showcase-runs th {
   text-align: left; font-weight: 500; font-size: var(--fs-xs); letter-spacing: 0.04em; text-transform: uppercase;
-  color: var(--text-dim); padding: 0.3rem 0.75rem; border-bottom: 1px solid var(--hairline);
+  color: var(--text-dim); padding: 12px 14px; border-bottom: 1px solid var(--line);
 }
-.showcase-runs td { padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--hairline); vertical-align: middle; }
-.showcase-runs tbody tr { position: relative; }
-.showcase-runs tbody tr:hover { background: rgba(224,196,104,0.08); }
-.showcase-runs tbody tr:hover .site-row-name { color: var(--gold); }
+.showcase-runs td { padding: 10px 14px; border-bottom: 1px solid var(--hairline); vertical-align: middle; }
+.showcase-runs tbody tr { position: relative; transition: background .1s; }
+.showcase-runs tbody tr:hover { background: rgba(255, 255, 255, 0.035); }
 .showcase-runs tbody tr:last-child td { border-bottom: 0; }
 /* the whole row is the link: the name's anchor stretches over it */
 .showcase-runs .site-row-name { color: var(--text); text-decoration: none; }
 .showcase-runs .site-row-name::after { content: ""; position: absolute; inset: 0; }
-.showcase-runs .site-row-name:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
 /* Every column hugs its content but the synergies, which take the spare width (a phone sets its own widths). */
 @media (min-width: 641px) { .showcase-runs :is(th, td):not(.showcase-syn) { width: 1%; } }
 .showcase-player { white-space: nowrap; }
@@ -349,7 +395,7 @@
 .showcase-asc { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .showcase-syn { color: var(--text-dim); }
 .showcase-mobile-syn { display: none; }
-.showcase-figure { color: var(--gold); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.showcase-figure { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .showcase-runs .recent-meta { color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .showcase-runs th:last-child { text-align: right; }
 @media (max-width: 640px) {
@@ -364,6 +410,7 @@
   .showcase-runs th:nth-child(3) { width: 18%; }
   .showcase-player, .showcase-char, .showcase-figure { white-space: normal; overflow-wrap: anywhere; }
   .showcase-runs .recent-meta { white-space: normal; overflow-wrap: anywhere; }
+  .showcase-tabs { overflow-x: auto; }
 }
 
 @media (max-width: 1200px) {
@@ -401,9 +448,8 @@
   .site-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* The Players page (site/boot.js placeRoster): a grid of cards, each a link to a profile. */
-.site-page:has(#players-roster) { max-width: none; }
-.site-page:has(#op-runs) { max-width: none; }
+/* The Players page (site/boot.js placeRoster): a grid of cards, each a link to a profile. The page is
+   the band and the tiles; there is no panel around them. */
 /* OP runs page: two tiles a row on desktop, each run's synergy cards on one row (hover a card to
    read it); one tile a row as it narrows. */
 #op-runs .opb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -420,58 +466,94 @@
   /* Six faces in a phone-wide row would be too small to tap: three a row, as the run page's deck. */
   :is(#op-runs, .showcase-op) .opb-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 }
-.roster-controls { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
-.roster-controls .finder-input { flex: 1 1 14rem; max-width: 24rem; width: auto; }
-.roster-sort { padding: 0.35rem 0.6rem; background: var(--panel); color: var(--text); border: 1px solid var(--panel-border); border-radius: 6px; font: inherit; font-size: var(--fs-sm); }
-.roster-controls { align-items: center; }
 /* The search, filters and sort follow the scroll on Players and OP runs, as the filter bar does on
-   a profile. The row covers the section's side padding so tiles don't show beside it as they pass. On a
-   phone the row wraps to three lines, so there it scrolls away with the page. */
-.roster-controls { position: sticky; top: 0; z-index: 220; margin-inline: -1.5rem; padding: 0.5rem 1.5rem; margin-top: -0.5rem; margin-bottom: 0.25rem; background: var(--panel); }
+   a profile. On a phone the row wraps to three lines, so there it scrolls away with the page. */
+.roster-controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 0.75rem; }
+.roster-controls .finder-input { flex: 1 1 14rem; max-width: 24rem; width: auto; }
+.roster-sort {
+  box-sizing: border-box; height: 40px; padding: 0 0.6rem;
+  background: var(--inset); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-ctl);
+  font: inherit; font-size: var(--fs-sm);
+}
+.roster-controls { position: sticky; top: 0; z-index: 220; padding: 8px 0; background: rgba(11, 10, 23, 0.92); }
 @media (max-width: 700px), (max-height: 599px) { .roster-controls { position: static; } }
-.roster-seg { display: inline-flex; border: 1px solid var(--panel-border); border-radius: 6px; overflow: hidden; }
-.roster-seg-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.3rem; padding: 0.3rem 0.7rem; background: var(--panel); color: var(--text-dim); border: 0; font: inherit; font-size: var(--fs-sm); white-space: nowrap; cursor: pointer; }
-.roster-seg-btn + .roster-seg-btn { border-left: 1px solid var(--hairline); }
-.roster-seg-btn[aria-pressed="true"] { background: rgba(224,196,104,0.16); color: var(--gold); box-shadow: inset 0 -2px 0 var(--gold); }
-.roster-seg-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
-.roster-chars .roster-seg-btn { padding: 0.2rem 0.45rem; }
-.roster-chars .roster-seg-btn img { width: 24px; height: 24px; display: block; }
+/* The segmented control: one bordered 40px group; idle segments transparent and dim, hover a light
+   wash, the selected one raised with white text. Used wherever one of a few choices is picked. */
+.roster-seg { box-sizing: border-box; display: inline-flex; align-items: stretch; flex-wrap: nowrap; max-width: 100%; height: 40px; overflow: hidden; background: var(--inset); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+.roster-seg-btn {
+  box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 100%; padding: 0 14px;
+  background: transparent; color: var(--text-dim); border: 0; font: inherit; font-size: var(--fs-md); white-space: nowrap; cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.roster-seg-btn:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+.roster-seg-btn[aria-pressed="true"] { background: var(--raise); color: #fff; font-weight: 600; }
+.roster-seg-btn:focus-visible { outline-offset: -2px; }
+.roster-chars .roster-seg-btn img { width: 24px; height: 24px; display: block; object-fit: contain; }
 .roster-none { color: var(--text-dim); margin-top: 0.5rem; }
-.roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 0.75rem; }
-.roster-card { container-type: inline-size; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; padding: 0.8rem 0.9rem; background: var(--panel); border: 1px solid var(--hairline); border-radius: 8px; color: var(--text); text-decoration: none; }
+.roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 14px; }
+.roster-card {
+  container-type: inline-size; position: relative; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; padding: 16px 18px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); color: var(--text); text-decoration: none;
+  transition: background .15s, transform .15s cubic-bezier(.2, .8, .2, 1);
+}
 .site-page a.roster-card { color: var(--text); }
-.roster-card { position: relative; }
-.roster-card:hover, .roster-card:focus-within { border-color: var(--gold); background: var(--panel-2); }
+.roster-card:focus-within { background: var(--panel-2); }
+@media (hover: hover) { .roster-card:hover { background: var(--panel-2); transform: translateY(-2px); } }
 /* The name is the card's link and stretches over the whole card; the OP tile is a second link raised above it. */
-.site-page a.rs-cardlink { color: var(--text); text-decoration: none; }
-.rs-cardlink::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
+.site-page a.rs-cardlink { color: #fff; text-decoration: none; }
+.rs-cardlink::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-panel); }
 .rs-cardlink:focus-visible { outline: none; }
-.rs-cardlink:focus-visible::after { outline: 2px solid var(--gold); outline-offset: 1px; }
+.rs-cardlink:focus-visible::after { outline: 2px solid var(--gold); outline-offset: 2px; }
 .site-page a.rs-op { position: relative; z-index: 1; color: var(--text); text-decoration: none; }
-.rs-op:hover, .rs-op:focus-visible { border-color: var(--gold); }
-.rs-name { font-weight: 700; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.rs-name { font-weight: 700; font-size: var(--fs-lead); color: #fff; overflow-wrap: anywhere; }
 .rs-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.3rem; }
 .rs-cell { display: flex; flex-direction: column; align-items: center; gap: 0.15rem; min-width: 0; }
-.rs-portrait { position: relative; display: block; width: 100%; max-width: 40px; aspect-ratio: 1; }
-.rs-face { width: 100%; height: 100%; display: block; }
+.rs-portrait { position: relative; display: block; width: 100%; max-width: 38px; aspect-ratio: 1; }
+.rs-face { width: 100%; height: 100%; display: block; object-fit: contain; }
 .rs-cell.none .rs-portrait { opacity: 0.3; filter: grayscale(0.6); }
 .rs-asc { font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .rs-asc.top { color: var(--gold); font-weight: 700; }
 .rs-cell.none .rs-asc { color: var(--text-faint); opacity: 0.6; }
 .rs-dreadmark { width: 100%; max-width: 22px; height: auto; display: block; filter: grayscale(1); opacity: 0.22; }
 .rs-dreadmark.lit { filter: none; opacity: 1; }
-.rs-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.3rem; }
-.rs-tile { display: flex; flex-direction: column; align-items: center; gap: 0.1rem; min-width: 0; padding: 0.4rem 0.2rem; background: var(--bg-mid); border: 1px solid var(--hairline); border-radius: 6px; }
-.rs-big { display: inline-flex; align-items: center; gap: 0.3rem; }
-.rs-big b { font-size: var(--fs-md); line-height: 1.1; font-variant-numeric: tabular-nums; }
+/* All wins leads; the other three sit quietly beside it, split by hairlines. */
+.rs-tiles { display: flex; justify-content: space-between; align-items: flex-end; gap: 0; margin-top: 0.6rem; }
+.rs-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; padding: 0 0 0 12px; border-left: 1px solid var(--line); text-align: left; text-decoration: none; color: inherit; }
+.rs-tile:first-child { border-left: 0; padding-left: 0; }
+.rs-big { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-fig); font-weight: 700; line-height: 1.15; color: #fff; }
+.rs-big b { font-size: inherit; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rs-tile:first-child .rs-big { font-size: var(--fs-num); line-height: 1.1; }
 .rs-big .keep-bars { height: 16px; }
-.rs-label { color: var(--text-faint); font-size: var(--fs-xs); text-align: center; line-height: 1.15; white-space: nowrap; }
-/* A card whose content box is under 19rem wide (a phone, or two columns on a tablet; the card is 29px wider): the tiles drop their side padding so
+.rs-label { color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.15; white-space: nowrap; }
+/* A card whose content box is under 19rem wide (a phone, or two columns on a tablet): the tiles drop their side padding so
    the labels (already at the type floor) get the most room, and a long one ("Dread wins" on a phone) wraps to a second line rather than spill out of the tile. */
-@container (max-width: 19rem) { .rs-tiles { gap: 0.2rem; } .rs-tile { padding-inline: 0; } .rs-label { white-space: normal; } }
+@container (max-width: 19rem) { .rs-tile { padding-inline: 0 0; } .rs-tile + .rs-tile { padding-left: 8px; } .rs-label { white-space: normal; } }
 @media (max-width: 600px) {
   .roster-chars { display: flex; flex: 1 1 100%; }
-  .roster-chars .roster-seg-btn { flex: 1 1 0; min-width: 0; padding: 0.2rem 0.1rem; }
+  .roster-chars .roster-seg-btn { flex: 1 1 0; min-width: 0; padding: 0 0.1rem; }
   .roster-chars .roster-seg-btn img { width: 22px; height: 22px; }
 }
 @media (max-width: 600px) { .roster-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- Phone: the nav, the hero's actions and the profile tabs (<= 700px) ---- */
+/* The profile tabs scroll sideways on a narrow screen; the edge with more behind it fades (page-nav.js syncPageTabsCue). */
+.site-nav .page-tabs[data-more~="end"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
+.site-nav .page-tabs[data-more~="start"] { -webkit-mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); }
+.site-nav .page-tabs[data-more="start end"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+@media (max-width: 700px) {
+  /* One sticky bar at a time on a phone: the nav (and the tabs inside it) scrolls away; the profile's filter bar
+     (or on the Run page its Jump-to bar) is the one that stays. */
+  .site-nav.has-tabs { position: relative; }
+  /* 44px hit areas, from padding. */
+  .site-link, .site-more-btn, .site-nav .page-tab, .site-more-menu .site-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .site-links .site-link[href='/upload'] { display: inline-flex; align-items: center; min-height: 44px; padding-block: 0; }
+  .site-github { align-items: center; min-width: 44px; min-height: 44px; justify-content: center; }
+  .site-nav .page-tab { padding: 0 0.85rem; }
+  /* Site links and profile tabs are two groups: the tabs sit under a rule with room above it. */
+  .site-nav .page-tabs { margin-top: 0.15rem; padding-top: 0.4rem; }
+  .site-nav .page-tab { min-height: 44px; }
+  /* The hero's two actions share a row when they fit and stack, full width, when they do not. */
+  .hero-actions { gap: 0.5rem; }
+  .hero-actions > a { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; font-size: var(--fs-md); white-space: nowrap; box-sizing: border-box; text-align: center; }
+  .player-head.band-hero p { margin-bottom: 1.1rem; }
+}

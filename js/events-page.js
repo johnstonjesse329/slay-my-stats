@@ -159,49 +159,59 @@ function eventName(id) {
   return (DATA.eventCatalog?.[id]?.title) || titleCaseId(id.replace(/^EVENT\./, ""));
 }
 
-// One colour per option, shared by its slice of the pie and its row, in the order of the rows.
-const EVENT_SLICE_COLORS = ["#e0c468", "#6fd6c6", "#9db8f0", "#d97a3a", "#c58be0", "#8fd16b", "#e0788c", "#8fa0b8"];
+// One neutral tint per option, the same option in the same tint in both columns (see eventAlignPair).
+const EVENT_OPTION_COLORS = ["#b9a8ff", "#7f8cff", "#d48fd0", "#8fb7e8"];
 
-// Each option has its own arc, so hovering its stroke hits only that slice.
-function eventPieHtml(ch) {
-  const total = ch.options.reduce((n, o) => n + o.taken, 0);
-  if (!total) return "";
-  const radius = 15.9;
-  const point = angle => `${21 + radius * Math.cos(angle)} ${21 + radius * Math.sin(angle)}`;
-  let at = -Math.PI / 2;
-  const slices = ch.options.map((o, i) => {
-    if (!o.taken) return "";
-    const share = o.taken / total * 100;
-    const end = at + (2 * Math.PI * o.taken) / total;
-    const shape = share === 100 ? `circle cx="21" cy="21" r="${radius}"` :
-      `path d="M ${point(at)} A ${radius} ${radius} 0 ${share > 50 ? 1 : 0} 1 ${point(end)}"`;
-    at = end;
-    const pct = share < 0.1 ? "<0.1" : Math.round(share * 10) / 10;
-    const label = escapeHtml(`${o.label}: ${o.taken} of ${total} choices (${pct}%)`);
-    // data-tip takes HTML, so encode the already escaped text for its attribute.
-    return `<${shape} class="event-pie-slice" fill="none" stroke="${EVENT_SLICE_COLORS[i % EVENT_SLICE_COLORS.length]}" stroke-width="9"
-      role="img" aria-label="${label}" data-tip="${escapeHtml(label)}" tabindex="0"/>`;
-  }).join("");
-  return `<svg class="event-pie" viewBox="0 0 42 42" role="group" aria-label="Share of recorded choices by option">${slices}</svg>`;
+// Put the two columns' options in the same order (Your runs leads, extras of All players follow)
+// and give each option its tint, so a row reads straight across.
+function eventAlignPair(a, b) {
+  const names = [];
+  [a, b].forEach(c => c?.options.forEach(o => { if (!names.includes(o.label)) names.push(o.label); }));
+  [a, b].forEach(c => {
+    if (!c) return;
+    c.options.forEach(o => { o.color = EVENT_OPTION_COLORS[names.indexOf(o.label) % EVENT_OPTION_COLORS.length]; });
+    c.options.sort((x, y) => names.indexOf(x.label) - names.indexOf(y.label));
+  });
+}
+
+function eventAlignChoices(you, all) {
+  eventAlignPair(you, all);
+  if (!you || !all) { (you || all)?.stages.forEach(s => eventAlignPair(s, null)); return; }
+  const keys = you.stages.map(s => s.stage);
+  const rank = s => { const k = keys.indexOf(s.stage); return k < 0 ? keys.length : k; };
+  all.stages.sort((x, y) => rank(x) - rank(y));
+  you.stages.forEach(s => eventAlignPair(s, all.stages.find(t => t.stage === s.stage)));
+  all.stages.filter(t => !keys.includes(t.stage)).forEach(t => eventAlignPair(t, null));
+}
+
+// An option's share of the visits as a bar, with the share's wording on hover.
+function eventShareBarHtml(o, total) {
+  if (!o.taken || !total) return "";
+  const share = o.taken / total * 100;
+  const pct = share < 0.1 ? "<0.1" : Math.round(share * 10) / 10;
+  const label = escapeHtml(`${o.label}: ${o.taken} of ${total} choices (${pct}%)`);
+  // data-tip takes HTML, so encode the already escaped text for its attribute.
+  return `<span class="event-share" role="img" aria-label="${label}" data-tip="${escapeHtml(label)}" tabindex="0"><i style="width:${share.toFixed(1)}%;background:${o.color}"></i></span>`;
 }
 
 function eventOptionsHtml(ch) {
-  const color = i => EVENT_SLICE_COLORS[i % EVENT_SLICE_COLORS.length];
-  const rows = ch.options.map((o, i) => {
+  const total = ch.options.reduce((n, o) => n + o.taken, 0);
+  const rows = ch.options.map(o => {
     const win = Math.round(o.wins / o.taken * 100);
     return `<div class="event-opt">
-      <span class="event-opt-name"><i class="event-dot" style="background:${color(i)}"></i>${escapeHtml(o.label)}</span>
+      <span class="event-opt-name"><i class="event-dot" style="background:${o.color}"></i>${escapeHtml(o.label)}</span>
       <span class="event-opt-n">${o.taken}</span>
       <span class="event-opt-win${win >= 50 ? " event-opt-hi" : ""}">${win}%</span>
       <span class="event-opt-wl">${o.wins}W / ${o.taken - o.wins}L</span>
+      ${eventShareBarHtml(o, total)}
       <span class="event-opt-grant${o.grant === "not recorded" ? " event-opt-none" : ""}">${escapeHtml(o.grant)}</span>
     </div>`;
   }).join("")
     + (ch.not_taken || []).map(l => `<div class="event-opt event-opt-never"><span class="event-opt-name"><i class="event-dot event-dot-none"></i>${escapeHtml(l)}</span><span class="event-opt-n">0</span><span class="event-opt-win"></span><span class="event-opt-wl"></span><span class="event-opt-grant"></span></div>`).join("");
-  return `<div class="event-body">${eventPieHtml(ch)}<div class="event-opts">${rows}</div></div>`;
+  return `<div class="event-body"><div class="event-opts">${rows}</div></div>`;
 }
 
-function eventColumnHtml(who, ch, staged, forcedIntro, query) {
+function eventColumnHtml(who, ch, staged, forcedIntro, openStages) {
   const head = who === "you" ? "Your runs" : "All players";
   if (!ch) return `<div class="event-col event-col-${who}"><h4>${head}</h4><p class="event-none">—</p></div>`;
   const notes = [ch.flags.conditional && "Some options are only offered at times", ch.flags.random_offer && "The options on offer vary"]
@@ -211,10 +221,9 @@ function eventColumnHtml(who, ch, staged, forcedIntro, query) {
     notes.unshift(`Dialogue history recorded for ${ch.historyVisits} of ${ch.visits} visits`);
   }
   if (staged && ch.stages.length) {
-    body = ch.stages.map((stage, i) => {
+    body = ch.stages.map(stage => {
       const title = `${escapeHtml(stage.label)} <span class="event-visits">${stage.visits} recorded</span>`;
-      const matches = query && stage.options.some(o => o.label.toLowerCase().includes(query));
-      return `<details class="event-stage"${i === 0 || matches ? " open" : ""}><summary>${title}</summary>${eventOptionsHtml(stage)}</details>`;
+      return `<details class="event-stage" data-stage="${escapeHtml(stage.stage)}"${openStages.has(stage.stage) ? " open" : ""}><summary>${title}</summary>${eventOptionsHtml(stage)}</details>`;
     }).join("");
   } else if (!staged || (!forcedIntro && !ch.historyVisits)) {
     body = eventOptionsHtml(ch);
@@ -285,11 +294,15 @@ function eventCardHtml(id, you, all) {
   const staged = you[id]?.staged || all?.[id]?.staged;
   const forcedIntro = EVENT_FORCED_INTRO.has(id);
   const query = eventsQuery.trim().toLowerCase();
-  return `<section class="event-card${art ? " event-card-art" : ""}">${art}
-        <div class="event-main">
-        <h3>${eventName(id)}</h3>
-        <div class="event-cols">${eventColumnHtml("you", you[id], staged, forcedIntro, query)}${all ? eventColumnHtml("all", all[id], staged, forcedIntro, query) : ""}</div>
-        </div>
+  // The same decision steps open in both columns, so the rows stay level.
+  eventAlignChoices(you[id], all?.[id]);
+  const openStages = new Set();
+  [you[id], all?.[id]].forEach(ch => ch?.stages.forEach((stage, i) => {
+    if (i === 0 || (query && stage.options.some(o => o.label.toLowerCase().includes(query)))) openStages.add(stage.stage);
+  }));
+  return `<section class="event-card${art ? " event-card-art" : ""}">
+        <div class="event-head">${art}<h3>${eventName(id)}</h3></div>
+        <div class="event-cols">${eventColumnHtml("you", you[id], staged, forcedIntro, openStages)}${all ? eventColumnHtml("all", all[id], staged, forcedIntro, openStages) : ""}</div>
       </section>`;
 }
 
@@ -317,6 +330,14 @@ function renderEventsPage() {
 
 document.getElementById("events-search").addEventListener("input", e => { eventsQuery = e.target.value; renderEventsPage(); });
 const eventsList = document.getElementById("events-list");
+// Opening or closing a decision step does the same to its counterpart in the other column.
+eventsList.addEventListener("toggle", e => {
+  const d = e.target;
+  if (!d.matches?.("details.event-stage")) return;
+  d.closest(".event-card").querySelectorAll("details.event-stage").forEach(o => {
+    if (o !== d && o.dataset.stage === d.dataset.stage && o.open !== d.open) o.open = d.open;
+  });
+}, true);
 eventsList.addEventListener("pointerover", e => {
   if (e.pointerType === "mouse" && e.target.matches(".event-art-thumbnail")) {
     requestAnimationFrame(() => placeEventArtPreview(e.target));

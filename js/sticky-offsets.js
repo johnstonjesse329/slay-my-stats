@@ -17,10 +17,11 @@ function syncFilterBarOffset() {
   // On narrow screens the nav is rows (players.css grid) and only its tabs row stays on screen: the
   // nav sticks at minus the height of the rows above the tabs, so those scroll away.
   let lift = 0;
-  if (tabs && tabs.classList.contains("site-nav") && getComputedStyle(tabs).display === "grid") {
+  // (On a phone the nav does not stick at all, so there is nothing to lift: the filter bar is the sticky bar.)
+  if (tabs && tabs.classList.contains("site-nav") && getComputedStyle(tabs).display === "grid" && getComputedStyle(tabs).position === "sticky") {
     lift = Math.floor(tabs.querySelector(".page-tabs").offsetTop);
   }
-  if (tabs && tabs.classList.contains("site-nav")) tabs.style.top = `${-lift}px`;
+  if (tabs && tabs.classList.contains("site-nav")) tabs.style.top = lift ? `${-lift}px` : "";
   const tabsHeight = tabs && getComputedStyle(tabs).position === "sticky"
     ? Math.ceil(tabs.getBoundingClientRect().height) - lift : 0;
   const barHeight = getComputedStyle(bar).position === "sticky"

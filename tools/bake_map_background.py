@@ -9,8 +9,8 @@ is decorative, not a real run: seeded random rows of 2-4 nodes using the
 committed node_icons/, recolored to the sepia ink the game draws unvisited
 nodes in, joined by dashed ink paths that stop short of each icon.
 
-Output: ui_icons/map_scroll.webp (committed; dashboard.css draws it behind
-the page via .map-bg, panned by js/map-bg.js).
+Output: ui_icons/map_scroll.webp (committed; players.css draws it as the art of the
+header band, #player-head).
 
 Run after a full PCK extraction (see README "Refreshing game data"):
     python tools/bake_map_background.py [--pck PATH] [--act overgrowth]

@@ -77,6 +77,7 @@ let detailSelectedTs  = null;
 let detailHpChart     = null;
 // The run on show: this profile's own, or a partner's copy of it (see showRunCopy).
 let detailShownRun    = null;
+let detailBannerTs    = null;  // the run whose banner is on show, so a new pick can play its entrance
 // True while that is a partner's copy: what compares against this profile's own runs is left off.
 let detailForeign     = false;
 
@@ -565,6 +566,12 @@ function renderDetailRunList(pageStep = 0) {
     if (document.activeElement === detailRunsPrevious && detailRunsPrevious.disabled) detailRunsNext.focus();
     if (document.activeElement === detailRunsNext && detailRunsNext.disabled) detailRunsPrevious.focus();
   }
+  // The selected run stays in view inside the list (it scrolls on its own, and on a phone is short).
+  const activeRow = container.querySelector(".detail-run-item.active");
+  if (activeRow && !pageStep) {
+    const box = container.getBoundingClientRect(), row = activeRow.getBoundingClientRect();
+    if (row.top < box.top || row.bottom > box.bottom) container.scrollTop += row.top - box.top - (box.height - row.height) / 2;
+  }
   syncRunHash();
   renderDetailRun(selected);
 }
@@ -719,8 +726,6 @@ function runHeaderBarHtml(run, owner, party = false) {
       ${navigator.clipboard ? `<button type="button" class="run-copy-link-icon" aria-label="Copy link to this run" title="Copy link"><svg class="rci-share" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M16 6l-4-4-4 4"/><path d="M12 2v13"/></svg><svg class="rci-done" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></button>` : ""}
       ${party ? "" : charLabelHtml(run.char, true)}
       ${run.mode === "dread" ? "" : `<span style="color:var(--text-dim)">A${run.asc}</span>`}
-      <span style="color:${won ? COLORS.win : COLORS.loss};font-weight:600">${won ? "Victory" : "Defeat"}</span>
-      ${party ? "" : runActMarksHtml(run)}
       <span style="color:var(--text-dim)">Floor ${run.floor}</span>
       <span style="color:var(--text-dim)">${fmtHrsMin(run.mins)}</span>
       ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}
@@ -730,6 +735,7 @@ function runHeaderBarHtml(run, owner, party = false) {
         ${attemptLineHtml(owner)}
         ${navigator.clipboard ? `<button type="button" class="run-copy-link">Copy link</button>` : ""}
       </span>
+      <div class="rh-result"><span class="rh-outcome ${won ? "won" : "lost"}">${won ? "Victory" : "Defeat"}</span>${party ? "" : runActMarksHtml(run)}</div>
     </div>`;
 }
 
@@ -876,11 +882,20 @@ function showRunCopy(run, owner, note = "", players = null) {
     return statHtml([s]);
   }).join("");
 
+  // The result banner (portrait, outcome, the big four, ancient boons) over a row of panels
+  // with the other stats. The banner's edge says the result; picking a different run than the
+  // one on show plays its entrance once (dashboard.css, .rh-new).
+  const portrait = (DATA.charIcons || {})[run.char]?.select;
+  const picked = detailBannerTs !== owner.ts;
+  detailBannerTs = owner.ts;
   document.getElementById("detail-run-header").innerHTML = `
+    <div class="rh-banner ${run.won ? "rh-victory" : "rh-defeat"}${portrait ? " rh-has-portrait" : ""}${picked ? " rh-new" : ""}">
+    ${portrait ? `<img class="rh-portrait" src="${portrait}" alt="">` : ""}
     ${runHeaderBarHtml(run, owner)}
     ${partyLineHtml(owner, partyViewOf(owner.ts), note)}
     <div class="detail-run-headline-stats">
       ${headlineHtml}${ancientBoonsHtml}
+    </div>
     </div>
     <div class="detail-run-header-stats">
       <div class="rh-stats-wide">${summaryHtml}</div>
@@ -1234,9 +1249,8 @@ function partyChart(id, nodes, players, series, cell, reverse = false, icon = nu
   }
   const iconJ = series.findIndex(Boolean);   // icons ride one player's line: the fights are the same for all
   const datasets = [...(extra.lines || []), ...players.map((p, j) => series[j] ? {
-    label: p.label, data: series[j], borderColor: p.color, backgroundColor: p.color,
-    borderWidth: 2, pointRadius: 3, pointHoverRadius: 5,
-    spanGaps: true, cubicInterpolationMode: "monotone",
+    label: p.label, data: series[j], borderColor: p.color, backgroundColor: p.color, pointBackgroundColor: p.color,
+    spanGaps: true,
     ...(icon && j === iconJ ? nodePoints(nodes, () => chart, icon) : {}),
   } : null)].filter(Boolean);
   if (extra.fightMarkers) datasets.push(keepDamageMarkers(nodes, extra.fightMarkers, canvas, () => chart));
@@ -1350,7 +1364,7 @@ function renderPartyCharts(players) {
       fightRows: benchmarkRows,
       lines: [
         { ...KEEP_AVERAGE_STYLE, data: nodes.map(() => 1) },
-        { ...KEEP_TURN_STYLE, data: turnsShare, spanGaps: true, cubicInterpolationMode: "monotone" },
+        { ...KEEP_TURN_STYLE, data: turnsShare, spanGaps: true },
       ],
       compare: (party, i) => {
         const r = benchmarkRows?.[i];
@@ -1435,7 +1449,7 @@ function renderPartyPlayCharts(roster, nodes, sources) {
 
   const lines = metrics.map(([, metric]) => ({
     label: metric.label, borderColor: metric.color, backgroundColor: metric.color,
-    borderWidth: 2, pointRadius: 3, pointHoverRadius: 5, spanGaps: true, cubicInterpolationMode: "monotone",
+    spanGaps: true,
     ...metric.style,
   }));
   const legend = `<div class="floor-legend"><div class="fl-items">${lines.map(keepLegendEntry).join("")}</div></div>`;
@@ -1564,8 +1578,7 @@ function renderPartyComposition(run, panel) {
   const changed = floorChangeTip(runFloorChanges(run), synergies);
   const drawn = spreadTiedLines(keys, counts);
   const datasets = keys.map(key => ({
-    label: key, data: drawn[key], borderColor: T.color[key], borderWidth: 2,
-    pointHoverRadius: 5, cubicInterpolationMode: "monotone",
+    label: key, data: drawn[key], borderColor: T.color[key], pointBackgroundColor: T.color[key],
   }));
   const tip = context => showFloorTip(context, i => {
     const table = keys.filter(key => counts[key][i] > 0).map(key =>
@@ -1876,7 +1889,8 @@ function buildNodeTooltip(node) {
   if (node.enc) {
     lines.push(`<div class="nt-enc">${fmtNodeLabel(node.enc)}</div>`);
   }
-  lines.push(encounterArtHtml(node.fight || node.enc));
+  // Deferred: this tooltip is built for every node up front and hidden, so its art loads when it opens (item-tips.js loadTooltipArtNear).
+  lines.push(encounterArtHtml(node.fight || node.enc, true));
   if (node.dmg > 0) {
     lines.push(`<div class="nt-dmg">${node.dmg} Damage</div>`);
   }
@@ -2358,18 +2372,21 @@ function nodePoints(nodes, getChart, highlight, size = nodePointSize(), keyOf = 
       return img;
     }),
     // A floor without an icon still gets the charts' small dot, so every floor reads as a point.
-    pointHoverRadius: points.map(({ src, size }) => src ? size / 2 : 5),
+    pointHoverRadius: points.map(({ src, size }) => src ? size / 2 : CHART_POINT_HOVER),
     // An icon on the first or last floor overhangs the plot's side edge. Not where the chart shows
     // one act of the run (iconClip), whose neighbouring floors sit past the edge.
     clip: iconClip(),
   };
 }
-const NODE_POINT = 30;
-const FIGHT_POINT = 24;
+const NODE_POINT = 20;
+const FIGHT_POINT = 20;
 // A phone shows one act at a time, so the floors are close together: the desktop's icons would
 // overlap into a smear over the line. Sized to sit just inside the floor spacing instead.
 const NODE_POINT_PHONE = 17;
 const nodePointSize = () => isPhone() ? NODE_POINT_PHONE : NODE_POINT;
+
+// Every floor chart's y axis is the same width, so the floors line up from one stacked chart to the next.
+const floorYFit = scale => { scale.width = isPhone() ? 36 : 48; };
 
 // The y axis for a chart with floor icons: stretched past the data by an
 // icon's height, so one on a peak or down at zero isn't cut off by the top or
@@ -2380,8 +2397,8 @@ function iconAxis(extra = {}) {
   return {
     ...extra,
     bounds: "data",
-    ticks: { color: "#ccc", includeBounds: false },
-    grid: { color: "#2e3035" },
+    ticks: { includeBounds: false },
+    afterFit: floorYFit,
     afterDataLimits(scale) {
       // The plot's height isn't laid out yet: the canvas less the act band,
       // floor axis and legend is close enough.
@@ -2414,9 +2431,11 @@ function iconAxis(extra = {}) {
 function floorAxis(extra = {}) {
   return {
     ...extra,
-    title: { display: true, text: "Floor", color: "#ccc", font: { size: 14 } },
+    title: { display: true, text: "Floor" },
+    // No vertical grid: the act separators (makeActBoundaryPlugin) are the only verticals.
+    grid: { display: false },
     ticks: {
-      color: "#ccc", autoSkip: false, maxRotation: 0,
+      autoSkip: false, maxRotation: 0,
       callback(v) { const f = Number(this.getLabelForValue(v)); return f === 1 || f % 5 === 0 ? f : ""; },
     },
   };
@@ -2721,7 +2740,7 @@ function renderDetailHpChart(run) {
   // HP's swatch is the area's own fill; Max HP's is its thin line.
   document.getElementById("detail-hp-legend").innerHTML = `<div class="fl-items">` +
     `<span class="fl-item"><span class="fl-swatch" style="background:${color}33;border:2px solid ${color}"></span>HP</span>` +
-    `<span class="fl-item"><span class="strength-key" style="background:#8a8aa0"></span>Max HP</span></div>`;
+    keepLegendEntry({ label: "Max HP", ...MAX_HP_STYLE }) + `</div>`;
 
   const yAxis = iconAxis({ min: 0 });
 
@@ -2736,21 +2755,16 @@ function renderDetailHpChart(run) {
           label: "HP",
           data: hpData,
           borderColor: color,
-          backgroundColor: color + "33",
-          borderWidth: 2,
+          backgroundColor: chartGradient(color),
           pointBackgroundColor: color,
           ...nodePoints(nodes, () => detailHpChart, (n, key) => n.type === "boss" || HP_ICON_KEYS.has(key) || (key === "unknown" && !!n.enc)),
           fill: true,
-          cubicInterpolationMode: "monotone",
         },
         {
           label: "Max HP",
           data: maxHpData,
-          borderColor: "#8a8aa0",
-          borderWidth: 1,
-          pointRadius: 0,
+          ...MAX_HP_STYLE,
           stepped: "before",
-          fill: false,
         },
       ],
     },
@@ -2769,7 +2783,7 @@ function renderDetailHpChart(run) {
         tooltip: { enabled: false, external: context => showFloorTip(context, i => hpTip(run, nodes[i], wins[i], true, partyColor)) },
       },
       scales: {
-        x: floorAxis({ grid: { color: "#2e3035" }, ...actWindow(nodes) }),
+        x: floorAxis(actWindow(nodes)),
         y: yAxis,
       },
     },
@@ -2805,12 +2819,10 @@ function renderDetailGoldChart(run) {
         label: "Gold",
         data: goldData,
         borderColor: color,
-        backgroundColor: color + "33",
-        borderWidth: 2,
+        backgroundColor: chartGradient(color),
         pointBackgroundColor: color,
         ...nodePoints(nodes, () => detailGoldChart, (n, key) => GOLD_ICON_KEYS.has(key)),
         fill: true,
-        cubicInterpolationMode: "monotone",
       }],
     },
     options: {
@@ -2826,7 +2838,7 @@ function renderDetailGoldChart(run) {
         tooltip: { enabled: false, external: context => showFloorTip(context, i => `${floorTipHead(nodes[i])}<div>Gold: ${goldData[i]}</div>`) },
       },
       scales: {
-        x: floorAxis({ grid: { color: "#2e3035" } }),
+        x: floorAxis(),
         y: iconAxis({ min: 0 }),
       },
     },
@@ -3048,14 +3060,11 @@ function floorBands(bands) {
       data,
       stack,
       borderColor: color,
-      backgroundColor: isStarter(key) ? hatchPattern(color) : color + "4d",
+      backgroundColor: isStarter(key) ? hatchPattern(color) : color + "1f",
       borderWidth: 2,
       borderDash: isStarter(key) ? [5, 4] : [],
       pointHoverRadius: 5,
       pointBackgroundColor: color,
-      // Monotone curves never overshoot, so a band only moves on a floor
-      // where something changed.
-      cubicInterpolationMode: "monotone",
       fill: below >= 0 ? below : "origin",
     };
   });
@@ -3158,6 +3167,18 @@ function createFloorTip() {
     tipWidth = innerWidth;
   }, { passive: true });
 }
+// How far down the viewport the page's sticky bars (the nav, the filter bar, the run's jump bar) cover
+// what scrolls under them: the box must open below that line, not under them.
+function stickyClearance() {
+  let bottom = 0;
+  for (const el of document.querySelectorAll(".site-nav, #shared-filter-bar, .detail-section-nav")) {
+    const css = getComputedStyle(el);
+    if (css.position !== "sticky") continue;
+    const r = el.getBoundingClientRect();
+    if (r.height && r.top <= (parseFloat(css.top) || 0) + 1) bottom = Math.max(bottom, r.bottom);
+  }
+  return bottom;
+}
 function showFloorTip(context, html) {
   // Picking a span of floors: the box would sit over the band being dragged.
   if (rangeDrag) return;
@@ -3219,10 +3240,14 @@ function showFloorTip(context, html) {
   const gap = 12;
   const live = interactive;
   floorTip.classList.toggle("passive", !live);
-  const belowPlot = r.top + (context.chart.chartArea?.bottom ?? r.bottom - r.top) + gap;
+  // Under the chart's HTML key too (the row of swatches beneath the canvas), so the box never covers it.
+  const legendRow = context.chart.canvas.closest(".chart-wrap")?.nextElementSibling;
+  const keyBottom = legendRow?.matches(".floor-legend") ? legendRow.getBoundingClientRect().bottom : 0;
+  const belowPlot = Math.max(r.top + (context.chart.chartArea?.bottom ?? r.bottom - r.top), keyBottom) + gap;
   const abovePlot = r.top + (context.chart.chartArea?.top ?? 0) - gap;
   const roomBelow = vh - belowPlot - 8;
-  const roomAbove = abovePlot - 8;
+  const minTop = Math.max(8, stickyClearance() + 6);
+  const roomAbove = abovePlot - minTop;
   const below = roomBelow >= h || roomBelow >= roomAbove;
   const available = below ? roomBelow : roomAbove;
   if (h > available) {
@@ -3233,7 +3258,7 @@ function showFloorTip(context, html) {
   const top = below ? belowPlot : abovePlot - h;
   floorTip.classList.toggle("above", !below);
   floorTip.style.left = left + "px";
-  floorTip.style.top = clampAxis(top, h, vh) + "px";
+  floorTip.style.top = Math.max(minTop, clampAxis(top, h, vh)) + "px";
   Object.assign(floorTipAnchor, { x: floorTipPointer.x || px, y: py, below });
 }
 
@@ -3649,7 +3674,7 @@ const floorDotDensity = {
       if (dataset.showLine === false) continue;
       const visiblePoints = dataset.data.slice(first, end).filter(Number.isFinite).length;
       // A scriptable radius refreshes the point options on update("none").
-      dataset.pointRadius = () => visiblePoints > 15 ? 0 : 3;
+      dataset.pointRadius = () => visiblePoints > 15 ? 0 : CHART_POINT;
     }
   },
 };
@@ -3668,10 +3693,10 @@ function floorChartConfig(nodes, plugins, tip, y, datasets, view = {}) {
       // The HTML legend under the chart (floorLegend) replaces Chart.js's.
       plugins: { legend: { display: false }, tooltip: { enabled: false, external: tip } },
       scales: {
-        x: floorAxis({ stacked: true, grid: { color: "#2e3035" }, ...view }),
+        x: floorAxis({ stacked: true, ...view }),
         // includeBounds off: the top is wherever the markers needed it, not a
         // round number, so it gets no label of its own crowding the last one.
-        y: { stacked: true, grid: { color: "#2e3035" }, ...y, ticks: { color: "#ccc", precision: 0, includeBounds: false, ...y.ticks } },
+        y: { stacked: true, ...y, afterFit: floorYFit, ticks: { precision: 0, includeBounds: false, ...y.ticks } },
       },
     },
   };
@@ -3895,16 +3920,12 @@ const KEEP_RESOURCE_LINES = {
 };
 const resourceRate = (row, key) => Number.isFinite(row?.[key]) && row.resourceTurns > 0
   ? row[key] / row.resourceTurns : null;
-const KEEP_AVERAGE_STYLE = {
-  label: "Average win", borderColor: "rgba(255, 255, 255, 0.86)", borderWidth: 1.65, borderDash: [],
-  order: 10, pointRadius: 0, pointHoverRadius: 0,
-};
-const KEEP_TURN_STYLE = {
-  label: "Fight turns", borderColor: "#9aa9bf", borderWidth: 1.75, borderDash: [6, 4],
-  order: 5, pointRadius: 3, pointHoverRadius: 5,
-};
+// The benchmark lines are the chart system's dashed lavender reference line.
+const KEEP_AVERAGE_STYLE = { label: "Average win", ...chartRefLine(), order: 10 };
+const MAX_HP_STYLE = chartRefLine();
+const KEEP_TURN_STYLE = { label: "Fight turns", borderColor: "#8fb7e8", order: 5 };
 
-function keepLegendEntry({ label, borderColor, borderDash, borderWidth }) {
+function keepLegendEntry({ label, borderColor, borderDash, borderWidth = CHART_LINE }) {
   const [dash, gap] = borderDash || [];
   const background = dash ? `repeating-linear-gradient(90deg, ${borderColor} 0 ${dash}px, transparent ${dash}px ${dash + gap}px)` : borderColor;
   return `<span class="fl-item"><span class="strength-key" style="background:${background};height:${borderWidth}px${dash ? ";width:24px" : ""}"></span>${label}</span>`;
@@ -4126,9 +4147,9 @@ function partyDamageFallback(run, nodes, sources, totals) {
     const data = rates.map((rate, i) => fights[i]?.estimated === estimated ? rate : null);
     return data.some(rate => rate != null) ? [{
       label: estimated ? "Party total (estimated)" : "Party total", data,
-      borderColor: color, borderWidth: 2, borderDash: estimated ? [4, 4] : [],
+      borderColor: color, borderDash: estimated ? [4, 4] : [],
       pointBackgroundColor: estimated ? "transparent" : color,
-      order: 2, pointRadius: 3, spanGaps: true,
+      order: 2, spanGaps: true,
     }] : [];
   });
   const tip = i => fights[i]
@@ -4906,9 +4927,8 @@ function renderDetailKeepCharts(run, party = false) {
   // as on the HP chart, so the icon never moves to somewhere else on the chart.
   const line = ({ label, color, dash }, pick, icons) => ({
     label, data: rows.map(r => { const v = r ? pick(r) : null; return v === undefined ? null : v; }),
-    borderColor: color, pointHoverBackgroundColor: color,
-    borderWidth: 2, borderDash: dash || [], pointRadius: 3, pointHoverRadius: 5, spanGaps: true,
-    cubicInterpolationMode: "monotone",
+    borderColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
+    borderDash: dash || [], spanGaps: true,
     ...(icons && nodePoints(nodes, () => detailKeepCharts.find(c => c.canvas.id === `detail-keep-${icons}-chart`),
       (n, key, i) => rows[i] && pick(rows[i]) !== undefined, iconSize, keepIconKey)),
   });
@@ -4916,8 +4936,7 @@ function renderDetailKeepCharts(run, party = false) {
   const winners = pick => ({
     ...KEEP_AVERAGE_STYLE,
     data: rows.map(r => { const v = r ? pick(r) : null; return v === undefined ? null : v; }),
-    pointHoverBackgroundColor: KEEP_AVERAGE_STYLE.borderColor, pointHoverRadius: 3, spanGaps: true,
-    cubicInterpolationMode: "monotone",
+    spanGaps: true,
   });
   const ranges = keepFightRanges(run, nodes, rows);
   const chart = (id, series, tipFor, marks, plugins = []) => {
@@ -4958,9 +4977,8 @@ function renderDetailKeepCharts(run, party = false) {
       `${floorTipHead({ ...nodes[i], enc: nodes[i].fight || nodes[i].enc }, sizes[i], "cards")}` +
       `<table>${tKeys.filter(k => byT[k][i] > 0).map(k => row(k, T.color[k], byT[k][i])).join("")}</table>${deckChanged(i)}`);
     const deckLine = (label, color, data, dash) => ({
-      label, data, borderColor: color, pointHoverBackgroundColor: color,
-      borderWidth: 2, borderDash: dash || [], pointHoverRadius: 5,
-      cubicInterpolationMode: "monotone",
+      label, data, borderColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
+      borderDash: dash || [],
     });
     const drawn = spreadTiedLines(tKeys, byT);
     chart("deck", [...tKeys.map(k => deckLine(k, T.color[k], drawn[k])), ...points], deckTip, null, [floorDotDensity]);
@@ -4968,7 +4986,7 @@ function renderDetailKeepCharts(run, party = false) {
   }
 
   const damage = run.mp
-    ? { ...line(damageLine, r => r.doing), pointRadius: 3 }
+    ? { ...line(damageLine, r => r.doing) }
     : line(damageLine, r => r.doing, "damage");
   const damageCanvas = document.getElementById("detail-keep-damage-chart");
   const damageHistory = partyDamageHistory({ lines: [winners(r => r.ask)], ranges: ranges.done }, fallback);

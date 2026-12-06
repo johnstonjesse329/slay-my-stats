@@ -66,7 +66,15 @@ from the type scale in `dashboard.css` `:root`:
 | `--fs-sm` | 15px | secondary text, descriptions, nav links, buttons and pills |
 | `--fs-md` | 16px | names, primary text, small headings (h2, h3), a number inside a tile or a header row |
 | `--fs-lg` | 24px | headline numbers (the Overview cards), page titles |
-| `--fs-xl` | 32px | the biggest numbers (run records), a player's name on their page |
+| `--fs-xl` | 32px | the biggest numbers (run records), the title on a page's slim band |
+| `--fs-fig` | 18px | a supporting figure, button text, a name on a tile |
+| `--fs-lead` | 20px | the hero sentence, a player card's name |
+| `--fs-sec` | 22px | section headings, tile names (OP runs), a character's name in the tracker |
+| `--fs-num` | 30px | the lead figure of a tile (the four totals, Home stats, "All wins") |
+| `--fs-big` | 36px | the big four on a run's banner, the tracker's lead summary figure |
+| `--fs-asc` | 44px | a tracker ascension, a player's name on their band |
+| `--fs-out` | 52px | the outcome word on a run's banner |
+| `--fs-hero` | 56px | the home page's headline |
 
 - Outside a phone/narrow block, every `font-size` is `var(--fs-*)`. A phone/narrow
   block is an `@media` that caps the width at 900px or less (or the height at
@@ -83,6 +91,10 @@ from the type scale in `dashboard.css` `:root`:
   `pill-sm` in a line of text or a heading row), base in `dashboard.css`. Selected
   is `aria-selected="true"` or `aria-pressed="true"`; off is `disabled`. A pattern
   that needs its own colour or layout keeps a rule for just that on top.
+- One control system: 40px tall, 6px radius, idle transparent with dim text, hover
+  `rgba(255,255,255,.06)`, selected `--raise` with white text. Gold is never
+  selection; it is for achievements (A10, Victory), the brand and the page's one
+  primary action (`.upload-btn`). Focus is a 2px gold ring, 2px off the control.
 - The filter chips (`.toggle-btn`, `.char-btn`) and the gold upload button
   (`.upload-btn`) are the other two looks. Don't add a fourth button style.
 

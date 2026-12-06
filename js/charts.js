@@ -2,42 +2,231 @@
 // Chart creation
 // -------------------------------------------------------------------------
 
+// ---- The chart system ----------------------------------------------------
+// Every chart on the site (Overview and the run page) is drawn from the one set
+// of defaults, helpers and plugin below, so a chart's own code says only what
+// is particular to it: its data, its tooltip, its scales' ranges.
+//
+// Canvas can't read CSS variables, so the colours are the tokens' values
+// (dashboard.css :root): CHART_UI.text is --text-dim, .faint is --text-faint.
+const CHART_UI = {
+  text: "#c9c4e2",                       // ticks, legends, axis titles (14px)
+  faint: "#a39dc6",                      // game-patch labels
+  grid: "rgba(140, 125, 200, 0.14)",     // horizontal grid
+  patchLine: "rgba(163, 157, 198, 0.55)",
+  ref: "rgba(201, 196, 226, 0.78)",      // reference / benchmark lines, dashed
+  cross: "rgba(247, 245, 255, 0.28)",    // hover crosshair
+  ring: "#fff",                          // a hovered point's ring
+};
+const CHART_LINE = 3, CHART_REF_LINE = 2, CHART_POINT = 4, CHART_POINT_HOVER = 7, CHART_FILL_TOP = 0.12, CHART_DIM = 0.45;
+const CHART_REF_DASH = [8, 6];
+
 // Chart.js defaults its labels to Helvetica/Arial. Every chart on the page is
 // a label next to other labels, so inherit the page's own stack (body,
 // dashboard.css) instead of rendering the data in a second typeface.
 Chart.defaults.font.family = '"Segoe UI", system-ui, sans-serif';
-// Canvas text can't read dashboard.css's type scale, so this is --fs-sm in px.
+// Canvas text can't read dashboard.css's type scale, so this is --fs-xs (the 14px floor) in px.
 Chart.defaults.font.size = 14;
+Chart.defaults.color = CHART_UI.text;
+Chart.defaults.borderColor = CHART_UI.grid;
+Chart.defaults.animation = false;
+Chart.defaults.scale.grid.color = CHART_UI.grid;
+Chart.defaults.scale.grid.lineWidth = 1;
+Chart.defaults.scale.border.display = false;
+Chart.defaults.scale.ticks.color = CHART_UI.text;
+Chart.defaults.scale.title.color = CHART_UI.text;
+Chart.defaults.scales.category.ticks.color = CHART_UI.text;
+// Lines: 3px, straight segments (every point is its own floor or count), 4px points, a white ring when hovered.
+Chart.defaults.elements.line.borderWidth = CHART_LINE;
+Chart.defaults.elements.line.tension = 0;
+Chart.defaults.elements.point.radius = CHART_POINT;
+Chart.defaults.elements.point.hoverRadius = CHART_POINT_HOVER;
+Chart.defaults.elements.point.hoverBorderWidth = 2;
+Chart.defaults.elements.point.hoverBorderColor = CHART_UI.ring;
+Chart.defaults.elements.bar.borderRadius = 6;
+Chart.defaults.elements.bar.borderSkipped = false;
+// Legends sit on top, left-aligned, led by the series' own point shape.
+Chart.defaults.plugins.legend.align = "start";
+Chart.defaults.plugins.legend.labels.usePointStyle = true;
+Chart.defaults.plugins.legend.labels.boxWidth = 9;
+Chart.defaults.plugins.legend.labels.boxHeight = 9;
+Chart.defaults.plugins.legend.labels.padding = 16;
+Chart.defaults.plugins.legend.labels.font = { weight: 600 };
+Chart.defaults.plugins.legend.labels.color = CHART_UI.text;
 
-// Legend for a chart with a dataset per character: each name led by the
-// character's head, in the character's color, as everywhere else a name is shown. The icons are
-// loaded once; charts drawn before one arrives update when it does.
-const CHAR_LEGEND_ICONS = {};
-Object.keys(DATA.charIcons || {}).forEach(char => {
-  const img = new Image(16, 16);
-  img.onload = () => Object.values(Chart.instances).forEach(c => c.update("none"));
-  img.src = charIconUrl(char);
-  CHAR_LEGEND_ICONS[char.toLowerCase()] = img;
-});
-const CHAR_LEGEND_LABELS = {
-  color: "#ccc", usePointStyle: true, font: { weight: 600 },
-  generateLabels: chart => Chart.defaults.plugins.legend.labels.generateLabels(chart).map(item => {
-    const img = CHAR_LEGEND_ICONS[String(item.text).toLowerCase()];
-    const named = { ...item, fontColor: item.fillStyle };
-    return img && img.complete && img.naturalWidth ? { ...named, pointStyle: img } : named;
-  }),
+// A color with another alpha: "#rrggbb" or any CSS color the canvas can parse.
+const chartAlpha = (() => {
+  let probe = null;
+  return (color, alpha) => {
+    probe ||= document.createElement("canvas").getContext("2d");
+    probe.fillStyle = "#000";
+    probe.fillStyle = color;
+    const v = String(probe.fillStyle);
+    if (v[0] === "#") {
+      const n = parseInt(v.slice(1), 16);
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+    }
+    return v.replace(/^rgba?\(([^)]+)\)/, (m, p) => `rgba(${p.split(",").slice(0, 3).join(",")},${alpha})`);
+  };
+})();
+
+// The area under a line: the line's color fading from CHART_FILL_TOP at the top of the plot to nothing at
+// the bottom. A scriptable backgroundColor for a `fill` dataset.
+const chartGradient = color => ctx => {
+  const { chart } = ctx, area = chart.chartArea;
+  if (!area) return "rgba(0,0,0,0)";
+  const g = chart.ctx.createLinearGradient(0, area.top, 0, area.bottom);
+  g.addColorStop(0, chartAlpha(color, CHART_FILL_TOP));
+  g.addColorStop(1, chartAlpha(color, 0));
+  return g;
 };
+
+// A reference or benchmark line (an average win, the max HP): 2px, dashed, lavender, no points. `ref` also
+// keeps it out of the hover emphasis.
+const chartRefLine = (extra = {}) => ({
+  ref: true, borderColor: CHART_UI.ref, borderWidth: CHART_REF_LINE, borderDash: CHART_REF_DASH,
+  pointRadius: 0, pointHoverRadius: 0, fill: false, ...extra,
+});
+
+// A line that skips months or floors with no data: 1.5px, dashed, 60% of its color; the stretches
+// between adjacent points keep the dataset's own look. Needs spanGaps.
+const chartGapSegment = color => {
+  const gap = c => !!(c.p0 && c.p0.skip) || !!(c.p1 && c.p1.skip) || c.p0DataIndex + 1 !== c.p1DataIndex;
+  return {
+    borderDash: c => gap(c) ? [6, 5] : undefined,
+    borderWidth: c => gap(c) ? CHART_LINE / 2 : (c.chart.data.datasets[c.datasetIndex].borderWidth ?? CHART_LINE),
+    borderColor: c => gap(c) ? chartAlpha(color, 0.6) : undefined,
+  };
+};
+
+// The same shapes for the same acts everywhere (circle, triangle, square) on top of their colour, so
+// the legend and the lines read without colour.
+const ACT_POINTS = { 1: "circle", 2: "triangle", 3: "rect" };
+const actSeriesStyle = (act, color) => ({
+  borderColor: color, backgroundColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
+  pointStyle: ACT_POINTS[act] || "circle", pointRadius: act === 2 ? 5.5 : 4.5, pointHoverRadius: 8, clip: false,
+});
+
+// Shared by every chart through Chart.register:
+//  - a crosshair at the hovered x on line charts that read by index;
+//  - on a chart with two or more data lines, the line nearest the pointer goes one px wider and the
+//    others fade to CHART_DIM (back to normal when the pointer leaves);
+//  - for a dataset with `areaRuns` (a color), the area under it, drawn only across runs of adjacent
+//    points, so a stretch that skips months stays unfilled.
+Chart.register({
+  id: "smstChart",
+  afterEvent(chart, args) {
+    const area = chart.chartArea, x = chart.scales.x;
+    if (!area || !x || chart.config.type !== "line") return;
+    const st = chart.$hover ||= { x: null, near: null };
+    const e = args.event;
+    if (e.type === "mouseout" || !args.inChartArea) {
+      if (st.x != null || st.near != null) { st.x = null; setNearLine(chart, st, null); args.changed = true; }
+      return;
+    }
+    if (e.type !== "mousemove" || !x.getValueForPixel) return;
+    const i = Math.round(x.getValueForPixel(e.x));
+    let px = null, near = null;
+    if (chart.options.interaction?.mode === "index" && i >= 0 && i < chart.data.labels.length) px = x.getPixelForValue(i);
+    const lines = lineDatasets(chart);
+    if (lines.length >= 2) {
+      let best = Infinity;
+      lines.forEach(k => {
+        const p = chart.getDatasetMeta(k).data[i];
+        if (!p || chart.data.datasets[k].data[i] == null) return;
+        const dy = Math.abs(p.y - e.y);
+        if (dy < best) { best = dy; near = k; }
+      });
+    }
+    if (px !== st.x || near !== st.near) { st.x = px; setNearLine(chart, st, near); args.changed = true; }
+  },
+  beforeDatasetsDraw(chart) {
+    const x = chart.$hover?.x, area = chart.chartArea;
+    if (x == null) return;
+    const { ctx } = chart;
+    ctx.save();
+    ctx.strokeStyle = CHART_UI.cross;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, area.top);
+    ctx.lineTo(x, area.bottom);
+    ctx.stroke();
+    ctx.restore();
+  },
+  beforeDatasetDraw(chart, args) {
+    const d = chart.data.datasets[args.index], near = chart.$hover?.near;
+    chart.$dimmed = near != null && !d.ref && d.showLine !== false && args.index !== near;
+    chart.ctx.save();
+    if (chart.$dimmed) chart.ctx.globalAlpha = CHART_DIM;
+    if (d.areaRuns) drawAreaRuns(chart, args.index, d);
+  },
+  afterDatasetDraw(chart) { chart.ctx.restore(); },
+});
+// The datasets a hover can single out: the data lines, not the reference lines or stacked bands.
+function lineDatasets(chart) {
+  const sets = chart.data.datasets;
+  if (sets.some(d => d.stack != null)) return [];
+  return sets.map((d, k) => k).filter(k => {
+    const d = sets[k];
+    return (d.type || chart.config.type) === "line" && !d.ref && d.showLine !== false && chart.isDatasetVisible(k);
+  });
+}
+function setNearLine(chart, st, near) {
+  if (near === st.near) return;
+  st.near = near;
+  chart.data.datasets.forEach((d, k) => {
+    if (d.ref) return;
+    d.$width ??= d.borderWidth ?? CHART_LINE;
+    d.borderWidth = k === near ? d.$width + 1 : d.$width;
+  });
+  chart.update("none");
+}
+function drawAreaRuns(chart, k, d) {
+  const pts = chart.getDatasetMeta(k).data, area = chart.chartArea, y = chart.scales.y, { ctx } = chart;
+  if (!area || !pts.length) return;
+  const base = Math.min(area.bottom, Math.max(area.top, y.getPixelForValue(Math.max(0, y.min))));
+  const g = ctx.createLinearGradient(0, area.top, 0, area.bottom);
+  g.addColorStop(0, chartAlpha(d.areaRuns, CHART_FILL_TOP));
+  g.addColorStop(1, chartAlpha(d.areaRuns, 0));
+  ctx.fillStyle = g;
+  let i = 0;
+  while (i < pts.length - 1) {
+    if (pts[i].skip || pts[i + 1].skip) { i++; continue; }
+    let j = i + 1;
+    while (j + 1 < pts.length && !pts[j + 1].skip) j++;
+    ctx.beginPath();
+    ctx.moveTo(pts[i].x, base);
+    for (let n = i; n <= j; n++) ctx.lineTo(pts[n].x, pts[n].y);
+    ctx.lineTo(pts[j].x, base);
+    ctx.closePath();
+    ctx.fill();
+    i = j + 1;
+  }
+}
 
 // Shared y-axis config for win-% charts: cap at 105 for headroom above 100,
 // hide the 105 tick label, and force a 100 tick to always exist
 const WIN_PCT_Y_AXIS = {
   max: 105,
-  ticks: { color: "#d2cdea", stepSize: 25, callback: v => v <= 100 ? v : null },
+  ticks: { stepSize: 25, callback: v => v <= 100 ? v : null },
   afterBuildTicks: axis => {
     if (!axis.ticks.some(t => t.value === 100))
       axis.ticks.push({ value: 100 });
   },
 };
+
+// Six small multiples (one per character, in the character's color) share one layout: a name heading
+// over a plot, the same 0-100 win % axis in all of them. `cells` builds them once, in `host`; the chart
+// in each is updated, not rebuilt, when the filters change.
+function makeMultiples(host, idPrefix) {
+  return DATA.characters.map(char => {
+    const cell = document.createElement("div");
+    cell.className = "multiple";
+    cell.innerHTML = `<h4>${charLabelHtml(char, true)}</h4><div class="multiple-plot"><canvas id="${idPrefix}-${char.toLowerCase()}"></canvas></div>`;
+    host.appendChild(cell);
+    return { char, canvas: cell.querySelector("canvas") };
+  });
+}
 
 const fmtHrsMin = m => {
   if (m == null) return "—";
@@ -59,44 +248,46 @@ const fmtHrsMinSec = m => {
 const runsRecord = (n, wins, losses) =>
   wins != null && losses != null ? `Runs: ${n} (${fmtRecord(wins, losses)})` : `Runs: ${n}`;
 
-// Bars side by side: each character's own win % at each ascension. A character
-// with no runs at an ascension gets no bar there (null), not a 0% one.
-const ascWinChart = new Chart(document.getElementById("ascWinChart"), {
-  type: "bar",
-  data: {
-    labels:   DATA.ascensions.map(asc => asc === DREAD_ASC ? "Dread" : asc),
-    datasets: [],
-  },
-  options: {
-    responsive: true, maintainAspectRatio: false,
-    plugins: {
-      legend: { labels: CHAR_LEGEND_LABELS },
-      tooltip: {
-        callbacks: {
-          title: ctx => `Ascension ${ctx[0].label}`,
-          label: ctx => {
-            const n = ctx.dataset.runCounts?.[ctx.dataIndex] ?? 0;
-            const w = ctx.dataset.winCounts?.[ctx.dataIndex] ?? 0;
-            return ` ${ctx.dataset.label} — ${ctx.parsed.y}% (${fmtRecord(w, n - w)})`;
+// Win % by ascension: one small bar chart per character, side by side in the same
+// 0-100 axis. A character with no runs at an ascension gets no bar there (null),
+// not a 0% one.
+const ascWinCharts = makeMultiples(document.getElementById("ascWinGrid"), "ascWinChart").map(({ char, canvas }) =>
+  new Chart(canvas, {
+    type: "bar",
+    data: {
+      labels:   DATA.ascensions.map(asc => asc === DREAD_ASC ? "Dread" : asc),
+      datasets: [],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { right: 8 } },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: ctx => `Ascension ${ctx[0].label}`,
+            label: ctx => {
+              const n = ctx.dataset.runCounts?.[ctx.dataIndex] ?? 0;
+              const w = ctx.dataset.winCounts?.[ctx.dataIndex] ?? 0;
+              return ` ${ctx.dataset.label} — ${ctx.parsed.y}% (${fmtRecord(w, n - w)})`;
+            },
           },
         },
       },
-    },
-    scales: {
-      x: {
-        grid:  { display: false },
-        ticks: { color: "#d2cdea" },
-        title: { display: true, text: "Ascension", color: "#999" },
+      scales: {
+        x: {
+          grid:  { display: false },
+          ticks: { autoSkip: false, maxRotation: 0 },
+          title: { display: true, text: "Ascension" },
+        },
+        y: {
+          title:       { display: true, text: "Win %" },
+          beginAtZero: true,
+          ...WIN_PCT_Y_AXIS,
+        },
       },
-      y: {
-        grid:        { color: "#3f4147" },
-        title:       { display: true, text: "Win %", color: "#999" },
-        beginAtZero: true,
-        ...WIN_PCT_Y_AXIS,
-      },
     },
-  },
-});
+  }));
 
 function aggregateAscBarDatasets(filteredRuns) {
   const byCharAsc = {};
@@ -122,8 +313,11 @@ function aggregateAscBarDatasets(filteredRuns) {
 }
 
 function updateAscWinChart(filteredRuns) {
-  ascWinChart.data.datasets = aggregateAscBarDatasets(filteredRuns);
-  ascWinChart.update();
+  const datasets = aggregateAscBarDatasets(filteredRuns);
+  ascWinCharts.forEach((chart, i) => {
+    chart.data.datasets = [{ ...datasets[i], barPercentage: 0.72, categoryPercentage: 0.86 }];
+    chart.update();
+  });
 }
 
 // -------------------------------------------------------------------------
@@ -185,135 +379,82 @@ function aggregateMonthlyWinPct(filteredRuns) {
   return { months: sortedMonths, byMonth, buildChangeMonths };
 }
 
-let monthlyWinChart = null;
+// Win % by month: one small multiple per character (see makeMultiples), each with the
+// game-patch markers: a dashed line at every month a build first appeared and, in a strip above
+// the plot, every build version stacked. The strip is as tall on all six (the tallest stack).
 let lastMonthlyRuns = [];
+const PATCH_ROW = 15;              // line height of a build label, px
+const monthlyPatch = { builds: [] }; // the visible months' build changes: [{ index, builds: [{ build, ts }] }]
 
 // Draws dashed vertical lines at the given x-axis indices, one per month a
 // new game build first appeared (see aggregateMonthlyWinPct's MIN_BUILD_RUNS
-// filtering).
-function buildChangeVlinePlugin(buildChangeMonths) {
-  return {
-    id: "buildVlines",
-    afterDatasetsDraw(chart) {
-      const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
-      ctx.save();
-      ctx.setLineDash([3, 4]);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = COLORS.gold + "99";
-      buildChangeMonths.forEach(({ index }) => {
-        const px = x.getPixelForValue(index);
-        ctx.beginPath();
-        ctx.moveTo(px, top);
-        ctx.lineTo(px, bottom);
-        ctx.stroke();
-      });
-      ctx.restore();
-
-      // Build version labels, drawn solid (no dash) just above the chart area.
-      // Stack upward if a month introduced more than one build.
-      ctx.save();
-      ctx.font = "13px sans-serif";
-      ctx.fillStyle = COLORS.gold;
-      ctx.textBaseline = "bottom";
-      ctx.textAlign = "center";
-      const rightEdge = [];
-      buildChangeMonths.forEach(({ index, builds }) => {
-        const px = x.getPixelForValue(index);
-        builds.forEach((b, i) => {
-          // Labels are centered on the vline; a version first seen in the very
-          // first or last month sits near a canvas edge, where centering would
-          // push half the label off-canvas. Clamp horizontally so it can't clip.
-          const half = ctx.measureText(b.build).width / 2;
-          const cx = Math.min(Math.max(px, 4 + half), ctx.canvas.width - 4 - half);
-          // Neighbouring months on a narrow chart would print over each other:
-          // a label that would touch the last one drawn in its row is left out
-          // (its dashed line still marks the build).
-          if (cx - half < (rightEdge[i] ?? -Infinity) + 4) return;
-          rightEdge[i] = cx + half;
-          ctx.fillText(b.build, cx, top - 2 - i * 13);
-        });
-      });
-      ctx.restore();
-    },
-  };
-}
-
-// On a phone the chart opens on the latest months only (a point per month for
-// six characters is unreadable across all of them); a button reveals the rest.
-const PHONE_MONTHS = 6;
-let monthlyShowAll = false;
-
-function updateMonthlyWinChart(filteredRuns) {
-  const full = aggregateMonthlyWinPct(filteredRuns);
-  const phone = isPhone();
-  const clipped = phone && !monthlyShowAll && full.months.length > PHONE_MONTHS;
-  const first = clipped ? full.months.length - PHONE_MONTHS : 0;
-  const months = full.months.slice(first);
-  const byMonth = full.byMonth;
-  // A build first seen before the visible window has no line in it. On a phone
-  // each month keeps only its newest build label, so labels never stack.
-  const buildChangeMonths = full.buildChangeMonths
-    .filter(g => g.index >= first)
-    .map(g => ({ index: g.index - first, builds: phone ? g.builds.slice(-1) : g.builds }));
-
-  const wrap = document.getElementById("monthlyWinChart").parentElement;
-  let more = document.getElementById("monthlyWinMore");
-  if (!more) {
-    more = document.createElement("button");
-    more.type = "button";
-    more.id = "monthlyWinMore";
-    more.className = "chart-more";
-    more.addEventListener("click", () => { monthlyShowAll = !monthlyShowAll; updateMonthlyWinChart(lastMonthlyRuns); });
-    wrap.after(more);
-  }
-  lastMonthlyRuns = filteredRuns;
-  more.hidden = !(phone && full.months.length > PHONE_MONTHS);
-  more.textContent = monthlyShowAll ? `Show latest ${PHONE_MONTHS} months` : `Show all ${full.months.length} months`;
-  // The version labels are stacked upward one per build (13px apart) above the
-  // plot area, so a month that introduced many builds needs that much headroom
-  // or the stack clips off the top of the chart. Reserve padding for the
-  // tallest stack rather than a fixed 16px that only fits one or two labels.
-  const maxBuildStack = buildChangeMonths.reduce((m, g) => Math.max(m, g.builds.length), 0);
-
-  const datasets = DATA.characters.map(char => {
-    const color = charColor(char);
-    const data = months.map(m => {
-      const b = (byMonth[m] || {})[char];
-      return b ? winPctNum(b.wins, b.total) : null;
+// filtering), and the version labels above the plot.
+const buildChangeVlinePlugin = {
+  id: "buildVlines",
+  beforeDatasetsDraw(chart) {
+    const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = CHART_UI.patchLine;
+    monthlyPatch.builds.forEach(({ index }) => {
+      const px = x.getPixelForValue(index);
+      ctx.beginPath();
+      ctx.moveTo(px, top);
+      ctx.lineTo(px, bottom);
+      ctx.stroke();
     });
-    const counts = months.map(m => (byMonth[m] || {})[char]?.total ?? 0);
-    const wins   = months.map(m => (byMonth[m] || {})[char]?.wins ?? 0);
-    return {
-      label: fmtCharName(char),
-      data, counts, wins,
-      borderColor: color,
-      backgroundColor: color,
-      borderWidth: 2,
-      pointRadius: phone ? 4 : 3,
-      tension: 0.3,
-      fill: false,
-      spanGaps: true,
-    };
-  });
+    ctx.restore();
+  },
+  afterDatasetsDraw(chart) {
+    const { ctx, chartArea: { top }, scales: { x } } = chart;
+    // Build version labels, drawn solid (no dash) just above the chart area.
+    // Stack upward if a month introduced more than one build.
+    ctx.save();
+    ctx.font = `600 14px ${Chart.defaults.font.family}`;
+    ctx.fillStyle = CHART_UI.faint;
+    ctx.textBaseline = "bottom";
+    ctx.textAlign = "center";
+    const rightEdge = [];
+    monthlyPatch.builds.forEach(({ index, builds }) => {
+      const px = x.getPixelForValue(index);
+      builds.forEach((b, i) => {
+        // Labels are centered on the vline; a version first seen in the very
+        // first or last month sits near a chart edge, where centering would
+        // push half the label off it. Clamp horizontally so it can't clip.
+        const half = ctx.measureText(b.build).width / 2;
+        const cx = Math.min(Math.max(px, 4 + half), chart.width - 4 - half);
+        // Neighbouring months on a narrow chart would print over each other:
+        // a label that would touch the last one drawn in its row is left out
+        // (its dashed line still marks the build).
+        if (cx - half < (rightEdge[i] ?? -Infinity) + 6) return;
+        rightEdge[i] = cx + half;
+        ctx.fillText(b.build, cx, top - 9 - i * PATCH_ROW);
+      });
+    });
+    ctx.restore();
+  },
+};
 
-  if (monthlyWinChart) { monthlyWinChart.destroy(); monthlyWinChart = null; }
-
-  const ctx = document.getElementById("monthlyWinChart").getContext("2d");
-  monthlyWinChart = new Chart(ctx, {
+const monthlyWinCharts = makeMultiples(document.getElementById("monthlyWinGrid"), "monthlyWinChart").map(({ char, canvas }) => {
+  const color = charColor(char);
+  return new Chart(canvas, {
     type: "line",
-    data: { labels: months.map(monthLabel), datasets },
-    plugins: [buildChangeVlinePlugin(buildChangeMonths)],
+    plugins: [buildChangeVlinePlugin],
+    data: {
+      labels: [],
+      datasets: [{
+        label: fmtCharName(char), data: [], counts: [], wins: [],
+        borderColor: color, backgroundColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
+        spanGaps: true, clip: false, areaRuns: color, segment: chartGapSegment(color),
+      }],
+    },
     options: {
       responsive: true, maintainAspectRatio: false,
-      layout: { padding: { top: 16 + (maxBuildStack - 1) * 13 } },
+      layout: { padding: { top: 8, right: 14 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
-        // Chart.js's own top-of-canvas legend row sits directly in the space
-        // the build-version labels above draw into -- layout.padding.top
-        // only reserves room above the legend, not between it and
-        // chartArea.top, so the two collide. Bottom, below the x-axis,
-        // doesn't compete with them.
-        legend: { position: "bottom", labels: CHAR_LEGEND_LABELS },
+        legend: { display: false },
         tooltip: {
           callbacks: {
             label: ctx => {
@@ -326,21 +467,64 @@ function updateMonthlyWinChart(filteredRuns) {
         },
       },
       scales: {
-        x: {
-          grid:  { color: "#3f4147" },
-          ticks: { color: "#d2cdea", maxRotation: 0, autoSkip: true, maxTicksLimit: phone ? 6 : 24 },
-        },
-        y: {
-          grid:        { color: "#3f4147" },
-          title:       { display: true, text: "Win %", color: "#999" },
-          beginAtZero: true,
-          max:         100,
-          ticks:       { color: "#d2cdea", stepSize: 25 },
-        },
+        x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, padding: 6 } },
+        y: { min: 0, max: 100, title: { display: true, text: "Win %" }, ticks: { stepSize: 25 } },
       },
     },
   });
+});
+
+// On a phone the charts open on the latest months only (a point per month is
+// unreadable across all of them); a button reveals the rest.
+const PHONE_MONTHS = 6;
+let monthlyShowAll = false;
+
+function updateMonthlyWinChart(filteredRuns) {
+  const full = aggregateMonthlyWinPct(filteredRuns);
+  const phone = isPhone();
+  const clipped = phone && !monthlyShowAll && full.months.length > PHONE_MONTHS;
+  const first = clipped ? full.months.length - PHONE_MONTHS : 0;
+  const months = full.months.slice(first);
+  const byMonth = full.byMonth;
+  // A build first seen before the visible window has no line in it. On a phone
+  // each month keeps only its newest build label, so labels never stack.
+  monthlyPatch.builds = full.buildChangeMonths
+    .filter(g => g.index >= first)
+    .map(g => ({ index: g.index - first, builds: phone ? g.builds.slice(-1) : g.builds }));
+
+  const host = document.getElementById("monthlyWinGrid");
+  let more = document.getElementById("monthlyWinMore");
+  if (!more) {
+    more = document.createElement("button");
+    more.type = "button";
+    more.id = "monthlyWinMore";
+    more.className = "chart-more";
+    more.addEventListener("click", () => { monthlyShowAll = !monthlyShowAll; updateMonthlyWinChart(lastMonthlyRuns); });
+    host.after(more);
+  }
+  lastMonthlyRuns = filteredRuns;
+  more.hidden = !(phone && full.months.length > PHONE_MONTHS);
+  more.textContent = monthlyShowAll ? `Show latest ${PHONE_MONTHS} months` : `Show all ${full.months.length} months`;
+  // The version labels are stacked upward one per build above the plot, so a
+  // month that introduced many builds needs that much headroom or the stack
+  // clips off the top of the chart. Every chart reserves the same strip, for the tallest stack.
+  const maxBuildStack = monthlyPatch.builds.reduce((m, g) => Math.max(m, g.builds.length), 0);
+  const strip = maxBuildStack ? maxBuildStack * PATCH_ROW + 10 : 8;
+  host.style.setProperty("--strip", `${strip}px`);
+
+  DATA.characters.forEach((char, i) => {
+    const chart = monthlyWinCharts[i], ds = chart.data.datasets[0];
+    chart.data.labels = months.map(monthLabel);
+    ds.data   = months.map(m => { const b = (byMonth[m] || {})[char]; return b ? winPctNum(b.wins, b.total) : null; });
+    ds.counts = months.map(m => (byMonth[m] || {})[char]?.total ?? 0);
+    ds.wins   = months.map(m => (byMonth[m] || {})[char]?.wins ?? 0);
+    chart.options.layout.padding.top = strip;
+    chart.options.scales.x.ticks.maxTicksLimit = phone ? 6 : 24;
+    chart.update();
+  });
 }
+// Crossing the phone breakpoint changes how many months and labels show.
+PHONE_MQ.addEventListener("change", () => updateMonthlyWinChart(lastMonthlyRuns));
 
 // -------------------------------------------------------------------------
 // Act Boss Defeated, by Rest Site Choices: a Heal chart and a Smith chart,
@@ -371,16 +555,15 @@ function makeRestActChart(id) {
     data: {
       labels: REST_ACT_X,
       datasets: REST_ACTS.map(act => ({
-        label: `Act ${act}`, data: [],
-        borderColor: ACT_COLORS[act], backgroundColor: ACT_COLORS[act],
-        borderWidth: 2.5, pointRadius: 4, pointHoverRadius: 6, tension: 0.25,
+        label: `Act ${act}`, data: [], ...actSeriesStyle(act, ACT_COLORS[act]),
       })),
     },
     options: {
       responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 8, right: 14 } },
       interaction: { mode: "index", intersect: false },
       plugins: {
-        legend: { labels: { color: "#ccc", boxWidth: 12 } },
+        legend: {},
         tooltip: {
           callbacks: {
             title: items => `${items[0].label} ${+items[0].label === 1 ? "time" : "times"} chosen`,
@@ -395,12 +578,11 @@ function makeRestActChart(id) {
       },
       scales: {
         x: {
-          grid: { display: false }, ticks: { color: "#d2cdea" },
-          title: { display: true, text: "Times chosen", color: "#999" },
+          grid: { display: false },
+          title: { display: true, text: "Times chosen" },
         },
         y: {
-          grid: { color: "#3f4147" },
-          title: { display: true, text: "Act boss defeated %", color: "#999" },
+          title: { display: true, text: "Act boss defeated %" },
           beginAtZero: true,
           ...WIN_PCT_Y_AXIS,
         },
@@ -508,16 +690,15 @@ const eliteCheckpointChart = new Chart(document.getElementById("eliteCheckpointC
   data: {
     labels: ELITE_CHECKPOINT_X,
     datasets: Object.keys(ACT_COLORS).map(act => ({
-      label: `At the Act ${act} boss`, data: [],
-      borderColor: ACT_COLORS[act], backgroundColor: ACT_COLORS[act],
-      borderWidth: 2.5, pointRadius: 4, pointHoverRadius: 6, tension: 0.25,
+      label: `At the Act ${act} boss`, data: [], ...actSeriesStyle(+act, ACT_COLORS[act]),
     })),
   },
   options: {
     responsive: true, maintainAspectRatio: false,
+    layout: { padding: { top: 8, right: 14 } },
     interaction: { mode: "index", intersect: false },
     plugins: {
-      legend: { labels: { color: "#ccc", boxWidth: 12 } },
+      legend: {},
       tooltip: {
         callbacks: {
           title: items => `${items[0].label} ${+items[0].label === 1 ? "elite" : "elites"} defeated so far`,
@@ -532,12 +713,11 @@ const eliteCheckpointChart = new Chart(document.getElementById("eliteCheckpointC
     },
     scales: {
       x: {
-        grid: { display: false }, ticks: { color: "#d2cdea" },
-        title: { display: true, text: "Elites defeated", color: "#999" },
+        grid: { display: false },
+        title: { display: true, text: "Elites defeated" },
       },
       y: {
-        grid: { color: "#3f4147" },
-        title: { display: true, text: "Win %", color: "#999" },
+        title: { display: true, text: "Win %" },
         beginAtZero: true,
         ...WIN_PCT_Y_AXIS,
       },

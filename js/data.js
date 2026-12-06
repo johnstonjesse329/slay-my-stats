@@ -80,7 +80,5 @@ const SMALL_PHONE_MQ = window.matchMedia(`(max-width: ${SMALL_PHONE_BP}px)`);
 const isPhone = () => PHONE_MQ.matches;
 const isSmallPhone = () => SMALL_PHONE_MQ.matches;
 
-Chart.defaults.color = "#d2cdea";
-Chart.defaults.scale.ticks.color = "#d2cdea";
-Chart.defaults.scales.category.ticks.color = "#d2cdea";
+// Chart colours and defaults: the chart system at the top of js/charts.js.
 

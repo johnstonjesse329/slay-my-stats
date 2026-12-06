@@ -106,8 +106,7 @@ slay-my-stats/
 │   ├── render-helpers.js    shared markup builders, and fillTableProgressively (long tables build a chunk at a time)
 │   ├── tooltip.js           floating tooltips (can be moused into; Esc or a tap outside closes them)
 │   ├── item-tips.js         card faces, the shared enlarged-card hover (card pop) and relic tooltips (also on the site's front page)
-│   ├── update.js            re-render on filter change
-│   └── map-bg.js            background map panning
+│   └── update.js            re-render on filter change
 ├── vendor/chart.umd.js      Chart.js 4.4.0 (MIT), served from the site as /chart.js so a slow CDN can't blank the page
 ├── site/                    Site-only code
 │   ├── boot.js              router: player finder + site stats on /, profiles on /u/<slug>, pages
@@ -198,7 +197,7 @@ paths:
 ├── potion_images/           (served)
 ├── node_icons/              map node icons (served)
 ├── event_images/            event illustrations, shown beside each event on the Events page (served)
-├── ui_icons/                energy icons, character portraits, map_scroll.webp background (served)
+├── ui_icons/                energy icons, character portraits, map_scroll.webp, the art of every page's header band (served)
 ├── encounter_art/           one picture of each fight's monsters, for the fight tooltips (served, committed)
 └── card_chrome/             card frames and banners (input to the superseded bake_finished_cards.py; not served)
 ```
@@ -785,7 +784,7 @@ check the Steam account in the session or the mod's ticket, including direct Fun
 Removing an account and redeploying revokes its access. Production stays public, with its own 30-day sign-in.
 Gamma deploy smoke checks use a short-lived signed session from the same private configuration.
 
-Signed-in reviewers get a gold **Feedback** button in the lower right, carrying the number of notes open on
+Signed-in reviewers get a **Feedback** button in the lower right, carrying the number of notes open on
 the page. It opens one panel with a **New note** view — pin an element or region, or comment on the page,
 with the exact page URL and the earlier notes for that target in front of you — and an **Inbox** view that
 switches between This page and Whole site, groups notes into one bucket per page and per pinned element or
@@ -960,7 +959,7 @@ flowchart TB
 
 It recovers the game's `.pck` with [GDRE Tools](https://github.com/GDRETools/gdsdecomp/releases), then
 re-extracts card, relic and potion data from the game DLL. Next it re-bakes card art and chrome, and checks
-that everything came from the same build. The map background (`ui_icons/map_scroll.webp`) is baked
+that everything came from the same build. The map art of the header band (`ui_icons/map_scroll.webp`) is baked
 separately by `tools/bake_map_background.py`. The run page's Map by Act art (each act's scroll, path dots,
 node icons, visited circle, Ancients and bosses, in `ui_icons/map/`) is baked by `tools/bake_act_map_art.py`.
 The OP board's record icons (attack intents and the Block shield, `ui_icons/stat_*.png`) are baked by `tools/bake_stat_icons.py`.
