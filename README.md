@@ -104,6 +104,7 @@ slay-my-stats/
 │   ├── card-face.js         card rendering
 │   ├── whatif.js            Run Detail's "What if": the other decks a run's recorded offers could have built
 │   ├── render-helpers.js    shared markup builders, and fillTableProgressively (long tables build a chunk at a time)
+│   ├── popup-place.js       placePopup: the one placement rule (side, clamp, sticky bars) for every floating box
 │   ├── tooltip.js           floating tooltips (can be moused into; Esc or a tap outside closes them)
 │   ├── item-tips.js         card faces, the shared enlarged-card hover (card pop) and relic tooltips (also on the site's front page)
 │   └── update.js            re-render on filter change

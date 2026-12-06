@@ -3170,18 +3170,6 @@ function createFloorTip() {
     tipWidth = innerWidth;
   }, { passive: true });
 }
-// How far down the viewport the page's sticky bars (the nav, the filter bar, the run's jump bar) cover
-// what scrolls under them: the box must open below that line, not under them.
-function stickyClearance() {
-  let bottom = 0;
-  for (const el of document.querySelectorAll(".site-nav, #shared-filter-bar, .detail-section-nav")) {
-    const css = getComputedStyle(el);
-    if (css.position !== "sticky") continue;
-    const r = el.getBoundingClientRect();
-    if (r.height && r.top <= (parseFloat(css.top) || 0) + 1) bottom = Math.max(bottom, r.bottom);
-  }
-  return bottom;
-}
 function showFloorTip(context, html) {
   // Picking a span of floors: the box would sit over the band being dragged.
   if (rangeDrag) return;

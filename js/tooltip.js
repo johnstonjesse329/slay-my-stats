@@ -58,18 +58,7 @@ function clampTooltipPosition(el, rawLeft, rawTop, margin = 8) {
   };
 }
 
-// The pieces clampTooltipPosition is built from, for the tooltips that place themselves (a node's
-// tooltip, the floor box, the card zoom): every one of them fits the viewport with these, so none
-// reaches for innerWidth again.
-function viewportSize() {
-  const { clientWidth: vw, clientHeight: vh } = document.documentElement;
-  return { vw, vh };
-}
-// One axis: `raw` (the box's near edge) held `margin` inside a viewport `room` long, for a box
-// `size` long. A box longer than the room sits at the margin.
-function clampAxis(raw, size, room, margin = 8) {
-  return Math.min(Math.max(raw, margin), Math.max(room - size - margin, margin));
-}
+// viewportSize and clampAxis live in js/popup-place.js.
 
 // How the shared box is hidden. The three rules below are WCAG 1.4.13 (content
 // on hover or focus), which is what Tippy.js and Floating UI implement too:
