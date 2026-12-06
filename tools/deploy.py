@@ -77,6 +77,11 @@ diff and a y/N, when that file changes:
 
     infra\\.venv\\Scripts\\python.exe tools/deploy.py --edge-alarms
 
+A gamma deploy that changes a pop-up file (POPUP_FILES: the stylesheet and the scripts that place
+tooltips, the floor box and the other floating boxes) hovers the build's pop-ups in a local browser
+before uploading (tools/check_popups.py, two window sizes, about a minute) and stops on one that is
+cut off, scrolls with room to spare or covers what it describes. `DEPLOY_SKIP_POPUPS=1` skips it.
+
 Skip the whole thing for one push with `SKIP_DEPLOY=1 git push` or
 `git push --no-verify`.
 """
@@ -780,6 +785,58 @@ def require_gamma_ok(commit: str | None) -> None:
                           "For a hotfix, DEPLOY_SKIP_GAMMA=1.")
 
 
+# The files that place or size a pop-up. A gamma deploy that changes one runs tools/check_popups.py on
+# the build before uploading it; any other deploy skips the check.
+POPUP_FILES = ("dashboard.css", "js/popup-place.js", "js/tooltip.js", "js/item-tips.js", "js/run-detail.js",
+               "js/events-page.js", "js/render-helpers.js", "js/page-nav.js", "tools/check_popups.py")
+# The two desktop windows the site is designed and used at; the by-hand run covers more.
+POPUP_SIZES = "1600x790,1920x1080"
+
+
+def popup_files_changed(commit: str | None) -> list[str] | None:
+    """The pop-up files that differ between the commit gamma last passed and this one; None when that can't be told."""
+    f = _gamma_ok_file()
+    ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
+    if not commit or not ok:
+        return None
+    diff = subprocess.run(["git", "diff", "--name-only", ok, commit, "--", *POPUP_FILES], cwd=_HERE,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
+
+
+def check_popups(stage: str, commit: str | None) -> None:
+    """
+    Gamma only, after the build and before the upload: when this deploy changes a pop-up file, hover the
+    built site's pop-ups in a local browser (tools/check_popups.py) and stop on one that is cut off, scrolls
+    with room to spare or covers what it describes. A check that can't run (no local profiles, no
+    Playwright, a browser that won't start) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1 skips it.
+    """
+    if stage != "gamma":
+        return
+    if os.environ.get("DEPLOY_SKIP_POPUPS") == "1":
+        print("Check: skipping the pop-up check (DEPLOY_SKIP_POPUPS=1).")
+        return
+    changed = popup_files_changed(commit)
+    if changed == []:
+        print("Check: no pop-up files changed since gamma's last pass, skipping the pop-up check.")
+        return
+    users = LOCAL / "local_data" / "users"
+    if not (users / "_index.json.gz").exists():
+        print(f"Check: no local profiles in {users}, skipping the pop-up check.")
+        return
+    print("Check: pop-ups in a local browser (" + (", ".join(changed) if changed else "changed files unknown") + ")...", flush=True)
+    result = subprocess.run([sys.executable, str(SRC / "tools" / "check_popups.py"), "--sizes", POPUP_SIZES],
+                            cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", "check_popups:"))]
+    print("\n".join(lines[-40:]), flush=True)
+    if result.returncode == 1:
+        raise DeployError("a pop-up is cut off, scrolls or covers what it describes (lines above). "
+                          "Fix it, or DEPLOY_SKIP_POPUPS=1 to deploy anyway.")
+    if result.returncode:
+        print("Note: the pop-up check could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+
+
 def _feedback_ok_file() -> Path:
     return _gamma_ok_file().with_name("slay-my-stats-feedback-ok")
 
@@ -835,12 +892,13 @@ def require_feedback_table(commit: str | None) -> None:
                           f"({done[:7]}). Run tools/deploy.py --feedback-table first.")
 
 
-def deploy_site(stage: str) -> None:
+def deploy_site(stage: str, commit: str | None = None) -> None:
     import boto3
 
     check_art()
     print("Site: building dist/...", flush=True)
     run([sys.executable, str(SRC / "build_site.py")])
+    check_popups(stage, commit)
     s3 = boto3.client("s3")
     bucket = DATA_BUCKETS[stage]
     art = art_digests()
@@ -961,7 +1019,7 @@ def main() -> int:
                     require_gamma_ok(commit)
                 deploy_infra()
                 smoke_test_ingest(ingest_function_url())
-                deploy_site(stage)
+                deploy_site(stage, commit)
                 smoke_test_site()
                 rebuild_held_runs(stage)
                 if stage == "gamma":
