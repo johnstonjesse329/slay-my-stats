@@ -249,13 +249,30 @@ def upload_fights(store, key, showcase_since=0):
     return {int(start): _restore_tile(_restore(entry)) for start, entry in json.loads(json.dumps(runs)).items()}
 
 
+def _log_memory(stage):
+    """Log the process's peak memory so far (`benchmark_memory`), so a run that dies of memory
+    shows in the log which stage it had reached. Lambda only: Windows has no `resource`."""
+    try:
+        import resource
+        print(json.dumps({"benchmark_memory": stage,
+                          "peak_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024}))
+    except Exception:  # noqa: BLE001 -- a reading is extra; never cost the refresh
+        pass
+
+
 def load_upload_cache(store):
     """(uploads, etag, usable): the cached `{raw key: runs or None}` and the cache object's etag.
     A cache that is missing, unreadable or of another version is empty; `usable` is False for the
-    last two, so the refresh writes a fresh one even when it has nothing to read."""
+    last two, so the refresh writes a fresh one even when it has nothing to read. The version is
+    read from the object's metadata first, so a cache of another version (every deploy that
+    touches a hashed file leaves one) is dropped without being unpacked: unpacking it took
+    410 MB on 2026-12-06, on top of re-reading every upload, and the job ran out of memory."""
     got = store.get(UPLOAD_CACHE_KEY)
     if got is None:
         return {}, None, True
+    meta = got[3] if len(got) > 3 and isinstance(got[3], dict) else {}
+    if meta.get("v") != CACHE_VERSION:
+        return {}, got[2], False
     try:
         doc = _unpack(got[0])
         if doc["v"] != CACHE_VERSION:
@@ -275,7 +292,7 @@ def save_upload_cache(store, uploads, etag):
     try:
         doc = {"v": CACHE_VERSION,
                "uploads": {key: None if runs is None else {"runs": runs} for key, runs in uploads.items()}}
-        store.put(UPLOAD_CACHE_KEY, _pack(doc), {}, etag)
+        store.put(UPLOAD_CACHE_KEY, _pack(doc), {"v": CACHE_VERSION}, etag)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"benchmark_cache_save_failed": f"{type(e).__name__}: {e}"}))
 
@@ -296,7 +313,8 @@ def refresh(event, context):
         return
     previous = store.get(BENCHMARK_KEY)
     cache, cache_etag, cache_usable = load_upload_cache(store)
-    keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
+    _log_memory("cache loaded")
+    keys =sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
     by_run, facts, tiles, picks = {}, {}, {}, {}
     skipped = 0
     showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
@@ -310,10 +328,12 @@ def refresh(event, context):
         missing = [key for key in active_keys if key not in cache]
         for key, runs in zip(missing, pool.map(partial(upload_fights, store, showcase_since=showcase_since), missing)):
             cache[key] = runs
+    _log_memory("uploads read")
     listed = set(keys)
     kept = {key: runs for key, runs in cache.items() if key in listed}
     if missing or len(kept) != len(cache) or not cache_usable:
         save_upload_cache(store, kept, cache_etag)
+        _log_memory("cache saved")
     for key in active_keys:
         runs = kept[key]
         if runs is None:
@@ -346,6 +366,7 @@ def refresh(event, context):
     publish_op_runs(store, by_run, tiles, benchmark, time.time())
     publish_mod_pack(store, benchmark, time.time())
     publish_pick_screens(store, by_run, picks, benchmark, time.time())
+    _log_memory("published")
     print(json.dumps({"benchmark_runs": len(runs), "encounters": len(encounters),
                       "skipped_uploads": skipped, "uploads_read": len(missing),
                       "uploads_cached": len(active_keys) - len(missing)}))

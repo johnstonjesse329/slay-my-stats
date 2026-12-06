@@ -926,9 +926,10 @@ class SlayMyStatsStack(Stack):
                 handler="benchmark.refresh",
                 code=ingest_code,
                 # A run with an empty cache (first deploy, or after a parsing change) reads every
-                # upload, which took over 5 minutes at 512 MB on 2026-12-01.
+                # upload, which took over 5 minutes at 512 MB on 2026-12-01. Such a run holds every
+                # upload's parsed runs at once and ran out of memory at 1024 MB on 2026-12-06.
                 timeout=Duration.minutes(15),
-                memory_size=1024,
+                memory_size=2048,
                 environment={"DATA_BUCKET": data_bucket.bucket_name},
             )
             benchmark_fn.add_to_role_policy(iam.PolicyStatement(
