@@ -339,7 +339,9 @@ eventsList.addEventListener("focusin", e => {
 });
 // Shut again, the preview hides until it is placed: the next hover must not show it where it last stood.
 const hideEventArtPreview = e => {
-  if (e.target.matches?.(".event-art-thumbnail") && !e.target.contains(e.relatedTarget)) e.target.nextElementSibling.style.visibility = "";
+  // Still open by the other route (left by the pointer but focused, or the reverse): it stays.
+  const stillOpen = e.type === "pointerout" ? ":focus-visible" : ":hover";
+  if (e.target.matches?.(".event-art-thumbnail") && !e.target.contains(e.relatedTarget) && !e.target.matches(stillOpen)) e.target.nextElementSibling.style.visibility = "";
 };
 eventsList.addEventListener("pointerout", hideEventArtPreview);
 eventsList.addEventListener("focusout", hideEventArtPreview);

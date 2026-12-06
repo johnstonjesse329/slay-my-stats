@@ -228,7 +228,9 @@ function watchPopup(box, replace) {
     if (!box.isConnected || !box.offsetWidth) { unwatchPopup(box); return; }
     if (box.offsetWidth === w && box.offsetHeight === h) return;
     ro.disconnect();
+    const scrolled = box.scrollTop;   // a reader part-way down a clipped box stays there
     replace();
+    box.scrollTop = scrolled;
     w = box.offsetWidth; h = box.offsetHeight;
     ro.observe(box);
   });
