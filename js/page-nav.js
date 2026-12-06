@@ -150,6 +150,8 @@ function syncOverviewFilters(page) {
 function showPage(page) {
   if (!PAGES.includes(page)) page = "overview";
   currentPage = page;
+  // The profile's band shows the Overview's totals on that tab only (players.css).
+  document.body.dataset.page = page;
   syncOverviewFilters(page);
   showModeGroup(page);
   PAGES.forEach(p => {

@@ -187,7 +187,11 @@
     placed = true;
     // boot.js's root-page renderer is mid-fetch and would paint the stats over a
     // panel that replaces the page, so claim #main-content first.
-    if (!inPage) window.uploadPanelActive = true;
+    if (!inPage) {
+      window.uploadPanelActive = true;
+      const band = document.getElementById("player-head");  // the root page's hero
+      if (band) band.hidden = true;
+    }
     const filterBar = document.getElementById("shared-filter-bar");
     if (filterBar) filterBar.style.display = "none";
     document.querySelectorAll(".page-tabs").forEach(n => { n.style.display = "none"; });

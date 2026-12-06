@@ -156,7 +156,7 @@
         if (title) document.title = `${title} — What's new — Slay My Stats`;
         target.scrollIntoView({ block: "start" });
       } else {
-        section.querySelector("h1")?.after(el("p", { className: "posts-missing",
+        section.prepend(el("p", { className: "posts-missing",
           textContent: "That post isn't here any more. Here's everything else." }));
       }
     }

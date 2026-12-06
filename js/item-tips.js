@@ -3,7 +3,7 @@
 // =========================================================================
 // The lookups and markup behind a card face or a relic's tooltip, moved here
 // from card-face.js and run-detail.js so the front page's site-wide stats
-// can show the same popouts. Its own file, like map-bg.js, so that page can
+// can show the same popouts. Its own file, so that page can
 // load it without app.js (build_site.py serves it on its own); run.py's local
 // file inlines it with the rest. Everything reads the global DATA, which
 // boot.js builds from /catalog.json on both pages.

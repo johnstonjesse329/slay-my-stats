@@ -632,17 +632,15 @@
     showFallback("");
     const main = document.getElementById("main-content");
     if (!main) return;
-    // site/home-intro.html. It sits above the stats; if the fetch fails this
-    // stays an empty div, which costs nothing.
-    const intro = el("div", { className: "finder-intro" });
+    // site/home-intro.html is the page's band, a tall hero with the map behind it. If the
+    // fetch fails the band stays hidden, which costs nothing.
     fetchFragment("/home-intro.html").then(html => {
-      if (html === null) return;
+      if (html === null || window.uploadPanelActive) return;
       const hero = fragment(html, "finder-intro");
       offerOwnPage(hero);
-      intro.replaceWith(hero);
+      showBand("hero", [...hero.children]);
     });
     main.textContent = "";
-    main.append(intro);
     const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
@@ -652,6 +650,26 @@
       await showShowcase(main, dashboard);
       if (charts) main.append(charts);
     }
+  }
+
+  // ---- The band ---------------------------------------------------------------
+  //
+  // Every page opens with one band (#player-head, players.css) with the map as its art:
+  // a tall hero on the root page, the player's name on a profile, and on every other page
+  // that page's own title. `kind` is "hero" or "title"; `children` is what goes in it.
+  // A title page's <h1> is the band's (#player-name), so the title is on the page once.
+  function showBand(kind, children) {
+    const head = document.getElementById("player-head");
+    if (!head) return;
+    head.classList.add(`band-${kind}`);
+    if (kind === "hero") {
+      head.querySelectorAll("#player-name, #player-meta").forEach(n => { n.hidden = true; });
+      head.append(...children);
+    } else {
+      document.getElementById("player-name").textContent = children;
+      document.getElementById("player-meta").hidden = true;
+    }
+    head.hidden = false;
   }
 
   // The profile site/upload.js remembered after this browser's last upload,
@@ -1092,8 +1110,19 @@
     }
     if (entry && entry.updated) bits.push(`updated ${whenLabel(entry.updated, true)}`);
     document.getElementById("player-meta").textContent = bits.join(" · ");
+    head.classList.add("band-profile");
     head.hidden = false;
     joinPageTabs();
+    joinBandTotals(head);
+  }
+
+  // The Overview's upload summary and four total tiles ride in the profile's band, beside the
+  // name (players.css hides them on the other tabs, which set body[data-page]).
+  function joinBandTotals(head) {
+    const summary = document.getElementById("overview-history-summary");
+    const cards = document.getElementById("summary-cards");
+    if (!summary || !cards || head.contains(cards)) return;
+    head.append(summary, cards);
   }
 
   // One bar on a profile: the page tabs (Overview, Runs, ...) move into the site nav after the browse
@@ -1156,8 +1185,10 @@
     const main = document.getElementById("main-content");
     if (!main) return;
     const section = fragment(html, "site-page");
-    const title = section.querySelector("h1")?.textContent.trim();
+    const heading = section.querySelector("h1");
+    const title = heading?.textContent.trim();
     if (title) document.title = title.includes("Slay My Stats") ? title : `${title} — Slay My Stats`;
+    if (heading) { heading.remove(); showBand("title", title); }
     main.textContent = "";
     main.append(section);
     window.noteView();
