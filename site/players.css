@@ -534,3 +534,26 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
   .roster-chars .roster-seg-btn img { width: 22px; height: 22px; }
 }
 @media (max-width: 600px) { .roster-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---- Phone: the nav, the hero's actions and the profile tabs (<= 700px) ---- */
+/* The profile tabs scroll sideways on a narrow screen; the edge with more behind it fades (page-nav.js syncPageTabsCue). */
+.site-nav .page-tabs[data-more~="end"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
+.site-nav .page-tabs[data-more~="start"] { -webkit-mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); }
+.site-nav .page-tabs[data-more="start end"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+@media (max-width: 700px) {
+  /* One sticky bar at a time on a phone: the nav (and the tabs inside it) scrolls away; the profile's filter bar
+     (or on the Run page its Jump-to bar) is the one that stays. */
+  .site-nav.has-tabs { position: relative; }
+  /* 44px hit areas, from padding. */
+  .site-link, .site-more-btn, .site-nav .page-tab, .site-more-menu .site-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .site-links .site-link[href='/upload'] { display: inline-flex; align-items: center; min-height: 44px; padding-block: 0; }
+  .site-github { align-items: center; min-width: 44px; min-height: 44px; justify-content: center; }
+  .site-nav .page-tab { padding: 0 0.85rem; }
+  /* Site links and profile tabs are two groups: the tabs sit under a rule with room above it. */
+  .site-nav .page-tabs { margin-top: 0.15rem; padding-top: 0.4rem; }
+  .site-nav .page-tab { min-height: 44px; }
+  /* The hero's two actions share a row when they fit and stack, full width, when they do not. */
+  .hero-actions { gap: 0.5rem; }
+  .hero-actions > a { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; font-size: var(--fs-md); white-space: nowrap; box-sizing: border-box; text-align: center; }
+  .player-head.band-hero p { margin-bottom: 1.1rem; }
+}

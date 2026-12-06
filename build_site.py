@@ -737,7 +737,21 @@ def build_index_html() -> str:
     rank = {"browse": 0, "more": 1, "primary": 2}
     links.sort(key=lambda l: (rank[l[2]], BROWSE_ORDER.index(l[0][1:]) if l[0][1:] in BROWSE_ORDER else len(BROWSE_ORDER)))
     body = run.dashboard_body_html(site_links=links)
-    shared_scripts = "\n".join(f'<script src="{asset(name)}"></script>' for name in SHARED_JS)
+    # Every script is deferred: they run in document order once the page is parsed (chart.js first, which
+    # tooltip.js needs at load), so none of them holds up the first paint.
+    shared_scripts = "\n".join(f'<script defer src="{asset(name)}"></script>' for name in SHARED_JS)
+    # What a route fetches first, started from the head: the catalog on the pages that read it, and the app
+    # bundle on a profile, the one page that always runs it (boot.js loads it elsewhere only for OP tiles).
+    # A script, not static links, because one file serves every URL. as=fetch needs crossorigin to match
+    # boot.js's fetch(), or the preload goes unused.
+    early = (
+        '(function(){var p=location.pathname,h=document.head,'
+        'l=function(u,as,c){var e=document.createElement("link");e.rel="preload";e.href=u;e.as=as;if(c)e.crossOrigin="";h.appendChild(e)};'
+        'if(p.length>1&&p.slice(-1)==="/")p=p.slice(0,-1);'
+        'var u=p.indexOf("/u/")===0;'
+        f'if(u||p==="/"||p==="/players"||p==="/op-runs")l("{asset("catalog.json")}","fetch",1);'
+        f'if(u)l("{asset("app.js")}","script")}})()'
+    )
     # Every URL serves this same file, so a shared link says what the site is
     # rather than whose page it is: link previews don't run boot.js.
     return f"""<!DOCTYPE html>
@@ -753,8 +767,8 @@ def build_index_html() -> str:
   <meta property="og:image" content="{SITE_URL}/og-preview.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/node_icons/elite.png">
-  <link rel="preload" href="{asset("app.js")}" as="script">
-  <script src="{asset("chart.js")}"></script>
+  <script>{early}</script>
+  <script defer src="{asset("chart.js")}"></script>
   <link rel="stylesheet" href="{asset("dashboard.css")}">
   <link rel="stylesheet" href="{asset("upload.css")}">
   <link rel="stylesheet" href="{asset("players.css")}">
@@ -762,10 +776,10 @@ def build_index_html() -> str:
 <body>
 {body}
 {shared_scripts}
-<script src="{asset("boot.js")}"></script>
-<script src="{asset("upload.js")}"></script>
-<script src="{asset("feedback.js")}"></script>
-<script src="{asset("whats-new.js")}"></script>
+<script defer src="{asset("boot.js")}"></script>
+<script defer src="{asset("upload.js")}"></script>
+<script defer src="{asset("feedback.js")}"></script>
+<script defer src="{asset("whats-new.js")}"></script>
 </body>
 </html>"""
 

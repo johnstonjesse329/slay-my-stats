@@ -157,8 +157,8 @@ ZERO_SHA = "0" * 40
 # A CloudFront invalidation clears the edge but never a browser's own cache.
 ART_CACHE_CONTROL = "public, max-age=2592000"
 
-# The dist/ files that aren't content-hashed (index.html, the manifest, the
-# fonts and previews) can change with a deploy, so browsers get five minutes: enough that
+# The dist/ files that aren't content-hashed (index.html, the manifest and the
+# previews; the fonts get the art's 30 days, see dist_cache_control) can change with a deploy, so browsers get five minutes: enough that
 # moving around the site doesn't re-ask for 600 KB of script and catalog, short
 # enough that a deploy reaches someone already on the site almost at once.
 # HTML is the entry point, so browsers always check it (a 304 when unchanged).
@@ -186,6 +186,9 @@ _HASHED_KEY = re.compile(r"\.[0-9a-f]{10}\.(js|css|json)$")
 def dist_cache_control(key: str) -> str:
     if _HASHED_KEY.search(key):
         return HASHED_CACHE_CONTROL
+    # The fonts are not hashed but change about as often as the art does: 30 days, like it.
+    if key.endswith(".woff2"):
+        return ART_CACHE_CONTROL
     return HTML_CACHE_CONTROL if key.endswith(".html") else DIST_CACHE_CONTROL
 
 

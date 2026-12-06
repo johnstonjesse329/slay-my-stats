@@ -187,9 +187,41 @@ function showPage(page) {
   }
   location.hash = pageHash(page);
   updateFilterSummary();
+  // The filter bar's sticky state and the tab row's scroll position follow the tab.
+  if (typeof syncFilterBarOffset === "function") syncFilterBarOffset();
+  syncPageTabsCue();
   // Counted by the morning digest (site/boot.js); run.py's local file has no noteView.
   if (window.noteView) noteView(page, page === "detail" ? detailSelectedTs : null);
 }
+
+// The profile tabs scroll sideways when they don't fit (a phone). syncPageTabsCue brings the active tab
+// into view; updatePageTabsCue marks which edge has more tabs behind it (players.css fades that edge).
+function updatePageTabsCue() {
+  const tabs = document.querySelector(".page-tabs");
+  if (!tabs) return;
+  const more = [];
+  if (tabs.scrollLeft > 1) more.push("start");
+  if (tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 1) more.push("end");
+  tabs.dataset.more = more.join(" ");
+}
+function syncPageTabsCue() {
+  const tabs = document.querySelector(".page-tabs");
+  if (!tabs) return;
+  if (!tabs.dataset.cueBound) {
+    tabs.dataset.cueBound = "1";
+    tabs.addEventListener("scroll", updatePageTabsCue, { passive: true });
+    window.addEventListener("resize", updatePageTabsCue);
+    if (document.fonts) document.fonts.ready.then(syncPageTabsCue);
+  }
+  const active = tabs.querySelector(".page-tab.active");
+  if (active && tabs.scrollWidth > tabs.clientWidth) {
+    const left = active.getBoundingClientRect().left - tabs.getBoundingClientRect().left + tabs.scrollLeft;
+    tabs.scrollLeft = Math.max(0, left - (tabs.clientWidth - active.offsetWidth) / 2);
+  }
+  updatePageTabsCue();
+}
+
+syncPageTabsCue();
 
 // Jump to a specific run in Run Detail from anywhere else in the app
 // (Personal Bests stat links). Setting

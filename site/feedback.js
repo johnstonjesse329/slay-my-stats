@@ -211,11 +211,17 @@
       #prior ul{max-height:80px}
       #launcher{padding:6px 8px 6px 10px;font-size:var(--fs-xs)}
     }
-    @media(max-width:600px),(max-width:1000px) and (pointer:coarse){
+    @media(min-width:641px) and (max-width:1000px) and (pointer:coarse){
       #launcher:not(.sent){width:44px;height:44px;padding:0;justify-content:center;font-size:19px}
       #launcher:not(.sent) #launcher-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
       #launcher:not(.sent) #launcher-count{position:absolute;right:0;top:0;min-width:15px;font-size:var(--fs-xs);padding:0 3px}
     }
+    /* Phone: a compact pill in the bottom-right corner, clear of the columns at the right edge, and out of the way while the page scrolls. */
+    @media(max-width:640px){
+      #launcher{top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));right:10px;transform:none;min-height:44px;padding:0 14px;border-right:1px solid var(--line,rgba(140,125,200,.2));border-radius:22px;box-shadow:0 4px 14px #0009;transition:opacity .2s}
+      #launcher.scrolling:not(:focus-visible){opacity:0;pointer-events:none}
+    }
+    @media(prefers-reduced-motion:reduce){#launcher{transition:none}}
     #inbox-foot a{font-size:var(--fs-xs)}
     .pill.new{background:#8ad08a;color:#102010}
     .bucket-meta .pill.new{margin-right:6px}
@@ -1109,6 +1115,13 @@
     dockTo(dockRatio(dockPx() + (e.key === 'ArrowUp' ? -24 : 24)), true);
   });
   launcher.onclick=()=>{if(dockMoved)return;signedOut?signIn():openPanel();};
+  // On a phone the launcher steps aside while the page scrolls (CSS only applies it there) and returns when the scrolling stops.
+  let scrollIdle = 0;
+  addEventListener('scroll', () => {
+    launcher.classList.add('scrolling');
+    clearTimeout(scrollIdle);
+    scrollIdle = setTimeout(() => launcher.classList.remove('scrolling'), 400);
+  }, {passive: true});
   $('close').onclick=closePanel;$('cancel').onclick=stop;
   $('tab-compose').onclick=()=>showView('compose');
   $('tab-inbox').onclick=()=>showView('inbox');
