@@ -454,6 +454,32 @@ def check_safe(value, depth: int = 0) -> bool:
     return False
 
 
+def unsafe_path(value, path: str = "", depth: int = 0) -> str | None:
+    """Where check_safe refuses a value: the path to the first part it fails, list
+    positions as "[]" and a refused key's unsafe characters as "?" (e.g. "help[].rules"),
+    at most 80 characters of [A-Za-z0-9_.\\[\\]-]; None if it passes. Never holds a value."""
+    def child(name):
+        return f"{path}.{name}" if path else name
+    if check_safe(value, depth):
+        return None
+    if isinstance(value, list):
+        for v in value:
+            found = unsafe_path(v, path + "[]", depth + 1)
+            if found is not None:
+                return found
+    elif isinstance(value, dict) and depth <= MAX_DEPTH:
+        for k, v in value.items():
+            name = k if isinstance(k, str) and SAFE_STRING_RE.match(k) else \
+                re.sub(r"[^A-Za-z0-9_\-]", "?", str(k))
+            found = unsafe_path(v, child(name), depth + 1)
+            if found is not None:
+                return found
+            if not (isinstance(k, int) and not isinstance(k, bool) and abs(k) <= MAX_ABS_INT
+                    or isinstance(k, str) and SAFE_STRING_RE.match(k) is not None):
+                return child(name)[:80]
+    return path[:80] or "run"
+
+
 def month_of(ts: int) -> str:
     """The UTC month a run started in, "YYYY-MM": which month file it's in."""
     return time.strftime("%Y-%m", time.gmtime(ts))
@@ -635,11 +661,13 @@ def _ends_before_floor_three(parsed: dict) -> bool:
 
 def spool_upload(body: bytes, steam_id: str, spool: Spool,
                  held: dict | None = None,
-                 keep_telemetry: bool = True) -> tuple[int, int, int, int]:
+                 keep_telemetry: bool = True,
+                 rejected_why: list | None = None) -> tuple[int, int, int, int]:
     """Parse every run in the upload into the spool; returns (count good,
     count rejected, count that looked like .run files at all -- rejected ones
     included, since a run the parser can't handle yet may be the parser's
-    fault). A run naming a character, card or relic the game data doesn't know
+    fault). A `rejected_why` list, when given, gets the unsafe_path of each
+    parsed run check_safe refused (never a value). A run naming a character, card or relic the game data doesn't know
     is held: left out, counted in `held` ({"runs": n, "ids": {id: runs}}), and
     kept in raw/ for a rebuild once the game data has it. `keep_telemetry` False
     (a rebuild, which never writes telemetry) still reads each run's cleaned log
@@ -648,6 +676,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
     for line_number, line in enumerate(iter_upload_lines(body), start=1):
         if line_number > MAX_RUNS_PER_UPLOAD:
             raise IngestError(413, "too_many_runs", f"At most {MAX_RUNS_PER_UPLOAD} runs per upload.")
+        parsed = None
         try:
             data = json.loads(line, parse_constant=lambda c: None)
             if not isinstance(data, dict):
@@ -713,6 +742,13 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             good += 1
         else:
             rejected += 1
+            if rejected_why is not None and isinstance(parsed, dict):
+                try:
+                    why = unsafe_path(parsed)
+                except RecursionError:
+                    why = None
+                if why:
+                    rejected_why.append(why)
     return good, rejected, run_shaped, skipped_early
 
 
@@ -1969,8 +2005,9 @@ def migrate_profile(store, slug: str) -> bool:
 
 def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) -> dict:
     with Spool() as spool:
-        held = {}
-        good, rejected, run_shaped, skipped_early = spool_upload(body, steam_id, spool, held)
+        held, why = {}, []
+        good, rejected, run_shaped, skipped_early = spool_upload(body, steam_id, spool, held,
+                                                                 rejected_why=why)
         if not run_shaped:
             raise IngestError(400, "no_runs", "None of those files could be read as runs.")
         slug, etag, doc = _read_profile(store, steam_id)
@@ -1981,6 +2018,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
                   "duplicates": 0, "rejected": rejected, "total": _total(doc) if doc else 0}
         if skipped_early:
             result["skippedEarly"] = skipped_early
+        if rejected and why:
+            result["rejectedWhy"] = sorted(set(why))[:5]  # where check_safe refused; no values
         if held:
             # Held, not refused: raw/ keeps them, and tools/rebuild_profiles.py adds
             # them once the game data has what they name (see known_ids()).
@@ -2981,13 +3020,15 @@ def _upload_via(store, upload_id: str, at: float) -> str:
 def build_digest(store, now: float, tally: dict | None = None,
                  data: dict | None = None) -> tuple[str, str]:
     """The subject and plain-text body of the email covering the day before `now`:
-    each player's new runs, new players, held runs, runs from a game build newer than
+    each player's new runs, new players, held runs, rejected runs (and where check_safe
+    refused them), runs from a game build newer than
     our card data, failed uploads and the site's totals. Reads the upload results (kept 7 days), so it needs no record
     of its own. A `tally` dict, when given, is filled with the day's adoption
     numbers (see record_adoption); a `data` dict with the same as rows, for
     digest_html."""
     since = now - DIGEST_WINDOW_S
     players, failed, held_ids, held_unnamed = {}, [], {}, 0
+    rejected_unnamed, rejected_why = 0, set()
     builds = {}
     for key in store.list("users/_uploads/"):
         got = store.get(key)
@@ -3008,17 +3049,21 @@ def build_digest(store, now: float, tally: dict | None = None,
                 builds[b] = builds.get(b, 0) + n
         for i in res.get("heldIds", []):
             held_ids[i] = held_ids.get(i, 0) + 1
+        rejected_why.update(res.get("rejectedWhy", []))
         if not res.get("slug"):
-            # Every run held, from someone with no profile yet: no page to link.
+            # Every run held or rejected, from someone with no profile yet: no page to link.
             held_unnamed += res.get("held", 0)
+            rejected_unnamed += res.get("rejected", 0)
             continue
         p = players.setdefault(res["slug"], {"name": res.get("name") or res["slug"], "added": 0,
-                                             "uploads": 0, "via": set(), "new": False, "held": 0})
+                                             "uploads": 0, "via": set(), "new": False, "held": 0,
+                                             "rejected": 0})
         p["added"] += res.get("added", 0)
         p["uploads"] += 1
         p["via"].add(_upload_via(store, upload_id, got[1]))
         p["new"] |= res.get("added", 0) > 0 and res.get("total") == res.get("added")
         p["held"] += res.get("held", 0)
+        p["rejected"] += res.get("rejected", 0)
 
     added = sum(p["added"] for p in players.values())
     ranked = sorted(players.items(), key=lambda kv: -kv[1]["added"])
@@ -3031,11 +3076,16 @@ def build_digest(store, now: float, tally: dict | None = None,
     for slug, p in ranked:
         note = " - new player" if p["new"] else ""
         note += f", {p['held']} held" if p["held"] else ""
+        note += f", {p['rejected']} rejected" if p["rejected"] else ""
         how = "/".join(sorted(p["via"]))
         lines.append(f"{p['name']}: {p['added']} new run(s) from {p['uploads']} upload(s), via {how}{note}\n"
                      f"  https://{SITE_DOMAIN}/u/{slug}")
     if held_unnamed:
         lines.append(f"Players with no profile yet: {held_unnamed} run(s), all held")
+    if rejected_unnamed:
+        lines.append(f"Players with no profile yet: {rejected_unnamed} run(s) rejected")
+    if rejected_why:
+        lines.append("\nRejected because of: " + ", ".join(sorted(rejected_why)))
     if held_ids:
         lines.append("\nHeld runs name content the game data doesn't have (a mod, or a newer patch):\n  "
                      + ", ".join(held_ranked[:15]))
@@ -3053,9 +3103,11 @@ def build_digest(store, now: float, tally: dict | None = None,
         data.update({
             "day": day, "added": added, "total_runs": total_runs, "total_players": total_players,
             "held_unnamed": held_unnamed, "failed": failed, "held_ids": held_ranked,
+            "rejected_unnamed": rejected_unnamed, "rejected_why": sorted(rejected_why),
             "newer_builds": newer, "card_data_version": ours,
             "players": [{"slug": slug, "name": p["name"], "added": p["added"], "uploads": p["uploads"],
-                         "via": "/".join(sorted(p["via"])), "new": p["new"], "held": p["held"]}
+                         "via": "/".join(sorted(p["via"])), "new": p["new"], "held": p["held"],
+                         "rejected": p["rejected"]}
                         for slug, p in ranked],
         })
     if tally is not None:
@@ -3069,7 +3121,7 @@ def build_digest(store, now: float, tally: dict | None = None,
         })
     footer = f"\nSite total: {total_runs} runs, {total_players} players."
 
-    if not players and not failed and not held_unnamed:
+    if not players and not failed and not held_unnamed and not rejected_unnamed:
         return "Slay My Stats: no uploads yesterday", "No uploads yesterday." + footer
     subject = f"Slay My Stats: {added} new run(s) from {len(players)} player(s) yesterday"
     return subject, "\n".join(lines) + "\n" + footer
