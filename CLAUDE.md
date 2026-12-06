@@ -123,3 +123,15 @@ foreach ($p in "$env:LOCALAPPDATA\pip\cache", "$env:LOCALAPPDATA\uv\cache",
         Measure-Object).Count, $p
 }
 ```
+
+## Bug fixes and infra changes: Terra reviews first
+
+Before building a bug fix or an infrastructure change, send the diagnosis and the
+planned change to `gpt-6.1-terra` through the Codex CLI and read its review. When a
+fix has both a code part and an infra part, put them in one review so they are
+judged together. Give it the evidence (numbers, log lines, the code in question)
+and ask what else could explain it, what is wrong with each change, and a verdict
+per change. Fold in what holds up, say what was set aside and why, and tell the
+owner what the review changed. The owner's approval of a plan does not replace
+the review. Usage limits and how to call it are in the owner's steering notes on
+Codex second opinions.
