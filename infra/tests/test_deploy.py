@@ -114,6 +114,59 @@ class GammaGate(unittest.TestCase):
         deploy.require_gamma_ok(None)
 
 
+class PopupCheck(unittest.TestCase):
+    """The browser check of pop-ups: gamma only, only when a pop-up file changed, never a blocker when it can't run."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        root = Path(self.dir.name)
+        (root / "local_data" / "users").mkdir(parents=True)
+        (root / "local_data" / "users" / "_index.json.gz").write_bytes(b"")
+        for target, new in (("LOCAL", root), ("SRC", root)):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("DEPLOY_SKIP_POPUPS", None)
+
+    def run_check(self, changed, code=0, stage="gamma", out="check_popups: 3 cases, 0 failed, 0 skipped (1 s)\n"):
+        done = mock.Mock(returncode=code, stdout=out, stderr="check_popups: could not finish\n")
+        with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
+             mock.patch.object(deploy.subprocess, "run", return_value=done) as ran, \
+             mock.patch("sys.stdout", io.StringIO()) as printed:
+            deploy.check_popups(stage, "a" * 40)
+        return ran, printed.getvalue()
+
+    def test_runs_when_a_popup_file_changed(self):
+        ran, _ = self.run_check(["dashboard.css"])
+        self.assertEqual(ran.call_count, 1)
+        self.assertIn(deploy.POPUP_SIZES, ran.call_args.args[0])
+        self.assertTrue(ran.call_args.kwargs["env"]["SMS_LOCAL_USERS"].endswith("users"))
+
+    def test_runs_when_the_change_cannot_be_told(self):
+        self.assertEqual(self.run_check(None)[0].call_count, 1)
+
+    def test_skips_when_no_popup_file_changed(self):
+        self.assertEqual(self.run_check([])[0].call_count, 0)
+
+    def test_skips_on_prod_and_on_the_override(self):
+        self.assertEqual(self.run_check(["dashboard.css"], stage="prod")[0].call_count, 0)
+        with mock.patch.dict(os.environ, {"DEPLOY_SKIP_POPUPS": "1"}):
+            self.assertEqual(self.run_check(["dashboard.css"])[0].call_count, 0)
+
+    def test_skips_without_local_profiles(self):
+        (deploy.LOCAL / "local_data" / "users" / "_index.json.gz").unlink()
+        self.assertEqual(self.run_check(["dashboard.css"])[0].call_count, 0)
+
+    def test_a_failing_popup_stops_the_deploy(self):
+        with self.assertRaises(deploy.DeployError):
+            self.run_check(["dashboard.css"], code=1, out="FAIL 1600x790 solo floor-tip: cut off\ncheck_popups: 3 cases, 1 failed, 0 skipped (1 s)\n")
+
+    def test_a_check_that_cannot_run_does_not_stop_the_deploy(self):
+        _, printed = self.run_check(["dashboard.css"], code=2, out="")
+        self.assertIn("could not run", printed)
+
+
 class FeedbackTableGuard(unittest.TestCase):
     """The table's stack deploys only by --feedback-table; a push stops while its file differs."""
     def setUp(self):
