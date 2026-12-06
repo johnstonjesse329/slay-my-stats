@@ -535,6 +535,12 @@ h1 {
 .asc-portrait { position: absolute; right: 12px; top: 12px; width: 84px; height: 124px; object-fit: cover; border-radius: var(--r-inset); }
 .asc-name .char-label { font-family: var(--font-head); font-size: var(--fs-sec); font-weight: 700; }
 .asc-name .char-icon { display: none; }
+/* A narrow column (six across on a laptop): a smaller portrait and name, so neither covers the other or the figure. */
+.asc-card { container-type: inline-size; }
+@container (max-width: 230px) {
+  .asc-portrait { width: 44px; height: 64px; right: 10px; top: 10px; }
+  .asc-name .char-label { font-size: var(--fs-md); }
+}
 .asc-mode { margin-top: 0.5rem; }
 .asc-mode + .asc-mode { background: var(--inset); border-radius: var(--r-inset); padding: 12px; margin: 12px -4px 0; }
 .asc-mode-label { font-size: var(--fs-sm); font-weight: 600; color: var(--text); margin-bottom: 0.2rem; }
