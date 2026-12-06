@@ -137,6 +137,7 @@
     .row-votes,.row-replies,.row-date{color:#bcb8b0;font-size:var(--fs-xs);text-align:right}
     .row > article{padding:6px 12px 12px 26px;border-top:0}
     .row .note-head,.row .pill.dup{display:none}  /* the summary already shows these */
+    .row .reply .note-head{display:flex}  /* a reply's author and time are shown nowhere else */
     /* When the columns no longer fit (phones, narrow windows): the note's words first, then
        everything else on one line under them. In em, so it follows the text size. */
     @container notes-box (max-width:68em){
@@ -530,6 +531,18 @@
   }
   // Replies already fetched, which notes have theirs open, and what was typed but not sent.
   const replyCache = new Map(), openThreads = new Set(), replyDrafts = new Map(), threadLoads = new Map();
+  // A note that has replies shows them without a click; closedThreads holds the ones shut by hand.
+  const closedThreads = new Set();
+  const threadOpen = note => note.reply_count ? !closedThreads.has(note.id) : openThreads.has(note.id);
+  // Replies are fetched when their note first comes on screen (its row opened, or scrolled to), not for the whole list.
+  const threadWatch = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+    for (const {isIntersecting, target} of entries) {
+      // Inside a closed row the browser still reports it as on screen; checkVisibility knows better.
+      if (!isIntersecting || !target._show || target.checkVisibility?.() === false) continue;
+      threadWatch.unobserve(target);
+      const show = target._show; target._show = null; show();
+    }
+  }, {rootMargin: '800px 0px'});  // a little ahead of the scroll, so a thread is there when it is reached
   const matchesStatus = note => status==='all'||(status==='waiting'?stateOf(note)==='open'&&!!note.waiting:stateOf(note)===status);
   const matchesFilter = note => matchesStatus(note)&&(!filterKind||note.category===filterKind)&&(!filterSource||(note.source||'website')===filterSource);
   const lastActive = note => Math.max(note.activity || 0, note.created || 0);
@@ -727,15 +740,19 @@
       if(draft) showEditor(draft);
     }
     // Replies: the toggle says how many; opening it lists them, and a signed-in player can answer.
-    const thread=document.createElement('div'),toggle=document.createElement('button'),open=openThreads.has(note.id);
+    const thread=document.createElement('div'),toggle=document.createElement('button'),open=threadOpen(note);
     thread.className='note-replies';thread.hidden=!open;
     toggle.type='button';toggle.className='reply-toggle';toggle.textContent=replyLabel(note);
     toggle.setAttribute('aria-expanded',String(open));toggle.hidden=!here&&!note.reply_count;
     const showThread=()=>{renderThread(note,thread);ensureThread(note).then(()=>renderThread(note,thread)).catch(e=>say(e.message));};
-    if(open) showThread();
+    if(open){
+      // Seeing the replies is reading the note: its New tag goes, as it does when the toggle opens them.
+      thread._show=()=>{showThread();if(note.unread&&here) markSeenInPlace(note);};
+      if(threadWatch) threadWatch.observe(thread);else{const show=thread._show;thread._show=null;show();}
+    }
     toggle.onclick=()=>{
-      if(openThreads.has(note.id)){openThreads.delete(note.id);thread.hidden=true;toggle.setAttribute('aria-expanded','false');return;}
-      openThreads.add(note.id);thread.hidden=false;toggle.setAttribute('aria-expanded','true');showThread();
+      if(threadOpen(note)){openThreads.delete(note.id);closedThreads.add(note.id);thread.hidden=true;toggle.setAttribute('aria-expanded','false');return;}
+      closedThreads.delete(note.id);openThreads.add(note.id);thread.hidden=false;toggle.setAttribute('aria-expanded','true');showThread();
       if(note.unread&&here) markSeen(note);
     };
     actions.append(toggle,resolve,later,copyOne);
@@ -873,6 +890,17 @@
     try { await api({action: 'seen', id: note.id, env: note.env || writeEnv}); } catch {}
   }
 
+  // The same for replies that showed by themselves: nothing is drawn again (the row was just opened), the
+  // New tags of that note are taken off where they stand.
+  async function markSeenInPlace(note) {
+    note.unread = false;
+    replaceNote(note, {unread: false});
+    unreadChanged(-1);
+    const id = CSS.escape(note.id);
+    $('notes').querySelectorAll(`details.row[data-id="${id}"] .pill.new, article[data-id="${id}"] .pill.new`).forEach(tag => tag.remove());
+    try { await api({action: 'seen', id: note.id, env: note.env || writeEnv}); } catch {}
+  }
+
   // Groups start collapsed; this holds the ones opened. focusId is a note to open and mark (Open location).
   const expanded=new Set();
   let focusId=null,triedSite=false;
@@ -881,6 +909,11 @@
     $('toggle-all').hidden=!keys.length;
     $('toggle-all').textContent=keys.length&&keys.every(d=>d.open)?'Collapse all':'Expand all';
   }
+  // A row or group that opens puts its notes on screen: look at their waiting reply threads again.
+  $('notes').addEventListener('toggle', e => {
+    if (!threadWatch || !e.target.open) return;
+    for (const thread of e.target.querySelectorAll('.note-replies')) if (thread._show) { threadWatch.unobserve(thread); threadWatch.observe(thread); }
+  }, true);
   $('toggle-all').onclick=()=>{
     const all=[...$('notes').querySelectorAll('details.bucket,details.row')],open=!all.every(d=>d.open);
     for(const d of all) d.open=open;

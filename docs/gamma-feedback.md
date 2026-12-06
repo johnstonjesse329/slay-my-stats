@@ -78,7 +78,8 @@ panel's X or Escape.
   case it keeps the name. Every note has the same fixed layout: author left and time
   right on the first line, then the status and type tags with **Open location**.
 - **Replies.** Any signed-in player can reply to a note (1 to 2000 characters, 20 replies an hour).
-  Replies open under the note. The admin can hide one; everyone else then sees "Hidden by the admin".
+  A note's replies show under it without a click, each with its author and time (the count is a toggle that
+  shuts them); they are fetched when the note comes on screen. The admin can hide one; everyone else then sees "Hidden by the admin".
   Each reply is its own item in the table; the note keeps `reply_count`, `activity` (when it last
   changed) and `activity_by` (who). Notes and replies by an admin (`ADMIN_STEAM_IDS`) carry a **Maintainer**
   tag; the Lambda adds `author_admin` when it serves them, and it is never stored.
@@ -90,7 +91,7 @@ panel's X or Escape.
   only admins see those counts ("Reported ×N"). Hiding the reply or `clear-reports` clears them.
 - **Unread.** Writing, replying to or +1'ing a note follows it. A count on the site bar's Feedback link
   and a red badge on the Feedback button show followed notes that have a new reply or a status change
-  by someone else. Opening a note's replies marks it seen.
+  by someone else. Seeing a note's replies (its row opened, or the toggle) marks it seen.
 - Opening a note from its link shows where it points but leaves the entry empty,
   so an existing note can't be sent a second time.
 - Notes load 25 at a time; **Load more** fetches the next page.
