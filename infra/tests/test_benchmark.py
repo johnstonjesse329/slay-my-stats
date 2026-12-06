@@ -275,6 +275,7 @@ class MemStore:
     def __init__(self, objects=None):
         self.objects = dict(objects or {})
         self.etags = {key: "e0" for key in self.objects}
+        self.meta = {}
         self.gets = []
         self.puts = []
         self.fail_put = set()
@@ -282,7 +283,8 @@ class MemStore:
 
     def get(self, key):
         self.gets.append(key)
-        return (self.objects[key], {}, self.etags[key]) if key in self.objects else None
+        # the shape the S3 store returns: (body, last modified, etag, metadata)
+        return (self.objects[key], 0, self.etags[key], self.meta.get(key, {})) if key in self.objects else None
 
     def put(self, key, data, metadata, if_match):
         if key in self.fail_put:
@@ -291,6 +293,7 @@ class MemStore:
             raise StoreConflict()
         self.puts.append(key)
         self.objects[key] = data
+        self.meta[key] = dict(metadata)
         self.etags[key] = f"e{len(self.puts)}"
 
     def list(self, prefix):
@@ -474,6 +477,37 @@ class IncrementalRefresh(unittest.TestCase):
             self.assertEqual(result["uploads_read"], 3)
             self.assertEqual(self.outputs(self.store), good)
             self.assertEqual(self.cache()["v"], benchmark.CACHE_VERSION)  # and the cache is rewritten
+
+    def test_a_cache_of_another_version_is_dropped_by_its_metadata_without_being_unpacked(self):
+        self.refresh()
+        good = self.outputs(self.store)
+        key = benchmark.UPLOAD_CACHE_KEY
+        self.assertEqual(self.store.meta[key], {"v": benchmark.CACHE_VERSION})
+        real_unpack = benchmark._unpack
+        for meta in ({"v": "something else"}, {}, {"v": None}, "not a dict"):
+            self.store.meta[key] = meta
+            cache_body, etag_before = self.store.objects[key], self.store.etags[key]
+            unpacked = []
+
+            def unpack(raw):
+                unpacked.append(raw)
+                return real_unpack(raw)
+            self.store.gets.clear()
+            with mock.patch.object(benchmark, "_unpack", unpack):
+                self.assertEqual(benchmark.load_upload_cache(self.store), ({}, etag_before, False))
+                self.assertEqual(unpacked, [])
+                result = self.refresh()
+            self.assertNotIn(cache_body, unpacked)
+            self.assertEqual(result["uploads_read"], 3)
+            self.assertEqual(self.outputs(self.store), good)
+            self.assertEqual(self.store.meta[key], {"v": benchmark.CACHE_VERSION})  # rewritten over the old one
+            self.store.gets.clear()
+            self.assertEqual(self.refresh()["uploads_read"], 0)  # and read warm the next time
+
+    def test_a_store_that_returns_no_metadata_reads_everything(self):
+        self.refresh()
+        store = FakeStore(dict(self.store.objects))  # its get() is (body, {}, etag): no metadata item
+        self.assertEqual(benchmark.load_upload_cache(store), ({}, "etag", False))
 
     def test_an_unreadable_upload_is_cached_as_skipped(self):
         bad_key = raw_key(PLAYER_A, 5, "c")
