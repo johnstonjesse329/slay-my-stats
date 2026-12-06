@@ -67,6 +67,7 @@ import argparse
 import concurrent.futures
 import gzip
 import json
+import os
 import re
 import socket
 import subprocess
@@ -299,7 +300,7 @@ def stop_server(proc):
 
 
 def local_slugs():
-    path = ROOT / "local_data" / "users" / "_index.json.gz"
+    path = Path(os.environ.get("SMS_LOCAL_USERS") or ROOT / "local_data" / "users") / "_index.json.gz"
     try:
         return [p["slug"] for p in json.load(gzip.open(path))["players"]]
     except Exception as exc:

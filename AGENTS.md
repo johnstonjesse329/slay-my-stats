@@ -97,6 +97,9 @@ from the type scale in `dashboard.css` `:root`:
   the window is too small, stay off what it describes and not be clipped. Run it
   after touching a pop-up, its placement code or its CSS; `-v` lists passes,
   `--shots DIR` saves a picture of each failure.
+  A gamma deploy that changes one of `POPUP_FILES` in `tools/deploy.py` runs it by itself at
+  1600x790 and 1920x1080 before uploading (about a minute) and stops on a failure;
+  `DEPLOY_SKIP_POPUPS=1` skips that. A new script that places a pop-up goes in `POPUP_FILES`.
 - A new floating box (anything positioned next to a trigger) is placed with `placePopup(box,
   anchor, opts)` from `js/popup-place.js`, never with its own clamp maths: it picks a side, keeps
   the box inside the window and below the sticky bars, off the anchor and `avoid` rects, and

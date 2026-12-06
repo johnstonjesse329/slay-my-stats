@@ -74,7 +74,9 @@ for _name in ("GAMMA_SESSION_SECRET", "GAMMA_ORIGIN", "ALLOWED_STEAM_IDS"):
     os.environ.pop(_name, None)
 import build_site  # noqa: E402
 _DIST = _REPO_ROOT / "dist"
-_USERS_DIR = _REPO_ROOT / "local_data" / "users"
+# SMS_LOCAL_USERS points the preview at another folder's profiles: a deploy's export has none of its own
+# (tools/deploy.py's pop-up check serves the export's build with the main checkout's local profiles).
+_USERS_DIR = Path(os.environ.get("SMS_LOCAL_USERS") or _REPO_ROOT / "local_data" / "users")
 _DATA_DIR = _USERS_DIR.parent
 
 # Raw keys handed out by /auth/upload and not yet used, with the size each may
