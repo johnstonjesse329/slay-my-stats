@@ -2390,7 +2390,10 @@ h1 {
 /* popup-sizing:start */
 .chart-tooltip { max-width: 320px; }
 .chart-tooltip.chart-tooltip-rich { max-width: none; }
+/* Longer than the room beside its trigger (placePopup sets the max-height): it scrolls. */
+.chart-tooltip.clipped { overflow: hidden auto; }
 /* popup-sizing:end */
+.chart-tooltip.clipped { overscroll-behavior: contain; scrollbar-width: thin; }
 /* Text tips and rich card/relic tips can be moved onto (tooltip.js drops this
    class whenever the box is hidden, so an invisible box never eats a click). */
 .chart-tooltip.tip-live { pointer-events: auto; }
