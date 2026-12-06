@@ -276,16 +276,7 @@ function eventArtHtml(id) {
 function placeEventArtPreview(thumbnail) {
   const preview = thumbnail?.nextElementSibling;
   if (!preview || !preview.offsetWidth) return;
-  const { vw, vh } = viewportSize();
-  const { left, right, top, bottom, width, height } = thumbnail.getBoundingClientRect();
-  const w = preview.offsetWidth, h = preview.offsetHeight, gap = 8;
-  let x = left + (width - w) / 2;
-  let y = top + (height - h) / 2;
-  if (right + w + gap * 2 <= vw) x = right + gap;
-  else if (left >= w + gap * 2) x = left - w - gap;
-  else y = vh - bottom >= top ? bottom + gap : top - h - gap;
-  preview.style.left = `${clampAxis(x, w, vw, gap)}px`;
-  preview.style.top = `${clampAxis(y, h, vh, gap)}px`;
+  placePopup(preview, thumbnail, { sides: ["right", "left", "below", "above"], gap: 8 });
   preview.style.visibility = "visible";
 }
 

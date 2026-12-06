@@ -1,0 +1,205 @@
+// -------------------------------------------------------------------------
+// One placement rule for every floating box
+// -------------------------------------------------------------------------
+//
+// Boxes that float next to something (a tooltip, the floor box, a card pop) used to carry their
+// own placement maths, and each one failed in its own way: cut off at a window edge, scrolling
+// although the window had room, or sitting on the thing they describe. placePopup does the
+// geometry for all of them: measure the box, pick a side, set left/top (and max-height when it
+// must scroll), report. Hover intent, focus, dismissal, touch and content stay with each caller.
+//
+// A box that uses it is listed in tools/check_popups.py's inventory; the check fails for a
+// helper-placed box that was shown without the stamp placePopup leaves (box.dataset.placed).
+
+// The window's size without the page's scrollbar (innerWidth/Height include it, which pushed a
+// box near the right edge under the scrollbar and squeezed it narrower).
+function viewportSize() {
+  const { clientWidth: vw, clientHeight: vh } = document.documentElement;
+  return { vw, vh };
+}
+// One axis: `raw` (the box's near edge) held `margin` inside a viewport `room` long, for a box
+// `size` long. A box longer than the room sits at the margin.
+function clampAxis(raw, size, room, margin = 8) {
+  return Math.min(Math.max(raw, margin), Math.max(room - size - margin, margin));
+}
+// How far down the viewport the page's sticky bars (the nav, the filter bar, the run's jump bar) cover
+// what scrolls under them: a box must open below that line, not under them.
+function stickyClearance() {
+  let bottom = 0;
+  for (const el of document.querySelectorAll(".site-nav, #shared-filter-bar, .detail-section-nav")) {
+    const css = getComputedStyle(el);
+    if (css.position !== "sticky") continue;
+    const r = el.getBoundingClientRect();
+    if (r.height && r.top <= (parseFloat(css.top) || 0) + 1) bottom = Math.max(bottom, r.bottom);
+  }
+  return bottom;
+}
+
+// A rect {left, top, right, bottom} from an element, a DOMRect, a {left, top, right, bottom}
+// or a point {x, y} (a zero-size rect).
+function popupRect(a) {
+  if (!a) return null;
+  if (a.getBoundingClientRect) a = a.getBoundingClientRect();
+  if (a.left != null && a.right != null) return { left: a.left, top: a.top, right: a.right, bottom: a.bottom };
+  return { left: a.x, top: a.y, right: a.x, bottom: a.y };
+}
+const popupOverlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+// Under this much room a box that scrolls is not worth showing as a sliver: it is clamped into
+// the whole free window instead.
+const POPUP_MIN_ROOM = 160;
+
+// placePopup(box, anchor, opts) -> { side, left, top, clipped, fits }
+//   box     the element, already filled and displayed (position: fixed, or absolute inside `container`)
+//   anchor  the thing it describes: an element, a rect or a point {x, y}
+//   opts.sides       preference order, from below | above | right | left | clear-left | clear-right
+//                    (clear-*: beside everything in `avoid` / `clearFrom`, not just the anchor)
+//   opts.gap         number, or {x, y}: the gap on the left/right sides and on the below/above ones
+//   opts.margin      distance kept from the window edge (8)
+//   opts.avoid       rects the box must not cover if any side can help (a chart's plot area, its legend,
+//                    the trigger); below/above also step past the ones in their way
+//   opts.clearFrom   a rect clear-left/clear-right try first (the whole chart, so the box leaves its axis free)
+//   opts.align       "center" (on the anchor, the default) or "start" (at its near edge)
+//   opts.stickyAware the free area starts under the page's sticky bars (default true)
+//   opts.container   the positioned ancestor the box sits in (it has no left/top relative to the window)
+//   opts.scrollable  the user can reach the box to scroll it. Only then may it get a max-height and a
+//                    `clipped` class; any other box is never given a scrollbar or a height smaller than its
+//                    content: it is clamped into the window and may overlap `avoid`.
+// The first side where the whole box fits without covering the anchor or `avoid` wins; else the first where it
+// fits whole covering only `avoid` (never the anchor); else, for a scrollable box, the roomiest side with a
+// max-height; else the box is clamped into the window. Always inside the window on both axes.
+function placePopup(box, anchor, opts = {}) {
+  const { sides = ["below", "above", "right", "left"], margin = 8, align = "center", stickyAware = true,
+    scrollable = false, container = null } = opts;
+  const gapX = typeof opts.gap === "object" && opts.gap ? opts.gap.x : opts.gap ?? 8;
+  const gapY = typeof opts.gap === "object" && opts.gap ? opts.gap.y : opts.gap ?? 8;
+  const a = popupRect(anchor);
+  const avoid = (opts.avoid || []).map(popupRect).filter(Boolean);
+  const clearFrom = popupRect(opts.clearFrom);
+
+  box.style.maxHeight = "";
+  box.classList.remove("clipped");
+  box.style.left = "0px";
+  box.style.top = "0px";
+  let w = box.offsetWidth, h = box.offsetHeight;
+
+  const { vw, vh } = viewportSize();
+  const free = { left: margin, right: vw - margin, top: stickyAware ? Math.max(margin, stickyClearance() + 6) : margin, bottom: vh - margin };
+  const clampX = x => Math.min(Math.max(x, free.left), Math.max(free.right - w, free.left));
+  const clampY = y => Math.min(Math.max(y, free.top), Math.max(free.bottom - h, free.top));
+  const cx = (a.left + a.right) / 2, cy = (a.top + a.bottom) / 2;
+  const xStart = () => clampX(align === "start" ? a.left : cx - w / 2);
+  const yStart = () => clampY(align === "start" ? a.top : cy - h / 2);
+
+  // Where the box would sit on a side: left/top, the cross axis held inside the free area, the main axis not.
+  const cand = side => {
+    let left, top;
+    if (side === "below" || side === "above") {
+      left = xStart();
+      const hit = avoid.filter(r => r.left < left + w && r.right > left);
+      if (side === "below") {
+        top = Math.max(a.bottom, ...hit.filter(r => r.bottom > a.top).map(r => r.bottom)) + gapY;
+      } else {
+        top = Math.min(a.top, ...hit.filter(r => r.top < a.bottom).map(r => r.top)) - gapY - h;
+      }
+    } else if (side === "right") {
+      left = a.right + gapX; top = yStart();
+    } else if (side === "left") {
+      left = a.left - gapX - w; top = yStart();
+    } else {
+      // clear-left / clear-right: past the chart (clearFrom) when the window has room there, else past
+      // everything to avoid, else past the anchor.
+      const set = avoid.length ? avoid : [a];
+      const lo = Math.min(...set.map(r => r.left)), hi = Math.max(...set.map(r => r.right));
+      top = yStart();
+      if (side === "clear-left") {
+        left = clearFrom && clearFrom.left - gapX - w >= free.left ? clearFrom.left - gapX - w : lo - gapX - w;
+      } else {
+        left = clearFrom && clearFrom.right + gapX + w <= free.right ? clearFrom.right + gapX : hi + gapX;
+      }
+    }
+    return { left, top, right: left + w, bottom: top + h };
+  };
+  const inside = c => c.left >= free.left - 0.5 && c.right <= free.right + 0.5 && c.top >= free.top - 0.5 && c.bottom <= free.bottom + 0.5;
+
+  let pick = null;
+  for (const side of sides) {
+    const c = cand(side);
+    if (inside(c) && !popupOverlap(c, a) && !avoid.some(r => popupOverlap(c, r))) { pick = { side, c, fits: true }; break; }
+  }
+  if (!pick) for (const side of sides) {
+    const c = cand(side);
+    if (inside(c) && !popupOverlap(c, a)) { pick = { side, c, fits: true }; break; }
+  }
+  let clipped = false;
+  if (!pick && scrollable) {
+    // The roomiest side, if that is more than a sliver: its room becomes the box's max-height.
+    let best = null;
+    for (const side of sides) {
+      const c = cand(side);
+      let room;
+      if (side === "below") room = free.bottom - Math.max(c.top, free.top);
+      else if (side === "above") room = Math.min(c.bottom, free.bottom) - free.top;
+      else room = c.left >= free.left - 0.5 && c.right <= free.right + 0.5 && !popupOverlap(c, a) ? free.bottom - free.top : 0;
+      if (room >= POPUP_MIN_ROOM && (!best || room > best.room)) best = { side, room };
+    }
+    if (best) {
+      box.style.maxHeight = Math.floor(best.room) + "px";
+      box.classList.add("clipped");
+      w = box.offsetWidth; h = box.offsetHeight;   // a scrollbar can change the width
+      const c = cand(best.side);
+      if (best.side === "below") c.top = Math.max(c.top, free.top);
+      else if (best.side === "above") c.top = Math.max(free.top, c.bottom - h);
+      else c.top = free.top;
+      clipped = true;
+      pick = { side: best.side, c: { ...c, bottom: c.top + h }, fits: false };
+    }
+  }
+  if (!pick) {
+    // Nothing fits whole and nothing may scroll: held inside the window, on the first side that
+    // leaves the anchor uncovered, and covering `avoid` if it has to.
+    for (const side of sides) {
+      const c = cand(side), left = clampX(c.left), top = clampY(c.top);
+      const r = { left, top, right: left + w, bottom: top + h };
+      if (!popupOverlap(r, a)) { pick = { side, c: r, fits: false }; break; }
+    }
+    if (!pick) {
+      const c = cand(sides[0]), left = clampX(c.left), top = clampY(c.top);
+      pick = { side: sides[0], c: { left, top }, fits: false };
+    }
+  }
+
+  let { left, top } = pick.c;
+  if (container) {
+    const cr = container.getBoundingClientRect();
+    left -= cr.left + container.clientLeft;
+    top -= cr.top + container.clientTop;
+  }
+  box.style.left = `${left}px`;
+  box.style.top = `${top}px`;
+  box.dataset.placed = pick.side;
+  return { side: pick.side, left: pick.c.left, top: pick.c.top, clipped, fits: pick.fits };
+}
+
+// Placement again when the box changes size after it was placed (card pictures that load late make a
+// tooltip taller): `replace` is the caller's own re-run of placePopup. Watches until the returned stop
+// function is called (on close), or the box is shut. Its own max-height changes don't re-trigger it:
+// the size it settled on is the baseline.
+function watchPopup(box, replace) {
+  unwatchPopup(box);
+  if (typeof ResizeObserver === "undefined") return () => {};
+  let w = box.offsetWidth, h = box.offsetHeight;
+  const ro = new ResizeObserver(() => {
+    if (!box.isConnected || !box.offsetWidth) { unwatchPopup(box); return; }
+    if (box.offsetWidth === w && box.offsetHeight === h) return;
+    ro.disconnect();
+    replace();
+    w = box.offsetWidth; h = box.offsetHeight;
+    ro.observe(box);
+  });
+  ro.observe(box);
+  box._popupWatch = ro;
+  return () => unwatchPopup(box);
+}
+function unwatchPopup(box) {
+  if (box._popupWatch) { box._popupWatch.disconnect(); box._popupWatch = null; }
+}

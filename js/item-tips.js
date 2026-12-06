@@ -217,19 +217,8 @@ function cardPopShow(trigger) {
   cardPopEl.classList.add("open");
   const anchor = trigger.querySelector("img") || trigger;
   const place = () => {
-    const r = anchor.getBoundingClientRect();
-    const w = cardPopEl.offsetWidth, h = cardPopEl.offsetHeight, gap = 8;
-    const { vw, vh } = viewportSize();
-    let left, top;
-    if (r.right + gap + w <= vw - gap) { left = r.right + gap; top = r.top + r.height / 2 - h / 2; }
-    else if (r.left - gap - w >= gap) { left = r.left - gap - w; top = r.top + r.height / 2 - h / 2; }
-    else {
-      // No room beside it (a phone): above or below, whichever has more.
-      left = r.left + r.width / 2 - w / 2;
-      top = vh - r.bottom >= r.top ? r.bottom + gap : r.top - gap - h;
-    }
-    cardPopEl.style.left = `${clampAxis(left, w, vw, gap)}px`;
-    cardPopEl.style.top = `${clampAxis(top, h, vh, gap)}px`;
+    // Beside the card; no room beside it (a phone): below or above it.
+    placePopup(cardPopEl, anchor, { sides: ["right", "left", "below", "above"], gap: 8 });
     cardPopEl.style.visibility = "";
   };
   place();
