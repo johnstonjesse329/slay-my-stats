@@ -49,7 +49,7 @@ def floor_numbers(fight, costs):
         # anything at all: the size of the job done.
         "removed": fight["enemy_lost"],
         **({"damageBySlot": fight["damageBySlot"]}
-           if fight.get("closed") and fight.get("damageBySlot") is not None else {}),
+           if (fight.get("closed") or fight.get("lost")) and fight.get("damageBySlot") is not None else {}),
         **({"incomingBySlot": fight["incomingBySlot"]}
            if fight.get("incomingBySlot") is not None else {}),
         # A fun number: what hits carried past an enemy's last HP. Not damage, in no rate.

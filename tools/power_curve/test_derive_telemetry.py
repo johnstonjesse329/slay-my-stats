@@ -145,6 +145,29 @@ class TurnModel(unittest.TestCase):
         self.assertEqual(t["gained"], 3, "5 end + 1 spent - 3 start")
 
 
+class PartyWipe(unittest.TestCase):
+    def _fight(self, tail):
+        return dt.derive({"v": 3, "log": [
+            ev(1, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2), *tail]})["fights"][0]
+
+    def test_every_player_down_at_the_end_is_lost(self):
+        f = self._fight([ev(2, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(3, "die", c="P", stop=False),
+                         ev(4, "hp", c="P", targetSlot=0, d=-5, hp=0), ev(5, "die", c="P", stop=False)])
+        self.assertTrue(f["lost"])
+
+    def test_a_player_still_standing_is_not_lost(self):
+        f = self._fight([ev(2, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(3, "die", c="P", stop=False),
+                         ev(4, "hp", c="P", targetSlot=0, d=-5, hp=3)])
+        self.assertFalse(f["lost"])
+
+    def test_a_closed_fight_is_not_marked_lost(self):
+        f = self._fight([ev(2, "hp", c="P", targetSlot=0, d=-5, hp=0), ev(3, "die", c="P", stop=False),
+                         ev(4, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(5, "die", c="P", stop=False),
+                         ev(6, "fight1", hp=0, round=1)])
+        self.assertTrue(f["closed"])
+        self.assertFalse(f["lost"])
+
+
 class Facts(unittest.TestCase):
     """Attacks, potions and snapshots: the facts that exist only during the fight."""
 
