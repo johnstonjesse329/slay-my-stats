@@ -3119,7 +3119,10 @@ function floorTipApproached() {
   // where the last mouse opened one, and holding the floor for it froze the scrub.
   if (floorTipTouch || !floorTip || floorTip.style.display !== "block" || floorTip.classList.contains("passive")) return false;
   const { x, y } = floorTipPointer, a = floorTipAnchor;
-  if (a.side ? (a.side > 0 ? x < a.x + 6 : x > a.x - 6) : (a.below ? y < a.y + 6 : y > a.y - 6)) return false;
+  // A box placed to the side lies along the direction the chart is read in: moving that way is
+  // scrubbing to the next floor, never a trip to the box.
+  if (a.side) return false;
+  if (a.below ? y < a.y + 6 : y > a.y - 6) return false;
   return onTheWay(a, floorTip.getBoundingClientRect(), { x, y });
 }
 function closeFloorTip() {
@@ -3263,6 +3266,22 @@ function showFloorTip(context, html) {
   else if (sideFits && sideLeft) place = "left";
   else if (freeBottom - minTop > Math.max(roomBelow, roomAbove) && (sideRight || sideLeft)) place = sideRight ? "right" : "left";
   else place = roomBelow >= roomAbove ? "below" : "above";
+  // Beside the column covers part of the chart being read. The box goes clear of the plot instead
+  // when the window has room there: left of the chart
+  // (over the run list) or right of it, whichever is nearer the hovered floor.
+  let clearLeft = null;
+  if ((place === "right" || place === "left") && sideFits) {
+    const area = context.chart.chartArea;
+    const plotL = r.left + (area?.left ?? 0), plotR = r.left + (area?.right ?? r.width);
+    const spots = [];
+    if (r.left - 8 - w >= 8) spots.push(r.left - 8 - w);
+    else if (plotL - gapX - w >= 8) spots.push(plotL - gapX - w);
+    if (plotR + gapX + w <= vw - 8) spots.push(plotR + gapX);
+    if (spots.length) {
+      clearLeft = spots.reduce((a, b) => Math.abs(a + w / 2 - px) <= Math.abs(b + w / 2 - px) ? a : b);
+      place = clearLeft + w / 2 < px ? "left" : "right";
+    }
+  }
   const below = place === "below";
   const beside = place === "right" || place === "left";
   let clipped = false;
@@ -3279,14 +3298,14 @@ function showFloorTip(context, html) {
     }
   }
   floorTip.classList.toggle("above", place === "above");
-  floorTip.classList.toggle("beside-r", place === "right");
-  floorTip.classList.toggle("beside-l", place === "left");
+  floorTip.classList.toggle("beside-r", place === "right" && clearLeft == null);
+  floorTip.classList.toggle("beside-l", place === "left" && clearLeft == null);
   // A clipped box has to take the wheel to be read to the end.
   floorTip.classList.toggle("clipped", clipped);
   if (clipped) floorTip.classList.remove("passive");
   let left, top;
   if (beside) {
-    left = place === "right" ? px + gapX : px - gapX - w;
+    left = clearLeft ?? (place === "right" ? px + gapX : px - gapX - w);
     top = Math.max(minTop, Math.min(py - h / 2, freeBottom - h));
   } else {
     left = clampAxis(px - w / 2, w, vw);
