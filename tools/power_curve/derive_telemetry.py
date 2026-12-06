@@ -586,11 +586,13 @@ def derive(log, moves=None):
         hp_lost = f.pop("hpLostBySlot")
         hp_now, deaths = f.pop("hpNowBySlot"), f.pop("deaths")
         # The party was wiped out: the log runs to the last player's death, so it is
-        # complete. A fight that merely stops (quit, crash, abandoned) is not `lost`:
-        # some player is still standing at its end, or was never seen to fall.
+        # complete. Every slot's last HP must be 0 (a revive or a prevented death leaves
+        # it above 0), a death must have gone through, and it must be the log's last
+        # fight: a run ends on a wipe, so an earlier one is a retried or resumed attempt.
+        # A fight that merely stops (quit, crash, abandoned) is not `lost`.
         slots = len(f["damageBySlot"]) if f["damageBySlot"] is not None else 0
         f["lost"] = bool(
-            not f.get("closed") and slots and deaths >= slots
+            not f.get("closed") and slots and deaths >= 1 and f is fights[-1]
             and all(hp_now.get(i) == 0 for i in range(slots))
         )
         if incoming is not None and (

@@ -160,6 +160,25 @@ class PartyWipe(unittest.TestCase):
                          ev(4, "hp", c="P", targetSlot=0, d=-5, hp=3)])
         self.assertFalse(f["lost"])
 
+    def test_a_revived_player_is_not_lost(self):
+        f = self._fight([ev(2, "hp", c="P", targetSlot=0, d=-5, hp=0), ev(3, "die", c="P", stop=False),
+                         ev(4, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(5, "die", c="P", stop=False),
+                         ev(6, "hp", c="P", targetSlot=1, d=10, hp=10)])
+        self.assertFalse(f["lost"])
+
+    def test_a_slot_never_seen_at_zero_is_not_lost(self):
+        f = self._fight([ev(2, "hp", c="P", targetSlot=0, d=-5, hp=0), ev(3, "die", c="P", stop=False),
+                         ev(4, "die", c="P", stop=False)])
+        self.assertFalse(f["lost"])
+
+    def test_a_wipe_before_the_last_fight_is_not_lost(self):
+        fights = dt.derive({"v": 3, "log": [
+            ev(1, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2),
+            ev(2, "hp", c="P", targetSlot=0, d=-5, hp=0), ev(3, "die", c="P", stop=False),
+            ev(4, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(5, "die", c="P", stop=False),
+            ev(6, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2)]})["fights"]
+        self.assertFalse(fights[0]["lost"])
+
     def test_a_closed_fight_is_not_marked_lost(self):
         f = self._fight([ev(2, "hp", c="P", targetSlot=0, d=-5, hp=0), ev(3, "die", c="P", stop=False),
                          ev(4, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(5, "die", c="P", stop=False),
