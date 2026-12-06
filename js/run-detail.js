@@ -3130,7 +3130,15 @@ function closeFloorTip() {
   floorTipOver = false;
   if (!floorTip) return;
   floorTip.style.display = "none";
+  unwatchPopup(floorTip);
   hideFloatingHtmlTooltip();
+}
+// Fixed widgets the page floats over its content (the Feedback launcher and panel): a box placed
+// next to a chart keeps off them too.
+function floatingWidgetRects() {
+  const root = document.getElementById("gamma-feedback")?.shadowRoot;
+  return ["launcher", "panel"].map(id => root?.getElementById(id))
+    .filter(e => e && e.getClientRects().length).map(e => e.getBoundingClientRect());
 }
 function scheduleFloorTipClose() {
   clearTimeout(floorTipTimer);
@@ -3191,6 +3199,7 @@ function showFloorTip(context, html) {
   floorTip.style.display = "block";
   floorTip.style.maxHeight = "";
   floorTip.scrollTop = 0;
+  unwatchPopup(floorTip);
   const { vw, vh } = viewportSize();
   const r = context.chart.canvas.getBoundingClientRect();
   // A finger covers what it points at, so on touch the box sits beside the touched point: above
@@ -3219,89 +3228,41 @@ function showFloorTip(context, html) {
     floorTip.classList.toggle("passive", !interactive);
     floorTip.style.left = clampAxis(px - w / 2, w, vw) + "px";
     floorTip.style.top = clampAxis(top, h, vh) + "px";
+    if (h > vh - 16) { floorTip.style.maxHeight = `${vh - 16}px`; floorTip.classList.add("clipped"); }
     return;
   }
-  // Measured at the origin, so the last position near an edge can't squeeze it narrower.
-  // clientWidth leaves out the scrollbar.
-  floorTip.style.left = floorTip.style.top = "0px";
   // Centred on the floor's column, so the pointer is over the box's width however it drifts.
   const px = r.left + t.caretX, py = floorTipPointer.y || r.top + t.caretY;
-  const w = floorTip.offsetWidth;
-  let h = floorTip.offsetHeight;
-  const gap = 12;
-  const live = interactive;
-  floorTip.classList.toggle("passive", !live);
-  // Under the chart's HTML key too (the row of swatches beneath the canvas), so the box never covers it.
+  floorTip.classList.toggle("passive", !interactive);
+  // What the box keeps off: the plot, and the chart's HTML key (the row of swatches beneath the canvas);
+  // the Feedback widget that floats over the page's edge is slid clear of. The box goes below the plot,
+  // else above it, else clear of the chart to its left or right (the nearer one first), else beside the
+  // hovered column over the plot; the column itself it never covers. A box taller than the free window scrolls.
+  const area = context.chart.chartArea;
+  const plot = { left: r.left + (area?.left ?? 0), right: r.left + (area?.right ?? r.width),
+    top: r.top + (area?.top ?? 0), bottom: r.top + (area?.bottom ?? r.height) };
   const legendRow = context.chart.canvas.closest(".chart-wrap")?.nextElementSibling;
-  const keyBottom = legendRow?.matches(".floor-legend") ? legendRow.getBoundingClientRect().bottom : 0;
-  const belowPlot = Math.max(r.top + (context.chart.chartArea?.bottom ?? r.bottom - r.top), keyBottom) + gap;
-  const abovePlot = r.top + (context.chart.chartArea?.top ?? 0) - gap;
-  const roomBelow = vh - belowPlot - 8;
-  const minTop = Math.max(8, stickyClearance() + 6);
-  const roomAbove = abovePlot - minTop;
-  // The whole box wins over any one side: below the chart, else above it, else beside the hovered
-  // column (a box can't cover the column it is about). Only a box taller than the free window is
-  // clipped, and then it scrolls.
-  const freeBottom = vh - 8;
-  const gapX = 16;
-  const sideFits = h <= freeBottom - minTop;
-  const sideRight = px + gapX + w <= vw - 8;
-  const sideLeft = px - gapX - w >= 8;
-  let place = "below";
-  if (roomBelow >= h) place = "below";
-  else if (roomAbove >= h) place = "above";
-  else if (sideFits && sideRight) place = "right";
-  else if (sideFits && sideLeft) place = "left";
-  else if (freeBottom - minTop > Math.max(roomBelow, roomAbove) && (sideRight || sideLeft)) place = sideRight ? "right" : "left";
-  else place = roomBelow >= roomAbove ? "below" : "above";
-  // Beside the column covers part of the chart being read. The box goes clear of the plot instead
-  // when the window has room there: left of the chart
-  // (over the run list) or right of it, whichever is nearer the hovered floor.
-  let clearLeft = null;
-  if ((place === "right" || place === "left") && sideFits) {
-    const area = context.chart.chartArea;
-    const plotL = r.left + (area?.left ?? 0), plotR = r.left + (area?.right ?? r.width);
-    const spots = [];
-    if (r.left - 8 - w >= 8) spots.push(r.left - 8 - w);
-    else if (plotL - gapX - w >= 8) spots.push(plotL - gapX - w);
-    if (plotR + gapX + w <= vw - 8) spots.push(plotR + gapX);
-    if (spots.length) {
-      clearLeft = spots.reduce((a, b) => Math.abs(a + w / 2 - px) <= Math.abs(b + w / 2 - px) ? a : b);
-      place = clearLeft + w / 2 < px ? "left" : "right";
-    }
-  }
-  const below = place === "below";
-  const beside = place === "right" || place === "left";
-  let clipped = false;
-  if (beside && !sideFits) {
-    floorTip.style.maxHeight = (freeBottom - minTop) + "px";
-    h = floorTip.offsetHeight;
-    clipped = floorTip.scrollHeight > floorTip.clientHeight + 1;
-  } else if (!beside) {
-    const available = below ? roomBelow : roomAbove;
-    if (h > available) {
-      floorTip.style.maxHeight = Math.max(1, available) + "px";
-      h = floorTip.offsetHeight;
-      clipped = floorTip.scrollHeight > floorTip.clientHeight + 1;
-    }
-  }
-  floorTip.classList.toggle("above", place === "above");
-  floorTip.classList.toggle("beside-r", place === "right" && clearLeft == null);
-  floorTip.classList.toggle("beside-l", place === "left" && clearLeft == null);
-  // A clipped box has to take the wheel to be read to the end.
-  floorTip.classList.toggle("clipped", clipped);
-  if (clipped) floorTip.classList.remove("passive");
-  let left, top;
-  if (beside) {
-    left = clearLeft ?? (place === "right" ? px + gapX : px - gapX - w);
-    top = Math.max(minTop, Math.min(py - h / 2, freeBottom - h));
-  } else {
-    left = clampAxis(px - w / 2, w, vw);
-    top = Math.max(minTop, clampAxis(below ? belowPlot : abovePlot - h, h, vh));
-  }
-  floorTip.style.left = left + "px";
-  floorTip.style.top = top + "px";
-  Object.assign(floorTipAnchor, { x: floorTipPointer.x || px, y: py, below, side: beside ? (place === "right" ? 1 : -1) : 0 });
+  const avoid = [plot];
+  if (legendRow?.matches(".floor-legend")) avoid.push(legendRow.getBoundingClientRect());
+  const leftFirst = px < r.left + r.width / 2;
+  const sides = ["below", "above", ...(leftFirst ? ["clear-left", "clear-right"] : ["clear-right", "clear-left"]), "right", "left"];
+  const placeBox = first => {
+    const res = placePopup(floorTip, { left: px - 3, right: px + 3, top: plot.top, bottom: plot.bottom }, {
+      center: { y: py },
+      sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: r, scrollable: true });
+    floorTip.classList.toggle("above", res.side === "above");
+    floorTip.classList.toggle("beside-r", res.side === "right");
+    floorTip.classList.toggle("beside-l", res.side === "left");
+    // A clipped box has to take the wheel to be read to the end.
+    if (res.clipped) floorTip.classList.remove("passive");
+    const beside = res.side !== "below" && res.side !== "above";
+    const info = { below: res.side === "below", side: beside ? (res.side.endsWith("right") ? 1 : -1) : 0 };
+    if (first) Object.assign(floorTipAnchor, { x: floorTipPointer.x || px, y: py }, info);
+    else Object.assign(floorTipAnchor, info);
+  };
+  placeBox(true);
+  // A card picture that loads late makes the box taller; it is placed again so it can't run out of the window.
+  watchPopup(floorTip, () => placeBox(false));
 }
 
 const floorTipHead = (node, total, unit) => {

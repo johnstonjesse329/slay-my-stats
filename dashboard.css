@@ -2140,15 +2140,14 @@ h1 {
 .floor-tip .ft-head { margin-bottom: 6px; font-size: var(--fs-md); white-space: nowrap; }
 .floor-tip .ft-head .node-icon-img { vertical-align: middle; }
 .floor-tip:not(.docked):has(.ft-party-player, .ft-party-overall) { overscroll-behavior: contain; scrollbar-width: thin; }
-/* The floor box's size limits, all in one place (the box is placed and sized by showFloorTip in
-   js/run-detail.js, which sets an inline max-height when it must scroll). tools/check_styles.py
+/* The floor box's size limits, all in one place (the box is placed and sized by placePopup in
+   js/popup-place.js, called from showFloorTip in js/run-detail.js, which sets an inline max-height when it must scroll). tools/check_styles.py
    refuses these properties on a pop-up box anywhere else; tools/check_popups.py tests the result. */
 /* popup-sizing:start */
 .floor-tip { max-width: calc(100vw - 16px); }
 .floor-tip.docked { max-width: none; max-height: 40vh; overflow: auto; }
 /* Taller than the window: it scrolls by wheel. */
 .floor-tip.clipped { overflow: hidden auto; }
-.floor-tip:not(.docked):has(.ft-party-player, .ft-party-overall) { max-height: calc(100dvh - 16px); overflow: hidden auto; }
 /* popup-sizing:end */
 .ft-party-player + .ft-party-player { border-top: 1px solid var(--hairline); }
 .ft-party-player summary { cursor: pointer; padding: 4px 0; }
