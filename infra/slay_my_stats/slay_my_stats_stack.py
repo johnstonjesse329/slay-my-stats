@@ -87,6 +87,16 @@ SITE_PAGES = sorted(f.stem for f in (Path(__file__).resolve().parents[2] / "site
 POST_PAGES = [name for name in ("whats-new",) if name in SITE_PAGES]
 
 
+def _write_pick_cards(out_path: Path, synergy_json: Path) -> None:
+    """The pick model's card table (tools/pick_model/cards.py) from the local game data and a mod
+    synergy file already written to the bundle. Both the benchmark and the trainer read it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pick_cards", PICK_CARDS_PY)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.write(out_path, CARD_DATA, synergy_json, PICK_SOLVES)
+
+
 @jsii.implements(ILocalBundling)
 class _CopyIngestSources:
     def try_bundle(self, output_dir: str, *, image=None, **_kwargs) -> bool:
@@ -130,6 +140,10 @@ class _CopyIngestSources:
             import build_site
             build_site.write_showcase_synergy(Path(output_dir) / "showcase_synergy.json")
             build_site.write_mod_synergy(Path(output_dir) / "mod_synergy.json")
+            # The pick model's card table, which the benchmark reads to cut winning runs' reward screens
+            # for the trainer (benchmark.PICK_CARDS_FILE). It was only in the trainer's own bundle, so the
+            # benchmark logged pick_cards_unreadable, saved no screens and no model was ever published.
+            _write_pick_cards(Path(output_dir) / "pick_cards.json", Path(output_dir) / "mod_synergy.json")
         return True
 
 
@@ -178,10 +192,7 @@ class _CopyPickSources:
             import build_site
             out = Path(output_dir)
             build_site.write_mod_synergy(out / "synergy_in.json")
-            spec = importlib.util.spec_from_file_location("pick_cards", PICK_CARDS_PY)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            mod.write(out / "pick_cards.json", CARD_DATA, out / "synergy_in.json", PICK_SOLVES)
+            _write_pick_cards(out / "pick_cards.json", out / "synergy_in.json")
             (out / "synergy_in.json").unlink()
         return True
 
@@ -200,6 +211,7 @@ def _ingest_asset_hash() -> str:
     h = hashlib.sha256()
     for p in (*sorted(INGEST_DIR.glob("*.py")), RUN_PY, DERIVE_PY, CARDS_PY, CARD_DATA,
               IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, MOD_ADVICE,
+              PICK_CARDS_PY, PICK_SOLVES,
               *SYNERGY_SOURCES):
         if p.exists():
             h.update(p.read_bytes())
