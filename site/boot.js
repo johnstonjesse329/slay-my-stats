@@ -268,6 +268,22 @@
     return indexPromise;
   }
 
+  // One request each per page load, started as early as a page knows it will want them (the head preloads the
+  // catalog; the root page starts its other files together). Each caller gets its own copy of the response, so
+  // several can read the body.
+  let catalogPromise = null;
+  const fetchCatalog = () => (catalogPromise ||= fetch("/catalog.json")).then(r => r.clone());
+  let statsPromise = null;
+  const fetchStats = () => (statsPromise ||= fetch("/users/_stats.json.gz", { cache: "no-cache" })).then(r => r.clone());
+  let showcasePromise = null;
+  const fetchShowcase = () => (showcasePromise ||= fetch("/users/_showcase.json.gz", { cache: "no-cache" })).then(r => r.clone());
+  let opRunsPromise = null;
+  const fetchOpRuns = () => (opRunsPromise ||= fetch("/users/_op-runs.json.gz", { cache: "no-cache" })).then(r => r.clone());
+  // The root page's files, requested together; the page then draws them in its own order.
+  function startHomeFetches() {
+    for (const start of [loadIndex, fetchCatalog, fetchStats, fetchShowcase, fetchOpRuns]) start().catch(() => {});
+  }
+
   // The players, most recently active first, or null when the index wouldn't load.
   async function loadPlayers() {
     const index = await loadIndex();
@@ -361,7 +377,7 @@
     if (!host) return;
     const [index, catalog, opCounts] = await Promise.all([
       loadIndex(),
-      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      fetchCatalog().then(r => (r.ok ? r.json() : {})).catch(() => ({})),
       loadOpCounts(),
     ]);
     const players = (index && index.players) || [];
@@ -538,8 +554,8 @@
   async function placeOpRuns(host, dashboard) {
     if (!host) return;
     const [catalog, doc] = await Promise.all([
-      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
-      fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null),
+      fetchCatalog().then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     const rows = (doc && doc.runs) || [];
     if (!rows.length) return;
@@ -641,6 +657,7 @@
       showBand("hero", [...hero.children]);
     });
     main.textContent = "";
+    startHomeFetches();
     const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
@@ -744,7 +761,7 @@
   async function showShowcase(main, dashboard) {
     let data;
     try {
-      const resp = await fetch("/users/_showcase.json.gz", { cache: "no-cache" });
+      const resp = await fetchShowcase();
       if (!resp.ok) return;
       data = await resp.json();
     } catch (e) {
@@ -752,7 +769,7 @@
     }
     let catalog = {};
     try {
-      const c = await fetch("/catalog.json");
+      const c = await fetchCatalog();
       if (c.ok) catalog = await c.json();
     } catch (e) {
       // the rows still draw, without a head or colour
@@ -787,7 +804,7 @@
                                 textContent: "See all OP runs →" }));
     };
     openOpTilesInNewTab(featured);
-    fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+    fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null)
       .then(async doc => {
         const rows = (doc && doc.runs) || [];
         if (!rows.length) return;
@@ -899,8 +916,8 @@
     let stats, catalog;
     try {
       const [s, c] = await Promise.all([
-        fetch("/users/_stats.json.gz", { cache: "no-cache" }),
-        fetch("/catalog.json"),
+        fetchStats(),
+        fetchCatalog(),
       ]);
       if (!s.ok || !c.ok) return;
       [stats, catalog] = await Promise.all([s.json(), c.json()]);
@@ -1134,6 +1151,7 @@
     nav.querySelector(".site-browse").after(tabs);
     nav.classList.add("has-tabs");
     if (typeof syncFilterBarOffset === "function") syncFilterBarOffset();
+    if (typeof syncPageTabsCue === "function") syncPageTabsCue();
   }
 
   function showError() {
@@ -1259,7 +1277,7 @@
     let catalogResp, userResp;
     try {
       [catalogResp, userResp] = await Promise.all([
-        fetch("/catalog.json"),
+        fetchCatalog(),
         fetch(`/users/${slug}.json.gz`, { cache: "no-cache" }),
       ]);
     } catch (e) {

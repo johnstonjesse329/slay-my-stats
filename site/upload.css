@@ -106,11 +106,10 @@
   border-radius: var(--r-inset);
 }
 .mod-callout a { color: var(--teal); }
-/* The mod callout and the sign-in button read as one group on the Upload page. */
-.upload-group { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 20px; margin: 20px 0 32px; padding: 16px; background: var(--inset); border: 1px solid var(--line); border-radius: var(--r-panel); }
-.upload-group .mod-callout { flex: 1 1 420px; max-width: 720px; margin: 0; padding: 0; background: none; border: 0; }
-.upload-group [data-upload-slot], .upload-group [data-upload-slot] p { margin: 0; }
-.upload-group [data-upload-slot] { flex: 0 0 auto; }
+/* The page's primary block (the intro, then the sign-in button) stands apart from the mod callout, which is its own inset below. */
+.upload-primary { margin: 1.25rem 0 0; }
+.upload-primary p { margin: 0; }
+.upload-primary + .mod-callout { margin: 1.75rem 0 2rem; }
 
 /* Inside the Upload page the page's own card is the box; the panel needn't be a second one. */
 .site-page .upload-panel { background: none; border: 0; padding: 0; margin: 1rem 0; }

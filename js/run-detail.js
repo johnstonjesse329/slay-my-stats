@@ -566,6 +566,12 @@ function renderDetailRunList(pageStep = 0) {
     if (document.activeElement === detailRunsPrevious && detailRunsPrevious.disabled) detailRunsNext.focus();
     if (document.activeElement === detailRunsNext && detailRunsNext.disabled) detailRunsPrevious.focus();
   }
+  // The selected run stays in view inside the list (it scrolls on its own, and on a phone is short).
+  const activeRow = container.querySelector(".detail-run-item.active");
+  if (activeRow && !pageStep) {
+    const box = container.getBoundingClientRect(), row = activeRow.getBoundingClientRect();
+    if (row.top < box.top || row.bottom > box.bottom) container.scrollTop += row.top - box.top - (box.height - row.height) / 2;
+  }
   syncRunHash();
   renderDetailRun(selected);
 }
@@ -1883,7 +1889,8 @@ function buildNodeTooltip(node) {
   if (node.enc) {
     lines.push(`<div class="nt-enc">${fmtNodeLabel(node.enc)}</div>`);
   }
-  lines.push(encounterArtHtml(node.fight || node.enc));
+  // Deferred: this tooltip is built for every node up front and hidden, so its art loads when it opens (item-tips.js loadTooltipArtNear).
+  lines.push(encounterArtHtml(node.fight || node.enc, true));
   if (node.dmg > 0) {
     lines.push(`<div class="nt-dmg">${node.dmg} Damage</div>`);
   }
