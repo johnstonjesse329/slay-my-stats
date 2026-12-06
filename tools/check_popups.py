@@ -388,6 +388,9 @@ def run_element_group(page, rep, size, who, group, sel, within=None, modes=("cen
         for mode in (edge_modes if edge else modes):
             park(page)
             pos = page.evaluate("([s, i, m]) => window.__pc.place(s, i, m)", [sel, pick["idx"], mode])
+            # place() scrolls, and some boxes shut on scroll: let that scroll event land before the
+            # hover, or it shuts the box just opened and the case passes as "no pop-up".
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             hover_at(page, pos["x"], pos["y"])
             if not appear(page):
                 if rep.verbose:

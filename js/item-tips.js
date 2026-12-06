@@ -217,8 +217,9 @@ function cardPopShow(trigger) {
   cardPopEl.classList.add("open");
   const anchor = trigger.querySelector("img") || trigger;
   const place = () => {
-    // Beside the card; no room beside it (a phone): below or above it.
-    placePopup(cardPopEl, anchor, { sides: ["right", "left", "below", "above"], gap: 8 });
+    // Beside the card, past the whole trigger (a table row's name sits right of its small card, under the
+    // pointer); no room beside it (a phone): below or above it.
+    placePopup(cardPopEl, anchor, { sides: ["clear-right", "clear-left", "right", "left", "below", "above"], gap: 8, avoid: [trigger] });
     cardPopEl.style.visibility = "";
   };
   place();
@@ -275,6 +276,7 @@ document.addEventListener("scroll", cardPopHide, { capture: true, passive: true 
 // is entered or focused, this fits it with placePopup instead: below when the sticky bars or the window top
 // are in the way, shifted sideways at the window's edges, always inside the window.
 const HOVER_TIP_TRIGGERS = ".card-tile, .relic-tile, .run-boon-wrap, .fav-item";
+let hoverTipLast = null;
 function fitHoverTip(trigger) {
   const tip = [...trigger.children].find(c => c.matches(".card-tooltip-wrap, .relic-tooltip-wrap"));
   // Not laid out (display:none: the box is shut, or this relic tile never shows one).
@@ -284,9 +286,17 @@ function fitHoverTip(trigger) {
   tip.style.position = "fixed";
   tip.style.right = tip.style.bottom = "auto";
   tip.style.transform = "none";
-  placePopup(tip, trigger, {
+  const res = placePopup(tip, trigger, {
     sides: ["above", "below", "right", "left"], gap: tip.matches(".relic-tooltip-wrap") ? 6 : 8, avoid: [trigger],
   });
+  // An ancestor that is the containing block for fixed boxes (.pivot-wrap's paint containment) measures
+  // left/top from itself, not the window: take that offset back out.
+  const r = tip.getBoundingClientRect(), dx = res.left - r.left, dy = res.top - r.top;
+  if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+    tip.style.left = `${parseFloat(tip.style.left) + dx}px`;
+    tip.style.top = `${parseFloat(tip.style.top) + dy}px`;
+  }
+  hoverTipLast = trigger;
   return true;
 }
 // The box is only shown once the hover or focus has applied, which can land a few frames after the event:
@@ -310,8 +320,7 @@ document.addEventListener("scroll", () => {
   if (hoverTipScrollFrame) return;
   hoverTipScrollFrame = requestAnimationFrame(() => {
     hoverTipScrollFrame = 0;
-    const open = [...document.querySelectorAll(HOVER_TIP_TRIGGERS)].filter(t => t.matches(":hover, :focus-within"));
-    if (open.length) fitHoverTip(open[open.length - 1]);
+    if (hoverTipLast?.isConnected && hoverTipLast.matches(":hover, :focus-within")) fitHoverTip(hoverTipLast);
   });
 }, { capture: true, passive: true });
 

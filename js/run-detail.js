@@ -1811,16 +1811,18 @@ document.addEventListener("focusin", e => {
 });
 // Anchored tooltips are placed from where the node sat; scrolling moves it.
 window.addEventListener("scroll", () => { _fittedNode = null; }, { passive: true });
-// The text-only ones are fixed to the window too: after a scroll the node under the pointer is fitted again.
+// The text-only ones are fixed to the window too: after a scroll (of the page or of a map that scrolls
+// sideways) the node under the pointer is fitted again. The ones with cards are sized as well as placed,
+// which is too much work per scroll frame: they are fitted again when the node is next entered.
 let _ntScrollFrame = 0;
-window.addEventListener("scroll", () => {
+document.addEventListener("scroll", () => {
   if (_ntScrollFrame) return;
   _ntScrollFrame = requestAnimationFrame(() => {
     _ntScrollFrame = 0;
     const open = document.querySelector(".node-card:hover, .node-card:focus");
-    if (open) fitNodeTooltipOf(open);
+    if (open && !open.querySelector(".node-tooltip .nt-cardrow")) fitNodeTooltipOf(open);
   });
-}, { passive: true });
+}, { capture: true, passive: true });
 window.addEventListener("resize", () => {
   const open = document.querySelector(".node-card:hover, .node-card:focus");
   if (open) fitNodeTooltipOf(open);
