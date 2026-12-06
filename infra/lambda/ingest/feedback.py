@@ -136,11 +136,29 @@ _NAMES = {}          # steam id -> (looked up at, display name); warm Lambdas re
 NAME_TTL = 6 * 3600
 
 
+_db = None
+
+
+def _dynamodb():
+    """The DynamoDB client, built on first use and reused by warm Lambdas."""
+    global _db
+    if _db is None:
+        import boto3
+        _db = boto3.client("dynamodb")
+    return _db
+
+
+_NO_NAME = {}       # steam id -> when a lookup found nothing; not asked again for NO_NAME_TTL
+NO_NAME_TTL = 60
+
+
 def _steam_name(steam):
     """A player's current Steam display name, or None if Steam could not be asked."""
     cached = _NAMES.get(steam)
     if cached and time.time() - cached[0] < NAME_TTL:
         return cached[1]
+    if time.time() - _NO_NAME.get(steam, -NO_NAME_TTL) < NO_NAME_TTL:
+        return None  # an outage must not cost every request a slow call per player
     try:
         from handler import lookup_steam_name
         name = lookup_steam_name(steam)
@@ -148,7 +166,40 @@ def _steam_name(steam):
         name = None
     if name:
         _NAMES[steam] = (time.time(), name)
+    else:
+        _NO_NAME[steam] = time.time()
     return name
+
+
+def _prime(notes, env=None):
+    """Look up everything `_named` will need for these notes at once: the display names in one
+    Steam call (50 ids each, so the reply fits the read cap), then the profile slugs side by side. Only fills the caches;
+    anything missed here is looked up by `_named` as before."""
+    try:
+        import handler
+        ids = list(dict.fromkeys(str(n[f]) for n in notes for f in ("author", "resolved_by") if n.get(f)))
+        now = time.time()
+        todo = [i for i in ids if not (_NAMES.get(i) and now - _NAMES[i][0] < NAME_TTL)
+                and now - _NO_NAME.get(i, -NO_NAME_TTL) >= NO_NAME_TTL]
+        key = handler._steam_api_key() if todo else None
+        got = set()
+        for start in range(0, len(todo) if key else 0, 50):
+            chunk = todo[start:start + 50]
+            try:
+                q = urllib.parse.urlencode({"key": key, "steamids": ",".join(chunk)})
+                players = json.loads(handler._http_get(f"{handler.PLAYER_SUMMARIES_URL}?{q}"))["response"]["players"]
+            except Exception:  # the key is in the URL, so say nothing; the fallback below asks again
+                continue
+            for p in players:
+                if p.get("steamid") in chunk and p.get("personaname"):
+                    _NAMES[p["steamid"]] = (now, p["personaname"])
+                    got.add(p["steamid"])
+        # Ids the batch did not return take the single-id path (API, then profile XML).
+        handler._parallel(_steam_name, [i for i in todo if i not in got])
+        authors = dict.fromkeys((str(n["author"]), env or n.get("env")) for n in notes if n.get("author"))
+        handler._parallel(lambda a: _profile_slug(*a), authors)
+    except Exception:
+        pass
 
 
 _SLUGS = {}          # (bucket, steam id) -> (looked up at, slug or None); warm Lambdas reuse it
@@ -421,9 +472,10 @@ def _with_votes(db, table, notes, steam, refresh=False):
         by = note.pop("_by", None)
         unread = bool(follow and note.get("activity", 0) > int(follow.get("seen", {}).get("N", "0"))
                       and by != steam)
-        result.append(_named({**note, "plus_mine": (env, vote["sk"]["S"]) in items,
-                              "following": follow is not None, "unread": unread}))
-    return result
+        result.append({**note, "plus_mine": (env, vote["sk"]["S"]) in items,
+                       "following": follow is not None, "unread": unread})
+    _prime(result)
+    return [_named(note) for note in result]
 
 
 _ALIASES = {"#body": "body", "#seen": "seen", "#act": "activity", "#by": "activity_by", "#rc": "reply_count",
@@ -845,8 +897,7 @@ def file_from_mod(data, steam):
     except (ValueError, TypeError):
         raise Refused(400, "Invalid feedback. Use a comment of 1–4000 characters.") from None
     note.update(source="mod", mod_version=version)
-    import boto3
-    db = boto3.client("dynamodb")
+    db = _dynamodb()
     table, env = os.environ["FEEDBACK_TABLE"], os.environ["FEEDBACK_ENV"]
     _throttle(db, table, env, steam, creating=True)
     _create(db, table, env, steam, note)
@@ -873,8 +924,7 @@ def handle(event):
     readable = [e for e in os.environ.get("FEEDBACK_READ_ENVS", env).split(",") if e in ENVS] or [env]
     admin = steam in [s for s in os.environ.get("ADMIN_STEAM_IDS", "").split(",") if s]
     about = {"me": steam, "env": env, "envs": readable, "admin": admin}
-    import boto3
-    db = boto3.client("dynamodb")
+    db = _dynamodb()
     try:
         if method == "GET":
             view = _get_view(db, table, readable, env, steam, event)
@@ -945,6 +995,7 @@ def _get_view(db, table, readable, env, steam, event):
             if item:
                 found = replies(db, table, e, params["id"])
                 mine = reported_by(db, table, e, steam, [r["id"] for r in found])
+                _prime(found, e)
                 return {"notes": _with_votes(db, table, [_from_item(item)], steam), "next": None,
                         "replies": [{**_named(r, e), **({"reported": True} if r["id"] in mine else {})}
                                     for r in found]}

@@ -85,6 +85,12 @@ class MemStore:
     def list(self, prefix):
         return [k for k in self.objects if k.startswith(prefix)]
 
+    def list_modified(self, prefix):
+        return [(k, self.objects[k][1]) for k in self.objects if k.startswith(prefix)]
+
+    def etag(self, key):
+        return self.objects[key][2] if key in self.objects else None
+
     def json(self, key):
         return json.loads(gzip.decompress(self.objects[key][0]))
 
@@ -2767,6 +2773,81 @@ class RosterTotalsTests(Uploads, unittest.TestCase):
         e = self.entry()
         self.assertEqual((e["wins"], e["dread"], e["a10"], e["last"]), (3, 1, 1, 1700000006))
         self.assertEqual(e["chars"]["IRONCLAD"], [10, 1])
+
+
+class CountingStore(MemStore):
+    """MemStore that records which keys were fetched with a body."""
+    def __init__(self):
+        super().__init__()
+        self.gets = []
+
+    def get(self, key):
+        self.gets.append(key)
+        return super().get(key)
+
+
+class PutOverTests(unittest.TestCase):
+    def test_a_new_key_is_written_without_reading_anything(self):
+        store = CountingStore()
+        handler._put_over(store, "k", b"one")
+        self.assertEqual((store.gets, store.objects["k"][0]), ([], b"one"))
+
+    def test_overwrite_reads_only_the_etag_never_the_body(self):
+        store = CountingStore()
+        store.put("k", b"one", {}, None)
+        handler._put_over(store, "k", b"two")
+        self.assertEqual((store.gets, store.objects["k"][0]), ([], b"two"))
+
+    def test_a_write_that_loses_a_race_is_retried_on_the_new_etag(self):
+        class Racy(CountingStore):
+            raced = False
+            def etag(self, key):
+                tag = super().etag(key)
+                if not self.raced:  # someone else replaces it between our HEAD and our put
+                    self.raced = True
+                    super().put(key, b"theirs", {}, tag)
+                return tag
+        store = Racy()
+        store.put("k", b"one", {}, None)
+        handler._put_over(store, "k", b"two")
+        self.assertEqual((store.gets, store.objects["k"][0]), ([], b"two"))
+
+    def test_dir_store_etag_matches_get(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = handler.DirStore(d)
+            self.assertIsNone(store.etag("a/b"))
+            store.put("a/b", b"one", {}, None)
+            self.assertEqual(store.etag("a/b"), store.get("a/b")[2])
+            handler._put_over(store, "a/b", b"two")
+            self.assertEqual(store.get("a/b")[0], b"two")
+            self.assertEqual([k for k, _ in store.list_modified("a/")], ["a/b"])
+
+
+class SeedsUnchangedTests(unittest.TestCase):
+    def test_no_put_when_the_merge_adds_nothing(self):
+        store = MemStore()
+        entry = {"t": 1700000001, "seed": "abc"}
+        handler._update_seeds(store, "mrbean", [entry])
+        self.assertEqual(store.puts, 1)
+        handler._update_seeds(store, "mrbean", [entry])
+        self.assertEqual(store.puts, 1)
+        handler._update_seeds(store, "mrbean", [{"t": 1700000002, "seed": "def"}])
+        self.assertEqual(store.puts, 2)
+        handler._update_seeds(store, "mrbean", [{**entry, "seed": "changed"}])  # a replaced run still writes
+        self.assertEqual(store.puts, 3)
+
+
+class DigestListingTests(unittest.TestCase):
+    def test_results_outside_the_day_are_never_fetched(self):
+        store = CountingStore()
+        store.clock = NOW - 5 * 86400
+        store.put(handler.result_key("old" * 6), handler._pack({"status": "done", "slug": "x"}), {}, None)
+        store.clock = NOW
+        store.put(handler.result_key("new" * 6), handler._pack({"status": "failed", "error": "bad_body"}), {}, None)
+        store.gets.clear()
+        handler.build_digest(store, NOW + 3600)
+        self.assertEqual([k for k in store.gets if k.startswith("users/_uploads/")],
+                         [handler.result_key("new" * 6)])
 
 
 if __name__ == "__main__":

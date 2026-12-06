@@ -1785,9 +1785,11 @@ def _update_seeds(store, slug: str, entries: list[dict]) -> None:
     for _ in range(INDEX_RETRIES):
         got = store.get(seeds_key(slug))
         doc = _unpack(got[0]) if got else {"v": 1, "runs": []}
+        merged = merge_seeds(doc["runs"], entries)
+        if got and merged == doc["runs"]:
+            return  # nothing new; don't rewrite the file
         try:
-            store.put(seeds_key(slug), _pack({"v": 1, "runs": merge_seeds(doc["runs"], entries)}),
-                      {}, got[2] if got else None)
+            store.put(seeds_key(slug), _pack({"v": 1, "runs": merged}), {}, got[2] if got else None)
             return
         except StoreConflict:
             continue
@@ -2121,13 +2123,13 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
 
 def _put_over(store, key: str, data: bytes) -> None:
     """Write whether or not the key exists (S3 event deliveries can repeat)."""
-    for _ in range(INDEX_RETRIES):
-        got = store.get(key)
+    etag = None  # first try as a new key; only a conflict needs the current ETag, and a HEAD gives it
+    for _ in range(INDEX_RETRIES + 1):  # the create attempt doesn't use up a retry
         try:
-            store.put(key, data, {}, got[2] if got else None)
+            store.put(key, data, {}, etag)
             return
         except StoreConflict:
-            continue
+            etag = store.etag(key)
 
 
 def process_upload(key: str, store, now: float | None = None, lookup_name=None) -> dict | None:
@@ -2536,6 +2538,9 @@ def remove_runs(store, slug: str, ts_list, dry_run: bool = False) -> dict:
     return out
 
 
+_presign_client = None  # built on first use, reused by warm Lambdas
+
+
 class S3Store:
     def __init__(self, bucket: str):
         import boto3  # only on Lambda; the dev server uses a local store
@@ -2575,23 +2580,39 @@ class S3Store:
                 raise StoreConflict() from e
             raise
 
+    def etag(self, key):
+        """The object's current ETag without its body, or None if it doesn't exist."""
+        try:
+            return self._s3.head_object(Bucket=self._bucket, Key=key)["ETag"]
+        except self._s3.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return None
+            raise
+
     def delete(self, key):
         self._s3.delete_object(Bucket=self._bucket, Key=key)
 
     def list(self, prefix):
+        return [key for key, _ in self.list_modified(prefix)]
+
+    def list_modified(self, prefix):
+        """[(key, last-modified timestamp)] under the prefix, from the listing alone."""
         pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
-        return [o["Key"] for page in pages for o in page.get("Contents", [])]
+        return [(o["Key"], o["LastModified"].timestamp()) for page in pages for o in page.get("Contents", [])]
 
     def presign_post(self, key, max_bytes, expires):
         """A form POST straight to S3 for exactly this key. The size cap is
         part of the signed policy, so S3 itself refuses anything bigger."""
-        import boto3
-        from botocore.config import Config
-        region = os.environ.get("AWS_REGION", "us-west-2")
-        # The regional endpoint: the global one redirects POSTs for buckets
-        # outside us-east-1, which a browser form upload can't follow.
-        s3 = boto3.client("s3", region_name=region, endpoint_url=f"https://s3.{region}.amazonaws.com",
-                          config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
+        global _presign_client
+        if _presign_client is None:
+            import boto3
+            from botocore.config import Config
+            region = os.environ.get("AWS_REGION", "us-west-2")
+            # The regional endpoint: the global one redirects POSTs for buckets
+            # outside us-east-1, which a browser form upload can't follow.
+            _presign_client = boto3.client("s3", region_name=region, endpoint_url=f"https://s3.{region}.amazonaws.com",
+                                           config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
+        s3 = _presign_client
         return s3.generate_presigned_post(
             Bucket=self._bucket, Key=key,
             Fields={"Content-Type": "application/gzip"},
@@ -2631,17 +2652,27 @@ class DirStore:
         p.write_bytes(data)
         p.with_name(p.name + ".meta.json").write_text(json.dumps(metadata))
 
+    def etag(self, key):
+        p = self._path(key)
+        if not p.exists():
+            return None
+        st = p.stat()
+        return f"{st.st_mtime_ns}-{st.st_size}"
+
     def delete(self, key):
         p = self._path(key)
         for f in (p, p.with_name(p.name + ".meta.json")):
             f.unlink(missing_ok=True)
 
     def list(self, prefix):
+        return [key for key, _ in self.list_modified(prefix)]
+
+    def list_modified(self, prefix):
         folder = self._path(prefix).parent if not prefix.endswith("/") else self._path(prefix)
         if not folder.is_dir():
             return []
-        keys = (f.relative_to(self._root).as_posix() for f in folder.rglob("*") if f.is_file())
-        return [k for k in keys if k.startswith(prefix) and not k.endswith(".meta.json")]
+        files = ((f.relative_to(self._root).as_posix(), f) for f in folder.rglob("*") if f.is_file())
+        return [(k, f.stat().st_mtime) for k, f in files if k.startswith(prefix) and not k.endswith(".meta.json")]
 
 
 # ---------------------------------------------------------------------------
@@ -3030,7 +3061,9 @@ def build_digest(store, now: float, tally: dict | None = None,
     players, failed, held_ids, held_unnamed = {}, [], {}, 0
     rejected_unnamed, rejected_why = 0, set()
     builds = {}
-    for key in store.list("users/_uploads/"):
+    for key, modified in store.list_modified("users/_uploads/"):
+        if not since <= modified < now:  # judged from the listing, so old results are never fetched
+            continue
         got = store.get(key)
         if got is None or not since <= got[1] < now:
             continue

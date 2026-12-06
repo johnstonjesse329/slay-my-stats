@@ -39,6 +39,18 @@ NOTES_TTL = 600    # seconds a warm Lambda keeps its FB-number -> note map
 _notes = {}  # tuple(envs) -> (read at, {seq: (env, note id)})
 
 
+_db = None
+
+
+def _dynamodb():
+    """The DynamoDB client, built on first use and reused by warm Lambdas."""
+    global _db
+    if _db is None:
+        import boto3
+        _db = boto3.client("dynamodb")
+    return _db
+
+
 class Refused(Exception):
     def __init__(self, status, message):
         super().__init__(message)
@@ -75,13 +87,20 @@ def _prefixed(db, table, env, prefix, projection=None):
 
 
 def _counts(db, table, env, posts):
-    """{post: {kind: n}} for the posts asked about, from their count items."""
-    wanted, out = set(posts), {p: {} for p in posts}
-    for item in _prefixed(db, table, env, "rcount#"):
-        post = item["sk"]["S"][len("rcount#"):]
-        if post in wanted:
-            out[post] = {k: int(item[f"n_{k}"]["N"]) for k in KINDS
-                         if f"n_{k}" in item and int(item[f"n_{k}"]["N"]) > 0}
+    """{post: {kind: n}} for the posts asked about, from their count items (read by key, not by scan)."""
+    out = {p: {} for p in posts}
+    keys = [{"env": {"S": env}, "sk": {"S": f"rcount#{p}"}} for p in out]
+    for start in range(0, len(keys), 100):  # BatchGetItem takes 100 keys at a time
+        request = {table: {"Keys": keys[start:start + 100]}}
+        for _ in range(8):  # UnprocessedKeys come back under throttling; don't spin forever
+            if not request:
+                break
+            reply = db.batch_get_item(RequestItems=request)
+            for item in reply.get("Responses", {}).get(table, []):
+                post = item["sk"]["S"][len("rcount#"):]
+                out[post] = {k: int(item[f"n_{k}"]["N"]) for k in KINDS
+                             if f"n_{k}" in item and int(item[f"n_{k}"]["N"]) > 0}
+            request = reply.get("UnprocessedKeys")
     return out
 
 
@@ -218,8 +237,7 @@ def handle(event):
     steam = session.steam_id(event)
     table, env = os.environ["FEEDBACK_TABLE"], os.environ["FEEDBACK_ENV"]
     readable = [e for e in os.environ.get("FEEDBACK_READ_ENVS", env).split(",") if e in ("gamma", "prod")] or [env]
-    import boto3
-    db = boto3.client("dynamodb")
+    db = _dynamodb()
     try:
         if method == "GET":
             posts, fixes = _parse_get(event)
