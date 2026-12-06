@@ -3086,7 +3086,7 @@ let floorTipOver = false;
 let floorTipTouch = false;
 const floorTipPointer = { x: 0, y: 0 };
 // Where the pointer was when the box opened, and which side of it the box is on.
-const floorTipAnchor = { x: 0, y: 0, below: true };
+const floorTipAnchor = { x: 0, y: 0, below: true, side: 0 };
 // Listening from load, not from the box's first showing: the first tap on a chart is what
 // opens the box, and its pointerdown has to be seen already to know it was a finger.
 document.addEventListener("pointermove", e => {
@@ -3119,7 +3119,7 @@ function floorTipApproached() {
   // where the last mouse opened one, and holding the floor for it froze the scrub.
   if (floorTipTouch || !floorTip || floorTip.style.display !== "block" || floorTip.classList.contains("passive")) return false;
   const { x, y } = floorTipPointer, a = floorTipAnchor;
-  if (a.below ? y < a.y + 6 : y > a.y - 6) return false;
+  if (a.side ? (a.side > 0 ? x < a.x + 6 : x > a.x - 6) : (a.below ? y < a.y + 6 : y > a.y - 6)) return false;
   return onTheWay(a, floorTip.getBoundingClientRect(), { x, y });
 }
 function closeFloorTip() {
@@ -3205,7 +3205,7 @@ function showFloorTip(context, html) {
   // A finger covers what it points at, so on touch the box sits beside the touched point: above
   // it (below when the point is near the top of the screen), centred on the floor's column and
   // held inside the screen on both sides.
-  floorTip.classList.remove("docked", "docked-top");
+  floorTip.classList.remove("docked", "docked-top", "beside-r", "beside-l", "clipped");
   const partyDetails = floorTip.querySelector(".ft-party-player summary");
   const interactive = !!partyDetails || !!floorTip.querySelector("[data-pick], .ft-party-table a");
   if (floorTipTouch && partyDetails) {
@@ -3248,18 +3248,53 @@ function showFloorTip(context, html) {
   const roomBelow = vh - belowPlot - 8;
   const minTop = Math.max(8, stickyClearance() + 6);
   const roomAbove = abovePlot - minTop;
-  const below = roomBelow >= h || roomBelow >= roomAbove;
-  const available = below ? roomBelow : roomAbove;
-  if (h > available) {
-    floorTip.style.maxHeight = Math.max(1, available) + "px";
+  // The whole box wins over any one side: below the chart, else above it, else beside the hovered
+  // column (a box can't cover the column it is about). Only a box taller than the free window is
+  // clipped, and then it scrolls.
+  const freeBottom = vh - 8;
+  const gapX = 16;
+  const sideFits = h <= freeBottom - minTop;
+  const sideRight = px + gapX + w <= vw - 8;
+  const sideLeft = px - gapX - w >= 8;
+  let place = "below";
+  if (roomBelow >= h) place = "below";
+  else if (roomAbove >= h) place = "above";
+  else if (sideFits && sideRight) place = "right";
+  else if (sideFits && sideLeft) place = "left";
+  else if (freeBottom - minTop > Math.max(roomBelow, roomAbove) && (sideRight || sideLeft)) place = sideRight ? "right" : "left";
+  else place = roomBelow >= roomAbove ? "below" : "above";
+  const below = place === "below";
+  const beside = place === "right" || place === "left";
+  let clipped = false;
+  if (beside && !sideFits) {
+    floorTip.style.maxHeight = (freeBottom - minTop) + "px";
     h = floorTip.offsetHeight;
+    clipped = floorTip.scrollHeight > floorTip.clientHeight + 1;
+  } else if (!beside) {
+    const available = below ? roomBelow : roomAbove;
+    if (h > available) {
+      floorTip.style.maxHeight = Math.max(1, available) + "px";
+      h = floorTip.offsetHeight;
+      clipped = floorTip.scrollHeight > floorTip.clientHeight + 1;
+    }
   }
-  const left = clampAxis(px - w / 2, w, vw);
-  const top = below ? belowPlot : abovePlot - h;
-  floorTip.classList.toggle("above", !below);
+  floorTip.classList.toggle("above", place === "above");
+  floorTip.classList.toggle("beside-r", place === "right");
+  floorTip.classList.toggle("beside-l", place === "left");
+  // A clipped box has to take the wheel to be read to the end.
+  floorTip.classList.toggle("clipped", clipped);
+  if (clipped) floorTip.classList.remove("passive");
+  let left, top;
+  if (beside) {
+    left = place === "right" ? px + gapX : px - gapX - w;
+    top = Math.max(minTop, Math.min(py - h / 2, freeBottom - h));
+  } else {
+    left = clampAxis(px - w / 2, w, vw);
+    top = Math.max(minTop, clampAxis(below ? belowPlot : abovePlot - h, h, vh));
+  }
   floorTip.style.left = left + "px";
-  floorTip.style.top = Math.max(minTop, clampAxis(top, h, vh)) + "px";
-  Object.assign(floorTipAnchor, { x: floorTipPointer.x || px, y: py, below });
+  floorTip.style.top = top + "px";
+  Object.assign(floorTipAnchor, { x: floorTipPointer.x || px, y: py, below, side: beside ? (place === "right" ? 1 : -1) : 0 });
 }
 
 const floorTipHead = (node, total, unit) => {
