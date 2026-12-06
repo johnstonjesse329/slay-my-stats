@@ -408,6 +408,12 @@ sharedBuildToggle.addEventListener("click", e => {
   const willOpen = sharedBuildPanel.style.display === "none";
   sharedBuildPanel.style.display = willOpen ? "" : "none";
   sharedBuildToggle.setAttribute("aria-expanded", String(willOpen));
+  // A capped, scrolling list: the cap is the room left below it, so the list never ends under the window's edge.
+  if (willOpen) {
+    sharedBuildPanel.style.maxHeight = "";
+    const room = viewportSize().vh - sharedBuildPanel.getBoundingClientRect().top - 8;
+    if (room < sharedBuildPanel.offsetHeight) sharedBuildPanel.style.maxHeight = `${Math.max(Math.floor(room), 100)}px`;
+  }
 });
 document.addEventListener("click", e => {
   if (!sharedBuildPanel.contains(e.target) && e.target !== sharedBuildToggle) {

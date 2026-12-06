@@ -337,6 +337,12 @@ eventsList.addEventListener("pointerover", e => {
 eventsList.addEventListener("focusin", e => {
   if (e.target.matches(".event-art-thumbnail")) placeEventArtPreview(e.target);
 });
+// Shut again, the preview hides until it is placed: the next hover must not show it where it last stood.
+const hideEventArtPreview = e => {
+  if (e.target.matches?.(".event-art-thumbnail") && !e.target.contains(e.relatedTarget)) e.target.nextElementSibling.style.visibility = "";
+};
+eventsList.addEventListener("pointerout", hideEventArtPreview);
+eventsList.addEventListener("focusout", hideEventArtPreview);
 eventsList.addEventListener("load", e => {
   if (e.target.matches(".event-art-preview")) placeEventArtPreview(e.target.previousElementSibling);
 }, true);
