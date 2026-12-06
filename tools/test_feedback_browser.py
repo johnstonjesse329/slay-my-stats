@@ -244,13 +244,6 @@ def check_board(page, notes, about, replies, state, name):
     expect(board.locator('details.row')).to_have_count(1)
     board.get_by_label('Author').fill('')
     expect(board.locator('details.row')).to_have_count(2)
-    board.locator(f'details.row[data-id="{first}"] > summary').click()
-    expect(board.locator(f'details.row[data-id="{first}"]')).to_have_attribute('open', '')
-    expect(board.locator(f'article[data-id="{first}"]')).to_be_visible()
-    board.get_by_role('button', name='Expand all').click()
-    expect(board.locator('details.row[open]')).to_have_count(2)
-    board.get_by_role('button', name='Collapse all').click()
-    expect(board.locator('details.row[open]')).to_have_count(0)
     expect(board.get_by_role('button', name='Everyone', exact=True)).to_have_attribute('aria-pressed', 'true')
     # The board opens on Open notes by Recent activity (note one's reply is newer than note two).
     expect(board.get_by_label('Status')).to_have_value('open')
@@ -291,16 +284,21 @@ def check_board(page, notes, about, replies, state, name):
     page.screenshot(path=str(out / f'feedback-board-list-{shot_name}.png'))
     scroll = page.evaluate('[document.documentElement.scrollWidth, innerWidth]')
     assert scroll[0] <= scroll[1] + 1, ('sideways scroll', scroll)
-    expect(board.locator('#notes')).to_have_css('display', 'block')
+    # Columns sized to their content on a wide window; rows wrap on a phone.
+    expect(board.locator('#notes')).to_have_css('display', 'grid' if name == 'desktop' else 'block')
     # One row open shows its whole note.
     board.locator(f'details.row[data-id="{first}"] > summary').click()
     expect(article).to_be_visible()
     page.screenshot(path=str(out / f'feedback-board-list-{shot_name}-open.png'))
     scroll = page.evaluate('[document.documentElement.scrollWidth, innerWidth]')
     assert scroll[0] <= scroll[1] + 1, ('sideways scroll', scroll)
-    # Opening the unread note shows its replies (a hidden one reads as hidden), clears New and the counts.
-    article.get_by_role('button', name='2 replies', exact=True).click()
+    # Opening the unread note shows its replies without a click (a hidden one reads as hidden), each with
+    # its author and time, and clears New and the counts.
+    expect(article.get_by_role('button', name='2 replies', exact=True)).to_have_attribute('aria-expanded', 'true')
     expect(article.get_by_text('Visible reply')).to_be_visible()
+    expect(article.locator('.reply[data-id="reply-1-aaa"] .note-who')).to_be_visible()
+    expect(article.locator('.reply[data-id="reply-1-aaa"] .note-who')).to_have_text('Bo')
+    expect(article.locator('.reply[data-id="reply-1-aaa"] time')).to_be_visible()
     expect(article.get_by_text('Hidden by the admin')).to_be_visible()
     visible = article.locator('.reply[data-id="reply-1-aaa"]')
     expect(visible.locator('.pill.dev')).to_have_text('Maintainer')
@@ -311,6 +309,14 @@ def check_board(page, notes, about, replies, state, name):
     expect(article.locator('.pill.new')).to_have_count(0)
     expect(bar).to_be_hidden()
     page.wait_for_function("document.getElementById('gamma-feedback').shadowRoot.getElementById('launcher-unread').hidden")
+    assert state['seen'] == [first], state
+    # Expand all / Collapse all (after the unread checks: an opened row with replies counts as read).
+    board.get_by_role('button', name='Expand all').click()
+    expect(board.locator('details.row[open]')).to_have_count(2)
+    board.get_by_role('button', name='Collapse all').click()
+    expect(board.locator('details.row[open]')).to_have_count(0)
+    board.locator(f'details.row[data-id="{first}"] > summary').click()
+    expect(article.get_by_text('Visible reply')).to_be_visible()
     assert state['seen'] == [first], state
     # A reply appears in the thread and bumps the count; the hourly limit says so.
     article = board.locator(f'article[data-id="{first}"]')
@@ -338,7 +344,6 @@ def check_board(page, notes, about, replies, state, name):
     expect(article).to_have_class('focused')
     expect(board.locator(f'details.row[data-id="{first}"]')).to_have_attribute('open', '')
     expect(board.locator(f'details.row[data-id="{second}"]')).not_to_have_attribute('open', '')
-    article.get_by_role('button', name='3 replies', exact=True).click()
     expect(article.get_by_text('secret text')).to_be_visible()
     expect(article.get_by_role('button', name='Report', exact=True)).to_have_count(0)
     expect(article.locator('.reply[data-id="reply-1-aaa"] .pill.kind')).to_have_text('Reported ×1')
