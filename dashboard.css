@@ -2132,13 +2132,13 @@ h1 {
 .floor-tip.beside-r::before { top: 0; bottom: 0; left: -16px; right: auto; width: 16px; height: auto; }
 .floor-tip.beside-l::before { top: 0; bottom: 0; right: -16px; left: auto; width: 16px; height: auto; }
 /* Taller than the window: it scrolls by wheel. */
-.floor-tip.clipped { overflow: auto; overscroll-behavior: contain; }
+.floor-tip.clipped { overflow: hidden auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin; }
 /* A caption under the table wraps to the table instead of stretching the box to its full sentence. */
 .floor-tip table ~ .ft-cap { width: 0; min-width: 100%; }
 .floor-tip .ft-row { display: flex; gap: 14px; align-items: flex-start; }
 .floor-tip .ft-head { margin-bottom: 6px; font-size: var(--fs-md); white-space: nowrap; }
 .floor-tip .ft-head .node-icon-img { vertical-align: middle; }
-.floor-tip:not(.docked):has(.ft-party-player, .ft-party-overall) { max-height: min(420px, calc(100dvh - 16px)); overflow: auto; overscroll-behavior: contain; }
+.floor-tip:not(.docked):has(.ft-party-player, .ft-party-overall) { max-height: calc(100dvh - 16px); overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .ft-party-player + .ft-party-player { border-top: 1px solid var(--hairline); }
 .ft-party-player summary { cursor: pointer; padding: 4px 0; }
 .ft-party-player[open] { padding-bottom: 6px; }
