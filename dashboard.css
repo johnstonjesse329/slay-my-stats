@@ -2128,6 +2128,13 @@ h1 {
 /* The strip between the box and the pointer, so crossing it never leaves the box. */
 .floor-tip::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 12px; }
 .floor-tip.above::before { top: auto; bottom: -12px; }
+/* Beside the column: the strip is on the side facing it. */
+.floor-tip.beside-r::before { top: 0; bottom: 0; left: -16px; right: auto; width: 16px; height: auto; }
+.floor-tip.beside-l::before { top: 0; bottom: 0; right: -16px; left: auto; width: 16px; height: auto; }
+/* Taller than the window: it scrolls by wheel. */
+.floor-tip.clipped { overflow: auto; overscroll-behavior: contain; }
+/* A caption under the table wraps to the table instead of stretching the box to its full sentence. */
+.floor-tip table ~ .ft-cap { width: 0; min-width: 100%; }
 .floor-tip .ft-row { display: flex; gap: 14px; align-items: flex-start; }
 .floor-tip .ft-head { margin-bottom: 6px; font-size: var(--fs-md); white-space: nowrap; }
 .floor-tip .ft-head .node-icon-img { vertical-align: middle; }
