@@ -256,10 +256,10 @@ RUN_VIEW_KINDS = ("floor-tip", "map-node", "deck-card", "relic", "item-tip", "da
 def parse_sizes(text):
     out = []
     for part in text.split(","):
-        m = re.fullmatch(r"\s*(\d+)x(\d+)\s*", part)
+        m = re.fullmatch(r"\s*(\d+)x(\d+)(?:@([\d.]+))?\s*", part)
         if not m:
-            sys.exit(f"check_popups: bad size {part!r}; use WIDTHxHEIGHT")
-        out.append((int(m.group(1)), int(m.group(2))))
+            sys.exit(f"check_popups: bad size {part!r}; use WIDTHxHEIGHT[@scale]")
+        out.append((int(m.group(1)), int(m.group(2)), float(m.group(3) or 1)))
     return out
 
 
@@ -750,7 +750,7 @@ def main():
                 browser.close()
         print(f"check_popups: profile {slug}, solo run {runs['solo']['ts']} ({runs['solo']['n']} floors), "
               f"multiplayer run {runs['multi']['ts']} ({runs['multi']['n']} floors)", file=sys.stderr)
-        jobs = [((w, h, 1), args.only) for w, h in sizes]
+        jobs = [((w, h, d), args.only) for w, h, d in sizes]
         if not args.sizes:   # the default run adds the 125% case and the phone-width pop-over
             for w, h, dpr, kinds in EXTRA_CASES:
                 if not args.only:
