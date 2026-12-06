@@ -146,8 +146,14 @@ HELPERS = r"""
       }
       // c. covering what it describes
       for (const s of subject.rects || [])
-        if (r.left < s[2] - 0.5 && r.right > s[0] + 0.5 && r.top < s[3] - 0.5 && r.bottom > s[1] + 0.5)
-          probs.push(`covers the hovered column/element: box ${rs(r)} over [${s.map(f).join(",")}]`);
+        if (r.left < s[2] - 0.5 && r.right > s[0] + 0.5 && r.top < s[3] - 0.5 && r.bottom > s[1] + 0.5) {
+          // Unavoidable when the window has no spot for the whole box clear of the column: not left of it,
+          // not right of it, not above it, not below it (the box is then as unobtrusive as the window allows).
+          const w = r.width, h = r.height, top0 = Math.max(8, sticky + 6);
+          const clear = (h <= freeH && (s[0] - 12 >= w || vw - 12 - s[2] >= w)) ||
+            (w <= freeW && (s[1] - top0 - 12 >= h || vh - 20 - s[3] >= h));
+          if (clear) probs.push(`covers the hovered column/element: box ${rs(r)} over [${s.map(f).join(",")}]`);
+        }
       for (const [x, y] of subject.pts || [])
         if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
           probs.push(`covers the hovered point (${f(x)},${f(y)}): box ${rs(r)}`);
@@ -460,7 +466,7 @@ def load_profile(page, base, slug):
     for attempt in (1, 2):   # three windows load at once; a slow first load gets one more try
         try:
             page.goto(f"{base}/u/{slug}", wait_until="domcontentloaded")
-            page.wait_for_function("window.DATA && DATA.runsData && DATA.runsData.length", timeout=60000)
+            page.wait_for_function("window.DATA && DATA.runsData && DATA.runsData.length", timeout=150000)
             break
         except Exception:
             if attempt == 2:

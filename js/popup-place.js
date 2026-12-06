@@ -47,6 +47,8 @@ const popupOverlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b
 // Under this much room a box that scrolls is not worth showing as a sliver: it is clamped into
 // the whole free window instead.
 const POPUP_MIN_ROOM = 160;
+// The least gap between a box beside its anchor and the anchor, when the preferred one doesn't fit.
+const POPUP_MIN_GAP = 4;
 
 // placePopup(box, anchor, opts) -> { side, left, top, clipped, fits }
 //   box     the element, already filled and displayed (position: fixed, or absolute inside `container`)
@@ -57,7 +59,11 @@ const POPUP_MIN_ROOM = 160;
 //   opts.margin      distance kept from the window edge (8)
 //   opts.avoid       rects the box must not cover if any side can help (a chart's plot area, its legend,
 //                    the trigger); below/above also step past the ones in their way
+//   opts.keepOut     rects the box never covers while any position can avoid them (a widget fixed to the
+//                    window's edge): a candidate over one is slid clear, or dropped if it can't be
 //   opts.clearFrom   a rect clear-left/clear-right try first (the whole chart, so the box leaves its axis free)
+//   opts.center      a point {x, y} the box centres on across its side instead of the anchor's centre
+//                    (the pointer, when the anchor is a tall column)
 //   opts.align       "center" (on the anchor, the default) or "start" (at its near edge)
 //   opts.stickyAware the free area starts under the page's sticky bars (default true)
 //   opts.container   the positioned ancestor the box sits in (it has no left/top relative to the window)
@@ -75,6 +81,7 @@ function placePopup(box, anchor, opts = {}) {
   const a = popupRect(anchor);
   const avoid = (opts.avoid || []).map(popupRect).filter(Boolean);
   const clearFrom = popupRect(opts.clearFrom);
+  const keep = (opts.keepOut || []).map(popupRect).filter(Boolean);
 
   box.style.maxHeight = "";
   box.classList.remove("clipped");
@@ -86,12 +93,12 @@ function placePopup(box, anchor, opts = {}) {
   const free = { left: margin, right: vw - margin, top: stickyAware ? Math.max(margin, stickyClearance() + 6) : margin, bottom: vh - margin };
   const clampX = x => Math.min(Math.max(x, free.left), Math.max(free.right - w, free.left));
   const clampY = y => Math.min(Math.max(y, free.top), Math.max(free.bottom - h, free.top));
-  const cx = (a.left + a.right) / 2, cy = (a.top + a.bottom) / 2;
+  const cx = opts.center?.x ?? (a.left + a.right) / 2, cy = opts.center?.y ?? (a.top + a.bottom) / 2;
   const xStart = () => clampX(align === "start" ? a.left : cx - w / 2);
   const yStart = () => clampY(align === "start" ? a.top : cy - h / 2);
 
   // Where the box would sit on a side: left/top, the cross axis held inside the free area, the main axis not.
-  const cand = side => {
+  const cand = (side, raw = false) => {
     let left, top;
     if (side === "below" || side === "above") {
       left = xStart();
@@ -102,9 +109,12 @@ function placePopup(box, anchor, opts = {}) {
         top = Math.min(a.top, ...hit.filter(r => r.top < a.bottom).map(r => r.top)) - gapY - h;
       }
     } else if (side === "right") {
+      // The gap shrinks (to POPUP_MIN_GAP) before the box gives up the side.
       left = a.right + gapX; top = yStart();
+      if (left + w > free.right) left = Math.max(a.right + POPUP_MIN_GAP, free.right - w);
     } else if (side === "left") {
       left = a.left - gapX - w; top = yStart();
+      if (left < free.left) left = Math.min(a.left - POPUP_MIN_GAP - w, free.left);
     } else {
       // clear-left / clear-right: past the chart (clearFrom) when the window has room there, else past
       // everything to avoid, else past the anchor.
@@ -117,25 +127,40 @@ function placePopup(box, anchor, opts = {}) {
         left = clearFrom && clearFrom.right + gapX + w <= free.right ? clearFrom.right + gapX : hi + gapX;
       }
     }
-    return { left, top, right: left + w, bottom: top + h };
+    const c = { left, top, right: left + w, bottom: top + h };
+    return raw ? c : slide(c);
+  };
+  // A candidate over a keepOut rect, moved the shortest way (along either axis) that leaves it clear
+  // of them, the anchor and the window's edge; null when no move does.
+  const slide = c => {
+    const hit = keep.find(r => popupOverlap(c, r));
+    if (!hit) return c;
+    const moves = [[hit.left - margin - c.right, 0], [hit.right + margin - c.left, 0],
+      [0, hit.top - margin - c.bottom], [0, hit.bottom + margin - c.top]]
+      .sort((m, n) => Math.abs(m[0] + m[1]) - Math.abs(n[0] + n[1]));
+    for (const [dx, dy] of moves) {
+      const m = { left: c.left + dx, right: c.right + dx, top: c.top + dy, bottom: c.bottom + dy };
+      if (inside(m) && !popupOverlap(m, a) && !keep.some(r => popupOverlap(m, r))) return m;
+    }
+    return null;
   };
   const inside = c => c.left >= free.left - 0.5 && c.right <= free.right + 0.5 && c.top >= free.top - 0.5 && c.bottom <= free.bottom + 0.5;
 
   let pick = null;
   for (const side of sides) {
     const c = cand(side);
-    if (inside(c) && !popupOverlap(c, a) && !avoid.some(r => popupOverlap(c, r))) { pick = { side, c, fits: true }; break; }
+    if (c && inside(c) && !popupOverlap(c, a) && !avoid.some(r => popupOverlap(c, r))) { pick = { side, c, fits: true }; break; }
   }
   if (!pick) for (const side of sides) {
     const c = cand(side);
-    if (inside(c) && !popupOverlap(c, a)) { pick = { side, c, fits: true }; break; }
+    if (c && inside(c) && !popupOverlap(c, a)) { pick = { side, c, fits: true }; break; }
   }
   let clipped = false;
   if (!pick && scrollable) {
     // The roomiest side, if that is more than a sliver: its room becomes the box's max-height.
     let best = null;
     for (const side of sides) {
-      const c = cand(side);
+      const c = cand(side, true);
       let room;
       if (side === "below") room = free.bottom - Math.max(c.top, free.top);
       else if (side === "above") room = Math.min(c.bottom, free.bottom) - free.top;
@@ -146,7 +171,7 @@ function placePopup(box, anchor, opts = {}) {
       box.style.maxHeight = Math.floor(best.room) + "px";
       box.classList.add("clipped");
       w = box.offsetWidth; h = box.offsetHeight;   // a scrollbar can change the width
-      const c = cand(best.side);
+      const c = cand(best.side, true);
       if (best.side === "below") c.top = Math.max(c.top, free.top);
       else if (best.side === "above") c.top = Math.max(free.top, c.bottom - h);
       else c.top = free.top;
@@ -155,17 +180,21 @@ function placePopup(box, anchor, opts = {}) {
     }
   }
   if (!pick) {
-    // Nothing fits whole and nothing may scroll: held inside the window, on the first side that
-    // leaves the anchor uncovered, and covering `avoid` if it has to.
+    // Nothing fits whole and nothing may scroll (or the window is too small): held inside the window,
+    // on the first side that leaves the anchor uncovered and off keepOut, covering `avoid` if it has to;
+    // else the side that covers the least of the anchor.
+    let least = null;
     for (const side of sides) {
-      const c = cand(side), left = clampX(c.left), top = clampY(c.top);
+      const c = cand(side, true), left = clampX(c.left), top = clampY(c.top);
       const r = { left, top, right: left + w, bottom: top + h };
-      if (!popupOverlap(r, a)) { pick = { side, c: r, fits: false }; break; }
+      const hit = popupOverlap(r, a);
+      const area = hit ? (Math.min(r.right, a.right) - Math.max(r.left, a.left) || 1) * (Math.min(r.bottom, a.bottom) - Math.max(r.top, a.top) || 1) : 0;
+      const over = keep.some(k => popupOverlap(r, k));
+      if (!hit && !over) { pick = { side, c: r, fits: false }; break; }
+      const score = area + (over ? 1e6 : 0);
+      if (!least || score < least.score) least = { score, side, c: r };
     }
-    if (!pick) {
-      const c = cand(sides[0]), left = clampX(c.left), top = clampY(c.top);
-      pick = { side: sides[0], c: { left, top }, fits: false };
-    }
+    if (!pick) pick = { side: least.side, c: least.c, fits: false };
   }
 
   let { left, top } = pick.c;
