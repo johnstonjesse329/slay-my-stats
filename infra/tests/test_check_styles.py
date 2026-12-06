@@ -80,6 +80,38 @@ class T(unittest.TestCase):
         self.assertTrue(found[0].startswith("x.js:1: "), found)
         self.assertTrue(found[1].startswith("x.js:3: "), found)
 
+    def test_popup_sizing_selectors(self):
+        self.assertTrue(cs.targets_popup_root(".floor-tip"))
+        self.assertTrue(cs.targets_popup_root(".floor-tip.docked"))
+        self.assertTrue(cs.targets_popup_root(".floor-tip:not(.docked):has(.ft-party-player, .ft-party-overall)"))
+        self.assertTrue(cs.targets_popup_root(".run-boon-wrap .relic-tooltip-wrap"))
+        self.assertTrue(cs.targets_popup_root(".a, .chart-tooltip.chart-tooltip-rich"))
+        self.assertFalse(cs.targets_popup_root(".floor-tip table"))
+        self.assertFalse(cs.targets_popup_root(".floor-tip > .ft-row"))
+        self.assertFalse(cs.targets_popup_root(".card:has(.floor-tip)"))
+        self.assertFalse(cs.targets_popup_root(".floor-tip::before"))
+        self.assertFalse(cs.targets_popup_root(".floor-tip-note"))
+
+    def test_popup_sizing_block(self):
+        css = """.floor-tip { max-width: 90vw; color: red; }
+.floor-tip.docked { overflow: auto; height: auto; max-height: auto; }
+.floor-tip.clipped { overflow-y: hidden; max-width: none }
+.floor-tip table { max-width: 10px; overflow: hidden; }
+.floor-tip::before { height: 12px; }
+@media (max-width: 640px) { .node-tooltip:has(.x) { max-height: 88vh } }
+/* popup-sizing:start */
+.floor-tip { max-width: 90vw; }
+@media (max-width: 640px) { .node-tooltip { max-height: 88vh } }
+/* popup-sizing:end */
+.floor-tip { max-height: 5px; }
+"""
+        found = scan(css)
+        lines = [f.split(": ")[0] for f in found]
+        # outside the block: max-width, overflow (height/max-height: auto is fine), the variant's
+        # overflow-y and max-width, the :has rule in the media query, the last rule
+        self.assertEqual(lines, ["x.css:1", "x.css:2", "x.css:3", "x.css:3", "x.css:6", "x.css:11"], found)
+        self.assertIn("popup-sizing", found[0])
+
     def test_tree_passes(self):
         self.assertEqual(cs.main(), 0)
 
