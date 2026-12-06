@@ -169,6 +169,18 @@ class Stack(unittest.TestCase):
                      'grant_read_write(benchmark_fn, "cache/pick-screens.json.gz")'):
             self.assertIn(text, self.source)
 
+    def test_both_bundles_carry_the_card_table(self):
+        """The benchmark (ingest bundle) cuts the reward screens with it and the trainer reads it; the
+        benchmark's bundle once had none, so no screens were saved and no model was published."""
+        from slay_my_stats import slay_my_stats_stack as stack
+        if not (stack.POWER_DATA.exists() and stack.CARD_DATA.exists()):
+            self.skipTest("needs the local game data")
+        for bundler in (stack._CopyIngestSources, stack._CopyPickSources):
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertTrue(bundler().try_bundle(tmp))
+                cards = json.loads((Path(tmp) / "pick_cards.json").read_text(encoding="utf-8"))["cards"]
+                self.assertGreater(len(cards), 100, bundler.__name__)
+
     def test_layer_requirements_are_pinned(self):
         from slay_my_stats import slay_my_stats_stack as stack
         self.assertTrue(all("==" in r for r in stack.PICK_LAYER_REQUIREMENTS))
