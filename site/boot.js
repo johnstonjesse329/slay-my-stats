@@ -424,22 +424,24 @@
     const input = el("input", { type: "search", className: "finder-input", placeholder: "Search players",
                                autocomplete: "off", spellcheck: false });
     input.setAttribute("aria-label", "Search players");
-    // One choice: who's active (Recent) or who's best (most A10 wins, most Dread wins), kept in the
-    // address (?sort=dread). Sorting, not filtering: everyone stays on the page.
+    // One choice: who's active (Recent) or who's best (most A10 wins, most Dread wins, most OP runs),
+    // kept in the address (?sort=dread). Sorting, not filtering: everyone stays on the page.
+    // OP runs is offered only when the OP counts loaded.
     const query = new URLSearchParams(location.search);
-    const SORTS = { recent: "Recent", a10: "A10 wins", dread: "Dread wins" };
+    const SORTS = { recent: "Recent", a10: "A10 wins", dread: "Dread wins", ...(opCounts ? { op: "OP runs" } : {}) };
     let sortBy = SORTS[query.get("sort")] ? query.get("sort") : "recent";
     // Pages of ROSTER_PAGE cards, the page kept in the address (?page=2); a new search or sort goes back to the first.
     let page = Math.max(0, (parseInt(query.get("page"), 10) || 1) - 1);
     const sortSeg = segmented(Object.entries(SORTS).map(([v, label]) => [v, [label]]), sortBy,
                               v => { sortBy = v; page = 0; render(); });
     sortSeg.group.setAttribute("aria-label", "Sort");
-    // Ties: A10 wins go to more Dread wins, Dread wins to more A10 wins, then the newest run.
+    // Ties: A10 wins go to more Dread wins, Dread wins and OP runs to more A10 wins, then the newest run.
     // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
     const order = {
       recent: (a, b) => b.newest - a.newest,
       a10: (a, b) => b.a10 - a.a10 || b.dreadWins - a.dreadWins || b.newest - a.newest,
       dread: (a, b) => b.dreadWins - a.dreadWins || b.a10 - a.a10 || b.newest - a.newest,
+      op: (a, b) => b.op - a.op || b.a10 - a.a10 || b.newest - a.newest,
     };
     const grid = el("div", { className: "roster-grid" });
     const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
