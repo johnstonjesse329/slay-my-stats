@@ -44,21 +44,8 @@ function getFloatingTooltipEl(anchor = null) {
   return floatingTooltipEl;
 }
 
-// Clamps a tooltip element's top-left corner so it stays fully inside the
-// viewport. Call after setting innerHTML (and after resetting left/top to
-// 0) so el.offsetWidth/offsetHeight reflect the current content. The
-// viewport is clientWidth/Height, not innerWidth/Height: those include the
-// page's scrollbar, which pushed a tooltip near the right edge under it and
-// squeezed it narrower.
-function clampTooltipPosition(el, rawLeft, rawTop, margin = 8) {
-  const { vw, vh } = viewportSize();
-  return {
-    left: clampAxis(rawLeft, el.offsetWidth,  vw, margin),
-    top:  clampAxis(rawTop,  el.offsetHeight, vh, margin),
-  };
-}
-
-// viewportSize and clampAxis live in js/popup-place.js.
+// Every box this file shows is placed by placePopup (js/popup-place.js): inside the window, below
+// the sticky bars, off what it describes. viewportSize and clampAxis live there too.
 
 // How the shared box is hidden. The three rules below are WCAG 1.4.13 (content
 // on hover or focus), which is what Tippy.js and Floating UI implement too:
@@ -84,6 +71,7 @@ function hideSharedTooltip() {
   if (tipTrigger?.classList.contains("party-support-example")) floatingTooltipEl?.replaceChildren();
   tipTrigger = null;
   if (!floatingTooltipEl) return;
+  unwatchPopup(floatingTooltipEl);
   floatingTooltipEl.style.opacity = 0;
   floatingTooltipEl.classList.remove("chart-tooltip-rich", "tip-live");
 }
@@ -122,20 +110,24 @@ function chartTooltipHandler({ chart, tooltip }) {
       return `<div class="chart-tooltip-row">${swatch}<span class="chart-tooltip-lines">${text}</span></div>`;
     }).join("");
 
-  // Measure at the origin first so offsetWidth/offsetHeight reflect this
-  // frame's content, then clamp the real position to the viewport.
-  el.style.left = "0px";
-  el.style.top = "0px";
+  unwatchPopup(el);
   el.style.opacity = tooltip.opacity;
 
+  // Beside the point(s) the readout is about, never over them: the caret and every active
+  // data point make up the area it keeps clear of.
   const canvasRect = chart.canvas.getBoundingClientRect();
-  const { left, top } = clampTooltipPosition(
-    el,
-    canvasRect.left + tooltip.caretX + 12,
-    canvasRect.top + tooltip.caretY - el.offsetHeight / 2,
-  );
-  el.style.left = `${left}px`;
-  el.style.top  = `${top}px`;
+  let l = tooltip.caretX, r = tooltip.caretX, t = tooltip.caretY, b = tooltip.caretY;
+  for (const dp of tooltip.dataPoints || []) {
+    const e = dp.element;
+    const p = e && (e.tooltipPosition ? e.tooltipPosition(true) : e);
+    if (!p || !isFinite(p.x) || !isFinite(p.y)) continue;
+    l = Math.min(l, p.x); r = Math.max(r, p.x); t = Math.min(t, p.y); b = Math.max(b, p.y);
+  }
+  const pad = 4;
+  placePopup(el, {
+    left: canvasRect.left + l - pad, right: canvasRect.left + r + pad,
+    top: canvasRect.top + t - pad, bottom: canvasRect.top + b + pad,
+  }, { sides: ["right", "left", "above", "below"], gap: 12 });
 }
 
 Chart.defaults.plugins.tooltip.enabled = false;
@@ -169,10 +161,9 @@ function showTableTooltip(target, clientX = null, clientY = null) {
   tipTrigger = target;
   el.classList.remove("chart-tooltip-rich", "tip-passive");
   el.classList.add("tip-live");
+  unwatchPopup(el);
   if (template) el.replaceChildren(template.content.cloneNode(true));
   else el.innerHTML = text.split("\n").map(line => `<div>${line}</div>`).join("");
-  el.style.left = "0px";
-  el.style.top = "0px";
   el.style.opacity = 1;
 
   const rect = target.getBoundingClientRect();
@@ -181,20 +172,12 @@ function showTableTooltip(target, clientX = null, clientY = null) {
   // would pop the tooltip in the middle of the chart instead of under the
   // text being hovered. Without pointer coords (keyboard focus) fall back to
   // centering under the element.
-  let left, top;
   if (!template && clientX != null && clientY != null) {
-    const pos = clampTooltipPosition(el, clientX + 14, clientY + 16);
-    left = pos.left; top = pos.top;
+    // Below and to the right of the pointer; above it when the window ends below.
+    placePopup(el, { x: clientX + 14, y: clientY }, { sides: ["below", "above", "right", "left"], gap: { x: 6, y: 16 }, align: "start" });
   } else {
-    const pos = clampTooltipPosition(
-      el,
-      rect.left + rect.width / 2 - el.offsetWidth / 2,
-      rect.bottom + 6,
-    );
-    left = pos.left; top = pos.top;
+    placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, avoid: [rect] });
   }
-  el.style.left = `${left}px`;
-  el.style.top  = `${top}px`;
 }
 function hideTableTooltip() {
   scheduleTipHide();
@@ -244,23 +227,15 @@ function showFloatingHtmlTooltip(target, html, passive = false) {
   el.classList.toggle("tip-passive", passive);
   el.innerHTML = html;
   loadDeferredImages(el);
-  el.style.left = "0px";
-  el.style.top = "0px";
   el.style.opacity = 1;
 
   const rect = target.getBoundingClientRect();
-  const place = () => {
-    const { left, top } = clampTooltipPosition(el, rect.left, rect.bottom + 6);
-    el.style.left = `${left}px`;
-    el.style.top  = `${top}px`;
-  };
+  const place = () => placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, align: "start", avoid: [rect] });
   place();
   // A card face's art only starts loading now (loadDeferredImages), so the box
-  // grows after it's placed; place it again once each image is in, or one near
-  // the bottom of the window runs off it.
-  el.querySelectorAll("img").forEach(img => {
-    if (!img.complete) img.addEventListener("load", () => { if (el.contains(img)) place(); }, { once: true });
-  });
+  // grows after it's placed; watchPopup places it again, or one near the bottom
+  // of the window runs off it.
+  watchPopup(el, place);
 }
 function hideFloatingHtmlTooltip() {
   scheduleTipHide();
