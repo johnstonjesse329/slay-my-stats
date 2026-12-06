@@ -174,10 +174,13 @@ function showTableTooltip(target, clientX = null, clientY = null) {
   // centering under the element.
   if (!template && clientX != null && clientY != null) {
     // Below and to the right of the pointer; above it when the window ends below.
-    placePopup(el, { x: clientX + 14, y: clientY }, { sides: ["below", "above", "right", "left"], gap: { x: 6, y: 16 }, align: "start" });
+    placePopup(el, { x: clientX + 14, y: clientY }, { sides: ["below", "above", "right", "left"], gap: { x: 6, y: 16 }, align: "start", scrollable: true });
   } else {
-    placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, avoid: [rect] });
+    placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, avoid: [rect], scrollable: true });
   }
+  // scrollable: a list too long for the window (a run's 30 loaded mods on a phone) keeps to the room beside
+  // its trigger and scrolls. Clamped whole into the window it covered the trigger, and the tap that opened
+  // it then closed it: the press's mouse events left the trigger for the box now under the finger.
 }
 function hideTableTooltip() {
   scheduleTipHide();
@@ -188,7 +191,8 @@ document.addEventListener("mouseover", e => {
 });
 document.addEventListener("mouseout", e => {
   const target = e.target.closest("[data-tip]");
-  if (target && !target.contains(e.relatedTarget)) hideTableTooltip();
+  // Moving onto the box itself is not leaving: it is read (and scrolled) there.
+  if (target && !target.contains(e.relatedTarget) && !floatingTooltipEl?.contains(e.relatedTarget)) hideTableTooltip();
 });
 // Keyboard parity: hover-only data-tip content is invisible to keyboard users.
 // When a data-tip-bearing control gains focus (e.g. the tabindexed Personal
