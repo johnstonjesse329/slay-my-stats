@@ -59,7 +59,7 @@ panel's X or Escape.
 - **Resolve / Reopen** tracks review. Only the owner (`ownerSteamId`) can do this, and Backlog too; other
   reviewers don't see the buttons and the Lambda answers 403.
   Resolving picks an **outcome**: *Done* needs a close note about what changed (a commit is
-  optional and links to GitHub), *Declined* needs a close note saying why, *Duplicate* needs the id of the
+  optional and links to GitHub; Kudos closes as Done with neither), *Declined* needs a close note saying why, *Duplicate* needs the id of the
   other note. The note records who resolved it, when, the outcome, the close note and
   the commit, and the Lambda refuses a resolve missing what its outcome needs. Resolved
   notes leave the Open list and show under Resolved with their outcome. Reopening keeps

@@ -466,6 +466,12 @@ class FeedbackTest(unittest.TestCase):
         _, note = self.resolve(self.put(1), resolved=True, outcome='done', close_note='x', resolved_in=url)
         self.assertEqual(note['resolved_in'], url.lower().replace('johnstonjesse329', 'johnstonjesse329'))
 
+    def test_kudos_closes_as_done_without_a_note(self):
+        status, note = self.resolve(self.put(1, category='kudos'), resolved=True, outcome='done')
+        self.assertEqual((status, note['resolved'], note['outcome'], note['close_note']), (200, True, 'done', ''))
+        status, _ = self.resolve(self.put(2, category='bug'), resolved=True, outcome='done')
+        self.assertEqual(status, 400)
+
     def test_a_refused_resolve_says_what_is_missing(self):
         nid = self.put(1)
         cases = [
