@@ -187,6 +187,52 @@ class PartyDamage(unittest.TestCase):
         self.assertEqual([r.get("damageBySlot") for r in rows], [[11, 7, 0], None, None])
 
 
+    def _last_fight(self, tail):
+        """A closed first fight, then a second whose log ends with `tail`."""
+        enc = "ENCOUNTER.TEST_SUBJECT"
+        fights = [
+            [("fight0", {"enc": enc, "damageSlots": 2}), ("turn0", {}),
+             ("hp", {"c": "enemy", "enemy": True, "d": -20}),
+             ("hit", {"by": "P", "t": "enemy", "sourceSlot": 0, "enemy": True, "unb": 12}),
+             ("hit", {"by": "P", "t": "enemy", "sourceSlot": 1, "enemy": True, "unb": 8}),
+             ("fight1", {})],
+            [("fight0", {"enc": enc, "damageSlots": 2}), ("turn0", {}),
+             ("hp", {"c": "enemy", "enemy": True, "d": -60}),
+             ("hit", {"by": "P", "t": "enemy", "sourceSlot": 0, "enemy": True, "unb": 30}),
+             ("hit", {"by": "P", "t": "enemy", "sourceSlot": 1, "enemy": True, "unb": 20}),
+             ("hit", {"by": "Osty", "t": "enemy", "enemy": True, "unb": 10}), *tail],
+        ]
+        events = [{"k": k, "a": a, "t": 1, "f": i} for i, f in enumerate(fights) for k, a in f]
+        nodes = [{"floor": floor, "turns": 1, "fight": enc} for floor in (1, 2)]
+        return measured.measured(handler.clean_event_log({"v": 3, "log": events}), nodes)
+
+    def test_a_fight_the_whole_party_died_in_publishes_its_split(self):
+        rows = self._last_fight([
+            ("hp", {"c": "P", "targetSlot": 1, "d": -5, "hp": 0}), ("die", {"c": "P", "stop": False}),
+            ("hp", {"c": "P", "targetSlot": 0, "d": -9, "hp": 0}), ("die", {"c": "P", "stop": False}),
+        ])
+        self.assertEqual(rows[0]["damageBySlot"], [12, 8])
+        # Pet damage with no owner slot is nobody's; the split stays under `removed`.
+        self.assertEqual(rows[1]["damageBySlot"], [30, 20])
+        self.assertLessEqual(sum(rows[1]["damageBySlot"]), rows[1]["removed"])
+
+    def test_a_fight_cut_off_with_a_player_alive_has_no_split(self):
+        rows = self._last_fight([
+            ("hp", {"c": "P", "targetSlot": 1, "d": -5, "hp": 0}), ("die", {"c": "P", "stop": False}),
+            ("hp", {"c": "P", "targetSlot": 0, "d": -9, "hp": 4}),
+        ])
+        self.assertEqual(rows[0]["damageBySlot"], [12, 8])
+        self.assertNotIn("damageBySlot", rows[1])
+
+    def test_a_revived_player_means_the_party_did_not_fall(self):
+        rows = self._last_fight([
+            ("hp", {"c": "P", "targetSlot": 1, "d": -5, "hp": 0}), ("die", {"c": "P", "stop": False}),
+            ("hp", {"c": "P", "targetSlot": 0, "d": -9, "hp": 0}), ("die", {"c": "P", "stop": False}),
+            ("hp", {"c": "P", "targetSlot": 0, "d": 20, "hp": 20}),
+        ])
+        self.assertNotIn("damageBySlot", rows[1])
+
+
 class Overkill(unittest.TestCase):
     """Overkill is a fun number: carried on the floor row, never added to any damage figure."""
 
