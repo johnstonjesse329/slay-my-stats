@@ -97,6 +97,13 @@ from the type scale in `dashboard.css` `:root`:
   the window is too small, stay off what it describes and not be clipped. Run it
   after touching a pop-up, its placement code or its CSS; `-v` lists passes,
   `--shots DIR` saves a picture of each failure.
+- A new floating box (anything positioned next to a trigger) is placed with `placePopup(box,
+  anchor, opts)` from `js/popup-place.js`, never with its own clamp maths: it picks a side, keeps
+  the box inside the window and below the sticky bars, off the anchor and `avoid` rects, and
+  stamps `box.dataset.placed`. Hover, focus, dismissal and content stay with the caller; use
+  `watchPopup` when the box can grow after it opens (late images). Give the box a line in
+  `INVENTORY` in `tools/check_popups.py` (`helper`, or `exception: <reason>`): the check fails
+  for a helper box shown without the stamp and for a floating box it finds that is not listed.
 - One of a few choices side by side (a mode switch, a sort): reuse the segmented
   control, `.roster-seg` with `.roster-seg-btn` buttons (`site/players.css`).
 - Tabs, pagers, "show more" and small toggles are pills: `class="pill"` (add

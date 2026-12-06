@@ -49,7 +49,7 @@ Where to start in the code:
 | Feedback inbox, voting | `site/feedback.js`, `infra/lambda/ingest/feedback.py`, `infra/tests/test_feedback.py` |
 | Profile loading, routes | `site/boot.js`, `tools/test_profile_filters.py` |
 | Run Detail, multiplayer views | `js/run-detail.js`, `js/data.js`, `tools/test_chart_roster.py` |
-| Cards, relics, tooltips | `js/item-tips.js`, `js/tooltip.js`, `js/card-face.js`, `dashboard.css` |
+| Cards, relics, tooltips | `js/item-tips.js`, `js/tooltip.js`, `js/popup-place.js`, `js/card-face.js`, `dashboard.css` |
 | Dashboard markup, bundles | `run.py`, `build_site.py`, `dashboard.css` |
 | Uploads, measured combat | `infra/lambda/ingest/handler.py`, `measured.py`, `infra/tests/test_ingest.py` |
 
