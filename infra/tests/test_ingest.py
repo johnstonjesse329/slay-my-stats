@@ -611,16 +611,18 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         base = {"kind": "card", "floor": 1, "options": ["CARD.A"]}
         plain, = self.helped([base])
         self.assertNotIn("rules", plain)  # no field: parses as before
-        for rules in ("advice.0a1b2c3d4e.json", "built-in:7"):
+        for rules in ("advice.0a1b2c3d4e.json", "built-in.7"):
             entry, = self.helped([dict(base, rules=rules)])
             self.assertEqual(entry, dict(plain, rules=rules))
+        entry, = self.helped([dict(base, rules="built-in:7 <b>")])
+        self.assertEqual(entry["rules"], "built-in.7..b.")  # the upload check only takes A-Za-z0-9_.-
         entry, = self.helped([dict(base, rules="x" * 500)])
         self.assertEqual(entry["rules"], "x" * handler.run.MAX_HELP_RULES)
         for rules in (7, True, None, ["a"], {"a": 1}, ""):
             entry, = self.helped([dict(base, rules=rules)])
             self.assertEqual(entry, plain, rules)
         mapped, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2]], "rules": "built-in:1"}])
-        self.assertEqual(mapped["rules"], "built-in:1")
+        self.assertEqual(mapped["rules"], "built-in.1")
 
     def test_help_each_kind_is_parsed(self):
         got = self.helped([
@@ -1529,6 +1531,41 @@ class HoldTests(Uploads, unittest.TestCase):
                                   self.run_with(1700000002, cards=["CARD." + "X" * 200])))
         self.assertEqual((res["rejected"], res.get("held")), (2, None))
 
+    def test_a_built_in_advice_label_is_accepted_and_stored_with_a_dot(self):
+        mod = {"help": [{"kind": "card", "floor": 1, "options": ["CARD.A"], "rules": "built-in:123"}]}
+        res = self.ingest(body_of(minimal_run(1700000001, slay_my_stats_mod=mod)))
+        self.assertEqual((res["added"], res["rejected"]), (1, 0))
+        self.assertNotIn("rejectedWhy", res)
+        self.assertEqual(self.store.runs()[0]["help"][0]["rules"], "built-in.123")
+
+    def test_a_rejected_run_says_where_but_never_what(self):
+        secret = "bad value<script>"
+        bad = minimal_run(1700000001)
+        bad["players"][0]["character"] = secret  # a character check_safe refuses
+        res = self.ingest(body_of(bad, minimal_run(1700000002)))
+        self.assertEqual((res["added"], res["rejected"]), (1, 1))
+        self.assertEqual(len(res["rejectedWhy"]), 1)
+        self.assertNotIn("script", json.dumps(res))
+        self.assertRegex(res["rejectedWhy"][0], r"^[A-Za-z0-9_.\[\]\-?]{1,80}$")
+
+    def test_unsafe_path_names_the_first_refused_part(self):
+        self.assertIsNone(handler.unsafe_path({"a": [1, "ok"], "b": None}))
+        self.assertEqual(handler.unsafe_path({"help": [{"rules": "built-in:1"}]}), "help[].rules")
+        self.assertEqual(handler.unsafe_path({"a": {"b c": 1}}), "a.b?c")
+        self.assertEqual(handler.unsafe_path({"a": 1, "b": ["x", ["y z"]]}), "b[][]")
+        self.assertLessEqual(len(handler.unsafe_path({"k" * 200: 1})), 80)
+
+    def test_rejected_why_is_distinct_sorted_and_capped_at_five(self):
+        runs = []
+        for i in range(14):
+            r = minimal_run(1700000000 + i)
+            r["players"][0]["character"] = "bad value"
+            runs.append(r)
+        with patch.object(handler, "unsafe_path", side_effect=[f"k{i % 7}" for i in range(14)]):
+            res = self.ingest(body_of(*runs))
+        self.assertEqual(res["rejected"], 14)
+        self.assertEqual(res["rejectedWhy"], ["k0", "k1", "k2", "k3", "k4"])
+
     def test_known_ids_cover_the_game_data(self):
         import build_known_ids
         ids = build_known_ids.build(
@@ -1837,6 +1874,28 @@ class DigestTests(Uploads, unittest.TestCase):
             raise RuntimeError("no table")
         handler.record_adoption({"day": "2026-11-16"}, NOW, "adoption", boom, boom)  # no raise
 
+    def _bad_run(self, ts):
+        r = minimal_run(ts)
+        r["players"][0]["character"] = "bad value"
+        return r
+
+    def test_rejected_runs_are_counted_and_explained(self):
+        self.ingest(body_of(minimal_run(1700000000), self._bad_run(1700000100), self._bad_run(1700000200)))
+        data = {}
+        _, body = handler.build_digest(self.store, NOW + 3600, data=data)
+        self.assertIn("1 new run(s) from 1 upload(s), via ? - new player, 2 rejected", body)
+        self.assertIn("Rejected because of: char", body)
+        self.assertEqual(data["players"][0]["rejected"], 2)
+        self.assertEqual((data["rejected_unnamed"], data["rejected_why"]), (0, ["char"]))
+
+    def test_rejected_runs_from_someone_with_no_profile_still_show(self):
+        self.ingest(body_of(self._bad_run(1700000100)))
+        data = {}
+        subject, body = handler.build_digest(self.store, NOW + 3600, data=data)
+        self.assertEqual(subject, "Slay My Stats: 0 new run(s) from 0 player(s) yesterday")
+        self.assertIn("Players with no profile yet: 1 run(s) rejected", body)
+        self.assertEqual(data["rejected_unnamed"], 1)
+
     def test_uploads_older_than_a_day_are_left_out(self):
         self.ingest(body_of(minimal_run(1700000000)))
         subject, _ = handler.build_digest(self.store, NOW + 2 * 86400)
@@ -1870,6 +1929,29 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         self.assertNotIn("<script>", html)
         self.assertIn("&lt;script&gt;", html)
         self.assertIn("Runs", html)  # the detail tab, by its name
+
+    def test_rejected_runs_get_a_column_a_tile_and_a_line(self):
+        bad = minimal_run(1700000100)
+        bad["players"][0]["character"] = "bad value"
+        self.ingest(body_of(minimal_run(1700000000), bad))
+        data = {}
+        handler.build_digest(self.store, NOW + 3600, data=data)
+        html = digest_html.render(data, [], None, "slay.test")
+        self.assertIn(">Rejected<", html)
+        self.assertIn("Runs rejected", html)
+        self.assertIn("Rejected because of: char", html)
+        quiet = dict(data, players=[], rejected_why=[], rejected_unnamed=0)
+        self.assertNotIn("Rejected because of", digest_html.render(quiet, [], None, "slay.test"))
+
+    def test_only_rejections_still_render_the_uploads(self):
+        bad = minimal_run(1700000100)
+        bad["players"][0]["character"] = "bad value"
+        self.ingest(body_of(bad))
+        data = {}
+        handler.build_digest(self.store, NOW + 3600, data=data)
+        html = digest_html.render(data, [], None, "slay.test")
+        self.assertIn("Players with no profile yet: 1 run(s) rejected.", html)
+        self.assertNotIn("No uploads yesterday", html)
 
     def test_the_newer_builds_get_a_table(self):
         self.ingest(body_of(minimal_run(1700000000, build_id="v0.115.0")))
