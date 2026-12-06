@@ -85,6 +85,25 @@ from the type scale in `dashboard.css` `:root`:
   pre-commit hook runs it when any of those are in a commit. A real exception (a
   glyph, a count inside a badge, the hero headline) goes in its `ALLOW` list with
   the reason; "looked better smaller" is not one.
+- Pop-up boxes (the floor box, tooltips, pop-overs, dropdowns) get their size limits
+  (`max-height`, `height`, `max-width`, `overflow*`) in one place: between
+  `/* popup-sizing:start */` and `/* popup-sizing:end */` in the stylesheet. A second
+  rule on the same box once beat the shared placement and cut it off with scrollbars
+  while the window had room. `python tools/check_styles.py` fails on such a rule
+  anywhere else; a new pop-up root class goes in its `POPUP_ROOTS`. The result is
+  checked in a browser by `python tools/check_popups.py` (starts its own local
+  preview from `dist/`, so build first): every pop-up on a solo and a multiplayer
+  run, at 1600x790, 1920x1080 and 1280x720, must be on screen, scroll only when
+  the window is too small, stay off what it describes and not be clipped. Run it
+  after touching a pop-up, its placement code or its CSS; `-v` lists passes,
+  `--shots DIR` saves a picture of each failure.
+- A new floating box (anything positioned next to a trigger) is placed with `placePopup(box,
+  anchor, opts)` from `js/popup-place.js`, never with its own clamp maths: it picks a side, keeps
+  the box inside the window and below the sticky bars, off the anchor and `avoid` rects, and
+  stamps `box.dataset.placed`. Hover, focus, dismissal and content stay with the caller; use
+  `watchPopup` when the box can grow after it opens (late images). Give the box a line in
+  `INVENTORY` in `tools/check_popups.py` (`helper`, or `exception: <reason>`): the check fails
+  for a helper box shown without the stamp and for a floating box it finds that is not listed.
 - One of a few choices side by side (a mode switch, a sort): reuse the segmented
   control, `.roster-seg` with `.roster-seg-btn` buttons (`site/players.css`).
 - Tabs, pagers, "show more" and small toggles are pills: `class="pill"` (add

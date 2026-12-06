@@ -2,7 +2,9 @@
 Keeps the site on its type scale: fails (exit 1) when
   - a font-size outside a phone/narrow block is not one of the tokens
     var(--fs-xs|sm|md|lg|xl) (dashboard.css :root), or
-  - any font-size, phone blocks included, is below --fs-xs (14px), the floor.
+  - any font-size, phone blocks included, is below --fs-xs (14px), the floor, or
+  - a pop-up box (POPUP_ROOTS) sets its own size limit (max-height, height,
+    max-width, overflow) outside a popup-sizing block, see below.
 
     python tools/check_styles.py
 
@@ -17,6 +19,17 @@ or less (or the height at 600px or less, the landscape-phone case), or any
 @container (max-width: ...) query. Inside one, a raw size is fine as long as
 it is at least the floor; em/% sizes there must be 1em or more, since the
 check can't tell what they resolve to.
+
+Pop-up sizing: a pop-up box's size limits are decided in ONE place, because a
+second rule on the same box (a max-height or overflow of its own) once beat the
+shared placement in js/ and cut the box off with scrollbars while the window had
+room. So any max-height, height (other than auto), max-width, overflow,
+overflow-x or overflow-y declared on a selector whose last compound targets a
+POPUP_ROOTS class -- the root itself or a variant of it (.floor-tip.docked,
+.floor-tip:has(...)), not a descendant (.floor-tip table) -- is an error unless
+it sits between the comments
+    /* popup-sizing:start */ ... /* popup-sizing:end */
+in the stylesheet. Browser check for the result: tools/check_popups.py.
 
 A real exception goes in ALLOW below with the reason beside it. Keep it short:
 an entry is for something that is not body text (a glyph, a count inside a
@@ -47,6 +60,24 @@ ALLOW = [
     ("site/feedback.js", "#close{display:flex", "close (x) glyph in the 30px round button"),
     ("site/feedback.js", "#launcher:not(.sent){width:44px", "pencil glyph of the icon-only phone launcher"),
 ]
+
+# The root element class of every pop-up box (a box that floats over the page and is placed or
+# sized by hand). ADD NEW POP-UP ROOTS HERE, so their size limits are held to the popup-sizing
+# block rule; tools/check_popups.py should get a case for the new kind too.
+POPUP_ROOTS = {
+    "floor-tip",             # the run page's floor box (js/run-detail.js showFloorTip)
+    "chart-tooltip",         # shared chart / table-cell / rich card+relic tip (js/tooltip.js)
+    "node-tooltip",          # map node tooltip
+    "card-tooltip-wrap",     # hover card tooltip on a card tile
+    "relic-tooltip-wrap",    # hover relic tooltip
+    "card-pop",              # enlarged card beside a hovered card (js/item-tips.js)
+    "event-art-preview",     # the Events page's uncropped illustration (js/events-page.js)
+    "pb-pop",                # personal-best pop-over (js/render-helpers.js)
+    "filter-dropdown-panel", # filter bar dropdown
+    "seeds-dropdown",        # seed search suggestions
+}
+POPUP_PROPS = {"max-height", "height", "max-width", "overflow", "overflow-x", "overflow-y"}
+POPUP_BLOCK_RE = re.compile(r"/\*\s*popup-sizing:start\s*\*/.*?/\*\s*popup-sizing:end\s*\*/", re.S)
 
 TOKEN_RE = re.compile(r"^var\(--fs-([a-z]+)\)$")
 NUM_RE = re.compile(r"^(\d*\.?\d+)(px|rem|em|%)$")
@@ -112,9 +143,49 @@ def _blank_comments(text):
     return re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
 
 
+def _split_top(text, seps):
+    """Split text at the separator characters that are not inside (...) or [...]."""
+    parts, depth, cur = [], 0, ""
+    for ch in text:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        if depth == 0 and ch in seps:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return parts + [cur]
+
+
+def targets_popup_root(selector):
+    """True when any comma branch of the selector ends in a compound that carries a POPUP_ROOTS
+    class (a root or a variant of it, not a descendant of one)."""
+    for branch in _split_top(selector, ","):
+        compounds = [c for c in _split_top(branch, " >+~\t\n") if c]
+        if not compounds:
+            continue
+        subject = re.sub(r"\([^()]*(?:\([^()]*\)[^()]*)*\)|\[[^\]]*\]", "", compounds[-1])
+        if "::" in subject:
+            continue  # ::before/::after is a strip or glyph of the box, not the box
+        if any(re.search(r"\.%s(?![\w-])" % re.escape(r), subject) for r in POPUP_ROOTS):
+            return True
+    return False
+
+
+def popup_sizing_problem(selector, prop, value):
+    """Why this declaration must live in a popup-sizing block, or None."""
+    if prop not in POPUP_PROPS or value.strip().removesuffix("!important").strip() == "auto" and prop in ("height", "max-height"):
+        return None
+    return f"{prop} on a pop-up box outside a popup-sizing block" if targets_popup_root(selector) else None
+
+
 def scan_css(path):
     rel = path.relative_to(ROOT).as_posix()
-    text = _blank_comments(path.read_text(encoding="utf-8"))
+    raw = path.read_text(encoding="utf-8")
+    text = _blank_comments(raw)
+    blocks = [m.span() for m in POPUP_BLOCK_RE.finditer(raw)]
     problems = []
     stack = []  # (prelude, narrow)
     start = 0   # where the current prelude or declaration began
@@ -139,6 +210,13 @@ def scan_css(path):
                 if why and not _allowed(rel, selector):
                     line = text.count("\n", 0, start + len(decl) - len(decl.lstrip())) + 1
                     problems.append(f"{rel}:{line}: {selector} {{ font-size: {value} }} -- {why}")
+            pm = re.match(r"\s*([a-z-]+)\s*:\s*(.+?)\s*$", decl, flags=re.S)
+            if pm and stack and not any(a <= i < b for a, b in blocks):
+                why = popup_sizing_problem(selector, pm.group(1), pm.group(2))
+                if why:
+                    line = text.count("\n", 0, start + len(decl) - len(decl.lstrip())) + 1
+                    problems.append(f"{rel}:{line}: {selector} {{ {pm.group(1)}: {pm.group(2)} }} -- {why}"
+                                    " (move it into /* popup-sizing:start */ ... /* popup-sizing:end */)")
             if ch == "}" and stack:
                 stack.pop()
             start = i + 1
@@ -169,11 +247,11 @@ def main():
         if path.exists():
             problems += scan_inline(path)
     if problems:
-        print("check_styles: font sizes off the type scale (see AGENTS.md, Styling):", file=sys.stderr)
+        print("check_styles: style rule broken (see AGENTS.md, Styling):", file=sys.stderr)
         for p in problems:
             print("  " + p, file=sys.stderr)
-        print(f"{len(problems)} problem(s). Use var(--fs-*), or add a real exception to ALLOW "
-              "in tools/check_styles.py with its reason.", file=sys.stderr)
+        print(f"{len(problems)} problem(s). Use var(--fs-*), keep pop-up size limits in a popup-sizing "
+              "block, or add a real exception to ALLOW in tools/check_styles.py with its reason.", file=sys.stderr)
         return 1
     print(f"check_styles: OK ({len(CSS_FILES)} stylesheets, {len(INLINE_FILES)} inline sources)")
     return 0

@@ -241,11 +241,8 @@ function renderPersonalBests() {
     }
     pop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
-    const b = box.getBoundingClientRect(), r = td.getBoundingClientRect();
-    const left = Math.min(Math.max(r.left + r.width / 2 - pop.offsetWidth / 2 - b.left, 0), b.width - pop.offsetWidth);
-    pop.style.left = `${left}px`;
-    const above = r.bottom + pop.offsetHeight + 4 > window.innerHeight && r.top >= pop.offsetHeight + 4;
-    pop.style.top = `${(above ? r.top - pop.offsetHeight - 4 : r.bottom + 4) - b.top}px`;
+    // Below the cell, above it when the window ends below; the pop-over sits in the (positioned) card box.
+    placePopup(pop, td, { sides: ["below", "above"], gap: 4, container: box });
     pop.querySelectorAll(".pb-stat-link").forEach(bindRunLink);
     if (!e.detail) (pop.querySelector(".pb-stat-link") || pop).focus();
   }));

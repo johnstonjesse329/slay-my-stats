@@ -217,19 +217,9 @@ function cardPopShow(trigger) {
   cardPopEl.classList.add("open");
   const anchor = trigger.querySelector("img") || trigger;
   const place = () => {
-    const r = anchor.getBoundingClientRect();
-    const w = cardPopEl.offsetWidth, h = cardPopEl.offsetHeight, gap = 8;
-    const { vw, vh } = viewportSize();
-    let left, top;
-    if (r.right + gap + w <= vw - gap) { left = r.right + gap; top = r.top + r.height / 2 - h / 2; }
-    else if (r.left - gap - w >= gap) { left = r.left - gap - w; top = r.top + r.height / 2 - h / 2; }
-    else {
-      // No room beside it (a phone): above or below, whichever has more.
-      left = r.left + r.width / 2 - w / 2;
-      top = vh - r.bottom >= r.top ? r.bottom + gap : r.top - gap - h;
-    }
-    cardPopEl.style.left = `${clampAxis(left, w, vw, gap)}px`;
-    cardPopEl.style.top = `${clampAxis(top, h, vh, gap)}px`;
+    // Beside the card, past the whole trigger (a table row's name sits right of its small card, under the
+    // pointer); no room beside it (a phone): below or above it.
+    placePopup(cardPopEl, anchor, { sides: ["clear-right", "clear-left", "right", "left", "below", "above"], gap: 8, avoid: [trigger] });
     cardPopEl.style.visibility = "";
   };
   place();
@@ -238,6 +228,8 @@ function cardPopShow(trigger) {
   cardPopTrigger = trigger;
   const img = cardPopEl.querySelector("img");
   if (img && !img.complete) img.addEventListener("load", () => { if (cardPopTrigger === trigger) place(); }, { once: true });
+  // The small card it sits beside may still be loading (lazy): placed on its size so far, it would sit on top of it.
+  if (anchor.tagName === "IMG" && !anchor.complete) anchor.addEventListener("load", () => { if (cardPopTrigger === trigger) place(); }, { once: true });
 }
 
 document.addEventListener("pointerover", e => {
@@ -275,6 +267,62 @@ document.addEventListener("pointerdown", e => {
 }, { capture: true, passive: true });
 document.addEventListener("keydown", e => { if (e.key === "Escape") cardPopHide(); });
 document.addEventListener("scroll", cardPopHide, { capture: true, passive: true });
+
+// =========================================================================
+// Tooltips that open by CSS inside their trigger (.card-tooltip-wrap, .relic-tooltip-wrap)
+// =========================================================================
+// A deck tile, a relic tile or an ancient boon shows its tooltip on :hover / :focus-within, so the
+// DOM and the hover behaviour stay as they are. The CSS puts the box above the trigger; when the trigger
+// is entered or focused, this fits it with placePopup instead: below when the sticky bars or the window top
+// are in the way, shifted sideways at the window's edges, always inside the window.
+const HOVER_TIP_TRIGGERS = ".card-tile, .relic-tile, .run-boon-wrap, .fav-item";
+let hoverTipLast = null;
+function fitHoverTip(trigger) {
+  const tip = [...trigger.children].find(c => c.matches(".card-tooltip-wrap, .relic-tooltip-wrap"));
+  // Not laid out (display:none: the box is shut, or this relic tile never shows one).
+  if (!tip || !tip.getClientRects().length) return false;
+  // Fixed to the window while it is open, so no ancestor's overflow (the run banner clips) can cut it off;
+  // it stays inside its trigger in the DOM, so the CSS :hover / :focus-within that shows it still holds.
+  tip.style.position = "fixed";
+  tip.style.right = tip.style.bottom = "auto";
+  tip.style.transform = "none";
+  const res = placePopup(tip, trigger, {
+    sides: ["above", "below", "right", "left"], gap: tip.matches(".relic-tooltip-wrap") ? 6 : 8, avoid: [trigger],
+  });
+  // An ancestor that is the containing block for fixed boxes (.pivot-wrap's paint containment) measures
+  // left/top from itself, not the window: take that offset back out.
+  const r = tip.getBoundingClientRect(), dx = res.left - r.left, dy = res.top - r.top;
+  if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+    tip.style.left = `${parseFloat(tip.style.left) + dx}px`;
+    tip.style.top = `${parseFloat(tip.style.top) + dy}px`;
+  }
+  hoverTipLast = trigger;
+  return true;
+}
+// The box is only shown once the hover or focus has applied, which can land a few frames after the event:
+// fit now, and again on each frame until it is laid out (a trigger with no box gives up after a handful).
+function fitHoverTipSoon(trigger, frames = 8) {
+  if (fitHoverTip(trigger) || frames <= 0) return;
+  requestAnimationFrame(() => fitHoverTipSoon(trigger, frames - 1));
+}
+document.addEventListener("pointerover", e => {
+  if (e.pointerType !== "mouse") return;
+  const t = e.target.closest?.(HOVER_TIP_TRIGGERS);
+  if (t && !t.contains(e.relatedTarget)) fitHoverTipSoon(t);
+});
+document.addEventListener("focusin", e => {
+  const t = e.target.closest?.(HOVER_TIP_TRIGGERS);
+  if (t) fitHoverTipSoon(t);
+});
+// The box is fixed to the window, so a page that scrolled under the pointer or the focus fits it to its trigger again.
+let hoverTipScrollFrame = 0;
+document.addEventListener("scroll", () => {
+  if (hoverTipScrollFrame) return;
+  hoverTipScrollFrame = requestAnimationFrame(() => {
+    hoverTipScrollFrame = 0;
+    if (hoverTipLast?.isConnected && hoverTipLast.matches(":hover, :focus-within")) fitHoverTip(hoverTipLast);
+  });
+}, { capture: true, passive: true });
 
 function fmtCardLabel(id) {
   if (!id) return id;

@@ -1539,6 +1539,7 @@ _HERE = Path(__file__).parent
 _JS_DIR = _HERE / "js"
 _JS_MODULES = [
     "data.js",
+    "popup-place.js",
     "tooltip.js",
     "item-tips.js",
     "charts.js",
