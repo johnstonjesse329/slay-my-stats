@@ -1558,7 +1558,6 @@ _JS_MODULES = [
     "run-help.js",
     "card-face.js",
     "whatif.js",
-    "map-bg.js",
 ]
 
 
@@ -1874,8 +1873,7 @@ _GITHUB_MARK = ("M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.
 
 def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str]] | None = None) -> str:
     """
-    The markup between <body> and the <script> tag: the map background
-    (dashboard.css; panned by js/map-bg.js), skip link, header, the
+    The markup between <body> and the <script> tag: skip link, header, the
     shared filter bar, and all four pages (Overview / Run Detail / Card Stats /
     Seed Data). Shared by build_html() (the local HTML
     generator) and build_site.py (the static site).
@@ -1932,8 +1930,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <p class="subtitle">{subtitle}</p>
 </header>
 """)
-    return f"""<div class="map-bg" aria-hidden="true"></div>
-{top}
+    return f"""{top}
 <div data-nosnippet style="display:contents">
 <nav class="page-tabs" aria-label="Pages">
   <button class="page-tab active" id="tab-overview" onclick="showPage('overview')">Overview</button>
@@ -2074,7 +2071,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <div class="chart-box">
     <h3>Win % by month</h3>
     <p class="chart-caption">Dotted lines mark when each game build was first played.</p>
-    <div class="chart-wrap"><canvas id="monthlyWinChart"></canvas></div>
+    <div class="multiples multiples-month" id="monthlyWinGrid"></div>
   </div>
 </div>
 
@@ -2082,7 +2079,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <div class="chart-box">
     <h3>Win % by ascension</h3>
     <p class="chart-caption">Share of runs won at each ascension, by character.</p>
-    <div class="chart-wrap"><canvas id="ascWinChart"></canvas></div>
+    <div class="multiples multiples-asc" id="ascWinGrid"></div>
   </div>
   <div class="chart-box">
     <h3>Final boss win %</h3>
@@ -2098,14 +2095,14 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <div class="chart-box">
     <h3>Win % by elites defeated</h3>
     <p class="chart-caption">Win % by elites defeated before each act boss. This can signal the rewards scaling into a win, or greed getting you killed. <span id="elite-checkpoint-missing"></span></p>
-    <div class="chart-wrap"><canvas id="eliteCheckpointChart"></canvas></div>
+    <div class="chart-wrap chart-wrap-lg"><canvas id="eliteCheckpointChart"></canvas></div>
   </div>
   <div class="chart-box">
     <h3>Act boss defeated, by rest site choices</h3>
     <p class="chart-caption">Runs that reached each act boss: the share that defeated it, by how many times you picked Heal or Smith in that act.</p>
     <div class="rest-act-pair">
-      <div><h3>Heal</h3><div class="chart-wrap"><canvas id="restHealChart"></canvas></div></div>
-      <div><h3>Smith</h3><div class="chart-wrap"><canvas id="restSmithChart"></canvas></div></div>
+      <div><h3>Heal</h3><div class="chart-wrap chart-wrap-lg"><canvas id="restHealChart"></canvas></div></div>
+      <div><h3>Smith</h3><div class="chart-wrap chart-wrap-lg"><canvas id="restSmithChart"></canvas></div></div>
     </div>
   </div>
 </div>
@@ -2193,14 +2190,11 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
     <button class="toggle-btn active" id="cards-who-you">You</button>
     <button class="toggle-btn" id="cards-who-all">All players</button>
   </div>
-  <div class="cards-split">
-    <div class="pivot-wrap cards-list">
-      <table class="pivot" id="cards-table-main" style="table-layout:fixed;min-width:0;width:100%">
-        <thead id="cards-thead"></thead>
-        <tbody id="cards-tbody"></tbody>
-      </table>
-    </div>
-    <div class="cards-preview" id="cards-preview" aria-hidden="true"></div>
+  <div class="pivot-wrap cards-list">
+    <table class="pivot" id="cards-table-main">
+      <thead id="cards-thead"></thead>
+      <tbody id="cards-tbody"></tbody>
+    </table>
   </div>
 </div>
 
@@ -2394,7 +2388,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         <div id="detail-hp-box">
           <h3 class="strength-label">HP by floor</h3>
           <p class="chart-caption">Your HP after each floor, against your max HP.</p>
-          <div class="chart-wrap"><canvas id="detail-hp-chart"></canvas></div>
+          <div class="chart-wrap chart-wrap-floor"><canvas id="detail-hp-chart"></canvas></div>
           <div class="floor-legend" id="detail-hp-legend"></div>
         </div>
         <h3 class="strength-label">Damage taken per turn</h3>
@@ -2427,7 +2421,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
       <div class="chart-box" id="detail-gold-box" style="margin-top:16px">
         <h2>Gold by Floor</h2>
         <p class="chart-caption">Your gold after each floor.</p>
-        <div class="chart-wrap"><canvas id="detail-gold-chart"></canvas></div>
+        <div class="chart-wrap chart-wrap-floor"><canvas id="detail-gold-chart"></canvas></div>
         <div class="floor-legend" id="detail-gold-legend"></div>
       </div>
       <div class="chart-box" id="detail-deck-box" style="margin-top:16px">
@@ -2441,7 +2435,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         <h2>Relics by Floor</h2>
         <div id="detail-relic-act-counts"></div>
         <p class="chart-caption">Same rarity colours as the deck chart; Shop, Event and Ancient relics get their own.</p>
-        <div class="chart-wrap"><canvas id="detail-relic-chart"></canvas></div>
+        <div class="chart-wrap chart-wrap-floor"><canvas id="detail-relic-chart"></canvas></div>
         <div class="floor-legend" id="detail-relic-legend"></div>
       </div>
       </section>

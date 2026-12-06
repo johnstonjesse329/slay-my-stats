@@ -10,15 +10,14 @@
   color: var(--bg-deep);
   background: var(--gold);
   border: 1px solid var(--gold);
-  border-radius: 6px;
+  border-radius: var(--r-ctl);
   cursor: pointer;
   display: inline-block;
   text-decoration: none;
 }
-.upload-btn { padding: 0.65rem 1.25rem; }
+.upload-btn { box-sizing: border-box; padding: 14px 26px; font-size: var(--fs-fig); }
 .site-links .site-link[href='/upload'] { font-size: var(--fs-sm); padding: 0.35rem 0.8rem; }
 .upload-btn:hover, .site-links .site-link[href='/upload']:hover { color: var(--bg-deep); background: var(--gold-bright); border-color: var(--gold-bright); }
-.upload-btn:focus-visible, .upload-link:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 
 .upload-link {
   font: inherit;
@@ -30,26 +29,25 @@
   text-decoration: underline;
   cursor: pointer;
 }
-.upload-link:hover { color: var(--gold); }
+.upload-link:hover { color: #fff; }
 
 .upload-panel {
   max-width: 44rem;
-  background: linear-gradient(165deg, var(--panel-2-glass) 0%, var(--panel-glass) 100%);
-  border: 1px solid var(--panel-border);
-  border-top-color: var(--gold-glow);
-  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
   padding: 1.25rem 1.5rem;
 }
-.upload-panel h2 { color: var(--gold); margin-bottom: 0.75rem; }
+.upload-panel h2 { color: #fff; font-size: var(--fs-sec); margin-bottom: 0.75rem; }
 .upload-panel p { margin-bottom: 0.75rem; line-height: 1.5; }
-.upload-panel a:not(.upload-btn) { color: var(--gold); }
+.upload-panel a:not(.upload-btn) { color: var(--teal); }
 .upload-panel code {
   display: inline-block;
   max-width: 100%;
   overflow-wrap: anywhere;
-  background: rgba(0,0,0,0.3);
-  border: 1px solid var(--hairline);
-  border-radius: 4px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
   padding: 0.2rem 0.45rem;
   font-size: var(--fs-xs);
   user-select: all;
@@ -62,20 +60,20 @@
 .upload-path { display: flex; align-items: stretch; margin-top: 0.4rem; max-width: 100%; }
 .upload-panel .upload-path code {
   flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
-  border-radius: 4px 0 0 4px; border-right: none; padding: 0.4rem 0.6rem;
+  border-radius: var(--r-ctl) 0 0 var(--r-ctl); border-right: none; padding: 0.4rem 0.6rem;
 }
 .upload-copy {
   font: inherit; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
-  color: var(--gold);
-  background: rgba(224,196,104,0.10);
-  border: 1px solid color-mix(in srgb, var(--gold) 55%, transparent);
-  border-radius: 0 4px 4px 0;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 0 var(--r-ctl) var(--r-ctl) 0;
   padding: 0 0.9rem;
   min-width: 5.5rem;
+  min-height: 40px;
   cursor: pointer;
 }
-.upload-copy:hover { background: rgba(224,196,104,0.2); }
-.upload-copy:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.upload-copy:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
 .upload-actions { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; margin-top: 0.5rem; }
 /* Visually hidden but still reachable: the <label>s are the visible controls. */
 .upload-input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; user-select: none; }
@@ -88,7 +86,7 @@
 .upload-progress li i { width: 1.1rem; text-align: center; font-style: normal; }
 .upload-progress li.done i { color: #59b88a; }
 .upload-progress li.now { color: var(--text); font-weight: 600; }
-.upload-progress li.now i { color: var(--gold); display: inline-block; animation: upload-spin 1s linear infinite; }
+.upload-progress li.now i { color: var(--text); display: inline-block; animation: upload-spin 1s linear infinite; }
 .upload-progress li small { margin-left: auto; font-weight: 400; color: var(--text-dim); }
 .upload-progress-note { margin: 0; }
 .upload-progress-note:empty { display: none; }
@@ -102,11 +100,17 @@
 .mod-callout {
   max-width: 44rem;
   margin: 1.25rem 0;
-  padding: 0.8rem 1rem;
-  border: 1px solid var(--gold);
-  border-radius: 8px;
+  padding: 14px 18px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  border-radius: var(--r-inset);
 }
-.mod-callout a { color: var(--gold); }
+.mod-callout a { color: var(--teal); }
+/* The mod callout and the sign-in button read as one group on the Upload page. */
+.upload-group { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 20px; margin: 20px 0 32px; padding: 16px; background: var(--inset); border: 1px solid var(--line); border-radius: var(--r-panel); }
+.upload-group .mod-callout { flex: 1 1 420px; max-width: 720px; margin: 0; padding: 0; background: none; border: 0; }
+.upload-group [data-upload-slot], .upload-group [data-upload-slot] p { margin: 0; }
+.upload-group [data-upload-slot] { flex: 0 0 auto; }
 
 /* Inside the Upload page the page's own card is the box; the panel needn't be a second one. */
 .site-page .upload-panel { background: none; border: 0; padding: 0; margin: 1rem 0; }

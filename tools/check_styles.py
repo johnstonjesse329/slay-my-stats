@@ -28,7 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CSS_FILES = [ROOT / "dashboard.css", *sorted((ROOT / "site").glob("*.css"))]
 INLINE_FILES = [*sorted((ROOT / "js").glob("*.js")), *sorted((ROOT / "site").glob("*.js")), ROOT / "run.py"]
 
-TOKENS = {"xs", "sm", "md", "lg", "xl"}
+TOKENS = {"xs", "sm", "md", "lg", "xl", "fig", "lead", "sec", "num", "big", "asc", "out", "hero"}
 FLOOR_PX = 14.0  # --fs-xs: 0.875rem
 NARROW_MAX_WIDTH = 900
 NARROW_MAX_HEIGHT = 600
@@ -36,7 +36,6 @@ NARROW_MAX_HEIGHT = 600
 # (file relative to the repo, text the CSS selector -- or, in JS/py, the line --
 #  must contain, reason). "*" covers the whole file.
 ALLOW = [
-    ("site/players.css", ".finder-intro h1", "home hero headline: one fluid clamp(), bigger than xl on wide screens"),
     ("site/players.css", ".fb-unread", "unread count inside the 1.15rem gold badge on the Feedback link"),
     ("site/players.css", ".site-brand", "site wordmark, sized to the nav bar rather than to a text level"),
     ("dashboard.css", ".detail-run-sort.asc > span::after", "sort-direction arrow glyph, half the header's size"),

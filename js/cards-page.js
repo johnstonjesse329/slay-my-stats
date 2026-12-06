@@ -195,26 +195,26 @@ function renderCardsPage() {
     `${rows.length} card${rows.length !== 1 ? "s" : ""} offered under the current filters (${scopeLabel}).`;
 
   // Header
+  // Widths are shares of the table; the figure columns are even, the name column leads.
   const cols = [
-    { key: "title",      label: "Card",            align: "left",   width: "300px" },
-    { key: "owner",      label: "Pool",            align: "left",   width: "95px"  },
-    { key: "type",       label: "Type",            align: "left",   width: "72px"  },
-    { key: "rarity",     label: "Rarity",          align: "left",   width: "86px"  },
-    { key: "offered",    label: "Offered",         align: "center", width: "74px"  },
-    { key: "pickRate",   label: "Pick rate",       align: "center", width: "82px"  },
-    { key: "winPicked",  label: "Win % picked",    align: "center", width: "108px" },
-    { key: "winSkipped", label: "Win % skipped",   align: "center", width: "108px" },
+    { key: "title",      label: "Card",            align: "left",  width: "20%" },
+    { key: "owner",      label: "Pool",            align: "left",  width: "9%"  },
+    { key: "type",       label: "Type",            align: "left",  width: "7%"  },
+    { key: "rarity",     label: "Rarity",          align: "left",  width: "8%"  },
+    { key: "offered",    label: "Offered",         align: "right", width: "7%"  },
+    { key: "pickRate",   label: "Pick rate",       align: "right", width: "7%"  },
+    { key: "winPicked",  label: "Win % picked",    align: "right", width: "7%"  },
+    { key: "winSkipped", label: "Win % skipped",   align: "right", width: "7%"  },
     // Everybody's, when the site totals have them: the same four figures, under
     // their own heading, to compare against.
     ...(global ? [
-      { key: "gOffered",    label: "Offered",        align: "center", width: "74px",  all: true, groupStart: true },
-      { key: "gPickRate",   label: "Pick rate",      align: "center", width: "82px",  all: true },
-      { key: "gWinPicked",  label: "Win % picked",   align: "center", width: "108px", all: true },
-      { key: "gWinSkipped", label: "Win % skipped",  align: "center", width: "108px", all: true },
+      { key: "gOffered",    label: "Offered",        align: "right", width: "7%", all: true, groupStart: true },
+      { key: "gPickRate",   label: "Pick rate",      align: "right", width: "7%", all: true },
+      { key: "gWinPicked",  label: "Win % picked",   align: "right", width: "7%", all: true },
+      { key: "gWinSkipped", label: "Win % skipped",  align: "right", width: "7%", all: true },
     ] : []),
   ];
 
-  const thStyle = (col) => `style="text-align:${col.align};cursor:pointer;user-select:none;white-space:nowrap;padding:0.45rem 0.6rem;font-size:var(--fs-sm);width:${col.width};color:${cardsSortKey === col.key ? COLORS.gold : "var(--text-dim)"}"`;
   // A fixed-layout table takes its column widths from the first row, which is
   // now the colspan group heading, so pin them in a colgroup. Phones hide the
   // group row and set their own column widths in dashboard.css, so they drop
@@ -230,8 +230,8 @@ function renderCardsPage() {
     }
     colgroup.innerHTML = cols.map(c => `<col style="width:${c.width}">`).join("");
   }
-  const thClass = (col) => [col.all && "cards-all-col", col.groupStart && "cards-all-start"]
-    .filter(Boolean).join(" ");
+  const thClass = (col) => [col.align === "right" && "cards-num", col.all && "cards-all-col", col.groupStart && "cards-all-start",
+    cardsSortKey === col.key && "cards-sorted"].filter(Boolean).join(" ");
   // One heading over each block of four: the columns below share their names,
   // so which set is yours is told by the block, not by an "All " prefix that
   // read as part of the figure's name.
@@ -242,7 +242,7 @@ function renderCardsPage() {
   document.getElementById("cards-thead").innerHTML = groupRow + `<tr>
     ${cols.map(c => {
       const cls = thClass(c);
-      return `<th ${thStyle(c)}${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${c.label}${cardsSortKey === c.key ? (cardsSortDir < 0 ? " ▾" : " ▴") : ""}</th>`;
+      return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${c.label}${cardsSortKey === c.key ? (cardsSortDir < 0 ? " ▾" : " ▴") : ""}</th>`;
     }).join("")}
   </tr>`;
 
@@ -261,10 +261,7 @@ function renderCardsPage() {
   // resolves itself as more runs are uploaded, and flagging it made this page
   // disagree with the rest of the app about what a sample size was worth
   // warning about.
-  const pct = (v, color, none = "—") => {
-    if (v == null) return `<span style="color:var(--text-dim)">${none}</span>`;
-    return `<span style="color:${color};font-weight:${v >= 50 ? "800" : "400"};"${v >= 50 ? ` class="cards-hi"` : ""}>${v}%</span>`;
-  };
+  const pct = (v, none = "—") => v == null ? `<span class="cards-none">${none}</span>` : `<span>${v}%</span>`;
 
   // Several hundred card rows, each with a baked card face: built a chunk at a
   // time (fillTableProgressively) so opening or re-sorting the page lays out
@@ -286,44 +283,28 @@ function renderCardsPage() {
     const icon = art ? `<span class="cards-thumb-wrap">${art}</span>` : "";
     return `<tr>
     <td class="cards-name-cell"><span class="fav-item relics-name" data-card-id="${r.id}" ${cardPopAttrs(r.id)} tabindex="0">${icon}${r.title}</span></td>
-    <td style="color:var(--text-dim)">${r.pool === "colorless" ? `${charIconHtml(r.pool)}${r.owner}` : charLabelHtml(r.pool)}</td>
+    <td class="cards-pool">${r.pool === "colorless" ? `${charIconHtml(r.pool)}${r.owner}` : charLabelHtml(r.pool)}</td>
     <td style="color:${TYPE_COLOR[r.type] || "var(--text-dim)"}">${r.type}</td>
     <td style="color:${RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}${isCoopCard(r.id) ? `<span class="cards-coop-tag">Multi</span>` : ""}</td>
-    <td class="relics-num" style="color:var(--text-dim)">${r.offered}</td>
-    <td class="relics-num">${pct(r.pickRate, "#ccc")}</td>
-    <td class="relics-num">${pct(r.winPicked,  "#ccc")}</td>
-    <td class="relics-num">${pct(r.winSkipped, "#ccc")}</td>${global ? `
-    <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? wait}</td>
-    <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa", wait)}</td>
-    <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa", wait)}</td>
-    <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa", wait)}</td>` : ""}
+    <td class="relics-num cards-count">${r.offered}</td>
+    <td class="relics-num cards-key">${pct(r.pickRate)}</td>
+    <td class="relics-num cards-key">${pct(r.winPicked)}</td>
+    <td class="relics-num cards-count">${pct(r.winSkipped)}</td>${global ? `
+    <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered ?? wait}</td>
+    <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
+    <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
+    <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, wait)}</td>` : ""}
   </tr>`;
   };
   const tbody = document.getElementById("cards-tbody");
-  document.getElementById("cards-preview").innerHTML = "";
-  fillTableProgressively(tbody, rows, cardRowHtml, (scope, trs) =>
-    trs.forEach(tr => tr.addEventListener("mouseenter", () => previewCard(tr))));
-  previewCard(tbody.querySelector("tr"));
+  fillTableProgressively(tbody, rows, cardRowHtml);
 }
 
-// The full card beside the table, on screens wide enough to have the room
-// (the same width as .cards-preview in dashboard.css). Returns false when the
-// pane is not showing, so the caller falls back to the floating tooltip.
-const CARDS_PREVIEW_MQ = "(min-width: 1420px)";
 // Phones show four figure columns at widths of their own (dashboard.css), so
 // the table's pinned column widths follow the breakpoint.
 PHONE_MQ.addEventListener("change", () => {
   if (currentPage === "cards") renderCardsPage();
 });
-function previewCard(tr) {
-  if (!tr || !window.matchMedia(CARDS_PREVIEW_MQ).matches) return false;
-  const id = tr.querySelector(".fav-item[data-card-id]").dataset.cardId;
-  document.querySelectorAll("#cards-tbody tr.cards-current").forEach(row => row.classList.remove("cards-current"));
-  tr.classList.add("cards-current");
-  document.getElementById("cards-preview").innerHTML =
-    (cardFaceAvailable() && renderCardFace(id, 0, "100%")) || buildCardTooltip(id, 0);
-  return true;
-}
 
 // =========================================================================
 // Favourites: the player's most picked, best win % and most bought card of
@@ -569,26 +550,28 @@ function favMetricFigures(metric, it) {
   return [it.wins / it.picks * 100, picks(it.picks)];
 }
 
+// One character's row of the favorites grid (Cards and Relics): the character, then per column a
+// cell with You above All players. cellsFor("you" | "all") gives each column's item markup ("" for none).
+function favCharRowHtml(char, n, hasAll, cellsFor) {
+  const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${n} run${n !== 1 ? "s" : ""}</span></th>`;
+  const label = hasAll ? `<th scope="row" class="fav-who-label"><span class="fav-who-you">You</span><span class="fav-who-all">All players</span></th>` : "";
+  const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item}</div>`;
+  const you = cellsFor("you"), all = hasAll ? cellsFor("all") : null;
+  const cells = you.map((item, i) => `<td class="fav-cell">${half("you", item)}${all ? half("all", all[i]) : ""}</td>`).join("");
+  return `<tr class="fav-row">${head}${label}${cells}</tr>`;
+}
+
 function favByCharHtml(you, all) {
   // Characters with runs in either set, in the site's roster order.
   const chars = DATA.characters.filter(c => you.runs[c] || (all && all.runs[c]));
   const slots = favSlots();
-  // One row per population, You then All players, so every cell holds one card
-  // and the same figures; a rarity nobody has a favorite for stays blank.
-  const cohortRow = (char, who, tallies, first, n) => {
-    const cells = slots.map(slot => {
-      const it = favPicksFor(tallies, slot, [char])[favByCharMetric];
-      const figs = favMetricFigures(favByCharMetric, it);
-      return it ? favCellHtml(slot.kind, it, ...figs) : `<td class="fav-cell fav-empty"></td>`;
-    }).join("");
-    const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${n} run${n !== 1 ? "s" : ""}</span></th>`;
-    const label = all ? `<th scope="row" class="fav-who-label fav-who-${who}">${who === "you" ? "You" : "All players"}</th>` : "";
-    return `<tr class="fav-row-${who}${first ? " fav-row-first" : ""}">${head}${label}${cells}</tr>`;
-  };
-  const rows = chars.map(char => {
-    const n = you.runs[char] || 0;
-    return cohortRow(char, "you", you, true, n) + (all ? cohortRow(char, "all", all, false, n) : "");
-  }).join("");
+  // One row per character; each cell holds You above All players, the same figures for each, and
+  // a rarity nobody has a favorite for stays blank.
+  const cellsFor = (char, tallies) => slots.map(slot => {
+    const it = favPicksFor(tallies, slot, [char])[favByCharMetric];
+    return it ? favItemHtml(slot.kind, it, ...favMetricFigures(favByCharMetric, it)) : "";
+  });
+  const rows = chars.map(char => favCharRowHtml(char, you.runs[char] || 0, !!all, who => cellsFor(char, who === "you" ? you : all))).join("");
   const switcher = `<div class="filter-group fav-metric">${FAV_METRICS.map(m =>
     `<button class="toggle-btn${m.key === favByCharMetric ? " active" : ""}" data-fav-metric="${m.key}">${m.label}</button>`).join("")}</div>`;
   const who = all ? `<div class="filter-group fav-who" role="group" aria-label="Favorites population">${["you", "all"].map(w => {
