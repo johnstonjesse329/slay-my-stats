@@ -353,6 +353,9 @@ class LocalHTTPServer(ThreadingHTTPServer):
     # flag is what lets a restart skip waiting out TIME_WAIT, and the silent
     # sharing problem doesn't exist, so leave the default alone.
     allow_reuse_address = sys.platform != "win32"
+    # A page opens a burst of connections at once; with the default backlog of 5 several browsers loading
+    # together got "connection refused" on some of their files (tools/check_popups.py hit it).
+    request_queue_size = 128
 
 
 def _listening_pids(port: int) -> list[int]:

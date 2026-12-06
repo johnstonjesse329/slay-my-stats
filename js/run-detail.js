@@ -902,9 +902,7 @@ function showRunCopy(run, owner, note = "", players = null) {
       <div class="rh-stats-phone">${phoneHtml}</div>
     </div>`;
 
-  // The boons' popup starts at the icon's left edge; slide it back in when that
-  // would push it past the right edge of the screen (a phone, where the icons
-  // sit well to the right).
+  // The boons' popup is fitted into the window when the icon is entered or focused (fitHoverTip, js/item-tips.js).
   document.querySelectorAll("#detail-run-header .run-boon-wrap").forEach(wrap => {
     const tipEl = wrap.querySelector(".relic-tooltip-wrap");
     if (!tipEl) return;
@@ -914,17 +912,6 @@ function showRunCopy(run, owner, note = "", players = null) {
     wrap.addEventListener("pointerdown", reveal);
     wrap.addEventListener("focusin", reveal);
     wrap.addEventListener("focusout", () => wrap.classList.remove("boon-reopened"));
-    const fit = () => {
-      tipEl.style.transform = "";
-      const r = tipEl.getBoundingClientRect();
-      const shift = clampAxis(r.left, r.width, viewportSize().vw) - r.left;
-      if (shift) tipEl.style.transform = `translateX(${shift}px)`;
-    };
-    // The popup is display:none until :hover/:focus-within applies, which may land
-    // after this handler runs, so measure again a frame later.
-    const fitSoon = () => { fit(); requestAnimationFrame(fit); };
-    wrap.addEventListener("mouseenter", fitSoon);
-    wrap.addEventListener("focusin", fitSoon);
   });
 
   bindRunCopyLinks(owner);
@@ -1731,21 +1718,16 @@ const NT_MIN_ANCHOR_W = 260;
 function fitNodeTooltip(tip, node = tip.closest(".node-card")) {
   const rows = [...tip.querySelectorAll(".nt-cardrow")];
   if (!rows.length) {
-    // A text-only tooltip hangs centred under its node, which on a phone's
-    // left or right column runs off that edge: nudge it back inside.
-    tip.style.marginLeft = "";
-    tip.style.top = tip.style.bottom = "";
+    // A text-only tooltip hangs centred under its node, above it when the window ends below, and
+    // is held inside the window (a phone's left or right column would run it off that edge).
+    // Fixed to the window while it is open, so the page's own clipping can't cut it.
+    tip.style.position = "fixed";
+    tip.style.transform = "none";
     tip.classList.add("nt-measuring");
-    const r = tip.getBoundingClientRect(), { vw, vh } = viewportSize();
+    const res = placePopup(tip, node, { sides: ["below", "above"], gap: 4, margin: NT_EDGE });
+    // Above the node it sits flush: the hover bridge strip below it would add a scrollbar to the box.
+    if (res.side === "above") placePopup(tip, node, { sides: ["above"], gap: 0, margin: NT_EDGE });
     tip.classList.remove("nt-measuring");
-    // Tile near the bottom of the screen: hang above it instead, when there is room.
-    const nr = node.getBoundingClientRect();
-    if (r.bottom > vh - NT_EDGE && nr.top - r.height - 4 >= NT_EDGE) {
-      tip.style.top = "auto";
-      tip.style.bottom = "calc(100% + 4px)";
-    }
-    const dx = clampAxis(r.left, r.width, vw, NT_EDGE) - r.left;
-    if (dx) tip.style.marginLeft = `${Math.round(dx)}px`;
     return;
   }
   // Laid out (unseen) while measuring: on mouseover the browser hasn't
@@ -1764,6 +1746,8 @@ function fitNodeTooltip(tip, node = tip.closest(".node-card")) {
   const textH = tip.offsetHeight;
   rows.forEach(r => { r.style.display = ""; });
   const cs = getComputedStyle(tip);
+  // The window below the sticky bars is all it may use: more than that would sit under them.
+  const free = viewportSize().vh - Math.max(NT_EDGE, stickyClearance() + 6) - NT_EDGE;
   const chromeW = tip.offsetWidth - tip.clientWidth + parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
   // Beside its node when there's room: the tooltip touches the node, so the
   // pointer can move straight from one into the other (to hover a card) without
@@ -1773,7 +1757,7 @@ function fitNodeTooltip(tip, node = tip.closest(".node-card")) {
   const sideRoom = Math.max(document.documentElement.clientWidth - nr.right, nr.left) - NT_EDGE;
   const anchored = sideRoom - chromeW >= NT_MIN_ANCHOR_W;
   const roomW = Math.min(parseFloat(cs.maxWidth), anchored ? sideRoom : Infinity) - chromeW;
-  const roomH = parseFloat(cs.maxHeight) - textH;
+  const roomH = Math.min(parseFloat(cs.maxHeight), free) - textH;
   tip.classList.remove("nt-measuring");
 
   const counts = rows.map(r => r.children.length);
@@ -1794,17 +1778,18 @@ function fitNodeTooltip(tip, node = tip.closest(".node-card")) {
     tip.style.left = tip.style.top = "";
     return;
   }
-  // Sized now, so its real box can be placed: right of the node, else left,
-  // vertically centred on it but kept on screen (it is always tall enough
-  // that the node stays alongside it).
-  tip.classList.add("nt-measuring");
-  const w = tip.offsetWidth, h = tip.offsetHeight;
-  tip.classList.remove("nt-measuring");
-  const { vw, vh } = viewportSize();
-  const left = vw - nr.right - NT_EDGE >= w ? nr.right - 1 : nr.left - w + 1;
-  const top = clampAxis(nr.top + nr.height / 2 - h / 2, h, vh, NT_EDGE);
-  tip.style.left = `${left}px`;
-  tip.style.top = `${top}px`;
+  // Sized now, so its real box can be placed: right of the node, else left (overlapping it by a pixel,
+  // so the pointer crosses without a gap), vertically centred on it but kept in the window below the
+  // sticky bars (it is always tall enough that the node stays alongside it).
+  const place = () => {
+    tip.classList.add("nt-measuring");
+    placePopup(tip, { left: nr.left + 1, right: nr.right - 1, top: nr.top, bottom: nr.bottom },
+      { sides: ["right", "left"], gap: 0, margin: NT_EDGE, scrollable: true });
+    tip.classList.remove("nt-measuring");
+  };
+  place();
+  // The card faces' art loads after the tooltip opens and can make it taller than the cards were sized for.
+  watchPopup(tip, place);
 }
 
 // The open tooltip is the hovered or focused node's; fit it as it opens.
@@ -1816,7 +1801,8 @@ function fitNodeTooltipOf(nodeCard) {
 }
 document.addEventListener("mouseover", e => {
   const nodeCard = e.target.closest?.(".node-card");
-  if (nodeCard && nodeCard !== _fittedNode) fitNodeTooltipOf(nodeCard);
+  // Entering a node from outside always fits again: the page may have scrolled since the last fit.
+  if (nodeCard && (nodeCard !== _fittedNode || !nodeCard.contains(e.relatedTarget))) fitNodeTooltipOf(nodeCard);
   else if (!nodeCard) _fittedNode = null;
 });
 document.addEventListener("focusin", e => {
@@ -1825,6 +1811,16 @@ document.addEventListener("focusin", e => {
 });
 // Anchored tooltips are placed from where the node sat; scrolling moves it.
 window.addEventListener("scroll", () => { _fittedNode = null; }, { passive: true });
+// The text-only ones are fixed to the window too: after a scroll the node under the pointer is fitted again.
+let _ntScrollFrame = 0;
+window.addEventListener("scroll", () => {
+  if (_ntScrollFrame) return;
+  _ntScrollFrame = requestAnimationFrame(() => {
+    _ntScrollFrame = 0;
+    const open = document.querySelector(".node-card:hover, .node-card:focus");
+    if (open) fitNodeTooltipOf(open);
+  });
+}, { passive: true });
 window.addEventListener("resize", () => {
   const open = document.querySelector(".node-card:hover, .node-card:focus");
   if (open) fitNodeTooltipOf(open);

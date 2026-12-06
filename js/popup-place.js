@@ -49,6 +49,8 @@ const popupOverlap = (a, b) => a.left < b.right && a.right > b.left && a.top < b
 const POPUP_MIN_ROOM = 160;
 // The least gap between a box beside its anchor and the anchor, when the preferred one doesn't fit.
 const POPUP_MIN_GAP = 4;
+// The furthest a candidate is slid to clear a keepOut rect.
+const POPUP_MAX_SLIDE = 80;
 
 // placePopup(box, anchor, opts) -> { side, left, top, clipped, fits }
 //   box     the element, already filled and displayed (position: fixed, or absolute inside `container`)
@@ -87,6 +89,7 @@ function placePopup(box, anchor, opts = {}) {
   box.classList.remove("clipped");
   box.style.left = "0px";
   box.style.top = "0px";
+  if (container) { box.style.right = box.style.bottom = "auto"; box.style.transform = "none"; }
   let w = box.offsetWidth, h = box.offsetHeight;
 
   const { vw, vh } = viewportSize();
@@ -130,8 +133,8 @@ function placePopup(box, anchor, opts = {}) {
     const c = { left, top, right: left + w, bottom: top + h };
     return raw ? c : slide(c);
   };
-  // A candidate over a keepOut rect, moved the shortest way (along either axis) that leaves it clear
-  // of them, the anchor and the window's edge; null when no move does.
+  // A candidate over a keepOut rect, moved the shortest way (along either axis, at most POPUP_MAX_SLIDE) that
+  // leaves it clear of them, the anchor and the window's edge; null when no move does.
   const slide = c => {
     const hit = keep.find(r => popupOverlap(c, r));
     if (!hit) return c;
@@ -139,6 +142,7 @@ function placePopup(box, anchor, opts = {}) {
       [0, hit.top - margin - c.bottom], [0, hit.bottom + margin - c.top]]
       .sort((m, n) => Math.abs(m[0] + m[1]) - Math.abs(n[0] + n[1]));
     for (const [dx, dy] of moves) {
+      if (Math.abs(dx + dy) > POPUP_MAX_SLIDE) break;   // a nudge, not a different position
       const m = { left: c.left + dx, right: c.right + dx, top: c.top + dy, bottom: c.bottom + dy };
       if (inside(m) && !popupOverlap(m, a) && !keep.some(r => popupOverlap(m, r))) return m;
     }
@@ -199,9 +203,12 @@ function placePopup(box, anchor, opts = {}) {
 
   let { left, top } = pick.c;
   if (container) {
+    // The box's own coordinates: from the container's padding edge, scrolled with it.
     const cr = container.getBoundingClientRect();
-    left -= cr.left + container.clientLeft;
-    top -= cr.top + container.clientTop;
+    left += container.scrollLeft - cr.left - container.clientLeft;
+    top += container.scrollTop - cr.top - container.clientTop;
+    box.style.right = box.style.bottom = "auto";
+    box.style.transform = "none";
   }
   box.style.left = `${left}px`;
   box.style.top = `${top}px`;
