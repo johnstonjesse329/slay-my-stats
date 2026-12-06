@@ -276,16 +276,7 @@ function eventArtHtml(id) {
 function placeEventArtPreview(thumbnail) {
   const preview = thumbnail?.nextElementSibling;
   if (!preview || !preview.offsetWidth) return;
-  const { vw, vh } = viewportSize();
-  const { left, right, top, bottom, width, height } = thumbnail.getBoundingClientRect();
-  const w = preview.offsetWidth, h = preview.offsetHeight, gap = 8;
-  let x = left + (width - w) / 2;
-  let y = top + (height - h) / 2;
-  if (right + w + gap * 2 <= vw) x = right + gap;
-  else if (left >= w + gap * 2) x = left - w - gap;
-  else y = vh - bottom >= top ? bottom + gap : top - h - gap;
-  preview.style.left = `${clampAxis(x, w, vw, gap)}px`;
-  preview.style.top = `${clampAxis(y, h, vh, gap)}px`;
+  placePopup(preview, thumbnail, { sides: ["right", "left", "below", "above"], gap: 8 });
   preview.style.visibility = "visible";
 }
 
@@ -346,6 +337,14 @@ eventsList.addEventListener("pointerover", e => {
 eventsList.addEventListener("focusin", e => {
   if (e.target.matches(".event-art-thumbnail")) placeEventArtPreview(e.target);
 });
+// Shut again, the preview hides until it is placed: the next hover must not show it where it last stood.
+const hideEventArtPreview = e => {
+  // Still open by the other route (left by the pointer but focused, or the reverse): it stays.
+  const stillOpen = e.type === "pointerout" ? ":focus-visible" : ":hover";
+  if (e.target.matches?.(".event-art-thumbnail") && !e.target.contains(e.relatedTarget) && !e.target.matches(stillOpen)) e.target.nextElementSibling.style.visibility = "";
+};
+eventsList.addEventListener("pointerout", hideEventArtPreview);
+eventsList.addEventListener("focusout", hideEventArtPreview);
 eventsList.addEventListener("load", e => {
   if (e.target.matches(".event-art-preview")) placeEventArtPreview(e.target.previousElementSibling);
 }, true);
