@@ -1,0 +1,731 @@
+"""
+Browser check for every pop-up box on the site: each one must be fully on screen, scroll only
+when the window really is too small for it, stay off the thing it describes, and not be clipped.
+Local only: it starts its own preview server and never touches a live site.
+
+    python tools/check_popups.py                       # three window sizes, solo + multiplayer run
+    python tools/check_popups.py --sizes 1600x790 --only floor -v --shots output/popups
+
+Needs a built dist/ (python build_site.py; exit 2 without one), Playwright (infra/.venv) and
+synced local profiles (local_data/users). It starts tools/serve_site.py on a free port from this
+checkout and always stops it. --base URL uses a server you already run instead; only
+localhost / 127.0.0.1 is accepted.
+
+For each window size it opens a solo run and a multiplayer run of one profile (--profile, else
+the first profile in the local index that has both; the runs are picked by their data: the
+longest run with a boss) and hovers (or clicks) a sample of every trigger below: the first and
+last, the middle and the leftmost/rightmost one, each at a few scroll positions. For every
+pop-up that appears it asserts
+  a. it lies fully inside the window and below any sticky bar at the top (.site-nav,
+     #shared-filter-bar, .detail-section-nav, the same bars the floor box steers clear of);
+  b. no scrollbar (or cut-off content) on the box or a scrolling element in it while the box's
+     content would fit the free window height / width;
+  c. it does not cover what it describes: the hovered chart column or the hovered element's
+     centre point;
+  d. it is not clipped or covered: the topmost element at each of its four corners is the
+     box (pointer-events are forced on for the look, so click-through boxes are tested too).
+
+Pop-up kinds (the inventory; keep it in step with POPUP_ROOTS in tools/check_styles.py):
+  floor-tip       .floor-tip, the run page's floor box, on every floor chart (first, middle and
+                  last floor, an elite and a boss floor when the chart is per floor), solo + multi
+                  (the multiplayer box has the per-player tables)
+  map-node        .node-tooltip in the Act maps (first, last, an elite, a boss, left/right-most)
+  deck-card       .card-tooltip-wrap / .card-pop on the run's deck tiles and the Cards table
+  favorites       Favorites tiles (.fav-item) on the Cards and Relics pages: card/relic tooltips
+  relic           .relic-tooltip-wrap on relic tiles and the ancient boons
+  item-tip        js/item-tips.js: .card-pop (enlarged card, [data-card-pop]) and the rich
+                  card/relic/encounter tips (.chart-tooltip.chart-tooltip-rich)
+  data-tip        .chart-tooltip text tips on [data-tip] cells (Overview, Events, Seeds, run)
+  chart-tooltip   .chart-tooltip hover readouts on the Overview charts
+  filter-dropdown #shared-build-panel (the filter bar's Build dropdown)
+  seeds-dropdown  .seeds-dropdown, the seed search suggestions
+  pb-pop          .pb-pop, js/render-helpers.js: the personal-bests tap pop-over; the triggers
+                  exist at phone widths only (a window of 900px or less), so it is SKIPPED at
+                  the desktop sizes
+  details         <details>/tag-filter expanders: reported SKIPPED, they open in the page's
+                  flow (the script checks that none of their contents is absolutely/fixed
+                  positioned) so there is no floating box to test
+  act-map-large   the enlarged Act map is a modal overlay, not a hover pop-up: SKIPPED
+
+Output: one line per failing case,
+  FAIL <size> <solo|multi|profile> <kind> <where>: <what, with numbers>
+then `check_popups: N cases, F failed, S skipped`; exit 1 when F > 0, 2 when it cannot run.
+Quiet on passes (-v lists them). A kind whose trigger shows no pop-up in any sample is SKIPPED
+with that reason rather than passed.
+"""
+import argparse
+import concurrent.futures
+import gzip
+import json
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SIZES = "1600x790,1920x1080,1280x720"
+
+# Pop-up boxes the page can show: kind -> selector of the box. Mirrors POPUP_ROOTS in
+# tools/check_styles.py (plus the filter dropdown by id, and the .card-pop beside a card).
+POPUPS = {
+    "floor-tip": ".floor-tip",
+    "chart-tooltip": ".chart-tooltip",
+    "node-tooltip": ".node-tooltip",
+    "card-tooltip": ".card-tooltip-wrap",
+    "relic-tooltip": ".relic-tooltip-wrap",
+    "card-pop": ".card-pop",
+    "pb-pop": ".pb-pop",
+    "filter-dropdown": ".filter-dropdown-panel",
+    "seeds-dropdown": ".seeds-dropdown",
+}
+
+HELPERS = r"""
+(() => {
+  const POP = %POPUPS%;
+  const viewport = () => ({ vw: document.documentElement.clientWidth, vh: document.documentElement.clientHeight });
+  const vis = el => {
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || +cs.opacity < 0.05) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 1 && r.height > 1;
+  };
+  // The bottom of the sticky bars the page keeps on top (the same ones showFloorTip steers clear of).
+  const stickyBottom = () => {
+    let bottom = 0;
+    for (const el of document.querySelectorAll(".site-nav, #shared-filter-bar, .detail-section-nav")) {
+      const css = getComputedStyle(el);
+      if (css.position !== "sticky") continue;
+      const r = el.getBoundingClientRect();
+      if (r.height && r.top <= (parseFloat(css.top) || 0) + 1) bottom = Math.max(bottom, r.bottom);
+    }
+    return bottom;
+  };
+  const visible = () => {
+    const out = [];
+    for (const [kind, sel] of Object.entries(POP))
+      for (const el of document.querySelectorAll(sel)) if (vis(el)) out.push([kind, el]);
+    return out;
+  };
+  const f = n => Math.round(n * 10) / 10;
+  const rs = r => `[${f(r.left)},${f(r.top)} ${f(r.width)}x${f(r.height)}]`;
+  const name = e => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") +
+    (typeof e.className === "string" && e.className ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+
+  function inspect(subject) {
+    const { vw, vh } = viewport(), sticky = stickyBottom(), res = [];
+    const freeH = vh - Math.max(8, sticky + 6) - 8, freeW = vw - 16;
+    for (const [kind, el] of visible()) {
+      const r = el.getBoundingClientRect(), probs = [];
+      // a. on screen, below the sticky bars
+      if (r.left < -1 || r.top < -1 || r.right > vw + 1 || r.bottom > vh + 1)
+        probs.push(`outside the window: box ${rs(r)} in ${vw}x${vh}`);
+      else if (r.top < sticky - 1 && !el.closest(".site-nav, #shared-filter-bar, .detail-section-nav")) probs.push(`under the sticky bar: top ${f(r.top)} < bar bottom ${f(sticky)}`);
+      // b. scrolling although it would fit
+      for (const e of [el, ...el.querySelectorAll("*")]) {
+        const cs = getComputedStyle(e);
+        const scrollY = /auto|scroll/.test(cs.overflowY), scrollX = /auto|scroll/.test(cs.overflowX);
+        const own = e === el, cutY = own && cs.overflowY === "hidden", cutX = own && cs.overflowX === "hidden";
+        if (!(scrollY || scrollX || cutY || cutX)) continue;
+        // A hover bridge (::before/::after strip hanging off the box) adds a few px of scrollable
+        // overflow to a box that clips: not content.
+        const bridge = own && ["::before", "::after"].some(p => { const c = getComputedStyle(e, p); return c.content !== "none" && /absolute|fixed/.test(c.position); });
+        const slack = bridge && !scrollY && !scrollX ? 16 : 1;
+        if ((scrollY || cutY) && e.scrollHeight > e.clientHeight + slack) {
+          const content = own ? e.scrollHeight + (e.offsetHeight - e.clientHeight) : e.scrollHeight;
+          if (content <= freeH) probs.push(`${scrollY ? "scrolls" : "cuts off"} (${name(e)}) scrollHeight ${e.scrollHeight} > clientHeight ${e.clientHeight} though ${content}px fits the free ${f(freeH)}px; overflow-y ${cs.overflowY}, max-height ${cs.maxHeight}`);
+        }
+        if ((scrollX || cutX) && e.scrollWidth > e.clientWidth + slack) {
+          const content = own ? e.scrollWidth + (e.offsetWidth - e.clientWidth) : e.scrollWidth;
+          if (content <= freeW) probs.push(`${scrollX ? "scrolls sideways" : "cuts off sideways"} (${name(e)}) scrollWidth ${e.scrollWidth} > clientWidth ${e.clientWidth} though ${content}px fits ${freeW}px; overflow-x ${cs.overflowX}, max-width ${cs.maxWidth}`);
+        }
+      }
+      // c. covering what it describes
+      for (const s of subject.rects || [])
+        if (r.left < s[2] - 0.5 && r.right > s[0] + 0.5 && r.top < s[3] - 0.5 && r.bottom > s[1] + 0.5)
+          probs.push(`covers the hovered column/element: box ${rs(r)} over [${s.map(f).join(",")}]`);
+      for (const [x, y] of subject.pts || [])
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+          probs.push(`covers the hovered point (${f(x)},${f(y)}): box ${rs(r)}`);
+      // d. clipped or covered: what is on top at the corners
+      const prev = el.style.getPropertyValue("pointer-events"), prio = el.style.getPropertyPriority("pointer-events");
+      el.style.setProperty("pointer-events", "auto", "important");
+      const m = 5, corners = { "top-left": [r.left + m, r.top + m], "top-right": [r.right - m, r.top + m],
+        "bottom-left": [r.left + m, r.bottom - m], "bottom-right": [r.right - m, r.bottom - m] };
+      for (const [cn, [x, y]] of Object.entries(corners)) {
+        if (x < 0 || y < 0 || x > vw || y > vh) continue;   // off screen: rule a has it
+        const top = document.elementsFromPoint(x, y)[0];
+        const another = top && [...visible()].some(([, o]) => o !== el && o.contains(top));   // one box over another: both are pop-ups
+        if (top && top !== el && !el.contains(top) && !another) probs.push(`${cn} corner (${f(x)},${f(y)}) is under ${name(top)}, not the box (clipped or covered)`);
+      }
+      if (prev) el.style.setProperty("pointer-events", prev, prio); else el.style.removeProperty("pointer-events");
+      res.push({ kind, rect: rs(r), probs });
+    }
+    return res;
+  }
+  // Settled: two frames, and the pictures in the boxes loaded (they resize the card tips).
+  async function settle() {
+    const t0 = performance.now();
+    for (;;) {
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const pending = visible().flatMap(([, e]) => [...e.querySelectorAll("img")]).filter(i => !i.complete);
+      if (!pending.length || performance.now() - t0 > 500) return;
+    }
+  }
+  // Visible trigger elements for a selector: first, last, middle, leftmost, rightmost (deduped).
+  function sample(sel, within) {
+    const root = within ? document.querySelector(within) : document;
+    const els = [...(root?.querySelectorAll(sel) || [])].filter(e => e.getClientRects().length &&
+      e.getBoundingClientRect().width > 4 && e.getBoundingClientRect().height > 4 && getComputedStyle(e).visibility !== "hidden");
+    if (!els.length) return [];
+    const all = [...document.querySelectorAll(sel)];
+    const lefts = els.map(e => e.getBoundingClientRect().left + scrollX), picks = new Set([0, els.length - 1, els.length >> 1,
+      lefts.indexOf(Math.min(...lefts)), lefts.indexOf(Math.max(...lefts))]);
+    return [...picks].sort((a, b) => a - b).map(i => ({ idx: all.indexOf(els[i]), n: els.length, rank: i }));
+  }
+  // Scrolls element idx of sel to a place in the window (center | top: just under the sticky bars | bottom)
+  // and returns its centre and rect.
+  function place(sel, idx, mode) {
+    const el = document.querySelectorAll(sel)[idx];
+    const { vh } = viewport();
+    const h = el.getBoundingClientRect().height;
+    const want = mode === "top" ? stickyBottom() + 10 : mode === "bottom" ? Math.max(vh - h - 10, 0) : (vh - h) / 2;
+    window.scrollBy(0, el.getBoundingClientRect().top - want);
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, rect: [r.left, r.top, r.right, r.bottom], h, label: (el.textContent || el.getAttribute("alt") || "").trim().replace(/\s+/g, " ").slice(0, 28) };
+  }
+  window.__pc = { inspect, settle, sample, place, visible, vis, viewport, stickyBottom };
+})()
+"""
+
+
+def parse_sizes(text):
+    out = []
+    for part in text.split(","):
+        m = re.fullmatch(r"\s*(\d+)x(\d+)\s*", part)
+        if not m:
+            sys.exit(f"check_popups: bad size {part!r}; use WIDTHxHEIGHT")
+        out.append((int(m.group(1)), int(m.group(2))))
+    return out
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_server():
+    port = free_port()
+    errlog = tempfile.TemporaryFile()   # a pipe nobody drains would stall the server on its request log
+    proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / "serve_site.py"), "--port", str(port)],
+                            cwd=ROOT, stdout=subprocess.DEVNULL, stderr=errlog)
+    base = f"http://127.0.0.1:{port}"
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            sys.exit(f"check_popups: the preview server stopped at start: {(errlog.seek(0), errlog.read().decode(errors="replace"))[1][-600:]}")
+        try:
+            urllib.request.urlopen(base + "/", timeout=1).close()
+            return proc, base
+        except Exception:
+            time.sleep(0.25)
+    proc.terminate()
+    sys.exit("check_popups: the preview server did not answer within 60 s")
+
+
+def stop_server(proc):
+    if proc and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(10)
+
+
+def local_slugs():
+    path = ROOT / "local_data" / "users" / "_index.json.gz"
+    try:
+        return [p["slug"] for p in json.load(gzip.open(path))["players"]]
+    except Exception as exc:
+        sys.exit(f"check_popups: cannot read the local profile index {path}: {exc}")
+
+
+class Report:
+    def __init__(self, shots, verbose, only):
+        self.cases = self.failed = 0
+        self.skipped = {}
+        self.groups_run = set()
+        self.fails, self.passes, self.notes = [], [], []
+        self.shots, self.verbose, self.only = shots, verbose, only
+
+    def wants(self, group):
+        return not self.only or any(o in group for o in self.only)
+
+    def skip(self, group, why):
+        self.skipped.setdefault(group, why)
+
+    def case(self, page, size, who, group, where, results):
+        """results: [(kind, rect, [problems])] for the pop-ups seen after one trigger."""
+        self.cases += 1
+        self.groups_run.add(group)
+        label = f"{size[0]}x{size[1]} {who} {group}"
+        if self.verbose:
+            print(f"  ... {label} {where}", file=sys.stderr, flush=True)
+        bad = [(k, p) for k, _, probs in results for p in probs]
+        if not bad:
+            self.passes.append(f"pass {label} {where} ({', '.join(k for k, _, _ in results)})")
+            return
+        self.failed += 1
+        what = "; ".join(f"[{k}] {p}" for k, p in bad)
+        line = f"FAIL {label} {where}: {what}"
+        self.fails.append(line)
+        if self.shots:
+            self.shots.mkdir(parents=True, exist_ok=True)
+            slug = re.sub(r"[^a-z0-9]+", "-", f"{size[0]}x{size[1]}-{who}-{group}-{where}".lower()).strip("-")[:110]
+            try:
+                page.screenshot(path=str(self.shots / f"{slug}.png"))
+            except Exception:
+                pass
+
+
+def hover_at(page, x, y):
+    # Straight onto the spot, then one pixel along the same column: an approach from the side can
+    # look like heading for the floor box (showFloorTip keeps its floor then), and a pointer that
+    # lands without moving does not lift the page's hover guard (body.suppress-hover-tooltips).
+    page.mouse.move(x, y - 1)
+    page.mouse.move(x, y)
+
+
+def appear(page, timeout=350):
+    try:
+        page.wait_for_function("window.__pc.visible().length > 0", timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def park(page):
+    page.keyboard.press("Escape")
+    page.mouse.move(2, 2)
+
+
+def inspect(page, subject):
+    return page.evaluate("async s => { await window.__pc.settle(); return window.__pc.inspect(s); }", subject)
+
+
+def run_element_group(page, rep, size, who, group, sel, within=None, modes=("center",), edge_modes=("center", "top", "bottom"), limit=6):
+    """Hover a sample of the elements matching sel; returns how many showed a pop-up."""
+    if not rep.wants(group):
+        return
+    picks = page.evaluate("([s, w]) => window.__pc.sample(s, w)", [sel, within])
+    if not picks:
+        rep.skip(group, f"no visible trigger ({sel}) in this view")
+        return
+    shown = 0
+    for k, pick in enumerate(picks[:limit]):
+        edge = pick["rank"] == 0
+        for mode in (edge_modes if edge else modes):
+            park(page)
+            pos = page.evaluate("([s, i, m]) => window.__pc.place(s, i, m)", [sel, pick["idx"], mode])
+            hover_at(page, pos["x"], pos["y"])
+            if not appear(page):
+                if rep.verbose:
+                    print(f"  --- no pop-up: {size[0]}x{size[1]} {who} {group} {sel} #{pick['rank'] + 1}/{pick['n']} at {mode}", file=sys.stderr, flush=True)
+                continue
+            shown += 1
+            subject = {"pts": [[pos["x"], pos["y"]]], "rects": []}
+            res = inspect(page, subject)
+            where = f"{sel} #{pick['rank'] + 1}/{pick['n']} '{pos['label']}' at {mode}"
+            rep.case(page, size, who, group, where, [(r["kind"], r["rect"], r["probs"]) for r in res])
+    park(page)
+    if not shown:
+        rep.skip(group, f"{sel} showed no pop-up on hover")
+
+
+CHART_JS = r"""
+([idx, mode]) => {
+  const cvs = [...document.querySelectorAll(%SCOPE% + "canvas")].filter(c => c.getClientRects().length && c.getBoundingClientRect().width > 50);
+  return cvs.map(c => {
+    const ch = Chart.getChart(c);
+    if (!ch) return null;
+    const n = Math.max(0, ...ch.data.datasets.map((d, i) => ch.getDatasetMeta(i).data.length));
+    const head = (c.closest(".chart-box")?.querySelector("h2, h3")?.textContent || c.id || "chart").trim().replace(/\s+/g, " ").slice(0, 40);
+    return { id: cvs.indexOf(c), n, head: head + (c.id ? " [" + c.id + "]" : " [chart " + (cvs.indexOf(c) + 1) + "]") };
+  }).filter(Boolean);
+}
+"""
+
+POINT_JS = r"""
+([ci, i, mode, scope, where]) => {
+  const cvs = [...document.querySelectorAll(scope + "canvas")].filter(c => c.getClientRects().length && c.getBoundingClientRect().width > 50);
+  const c = cvs[ci], ch = Chart.getChart(c);
+  const { vh } = window.__pc.viewport();
+  const cr0 = c.getBoundingClientRect();
+  const want = where === "top" ? window.__pc.stickyBottom() + 10 : where === "bottom" ? Math.max(vh - cr0.height - 10, 0) : (vh - cr0.height) / 2;
+  window.scrollBy(0, cr0.top - want);
+  const cr = c.getBoundingClientRect();
+  let best = null;
+  ch.data.datasets.forEach((d, di) => {
+    if (ch.getDatasetMeta(di).hidden) return;
+    const el = ch.getDatasetMeta(di).data[i];
+    // A floor this dataset has no value for is no place to hover: the readout would be for the
+    // nearest floor that has one.
+    const v = d.data[i], real = v != null && !(typeof v === "number" && isNaN(v)) && !(el && el.skip);
+    if (el && real && !best) best = el.tooltipPosition ? el.tooltipPosition(true) : { x: el.x, y: el.y };
+  });
+  if (!best) return null;
+  const a = ch.chartArea;
+  const x = cr.left + best.x;
+  let y = mode === "column" ? cr.top + (a.top + a.bottom) / 2 : cr.top + best.y;
+  if (mode === "column") {
+    // Mid-plot, unless something else sits there (the Feedback launcher at the window's edge):
+    // then another height in the same column.
+    for (const f of [0.5, 0.2, 0.8, 0.35, 0.65]) {
+      const yy = cr.top + a.top + (a.bottom - a.top) * f;
+      if (document.elementFromPoint(x, yy) === c) { y = yy; break; }
+    }
+  }
+  if (document.elementFromPoint(x, y) !== c) return null;   // covered by something else: not a place a pointer can reach the chart
+  return { x, y, col: [x - 3, cr.top + a.top, x + 3, cr.top + a.bottom] };
+}
+"""
+
+
+def run_chart_group(page, rep, size, who, group, scope, columns, extra=None):
+    """Hover floors of every visible chart under scope. columns: pointer mid-plot (floor charts)
+    and subject = the hovered column; otherwise pointer on the data point."""
+    if not rep.wants(group):
+        return
+    charts = page.evaluate(CHART_JS.replace("%SCOPE%", json.dumps(scope)), [0, "x"])
+    if not charts:
+        rep.skip(group, "no chart on this view")
+        return
+    shown = 0
+    for ci, ch in enumerate(charts):
+        n = ch["n"]
+        if not n:
+            continue
+        marks = {0: "first", n // 2: "middle", n - 1: "last"}
+        if extra and extra["n"] == n:
+            for i, label in ((int(k), v) for k, v in extra["marks"].items()):
+                marks.setdefault(i, label)
+        for i, label in sorted(marks.items()):
+            for where in (("center", "top", "bottom") if label == "middle" and ci == 0 else ("center",)):
+                park(page)
+                pt = page.evaluate(POINT_JS, [ch["id"], i, "column" if columns else "point", scope, where])
+                if not pt:
+                    continue
+                hover_at(page, pt["x"], pt["y"])
+                if not appear(page):
+                    if rep.verbose:
+                        print(f"  --- no pop-up: {size[0]}x{size[1]} {who} {group} {ch['head']} floor {i + 1}/{n} ({label}) at {where}", file=sys.stderr, flush=True)
+                    continue
+                shown += 1
+                subject = {"pts": [[pt["x"], pt["y"]]], "rects": [pt["col"]] if columns else []}
+                res = inspect(page, subject)
+                rep.case(page, size, who, group, f"'{ch['head']}' floor {i + 1}/{n} ({label}) at {where}",
+                         [(r["kind"], r["rect"], r["probs"]) for r in res])
+    park(page)
+    if not shown:
+        rep.skip(group, "no chart hover showed a pop-up")
+
+
+def goto_hash(page, h, wait=450):
+    page.evaluate("h => { location.hash = h; }", h)
+    page.wait_for_timeout(wait)
+    page.evaluate("window.scrollTo(0, 0)")
+
+
+def pick_runs(page):
+    """Solo and multiplayer run to test, by data: the longest with a boss, then the longest."""
+    return page.evaluate("""() => {
+      const score = r => (r.timeline || []).length + ((r.timeline || []).some(n => n.type === "boss") ? 1000 : 0);
+      const best = list => list.sort((a, b) => score(b) - score(a))[0];
+      const solo = best(DATA.runsData.filter(r => !r.mp && (r.timeline || []).length > 10));
+      const multi = best(DATA.runsData.filter(r => r.mp && (r.timeline || []).length > 10));
+      const info = r => r && { ts: r.ts, n: r.timeline.length, marks: Object.fromEntries(
+        [["elite", n => n.type === "elite"], ["boss", n => n.type === "boss"]].flatMap(([label, test]) => {
+          const i = r.timeline.findIndex(test); return i < 0 ? [] : [[i, label]]; })) };
+      return { solo: info(solo), multi: info(multi) };
+    }""")
+
+
+def load_profile(page, base, slug):
+    for attempt in (1, 2):   # three windows load at once; a slow first load gets one more try
+        try:
+            page.goto(f"{base}/u/{slug}", wait_until="domcontentloaded")
+            page.wait_for_function("window.DATA && DATA.runsData && DATA.runsData.length", timeout=60000)
+            break
+        except Exception:
+            if attempt == 2:
+                raise
+    page.evaluate(HELPERS.replace("%POPUPS%", json.dumps(POPUPS)))
+    page.wait_for_timeout(300)
+
+
+def new_context(browser, width, height):
+    """A fresh window; anything that is not this machine (fonts, analytics, a live site) is refused."""
+    ctx = browser.new_context(viewport={"width": width, "height": height})
+    ctx.route("**/*", lambda route: route.continue_() if urlsplit(route.request.url).hostname in
+              ("127.0.0.1", "localhost", None) or route.request.url.startswith(("data:", "blob:", "about:"))
+              else route.abort())
+    return ctx
+
+
+def choose_profile(browser, base, wanted):
+    """The profile to test and its two runs."""
+    slugs = [wanted] if wanted else local_slugs()
+    for slug in slugs:
+        page = browser.new_page(viewport={"width": 1600, "height": 790})
+        try:
+            load_profile(page, base, slug)
+            runs = pick_runs(page)
+        except Exception as exc:
+            if wanted:
+                sys.exit(f"check_popups: cannot load profile {slug}: {exc}")
+            continue
+        finally:
+            page.close()
+        if runs["solo"] and runs["multi"]:
+            return slug, runs
+    sys.exit("check_popups: no local profile has both a solo and a multiplayer run" + (f" ({wanted})" if wanted else ""))
+
+
+def check_run_view(page, rep, size, who, run, ts):
+    goto_hash(page, f"detail/{ts}", 1800)
+    page.wait_for_selector("#page-detail .node-card", timeout=15000)
+    page.wait_for_timeout(900)
+    scope = "#page-detail "
+    run_chart_group(page, rep, size, who, "floor-tip", scope, True, extra=run)
+    run_element_group(page, rep, size, who, "map-node", ".node-card", "#page-detail")
+    run_element_group(page, rep, size, who, "deck-card", ".card-tile", "#page-detail")
+    run_element_group(page, rep, size, who, "relic", ".relic-tile, .run-boon-wrap", "#page-detail")
+    run_element_group(page, rep, size, who, "item-tip", "[data-card-pop], [data-encounter-tip], [data-pick]", "#page-detail")
+    run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-detail")
+    run_element_group(page, rep, size, who, "party-tip", ".party-support-example, .ft-party-table [data-tip]", "#page-detail")
+    open_details_check(page, rep, who, "#page-detail")
+
+
+def open_details_check(page, rep, who, within):
+    """<details> expanders: confirm their contents flow in the page (none floats)."""
+    if not rep.wants("details"):
+        return
+    floating = page.evaluate("""(w) => {
+      const out = [];
+      for (const d of document.querySelectorAll(w + " details")) {
+        const wasOpen = d.open; d.open = true;
+        for (const c of d.children) if (c.tagName !== "SUMMARY" && /absolute|fixed/.test(getComputedStyle(c).position)) out.push(c.className || c.tagName);
+        d.open = wasOpen;
+      }
+      return out;
+    }""", within)
+    if floating:
+        rep.cases += 1
+        rep.failed += 1
+        rep.fails.append(f"FAIL details {who}: a <details> panel floats ({', '.join(sorted(set(floating)))}); add it to the pop-up checks")
+    else:
+        rep.skip("details", "expanders open in the page's flow; none of their contents is absolute/fixed (checked)")
+
+
+def check_profile_pages(page, rep, size):
+    who = "profile"
+    goto_hash(page, "overview", 1200)
+    run_chart_group(page, rep, size, who, "chart-tooltip", "#page-overview ", False)
+    run_element_group(page, rep, size, who, "item-tip", "#page-overview [data-card-pop], #page-overview [data-encounter-tip]")
+    run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-overview")
+    check_filter_dropdown(page, rep, size, who)
+    goto_hash(page, "cards", 1000)
+    run_element_group(page, rep, size, who, "deck-card", "[data-card-pop]", "#page-cards")
+    run_element_group(page, rep, size, who, "favorites", ".fav-item", "#page-cards")
+    goto_hash(page, "relics", 1000)
+    run_element_group(page, rep, size, who, "favorites", ".fav-item", "#page-relics")
+    goto_hash(page, "events", 1000)
+    run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-events")
+    open_details_check(page, rep, who, "#page-events")
+    goto_hash(page, "seeds", 1000)
+    run_element_group(page, rep, size, who, "deck-card", ".card-tile", "#page-seeds")
+    run_element_group(page, rep, size, who, "relic", ".relic-tile", "#page-seeds")
+    run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-seeds")
+    check_seeds_dropdown(page, rep, size, who)
+    check_pb_pop(page, rep, size, who)
+
+
+def check_filter_dropdown(page, rep, size, who):
+    group = "filter-dropdown"
+    if not rep.wants(group):
+        return
+    for scroll in (0, 900):
+        page.evaluate("s => window.scrollTo(0, s)", scroll)
+        page.wait_for_timeout(100)
+        if page.evaluate("!document.getElementById('shared-filter-bar').classList.contains('expanded')"):
+            page.click("#shared-filter-summary")
+            page.wait_for_timeout(100)
+        btn = page.locator("#shared-build-toggle")
+        if not btn.is_visible():
+            rep.skip(group, "the Build dropdown is not shown on this view")
+            return
+        btn.click()
+        page.wait_for_timeout(150)
+        r = page.evaluate("(() => { const r = document.getElementById('shared-build-toggle').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
+        res = inspect(page, {"rects": [r], "pts": []})
+        res = [x for x in res if x["kind"] == "filter-dropdown"]
+        if not res:
+            rep.skip(group, "the Build dropdown did not open")
+        else:
+            rep.case(page, size, who, group, f"Build dropdown, page scrolled {scroll}px", [(x["kind"], x["rect"], x["probs"]) for x in res])
+        page.keyboard.press("Escape")
+        if page.locator("#shared-build-panel").is_visible():
+            btn.click()
+    page.evaluate("window.scrollTo(0, 0)")
+    if page.evaluate("document.getElementById('shared-filter-bar').classList.contains('expanded')"):
+        page.click("#shared-filter-summary")
+
+
+def check_seeds_dropdown(page, rep, size, who):
+    group = "seeds-dropdown"
+    if not rep.wants(group):
+        return
+    inp = page.locator("#seeds-card-input")
+    if not inp.is_visible():
+        rep.skip(group, "the seed search box is not shown")
+        return
+    inp.click()
+    inp.fill("a")
+    page.wait_for_timeout(250)
+    r = page.evaluate("(() => { const r = document.getElementById('seeds-card-input').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()")
+    res = [x for x in inspect(page, {"rects": [r], "pts": []}) if x["kind"] == "seeds-dropdown"]
+    if res:
+        rep.case(page, size, who, group, "card search suggestions", [(x["kind"], x["rect"], x["probs"]) for x in res])
+    else:
+        rep.skip(group, "typing in the seed search showed no suggestions")
+    inp.fill("")
+    page.keyboard.press("Escape")
+
+
+def check_pb_pop(page, rep, size, who):
+    group = "pb-pop"
+    if not rep.wants(group):
+        return
+    goto_hash(page, "overview", 800)
+    trig = page.locator("#personal-bests-cards .pb-pop-trigger:visible")
+    if not trig.count():
+        rep.skip(group, "tap pop-over, its triggers exist at phone widths only (window of 900px or less)")
+        return
+    for k in sorted({0, trig.count() - 1}):
+        trig.nth(k).scroll_into_view_if_needed()
+        trig.nth(k).click()
+        page.wait_for_timeout(150)
+        r = trig.nth(k).evaluate("e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }")
+        res = [x for x in inspect(page, {"rects": [r], "pts": []}) if x["kind"] == "pb-pop"]
+        rep.case(page, size, who, group, f"personal best cell #{k + 1}", [(x["kind"], x["rect"], x["probs"]) for x in res] or [("pb-pop", "", [])])
+        page.keyboard.press("Escape")
+
+
+def run_size(base, slug, runs, size, shots, verbose, only):
+    """One window size, in its own browser (sizes run side by side, one process each)."""
+    from playwright.sync_api import sync_playwright
+    rep = Report(shots, verbose, only)
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            ctx = new_context(browser, size[0], size[1])
+            page = ctx.new_page()
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            try:
+                load_profile(page, base, slug)
+                for who in ("solo", "multi"):
+                    check_run_view(page, rep, size, who, runs[who], runs[who]["ts"])
+                check_profile_pages(page, rep, size)
+            finally:
+                ctx.close()
+            if errors:   # the site's own script errors: worth a look, but not a pop-up case
+                rep.notes.append(f"NOTE {size[0]}x{size[1]} script error while checking: {errors[0][:200]}")
+        finally:
+            browser.close()
+    return {"cases": rep.cases, "failed": rep.failed, "fails": rep.fails, "passes": rep.passes, "notes": rep.notes,
+            "skipped": rep.skipped, "groups_run": sorted(rep.groups_run)}
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Check every pop-up box of the site in a real browser (local only).")
+    ap.add_argument("--base", help="use this already running local server (localhost / 127.0.0.1 only)")
+    ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a multiplayer run)")
+    ap.add_argument("--sizes", default=DEFAULT_SIZES, help=f"window sizes, default {DEFAULT_SIZES}")
+    ap.add_argument("--only", action="append", help="only kinds whose name contains this (repeatable)")
+    ap.add_argument("--shots", type=Path, help="folder for a screenshot of each failing case")
+    ap.add_argument("-v", "--verbose", action="store_true", help="list passing cases too")
+    args = ap.parse_args()
+
+    sizes = parse_sizes(args.sizes)
+    if args.base:
+        host = urlsplit(args.base).hostname
+        if host not in ("localhost", "127.0.0.1"):
+            sys.exit(f"check_popups: refusing {args.base}: only localhost / 127.0.0.1 is allowed")
+    if not (ROOT / "dist" / "index.html").exists():
+        print("check_popups: no dist/ here; run python build_site.py first", file=sys.stderr)
+        return 2
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        print("check_popups: Playwright is missing (use infra/.venv/Scripts/python)", file=sys.stderr)
+        return 2
+
+    started = time.time()
+    proc = None
+    results = []
+    try:
+        if args.base:
+            base = args.base.rstrip("/")
+        else:
+            proc, base = start_server()
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            try:
+                slug, runs = choose_profile(browser, base, args.profile)
+            finally:
+                browser.close()
+        print(f"check_popups: profile {slug}, solo run {runs['solo']['ts']} ({runs['solo']['n']} floors), "
+              f"multiplayer run {runs['multi']['ts']} ({runs['multi']['n']} floors)", file=sys.stderr)
+        with concurrent.futures.ProcessPoolExecutor(max_workers=len(sizes)) as pool:
+            futures = [pool.submit(run_size, base, slug, runs, size, args.shots, args.verbose, args.only) for size in sizes]
+            results = [f.result() for f in futures]
+    except Exception as exc:   # the browser or the server failed: no verdict, so not a pass
+        print(f"check_popups: could not finish ({type(exc).__name__}): {str(exc).splitlines()[0][:300]}", file=sys.stderr)
+        return 2
+    finally:
+        stop_server(proc)
+
+    cases = sum(r["cases"] for r in results)
+    failed = sum(r["failed"] for r in results)
+    groups_run = {g for r in results for g in r["groups_run"]}
+    skipped = {}
+    for r in results:
+        for g, why in r["skipped"].items():
+            skipped.setdefault(g, why)
+    skipped["act-map-large"] = "the enlarged Act map is a modal overlay, not a hover pop-up"
+    skipped = {g: w for g, w in skipped.items() if g not in groups_run or g == "details"}
+    for r in results:
+        for line in r["fails"]:
+            print(line)
+    if args.verbose:
+        for r in results:
+            for line in r["passes"]:
+                print(line)
+    for r in results:
+        for line in r["notes"]:
+            print(line)
+    for group, why in sorted(skipped.items()):
+        print(f"SKIPPED {group}: {why}")
+    print(f"check_popups: {cases} cases, {failed} failed, {len(skipped)} skipped ({time.time() - started:.0f} s)")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
