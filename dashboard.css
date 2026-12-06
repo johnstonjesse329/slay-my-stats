@@ -3929,9 +3929,12 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 /* ---- Phone (<= 700px): one sticky bar, 44px hit areas, whole-word tables ---- */
 @media (max-width: 700px) {
   /* The profile's filter bar is the one sticky bar; on the Run page the Jump-to bar takes that place (the filter bar
-     scrolls away there), and the floor controls under it scroll with their chart. */
+     scrolls away there). The floor charts' player and act picker docks under it while its charts are on screen, so
+     switching never means scrolling back up. The Jump-to bar is 44px buttons + padding + border tall here. */
   body[data-page="detail"] #shared-filter-bar { position: static; }
-  #detail-content .detail-floor-controls, #detail-content .keep-actpick { position: static; }
+  #detail-content, .detail-section-nav { --detail-nav-h: calc(44px + 0.8rem + 2px); }
+  #detail-content .detail-floor-controls { position: sticky; top: var(--detail-nav-h); }
+  #detail-content .detail-floor-controls .keep-actpick { position: static; }
 
   /* Hit areas of at least 44px, from padding and min-height. */
   .filter-bar-2row .filter-summary { min-height: 44px; }
