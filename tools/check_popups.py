@@ -3,7 +3,7 @@ Browser check for every pop-up box on the site: each one must be fully on screen
 when the window really is too small for it, stay off the thing it describes, and not be clipped.
 Local only: it starts its own preview server and never touches a live site.
 
-    python tools/check_popups.py                       # three window sizes, solo + multiplayer run
+    python tools/check_popups.py                       # three window sizes + the 1.25-scale and phone-width cases
     python tools/check_popups.py --sizes 1600x790 --only floor -v --shots output/popups
 
 Needs a built dist/ (python build_site.py; exit 2 without one), Playwright (infra/.venv) and
@@ -23,9 +23,18 @@ pop-up that appears it asserts
   c. it does not cover what it describes: the hovered chart column or the hovered element's
      centre point;
   d. it is not clipped or covered: the topmost element at each of its four corners is the
-     box (pointer-events are forced on for the look, so click-through boxes are tested too).
+     box (pointer-events are forced on for the look, so click-through boxes are tested too);
+  e. INVENTORY (below) says how each box is placed: a box listed as `helper` must carry the stamp
+     placePopup leaves (data-placed), and a floating box that opens and is not listed fails as
+     "unlisted floating box" (found by name: tip, pop, dropdown, preview, overlay, modal, lightbox,
+     menu, dialog/tooltip/listbox roles, positioned out of the flow).
+Rule c is waived only when no spot in the window leaves the whole box clear of the hovered column
+(the window is smaller than the box needs): then it is as unobtrusive as the window allows.
+The default run adds two cases: a 1600x790 window at device scale 1.25 (the owner's 125% zoom) with the
+floor, relic, chart, card and node kinds, and the pb-pop alone in a 780x800 window. --sizes runs only
+the sizes it names (WxH, comma separated).
 
-Pop-up kinds (the inventory; keep it in step with POPUP_ROOTS in tools/check_styles.py):
+Pop-up kinds (the inventory, INVENTORY below; keep it in step with POPUP_ROOTS in tools/check_styles.py):
   floor-tip       .floor-tip, the run page's floor box, on every floor chart (first, middle and
                   last floor, an elite and a boss floor when the chart is per floor), solo + multi
                   (the multiplayer box has the per-player tables)
@@ -39,9 +48,10 @@ Pop-up kinds (the inventory; keep it in step with POPUP_ROOTS in tools/check_sty
   chart-tooltip   .chart-tooltip hover readouts on the Overview charts
   filter-dropdown #shared-build-panel (the filter bar's Build dropdown)
   seeds-dropdown  .seeds-dropdown, the seed search suggestions
+  event-art       .event-art-preview, js/events-page.js: the Events page's uncropped illustration
   pb-pop          .pb-pop, js/render-helpers.js: the personal-bests tap pop-over; the triggers
-                  exist at phone widths only (a window of 900px or less), so it is SKIPPED at
-                  the desktop sizes
+                  exist at phone widths only (a window of 800px or less), so it runs in its own
+                  780x800 window
   details         <details>/tag-filter expanders: reported SKIPPED, they open in the page's
                   flow (the script checks that none of their contents is absolutely/fixed
                   positioned) so there is no floating box to test
@@ -68,25 +78,37 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SIZES = "1600x790,1920x1080,1280x720"
+DEFAULT_SIZES = "1600x790,1920x1080,1280x720"   # plus EXTRA_CASES, unless --sizes is given
 
-# Pop-up boxes the page can show: kind -> selector of the box. Mirrors POPUP_ROOTS in
-# tools/check_styles.py (plus the filter dropdown by id, and the .card-pop beside a card).
-POPUPS = {
-    "floor-tip": ".floor-tip",
-    "chart-tooltip": ".chart-tooltip",
-    "node-tooltip": ".node-tooltip",
-    "card-tooltip": ".card-tooltip-wrap",
-    "relic-tooltip": ".relic-tooltip-wrap",
-    "card-pop": ".card-pop",
-    "pb-pop": ".pb-pop",
-    "filter-dropdown": ".filter-dropdown-panel",
-    "seeds-dropdown": ".seeds-dropdown",
+# THE INVENTORY of floating pop-up roots: kind -> (selector of the box, how it is placed). Mirrors
+# POPUP_ROOTS in tools/check_styles.py. "helper" = placed by placePopup (js/popup-place.js), which stamps
+# box.dataset.placed: the check fails when such a box is shown without the stamp. "exception: <reason>" =
+# placed some other way on purpose; "exception: scrolls by design ..." also skips the rule that a box may
+# only scroll when the window is too small. A new floating box gets a line here; one the check finds open
+# that is not listed fails as "unlisted floating box".
+INVENTORY = {
+    "floor-tip": (".floor-tip", "helper"),            # the run page's floor box (a docked touch sheet is CSS-placed, not tested here)
+    "chart-tooltip": (".chart-tooltip", "helper"),    # shared chart / table / rich card tip (js/tooltip.js)
+    "node-tooltip": (".node-tooltip", "helper"),      # the Act maps' node tooltips (fitNodeTooltip)
+    "card-tooltip": (".card-tooltip-wrap", "helper"), # CSS-hover wrap on card tiles (fitHoverTip)
+    "relic-tooltip": (".relic-tooltip-wrap", "helper"),  # CSS-hover wrap on relic tiles and ancient boons (fitHoverTip)
+    "card-pop": (".card-pop", "helper"),              # the enlarged card
+    "event-art": (".event-art-preview", "helper"),    # the Events page's uncropped illustration
+    "pb-pop": (".pb-pop", "helper"),                  # personal-bests tap pop-over (phone widths)
+    "filter-dropdown": (".filter-dropdown-panel",
+                        "exception: scrolls by design: the Build list is a capped scrolling list under its toggle; page-nav.js caps it to the room below"),
+    "seeds-dropdown": (".seeds-dropdown",
+                       "exception: scrolls by design: the seed search suggestions are a capped scrolling list under their input"),
 }
+POPUPS = {kind: sel for kind, (sel, _) in INVENTORY.items()}
+# Window cases beyond --sizes: (width, height, deviceScaleFactor, only these kinds). The owner browses at 125%
+# zoom (a 1600x790 window); the pb-pop exists at phone widths only (800px or less, see the @media block above .pb-win-tap in dashboard.css).
+EXTRA_CASES = [(1600, 790, 1.25, ["floor", "relic", "chart", "card", "node"]), (780, 800, 1, ["pb-pop"])]
 
 HELPERS = r"""
 (() => {
-  const POP = %POPUPS%;
+  const INV = %INVENTORY%;
+  const POP = Object.fromEntries(Object.entries(INV).map(([k, [sel]]) => [k, sel]));
   const viewport = () => ({ vw: document.documentElement.clientWidth, vh: document.documentElement.clientHeight });
   const vis = el => {
     const cs = getComputedStyle(el);
@@ -116,8 +138,22 @@ HELPERS = r"""
   const name = e => e.tagName.toLowerCase() + (e.id ? "#" + e.id : "") +
     (typeof e.className === "string" && e.className ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
 
+  // Elements that look like a floating box (named like one, positioned out of the flow) and are on screen.
+  // Looking at every element on every case is too slow; the name filter is the price. The inventory's own roots
+  // (and what is inside or around them) are the known ones.
+  const LOOKS = '[class*="tip" i], [class*="pop" i], [class*="dropdown" i], [class*="preview" i], [class*="overlay" i], ' +
+    '[class*="modal" i], [class*="lightbox" i], [class*="menu" i], [role="dialog"], [role="tooltip"], [role="listbox"], [role="menu"]';
+  const roots = () => Object.values(POP).join(",");
+  const floaters = () => [...document.querySelectorAll(LOOKS)].filter(e => {
+    const cs = getComputedStyle(e);
+    return (cs.position === "fixed" || cs.position === "absolute") && vis(e) && !e.matches(roots()) && !e.closest(roots()) && !e.querySelector(roots());
+  });
+  window.__pcSeen = new Set();
+  const snap = () => { window.__pcSeen = new Set(floaters()); };
+  const unlisted = () => floaters().filter(e => !window.__pcSeen.has(e));
   function inspect(subject) {
     const { vw, vh } = viewport(), sticky = stickyBottom(), res = [];
+    for (const e of unlisted()) res.push({ kind: "unlisted", rect: rs(e.getBoundingClientRect()), probs: [`unlisted floating box ${name(e)} appeared: add it to INVENTORY in tools/check_popups.py (and POPUP_ROOTS in tools/check_styles.py)`] });
     const freeH = vh - Math.max(8, sticky + 6) - 8, freeW = vw - 16;
     for (const [kind, el] of visible()) {
       const r = el.getBoundingClientRect(), probs = [];
@@ -125,8 +161,12 @@ HELPERS = r"""
       if (r.left < -1 || r.top < -1 || r.right > vw + 1 || r.bottom > vh + 1)
         probs.push(`outside the window: box ${rs(r)} in ${vw}x${vh}`);
       else if (r.top < sticky - 1 && !el.closest(".site-nav, #shared-filter-bar, .detail-section-nav")) probs.push(`under the sticky bar: top ${f(r.top)} < bar bottom ${f(sticky)}`);
+      // The inventory's word on how this box is placed: stamped by placePopup, or an exception.
+      const how = INV[kind][1], scrollsByDesign = how.startsWith("exception: scrolls by design");
+      // The stamp placePopup leaves: a box of the helper kind shown without it was placed by something else.
+      if (how === "helper" && !el.dataset.placed) probs.push(`shown without placePopup's stamp (data-placed): this box is listed as helper-placed in the inventory but something else placed it`);
       // b. scrolling although it would fit
-      for (const e of [el, ...el.querySelectorAll("*")]) {
+      if (!scrollsByDesign) for (const e of [el, ...el.querySelectorAll("*")]) {
         const cs = getComputedStyle(e);
         const scrollY = /auto|scroll/.test(cs.overflowY), scrollX = /auto|scroll/.test(cs.overflowX);
         const own = e === el, cutY = own && cs.overflowY === "hidden", cutX = own && cs.overflowX === "hidden";
@@ -204,9 +244,13 @@ HELPERS = r"""
     const r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, rect: [r.left, r.top, r.right, r.bottom], h, label: (el.textContent || el.getAttribute("alt") || "").trim().replace(/\s+/g, " ").slice(0, 28) };
   }
-  window.__pc = { inspect, settle, sample, place, visible, vis, viewport, stickyBottom };
+  window.__pc = { inspect, settle, sample, place, visible, vis, viewport, stickyBottom, snap, unlisted };
 })()
 """
+
+
+# The groups check_run_view runs (a window that wants none of them skips the run page altogether).
+RUN_VIEW_KINDS = ("floor-tip", "map-node", "deck-card", "relic", "item-tip", "data-tip", "party-tip", "details")
 
 
 def parse_sizes(text):
@@ -273,6 +317,9 @@ class Report:
     def wants(self, group):
         return not self.only or any(o in group for o in self.only)
 
+    def wants_any(self, groups):
+        return any(self.wants(g) for g in groups)
+
     def skip(self, group, why):
         self.skipped.setdefault(group, why)
 
@@ -280,7 +327,7 @@ class Report:
         """results: [(kind, rect, [problems])] for the pop-ups seen after one trigger."""
         self.cases += 1
         self.groups_run.add(group)
-        label = f"{size[0]}x{size[1]} {who} {group}"
+        label = f"{size[0]}x{size[1]}{f'@{size[2]}' if len(size) > 2 and size[2] != 1 else ''} {who} {group}"
         if self.verbose:
             print(f"  ... {label} {where}", file=sys.stderr, flush=True)
         bad = [(k, p) for k, _, probs in results for p in probs]
@@ -293,7 +340,7 @@ class Report:
         self.fails.append(line)
         if self.shots:
             self.shots.mkdir(parents=True, exist_ok=True)
-            slug = re.sub(r"[^a-z0-9]+", "-", f"{size[0]}x{size[1]}-{who}-{group}-{where}".lower()).strip("-")[:110]
+            slug = re.sub(r"[^a-z0-9]+", "-", f"{label}-{where}".lower()).strip("-")[:110]
             try:
                 page.screenshot(path=str(self.shots / f"{slug}.png"))
             except Exception:
@@ -310,7 +357,7 @@ def hover_at(page, x, y):
 
 def appear(page, timeout=350):
     try:
-        page.wait_for_function("window.__pc.visible().length > 0", timeout=timeout)
+        page.wait_for_function("window.__pc.visible().length > 0 || window.__pc.unlisted().length > 0", timeout=timeout)
         return True
     except Exception:
         return False
@@ -319,6 +366,8 @@ def appear(page, timeout=350):
 def park(page):
     page.keyboard.press("Escape")
     page.mouse.move(2, 2)
+    # No stamp left over from the last box, and the floating things already open are not news.
+    page.evaluate("() => { document.querySelectorAll('[data-placed]').forEach(e => delete e.dataset.placed); window.__pc.snap(); }")
 
 
 def inspect(page, subject):
@@ -462,22 +511,16 @@ def pick_runs(page):
     }""")
 
 
-def load_profile(page, base, slug):
-    for attempt in (1, 2):   # three windows load at once; a slow first load gets one more try
-        try:
-            page.goto(f"{base}/u/{slug}", wait_until="domcontentloaded")
-            page.wait_for_function("window.DATA && DATA.runsData && DATA.runsData.length", timeout=150000)
-            break
-        except Exception:
-            if attempt == 2:
-                raise
-    page.evaluate(HELPERS.replace("%POPUPS%", json.dumps(POPUPS)))
+def load_profile(page, base, slug, wait=90000):
+    page.goto(f"{base}/u/{slug}", wait_until="domcontentloaded")
+    page.wait_for_function("window.DATA && DATA.runsData && DATA.runsData.length", timeout=wait)
+    page.evaluate(HELPERS.replace("%INVENTORY%", json.dumps(INVENTORY)))
     page.wait_for_timeout(300)
 
 
-def new_context(browser, width, height):
+def new_context(browser, width, height, dpr=1):
     """A fresh window; anything that is not this machine (fonts, analytics, a live site) is refused."""
-    ctx = browser.new_context(viewport={"width": width, "height": height})
+    ctx = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=dpr)
     ctx.route("**/*", lambda route: route.continue_() if urlsplit(route.request.url).hostname in
               ("127.0.0.1", "localhost", None) or route.request.url.startswith(("data:", "blob:", "about:"))
               else route.abort())
@@ -552,6 +595,7 @@ def check_profile_pages(page, rep, size):
     goto_hash(page, "relics", 1000)
     run_element_group(page, rep, size, who, "favorites", ".fav-item", "#page-relics")
     goto_hash(page, "events", 1000)
+    run_element_group(page, rep, size, who, "event-art", ".event-art-thumbnail", "#page-events")
     run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-events")
     open_details_check(page, rep, who, "#page-events")
     goto_hash(page, "seeds", 1000)
@@ -621,7 +665,7 @@ def check_pb_pop(page, rep, size, who):
     goto_hash(page, "overview", 800)
     trig = page.locator("#personal-bests-cards .pb-pop-trigger:visible")
     if not trig.count():
-        rep.skip(group, "tap pop-over, its triggers exist at phone widths only (window of 900px or less)")
+        rep.skip(group, "tap pop-over, its triggers exist at phone widths only (window of 800px or less)")
         return
     for k in sorted({0, trig.count() - 1}):
         trig.nth(k).scroll_into_view_if_needed()
@@ -633,28 +677,35 @@ def check_pb_pop(page, rep, size, who):
         page.keyboard.press("Escape")
 
 
-def run_size(base, slug, runs, size, shots, verbose, only):
+def run_size(base, slug, runs, size, shots, verbose, only, dpr=1):
     """One window size, in its own browser (sizes run side by side, one process each)."""
     from playwright.sync_api import sync_playwright
-    rep = Report(shots, verbose, only)
+    # Browsers started together now and then stall (a profile that never finishes loading, a page that
+    # crashes): such a window is thrown away and checked again from the start in a fresh browser.
     with sync_playwright() as p:
-        browser = p.chromium.launch()
-        try:
-            ctx = new_context(browser, size[0], size[1])
-            page = ctx.new_page()
-            errors = []
-            page.on("pageerror", lambda e: errors.append(str(e)))
+        for attempt in range(1, 4):
+            rep = Report(shots, verbose, only)
+            browser = p.chromium.launch()
             try:
-                load_profile(page, base, slug)
-                for who in ("solo", "multi"):
-                    check_run_view(page, rep, size, who, runs[who], runs[who]["ts"])
+                errors = []
+                ctx = new_context(browser, size[0], size[1], dpr)
+                page = ctx.new_page()
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.set_default_timeout(20000)
+                load_profile(page, base, slug, 25000)
+                if rep.wants_any(RUN_VIEW_KINDS):
+                    for who in ("solo", "multi"):
+                        check_run_view(page, rep, size, who, runs[who], runs[who]["ts"])
                 check_profile_pages(page, rep, size)
-            finally:
                 ctx.close()
-            if errors:   # the site's own script errors: worth a look, but not a pop-up case
-                rep.notes.append(f"NOTE {size[0]}x{size[1]} script error while checking: {errors[0][:200]}")
-        finally:
-            browser.close()
+                if errors:   # the site's own script errors: worth a look, but not a pop-up case
+                    rep.notes.append(f"NOTE {size[0]}x{size[1]} script error while checking: {errors[0][:200]}")
+                break
+            except Exception:
+                if attempt == 3:
+                    raise
+            finally:
+                browser.close()
     return {"cases": rep.cases, "failed": rep.failed, "fails": rep.fails, "passes": rep.passes, "notes": rep.notes,
             "skipped": rep.skipped, "groups_run": sorted(rep.groups_run)}
 
@@ -663,13 +714,13 @@ def main():
     ap = argparse.ArgumentParser(description="Check every pop-up box of the site in a real browser (local only).")
     ap.add_argument("--base", help="use this already running local server (localhost / 127.0.0.1 only)")
     ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a multiplayer run)")
-    ap.add_argument("--sizes", default=DEFAULT_SIZES, help=f"window sizes, default {DEFAULT_SIZES}")
+    ap.add_argument("--sizes", help=f"window sizes, WxH[@scale] (default {DEFAULT_SIZES}, the 1.25-scale 1600x790 case and 780x800 for the pb-pop)")
     ap.add_argument("--only", action="append", help="only kinds whose name contains this (repeatable)")
     ap.add_argument("--shots", type=Path, help="folder for a screenshot of each failing case")
     ap.add_argument("-v", "--verbose", action="store_true", help="list passing cases too")
     args = ap.parse_args()
 
-    sizes = parse_sizes(args.sizes)
+    sizes = parse_sizes(args.sizes or DEFAULT_SIZES)
     if args.base:
         host = urlsplit(args.base).hostname
         if host not in ("localhost", "127.0.0.1"):
@@ -699,8 +750,16 @@ def main():
                 browser.close()
         print(f"check_popups: profile {slug}, solo run {runs['solo']['ts']} ({runs['solo']['n']} floors), "
               f"multiplayer run {runs['multi']['ts']} ({runs['multi']['n']} floors)", file=sys.stderr)
-        with concurrent.futures.ProcessPoolExecutor(max_workers=len(sizes)) as pool:
-            futures = [pool.submit(run_size, base, slug, runs, size, args.shots, args.verbose, args.only) for size in sizes]
+        jobs = [((w, h, 1), args.only) for w, h in sizes]
+        if not args.sizes:   # the default run adds the 125% case and the phone-width pop-over
+            for w, h, dpr, kinds in EXTRA_CASES:
+                if not args.only:
+                    jobs.append(((w, h, dpr), kinds))
+                elif any(u in k or k in u for u in args.only for k in kinds):
+                    jobs.append(((w, h, dpr), args.only))
+        # Three browsers at a time: five loading the profile together starved each other (timeouts, crashed pages).
+        with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), 3)) as pool:
+            futures = [pool.submit(run_size, base, slug, runs, size, args.shots, args.verbose, only, size[2]) for size, only in jobs]
             results = [f.result() for f in futures]
     except Exception as exc:   # the browser or the server failed: no verdict, so not a pass
         print(f"check_popups: could not finish ({type(exc).__name__}): {str(exc).splitlines()[0][:300]}", file=sys.stderr)

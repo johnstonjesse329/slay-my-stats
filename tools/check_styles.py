@@ -71,6 +71,7 @@ POPUP_ROOTS = {
     "card-tooltip-wrap",     # hover card tooltip on a card tile
     "relic-tooltip-wrap",    # hover relic tooltip
     "card-pop",              # enlarged card beside a hovered card (js/item-tips.js)
+    "event-art-preview",     # the Events page's uncropped illustration (js/events-page.js)
     "pb-pop",                # personal-best pop-over (js/render-helpers.js)
     "filter-dropdown-panel", # filter bar dropdown
     "seeds-dropdown",        # seed search suggestions
