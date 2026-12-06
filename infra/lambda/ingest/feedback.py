@@ -54,7 +54,8 @@ INDEXES = {"base": "sk", "ByState": "st", "ByStateCategory": "stcat", "ByCategor
 def _outcome(data):
     """The validated close fields of a resolve request; ValueError when they do not fit.
 
-    done needs a close note (the commit, a GitHub commit URL of either repo, is optional), declined needs a close note saying why, and
+    done needs a close note unless the note is kudos (check_done_note, once the note is known;
+    the commit, a GitHub commit URL of either repo, is optional), declined needs a close note saying why, and
     duplicate needs the id of the note it repeats. Every user can read these, so an
     unexplained decline is refused here rather than left to the person closing it.
     """
@@ -71,14 +72,18 @@ def _outcome(data):
         if not match:
             raise Refused(400, "Paste the GitHub commit URL (github.com/johnstonjesse329/slay-my-stats or slay-my-stats-mod, /commit/<hash>).")
         commit = "https://github.com/johnstonjesse329/%s/commit/%s" % match.groups()
-    if outcome == "done" and not close_note:
-        raise Refused(400, "Done needs a note on what changed.")
     if outcome == "declined" and not close_note:
         raise Refused(400, "Declined needs a note saying why.")
     if outcome == "duplicate" and not NOTE_ID.fullmatch(duplicate_of):
         raise Refused(400, "Duplicate needs the id of the note it repeats.")
     return {"outcome": outcome, "close_note": close_note, "resolved_in": commit if outcome == "done" else "",
             "duplicate_of": duplicate_of if outcome == "duplicate" else ""}
+
+
+def check_done_note(fields, category):
+    """Done needs a note on what changed, except on kudos: thanks has nothing to change."""
+    if fields.get("outcome") == "done" and not fields.get("close_note") and category != "kudos":
+        raise Refused(400, "Done needs a note on what changed.")
 
 
 def _state(note):
@@ -122,6 +127,7 @@ def _resolve(note, steam, resolved, fields):
     if resolved:
         if note.get("resolved"):
             return
+        check_done_note(fields, note.get("category"))
         note.pop("backlog", None)
         note.pop("waiting", None)
         note.update(resolved=True, resolved_by=steam, resolved_at=now, **fields)
