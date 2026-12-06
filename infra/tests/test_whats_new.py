@@ -160,6 +160,15 @@ class ReactionsTest(unittest.TestCase):
         self.assertEqual((status, data), (200, {'signedIn': False, 'posts': {'launch': {'counts': {}, 'mine': []}}}))
         self.assertEqual(self.react('launch', 'flame', steam=None)[0], 401)
 
+    def test_counts_read_only_the_posts_asked_for(self):
+        self.react('launch', 'flame')
+        self.react('launch', 'elite')
+        self.react('other', 'skull')
+        self.react('launch', 'elite', on=False)
+        with patch.object(self.db, 'query', side_effect=AssertionError('no scan of rcount#')):
+            counts = self.reactions._counts(self.db, self.table, 'gamma', ['launch', 'none-yet'])
+        self.assertEqual(counts, {'launch': {'flame': 1}, 'none-yet': {}})
+
     def test_one_of_each_per_player_and_exact_counts(self):
         self.react('launch', 'flame')
         self.react('launch', 'flame')            # a double click changes nothing

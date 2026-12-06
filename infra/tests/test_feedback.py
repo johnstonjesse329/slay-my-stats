@@ -36,6 +36,50 @@ def note_id(i):
     return f"feedback/{9999999999 - i:010d}-{i:032x}.json"
 
 
+class NameBatchTests(unittest.TestCase):
+    """_prime resolves a response's names in one Steam call and remembers failures."""
+
+    def setUp(self):
+        self.calls = []
+        known = {'1': 'Ann', '2': 'Bob'}
+
+        def http(url):
+            self.calls.append(url)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            if 'steamids' not in query:  # the profile XML fallback
+                return ''
+            ids = query['steamids'][0].split(',')
+            return json.dumps({'response': {'players': [
+                {'steamid': i, 'personaname': known[i]} for i in ids if i in known]}})
+
+        for target in (patch.object(handler, '_http_get', http), patch.object(handler, '_steam_api_key', return_value='k'),
+                       patch.object(feedback, '_profile_slug', return_value=None)):
+            target.start()
+            self.addCleanup(target.stop)
+        feedback._NAMES.clear()
+        feedback._NO_NAME.clear()
+        self.addCleanup(feedback._NAMES.clear)
+        self.addCleanup(feedback._NO_NAME.clear)
+
+    def test_one_steam_call_for_every_author_and_resolver(self):
+        notes = [{'author': '1'}, {'author': 2, 'resolved_by': '1'}, {'author': '1', 'resolved_by': '2'}]
+        feedback._prime(notes)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(urllib.parse.parse_qs(urllib.parse.urlparse(self.calls[0]).query)['steamids'], ['1,2'])
+        named = [feedback._named(n) for n in notes]
+        self.assertEqual(len(self.calls), 1)  # _named only reads the cache
+        self.assertEqual([n['author_name'] for n in named], ['Ann', 'Bob', 'Ann'])
+        self.assertEqual(named[1]['resolved_by_name'], 'Ann')
+
+    def test_ids_the_batch_missed_use_the_single_lookup_and_failures_are_cached(self):
+        feedback._prime([{'author': '1'}, {'author': '3'}])
+        self.assertEqual(len(self.calls), 1 + 2)  # batch, then 3's API and profile XML
+        self.assertNotIn('author_name', feedback._named({'author': '3'}))
+        feedback._prime([{'author': '1'}, {'author': '3'}])
+        feedback._steam_name('3')
+        self.assertEqual(len(self.calls), 3)  # neither the hit nor the miss is asked again
+
+
 class FeedbackTest(unittest.TestCase):
     def test_mod_report_uses_same_inbox_and_requires_ticket(self):
         body = {"steamId": OTHER, "ticket": "test-ticket", "comment": "Multi-hit undercount", "category": "bug",
