@@ -333,6 +333,7 @@ def resolve(apply, tags=()):
                   "duplicate_of": e["duplicate_of"]}
         try:
             fields = feedback._outcome(fields)
+            feedback.check_done_note(fields, e["category"] or None)
         except feedback.Refused as refused:
             print(f"{tag(e)} skipped: {refused.message}")
             continue

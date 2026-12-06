@@ -661,8 +661,10 @@
       commit.maxLength=120;commit.placeholder='Commit URL';commit.setAttribute('aria-label','Commit URL');
       twin.maxLength=60;twin.placeholder='Duplicate of (note id)';twin.setAttribute('aria-label','Duplicate of');
       const fit=()=>{
-        text.placeholder=outcome.value==='declined'?'Why not (required)':outcome.value==='done'?'What changed (required)':'Close note (optional)';
-        commit.hidden=outcome.value!=='done';twin.hidden=outcome.value!=='duplicate';
+        // Kudos has nothing to change: Done closes it with no note or commit.
+        const kudos=note.category==='kudos';
+        text.placeholder=outcome.value==='declined'?'Why not (required)':outcome.value==='done'&&!kudos?'What changed (required)':'Close note (optional)';
+        commit.hidden=outcome.value!=='done'||kudos;twin.hidden=outcome.value!=='duplicate';
       };
       outcome.onchange=fit;fit();
       done.type=cancel.type='button';done.textContent='Mark resolved';cancel.textContent='Cancel';
