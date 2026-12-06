@@ -246,8 +246,11 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
   .more-dot { display: none; width: 7px; height: 7px; margin-left: 0.3rem; border-radius: 50%;
     background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); vertical-align: 0.35em; }
   .site-more:has(.new-dot:not([hidden]), .fb-unread:not([hidden])) .more-dot { display: inline-block; }
+  /* Above the profile's tab row: as a grid item of the bar it keeps .page-tabs' z-index (221)
+     even though it is static there. Opens rightward from the button so it can't leave the
+     screen's left edge on a narrow phone. */
   .site-more-menu {
-    display: none; position: absolute; right: 0; top: calc(100% + 0.5rem); z-index: 70;
+    display: none; position: absolute; left: 0; top: calc(100% + 0.5rem); z-index: 230;
     flex-direction: column; align-items: stretch; gap: 0; min-width: 11rem; padding: 0.3rem;
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-inset);
     box-shadow: 0 12px 32px rgba(0,0,0,0.5);
