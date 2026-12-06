@@ -111,6 +111,9 @@ def _new_fight(fight, first):
         "incomingBySlot": [{"blocked": 0, "taken": 0} for _ in range(slots)]
         if type(slots) is int and 2 <= slots <= 8 else None,
         "hpLostBySlot": [0] * slots if type(slots) is int and 2 <= slots <= 8 else None,
+        # Where each player slot's HP last stood, and how many deaths were not
+        # prevented: together they say whether the whole party fell (`lost`).
+        "hpNowBySlot": {}, "deaths": 0,
         "playerHits": Counter(),
         "playerReceipts": Counter(),
         # What the killing blow carried past 0 HP. It is part of `taken`, because the
@@ -250,6 +253,11 @@ def derive(log, moves=None):
             continue
         if fight.get("closed"):
             continue
+
+        if kind == "hp" and a.get("c") == PLAYER and type(a.get("targetSlot")) is int:
+            fight["hpNowBySlot"][a["targetSlot"]] = a.get("hp")
+        elif kind == "die" and a.get("c") == PLAYER and a.get("stop") is False:
+            fight["deaths"] += 1
 
         incoming = fight["incomingBySlot"]
         if incoming is not None and kind in ("hit", "recv", "hp"):
@@ -576,8 +584,17 @@ def derive(log, moves=None):
         hits = f.pop("playerHits")
         receipts = f.pop("playerReceipts")
         hp_lost = f.pop("hpLostBySlot")
+        hp_now, deaths = f.pop("hpNowBySlot"), f.pop("deaths")
+        # The party was wiped out: the log runs to the last player's death, so it is
+        # complete. A fight that merely stops (quit, crash, abandoned) is not `lost`:
+        # some player is still standing at its end, or was never seen to fall.
+        slots = len(f["damageBySlot"]) if f["damageBySlot"] is not None else 0
+        f["lost"] = bool(
+            not f.get("closed") and slots and deaths >= slots
+            and all(hp_now.get(i) == 0 for i in range(slots))
+        )
         if incoming is not None and (
-            not f.get("closed") or not receipts <= hits or [row["taken"] for row in incoming] != hp_lost
+            not (f.get("closed") or f["lost"]) or not receipts <= hits or [row["taken"] for row in incoming] != hp_lost
         ):
             f["incomingBySlot"] = None
         f.setdefault("extra_turns", 0)
