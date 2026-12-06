@@ -33,24 +33,17 @@ document.getElementById("relics-name-filter").addEventListener("input", (e) => {
 function relicFavoritesHtml(you, all) {
   const chars = (sharedActiveChar === "ALL" ? DATA.characters : [sharedActiveChar])
     .filter(c => you.runs[c] || (all && all.runs[c]));
-  // One row per population (You, then All players), as on the Cards page, so
-  // every cell holds one relic with the same figures.
-  const cohortRow = (char, who, tallies, first, n) => {
+  // One row per character, You above All players in each cell, as on the Cards page.
+  const cellsFor = (char, tallies) => {
     const picks = favPicksFor(tallies, RELIC_SLOT, [char]);
-    const cells = FAV_METRICS.map(m => {
+    return FAV_METRICS.map(m => {
       const it = picks[m.key];
-      if (!it) return `<td class="fav-cell fav-empty"></td>`;
+      if (!it) return "";
       const [rate, detail] = favMetricFigures(m.key, it);
-      return `<td class="fav-cell">${favItemHtml("relics", it, rate, detail)}</td>`;
-    }).join("");
-    const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${n} run${n !== 1 ? "s" : ""}</span></th>`;
-    const label = all ? `<th scope="row" class="fav-who-label fav-who-${who}">${who === "you" ? "You" : "All players"}</th>` : "";
-    return `<tr class="fav-row-${who}${first ? " fav-row-first" : ""}">${head}${label}${cells}</tr>`;
+      return favItemHtml("relics", it, rate, detail);
+    });
   };
-  const rows = chars.map(char => {
-    const n = you.runs[char] || 0;
-    return cohortRow(char, "you", you, true, n) + (all ? cohortRow(char, "all", all, false, n) : "");
-  }).join("");
+  const rows = chars.map(char => favCharRowHtml(char, you.runs[char] || 0, !!all, who => cellsFor(char, who === "you" ? you : all))).join("");
   return `<div class="pivot-wrap fav-bychar-wrap"><table class="pivot fav-table fav-bychar-table fav-card-table relics-fav-table${relicsShowAll && all ? " show-all" : ""}">
     <thead><tr><th class="fav-char-head"></th>${all ? `<th class="fav-who-head"></th>` : ""}${FAV_METRICS.map(m => `<th scope="col">${m.label}</th>`).join("")}</tr></thead>
     <tbody>${rows}</tbody>
@@ -151,28 +144,38 @@ function renderRelicsTable() {
   const cols = [
     { key: "title",      label: "Relic",         align: "left" },
     { key: "rarity",     label: "Rarity",        align: "left" },
-    { key: "offered",    label: "Offered",       align: "center" },
-    { key: "picked",     label: "Picked",        align: "center" },
-    { key: "pickRate",   label: "Pick rate",     align: "center" },
-    { key: "winPicked",  label: "Win % picked",  align: "center" },
-    { key: "winSkipped", label: "Win % skipped", align: "center" },
+    { key: "offered",    label: "Offered",       align: "right" },
+    { key: "picked",     label: "Picked",        align: "right" },
+    { key: "pickRate",   label: "Pick rate",     align: "right" },
+    { key: "winPicked",  label: "Win % picked",  align: "right" },
+    { key: "winSkipped", label: "Win % skipped", align: "right" },
     ...(global ? [
-      { key: "gOffered",    label: "Offered",       align: "center", all: true, groupStart: true },
-      { key: "gPicked",     label: "Picked",        align: "center", all: true },
-      { key: "gPickRate",   label: "Pick rate",     align: "center", all: true },
-      { key: "gWinPicked",  label: "Win % picked",  align: "center", all: true },
-      { key: "gWinSkipped", label: "Win % skipped", align: "center", all: true },
+      { key: "gOffered",    label: "Offered",       align: "right", all: true, groupStart: true },
+      { key: "gPicked",     label: "Picked",        align: "right", all: true },
+      { key: "gPickRate",   label: "Pick rate",     align: "right", all: true },
+      { key: "gWinPicked",  label: "Win % picked",  align: "right", all: true },
+      { key: "gWinSkipped", label: "Win % skipped", align: "right", all: true },
     ] : []),
   ];
   const groupRow = global ? `<tr class="cards-groups">
     <th class="cards-group-you" colspan="7">Your runs</th>
     <th class="cards-group-all" colspan="5">All players</th>
   </tr>` : "";
+  // A fixed-layout table takes its column widths from its first row, the colspan group heading,
+  // so they are pinned in a colgroup: the name and rarity lead, the figure columns share the rest.
+  const table = document.getElementById("relics-table");
+  let colgroup = table.querySelector("colgroup");
+  if (!colgroup) {
+    colgroup = document.createElement("colgroup");
+    table.insertBefore(colgroup, table.firstChild);
+  }
+  const figureWidth = (100 - 28) / (cols.length - 2);
+  colgroup.innerHTML = cols.map((c, k) => `<col style="width:${k === 0 ? 20 : k === 1 ? 8 : figureWidth.toFixed(2)}%">`).join("");
   const thead = document.getElementById("relics-thead");
   thead.innerHTML = groupRow + `<tr>${cols.map(c => {
-    const cls = [c.all && "cards-all-col", c.groupStart && "cards-all-start"].filter(Boolean).join(" ");
-    const color = relicsSortKey === c.key ? COLORS.gold : "var(--text-dim)";
-    return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0" style="text-align:${c.align};color:${color}">${c.label}${relicsSortKey === c.key ? (relicsSortDir < 0 ? " ▾" : " ▴") : ""}</th>`;
+    const cls = [c.align === "right" && "cards-num", c.all && "cards-all-col", c.groupStart && "cards-all-start",
+      relicsSortKey === c.key && "cards-sorted"].filter(Boolean).join(" ");
+    return `<th${cls ? ` class="${cls}"` : ""} data-sort="${c.key}" tabindex="0">${c.label}${relicsSortKey === c.key ? (relicsSortDir < 0 ? " ▾" : " ▴") : ""}</th>`;
   }).join("")}</tr>`;
   thead.querySelectorAll("th[data-sort]").forEach(th => {
     th.addEventListener("click", () => {
@@ -184,9 +187,7 @@ function renderRelicsTable() {
     bindEnterSpace(th);
   });
 
-  const pct = (v, color, none = "—") => v == null
-    ? `<span style="color:var(--text-dim)">${none}</span>`
-    : `<span style="color:${color};font-weight:${v >= 50 ? "800" : "400"}"${v >= 50 ? ` class="cards-hi"` : ""}>${v}%</span>`;
+  const pct = (v, none = "—") => v == null ? `<span class="cards-none">${none}</span>` : `<span>${v}%</span>`;
   // A few hundred relics, built a chunk at a time (fillTableProgressively).
   const relicRowHtml = r => {
     const src = relicImgSrc(r.id);
@@ -194,16 +195,16 @@ function renderRelicsTable() {
     return `<tr>
       <td><span class="fav-item relics-name" data-relic-id="${r.id}" tabindex="0">${pic}${r.title}</span></td>
       <td style="color:${RELIC_RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}</td>
-      <td class="relics-num" style="color:var(--text-dim)">${r.offered ?? "—"}</td>
-      <td class="relics-num" style="color:var(--text-dim)">${r.picked}</td>
-      <td class="relics-num">${pct(r.pickRate, "#ccc")}</td>
-      <td class="relics-num">${pct(r.winPicked, "#ccc")}</td>
-      <td class="relics-num">${pct(r.winSkipped, "#ccc", r.offered ? "never" : "—")}</td>${global ? `
-      <td class="relics-num cards-all cards-all-start" style="color:var(--text-dim)">${r.gOffered ?? wait}</td>
-      <td class="relics-num cards-all" style="color:var(--text-dim)">${r.gPicked ?? wait}</td>
-      <td class="relics-num cards-all">${pct(r.gPickRate, "#aaa", wait)}</td>
-      <td class="relics-num cards-all">${pct(r.gWinPicked, "#aaa", wait)}</td>
-      <td class="relics-num cards-all">${pct(r.gWinSkipped, "#aaa", r.gOffered ? "never" : wait)}</td>` : ""}
+      <td class="relics-num cards-count">${r.offered ?? "—"}</td>
+      <td class="relics-num cards-count">${r.picked}</td>
+      <td class="relics-num cards-key">${pct(r.pickRate)}</td>
+      <td class="relics-num cards-key">${pct(r.winPicked)}</td>
+      <td class="relics-num cards-count">${pct(r.winSkipped, r.offered ? "never" : "—")}</td>${global ? `
+      <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered ?? wait}</td>
+      <td class="relics-num cards-count cards-all">${r.gPicked ?? wait}</td>
+      <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
+      <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
+      <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, r.gOffered ? "never" : wait)}</td>` : ""}
     </tr>`;
   };
   fillTableProgressively(document.getElementById("relics-tbody"), rows, relicRowHtml,

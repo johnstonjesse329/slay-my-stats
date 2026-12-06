@@ -254,7 +254,7 @@ function wonLostLane(s, won, lost, max, unit, wonTip, lostTip) {
     `<span class="fl-line${won != null && lost != null && won > lost ? " fl-line-rev" : ""}" style="left:${lo}%;width:${(hi - lo).toFixed(1)}%"></span>` +
     (lost != null ? `<span class="fl-dot fl-lost" style="left:${pos(lost)}%"></span>` : "") +
     (won  != null ? `<span class="fl-dot fl-won" style="left:${pos(won)}%"></span>` : "") +
-    `<span class="fl-value" style="left:calc(${hi}% + 10px)">${won ?? "—"}${unit} · ${lost ?? "—"}${unit}</span></div>`;
+    `<span class="fl-value">${won ?? "—"}${unit} · ${lost ?? "—"}${unit}</span></div>`;
 }
 
 // HP Entering Fight: how healthy to be before taking the fight. A ring at the
@@ -277,7 +277,7 @@ function hpLane(s, max) {
     `<span class="fl-band" style="left:${pos(low)}%;width:${(pos(med) - pos(low)).toFixed(1)}%"></span>` +
     `<span class="fl-dot fl-low" style="left:${pos(low)}%"></span>` +
     `<span class="fl-dot fl-won" style="left:${pos(med)}%"></span>` +
-    `<span class="fl-value" style="left:calc(${pos(med)}% + 10px)">${low} · ${med} HP</span></div>`;
+    `<span class="fl-value">${low} · ${med} HP</span></div>`;
 }
 
 // A bar filled to the win %, coloured by the same tiers the win tables use.
@@ -296,7 +296,7 @@ function winLane(s) {
   const { color } = winPctStyle(s.win_pct, [60, 40, 20]);
   return `<div class="fl-lane" data-tip="${tipLines.join("\n")}">` +
     `<span class="fl-fill" style="width:${s.win_pct}%;background:${color}"></span>` +
-    `<span class="fl-value" style="left:calc(${s.win_pct}% + 8px)"><b style="color:${color}">${s.win_pct}%</b> · ${fmtRecord(s.wins, s.runs - s.wins)}</span></div>`;
+    `<span class="fl-value"><b style="color:${color}">${s.win_pct}%</b> · ${fmtRecord(s.wins, s.runs - s.wins)}</span></div>`;
 }
 
 const PCT_TICKS = [0, 25, 50, 75, 100].map(v => [v, `${v}%`]);

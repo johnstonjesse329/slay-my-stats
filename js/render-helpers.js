@@ -181,10 +181,10 @@ function renderPersonalBests() {
     ...(currentPage === "overview" ? ASC_RANGES : ascColumns())
       .map(col => [col.label, (b, c) => tierBar(b.tiers[col.key], c), "pb-tier"]),
     ...(total.tiers.dread ? [["Dread", (b, c) => tierBar(b.tiers.dread, c), "pb-tier pb-tier-dread"]] : []),
-    ["Runs",              b => b.gamesPlayed],
+    ["Runs",              b => b.gamesPlayed, "pb-start"],
     ["Final boss deaths", b => pct(b.finalBossDeaths, b.gamesPlayed)],
     ["Elite deaths",      b => pct(b.eliteDeaths, b.gamesPlayed)],
-    ["Current win streak", b => b.currentStreak],
+    ["Current win streak", b => b.currentStreak, "pb-start"],
     ["Best win streak",   b => b.longestStreak],
     ["Fastest win",       b => link(b.fastestWin, fmtHrsMin)],
     ["Most max HP",       b => link(b.runMostMaxHp)],
@@ -202,7 +202,7 @@ function renderPersonalBests() {
   document.getElementById("personal-bests-cards").innerHTML = !shown.length ? "" :
     `<table class="pb-table">
       <thead><tr><th></th>${cols.map(c =>
-        `<th${c.total ? ` class="pb-total"` : ""} style="color:${c.color}">${c.icon
+        `<th${c.total ? ` class="pb-total"` : ""} style="color:${c.color};--c:${c.color}">${c.icon
           ? `<img class="pb-char-icon" src="${c.icon}" alt="${c.name}" data-tip="${c.name}"><span class="pb-char-name char-label">${c.name}</span>`
           : c.name}</th>`).join("")}</tr></thead>
       <tbody>${rows.map(r => typeof r === "string"
@@ -402,18 +402,22 @@ function renderAscTracker() {
   const charsWon = (runs, mode) => new Set(runs.filter(run => run.won && mode.test(run)).map(run => run.char)).size;
   const modeName = mode => mode.label.toLowerCase();
   const statsHtml = (cls, html) => `<div${cls ? ` class="${cls}"` : ""}>${html}</div>`;
+  // Two groups, A10 (gold edge) and Dread (teal edge), each with its character counts first.
   document.getElementById("asc-tracker-stats").innerHTML =
+    `<div class="asc-group">` +
     ASC_TRACKER_MODES.map(mode => statsHtml("", `<b>${charsWon(a10, mode)} / ${total}</b>A${maxAsc} ${modeName(mode)}`)).join("") +
     ASC_TRACKER_MODES.map(mode => statsHtml("", `<b>${winStreaks(standard.filter(run => run.asc >= maxAsc && mode.test(run))).best}</b>A${maxAsc} ${modeName(mode)} streak`)).join("") +
+    `</div><div class="asc-group asc-group-dread">` +
     ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${charsWon(dread, mode)} / ${total}</b>Dread ${modeName(mode)}`)).join("") +
-    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${winStreaks(dread.filter(mode.test)).best}</b>Dread ${modeName(mode)} streak`)).join("");
+    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${winStreaks(dread.filter(mode.test)).best}</b>Dread ${modeName(mode)} streak`)).join("") +
+    `</div>`;
 
   const el = document.getElementById("asc-tracker-cards");
   el.innerHTML = DATA.characters.map(char => {
     const color = charColor(char);
     // Headed by the character-select portrait; the small head if there's none.
     const portrait = (DATA.charIcons || {})[char]?.select;
-    return `<div class="asc-card" style="border-top-color:${color}">
+    return `<div class="asc-card" style="--c:${color}">
       ${portrait
         ? `<div class="asc-char"><img class="asc-portrait" src="${portrait}" alt=""><div class="asc-name">${charLabelHtml(char, true, false)}</div></div>`
         : `<div class="asc-name">${charLabelHtml(char, true)}</div>`}
@@ -666,7 +670,7 @@ function lostWonLane(s, color, lost, won, max, fmt) {
     `<span class="fl-band" style="left:${lo}%;width:${(hi - lo).toFixed(1)}%;background:${color}"></span>` +
     (lost != null ? `<span class="fl-dot" style="left:${pos(lost)}%;background:var(--panel);box-shadow:inset 0 0 0 2px ${color}"></span>` : "") +
     (won  != null ? `<span class="fl-dot" style="left:${pos(won)}%;background:${color}"></span>` : "") +
-    `<span class="fl-value" style="left:calc(${hi}% + 10px)">${lost != null ? fmt(lost) : "—"} · ${won != null ? fmt(won) : "—"}</span></div>`;
+    `<span class="fl-value">${lost != null ? fmt(lost) : "—"} · ${won != null ? fmt(won) : "—"}</span></div>`;
 }
 
 const LOST_WON_KEY = `<i class="re-ring"></i>runs lost<i class="re-dot"></i>runs won`;
@@ -703,7 +707,7 @@ function renderTimeLanes(pivotData) {
     const width = +(hrs / hrsMax * 100).toFixed(1);
     return `<div class="fl-lane" data-tip="${hrs}h, ${share}% of time played\n${runCount(s.runs)} (${fmtRecord(s.wins, s.losses)})">` +
       `<span class="fl-fill" style="width:${width}%;background:${color}"></span>` +
-      `<span class="fl-value" style="left:calc(${width}% + 8px)">${hrs}h · ${Math.round(share)}%</span></div>`;
+      `<span class="fl-value">${hrs}h · ${Math.round(share)}%</span></div>`;
   };
   renderCharLanes("time-lanes", pivotData, ["Hours", `Median run length<span class="fl-legend">${LOST_WON_KEY}</span>`],
     (s, color) => [hoursLane(s, color), lostWonLane(s, color, s.median_loss_min, s.median_win_min, minMax, fmtHrsMin)],

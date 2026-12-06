@@ -296,6 +296,9 @@ class MemStore:
     def list(self, prefix):
         return sorted(key for key in self.objects if key.startswith(prefix))
 
+    def etag(self, key):
+        return self.etags.get(key)
+
     def raw_gets(self):
         return [key for key in self.gets if key.startswith("raw/")]
 

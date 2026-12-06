@@ -268,6 +268,22 @@
     return indexPromise;
   }
 
+  // One request each per page load, started as early as a page knows it will want them (the head preloads the
+  // catalog; the root page starts its other files together). Each caller gets its own copy of the response, so
+  // several can read the body.
+  let catalogPromise = null;
+  const fetchCatalog = () => (catalogPromise ||= fetch("/catalog.json")).then(r => r.clone());
+  let statsPromise = null;
+  const fetchStats = () => (statsPromise ||= fetch("/users/_stats.json.gz", { cache: "no-cache" })).then(r => r.clone());
+  let showcasePromise = null;
+  const fetchShowcase = () => (showcasePromise ||= fetch("/users/_showcase.json.gz", { cache: "no-cache" })).then(r => r.clone());
+  let opRunsPromise = null;
+  const fetchOpRuns = () => (opRunsPromise ||= fetch("/users/_op-runs.json.gz", { cache: "no-cache" })).then(r => r.clone());
+  // The root page's files, requested together; the page then draws them in its own order.
+  function startHomeFetches() {
+    for (const start of [loadIndex, fetchCatalog, fetchStats, fetchShowcase, fetchOpRuns]) start().catch(() => {});
+  }
+
   // The players, most recently active first, or null when the index wouldn't load.
   async function loadPlayers() {
     const index = await loadIndex();
@@ -361,7 +377,7 @@
     if (!host) return;
     const [index, catalog, opCounts] = await Promise.all([
       loadIndex(),
-      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      fetchCatalog().then(r => (r.ok ? r.json() : {})).catch(() => ({})),
       loadOpCounts(),
     ]);
     const players = (index && index.players) || [];
@@ -538,8 +554,8 @@
   async function placeOpRuns(host, dashboard) {
     if (!host) return;
     const [catalog, doc] = await Promise.all([
-      fetch("/catalog.json").then(r => (r.ok ? r.json() : {})).catch(() => ({})),
-      fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null),
+      fetchCatalog().then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     const rows = (doc && doc.runs) || [];
     if (!rows.length) return;
@@ -632,17 +648,16 @@
     showFallback("");
     const main = document.getElementById("main-content");
     if (!main) return;
-    // site/home-intro.html. It sits above the stats; if the fetch fails this
-    // stays an empty div, which costs nothing.
-    const intro = el("div", { className: "finder-intro" });
+    // site/home-intro.html is the page's band, a tall hero with the map behind it. If the
+    // fetch fails the band stays hidden, which costs nothing.
     fetchFragment("/home-intro.html").then(html => {
-      if (html === null) return;
+      if (html === null || window.uploadPanelActive) return;
       const hero = fragment(html, "finder-intro");
       offerOwnPage(hero);
-      intro.replaceWith(hero);
+      showBand("hero", [...hero.children]);
     });
     main.textContent = "";
-    main.append(intro);
+    startHomeFetches();
     const players = await loadPlayers();
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
@@ -652,6 +667,26 @@
       await showShowcase(main, dashboard);
       if (charts) main.append(charts);
     }
+  }
+
+  // ---- The band ---------------------------------------------------------------
+  //
+  // Every page opens with one band (#player-head, players.css) with the map as its art:
+  // a tall hero on the root page, the player's name on a profile, and on every other page
+  // that page's own title. `kind` is "hero" or "title"; `children` is what goes in it.
+  // A title page's <h1> is the band's (#player-name), so the title is on the page once.
+  function showBand(kind, children) {
+    const head = document.getElementById("player-head");
+    if (!head) return;
+    head.classList.add(`band-${kind}`);
+    if (kind === "hero") {
+      head.querySelectorAll("#player-name, #player-meta").forEach(n => { n.hidden = true; });
+      head.append(...children);
+    } else {
+      document.getElementById("player-name").textContent = children;
+      document.getElementById("player-meta").hidden = true;
+    }
+    head.hidden = false;
   }
 
   // The profile site/upload.js remembered after this browser's last upload,
@@ -726,7 +761,7 @@
   async function showShowcase(main, dashboard) {
     let data;
     try {
-      const resp = await fetch("/users/_showcase.json.gz", { cache: "no-cache" });
+      const resp = await fetchShowcase();
       if (!resp.ok) return;
       data = await resp.json();
     } catch (e) {
@@ -734,7 +769,7 @@
     }
     let catalog = {};
     try {
-      const c = await fetch("/catalog.json");
+      const c = await fetchCatalog();
       if (c.ok) catalog = await c.json();
     } catch (e) {
       // the rows still draw, without a head or colour
@@ -769,7 +804,7 @@
                                 textContent: "See all OP runs →" }));
     };
     openOpTilesInNewTab(featured);
-    fetch("/users/_op-runs.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null)
+    fetchOpRuns().then(r => (r.ok ? r.json() : null)).catch(() => null)
       .then(async doc => {
         const rows = (doc && doc.runs) || [];
         if (!rows.length) return;
@@ -881,8 +916,8 @@
     let stats, catalog;
     try {
       const [s, c] = await Promise.all([
-        fetch("/users/_stats.json.gz", { cache: "no-cache" }),
-        fetch("/catalog.json"),
+        fetchStats(),
+        fetchCatalog(),
       ]);
       if (!s.ok || !c.ok) return;
       [stats, catalog] = await Promise.all([s.json(), c.json()]);
@@ -1092,8 +1127,19 @@
     }
     if (entry && entry.updated) bits.push(`updated ${whenLabel(entry.updated, true)}`);
     document.getElementById("player-meta").textContent = bits.join(" · ");
+    head.classList.add("band-profile");
     head.hidden = false;
     joinPageTabs();
+    joinBandTotals(head);
+  }
+
+  // The Overview's upload summary and four total tiles ride in the profile's band, beside the
+  // name (players.css hides them on the other tabs, which set body[data-page]).
+  function joinBandTotals(head) {
+    const summary = document.getElementById("overview-history-summary");
+    const cards = document.getElementById("summary-cards");
+    if (!summary || !cards || head.contains(cards)) return;
+    head.append(summary, cards);
   }
 
   // One bar on a profile: the page tabs (Overview, Runs, ...) move into the site nav after the browse
@@ -1105,6 +1151,7 @@
     nav.querySelector(".site-browse").after(tabs);
     nav.classList.add("has-tabs");
     if (typeof syncFilterBarOffset === "function") syncFilterBarOffset();
+    if (typeof syncPageTabsCue === "function") syncPageTabsCue();
   }
 
   function showError() {
@@ -1156,8 +1203,10 @@
     const main = document.getElementById("main-content");
     if (!main) return;
     const section = fragment(html, "site-page");
-    const title = section.querySelector("h1")?.textContent.trim();
+    const heading = section.querySelector("h1");
+    const title = heading?.textContent.trim();
     if (title) document.title = title.includes("Slay My Stats") ? title : `${title} — Slay My Stats`;
+    if (heading) { heading.remove(); showBand("title", title); }
     main.textContent = "";
     main.append(section);
     window.noteView();
@@ -1228,7 +1277,7 @@
     let catalogResp, userResp;
     try {
       [catalogResp, userResp] = await Promise.all([
-        fetch("/catalog.json"),
+        fetchCatalog(),
         fetch(`/users/${slug}.json.gz`, { cache: "no-cache" }),
       ]);
     } catch (e) {

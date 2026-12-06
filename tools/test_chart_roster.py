@@ -60,11 +60,16 @@ def main():
         charts = page.evaluate("""(roster) => Object.fromEntries(Object.values(Chart.instances).map(c => [
             c.canvas.id, c.data.datasets.map(d => d.label).filter(l => roster.includes(l) || l === 'Testbot')
         ]))""", roster)
-        per_char = {cid: labels for cid, labels in charts.items() if labels}
+        # A chart drawn as small multiples (one canvas per character: "monthlyWinChart-defect") counts
+        # as one chart: its canvases' datasets together are the roster.
+        merged = {}
+        for cid, labels in charts.items():
+            merged.setdefault(cid.split("-")[0], []).extend(labels)
+        per_char = {cid: labels for cid, labels in merged.items() if labels}
         for cid in NAMED:
             assert cid in per_char, f"{cid} is not a per-character chart on the page: {sorted(charts)}"
         for cid, labels in per_char.items():
-            assert labels == roster, f"{cid} draws {labels}, roster is {roster}"
+            assert sorted(labels) == sorted(roster), f"{cid} draws {labels}, roster is {roster}"
 
         picker = page.evaluate("[...document.querySelectorAll('#shared-char-selector .char-btn[data-char]')].map(b => b.textContent.trim())")
         assert picker == roster, f"character picker shows {picker}, roster is {roster}"

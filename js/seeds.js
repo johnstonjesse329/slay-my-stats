@@ -321,13 +321,14 @@ function renderSeeds() {
 
   // Render sortable headers
   const arrow = col => col === seedSortCol ? (seedSortAsc ? " ▲" : " ▼") : "";
-  const thStyle = col => `cursor:pointer;user-select:none;white-space:nowrap${col === seedSortCol ? `;color:${COLORS.gold}` : ""}`;
+  const thStyle = col => `cursor:pointer;user-select:none;white-space:nowrap`;
+  const sortAttr = col => col === seedSortCol ? ` aria-sort="${seedSortAsc ? "ascending" : "descending"}"` : "";
   document.getElementById("seeds-thead-row").innerHTML = `
-    <th style="text-align:left;${thStyle("seed")}"    data-col="seed" tabindex="0">Seed${arrow("seed")}</th>
-    <th style="text-align:left;${thStyle("char")}"    data-col="char" tabindex="0">Character${arrow("char")}</th>
-    <th style="text-align:center;${thStyle("won")}"   data-col="won" tabindex="0">Win${arrow("won")}</th>
-    <th style="text-align:left;${thStyle("date")}"    data-col="date" tabindex="0">Date${arrow("date")}</th>
-    <th class="seed-player" style="text-align:left;${thStyle("player")}" data-col="player" tabindex="0">Player${arrow("player")}</th>
+    <th style="text-align:left;${thStyle("seed")}"    data-col="seed"${sortAttr("seed")} tabindex="0">Seed${arrow("seed")}</th>
+    <th style="text-align:left;${thStyle("char")}"    data-col="char"${sortAttr("char")} tabindex="0">Character${arrow("char")}</th>
+    <th style="text-align:center;${thStyle("won")}"   data-col="won"${sortAttr("won")} tabindex="0">Win${arrow("won")}</th>
+    <th style="text-align:left;${thStyle("date")}"    data-col="date"${sortAttr("date")} tabindex="0">Date${arrow("date")}</th>
+    <th class="seed-player" style="text-align:left;${thStyle("player")}" data-col="player"${sortAttr("player")} tabindex="0">Player${arrow("player")}</th>
     <th style="text-align:left">Matched Cards / Relics</th>
   `;
   document.getElementById("seeds-thead-row").querySelectorAll("th[data-col]").forEach(th => {
@@ -397,7 +398,7 @@ function renderSeeds() {
 
     return `<tr class="seed-row" data-idx="${i}" style="cursor:pointer" tabindex="0">
       <td style="padding:0.4rem 0.75rem;font-family:monospace;white-space:nowrap">
-        <span class="seed-expand-arrow" style="color:var(--text-dim);font-size:var(--fs-xs);margin-right:0.4rem">▶</span><span class="seed-id" role="button" tabindex="0" aria-label="Copy seed ${run.seed}" style="cursor:pointer;color:${COLORS.gold}" data-tip="Click to copy" data-seed="${run.seed}">${run.seed}</span>
+        <span class="seed-expand-arrow" style="color:var(--text-dim);font-size:var(--fs-xs);margin-right:0.4rem">▶</span><span class="seed-id" role="button" tabindex="0" aria-label="Copy seed ${run.seed}" style="cursor:pointer" data-tip="Click to copy" data-seed="${run.seed}">${run.seed}</span>
       </td>
       <td style="padding:0.4rem 0.75rem;white-space:nowrap">
         ${charLabelHtml(run.char)}
@@ -508,7 +509,7 @@ function copySeed(seed, el) {
     const orig = el.textContent;
     el.textContent = "Copied!";
     el.style.color = COLORS.win;
-    setTimeout(() => { el.textContent = orig; el.style.color = COLORS.gold; }, 1200);
+    setTimeout(() => { el.textContent = orig; el.style.color = ""; }, 1200);
   });
 }
 
