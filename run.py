@@ -1034,7 +1034,8 @@ def _act_maps(data: dict) -> list[dict]:
 _HELP_CARD = re.compile(r"CARD\.[A-Z0-9_]{1,60}")
 HELP_SKIP = "SKIP"
 MAX_HELP = 300
-MAX_HELP_RULES = 40  # longest "rules" kept: "advice.<10 hex>.json" is 21, "built-in:<rev>" is shorter
+MAX_HELP_RULES = 40  # longest "rules" kept: "advice.<10 hex>.json" is 21, "built-in.<rev>" is shorter
+_HELP_RULES_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")  # the upload check refuses any other character
 MAX_HELP_OPTIONS = 12
 
 
@@ -1127,7 +1128,9 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     taking each option and "skip" the chance of skipping. An entry's optional
     "rules" (string, at most MAX_HELP_RULES characters) names the advice file the
     mod's marks came from ("advice.<hash>.json", or "built-in:<rev>"); kept as
-    "rules", dropped when it is not a string. It is not shown on the site.
+    "rules" with every character outside A-Z a-z 0-9 _ . - turned into "." (the
+    upload check refuses the rest, so "built-in:<rev>" is kept as "built-in.<rev>"),
+    dropped when it is not a string. It is not shown on the site.
 
     Anything that isn't this shape is dropped; this never raises. Each entry
     comes back with the marks and picks as sent (so "followed" can be recounted
@@ -1182,9 +1185,9 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         raw = e.get("options") if isinstance(e.get("options"), list) else []
         kind = e["kind"]
         entry = {"kind": kind, "floor": floor}
-        rules = e.get("rules")  # which advice file the mod used: its name, or "built-in:<rev>"
+        rules = e.get("rules")  # which advice file the mod used: its name, or "built-in:<rev>" (kept as "built-in.<rev>")
         if isinstance(rules, str) and rules:
-            entry["rules"] = rules[:MAX_HELP_RULES]
+            entry["rules"] = _HELP_RULES_UNSAFE.sub(".", rules)[:MAX_HELP_RULES]
         if kind == "map":
             act = e.get("act")
             if not _help_int(act, 0, 40):

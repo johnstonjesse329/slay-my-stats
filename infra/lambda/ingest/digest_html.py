@@ -101,12 +101,18 @@ def _uploads(up: dict, domain: str) -> str:
             name = _a(f"https://{domain}/u/{p['slug']}", p["name"]) + (" " + _badge("new") if p["new"] else "")
             held = (f'<span style="color:{WARN}">{_n(p["held"])}</span>' if p["held"]
                     else f'<span style="color:#bbb">–</span>')
-            rows.append([name, _n(p["added"]), _n(p["uploads"]), held, escape(p["via"])])
-        out.append(_section("Uploads") + _block(_table(["Player", "New runs", "Uploads", "Held", "Via"],
-                                                       rows, right=(1, 2, 3))))
+            rejected = (f'<span style="color:{WARN}">{_n(p["rejected"])}</span>' if p["rejected"]
+                        else f'<span style="color:#bbb">–</span>')
+            rows.append([name, _n(p["added"]), _n(p["uploads"]), held, rejected, escape(p["via"])])
+        out.append(_section("Uploads") + _block(_table(["Player", "New runs", "Uploads", "Held", "Rejected", "Via"],
+                                                       rows, right=(1, 2, 3, 4))))
     extra = []
     if up["held_unnamed"]:
         extra.append(f"Players with no profile yet: {_n(up['held_unnamed'])} run(s), all held.")
+    if up["rejected_unnamed"]:
+        extra.append(f"Players with no profile yet: {_n(up['rejected_unnamed'])} run(s) rejected.")
+    if up["rejected_why"]:
+        extra.append("Rejected because of: " + escape(", ".join(up["rejected_why"])))
     if up["failed"]:
         extra.append(f'<span style="color:#a12a2a">Failed uploads: {len(up["failed"])} '
                      f'({escape(", ".join(sorted(set(up["failed"]))))})</span>')
@@ -210,13 +216,15 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str) -> 
     when = f"{day:%A} {day.day} {day:%b %Y}"
     if feedback and feedback[0]["period"] == "weekly":
         when += " · weekly feedback"
-    if up["players"] or up["held_unnamed"] or up["failed"]:
+    if up["players"] or up["held_unnamed"] or up["rejected_unnamed"] or up["failed"]:
         title = f"{_n(up['added'])} new run(s) from {_n(len(up['players']))} player(s)"
     else:
         title = "No uploads yesterday"
     held = sum(p["held"] for p in up["players"]) + up["held_unnamed"]
+    rejected = sum(p["rejected"] for p in up["players"]) + up["rejected_unnamed"]
     tiles = [("New players", _n(sum(p["new"] for p in up["players"])), "", INK),
              ("Runs held", _n(held), "", WARN if held else INK),
+             ("Runs rejected", _n(rejected), "", WARN if rejected else INK),
              ("Site total", _n(up["total_runs"]), f"runs · {_n(up['total_players'])} players", INK)]
     if views:
         tiles.append(("Page views", _n(views[0]["views"]), f"{_n(views[0]['visitors'])} visitors", INK))
