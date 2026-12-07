@@ -453,7 +453,7 @@ function renderAscTracker() {
   setTimeout(() => {
     if (!chart.isConnected) return;
     chart.querySelector(".asc-readings-legend-items").innerHTML = Object.entries(readingTones).map(([name, tone]) =>
-      `<span class="asc-reading-${name.toLowerCase()}">${keepBarsHtml(tone, 4, name, ` aria-hidden="true"`)}${name}</span>`).join("");
+      `<span class="asc-reading-${name.toLowerCase()}">${keepBarsHtml(tone, 4, name, ` aria-hidden="true"`)}${name === "Unrated" ? "N/A" : name}</span>`).join("");
     if (chart.hidden) return;
     const filtered = overviewRuns();
     chart.querySelector(".asc-readings-chart-rows").innerHTML = DATA.characters.map(char => {

@@ -248,6 +248,13 @@ const fmtHrsMinSec = m => {
 const runsRecord = (n, wins, losses) =>
   wins != null && losses != null ? `Runs: ${n} (${fmtRecord(wins, losses)})` : `Runs: ${n}`;
 
+// Tick labels for an ascension axis. On a narrow chart "10" and "Dread" collide, so Dread drops to
+// a second line; decided per draw from the chart's width, so it follows a resize.
+function ascTickLabel(value) {
+  const label = this.getLabelForValue(value);
+  return label === "Dread" && this.chart.width < 480 ? ["", "Dread"] : label;
+}
+
 // Win % by ascension: one small bar chart per character, side by side in the same
 // 0-100 axis. A character with no runs at an ascension gets no bar there (null),
 // not a 0% one.
@@ -277,7 +284,7 @@ const ascWinCharts = makeMultiples(document.getElementById("ascWinGrid"), "ascWi
       scales: {
         x: {
           grid:  { display: false },
-          ticks: { autoSkip: false, maxRotation: 0 },
+          ticks: { autoSkip: false, maxRotation: 0, callback: ascTickLabel },
           title: { display: true, text: "Ascension" },
         },
         y: {
