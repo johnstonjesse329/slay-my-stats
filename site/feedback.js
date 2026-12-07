@@ -264,7 +264,8 @@
   <button id="launcher" type="button"><span aria-hidden="true">✎</span> <span id="launcher-label">Feedback</span><span id="launcher-count" aria-hidden="true" hidden></span><span id="launcher-unread" aria-hidden="true" hidden></span></button>`;
   const $ = id => root.getElementById(id);
   const ORIGIN = location.origin;
-  let target = {kind: 'page',viewport:{width:innerWidth,height:innerHeight}}, pageCache = [], writeEnv = '', envs = [], admin = false, me = '', view = 'inbox', picking = false, start, previousFocus, oldTouchAction;
+  const viewportNow = () => ({width: innerWidth, height: innerHeight, scale: devicePixelRatio, ...(navigator.maxTouchPoints > 0 ? {touch: true} : {})});
+  let target = {kind: 'page',viewport:viewportNow()},pageCache = [], writeEnv = '', envs = [], admin = false, me = '', view = 'inbox', picking = false, start, previousFocus, oldTouchAction;
   const mark = document.createElement('div');
   Object.assign(mark.style, {position:'fixed',pointerEvents:'none',zIndex:'2147483645',border:'2px solid #f6c66d',background:'#f6c66d22',display:'none'});
   document.body.append(mark);
@@ -356,7 +357,7 @@
   }
   function resetNote() {
     setKind('');
-    target = {kind: 'page', viewport: {width: innerWidth, height: innerHeight}};
+    target = {kind: 'page', viewport: viewportNow()};
     $('target').textContent = 'Whole page'; $('comment').value = ''; say(''); syncClear(); $('comment').focus();
   }
   // Notes already recorded for the same page and the same pick, so a reviewer
@@ -418,7 +419,7 @@
     const area=box(start,point(e)), el=document.elementFromPoint(start.x,start.y);
     if(!el) return;
     target={kind:area.width>12 || area.height>12?'region':'element',selector:selector(el),text:(el.innerText || el.getAttribute('aria-label') || '').slice(0,1000),
-      viewport:{width:innerWidth,height:innerHeight,scale:devicePixelRatio},scroll:{x:scrollX,y:scrollY},
+      viewport:viewportNow(),scroll:{x:scrollX,y:scrollY},
       rect:area.width>12 || area.height>12?area:Object.fromEntries(['x','y','width','height'].map(k=>[k,el.getBoundingClientRect()[k]]))};
     stop();composer();$('target').textContent=`Pinned: ${target.text.slice(0,100) || el.localName}`; syncClear(); $('comment').focus();
   },true);
@@ -584,6 +585,12 @@
   function focusNoteAction(note, action) {
     $('notes').querySelector(`article[data-id="${CSS.escape(note.id)}"] ${action}`)?.focus();
   }
+  // "Phone 402×754" from the saved viewport; nothing when the note has none.
+  function deviceLabel(vp) {
+    const w = Math.round(Number(vp?.width)), h = Math.round(Number(vp?.height));
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return '';
+    return (w < 600 ? 'Phone' : w < 1024 ? 'Tablet' : 'Desktop') + ' ' + w + '×' + h;
+  }
   function noteArticle(note) {
     const article=document.createElement('article');article.dataset.id=note.id;
     const comment=document.createElement('p'),meta=document.createElement('p'),
@@ -632,6 +639,7 @@
       const tag=document.createElement('span');tag.className='pill kind';tag.textContent='Mod '+note.mod_version;
       meta.append(tag);
     }else meta.append(place);
+    if(admin){const label=deviceLabel(note.target?.viewport);if(label){const tag=document.createElement('span');tag.className='pill kind';tag.textContent=label;meta.append(tag);}}
     url.className='note-url';url.textContent=note.url || ORIGIN + note.path;
     if(note.source==='mod'){
       const fight=note.target?.fight;
@@ -1170,7 +1178,7 @@
     $('hint').hidden=false;
     $('cancel').focus();
   };
-  $('page').onclick=()=>{target={kind:'page',viewport:{width:innerWidth,height:innerHeight}};composer();$('target').textContent='Whole page';syncClear();$('comment').focus();};
+  $('page').onclick=()=>{target={kind:'page',viewport:viewportNow()};composer();$('target').textContent='Whole page';syncClear();$('comment').focus();};
   $('clear').onclick=resetNote;
   $('comment').addEventListener('input',syncClear);
   $('kinds').onclick=e=>{const b=e.target.closest('button');if(b)setKind(b.dataset.kind);};

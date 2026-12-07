@@ -265,13 +265,14 @@ function wonLostLane(s, won, lost, max, unit, wonTip, lostTip) {
 // Actual HP, not % of max: max HP differs by character and moves with relics,
 // and HP reads straight against Damage Taken, which shares the scale (max).
 function hpLane(s, max) {
-  const low = s.low_wins_hp, med = s.avg_hp;
+  const low = Math.round(s.low_wins_hp), med = Math.round(s.avg_hp);
+  const lossHp = s.loss_avg_hp != null ? Math.round(s.loss_avg_hp) : null;
   const pos = v => +(v / max * 100).toFixed(1);
   const tip = [
     `Lowest 10% of wins: ${low} HP, ${fightCount(s.low_wins_count)}`,
     `Lowest win: ${s.low_win.hp} / ${s.low_win.maxHp} HP`,
     `Median when you win: ${med} HP, ${fightCount(s.wins)}`,
-    s.loss_avg_hp != null ? `Median when you lost: ${s.loss_avg_hp} HP, ${fightCount(s.runs - s.wins)}` : null,
+    lossHp != null ? `Median when you lost: ${lossHp} HP, ${fightCount(s.runs - s.wins)}` : null,
   ].filter(Boolean).join("\n");
   return `<div class="fl-lane" data-tip="${tip}">` +
     `<span class="fl-band" style="left:${pos(low)}%;width:${(pos(med) - pos(low)).toFixed(1)}%"></span>` +
@@ -286,11 +287,11 @@ function winLane(s) {
   // gets its own line (via showTableTooltip's "\n" handling).
   const tipLines = [`Fights: ${s.runs} (${fmtRecord(s.wins, s.runs - s.wins)})`];
   if (s.avg_turns != null) {
-    tipLines.push(`Turns: ${s.avg_turns}W${s.loss_avg_turns != null ? ` / ${s.loss_avg_turns}L` : ""}`);
+    tipLines.push(`Turns: ${Math.round(s.avg_turns)}W${s.loss_avg_turns != null ? ` / ${Math.round(s.loss_avg_turns)}L` : ""}`);
   }
   if (s.avg_hp != null) {
-    const win = `${s.avg_hp} HP (${s.avg_hp_pct}%)W`;
-    const loss = s.loss_avg_hp != null ? ` / ${s.loss_avg_hp} HP (${s.loss_avg_hp_pct}%)L` : "";
+    const win = `${Math.round(s.avg_hp)} HP (${s.avg_hp_pct}%)W`;
+    const loss = s.loss_avg_hp != null ? ` / ${Math.round(s.loss_avg_hp)} HP (${s.loss_avg_hp_pct}%)L` : "";
     tipLines.push(`HP entering: ${win}${loss}`);
   }
   const { color } = winPctStyle(s.win_pct, [60, 40, 20]);
@@ -327,7 +328,10 @@ function renderFightTables() {
   renderFightLanes("dmg-lanes", groups, fightData, {
     legend: WON_LOST_LEGEND, ticks,
     has:  s => s.avg_dmg != null || s.loss_avg_dmg != null,
-    lane: s => wonLostLane(s, s.avg_dmg, s.loss_avg_dmg, max, "",
-      `${s.avg_dmg} damage`, `${s.loss_avg_dmg} damage`),
+    lane: s => {
+      const won = s.avg_dmg != null ? Math.round(s.avg_dmg) : null;
+      const lost = s.loss_avg_dmg != null ? Math.round(s.loss_avg_dmg) : null;
+      return wonLostLane(s, won, lost, max, "", `${won} damage`, `${lost} damage`);
+    },
   });
 }
