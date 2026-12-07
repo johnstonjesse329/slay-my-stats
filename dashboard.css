@@ -3739,6 +3739,13 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   scrollbar-width: none;
 }
 .detail-section-nav::-webkit-scrollbar { display: none; }
+/* More buttons than fit: the side they run off fades, so the bar reads as scrollable. */
+.detail-section-nav { --nav-fade-l: 0px; --nav-fade-r: 0px; }
+.detail-section-nav.more-left { --nav-fade-l: 2.5rem; }
+.detail-section-nav.more-right { --nav-fade-r: 2.5rem; }
+.detail-section-nav:is(.more-left, .more-right) {
+  mask-image: linear-gradient(to right, transparent, #000 var(--nav-fade-l), #000 calc(100% - var(--nav-fade-r)), transparent);
+}
 .detail-section-nav-label { flex: none; color: var(--text-dim); font-weight: 600; font-size: var(--fs-sm); }
 .detail-section-nav .toggle-btn { flex: none; white-space: nowrap; border-color: transparent; font-size: var(--fs-md); }
 #detail-content { --detail-nav-h: 46px; }

@@ -596,8 +596,27 @@ function markDetailSection() {
     const el = document.getElementById(b.dataset.section);
     if (el && el.getBoundingClientRect().top <= line) current = b;
   }
+  const moved = current && !current.classList.contains("active");
   for (const b of buttons) b.classList.toggle("active", b === current);
+  // Where the bar is narrower than its buttons it scrolls sideways: keep the current one in it.
+  if (moved) {
+    const bar = detailSectionNav.getBoundingClientRect(), box = current.getBoundingClientRect(), pad = 40;
+    const shown = [...buttons].filter(b => !b.hidden);
+    if (current === shown[0]) detailSectionNav.scrollLeft = 0;
+    else if (current === shown[shown.length - 1]) detailSectionNav.scrollLeft = detailSectionNav.scrollWidth;
+    else if (box.left < bar.left + pad) detailSectionNav.scrollLeft -= bar.left + pad - box.left;
+    else if (box.right > bar.right - pad) detailSectionNav.scrollLeft += box.right - (bar.right - pad);
+  }
+  markDetailNavEdges();
 }
+// Fades the side of the bar that has more buttons past it.
+function markDetailNavEdges() {
+  const nav = detailSectionNav;
+  nav.classList.toggle("more-left", nav.scrollLeft > 2);
+  nav.classList.toggle("more-right", nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2);
+}
+detailSectionNav.addEventListener("scroll", markDetailNavEdges, { passive: true });
+window.addEventListener("resize", markDetailNavEdges, { passive: true });
 window.addEventListener("scroll", markDetailSection, { passive: true });
 
 // Shows `run` (one of this profile's) in the copy its party tabs pick: the profile's own, a
@@ -949,6 +968,7 @@ function showRunCopy(run, owner, note = "", players = null) {
   for (const button of detailSectionNav.querySelectorAll("[data-section]")) {
     button.hidden = !document.getElementById(button.dataset.section).firstElementChild;
   }
+  markDetailNavEdges();
 }
 
 // A run's floor-by-floor changes, or null when it has no deck history (or one that doesn't fit).

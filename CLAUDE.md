@@ -47,6 +47,13 @@ owner wrote it. Cut these:
 Keep the owner's own habits: ":D", parentheses for asides, self-deprecating jokes, second person,
 plain "you can ... then ..." sentences. Don't sand those off.
 
+## Run page sections go in the Jump to bar
+
+A section added to the run page (`#detail-content` in `run.py`) gets a button in
+the Jump to bar above it, in page order, and `tabindex="-1"` on its container.
+`infra/tests/test_jump_bar.py` fails until they match. A section that is empty
+for a run hides its button by itself.
+
 ## Branches: gamma is the base, main is prod
 
 `gamma` is the trunk for new work. Branch every change from the current
