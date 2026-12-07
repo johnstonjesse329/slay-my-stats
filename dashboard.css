@@ -175,6 +175,11 @@ h1 {
    The panel's own colour, so rows slide under it; a shadow stands in for the border, which a
    sticky cell's collapsed border doesn't carry. */
 .pb-table thead th { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; background: var(--panel); box-shadow: inset 0 3px 0 var(--c, transparent), inset 0 -1px 0 var(--hairline); }
+/* On a phone the filter bar's rounded lower corners and a 1px gap leave a sliver above the stuck
+   header; a panel-coloured strip reaching up under the bar keeps scrolling text from showing there. */
+@media (max-width: 700px) {
+  .pb-table thead th::before, .fav-card-table thead th::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 12px; background: var(--panel); pointer-events: none; }
+}
 .pb-table thead th:first-child { width: 11rem; box-shadow: inset 0 -1px 0 var(--hairline); }
 .pb-table tbody th { text-align: left; color: var(--text-dim); font-weight: 500; font-size: var(--fs-md); }
 .pb-table td { text-align: center; color: var(--text); font-weight: 600; font-size: var(--fs-md); }
@@ -612,7 +617,8 @@ h1 {
 #asc-readings-chart[hidden] { display: none; }
 @media (max-width: 700px) {
   .asc-readings-legend { grid-template-columns: minmax(0, 1fr); }
-  .asc-readings-legend-items { grid-column: 1; justify-content: flex-start; gap: 0.3rem 0.9rem; }
+  .asc-readings-legend-items { grid-column: 1; justify-content: flex-start; gap: 0.3rem 0.6rem; }
+  .asc-readings-legend-items > span { gap: 0.25rem; white-space: nowrap; }
   .asc-readings-row { grid-template-columns: minmax(0, 1fr) auto; gap: 0.25rem 0.75rem; }
   .asc-readings-bar { grid-column: 1 / -1; grid-row: 2; }
 }
@@ -3891,6 +3897,15 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 /* A tab in the shared control system (the pill base above); the selected one is raised. */
 .opb-tab { gap: 0.5rem; }
 .opb-count { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+/* Phone: character tabs are icon + count in one even row (the name stays for screen readers);
+   if they still do not fit the row scrolls sideways instead of wrapping. */
+@media (max-width: 560px) {
+  .opb-tabs { flex-wrap: nowrap; gap: 0.25rem; overflow-x: auto; scrollbar-width: none; width: 100%; }
+  .opb-tabs::-webkit-scrollbar { display: none; }
+  .opb-tab { flex: 1 0 auto; min-height: 44px; padding-inline: 0.2rem; gap: 0.25rem; }
+  .opb-tab .char-label { gap: 0; }
+  .opb-name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 .opb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 14px; }
 /* A run tile: the panel surface with the character's colour as a 3px top edge. Large and
    clickable, so it lifts on hover. */

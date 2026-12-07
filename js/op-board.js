@@ -175,7 +175,7 @@ function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = o
   const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">…</span>`
     : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
   return `${heading ? `<h3>${OP_BOARD_TEXT.heading}</h3>` : ""}
-    ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, charLabelHtml(char), byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
+    ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, `<span class="char-label" style="--char-color:${charColor(char)}">${charIconHtml(char)}<span class="opb-name">${fmtCharName(char)}</span></span>`, byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
     ${sort ? opBoardSortHtml(state.sort) : ""}</div>` : ""}
     <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map(opBoardTileHtml).join("")}</div>
     ${pages > 1 ? `<div class="opb-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
