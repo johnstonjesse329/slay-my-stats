@@ -248,12 +248,23 @@ const fmtHrsMinSec = m => {
 const runsRecord = (n, wins, losses) =>
   wins != null && losses != null ? `Runs: ${n} (${fmtRecord(wins, losses)})` : `Runs: ${n}`;
 
-// Tick labels for an ascension axis. On a narrow chart "10" and "Dread" collide, so Dread drops to
-// a second line; decided per draw from the chart's width, so it follows a resize.
+// An ascension axis shows Dread as the game's own gem, not the word: the tick's text is left
+// empty and the gem is drawn in its place, which also keeps "10" and Dread apart on a phone.
+const DREAD_GEM = new Image();
+DREAD_GEM.src = "/ui_icons/dread.png";
 function ascTickLabel(value) {
   const label = this.getLabelForValue(value);
-  return label === "Dread" && this.chart.width < 480 ? ["", "Dread"] : label;
+  return label === "Dread" ? "" : label;
 }
+const dreadGemTick = {
+  id: "dreadGemTick",
+  afterDraw(chart) {
+    const x = chart.scales.x, at = chart.data.labels.indexOf("Dread");
+    if (at < 0 || !DREAD_GEM.naturalWidth) return;
+    const h = 18, w = h * DREAD_GEM.naturalWidth / DREAD_GEM.naturalHeight;
+    chart.ctx.drawImage(DREAD_GEM, x.getPixelForValue(at) - w / 2, x.top + 10, w, h);
+  },
+};
 
 // Win % by ascension: one small bar chart per character, side by side in the same
 // 0-100 axis. A character with no runs at an ascension gets no bar there (null),
@@ -265,6 +276,7 @@ const ascWinCharts = makeMultiples(document.getElementById("ascWinGrid"), "ascWi
       labels:   DATA.ascensions.map(asc => asc === DREAD_ASC ? "Dread" : asc),
       datasets: [],
     },
+    plugins: [dreadGemTick],
     options: {
       responsive: true, maintainAspectRatio: false,
       layout: { padding: { right: 8 } },
@@ -272,7 +284,7 @@ const ascWinCharts = makeMultiples(document.getElementById("ascWinGrid"), "ascWi
         legend: { display: false },
         tooltip: {
           callbacks: {
-            title: ctx => `Ascension ${ctx[0].label}`,
+            title: ctx => ctx[0].label === "Dread" ? "Dread" : `Ascension ${ctx[0].label}`,
             label: ctx => {
               const n = ctx.dataset.runCounts?.[ctx.dataIndex] ?? 0;
               const w = ctx.dataset.winCounts?.[ctx.dataIndex] ?? 0;
@@ -777,3 +789,5 @@ function updateEliteActCharts(filteredRuns) {
 }
 
 
+
+DREAD_GEM.addEventListener("load", () => ascWinCharts.forEach(chart => chart.draw()));
