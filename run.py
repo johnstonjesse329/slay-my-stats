@@ -2346,6 +2346,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <div id="detail-main">
     <div id="detail-placeholder" class="detail-placeholder">Select a run from the list to view its timeline.</div>
     <div id="detail-content" style="display:none">
+      <!-- One button per section below, in page order: infra/tests/test_jump_bar.py fails when they drift. -->
       <nav class="detail-section-nav" aria-label="Run sections">
         <span class="detail-section-nav-label">Jump to</span>
         <button type="button" class="toggle-btn" data-section="detail-run-header">Run summary</button>
@@ -2353,6 +2354,8 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         <button type="button" class="toggle-btn" data-section="detail-whatif">What if</button>
         <button type="button" class="toggle-btn" data-section="detail-timeline">Timeline</button>
         <button type="button" class="toggle-btn" data-section="detail-maps">Act maps</button>
+        <button type="button" class="toggle-btn" data-section="detail-records">Run records</button>
+        <button type="button" class="toggle-btn" data-section="detail-help">Suggestions</button>
         <button type="button" class="toggle-btn" data-section="detail-floor-charts">Floor charts</button>
       </nav>
       <div id="detail-run-header" tabindex="-1"></div>
@@ -2360,8 +2363,8 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
       <div id="detail-whatif" tabindex="-1"></div>
       <div id="detail-timeline" tabindex="-1"></div>
       <div id="detail-maps" tabindex="-1"></div>
-      <div id="detail-records"></div>
-      <div id="detail-help"></div>
+      <div id="detail-records" tabindex="-1"></div>
+      <div id="detail-help" tabindex="-1"></div>
       <section id="detail-floor-charts" tabindex="-1" aria-label="Floor charts">
       <h2 id="detail-keep-heading">Keeping Up by Floor</h2>
       <div class="detail-floor-controls">

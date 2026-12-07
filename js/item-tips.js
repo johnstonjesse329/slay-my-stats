@@ -248,6 +248,8 @@ document.addEventListener("pointerout", e => {
 // so the pop would open on a card the run never took, at a stray spot.
 function ownCardPopTrigger(container) {
   if (!container?.querySelectorAll || container === document.body) return null;
+  // Focused by script only (a run page section its Jump to button landed on): not a tile someone tabbed to.
+  if (container.getAttribute("tabindex") === "-1") return null;
   return [...container.querySelectorAll(CARD_POP_SEL)].find(el => {
     const panel = el.closest(".node-tooltip, .card-tooltip-wrap");
     return !panel || panel.contains(container);
