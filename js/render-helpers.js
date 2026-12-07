@@ -180,7 +180,7 @@ function renderPersonalBests() {
     // The ascension tiers the other tables split by (ascColumns).
     ...(currentPage === "overview" ? ASC_RANGES : ascColumns())
       .map(col => [col.label, (b, c) => tierBar(b.tiers[col.key], c), "pb-tier"]),
-    ...(total.tiers.dread ? [["Dread", (b, c) => tierBar(b.tiers.dread, c), "pb-tier pb-tier-dread"]] : []),
+    ...(total.tiers.dread ? [[`D<span class="pb-wide-only">read</span>`, (b, c) => tierBar(b.tiers.dread, c), "pb-tier pb-tier-dread"]] : []),
     ["Runs",              b => b.gamesPlayed, "pb-start"],
     ["Final boss deaths", b => pct(b.finalBossDeaths, b.gamesPlayed)],
     ["Elite deaths",      b => pct(b.eliteDeaths, b.gamesPlayed)],
