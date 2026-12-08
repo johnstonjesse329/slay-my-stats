@@ -732,7 +732,9 @@ def parse_run(path: Path) -> dict:
 # hatches at a rest site, so it is counted there, as a pick.
 # v14: keep the ordered event choice history, including follow-up decisions.
 # v15: retain cards handed out directly by events for seed searches.
-PARSER_VERSION = 15
+# v16: a fight's `measured` row gains turnPeakBySlot and cardsGivenBySlot
+# (infra/lambda/ingest/measured.py), so older profiles are rebuilt to carry them.
+PARSER_VERSION = 16
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1569,6 +1571,7 @@ _JS_MODULES = [
     "cards-page.js",
     "relics-page.js",
     "events-page.js",
+    "partners.js",
     "seeds.js",
     "run-detail.js",
     "run-records.js",
@@ -1952,6 +1955,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <nav class="page-tabs" aria-label="Pages">
   <button class="page-tab active" id="tab-overview" onclick="showPage('overview')">Overview</button>
   <button class="page-tab" id="tab-detail" onclick="showPage('detail')">Runs</button>
+  <button class="page-tab" id="tab-partners" onclick="partnersOpen()" style="display:none">Partners</button>
   <button class="page-tab" id="tab-cards" onclick="showPage('cards')">Cards</button>
   <button class="page-tab" id="tab-relics" onclick="showPage('relics')">Relics</button>
   <button class="page-tab" id="tab-events" onclick="showPage('events')">Events</button>
@@ -2260,6 +2264,10 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div>
 
 </div><!-- end #page-events -->
+
+<div id="page-partners" style="display:none">
+<div class="chart-box" id="partners-box"></div>
+</div><!-- end #page-partners -->
 
 <!-- ================================================================
      Seeds page
