@@ -4,8 +4,14 @@
 // each option carried (green, yellow, red or none), what was taken, and whether that followed a
 // suggestion. Marks are drawn as colour (the site's --win, --warn, --loss), never worded.
 //
+// Each card, shop and grid entry has "asked": true when the player clicked the button on that screen,
+// false when the mod only logged the call it would have made (a missing "asked" means true: older mods;
+// map entries are always asked). Not-asked screens are listed too, muted with a dashed edge and a dimmed
+// icon, and counted apart; the counts and "followed x of y" are about asked screens only. The section
+// and each floor start closed: a closed floor shows what was taken, an open one everything on offer.
+//
 // This is a count of help asked for, not a score. Card (card rewards and choose-a-card events), Shop and Path are tallied apart. A
-// run without run.help shows nothing: an older mod, a run uploaded from files, or no clicks.
+// run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
 
 const HELP_STYLE = `
 .run-help { margin: 1.25rem 0; }
@@ -16,11 +22,6 @@ const HELP_STYLE = `
 .run-help-count span, .run-help-count small { font-size: var(--fs-sm); color: var(--text-dim); }
 .run-help-count small { display: block; }
 .run-help-count img { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
-.run-help-scroll { overflow-x: auto; }
-.run-help-table { width: 100%; border-collapse: collapse; }
-.run-help-table th { text-align: left; font-size: var(--fs-sm); color: var(--text-dim); font-weight: 600; padding: 0.3rem 0.4rem; }
-.run-help-table td { padding: 0.45rem 0.4rem; border-top: 1px solid var(--hairline); vertical-align: top; }
-.run-help-table td:first-child { white-space: nowrap; }
 .run-help-opt { display: inline-block; margin: 0 0.3rem 0.2rem 0; padding: 0 0.45rem; border: 1px solid var(--hairline); border-radius: 999px; }
 .run-help-opt-green { border-color: var(--win); color: var(--win); }
 .run-help-opt-yellow { border-color: var(--warn); color: var(--warn); }
@@ -34,15 +35,47 @@ const HELP_STYLE = `
 .run-help-yes { color: var(--win); }
 .run-help-no { color: var(--text-dim); }
 .run-help-none { color: var(--text-faint); font-style: italic; }
+.run-help-unasked-n { display: inline-block; margin-top: 0.25rem; padding: 0 0.45rem; border: 1px dashed var(--text-faint); border-radius: 999px; color: var(--text-faint); }
+.run-help-ico { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
+.run-help > summary { cursor: pointer; list-style: none; }
+.run-help > summary::-webkit-details-marker { display: none; }
+.run-help > summary h2 { margin: 0; display: flex; align-items: baseline; gap: 0.5rem; }
+.run-help > summary h2::after { content: "+"; margin-left: auto; color: var(--text-dim); }
+.run-help[open] > summary h2::after { content: "−"; }
+.run-help[open] > summary { margin-bottom: 0.75rem; }
+.run-help-floors { border-top: 1px solid var(--hairline); }
+.run-help-floor { border-bottom: 1px solid var(--hairline); }
+.run-help-floor > summary { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.45rem 0.2rem; cursor: pointer; list-style: none; }
+.run-help-floor > summary::-webkit-details-marker { display: none; }
+.run-help-floor > summary::after { content: "+"; margin-left: auto; padding-left: 0.4rem; color: var(--text-dim); }
+.run-help-floor[open] > summary::after { content: "−"; }
+.run-help-floor-n { white-space: nowrap; flex: none; min-width: 4.2em; }
+.run-help-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; min-width: 0; }
+.run-help-head-item { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.3rem; }
+.run-help-head-item .run-help-opt { margin: 0; }
+.run-help-for { color: var(--text-dim); font-size: var(--fs-sm); }
+.run-help-floor-body { padding: 0 0.2rem 0.6rem 4.8em; }
+.run-help-entry + .run-help-entry { margin-top: 0.5rem; }
+.run-help-entry-top { display: flex; align-items: baseline; gap: 0.5rem; margin-bottom: 0.2rem; }
+.run-help-unasked, .run-help-floor-unasked .run-help-floor-n { color: var(--text-dim); }
+.run-help-unasked .run-help-ico { opacity: 0.4; }
+.run-help-unasked .run-help-opt { border-style: dashed; opacity: 0.7; }
+@media (max-width: 640px) { .run-help-floor-body { padding-left: 0.2rem; } }
 `;
+
+// The only new visible words (DRAFT): the section title and the two labels.
+const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked" };
+const helpAsked = e => e.asked !== false;
 
 const HELP_KINDS = [[["card", "grid"], "Card"], [["shop"], "Shop"], [["map"], "Path"]];
 const HELP_FOR = { card: "Card", grid: "Card", shop: "Shop", map: "Path" };
 
 function helpTally(entries, kinds) {
   const rows = entries.filter(e => kinds.includes(e.kind));
-  const judged = rows.filter(e => e.followed != null);
-  return { asked: rows.length, judged: judged.length, followed: judged.filter(e => e.followed).length };
+  const asked = rows.filter(helpAsked);
+  const judged = asked.filter(e => e.followed != null);
+  return { asked: asked.length, notAsked: rows.length - asked.length, judged: judged.length,
+    followed: judged.filter(e => e.followed).length };
 }
 
 // What a map option is called: its node type from the act's map, and where it sits on the map
@@ -74,7 +107,9 @@ function helpPill(label, mark, taken, card) {
   return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}</span>`;
 }
 
-function helpRowHtml(run, entry) {
+// One screen inside a floor: what it was for, everything on offer, and whether the pick followed the
+// suggestion. `head` is the short form for the floor's closed line: what it was for and what was taken.
+function helpEntryParts(run, entry) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const card = entry.kind !== "map";
   let options, name, takenList;
@@ -101,12 +136,30 @@ function helpRowHtml(run, entry) {
       o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
-  const followed = entry.followed == null
+  const asked = helpAsked(entry);
+  const followed = !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
   const forWhat = HELP_FOR[entry.kind] || "";
-  return `<tr><td>Floor ${entry.floor}</td><td>${forWhat}</td>
-    <td>${offer}</td><td>${taken}</td><td>${followed}</td></tr>`;
+  const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
+  const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
+  const cls = asked ? "" : " run-help-unasked";
+  return {
+    asked,
+    head: `<span class="run-help-head-item${cls}">${icon}<span class="run-help-for">${forWhat}</span>${taken}</span>`,
+    body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}<span class="run-help-for">${forWhat}</span>${followed}</div>
+      <div class="run-help-offer">${offer}</div></div>`,
+  };
+}
+
+// The screens of one floor, closed by default: the closed line shows the floor and what was taken on each
+// screen; opening it shows everything that was on offer.
+function helpFloorHtml(run, floor, entries) {
+  const parts = entries.map(e => helpEntryParts(run, e));
+  const cls = parts.some(p => p.asked) ? "" : " run-help-floor-unasked";
+  return `<details class="run-help-floor${cls}"><summary><span class="run-help-floor-n">Floor ${floor}</span>
+    <span class="run-help-head">${parts.map(p => p.head).join("")}</span></summary>
+    <div class="run-help-floor-body">${parts.map(p => p.body).join("")}</div></details>`;
 }
 
 function helpPanelHtml(run) {
@@ -114,15 +167,20 @@ function helpPanelHtml(run) {
   const counts = HELP_KINDS.map(([kind, label]) => {
     const t = helpTally(entries, kind);
     return `<div class="run-help-count"><span><img src="/advice_help.png" alt="">${label}</span><b>${t.asked}</b>
-      <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small></div>`;
+      <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small>
+      ${t.notAsked ? `<small><span class="run-help-unasked-n">${HELP_WORDS.notAsked} ${t.notAsked}</span></small>` : ""}</div>`;
   }).join("");
-  return `<section class="run-help chart-box" aria-label="Suggestions asked for">
-    <h2>Suggestions asked for</h2>
+  const floors = [];
+  for (const e of entries) {
+    const last = floors[floors.length - 1];
+    if (last && last.floor === e.floor) last.entries.push(e);
+    else floors.push({ floor: e.floor, entries: [e] });
+  }
+  const asked = entries.filter(helpAsked).length;
+  return `<details class="run-help chart-box"><summary><h2>${HELP_WORDS.title}
+      <span class="deck-group-count">${asked}${asked < entries.length ? ` · ${HELP_WORDS.notAsked} ${entries.length - asked}` : ""}</span></h2></summary>
     <div class="run-help-counts">${counts}</div>
-    <div class="run-help-scroll"><table class="run-help-table">
-      <thead><tr><th>Where</th><th>For</th><th>On offer (suggested in green)</th><th>Taken</th><th></th></tr></thead>
-      <tbody>${entries.map(e => helpRowHtml(run, e)).join("")}</tbody>
-    </table></div></section>`;
+    <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }
 
 function renderRunHelp(run) {

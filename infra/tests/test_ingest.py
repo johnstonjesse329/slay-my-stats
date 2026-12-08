@@ -712,7 +712,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertNotIn("skip", got)
         self.assertNotIn("modTaken", got)
         self.assertEqual(self.helped("nope"), [])
-        self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 400)), 300)
+        self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 500)), 400)
         self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": [f"CARD.C{i}" for i in range(30)]}])[0]["options"]), 12)
 
     def test_help_survives_the_ingest_round_trip(self):
@@ -720,7 +720,40 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.ingest(body_of(minimal_run(1700000001), minimal_run(1700000002, slay_my_stats_mod=reported)))
         plain, helped = self.store.runs()
         self.assertNotIn("help", plain)
-        self.assertEqual(helped["help"], [{"kind": "card", "floor": 4, "options": [{"id": "CARD.BASH"}]}])
+        self.assertEqual(helped["help"], [{"kind": "card", "floor": 4, "asked": True, "options": [{"id": "CARD.BASH"}]}])
+
+    def test_help_asked_defaults_to_true_and_false_is_kept(self):
+        opts = ["CARD.A", "CARD.B"]
+        missing, yes, no, shop, grid, mapped = self.helped([
+            {"kind": "card", "floor": 1, "options": opts},
+            {"kind": "card", "floor": 1, "asked": True, "options": opts},
+            {"kind": "card", "floor": 2, "asked": False, "options": opts},
+            {"kind": "shop", "floor": 3, "asked": False, "options": opts},
+            {"kind": "grid", "floor": 4, "asked": "no", "options": opts},
+            {"kind": "map", "floor": 5, "act": 0, "options": [[5, 2]], "asked": False}])
+        self.assertIs(missing["asked"], True)
+        self.assertIs(yes["asked"], True)
+        self.assertIs(no["asked"], False)
+        self.assertIs(shop["asked"], False)
+        self.assertIs(grid["asked"], True)  # only a real false means not asked
+        self.assertNotIn("asked", mapped)
+
+    def test_help_asked_differs_and_error_are_kept_trimmed(self):
+        entry, = self.helped([{"kind": "card", "floor": 1, "asked": False, "options": ["CARD.A"],
+                               "askedDiffers": {"pick": True, "bars": 2, "why": "x" * 500, "bad key!": 1, "obj": {"a": 1}},
+                               "error": "boom" * 100}])
+        self.assertEqual(entry["askedDiffers"], {"pick": True, "bars": 2, "why": "x" * handler.run.MAX_HELP_TEXT})
+        self.assertEqual(len(entry["error"]), handler.run.MAX_HELP_TEXT)
+        plain, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"], "askedDiffers": [1], "error": 5}])
+        self.assertNotIn("askedDiffers", plain)
+        self.assertNotIn("error", plain)
+
+    def test_help_counts_asked_only(self):
+        opts = ["CARD.A", "CARD.B"]
+        got = self.helped([{"kind": "card", "floor": 1, "options": opts},
+                           {"kind": "card", "floor": 2, "asked": False, "options": opts},
+                           {"kind": "shop", "floor": 3, "asked": False, "options": opts}])
+        self.assertEqual(sum(1 for e in got if e["kind"] in ("card", "shop", "grid") and e["asked"]), 1)
 
     def test_what_a_mod_says_about_itself_is_cleaned_not_trusted(self):
         reported = {"mods": [
