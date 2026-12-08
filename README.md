@@ -625,7 +625,12 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   rebuilds every profile, and brings in held runs the game data now knows (see "Held runs").
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
-  is the one way to re-derive them after the reading changes.
+  is the one way to re-derive them after the reading changes. In a co-op fight with support recorded, each row also
+  carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
+  with that turn), `debuffTurnPeak` (most enemy debuffs a seat applied in one turn) and `cardsGivenBySlot` (cards a seat
+  generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
+  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log; runs with no
+  raw copy need `--measured --all` to pick them up from the stored telemetry.
 - Run records (`run.records`, peaks from the mod's event log) and win badges (`run.badges`, from the .run file) are
   worked out at upload by `infra/lambda/ingest/records.py` for every player whose mod sends its log. Runs from before
   that get them on the next `tools/rebuild_profiles.py --all` (the kept upload has both). The badge art and text are

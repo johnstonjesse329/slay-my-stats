@@ -732,7 +732,9 @@ def parse_run(path: Path) -> dict:
 # hatches at a rest site, so it is counted there, as a pick.
 # v14: keep the ordered event choice history, including follow-up decisions.
 # v15: retain cards handed out directly by events for seed searches.
-PARSER_VERSION = 15
+# v16: a fight's `measured` row gains turnPeakBySlot, debuffTurnPeak and cardsGivenBySlot
+# (infra/lambda/ingest/measured.py), so older profiles are rebuilt to carry them.
+PARSER_VERSION = 16
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
