@@ -1139,7 +1139,8 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     mod's marks came from ("advice.<hash>.json", or "built-in:<rev>"); kept as
     "rules" with every character outside A-Z a-z 0-9 _ . - turned into "." (the
     upload check refuses the rest, so "built-in:<rev>" is kept as "built-in.<rev>"),
-    dropped when it is not a string. It is not shown on the site.
+    dropped when it is not a string. An entry's optional "build" (string) is the
+    fingerprint of the mod's advice code, kept the same way. Neither is shown on the site.
 
     Anything that isn't this shape is dropped; this never raises. Each entry
     comes back with the marks and picks as sent (so "followed" can be recounted
@@ -1197,6 +1198,9 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         rules = e.get("rules")  # which advice file the mod used: its name, or "built-in:<rev>" (kept as "built-in.<rev>")
         if isinstance(rules, str) and rules:
             entry["rules"] = _HELP_RULES_UNSAFE.sub(".", rules)[:MAX_HELP_RULES]
+        build = e.get("build")  # fingerprint of the mod's advice code (AdviceIdentity.Build), so a replay compares like with like
+        if isinstance(build, str) and build:
+            entry["build"] = _HELP_RULES_UNSAFE.sub(".", build)[:MAX_HELP_RULES]
         if kind == "map":
             act = e.get("act")
             if not _help_int(act, 0, 40):
