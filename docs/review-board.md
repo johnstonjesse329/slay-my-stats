@@ -33,7 +33,11 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 ## Owner calls (open)
 
-- 2026-12-08, mod-nobars: does the red "don't take" outline stay on a pick-one screen with no bars? Code has one switch for it (`RedOnNoBarRewards`, currently true).
+(none)
+
+## Owner calls (settled)
+
+- 2026-12-08, mod-nobars: red stays on pick-one screens with no bars. Owner: "Red stands for hell no like green should mean strong yes". `RedOnNoBarRewards` stays true.
 
 ## Changes
 
@@ -103,6 +107,15 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
     - Packet understates the scope (combat rewards with no suggestion are affected too).
     - TUNING.md unreleased block missing.
     - Replay wording.
+  - 2026-12-08, Terra, Codex Sol and Opus round 2: all don't sign off. Their files are mod-nobars-terra.md, -r2-sol.md and -r2-opus.md (the last with a reconcile section). Shared blockers: the red call (since settled: red stays), and the wiring isn't proven in the game.
+  - 2026-12-08, Requester: round 3 is 55166df.
+    - Red is a parameter, tested both ways.
+    - The grid read fails loudly.
+    - pickOne has no defaults.
+    - The help log records pick1, and a probe check guards it.
+    - Release build OK; probe advice, adviceid, help and shop: 0 FAIL.
+    - Installed in the game with the owner's OK (dll md5 c8f82096; previous dll backed up). The built-in advice rev 19 beats the loose rev 18 file.
+    - Waiting for the owner's in-game check.
 - **Sign-off:**
   - Requester: open
   - Codex Sol: open
