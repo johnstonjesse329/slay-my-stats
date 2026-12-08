@@ -81,6 +81,25 @@ class Partners(unittest.TestCase):
         by = {"|".join(c["combo"]): (c["wins"], c["losses"]) for c in self.r["combos"]}
         self.assertEqual(by, {"IRONCLAD|SILENT": (1, 1)})  # run 20 seats the owner second
 
+    def test_combos_split_by_party_size_and_list_full_parties(self):
+        owner = [
+            {"ts": 1, "won": True, "party": ["DEFECT", "IRONCLAD", "SILENT", "NECROBINDER"], "coop": {"i": 1, "with": [{"slug": "bob", "ts": 101, "i": 2}]}},
+            {"ts": 2, "won": False, "party": ["NECROBINDER", "SILENT", "IRONCLAD", "DEFECT"], "coop": {"i": 2, "with": [{"slug": "bob", "ts": 102, "i": 1}]}},
+            {"ts": 3, "won": True, "party": ["IRONCLAD", "SILENT", "DEFECT", "DEFECT"], "coop": {"i": 0, "with": [{"slug": "bob", "ts": 103, "i": 1}]}},
+            {"ts": 4, "won": True, "party": ["IRONCLAD", "SILENT"], "coop": {"i": 0, "with": [{"slug": "bob", "ts": 104, "i": 1}]}},
+            {"ts": 5, "won": False, "party": ["IRONCLAD", "SILENT", None], "coop": {"i": 0, "with": [{"slug": "bob", "ts": 105, "i": 1}]}},
+        ]
+        theirs = [{"ts": o["ts"] + 100, "won": o["won"], "party": o["party"]} for o in owner]
+        coop = {str(o["ts"] + 100): {"with": [{"slug": "amy", "ts": o["ts"]}]} for o in owner}
+        r = run_node({"owner": owner, "theirs": theirs, "theirCoop": coop, "coop": []})
+        self.assertEqual(len(r["combos"]), 1)
+        c = r["combos"][0]
+        self.assertEqual((c["combo"], c["wins"], c["losses"]), (["IRONCLAD", "SILENT"], 3, 2))
+        self.assertEqual([(z["size"], z["wins"], z["losses"]) for z in c["sizes"]], [(2, 1, 0), (3, 0, 1), (4, 2, 1)])
+        parties = {"|".join(x or "?" for x in p["others"]): (p["wins"], p["losses"]) for p in c["parties"]}
+        self.assertEqual(parties, {"DEFECT|NECROBINDER": (1, 1), "DEFECT|DEFECT": (1, 0), "": (1, 0), "?": (0, 1)})
+        self.assertEqual(sum(z["wins"] + z["losses"] for z in c["sizes"]), c["wins"] + c["losses"])
+
     def test_each_player_best_comes_from_their_own_copy(self):
         d = self.rec["damageTurn"]
         self.assertEqual((d["me"]["n"], d["me"]["ts"], d["them"]["n"], d["them"]["ts"]), (40, 10, 55, 110))

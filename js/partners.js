@@ -26,6 +26,10 @@ const PARTNERS_TEXT = {
   hype: "Hype",
   op: "OP",
   characters: "Characters",
+  charactersNote: "Shared runs. Every player in a run counts toward its result. Tap a pair for its full parties.",
+  bySize: "By party size",
+  justYouTwo: "Just you two",
+  unknownChar: "Unknown",
   records: "Records",
   favorites: "Favorite multiplayer cards",
   pick: "Pick",
@@ -175,21 +179,41 @@ function partnersRecords(matched) {
   return rows;
 }
 
-// W/L by the two players' characters (the owner's first, other seats ignored), from the owner's
-// copy: [{combo: [mine, theirs], wins, losses}], most played first.
+// W/L by the two players' characters (the owner's first), from the owner's copy, most played first:
+// [{combo: [mine, theirs], wins, losses, sizes: [{size, wins, losses}], parties: [{others, wins, losses}]}].
+// The whole party counts toward a result, so each pair also splits by party size and lists the
+// full parties behind it: others = the other seats' characters sorted by name, repeats kept, an
+// empty seat as null (shown as unknown). A run whose two seats are unknown is left out.
 function partnersCombos(matched) {
   const map = new Map();
+  const bump = (list, find, make, won) => {
+    let row = list.find(find);
+    if (!row) list.push(row = { ...make, wins: 0, losses: 0 });
+    if (won) row.wins++; else row.losses++;
+  };
   matched.forEach(m => {
     const party = m.me.run.party;
     if (!Array.isArray(party) || m.me.seat === null || m.them.seat === null) return;
     const combo = [party[m.me.seat], party[m.them.seat]];
     if (!combo[0] || !combo[1]) return;
+    const others = party.filter((_, i) => i !== m.me.seat && i !== m.them.seat).map(ch => ch || null)
+      .sort((x, y) => x === y ? 0 : x === null ? 1 : y === null ? -1 : x < y ? -1 : 1);
+    const won = m.me.run.won === true;
     const key = combo.join("|");
-    const row = map.get(key) || { combo, wins: 0, losses: 0 };
-    if (m.me.run.won === true) row.wins++; else row.losses++;
+    const row = map.get(key) || { combo, wins: 0, losses: 0, sizes: [], parties: [] };
+    if (won) row.wins++; else row.losses++;
+    bump(row.sizes, x => x.size === party.length, { size: party.length }, won);
+    const pk = JSON.stringify(others);
+    bump(row.parties, x => JSON.stringify(x.others) === pk, { others }, won);
     map.set(key, row);
   });
-  return [...map.values()].sort((a, b) => b.wins + b.losses - a.wins - a.losses || (a.combo.join() < b.combo.join() ? -1 : 1));
+  const games = r => r.wins + r.losses;
+  const rows = [...map.values()];
+  rows.forEach(r => {
+    r.sizes.sort((x, y) => x.size - y.size);
+    r.parties.sort((x, y) => games(y) - games(x) || x.others.length - y.others.length || (x.others.join() < y.others.join() ? -1 : 1));
+  });
+  return rows.sort((a, b) => games(b) - games(a) || (a.combo.join() < b.combo.join() ? -1 : 1));
 }
 
 // Multiplayer-only cards by the shared runs whose final deck holds them, most-held first:
@@ -301,11 +325,21 @@ const PARTNERS_STYLE = `
 .partners-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
 .partners-side { display: flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
 .partners-side b { font-size: var(--fs-xl); font-family: var(--font-head); color: var(--gold); line-height: 1.1; }
-.partners-combos { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr)); gap: 0.5rem; margin-bottom: 1rem; }
-.partners-combo { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.7rem; }
+.partners-note { color: var(--text-dim); font-size: var(--fs-sm); margin: -0.3rem 0 0.5rem; }
+.partners-combos { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr)); gap: 0.5rem; margin-bottom: 1rem; }
+.partners-combo { display: flex; flex-direction: column; align-items: stretch; gap: 0.2rem; padding: 0.4rem 0.7rem; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.partners-combo:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.partners-combo[aria-expanded=true] { border-color: var(--gold); }
+.partners-combo-top { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .partners-combo .partners-chars { display: flex; align-items: center; gap: 0.3rem; }
 .partners-combo .char-icon { width: 1.6rem; height: 1.6rem; }
 .partners-combo b { font-size: var(--fs-md); color: var(--gold); white-space: nowrap; }
+.partners-sizes { color: var(--text-dim); font-size: var(--fs-xs, 0.75rem); }
+.partners-sizes span { white-space: nowrap; }
+.partners-pop { min-width: 13rem; }
+.partners-pop .pb-pop-row > span { display: flex; align-items: center; gap: 0.3rem; color: var(--text); }
+.partners-pop-icons { display: inline-flex; gap: 0.15rem; width: 2.55rem; flex: none; }
+.partners-pop-icons .char-icon { width: 1.2rem; height: 1.2rem; }
 .partners-recs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
 .partners-rec-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 0.3rem; }
 .partners-rec-sides b { font-size: var(--fs-xl); }
@@ -451,9 +485,14 @@ async function renderPartnersPair(box, slug, token) {
     ${unmatched ? tile(PARTNERS_TEXT.notMatched, `<b>${unmatched}</b>`) : ""}
     ${disagree ? tile(PARTNERS_TEXT.disagree, `<b>${disagree}</b>`) : ""}
   </div>`;
-  const combos = `<div class="partners-combos">${partnersCombos(matched).map(c =>
-    `<div class="run-records-peak partners-combo"><span class="partners-chars">${c.combo.map(ch => `<span data-tip="${escapeHtml(fmtCharName(ch))}">${charIconHtml(ch)}</span>`).join("")}</span>` +
-    `<b>${c.wins}–${c.losses}</b></div>`).join("")}</div>`;
+  const comboList = partnersCombos(matched);
+  const combos = `<p class="partners-note">${PARTNERS_TEXT.charactersNote}</p><div class="partners-combos">${comboList.map((c, i) => {
+    const names = c.combo.map(fmtCharName).join(" and ");
+    return `<button type="button" class="run-records-peak partners-combo" data-combo="${i}" aria-haspopup="dialog" aria-expanded="false"` +
+      ` aria-label="${escapeHtml(`${names}: ${c.wins} wins, ${c.losses} losses. Show full parties`)}">` +
+      `<span class="partners-combo-top"><span class="partners-chars">${c.combo.map(charIconHtml).join("")}</span><b>${c.wins}–${c.losses}</b></span>` +
+      `<span class="partners-sizes" title="${PARTNERS_TEXT.bySize}">${c.sizes.map(z => `<span>${z.size}p ${z.wins}–${z.losses}</span>`).join(" · ")}</span></button>`;
+  }).join("")}</div>`;
   const rows = partnersRecords(matched).map(row => {
     const cells = row.key === "fastest" ? [partnersFastestCell(row, "me"), partnersFastestCell(row, "them")] : [partnersRecordCell(row, "me"), partnersRecordCell(row, "them")];
     return `<div class="run-records-peak"><span>${PARTNERS_TEXT.record[row.key]}</span><div class="run-records-where">${PARTNERS_TEXT.covered(row.covered, row.of)}</div>` +
@@ -470,6 +509,47 @@ async function renderPartnersPair(box, slug, token) {
     <div class="partners-records"><h3>${PARTNERS_TEXT.records}</h3><div class="partners-recs">${rows}</div></div>
     <h3>${PARTNERS_TEXT.favorites}</h3>${sides(fav)}
     <h3>${PARTNERS_TEXT.synergies}</h3>${sides(syn)}`;
+  partnersBindCombos(box, comboList);
+}
+
+// Tapping (or Enter/Space on) a pair opens the full parties behind it below the tile.
+function partnersBindCombos(box, list) {
+  const grid = box.querySelector(".partners-combos");
+  if (!grid) return;
+  const pop = document.createElement("div");
+  pop.className = "pb-pop partners-pop";
+  pop.setAttribute("role", "dialog");
+  pop.tabIndex = -1;
+  pop.hidden = true;
+  grid.appendChild(pop);
+  const openBtn = () => grid.querySelector(".partners-combo[aria-expanded=true]");
+  const close = () => { pop.hidden = true; openBtn()?.setAttribute("aria-expanded", "false"); };
+  const charName = ch => ch ? fmtCharName(ch) : PARTNERS_TEXT.unknownChar;
+  const partyLabel = others => {
+    if (!others.length) return PARTNERS_TEXT.justYouTwo;
+    const counts = [];
+    others.forEach(ch => { const last = counts[counts.length - 1]; if (last && last.ch === ch) last.n++; else counts.push({ ch, n: 1 }); });
+    return "+ " + counts.map(({ ch, n }) => charName(ch) + (n > 1 ? ` ×${n}` : "")).join(", ");
+  };
+  grid.querySelectorAll(".partners-combo").forEach(btn => btn.addEventListener("click", e => {
+    e.stopPropagation();
+    const wasOpen = btn.getAttribute("aria-expanded") === "true";
+    close();
+    if (wasOpen) return;
+    const c = list[+btn.dataset.combo];
+    const title = c.combo.map(fmtCharName).join(" + ");
+    pop.setAttribute("aria-label", title);
+    pop.innerHTML = `<div class="pb-pop-title">${escapeHtml(title)}</div>` + c.parties.map(p =>
+      `<div class="pb-pop-row"><span><span class="partners-pop-icons">${p.others.map(ch => ch ? charIconHtml(ch) : "").join("")}</span>${escapeHtml(partyLabel(p.others))}</span><b>${p.wins}–${p.losses}</b></div>`).join("");
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    placePopup(pop, btn, { sides: ["below", "above"], gap: 4, container: grid });
+    if (!e.detail) pop.focus();
+  }));
+  document.addEventListener("pointerdown", e => {
+    if (!pop.hidden && !pop.contains(e.target) && !e.target.closest(".partners-combo")) close();
+  });
+  grid.addEventListener("keydown", e => { if (e.key === "Escape" && !pop.hidden) { const b = openBtn(); close(); b?.focus(); } });
 }
 
 // The tab appears for a profile with a linked multiplayer run; the address #partners works
