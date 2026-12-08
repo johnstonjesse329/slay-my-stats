@@ -28,6 +28,12 @@ const PARTNERS_TEXT = {
   characters: "Characters",
   records: "Records",
   favorites: "Favorite multiplayer cards",
+  pick: "Pick",
+  win: "Win",
+  synergies: "Synergies",
+  synergy: "Synergy",
+  record_: "W–L",
+  winPct: "Win %",
   notMatched: "Not matched",
   disagree: "Copies disagree",
   covered: (n, m) => `covered ${n} of ${m} runs`,
@@ -36,7 +42,7 @@ const PARTNERS_TEXT = {
     blockTurn: "Biggest block turn",
     enabledDamage: "Biggest enabled damage turn",
     enabledBlock: "Biggest enabled block turn",
-    debuffs: "Most debuffs in a turn",
+    debuffs: "Most debuffs in a fight",
     cardsGiven: "Most cards given in a fight",
     relics: "Most relics",
     elites: "Most elites killed",
@@ -104,7 +110,7 @@ function partnersEnabled(run, seat, other, key) {
   return best;
 }
 
-// The most one seat has in a per-seat list (debuffTurnPeak, cardsGivenBySlot) over the fights.
+// The most one seat has in a per-seat list (debuffsBySlot, cardsGivenBySlot) over the fights.
 function partnersSeatPeak(run, seat, key) {
   const rows = partnersFights(run, key);
   if (!rows.length || seat === null) return null;
@@ -133,7 +139,7 @@ const PARTNERS_RECORDS = [
   { key: "blockTurn", get: r => r.records?.blockInTurn ? { n: r.records.blockInTurn.n } : null },
   { key: "enabledDamage", get: (r, s, o) => { const n = partnersEnabled(r, s, o, "damage"); return n === null ? null : { n }; } },
   { key: "enabledBlock", get: (r, s, o) => { const n = partnersEnabled(r, s, o, "block"); return n === null ? null : { n }; } },
-  { key: "debuffs", get: (r, s) => { const n = partnersSeatPeak(r, s, "debuffTurnPeak"); return n === null ? null : { n }; } },
+  { key: "debuffs", get: (r, s) => { const n = partnersSeatPeak(r, s, "debuffsBySlot"); return n === null ? null : { n }; } },
   { key: "cardsGiven", get: (r, s) => { const n = partnersSeatPeak(r, s, "cardsGivenBySlot"); return n === null ? null : { n }; } },
   { key: "relics", get: r => Array.isArray(r.finalRelics) ? { n: r.finalRelics.length } : null },
   { key: "elites", get: r => { const f = partnersFightList(r); return f ? { n: f.filter(x => x.type === "elite" && x.won).length } : null; } },
@@ -186,15 +192,44 @@ function partnersCombos(matched) {
   return [...map.values()].sort((a, b) => b.wins + b.losses - a.wins - a.losses || (a.combo.join() < b.combo.join() ? -1 : 1));
 }
 
-// Multiplayer-only cards by the shared runs whose final deck holds them: [{id, n}], top `limit`.
+// Multiplayer-only cards by the shared runs whose final deck holds them, most-held first:
+// [{id, n, wins, offered, picked}]. n = shared runs whose final deck has the card, wins = those the
+// pair won (the owner's copy decides), offered/picked = how many times the card appeared in this
+// player's own reward screens (copy.cardsOffered[id] = [{floor, picked}], as the Cards page counts
+// them) over all the shared runs.
 function partnersFavoriteCards(matched, who, coopIds, limit = 5) {
-  const counts = new Map();
+  const cards = new Map();
   matched.forEach(m => {
-    const deck = m[who].run.finalDeck;
-    if (!Array.isArray(deck)) return;
-    new Set(deck.map(c => c.id)).forEach(id => { if (coopIds.has(id)) counts.set(id, (counts.get(id) || 0) + 1); });
+    const copy = m[who].run;
+    if (!Array.isArray(copy.finalDeck)) return;
+    new Set(copy.finalDeck.map(c => c.id)).forEach(id => {
+      if (!coopIds.has(id)) return;
+      const c = cards.get(id) || { id, n: 0, wins: 0, offered: 0, picked: 0 };
+      c.n++;
+      if (m.me.run.won === true) c.wins++;
+      cards.set(id, c);
+    });
   });
-  return [...counts].map(([id, n]) => ({ id, n })).sort((a, b) => b.n - a.n || (a.id < b.id ? -1 : 1)).slice(0, limit);
+  cards.forEach(c => matched.forEach(m => {
+    const locs = m[who].run.cardsOffered?.[c.id];
+    if (Array.isArray(locs)) locs.forEach(loc => { c.offered++; if (loc.picked) c.picked++; });
+  }));
+  return [...cards.values()].sort((a, b) => b.n - a.n || (a.id < b.id ? -1 : 1)).slice(0, limit);
+}
+
+// The synergies a player's final decks had in the shared runs: [{name, wins, losses}], most
+// runs first. namesOf(copy) is the Overview's runSynergies (js/card-face.js).
+function partnersSynergies(matched, who, namesOf, limit = 10) {
+  const rows = new Map();
+  matched.forEach(m => {
+    if (typeof m.me.run.won !== "boolean") return;
+    namesOf(m[who].run).forEach(name => {
+      const r = rows.get(name) || { name, wins: 0, losses: 0 };
+      if (m.me.run.won) r.wins++; else r.losses++;
+      rows.set(name, r);
+    });
+  });
+  return [...rows.values()].sort((a, b) => b.wins + b.losses - a.wins - a.losses || a.name.localeCompare(b.name)).slice(0, limit);
 }
 
 // ---- Loading -------------------------------------------------------------
@@ -279,6 +314,8 @@ const PARTNERS_STYLE = `
 .partners-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); gap: 0.5rem; margin-bottom: 1rem; }
 .partners-cards figure { margin: 0; min-width: 0; text-align: center; }
 .partners-cards figcaption { color: var(--text); font-size: var(--fs-md); font-weight: 600; }
+.partners-cards figcaption small { display: block; color: var(--text-dim); font-size: var(--fs-sm); font-weight: 400; }
+.partners-fav > div > a { display: block; color: var(--text); font-weight: 600; margin-bottom: 0.5rem; overflow-wrap: anywhere; }
 .partners-fav { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 .partners-flag { color: var(--text-dim); font-size: var(--fs-sm); }
 @media (max-width: 700px) { .partners-rate { grid-column: 1 / -1; } .partners-fav, .partners-sides { grid-template-columns: 1fr; } .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.5rem), 1fr)); } }
@@ -352,8 +389,20 @@ function partnersReading(run) {
   } catch { return null; }
 }
 
+const partnersPct = (a, b) => b ? `${Math.round(a / b * 100)}%` : "—";
+
 function partnersCardsHtml(list) {
-  return `<div class="partners-cards">${list.map(c => `<figure>${opBoardCardHtml({ id: c.id, upgrade: 0 }) || `<span class="opb-card" ${cardPopAttrs(c.id, 0)} tabindex="0">${escapeHtml(cardInfo(c.id)?.title || fmtCardLabel(c.id))}</span>`}<figcaption>${c.n}</figcaption></figure>`).join("")}</div>`;
+  return `<div class="partners-cards">${list.map(c => `<figure>${opBoardCardHtml({ id: c.id, upgrade: 0 }) || `<span class="opb-card" ${cardPopAttrs(c.id, 0)} tabindex="0">${escapeHtml(cardInfo(c.id)?.title || fmtCardLabel(c.id))}</span>`}` +
+    `<figcaption>${c.n}<small>${PARTNERS_TEXT.pick} ${partnersPct(c.picked, c.offered)}</small><small>${PARTNERS_TEXT.win} ${partnersPct(c.wins, c.n)}</small></figcaption></figure>`).join("")}</div>`;
+}
+
+// One player's synergy table, in the Overview's "Win % by synergy" markup.
+function partnersSynergyHtml(rows) {
+  return `<table class="pivot overview-synergy-table"><thead><tr><th scope="col">${PARTNERS_TEXT.synergy}</th><th scope="col">${PARTNERS_TEXT.record_}</th><th scope="col">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows.map(({ name, wins, losses }) => {
+    const pct = Math.round(wins / (wins + losses) * 100);
+    return `<tr><th scope="row">${escapeHtml(name)}</th><td class="osyn-record"><b class="osyn-w">${wins}</b>–<b class="osyn-l">${losses}</b></td>` +
+      `<td class="osyn-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
+  }).join("")}</tbody></table>`;
 }
 
 function partnersRecordCell(row, who) {
@@ -412,11 +461,15 @@ async function renderPartnersPair(box, slug, token) {
   }).join("");
   const coopIds = new Set(DATA.cardCoop || []);
   const fav = who => partnersCardsHtml(partnersFavoriteCards(matched, who, coopIds));
+  const syn = who => partnersSynergyHtml(partnersSynergies(matched, who, runSynergies));
+  const names = [[myName, DATA.profile.slug], [name, slug]];
+  const sides = f => `<div class="partners-fav">${[["me", 0], ["them", 1]].map(([who, i]) => `<div><a href="${partnersHref(names[i][1])}">${escapeHtml(names[i][0])}</a>${f(who)}</div>`).join("")}</div>`;
   box.innerHTML = `${head}
     ${tiles}
     <h3>${PARTNERS_TEXT.characters}</h3>${combos}
     <div class="partners-records"><h3>${PARTNERS_TEXT.records}</h3><div class="partners-recs">${rows}</div></div>
-    <h3>${PARTNERS_TEXT.favorites}</h3><div class="partners-fav"><div>${fav("me")}</div><div>${fav("them")}</div></div>`;
+    <h3>${PARTNERS_TEXT.favorites}</h3>${sides(fav)}
+    <h3>${PARTNERS_TEXT.synergies}</h3>${sides(syn)}`;
 }
 
 // The tab appears for a profile with a linked multiplayer run; the address #partners works

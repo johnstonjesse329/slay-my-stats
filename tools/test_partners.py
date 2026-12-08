@@ -16,7 +16,7 @@ const src = fs.readFileSync(process.argv[1], "utf8");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const box = { DATA: { profile: null, runsData: [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
-vm.runInContext(src + "\n;globalThis.api = { partnersLinks, partnersMatch, partnersRecords, partnersCombos, partnersFavoriteCards };", box);
+vm.runInContext(src + "\n;globalThis.api = { partnersLinks, partnersMatch, partnersRecords, partnersCombos, partnersFavoriteCards, partnersSynergies };", box);
 const a = box.api;
 const links = a.partnersLinks(input.owner, "bob");
 const copies = new Map(input.theirs.map(r => [r.ts, r]));
@@ -25,6 +25,8 @@ console.log(JSON.stringify({
   total: m.total, unmatched: m.unmatched, matched: m.matched.map(x => x.me.run.ts), disagree: m.matched.map(x => x.disagree),
   records: a.partnersRecords(m.matched), combos: a.partnersCombos(m.matched),
   favMe: a.partnersFavoriteCards(m.matched, "me", new Set(input.coop || [])),
+  favThem: a.partnersFavoriteCards(m.matched, "them", new Set(input.coop || [])),
+  synMe: a.partnersSynergies(m.matched, "me", run => new Set(run.syn || [])),
 }));
 """
 
@@ -40,12 +42,12 @@ def fight(kind, won=True, dmg=0):
 
 
 OWNER = [
-    {"ts": 10, "won": True, "mins": 50, "party": ["IRONCLAD", "SILENT"], "coop": {"i": 0, "with": [{"slug": "bob", "ts": 110, "i": 1}]},
+    {"ts": 10, "won": True, "mins": 50, "syn": ["Poison", "Shiv"], "party": ["IRONCLAD", "SILENT"], "coop": {"i": 0, "with": [{"slug": "bob", "ts": 110, "i": 1}]},
      "records": {"damageInTurn": {"n": 40}, "blockInTurn": {"n": 20}}, "finalRelics": [1, 2, 3], "finalDeck": [{"id": "CARD.A"}, {"id": "CARD.A"}, {"id": "CARD.M"}],
      "fights": [fight("elite"), fight("boss", True, 0), fight("boss", True, 5)],
      "measured": [{"floor": 2, "turnPeakBySlot": [{"from": 0, "to": 1, "damage": 12, "block": 3}, {"from": 1, "to": 0, "damage": 99, "block": 99}],
-                   "debuffTurnPeak": [4, 1], "cardsGivenBySlot": [2, 0]}]},
-    {"ts": 20, "won": False, "mins": 30, "party": ["SILENT", "IRONCLAD"], "coop": {"i": 1, "with": [{"slug": "bob", "ts": 120, "i": 0}]},
+                   "debuffsBySlot": [4, 1], "cardsGivenBySlot": [2, 0]}]},
+    {"ts": 20, "won": False, "mins": 30, "syn": ["Poison"], "party": ["SILENT", "IRONCLAD"], "coop": {"i": 1, "with": [{"slug": "bob", "ts": 120, "i": 0}]},
      "finalDeck": [{"id": "CARD.M"}]},
     {"ts": 30, "won": True, "mins": 20, "party": ["IRONCLAD", "SILENT"], "coop": {"i": 0, "with": [{"slug": "bob", "ts": 130, "i": 1}]}},
     {"ts": 40, "won": True, "party": ["IRONCLAD", "SILENT", "DEFECT"], "coop": {"i": 0, "with": [{"slug": "bob", "ts": 140, "i": 1}, {"slug": "cy", "ts": 240, "i": 2}]}},
@@ -53,7 +55,8 @@ OWNER = [
 ]
 THEIRS = [
     {"ts": 110, "won": True, "mins": 50, "party": ["IRONCLAD", "SILENT"], "records": {"damageInTurn": {"n": 55}}, "finalRelics": [1],
-     "finalDeck": [{"id": "CARD.M"}], "measured": [{"floor": 2, "debuffTurnPeak": [4, 6]}]},
+     "finalDeck": [{"id": "CARD.M"}], "measured": [{"floor": 2, "debuffsBySlot": [4, 6]}, {"floor": 5, "debuffsBySlot": [9, 2]}],
+     "cardsOffered": {"CARD.M": [{"floor": 1, "picked": True}, {"floor": 3, "picked": False}]}},
     {"ts": 120, "won": True, "party": ["SILENT", "IRONCLAD"]},       # owner lost: copies disagree
     # 130: the partner's copy is missing
     {"ts": 140, "won": True, "party": ["IRONCLAD", "SILENT", "DEFECT"]},  # partner's _coop does not link back
@@ -87,7 +90,7 @@ class Partners(unittest.TestCase):
     def test_enabled_turns_use_the_givers_seat_to_the_partner_only(self):
         self.assertEqual(self.rec["enabledDamage"]["me"]["n"], 12)
         self.assertIsNone(self.rec["enabledDamage"]["them"])  # not recorded in their copy: a dash, not zero
-        self.assertEqual((self.rec["debuffs"]["me"]["n"], self.rec["debuffs"]["them"]["n"]), (4, 6))
+        self.assertEqual((self.rec["debuffs"]["me"]["n"], self.rec["debuffs"]["them"]["n"]), (4, 6))  # the best single fight
         self.assertEqual(self.rec["cardsGiven"]["me"]["n"], 2)
 
     def test_deck_relic_elite_and_flawless_records(self):
@@ -102,7 +105,14 @@ class Partners(unittest.TestCase):
         self.assertEqual((f["n"], f["me"]["ts"], f["them"]["ts"]), (50, 10, 110))
 
     def test_favorite_multiplayer_cards_count_shared_runs(self):
-        self.assertEqual(self.r["favMe"], [{"id": "CARD.M", "n": 2}])
+        self.assertEqual(self.r["favMe"], [{"id": "CARD.M", "n": 2, "wins": 1, "offered": 0, "picked": 0}])
+
+    def test_pick_rate_comes_from_each_players_own_offers_and_win_rate_from_the_pair_result(self):
+        # Bob was offered the card twice and took it once; both shared runs had it in his deck, the pair won one.
+        self.assertEqual(self.r["favThem"], [{"id": "CARD.M", "n": 1, "wins": 1, "offered": 2, "picked": 1}])
+
+    def test_synergies_count_runs_and_the_pair_result(self):
+        self.assertEqual(self.r["synMe"], [{"name": "Poison", "wins": 1, "losses": 1}, {"name": "Shiv", "wins": 1, "losses": 0}])
 
 
 if __name__ == "__main__":

@@ -457,7 +457,6 @@ class TurnPeaks(unittest.TestCase):
             {"from": 0, "to": 1, "damage": 4, "block": 7, "damageTurn": 3, "blockTurn": 2},
             {"from": 1, "to": 0, "damage": 0, "block": 9, "damageTurn": 0, "blockTurn": 2},
         ])
-        self.assertEqual(got["debuffTurnPeak"], [2, 1])
         self.assertEqual(got["debuffsBySlot"], [4, 1])
         self.assertEqual(got["cardsGivenBySlot"], [0, 0])
 

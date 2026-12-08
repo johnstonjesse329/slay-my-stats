@@ -46,7 +46,7 @@ the run's header with links to the others.
 
 **Relics:** the same for relics.
 
-**Partners:** every player you have a matched multiplayer run with, listed on `/u/<name>#partners` by runs together (no list to keep). A partner opens a pair view (`#partners/<their name>`): runs together and wins, wins and losses by character combo, each player's Hype and OP runs, each player's best of a set of records with a link to that run on their own profile (biggest damage and block turn, damage and block one player added to the other in a turn, most debuffs in a turn, most cards given in a fight, relics, elites, deck size, copies of one card, fastest win, flawless boss kills) and the multiplayer cards their decks hold most. A run counts only when the partner's copy exists and their own links point back; each record says how many of the runs it covers. `js/partners.js`; the matching and record math are tested by `tools/test_partners.py`.
+**Partners:** every player you have a matched multiplayer run with, listed on `/u/<name>#partners` by runs together (no list to keep). A partner opens a pair view (`#partners/<their name>`): runs together and wins, wins and losses by character combo, each player's Hype and OP runs, each player's best of a set of records with a link to that run on their own profile (biggest damage and block turn, damage and block one player added to the other in a turn, most debuffs in a fight, most cards given in a fight, relics, elites, deck size, copies of one card, fastest win, flawless boss kills) the multiplayer cards their decks hold most (with each player's pick and win rate for them) and the synergies their decks had. A run counts only when the partner's copy exists and their own links point back; each record says how many of the runs it covers. `js/partners.js`; the matching and record math are tested by `tools/test_partners.py`.
 ![Cards tab with card pick rates](images/site-card-stats.png)
 
 The dashboard has five pages: Overview, Runs, Cards, Relics and Seeds. They cover win
@@ -629,7 +629,7 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
   is the one way to re-derive them after the reading changes. In a co-op fight with support recorded, each row also
   carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
-  with that turn), `debuffTurnPeak` (most enemy debuffs a seat applied in one turn) and `cardsGivenBySlot` (cards a seat
+  with that turn) and `cardsGivenBySlot` (cards a seat
   generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
   logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log; runs with no
   raw copy need `--measured --all` to pick them up from the stored telemetry.
