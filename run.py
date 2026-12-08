@@ -1955,11 +1955,11 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <nav class="page-tabs" aria-label="Pages">
   <button class="page-tab active" id="tab-overview" onclick="showPage('overview')">Overview</button>
   <button class="page-tab" id="tab-detail" onclick="showPage('detail')">Runs</button>
+  <button class="page-tab" id="tab-partners" onclick="partnersOpen()" style="display:none">Partners</button>
   <button class="page-tab" id="tab-cards" onclick="showPage('cards')">Cards</button>
   <button class="page-tab" id="tab-relics" onclick="showPage('relics')">Relics</button>
   <button class="page-tab" id="tab-events" onclick="showPage('events')">Events</button>
   <button class="page-tab" id="tab-seeds" onclick="showPage('seeds')">Seeds</button>
-  <button class="page-tab" id="tab-partners" onclick="partnersOpen()" style="display:none">Partners</button>
 </nav>
 
 <nav class="filter-bar filter-bar-2row" id="shared-filter-bar" aria-label="Filters">

@@ -2,7 +2,7 @@
 // Page navigation
 // =========================================================================
 
-const PAGES = ["overview", "detail", "cards", "relics", "events", "seeds", "partners"];
+const PAGES = ["overview", "detail", "partners", "cards", "relics", "events", "seeds"];
 let currentPage = "overview";
 
 // The URL hash names the tab, and on Run Detail the run as well:
