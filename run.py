@@ -1571,6 +1571,7 @@ _JS_MODULES = [
     "cards-page.js",
     "relics-page.js",
     "events-page.js",
+    "partners.js",
     "seeds.js",
     "run-detail.js",
     "run-records.js",
@@ -1958,6 +1959,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <button class="page-tab" id="tab-relics" onclick="showPage('relics')">Relics</button>
   <button class="page-tab" id="tab-events" onclick="showPage('events')">Events</button>
   <button class="page-tab" id="tab-seeds" onclick="showPage('seeds')">Seeds</button>
+  <button class="page-tab" id="tab-partners" onclick="partnersOpen()" style="display:none">Partners</button>
 </nav>
 
 <nav class="filter-bar filter-bar-2row" id="shared-filter-bar" aria-label="Filters">
@@ -2262,6 +2264,10 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div>
 
 </div><!-- end #page-events -->
+
+<div id="page-partners" style="display:none">
+<div class="chart-box" id="partners-box"></div>
+</div><!-- end #page-partners -->
 
 <!-- ================================================================
      Seeds page

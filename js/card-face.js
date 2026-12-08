@@ -926,7 +926,8 @@ window.addEventListener("mousemove", () => document.body.classList.remove("suppr
 
 // Restore tab from URL hash — runs last so all init code has already executed
 (function() {
-  const { page, runTs, view } = parsePageHash();
+  const { page, runTs, view, other } = parsePageHash();
+  if (page === "partners") partnersOther = other;
   // Keep bare profile URLs intact while rendering their initial Overview.
   if (!PAGES.includes(page)) {
     syncOverviewFilters("overview");

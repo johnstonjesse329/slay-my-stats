@@ -46,6 +46,7 @@ the run's header with links to the others.
 
 **Relics:** the same for relics.
 
+**Partners:** players you have played multiplayer runs with (`/u/<name>#partners`). The profile's owner, signed in, saves partners from the people their linked runs name and removes them again (`POST /auth/partners`); the list is public (`users/<name>/_partners.json.gz`). A partner opens a pair view (`#partners/<their name>`): runs together and wins, wins and losses by character combo, each player's Hype and OP runs, each player's best of a set of records with a link to that run on their own profile (biggest damage and block turn, damage and block one player added to the other in a turn, most debuffs in a turn, most cards given in a fight, relics, elites, deck size, copies of one card, fastest win, flawless boss kills) and the multiplayer cards their decks hold most. A run counts only when the partner's copy exists and their own links point back; each record says how many of the runs it covers. `js/partners.js`; the matching and record math are tested by `tools/test_partners.py`.
 ![Cards tab with card pick rates](images/site-card-stats.png)
 
 The dashboard has five pages: Overview, Runs, Cards, Relics and Seeds. They cover win
@@ -99,6 +100,7 @@ slay-my-stats/
 │   ├── relics-page.js       Relics page
 │   ├── events-page.js       Events page: each option taken at an event, how often, what it handed over;
 │                             sectioned by act, with a search box and the event's own illustration
+│   ├── partners.js          Partners page: the saved list and the pair view (runs, records, favorite cards)
 │   ├── seeds.js             Seeds page
 │   ├── charts.js            Chart.js setup
 │   ├── card-face.js         card rendering
