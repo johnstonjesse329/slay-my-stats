@@ -14,10 +14,10 @@ HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id };
+const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id };
 const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
-vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml };", box);
+vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree };", box);
 const a = box.api;
 const slugs = input.slugs;
 const links = a.partnersTeamLinks(input.owner, slugs);
@@ -241,10 +241,59 @@ class Round2(unittest.TestCase):
         r = run_node({**self.NONE, "players": 3})
         self.assertTrue(all(len(rec["cells"]) == 3 and rec["cells"] == [None] * 3 for rec in r["records"]))
 
-    def test_a_record_of_zero_is_shown_as_no_value(self):
-        zero, one = call(self.NONE, "api.partnersRecordCell({n: 0, k: 1, ts: 5, slug: 'bob'}, 1)", "api.partnersRecordCell({n: 2, k: 1, ts: 5, slug: 'bob'}, 1)")
-        self.assertIsNone(zero)
-        self.assertEqual(one["n"], 2)
+    def test_a_recorded_zero_shows_0_and_only_missing_data_is_a_dash(self):
+        zero, one, absent = call(self.NONE, "api.partnersRecordCell({n: 0, k: 1, ts: 5, slug: 'bob'}, 1)", "api.partnersRecordCell({n: 2, k: 1, ts: 5, slug: 'bob'}, 1)",
+                                 "api.partnersRecordCell(null, 1)")
+        self.assertEqual(zero["n"], 0)
+        self.assertIn("<b>0</b>", zero["html"])
+        self.assertIsNone(absent)
+        row_zero, row_none = call(self.NONE, "api.partnersRowHtml('F', '', [api.partnersRecordCell({n: 0, k: 1}, 1), api.partnersRecordCell({n: 0, k: 1}, 1)])",
+                                  "api.partnersRowHtml('F', '', [null, null])")
+        self.assertNotIn("Not recorded", row_zero)  # all recorded zeros: the row reads 0, 0
+        self.assertIn("Not recorded", row_none)
+
+    def test_mod_rows_show_when_any_player_has_data_and_hide_only_when_nobody_does(self):
+        have, nobody, keep, empty_run = call(self.NONE, "api.partnersShowRow({mod: true, cells: [null, {n: 3}]}, 2)", "api.partnersShowRow({mod: true, cells: [null, null]}, 2)",
+                                             "api.partnersShowRow({mod: false, cells: [null, null]}, 2)", "api.partnersShowRow({mod: true, cells: [null, null]}, 0)")
+        self.assertEqual((have, nobody, keep, empty_run), (True, False, True, True))
+
+    def test_names_with_markup_are_escaped_everywhere_they_are_drawn(self):
+        evil = "<em>Bob</em>"
+        lineups = [{"chars": ["A", "B"], "extras": ["C"], "extraWho": [{"slug": "x", "name": evil}], "wins": 1, "losses": 0}]
+        html, = call(self.NONE, f"api.partnersLineupsHtml({json.dumps(lineups)}, [{json.dumps(evil)}, 'bob'])")
+        self.assertNotIn("<em>", html)
+        self.assertIn("&lt;em&gt;Bob&lt;/em&gt;", html)
+
+    def test_an_extra_player_off_the_site_is_a_bare_icon_and_unknown_is_for_unknown_characters(self):
+        lineups = [{"chars": ["A", "B"], "extras": ["C", None], "extraWho": [None, None], "wins": 1, "losses": 0},
+                   {"chars": ["A", "B"], "extras": ["C"], "extraWho": [{"slug": "x", "name": "Xan"}], "wins": 1, "losses": 0}]
+        html, = call(self.NONE, f"api.partnersLineupsHtml({json.dumps(lineups)}, ['amy', 'bob'])")
+        rows = html.split("<tr>")[1:]
+        self.assertEqual(rows[1].count("[C]"), 1)
+        self.assertEqual(rows[1].count("Unknown"), 1)  # the second extra has no character
+        self.assertNotIn("Unknown", rows[2])
+        self.assertIn(">Xan</a>", rows[2])
+
+    def test_elites_count_once_on_the_partys_outcome_even_after_the_owner_died(self):
+        def run(ts, fights, slot):
+            return {"ts": ts, "won": True, "party": ["A", "B"], "fights": fights, "coop": {"i": 0, "with": [link("bob", ts + 100, 1)]}}
+        owner = [run(1, [fight("elite", False), fight("boss", False)], 0)]  # the owner died on the elite
+        bob = [{"ts": 101, "won": True, "party": ["A", "B"], "fights": [fight("elite", True), fight("boss", True)]}]
+        r = run_node(pair(owner, bob, {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))
+        self.assertEqual(r["elites"], 1)  # one elite, won by the party
+        none = run_node(pair([{"ts": 1, "won": True, "party": ["A", "B"], "coop": {"i": 0, "with": [link("bob", 101, 1)]}}], [{"ts": 101, "won": True, "party": ["A", "B"]}],
+                             {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))
+        self.assertIsNone(none["elites"])
+
+    def test_copies_that_list_the_party_in_another_order_do_not_disagree_but_different_characters_do(self):
+        owner = [{"ts": 1, "won": True, "party": ["A", "B"], "coop": {"i": 0, "with": [link("bob", 101, 1)]}}]
+        back = {"101": {"i": 0, "with": [link("amy", 1, 1)]}}
+        same = run_node(pair(owner, [{"ts": 101, "won": True, "party": ["B", "A"]}], back))
+        self.assertEqual(same["disagree"], [False])
+        other = run_node(pair(owner, [{"ts": 101, "won": True, "party": ["B", "C"]}], back))
+        self.assertEqual(other["disagree"], [True])
+        swapped = run_node(pair(owner, [{"ts": 101, "won": True, "party": ["A", "B"]}], back))  # bob's copy puts him on A, the owner's says he is B
+        self.assertEqual(swapped["disagree"], [True])
 
     def test_member_records_use_that_copys_own_seat_and_frame(self):
         # amy sits first in her copy, bob second; bob's copy lists the party the other way round.
