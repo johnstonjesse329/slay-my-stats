@@ -80,6 +80,10 @@ Storage (the data bucket; CloudFront serves users/* only):
                             Steam account.
     raw/<steamid>/<time>-<id>.ndjson.gz (manual) or .mod.ndjson.gz (mod)
                             private: every upload exactly as sent.
+    analytics/snapshots/<id>.json.gz
+                            private: per mod upload, which stats snapshot its runs were
+                            rated on, checked against the current pack (snapshots.py);
+                            read by the morning digest only.
     limits/steam/<steamid>.json.gz, limits/ip/<hash>.json.gz,
     limits/mod/<steamid>.json.gz
                             private: when upload URLs were last handed out.
@@ -119,6 +123,7 @@ from pathlib import Path
 import digest_html
 import measured
 import records as run_records
+import snapshots
 import views
 import run
 
@@ -499,6 +504,7 @@ class Spool:
         self._telemetry = {}  # ts -> path of that run's gzip JSON file in _dir
         self._coop = {}       # ts -> co-op entry (see coop_entry), later copies winning
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
+        self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
 
     def add_coop(self, ts: int, seed, entry: dict | None) -> None:
         """A co-op run's entry for the private co-op index, or None when the
@@ -736,6 +742,9 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             if earned is not None:
                 parsed["badges"] = earned
             spool.add(parsed)
+            seen = snapshots.read_record(data)  # owner-only; never put on the run
+            if seen:
+                spool.snap[ts] = seen
             if parsed.get("mp"):
                 shared = parsed.get("multiplayerIdsShared") is not False
                 spool.add_coop(ts, parsed.get("seed"), coop_entry(data, parsed, steam_id) if shared else None)
@@ -2005,7 +2014,11 @@ def migrate_profile(store, slug: str) -> bool:
     return True
 
 
-def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) -> dict:
+def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
+                   snap_runs: list | None = None) -> dict:
+    """Merge one upload into the player's profile. A `snap_runs` list, when given, gets
+    (ended, mod version, snapshot record) of each run this upload added that the mod reported
+    on, for snapshots.upload_note; nothing of it goes into the result or the profile."""
     with Spool() as spool:
         held, why = {}, []
         good, rejected, run_shaped, skipped_early = spool_upload(body, steam_id, spool, held,
@@ -2069,6 +2082,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name) ->
             result["duplicates"] += already
             changed |= wrote
             for r in added:
+                if snap_runs is not None and r["ts"] in spool.snap:
+                    snap_runs.append((r["ts"], *spool.snap[r["ts"]]))
                 b = r.get("build")
                 if isinstance(b, str) and b != "UNKNOWN":
                     builds[b] = builds.get(b, 0) + 1
@@ -2147,8 +2162,9 @@ def process_upload(key: str, store, now: float | None = None, lookup_name=None) 
         return None
     steam_id, _, upload_id = m.groups()
     now = time.time() if now is None else now
+    snap_runs = []
     try:
-        result = _merge_upload(store, steam_id, got[0], now, lookup_name or lookup_steam_name)
+        result = _merge_upload(store, steam_id, got[0], now, lookup_name or lookup_steam_name, snap_runs)
     except IngestError as e:
         if e.status >= 500:
             raise
@@ -2157,6 +2173,12 @@ def process_upload(key: str, store, now: float | None = None, lookup_name=None) 
             store.delete(key)
         result = {"status": "failed", "error": e.code, "message": e.message}
     _put_over(store, result_key(upload_id), _pack(result))
+    if snap_runs and key.endswith(".mod.ndjson.gz"):
+        try:  # owner-only note for the digest; never costs the player their upload
+            snapshots.put_note(store, upload_id, snapshots.upload_note(
+                snap_runs, snapshots.read_pack_meta(store), result.get("slug"), now))
+        except Exception as e:  # noqa: BLE001
+            print(json.dumps({"snapshot_note_failed": type(e).__name__}))
     return result
 
 
@@ -3286,6 +3308,12 @@ def digest_handler(event, context):
         return
     tally, uploads, sites, counted = {}, {}, [], []
     subject, body = build_digest(store, now, tally, uploads)
+    snap = None
+    try:  # owner-only: which snapshot the mod rated yesterday's runs on (snapshots.py)
+        snap = snapshots.report_data(store, now)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"snapshot_report_failed": type(e).__name__, "detail": str(e)[:200]}))
+    snap_text = snapshots.section(snap, SITE_DOMAIN)
     sections = feedback_sections(now, tally=tally, data=sites)
     # Page views are counted before the adoption numbers are kept, so they're kept with them.
     # Best effort: the email still goes.
@@ -3309,11 +3337,17 @@ def digest_handler(event, context):
     if sections:
         subject = " | ".join([subject] + [headline for headline, _ in sections])
         body += "".join(f"\n\n{headline}\n{'-' * len(headline)}\n{text}" for headline, text in sections)
+    if snap_text:
+        body += f"\n\n{snap_text[0]}\n{'-' * len(snap_text[0])}\n{snap_text[1]}"
+    alert = snapshots.alert_line(snap)
+    if alert:  # first line, and in the subject: never buried in the totals
+        subject += " | mod snapshot mismatch"
+        body = alert + "\n\n" + body
     # Page views go last and stay out of the subject.
     body += views_part
     print(json.dumps({"digest": subject}))
     try:
-        html = digest_html.render(uploads, sites, tuple(counted) if counted else None, SITE_DOMAIN)
+        html = digest_html.render(uploads, sites, tuple(counted) if counted else None, SITE_DOMAIN, snap)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"digest_html_failed": type(e).__name__, "detail": str(e)[:200]}))
         html = None
