@@ -55,7 +55,6 @@ const PARTNERS_TEXT = {
   notMatched: "Not matched",
   disagree: "Copies disagree",
   notRecorded: "Not recorded",
-  needsMod: "Needs the mod",
   toPlayersOnPage: "To the players on this page",
   inOf: (k, n) => `in ${k} of ${n}`,
   hype: "Hype runs",
@@ -155,7 +154,7 @@ function partnersDisagree(owner, members) {
   return members.some(m => {
     if (m.run.won !== owner.run.won) return true;
     const theirs = view(m);
-    if (!mine || !theirs) return !!mine !== !!theirs;
+    if (!mine || !theirs) return false;  // a copy with no party list is not a disagreement
     if (JSON.stringify(mine.all) !== JSON.stringify(theirs.all)) return true;
     if (mine.chars.some((c, i) => c !== null && theirs.chars[i] !== null && c !== theirs.chars[i])) return true;
     return !!mine.rest && !!theirs.rest && JSON.stringify(mine.rest) !== JSON.stringify(theirs.rest);
@@ -191,22 +190,24 @@ function partnersFastest(matched) {
   return fast;
 }
 
-// Elite fights the party won across the shared runs, each elite counted once. fights[].won is "that
-// player survived" (run.py), so an elite counts when ANY copy of the run marks it won, which includes
-// one the owner died on and a teammate finished. Copies are lined up by position in their own
-// elite-and-boss list (the same map for everyone). null when no copy lists fights.
+// Elite fights the party killed, each elite counted once. fights[].won is "that player survived"
+// (run.py), so it can't be read from the selected players alone: an elite counts as killed when any
+// copy marks it won, OR the run goes on past it (a later elite or boss fight is listed in any copy),
+// OR the run was won (the owner's copy decides). That covers an elite only a player outside the
+// group finished. Copies are lined up by position in their own elite-and-boss list (the same map for
+// everyone). null when no copy lists fights, so it is never shown as a 0 it can't back.
 function partnersElites(matched) {
   let n = 0, seen = false;
   matched.forEach(m => {
-    const won = new Map();
-    m.players.forEach(p => {
-      if (!Array.isArray(p.run.fights)) return;
-      seen = true;
-      p.run.fights.filter(f => f.type === "elite" || f.type === "boss").forEach((f, k) => {
-        if (f.type === "elite" && f.won) won.set(k, true);
-      });
-    });
-    n += won.size;
+    const lists = m.players.filter(p => Array.isArray(p.run.fights))
+      .map(p => p.run.fights.filter(f => f.type === "elite" || f.type === "boss"));
+    if (!lists.length) return;
+    seen = true;
+    const longest = Math.max(...lists.map(l => l.length));
+    for (let k = 0; k < longest; k++) {
+      if (!lists.some(l => l[k]?.type === "elite")) continue;
+      if (m.owner.run.won === true || k < longest - 1 || lists.some(l => l[k]?.type === "elite" && l[k].won)) n++;
+    }
   });
   return seen ? n : null;
 }
@@ -442,7 +443,7 @@ const PARTNERS_STYLE = `
 #partners-box h2 a { color: inherit; text-decoration: none; }
 #partners-box .partners-head { margin: 0 0 0.75rem; }
 .partners-list-section { margin: 0 0 2rem; }
-.partners-list-section > h3 { margin: 0 0 0.5rem; font-size: var(--fs-md); color: var(--text); }
+.partners-list-section > h2 { margin: 0 0 0.75rem; font-size: var(--fs-sec); color: #fff; }
 .partners-names { display: flex; flex-direction: column; min-width: 0; }
 .partners-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
 .partners-summary { flex-wrap: wrap; justify-content: flex-start; align-items: flex-end; gap: 0.75rem 2rem; margin: 0 0 1rem; }
@@ -464,6 +465,7 @@ const PARTNERS_STYLE = `
 .partners-table .char-icon { width: 2rem; height: 2rem; }
 .partners-table .partners-chars { display: inline-flex; gap: 0.4rem; flex-wrap: wrap; }
 .partners-side { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
+.partners-lineups .partners-lu-wl { white-space: nowrap; }
 .partners-lineups .partners-side { flex-wrap: wrap; white-space: normal; }
 .partners-lineups .pill { min-width: 0; overflow-wrap: anywhere; }
 .partners-lineups-more { margin: 0.75rem 0 0; }
@@ -487,9 +489,6 @@ const PARTNERS_STYLE = `
   .partners-table .partners-group th { position: static; }
   .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
   .partners-lineups .partners-lu-pct { display: none; }
-  /* The floating Feedback tab sits over the right edge: leave it a gutter beside the toggle. */
-  .partners-seg-row { max-width: calc(100% - 6rem); }
-  .partners-seg-row .roster-seg-btn { flex: 1 1 0; min-width: 0; height: auto; white-space: normal; padding: 0.3rem 0.5rem; text-align: center; }
 }
 `;
 
@@ -554,7 +553,7 @@ let partnersRenderToken = 0;
 // copies are cached) and the list repaints as they come in.
 async function renderPartnersList(box, token) {
   partnersShownTeam = null;
-  const head = partnersHead(PARTNERS_TEXT.heading);
+  const head = "";  // the tab names the page; the sections below are the headings
   box.innerHTML = `${head}<p class="run-records-none">${PARTNERS_TEXT.loading}</p>`;
   const groups = partnersGroupSets().map(g => ({ ...g, solo: false }));
   const singles = [...partnersLinked().values()].map(e => ({ key: e.slug, slugs: [e.slug], names: [e.name], solo: true }));
@@ -563,7 +562,7 @@ async function renderPartnersList(box, token) {
   const tile = e => `<a class="roster-card" href="#partners/${e.slugs.map(encodeURIComponent).join("+")}"><span class="partners-names">${e.names.map(n => `<span class="rs-name">${escapeHtml(n)}</span>`).join("")}</span>` +
     `<span class="rs-tiles"><span class="rs-tile"><span class="rs-big"><b>${e.runs}</b></span><span class="rs-label">${PARTNERS_TEXT.runsShort(e.runs)}</span></span>` +
     `<span class="rs-tile"><span class="rs-big">${partnersWL(e.wins, e.losses)}</span><span class="rs-label">${PARTNERS_TEXT.record_}</span></span></span></a>`;
-  const section = (title, rows) => rows.length ? `<div class="partners-list-section"><h3>${title}</h3><div class="roster-grid">${rows.map(tile).join("")}</div></div>` : "";
+  const section = (title, rows) => rows.length ? `<div class="partners-list-section"><h2>${title}</h2><div class="roster-grid">${rows.map(tile).join("")}</div></div>` : "";
   const paint = () => {
     const rows = [...found].sort((a, b) => b.runs - a.runs || (a.key < b.key ? -1 : 1));
     box.innerHTML = head + section(PARTNERS_TEXT.groups, rows.filter(e => !e.solo)) + section(PARTNERS_TEXT.partners, rows.filter(e => e.solo));
@@ -636,13 +635,13 @@ function partnersLineupsHtml(lineups, names) {
     const pct = Math.round(l.wins / (l.wins + l.losses) * 100);
     return `<tr>${l.chars.map(ch => `<td>${icon(ch)}</td>`).join("")}` +
       (showExtras ? `<td><span class="partners-chars">${l.extras.map((ch, i) => extra(ch, l.extraWho?.[i])).join("")}</span></td>` : "") +
-      `<td>${partnersWL(l.wins, l.losses)}</td>` +
+      `<td class="partners-lu-wl">${partnersWL(l.wins, l.losses)}</td>` +
       `<td class="osyn-pct partners-lu-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
   }).join("");
   const more = lineups.length > PARTNERS_TOP_LINEUPS
     ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-lineups>${partnersAllLineups ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAll(lineups.length)}</button></div>` : "";
   return `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-lineups"><thead><tr>${names.map(n => `<th scope="col">${escapeHtml(n)}</th>`).join("")}` +
-    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}<th scope="col">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
+    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}<th scope="col" class="partners-lu-wl">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
 }
 
 async function renderPartnersTeam(box, slugs, token) {
@@ -678,7 +677,8 @@ async function renderPartnersTeam(box, slugs, token) {
     const seg = `<div class="roster-seg partners-seg-row" role="group">` +
       [[false, PARTNERS_TEXT.playedTogether], [true, PARTNERS_TEXT.onlyThisGroup]].map(([exact, label]) =>
         `<button type="button" class="roster-seg-btn" data-partners-exact="${exact}" aria-pressed="${exact === partnersExactOnly}">${label}</button>`).join("") + `</div>`;
-    const note = partnersExactOnly ? "" : `<p class="chart-caption">${PARTNERS_TEXT.includesOthers}</p>`;
+    // Said only when "Played together" really holds more games than "Only this group".
+    const note = !partnersExactOnly && all.length > partnersExact(all).length ? `<p class="chart-caption">${PARTNERS_TEXT.includesOthers}</p>` : "";
     const empty = matched.length ? "" : `<p class="chart-caption">${PARTNERS_TEXT.noRuns}</p>`;
     const header = `<section class="chart-box grid-1"><div class="partners-chips">${chips}</div><div class="rs-tiles partners-summary">${figures.join("")}</div>` +
       `${muted.length ? `<p class="chart-caption">${muted.join(" · ")}</p>` : ""}${seg}${note}${empty}</section>`;
@@ -700,7 +700,7 @@ async function renderPartnersTeam(box, slugs, token) {
       if (!partnersShowRow(row, matched.length)) return;
       if (row.mod) modShown = true;
       const label = PARTNERS_TEXT.record[row.key];
-      const html = partnersRowHtml(label, row.mod ? PARTNERS_TEXT.needsMod : "", row.cells.map(c => partnersRecordCell(c, row.of)), row.teammates ? PARTNERS_TEXT.toPlayersOnPage : "");
+      const html = partnersRowHtml(label, "", row.cells.map(c => partnersRecordCell(c, row.of)), row.teammates ? PARTNERS_TEXT.toPlayersOnPage : "");
       if (row.totals) totals += html; else body += html;
     });
     const modLine = modShown ? `<p class="chart-caption">${PARTNERS_TEXT.modCaption}</p>` : "";

@@ -283,7 +283,17 @@ class Round2(unittest.TestCase):
         self.assertEqual(r["elites"], 1)  # one elite, won by the party
         none = run_node(pair([{"ts": 1, "won": True, "party": ["A", "B"], "coop": {"i": 0, "with": [link("bob", 101, 1)]}}], [{"ts": 101, "won": True, "party": ["A", "B"]}],
                              {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))
-        self.assertIsNone(none["elites"])
+        self.assertIsNone(none["elites"])  # no copy lists fights: nothing shown, not 0
+
+    def test_an_elite_only_a_player_outside_the_group_survived_still_counts_when_the_run_goes_on(self):
+        def pair_with(won, fights):
+            owner = [{"ts": 1, "won": won, "party": ["A", "B", "C"], "fights": fights, "coop": {"i": 0, "with": [link("bob", 101, 1)]}}]
+            bob = [{"ts": 101, "won": won, "party": ["A", "B", "C"], "fights": fights}]
+            return run_node(pair(owner, bob, {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))["elites"]
+        died = [fight("elite", False)]  # both selected players died on the elite; the third (not on the site) finished it
+        self.assertEqual(pair_with(True, died), 1)  # the run was won
+        self.assertEqual(pair_with(False, [fight("elite", False), fight("boss", False)]), 1)  # the run went on to a boss
+        self.assertEqual(pair_with(False, died), 0)  # lost, and it ended there
 
     def test_copies_that_list_the_party_in_another_order_do_not_disagree_but_different_characters_do(self):
         owner = [{"ts": 1, "won": True, "party": ["A", "B"], "coop": {"i": 0, "with": [link("bob", 101, 1)]}}]
@@ -292,6 +302,8 @@ class Round2(unittest.TestCase):
         self.assertEqual(same["disagree"], [False])
         other = run_node(pair(owner, [{"ts": 101, "won": True, "party": ["B", "C"]}], back))
         self.assertEqual(other["disagree"], [True])
+        missing = run_node(pair(owner, [{"ts": 101, "won": True}], back))
+        self.assertEqual(missing["disagree"], [False])  # a copy with no party list is not a disagreement
         swapped = run_node(pair(owner, [{"ts": 101, "won": True, "party": ["A", "B"]}], back))  # bob's copy puts him on A, the owner's says he is B
         self.assertEqual(swapped["disagree"], [True])
 
