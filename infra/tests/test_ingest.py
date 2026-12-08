@@ -630,6 +630,37 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         mapped, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2]], "rules": "built-in:1"}])
         self.assertEqual(mapped["rules"], "built-in.1")
 
+    def test_help_build_is_kept_capped_and_optional(self):
+        base = {"kind": "card", "floor": 1, "options": ["CARD.A"]}
+        plain, = self.helped([base])
+        self.assertNotIn("build", plain)
+        entry, = self.helped([dict(base, rules="built-in.18", build="3d17a75479de")])
+        self.assertEqual(entry, dict(plain, rules="built-in.18", build="3d17a75479de"))
+        entry, = self.helped([dict(base, build="a b<c>")])
+        self.assertEqual(entry["build"], "a.b.c.")
+        entry, = self.helped([dict(base, build="x" * 500)])
+        self.assertEqual(entry["build"], "x" * handler.run.MAX_HELP_RULES)
+        for build in (7, True, None, ["a"], {"a": 1}, ""):
+            entry, = self.helped([dict(base, build=build)])
+            self.assertEqual(entry, plain, build)
+        mapped, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2]], "build": "3d17a75479de"}])
+        self.assertEqual(mapped["build"], "3d17a75479de")
+
+    def test_help_commit_is_kept_capped_and_optional(self):
+        base = {"kind": "card", "floor": 1, "options": ["CARD.A"]}
+        plain, = self.helped([base])
+        entry, = self.helped([dict(base, build="3d17a75479de", commit="b1f2b5d00000")])
+        self.assertEqual(entry, dict(plain, build="3d17a75479de", commit="b1f2b5d00000"))
+        entry, = self.helped([dict(base, commit="b1f2b5d00000-dirty")])
+        self.assertEqual(entry["commit"], "b1f2b5d00000-dirty")
+        entry, = self.helped([dict(base, commit="a b<c>")])
+        self.assertEqual(entry["commit"], "a.b.c.")
+        entry, = self.helped([dict(base, commit="x" * 500)])
+        self.assertEqual(entry["commit"], "x" * handler.run.MAX_HELP_RULES)
+        for commit in (7, True, None, ["a"], {"a": 1}, ""):
+            entry, = self.helped([dict(base, commit=commit)])
+            self.assertEqual(entry, plain, commit)
+
     def test_help_each_kind_is_parsed(self):
         got = self.helped([
             {"kind": "card", "floor": 1, "options": ["CARD.A"], "taken": ["CARD.A"]},
