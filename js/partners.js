@@ -33,7 +33,7 @@ const PARTNERS_TEXT = {
   playerRecords: "Player records",
   totals: "Totals",
   lineups: "Lineups",
-  others: "Others",
+  others: "Also in the run",
   showAll: n => `Show all ${n} lineups`,
   showFewer: "Show fewer",
   noLineups: "No lineups in these runs",
@@ -53,7 +53,6 @@ const PARTNERS_TEXT = {
   needsMod: "Needs the mod",
   toPlayersOnPage: "To the players on this page",
   inOf: (k, n) => `in ${k} of ${n}`,
-  leader: "Highest",
   hype: "Hype runs",
   op: "OP runs",
   record: {
@@ -234,17 +233,24 @@ function partnersRecords(matched) {
 
 // The lineups of the shared runs, from the owner's copy, most played first:
 // [{chars, extras, wins, losses}]. chars[i] = player i's character (null when the seat is unknown),
-// extras = the characters of the party members who are not on the team, sorted, an empty seat as null.
+// extras = the characters of the party members who are not on the team, sorted, an empty seat as null;
+// extraWho[i] = {slug, name} of the uploader behind extras[i] (from the owner's links), null when that
+// player is not linked on the site. A lineup splits when the same character is played by different people.
 function partnersLineups(matched) {
   const map = new Map();
   matched.forEach(m => {
     const party = Array.isArray(m.owner.run.party) ? m.owner.run.party : [];
     const seats = m.players.map(p => p.seat);
     const chars = seats.map(s => (s !== null && party[s]) || null);
-    const extras = party.filter((_, i) => !seats.includes(i)).map(ch => ch || null)
-      .sort((x, y) => x === y ? 0 : x === null ? 1 : y === null ? -1 : x < y ? -1 : 1);
-    const key = JSON.stringify([chars, extras]);
-    const row = map.get(key) || { chars, extras, wins: 0, losses: 0 };
+    const link = Array.isArray(m.owner.run.coop?.with) ? m.owner.run.coop.with : [];
+    const pairs = party.map((ch, i) => ({ ch: ch || null, w: link.find(x => x.i === i) || null, i }))
+      .filter(x => !seats.includes(x.i))
+      .map(x => ({ ch: x.ch, who: x.w ? { slug: x.w.slug, name: x.w.name || x.w.slug } : null }));
+    const cmp = (x, y) => x === y ? 0 : x === null ? 1 : y === null ? -1 : x < y ? -1 : 1;
+    pairs.sort((x, y) => cmp(x.ch, y.ch) || cmp(x.who?.slug ?? null, y.who?.slug ?? null));
+    const extras = pairs.map(x => x.ch), extraWho = pairs.map(x => x.who);
+    const key = JSON.stringify([chars, extras, extraWho.map(w => w?.slug ?? null)]);
+    const row = map.get(key) || { chars, extras, extraWho, wins: 0, losses: 0 };
     if (m.owner.run.won === true) row.wins++; else row.losses++;
     map.set(key, row);
   });
@@ -372,10 +378,6 @@ const PARTNERS_STYLE = `
 .partners-summary { margin: 0 0 0.5rem; font-size: var(--fs-md); }
 .partners-summary a { color: inherit; }
 .partners-muted { color: var(--text-dim); font-size: var(--fs-sm); }
-.partners-seg { display: inline-flex; margin: 0.5rem 0 0.25rem; border: 1px solid var(--hairline, rgba(255,255,255,0.15)); border-radius: 999px; padding: 2px; background: rgba(0,0,0,0.2); }
-.partners-seg button { font: inherit; font-size: var(--fs-sm); color: var(--text-dim); background: transparent; border: 0; border-radius: 999px; padding: 0.3rem 0.9rem; cursor: pointer; }
-.partners-seg button.active { background: var(--gold); color: #1a1426; font-weight: 600; }
-.partners-seg button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .partners-chip-me { border-color: var(--gold); color: var(--gold); }
 .partners-lblrow { display: none; }
 .partners-table td > a, .partners-table td > b, .partners-table .partners-side { white-space: nowrap; }
@@ -389,15 +391,11 @@ const PARTNERS_STYLE = `
 .partners-table td b { font-size: var(--fs-xl); font-family: var(--font-head); line-height: 1.1; }
 .partners-table td a { color: inherit; text-decoration: none; }
 .partners-table td small { display: block; color: var(--text-dim); font-size: var(--fs-sm); }
-.partners-table td.partners-lead b, .partners-table td.partners-lead a { color: var(--gold); }
-.partners-table td.partners-lead b::before { content: "★ "; font-size: var(--fs-sm); }
 .partners-table .partners-group th { background: transparent; color: var(--text-dim); font-size: var(--fs-sm); text-transform: uppercase; }
 .partners-table .char-icon { width: 2rem; height: 2rem; }
 .partners-table .partners-chars { display: inline-flex; gap: 0.2rem; flex-wrap: wrap; }
 .partners-table .partners-chars .char-icon { width: 1.3rem; height: 1.3rem; }
 .partners-side { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
-.partners-bar { display: inline-block; vertical-align: middle; width: 3rem; height: 0.35rem; margin-right: 0.4rem; background: rgba(128,128,128,0.3); border-radius: 2px; overflow: hidden; }
-.partners-bar i { display: block; height: 100%; background: var(--gold); }
 .partners-lineups-more { margin: -0.5rem 0 1rem; }
 .partners-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); gap: 0.5rem; margin-bottom: 1rem; }
 .partners-cards figure { margin: 0; min-width: 0; text-align: center; }
@@ -418,7 +416,6 @@ const PARTNERS_STYLE = `
   .partners-table td b { font-size: var(--fs-lg); }
   .partners-table .partners-group th { position: static; }
   .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
-  .partners-bar { display: none; }
 }
 `;
 
@@ -526,12 +523,12 @@ function partnersSynergyHtml(rows) {
 }
 
 // One table row: label cell (with an optional muted note) and one cell per player.
-// cells[i] = null (not recorded) or {n, html}. The highest n is marked when 2 or more players have data.
+// cells[i] = null (not recorded) or {n, html}. Nobody is marked as ahead of anyone else. A row where
+// only some players have data shows the site's muted dash for the others; a row with no data at all
+// shows one "Not recorded".
 function partnersRowHtml(label, note, cells, title = "") {
   const have = cells.filter(c => c);
-  const hi = Math.max(...have.map(c => c.n)), lo = Math.min(...have.map(c => c.n));
-  const top = have.length >= 2 && hi > lo ? hi : null;
-  const tds = !have.length ? `<td colspan="${cells.length}">${partnersNone}</td>` : cells.map(c => c ? `<td${c.n === top ? ` class="partners-lead" title="${PARTNERS_TEXT.leader}"` : ""}>${c.html}</td>` : `<td>${partnersNone}</td>`).join("");
+  const tds = !have.length ? `<td colspan="${cells.length}">${partnersNone}</td>` : cells.map(c => `<td>${c ? c.html : "—"}</td>`).join("");
   const lbl = `${label}${note ? `<small>${note}</small>` : ""}`;
   return `<tr class="partners-lblrow" aria-hidden="true"><th colspan="${cells.length}">${lbl}</th></tr>` +
     `<tr><th scope="row"${title ? ` title="${escapeHtml(title)}"` : ""}>${lbl}</th>${tds}</tr>`;
@@ -549,13 +546,15 @@ function partnersRecordCell(c, of) {
 function partnersLineupsHtml(lineups, names) {
   const showExtras = lineups.some(l => l.extras.length);
   const shown = partnersAllLineups ? lineups : lineups.slice(0, PARTNERS_TOP_LINEUPS);
-  const icon = ch => ch ? charIconHtml(ch) : `<span class="partners-muted" title="${PARTNERS_TEXT.unknownChar}">?</span>`;
+  const icon = ch => ch ? charIconHtml(ch) : `<span class="partners-muted">${PARTNERS_TEXT.unknownChar}</span>`;
+  const extra = (ch, who) => `<span class="partners-side">${ch ? charIconHtml(ch) : ""}` +
+    (who ? `<a class="partners-chip" href="${partnersHref(who.slug)}">${escapeHtml(who.name)}</a>` : `<span class="partners-muted">${PARTNERS_TEXT.unknownChar}</span>`) + `</span>`;
   const rows = shown.map(l => {
     const pct = Math.round(l.wins / (l.wins + l.losses) * 100);
     return `<tr>${l.chars.map(ch => `<td>${icon(ch)}</td>`).join("")}` +
-      (showExtras ? `<td><span class="partners-chars">${l.extras.map(icon).join("")}</span></td>` : "") +
+      (showExtras ? `<td><span class="partners-chars">${l.extras.map((ch, i) => extra(ch, l.extraWho?.[i])).join("")}</span></td>` : "") +
       `<td>${partnersWL(l.wins, l.losses)}</td>` +
-      `<td><span class="partners-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
+      `<td class="osyn-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
   }).join("");
   const more = lineups.length > PARTNERS_TOP_LINEUPS
     ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-lineups>${partnersAllLineups ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAll(lineups.length)}</button></div>` : "";
@@ -586,9 +585,9 @@ async function renderPartnersTeam(box, slugs, token) {
     const parts = [PARTNERS_TEXT.runsTogether(sum.runs), partnersWL(sum.wins, sum.losses), PARTNERS_TEXT.pctWon(sum.runs ? Math.round(sum.wins / sum.runs * 100) : 0)];
     if (fast) parts.push(`${PARTNERS_TEXT.fastestWin} <a href="${partnersHref(fast.slug)}#detail/${fast.ts}">${fmtHrsMin(fast.n)}</a>`);
     const muted = [team.unmatched ? `${PARTNERS_TEXT.notMatched}: ${team.unmatched}` : "", disagree ? `${PARTNERS_TEXT.disagree}: ${disagree}` : ""].filter(Boolean);
-    const seg = `<div class="partners-seg roster-seg" role="group">` +
+    const seg = `<div class="roster-seg" role="group">` +
       [[false, PARTNERS_TEXT.playedTogether], [true, PARTNERS_TEXT.onlyThisGroup]].map(([exact, label]) =>
-        `<button type="button" class="${exact === partnersExactOnly ? "active " : ""}" data-partners-exact="${exact}" aria-pressed="${exact === partnersExactOnly}">${label}</button>`).join("") + `</div>`;
+        `<button type="button" class="roster-seg-btn" data-partners-exact="${exact}" aria-pressed="${exact === partnersExactOnly}">${label}</button>`).join("") + `</div>`;
     const note = partnersExactOnly ? "" : `<div class="partners-muted">${PARTNERS_TEXT.includesOthers}</div>`;
     const header = `${head}<div class="partners-chips">${chips}</div><p class="partners-summary">${parts.join(" · ")}` +
       `${muted.length ? ` <span class="partners-muted">${muted.join(" · ")}</span>` : ""}</p>${seg}${note}`;
