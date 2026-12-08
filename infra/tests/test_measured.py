@@ -413,6 +413,82 @@ class PartySupport(unittest.TestCase):
         self.assertNotIn("private", json.dumps(seats))
 
 
+class TurnPeaks(unittest.TestCase):
+    """The per-turn peaks and the cards given, read by turn number (not by turn0 event count)."""
+
+    def _numbers(self, events, support=1):
+        log = handler.clean_event_log({"v": 3, "log": [{"q": i, "k": kind, "a": args}
+            for i, (kind, args) in enumerate([
+                ("fight0", {"damageSlots": 2, "support": support}), *events, ("fight1", {})
+            ])]})
+        return measured.party_numbers(log["log"], {})
+
+    @staticmethod
+    def _turn(number):
+        # Both seats start every round with the same turn number, one event each.
+        return [("turn0", {"turn": number, "targetSlot": 0}), ("turn0", {"turn": number, "targetSlot": 1})]
+
+    @staticmethod
+    def _helped_hit(damage_id):
+        # Seat 1 hits an enemy with seat 0's modifier: 2 damage credited to 0 -> 1.
+        hit = {"action": 2, "sourceSlot": 1, "targetId": 4, "card": "CARD.STRIKE_IRONCLAD"}
+        return [
+            ("damageCalc", {**hit, "before": 8, "after": 12, "modifiers": [{"sourceSlot": 0}]}),
+            ("damageResolved", {**hit, "originalTargetId": 4, "blocked": 3, "intendedHpLoss": 9,
+                                "hpLost": 7, "damageId": damage_id}),
+            ("hit", {**hit, "damageId": damage_id, "enemy": True, "unb": 7}),
+        ]
+
+    @staticmethod
+    def _weak(seat):
+        return ("pow", {"p": "POWER.WEAK_POWER", "d": 1, "sourceSlot": seat, "targetId": 4})
+
+    def test_peaks_are_the_best_single_turn_keyed_by_turn_number(self):
+        block = lambda who, n: ("blk", {"sourceSlot": who, "targetSlot": 1 - who, "n": n})  # noqa: E731
+        events = [
+            *self._turn(1), block(0, 5), *self._helped_hit(1), self._weak(0), self._weak(0),
+            *self._turn(2), block(0, 3), block(0, 4), block(1, 9), self._weak(0), self._weak(1),
+            *self._turn(3), block(0, 6), *self._helped_hit(2), *self._helped_hit(3), self._weak(0),
+        ]
+        got = self._numbers(events)
+        # Turn 2 (3 + 4 = 7) beats turn 1 (5) and turn 3 (6): counting turn0 events would
+        # have split every round in two, and summing the fight would give 18.
+        self.assertEqual(got["turnPeakBySlot"], [
+            {"from": 0, "to": 1, "damage": 4, "block": 7, "damageTurn": 3, "blockTurn": 2},
+            {"from": 1, "to": 0, "damage": 0, "block": 9, "damageTurn": 0, "blockTurn": 2},
+        ])
+        self.assertEqual(got["debuffsBySlot"], [4, 1])
+        self.assertEqual(got["cardsGivenBySlot"], [0, 0])
+
+    def test_a_tie_keeps_the_earlier_turn(self):
+        events = [*self._turn(1), ("blk", {"sourceSlot": 0, "targetSlot": 1, "n": 5}),
+                  *self._turn(2), ("blk", {"sourceSlot": 0, "targetSlot": 1, "n": 5})]
+        self.assertEqual(self._numbers(events)["turnPeakBySlot"],
+                         [{"from": 0, "to": 1, "damage": 0, "block": 5, "damageTurn": 0, "blockTurn": 1}])
+
+    def test_a_card_given_is_counted_once_whether_gen_or_transfer_or_both_reported_it(self):
+        events = [
+            ("gen", {"sourceSlot": 0, "targetSlot": 1, "card": "CARD.A", "instance": 7}),
+            ("cardTransfer", {"sourceSlot": 0, "targetSlot": 1, "card": "CARD.A", "instance": 7}),
+            ("gen", {"sourceSlot": 0, "targetSlot": 1, "card": "CARD.B", "instance": 8}),
+            ("cardTransfer", {"sourceSlot": 1, "targetSlot": 0, "card": "CARD.C", "instance": 9}),
+            ("gen", {"sourceSlot": 1, "targetSlot": 1, "card": "CARD.D", "instance": 10}),  # to self
+            ("cardTransfer", {"sourceSlot": 1, "targetSlot": 0, "card": "CARD.E"}),  # no instance
+        ]
+        got = self._numbers(events)
+        self.assertEqual(got["cardsGivenBySlot"], [2, 2])
+        # The two existing tallies still count the events as they were.
+        self.assertEqual(got["supportBySlot"], [
+            {"from": 0, "to": 1, "generated": 2, "transferred": 1},
+            {"from": 1, "to": 0, "transferred": 2},
+        ])
+
+    def test_no_support_means_the_keys_are_absent(self):
+        self.assertEqual(self._numbers([*self._turn(1)], support=0), {})
+        rows = measured.measured({"v": 3, "log": []}, [])
+        self.assertEqual(rows, [])
+
+
 @unittest.skipUnless(LOCAL, "no local event logs with their runs")
 class ParityWithTheLocalExport(unittest.TestCase):
     def test_card_table_matches_the_report(self):

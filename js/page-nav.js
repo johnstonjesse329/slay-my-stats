@@ -2,19 +2,22 @@
 // Page navigation
 // =========================================================================
 
-const PAGES = ["overview", "detail", "cards", "relics", "events", "seeds"];
+const PAGES = ["overview", "detail", "partners", "cards", "relics", "events", "seeds"];
 let currentPage = "overview";
 
 // The URL hash names the tab, and on Run Detail the run as well:
 // #detail/<run ts>, so the address opens the same run for anyone. A multiplayer
 // run's party tab follows it: #detail/<ts>/<partner's slug, or "all">.
+// #partners/<slug> is the pair view with that partner (js/partners.js).
 function parsePageHash() {
   const [page, ts, view] = location.hash.replace("#", "").split("/");
   const runTs = page === "detail" && /^\d+$/.test(ts || "") ? +ts : null;
-  return { page, runTs, view: runTs != null && /^[a-z0-9_-]+$/i.test(view || "") ? view : "" };
+  const other = page === "partners" && /^[a-z0-9]{1,32}(?:-[1-9][0-9]{0,5})?$/i.test(ts || "") ? ts.toLowerCase() : null;
+  return { page, runTs, other, view: runTs != null && /^[a-z0-9_-]+$/i.test(view || "") ? view : "" };
 }
 
 function pageHash(page) {
+  if (page === "partners" && partnersOther) return `partners/${partnersOther}`;
   if (page !== "detail" || detailSelectedTs == null) return page;
   return runDetailHash(detailSelectedTs);
 }
@@ -26,6 +29,7 @@ const PAGE_RENDERERS = {
   relics:    renderRelicsPage,
   events:    renderEventsPage,
   seeds:     renderSeeds,
+  partners:  renderPartnersPage,
 };
 
 // Whether each page's DOM already reflects the current shared filter state.
@@ -278,8 +282,12 @@ function openRunLink(ts, view = "") {
 // changes the hash, so nothing reloads. Follow it. The hash this page sets
 // itself (showPage) arrives here too, already matching, and does nothing.
 window.addEventListener("hashchange", () => {
-  const { page, runTs, view } = parsePageHash();
+  const { page, runTs, view, other } = parsePageHash();
   if (!PAGES.includes(page)) return;
+  if (page === "partners") {
+    if (other !== partnersOther || currentPage !== "partners") { partnersOther = other; pageDirty.partners = true; showPage("partners"); }
+    return;
+  }
   if (runTs != null && (runTs !== detailSelectedTs || location.hash !== "#" + runDetailHash(runTs))) openRunLink(runTs, view);
   else if (page !== currentPage) showPage(page);
 });

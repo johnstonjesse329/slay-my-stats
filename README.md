@@ -46,6 +46,7 @@ the run's header with links to the others.
 
 **Relics:** the same for relics.
 
+**Partners:** every player you have a matched multiplayer run with, listed on `/u/<name>#partners` by runs together (no list to keep). A partner opens a pair view (`#partners/<their name>`): runs together and wins, wins and losses by character combo, each player's Hype and OP runs, each player's best of a set of records with a link to that run on their own profile (biggest damage and block turn, damage and block one player added to the other in a turn, most debuffs in a fight, most cards given in a fight, relics, elites, deck size, copies of one card, fastest win, flawless boss kills) the multiplayer cards their decks hold most (with each player's pick and win rate for them) and the synergies their decks had. A run counts only when the partner's copy exists and their own links point back; each record says how many of the runs it covers. `js/partners.js`; the matching and record math are tested by `tools/test_partners.py`.
 ![Cards tab with card pick rates](images/site-card-stats.png)
 
 The dashboard has five pages: Overview, Runs, Cards, Relics and Seeds. They cover win
@@ -99,6 +100,7 @@ slay-my-stats/
 │   ├── relics-page.js       Relics page
 │   ├── events-page.js       Events page: each option taken at an event, how often, what it handed over;
 │                             sectioned by act, with a search box and the event's own illustration
+│   ├── partners.js          Partners page: the partner list and the pair view (runs, records, favorite cards)
 │   ├── seeds.js             Seeds page
 │   ├── charts.js            Chart.js setup
 │   ├── card-face.js         card rendering
@@ -625,7 +627,12 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   rebuilds every profile, and brings in held runs the game data now knows (see "Held runs").
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
-  is the one way to re-derive them after the reading changes.
+  is the one way to re-derive them after the reading changes. In a co-op fight with support recorded, each row also
+  carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
+  with that turn) and `cardsGivenBySlot` (cards a seat
+  generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
+  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log; runs with no
+  raw copy need `--measured --all` to pick them up from the stored telemetry.
 - Run records (`run.records`, peaks from the mod's event log) and win badges (`run.badges`, from the .run file) are
   worked out at upload by `infra/lambda/ingest/records.py` for every player whose mod sends its log. Runs from before
   that get them on the next `tools/rebuild_profiles.py --all` (the kept upload has both). The badge art and text are

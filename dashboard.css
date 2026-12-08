@@ -927,6 +927,7 @@ h1 {
 }
 /* While scrolling, the filter bar docks just under the page tabs. On a short
    or narrow screen, scroll the expanded filters with the rest of the page. */
+body[data-page="partners"] #shared-filter-bar { display: none; }
 #shared-filter-bar { position: sticky; top: var(--page-tabs-h, 0px); z-index: 220; }
 @media (max-width: 999px), (max-height: 599px) {
   #shared-filter-bar.expanded { position: static; }
