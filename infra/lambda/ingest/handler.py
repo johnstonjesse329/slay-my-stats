@@ -885,7 +885,7 @@ def clean_event_log(obj) -> dict | None:
     is untrusted input like the rest of the upload -- and nothing is summed or
     interpreted here, so a wrong reading later costs a re-derive, not another run.
 
-    The one thing dropped is a fight that never ended (no `fight1`) with another
+    The one thing dropped is a fight that never ended (no `fight1`, no `restart`) with another
     fight after it: an attempt the player quit out of, which the game replays from
     the start. Only the run's last fight may lack its end -- a death has none.
     """
@@ -926,12 +926,16 @@ def clean_event_log(obj) -> dict | None:
 
 
 def _drop_abandoned_fights(events: list[dict]) -> list[dict]:
-    """The log without fights that were quit partway and started again: each runs from
-    its `fight0` up to the next `fight0`, and goes when no `fight1` came between."""
+    """The log without fights that were quit partway and started again by a mod that
+    did not mark them: each runs from its `fight0` up to the next `fight0`, and goes when
+    no `fight1` came between. An attempt the mod closed with a `restart` event stays:
+    it is recorded for private study (owner, 2026-12-07), this copy is never public, and
+    every public reader drops it through `derive_telemetry.eligible_fights` /
+    `public_events`."""
     starts = [i for i, e in enumerate(events) if e["k"] == "fight0"]
     kept, at = [], 0
     for start, end in zip(starts, starts[1:]):
-        if not any(e["k"] == "fight1" for e in events[start:end]):
+        if not any(e["k"] in ("fight1", "restart") for e in events[start:end]):
             kept.extend(events[at:start])
             at = end
     kept.extend(events[at:])
