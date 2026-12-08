@@ -93,6 +93,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 - **Packet:** [mod-nobars-proof.md](review/mod-nobars-proof.md)
 - **Log:**
   - 2026-12-08, Codex Sol, round 1: don't sign off. See [mod-nobars-r1-sol.md](review/mod-nobars-r1-sol.md). Its caller audit found every screen that opens the reward picker.
+  - 2026-12-08, Requester: the Terra plan review required for bug fixes was skipped before round 1. It runs before round 2 lands.
   - 2026-12-08, Opus reviewer, round 1 (relayed by the requester): don't sign off.
     - Brain Leech pick-one grid still outlined.
     - Red outline left open for the owner to decide.
