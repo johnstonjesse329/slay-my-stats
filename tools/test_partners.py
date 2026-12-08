@@ -14,9 +14,10 @@ HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const box = { DATA: { profile: null, runsData: [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
+const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id };
+const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
-vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies };", box);
+vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml };", box);
 const a = box.api;
 const slugs = input.slugs;
 const links = a.partnersTeamLinks(input.owner, slugs);
@@ -28,12 +29,14 @@ const n = slugs.length + 1;
 console.log(JSON.stringify({
   total: m.total, unmatched: m.unmatched, matched: m.matched.map(x => x.owner.run.ts), disagree: m.matched.map(x => x.disagree),
   players: m.matched.map(x => x.players.map(p => p.slug)),
-  exact: a.partnersExact(m.matched, n).map(x => x.owner.run.ts),
+  exact: a.partnersExact(m.matched).map(x => x.owner.run.ts),
   summary: a.partnersSummary(m.matched), fastest: a.partnersFastest(m.matched),
-  records: a.partnersRecords(m.matched), lineups: a.partnersLineups(m.matched),
+  records: a.partnersRecords(m.matched, input.players), elites: a.partnersElites(m.matched), unmatchedExact: a.partnersUnmatched(links, slugs, a.partnersExact(m.matched), true), lineups: a.partnersLineups(m.matched),
   fav: Array.from({ length: n }, (_, i) => a.partnersFavoriteCards(m.matched, i, coopIds)),
   synOwner: a.partnersSynergies(m.matched, 0, run => new Set(run.syn || [])),
   keys: (input.keys || []).map(k => a.partnersTeamKey("amy", k)),
+  groups: input.profile ? a.partnersGroupSets() : null,
+  calls: (input.calls || []).map(c => vm.runInContext(c, box)),
   enabled: input.enabled && a.partnersEnabled(input.enabled.run, input.enabled.seat, input.enabled.others, input.enabled.key),
 }));
 """
@@ -65,7 +68,7 @@ THEIRS = [
     {"ts": 110, "won": True, "mins": 50, "party": ["IRONCLAD", "SILENT"], "records": {"damageInTurn": {"n": 55}}, "finalRelics": [1],
      "finalDeck": [{"id": "CARD.M"}], "measured": [{"floor": 2, "debuffsBySlot": [4, 6]}, {"floor": 5, "debuffsBySlot": [9, 2]}],
      "cardsOffered": {"CARD.M": [{"floor": 1, "picked": True}, {"floor": 3, "picked": False}]}},
-    {"ts": 120, "won": True, "party": ["SILENT", "IRONCLAD"]},       # owner lost: copies disagree
+    {"ts": 120, "won": True, "party": ["SILENT", "IRONCLAD"], "finalDeck": [{"id": "CARD.M"}]},       # owner lost: copies disagree
     # 130: the partner's copy is missing
     {"ts": 140, "won": True, "party": ["IRONCLAD", "SILENT", "DEFECT"]},  # partner's _coop does not link back
 ]
@@ -123,9 +126,10 @@ class Partners(unittest.TestCase):
         none = run_node({**pair([], [], {}), "enabled": {"run": run, "seat": None, "others": [1], "key": "damage"}})
         self.assertIsNone(none["enabled"])
 
-    def test_deck_relic_elite_and_flawless_records(self):
+    def test_deck_relic_and_flawless_records_and_elites_are_a_team_total_not_a_player_record(self):
         self.assertEqual((self.rec["relics"]["cells"][0]["n"], self.rec["relics"]["cells"][1]["n"]), (3, 1))
-        self.assertEqual(self.rec["elites"]["cells"][0]["n"], 1)
+        self.assertNotIn("elites", self.rec)
+        self.assertEqual(self.r["elites"], 1)  # the owner's copy: one elite won in the shared runs
         flawless = self.rec["flawless"]
         self.assertTrue(flawless["totals"])
         self.assertEqual(flawless["cells"][0]["n"], 1)
@@ -138,7 +142,7 @@ class Partners(unittest.TestCase):
 
     def test_pick_rate_comes_from_each_players_own_offers_and_win_rate_from_the_team_result(self):
         # Bob was offered the card twice and took it once; both shared runs had it in his deck, the team won one.
-        self.assertEqual(self.r["fav"][1], [{"id": "CARD.M", "n": 1, "wins": 1, "offered": 2, "picked": 1}])
+        self.assertEqual(self.r["fav"][1], [{"id": "CARD.M", "n": 2, "wins": 1, "offered": 2, "picked": 1}])
 
     def test_synergies_count_runs_and_the_team_result(self):
         self.assertEqual(self.r["synOwner"], [{"name": "Poison", "wins": 1, "losses": 1}, {"name": "Shiv", "wins": 1, "losses": 0}])
@@ -192,7 +196,8 @@ class Team(unittest.TestCase):
         cy = [{"ts": 201, "won": True, "party": self.P3}, {"ts": 202, "won": False, "party": self.P4}]
         coops = ({"101": self.back(101, 1, 1), "102": self.back(102, 1, 2)}, {"201": self.back(201, 2, 1), "202": self.back(202, 2, 2)})
         r = self.team(owner, bob, cy, *coops)
-        self.assertEqual((r["matched"], r["exact"]), ([1, 2], [1]))
+        # Run 2 has a 4th player who is not an uploader: every uploader in it is the group, so it is the group's own game.
+        self.assertEqual((r["matched"], r["exact"]), ([1, 2], [1, 2]))
 
     def test_lineups_have_extras_and_unknown_seats(self):
         owner = [trio_run(1, True, self.P4, 0, 101, 201, 1, 2),
@@ -204,7 +209,7 @@ class Team(unittest.TestCase):
         r = self.team(owner, bob, cy, *coops)
         self.assertEqual(r["matched"], [1, 2, 3])
         rows = [(l["chars"], l["extras"], l["wins"], l["losses"]) for l in r["lineups"]]
-        self.assertEqual(rows, [(["IRONCLAD", "SILENT", "DEFECT"], ["NECROBINDER"], 1, 1), (["IRONCLAD", "SILENT", None], ["DEFECT"], 1, 0)])
+        self.assertEqual(rows, [(["IRONCLAD", "SILENT", "DEFECT"], ["NECROBINDER"], 1, 1), (["IRONCLAD", "SILENT", None], [], 1, 0)])  # cy's seat is unknown: no left-over party member can be named
 
     def test_lineups_most_played_first_then_by_key(self):
         owner = [trio_run(1, True, self.P3, 0, 101, 201, 1, 2), trio_run(2, True, ["IRONCLAD", "SILENT", "REGENT"], 0, 102, 202, 1, 2),
@@ -214,6 +219,93 @@ class Team(unittest.TestCase):
         coops = ({str(100 + t): self.back(100 + t, 1, t) for t in range(1, 4)}, {str(200 + t): self.back(200 + t, 2, t) for t in range(1, 4)})
         r = self.team(owner, bob, cy, *coops)
         self.assertEqual([l["chars"][2] for l in r["lineups"]], ["REGENT", "DEFECT"])
+
+
+def call(payload, *exprs):
+    return run_node({**payload, "calls": list(exprs)})["calls"]
+
+
+class Round2(unittest.TestCase):
+    NONE = pair([], [], {})
+
+    def test_hype_and_op_never_count_the_same_reading_twice(self):
+        reads = [{"op": True, "verdict": "ahead"}, {"op": False, "verdict": "ahead"}, {"op": False, "verdict": "meeting"}, None]
+        hype, op, none = call(self.NONE, f"api.partnersRateCount({json.dumps(reads)}, 'hype')", f"api.partnersRateCount({json.dumps(reads)}, 'op')",
+                              "api.partnersRateCount([null, null], 'op')")
+        self.assertEqual((hype, op, none), (1, 1, None))  # an OP-and-ahead reading is 1 OP, 0 Hype
+
+    def test_an_empty_exact_result_keeps_the_player_columns(self):
+        row, = call(self.NONE, "api.partnersRowHtml('L', '', [null, null, null])")
+        self.assertIn('colspan="3"', row)
+        self.assertNotIn('colspan="0"', row)
+        r = run_node({**self.NONE, "players": 3})
+        self.assertTrue(all(len(rec["cells"]) == 3 and rec["cells"] == [None] * 3 for rec in r["records"]))
+
+    def test_a_record_of_zero_is_shown_as_no_value(self):
+        zero, one = call(self.NONE, "api.partnersRecordCell({n: 0, k: 1, ts: 5, slug: 'bob'}, 1)", "api.partnersRecordCell({n: 2, k: 1, ts: 5, slug: 'bob'}, 1)")
+        self.assertIsNone(zero)
+        self.assertEqual(one["n"], 2)
+
+    def test_member_records_use_that_copys_own_seat_and_frame(self):
+        # amy sits first in her copy, bob second; bob's copy lists the party the other way round.
+        owner = [{"ts": 1, "won": True, "party": ["A", "B"], "coop": {"i": 0, "with": [link("bob", 101, 1)]},
+                  "measured": [{"floor": 2, "turnPeakBySlot": [{"from": 0, "to": 1, "damage": 5, "block": 0}], "debuffsBySlot": [3, 1]}]}]
+        bob = [{"ts": 101, "won": True, "party": ["B", "A"],
+                "measured": [{"floor": 2, "turnPeakBySlot": [{"from": 0, "to": 1, "damage": 7, "block": 0}, {"from": 1, "to": 0, "damage": 99, "block": 0}], "debuffsBySlot": [9, 2]}]}]
+        r = run_node(pair(owner, bob, {"101": {"i": 0, "with": [link("amy", 1, 1)]}}))
+        rec = {row["key"]: row["cells"] for row in r["records"]}
+        self.assertEqual([c["n"] for c in rec["enabledDamage"]], [5, 7])
+        self.assertEqual([c["n"] for c in rec["debuffs"]], [3, 9])  # bob's own seat is 0, not 1
+        self.assertEqual(r["lineups"][0]["chars"], ["A", "B"])  # the lineup still reads the owner's party order
+
+    def test_favourites_need_two_runs_and_sort_by_count_then_wins(self):
+        def run(ts, won, cards):
+            return {"ts": ts, "won": won, "party": ["A", "B"], "finalDeck": [{"id": c} for c in cards], "coop": {"i": 0, "with": [link("bob", ts + 100, 1)]}}
+        owner = [run(1, True, ["X", "Y"]), run(2, False, ["X", "Z"]), run(3, True, ["Y", "Z"]), run(4, True, ["Z", "W"])]
+        bob = [{"ts": o["ts"] + 100, "won": o["won"], "party": ["A", "B"]} for o in owner]
+        r = run_node({**pair(owner, bob, {str(o["ts"] + 100): {"i": 1, "with": [link("amy", o["ts"], 0)]} for o in owner}), "coop": ["X", "Y", "Z", "W"]})
+        self.assertEqual([c["id"] for c in r["fav"][0]], ["Z", "Y", "X"])  # Z 3 runs; Y and X 2 each, Y won more; W (1 run) is out
+
+    def test_the_pick_line_is_left_out_when_a_card_was_never_offered(self):
+        never, offered = call(self.NONE, "api.partnersCardsHtml([{id: 'X', n: 2, wins: 1, offered: 0, picked: 0}])",
+                              "api.partnersCardsHtml([{id: 'X', n: 2, wins: 1, offered: 2, picked: 1}])")
+        self.assertNotIn("Pick", never)
+        self.assertIn("Pick 50%", offered)
+
+    def test_group_discovery_lists_each_set_of_two_or_three_other_players_once(self):
+        def run(ts, *others):
+            return {"ts": ts, "coop": {"i": 0, "with": [{"slug": s, "name": s.title(), "ts": ts, "i": n + 1} for n, s in enumerate(others)]}}
+        runs = [run(1, "bob", "cy"), run(2, "cy", "bob"), run(3, "bob"), run(4, "bob", "cy", "dee"), run(5, "bob", "cy", "dee", "eve"), {"ts": 6}]
+        r = run_node({**self.NONE, "profile": {"slug": "amy"}, "runsData": runs})
+        self.assertEqual(sorted(g["key"] for g in r["groups"]), ["bob+cy", "bob+cy+dee"])  # 1 other player is a partner, 4 is too many
+
+    def test_exact_toggle_both_ways_and_the_not_matched_note_follows_it(self):
+        P = ["IRONCLAD", "SILENT", "DEFECT"]
+        dee = {"slug": "dee", "ts": 999, "i": 3}
+        owner = [trio_run(1, True, P, 0, 101, 201, 1, 2), trio_run(2, True, P + ["NECROBINDER"], 0, 102, 202, 1, 2), trio_run(3, False, P + ["REGENT"], 0, 103, 203, 1, 2),
+                 trio_run(4, True, P, 0, 104, 204, 1, 2)]
+        owner[2]["coop"]["with"].append(dee)  # a third uploader joined run 3: not this group's game
+        bob = [{"ts": 100 + t, "won": o["won"], "party": o["party"]} for t, o in zip(range(1, 5), owner)]
+        cy = [{"ts": 200 + t, "won": o["won"], "party": o["party"]} for t, o in zip(range(1, 5), owner) if t != 4]  # run 4: cy's copy is missing
+        back = lambda ts, i, o: {"with": [link("amy", o, 0)], "i": i}
+        r = run_node({"owner": owner, "slugs": ["bob", "cy"], "coop": [], "members": {
+            "bob": {"runs": bob, "coop": {str(100 + t): back(100 + t, 1, t) for t in range(1, 5)}},
+            "cy": {"runs": cy, "coop": {str(200 + t): back(200 + t, 2, t) for t in range(1, 5)}}}})
+        self.assertEqual((r["matched"], r["exact"]), ([1, 2, 3], [1, 2]))  # "Played together" 3 runs, "Only this group" 2
+        self.assertEqual((r["unmatched"], r["unmatchedExact"]), (1, 1))  # run 4 is unmatched either way
+
+    def test_show_all_lists_every_lineup_when_there_are_more_than_eight(self):
+        chars = ["C%d" % n for n in range(9)]
+        owner = [{"ts": n + 1, "won": True, "party": ["A", "B", c], "coop": {"i": 0, "with": [link("bob", n + 101, 1), link("cy", n + 201, 2)]}} for n, c in enumerate(chars)]
+        lineups = [{"chars": ["A", "B", c], "extras": [], "extraWho": [], "wins": 1, "losses": 0} for c in chars]
+        few, many, fewer_btn = call(self.NONE,
+            f"(partnersAllLineups = false, api.partnersLineupsHtml({json.dumps(lineups)}, ['amy', 'bob', 'cy']))",
+            f"(partnersAllLineups = true, api.partnersLineupsHtml({json.dumps(lineups)}, ['amy', 'bob', 'cy']))",
+            f"(partnersAllLineups = false, api.partnersLineupsHtml({json.dumps(lineups[:8])}, ['amy', 'bob', 'cy']))")
+        self.assertEqual((few.count("<tr>") - 1, many.count("<tr>") - 1), (8, 9))
+        self.assertIn("Show all 9 lineups", few)
+        self.assertIn("Show fewer", many)
+        self.assertNotIn("data-partners-lineups", fewer_btn)  # 8 or fewer: no button
 
 
 if __name__ == "__main__":
