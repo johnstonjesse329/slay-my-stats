@@ -1037,6 +1037,8 @@ MAX_HELP = 300
 MAX_HELP_RULES = 40  # longest "rules" kept: "advice.<10 hex>.json" is 21, "built-in.<rev>" is shorter
 _HELP_RULES_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")  # the upload check refuses any other character
 MAX_HELP_OPTIONS = 12
+MAX_HELP_TEXT = 200  # longest "error" / "askedDiffers" text kept
+_HELP_KEY = re.compile(r"[A-Za-z0-9_]{1,40}")
 
 
 def _help_coord(value):
@@ -1102,11 +1104,16 @@ def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
 
 def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None) -> list[dict]:
     """
-    Each decision the player asked the mod's suggestions for (the yellow
-    question-mark button), from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod
-    sends it:
+    Each card, shop, grid and map screen the mod logged a suggestion call for,
+    from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod sends it.
+    A card, shop or grid entry has "asked": true when the player clicked the
+    yellow question-mark button on that screen, false when the mod only logged
+    what it would have said; a missing "asked" (older mods) means true and comes
+    back as true. Only asked entries count as help asked for. Entries may also
+    carry "askedDiffers" (object) and "error" (string), kept (trimmed) and not
+    shown. Map entries have no "asked".
 
-        {"kind": "card" | "shop" | "grid", "floor": 12,
+        {"kind": "card" | "shop" | "grid", "floor": 12, "asked": true,
          "options": ["CARD.A", {"id": "CARD.B", "upgrade": 1, "mark": "green"}],
          "skip": true, "taken": ["CARD.B"],
          "call": {"model": 1764800000, "pick": 1, "bars": 2, "conf": 0.52,
@@ -1233,7 +1240,16 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         if not options:
             continue
         entry["options"] = options
-        skip = kind == "card" and e.get("skip") is True
+        entry["asked"] = e.get("asked") is not False  # missing (older mods) means the player clicked ?
+        differs = e.get("askedDiffers")
+        if isinstance(differs, dict):
+            entry["askedDiffers"] = {k: (v if isinstance(v, (bool, int, float)) else str(v)[:MAX_HELP_TEXT])
+                                     for k, v in list(differs.items())[:MAX_HELP_OPTIONS]
+                                     if isinstance(k, str) and _HELP_KEY.fullmatch(k)
+                                     and isinstance(v, (bool, int, float, str))}
+        if isinstance(e.get("error"), str) and e["error"]:
+            entry["error"] = e["error"][:MAX_HELP_TEXT]
+        skip =kind == "card" and e.get("skip") is True
         if skip:
             entry["skip"] = True
         ids = [o["id"] for o in options]

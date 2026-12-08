@@ -4,8 +4,13 @@
 // each option carried (green, yellow, red or none), what was taken, and whether that followed a
 // suggestion. Marks are drawn as colour (the site's --win, --warn, --loss), never worded.
 //
+// Each card, shop and grid entry has "asked": true when the player clicked the button on that screen,
+// false when the mod only logged the call it would have made (a missing "asked" means true: older mods;
+// map entries are always asked). Not-asked screens are listed too, muted with a dashed edge and a dimmed
+// icon, and counted apart; the counts and "followed x of y" are about asked screens only.
+//
 // This is a count of help asked for, not a score. Card (card rewards and choose-a-card events), Shop and Path are tallied apart. A
-// run without run.help shows nothing: an older mod, a run uploaded from files, or no clicks.
+// run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
 
 const HELP_STYLE = `
 .run-help { margin: 1.25rem 0; }
@@ -34,15 +39,26 @@ const HELP_STYLE = `
 .run-help-yes { color: var(--win); }
 .run-help-no { color: var(--text-dim); }
 .run-help-none { color: var(--text-faint); font-style: italic; }
+.run-help-unasked-n { display: inline-block; margin-top: 0.25rem; padding: 0 0.45rem; border: 1px dashed var(--text-faint); border-radius: 999px; color: var(--text-faint); }
+.run-help-ico { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
+.run-help-row-unasked td { color: var(--text-dim); }
+.run-help-row-unasked .run-help-ico { opacity: 0.4; }
+.run-help-row-unasked .run-help-opt { border-style: dashed; opacity: 0.7; }
 `;
+
+// The only new visible words (DRAFT): the section title and the two labels.
+const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked" };
+const helpAsked = e => e.asked !== false;
 
 const HELP_KINDS = [[["card", "grid"], "Card"], [["shop"], "Shop"], [["map"], "Path"]];
 const HELP_FOR = { card: "Card", grid: "Card", shop: "Shop", map: "Path" };
 
 function helpTally(entries, kinds) {
   const rows = entries.filter(e => kinds.includes(e.kind));
-  const judged = rows.filter(e => e.followed != null);
-  return { asked: rows.length, judged: judged.length, followed: judged.filter(e => e.followed).length };
+  const asked = rows.filter(helpAsked);
+  const judged = asked.filter(e => e.followed != null);
+  return { asked: asked.length, notAsked: rows.length - asked.length, judged: judged.length,
+    followed: judged.filter(e => e.followed).length };
 }
 
 // What a map option is called: its node type from the act's map, and where it sits on the map
@@ -101,11 +117,14 @@ function helpRowHtml(run, entry) {
       o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
-  const followed = entry.followed == null
+  const asked = helpAsked(entry);
+  const followed = !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
   const forWhat = HELP_FOR[entry.kind] || "";
-  return `<tr><td>Floor ${entry.floor}</td><td>${forWhat}</td>
+  const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
+  const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
+  return `<tr${asked ? "" : ` class="run-help-row-unasked"`}><td>${icon}Floor ${entry.floor}</td><td>${forWhat}</td>
     <td>${offer}</td><td>${taken}</td><td>${followed}</td></tr>`;
 }
 
@@ -114,10 +133,11 @@ function helpPanelHtml(run) {
   const counts = HELP_KINDS.map(([kind, label]) => {
     const t = helpTally(entries, kind);
     return `<div class="run-help-count"><span><img src="/advice_help.png" alt="">${label}</span><b>${t.asked}</b>
-      <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small></div>`;
+      <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small>
+      ${t.notAsked ? `<small><span class="run-help-unasked-n">${HELP_WORDS.notAsked} ${t.notAsked}</span></small>` : ""}</div>`;
   }).join("");
-  return `<section class="run-help chart-box" aria-label="Suggestions asked for">
-    <h2>Suggestions asked for</h2>
+  return `<section class="run-help chart-box" aria-label="${HELP_WORDS.title}">
+    <h2>${HELP_WORDS.title}</h2>
     <div class="run-help-counts">${counts}</div>
     <div class="run-help-scroll"><table class="run-help-table">
       <thead><tr><th>Where</th><th>For</th><th>On offer (suggested in green)</th><th>Taken</th><th></th></tr></thead>
