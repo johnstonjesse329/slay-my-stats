@@ -5,6 +5,8 @@ computed and the public totals (users/_stats.json.gz, and users/_stats_acts.json
 
     pack.json.gz            replaced daily
     synergy.<hash>.json     static game data, named by its content; the pack names it
+    pack.meta.json.gz       {"built", "id"}: the pack's build time and the first 10 hex digits of the
+                            SHA-256 of pack.json.gz as stored; the ingest compares uploaded runs with it
     advice.<hash>.json      the mod's card-suggestion data (lists, per-card calls, wording, numbers),
                             from mod_advice.json at the repo root; named by its content, the pack names it
 
@@ -58,6 +60,7 @@ import showcase
 
 PREFIX = "mod/v1/"
 PACK_KEY = PREFIX + "pack.json.gz"
+META_KEY = PREFIX + "pack.meta.json.gz"  # {"built", "id"} of the pack above, for snapshots.py
 SIZE_BUDGET = 400 * 1024  # gzipped pack; over it is logged
 LINE_FIELDS = ("turns", "taken", "n")
 PICK_FIELDS = (0, 1, 4, 5)  # of handler's pick slots: picks, wins picked, offers, wins skipped
@@ -213,5 +216,13 @@ def publish(store, benchmark: dict, stats: dict, now: float, static: dict | None
     data = encode(pack)
     previous = store.get(PACK_KEY)
     store.put(PACK_KEY, data, {}, previous[2] if previous else None)
+    # Beside it, what the ingest needs to tell whether a run used this pack (snapshots.py), without
+    # downloading it: the build time and id already in the pack and its file name. Best effort.
+    try:
+        meta = gzip.compress(json.dumps({"built": pack["built"], "id": hashlib.sha256(data).hexdigest()[:10]}).encode(), mtime=0)
+        old = store.get(META_KEY)
+        store.put(META_KEY, meta, {}, old[2] if old else None)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"mod_pack_meta_failed": type(e).__name__}))
     print(json.dumps({"mod_pack_bytes": len(data), "over_budget": len(data) > SIZE_BUDGET,
                       "synergy": name, "advice": advice_name}))

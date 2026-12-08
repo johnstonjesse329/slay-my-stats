@@ -133,6 +133,7 @@ slay-my-stats/
 │   ├── lambda/ingest/views.py                 page views, counted from CloudFront's access logs for the morning digest
 │   ├── lambda/ingest/digest_html.py           the morning digest as an HTML email (tables), sent through SES
 │   ├── lambda/ingest/mod_pack.py              the mod's daily stats snapshot
+│   ├── lambda/ingest/snapshots.py             which snapshot the mod rated each uploaded run on, checked against the current one (owner-only, in the morning digest)
 │   ├── tests/test_ingest.py, test_measured.py, test_feedback.py, test_gamma_auth.py, test_views.py, test_whats_new.py
 │   └── requirements.txt     CDK, boto3
 ├── tools/
@@ -330,6 +331,8 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 | `users/<slug>/_coop.json.gz` | yes | the profile's co-op runs that other profiles have a copy of: `{"v":1, "runs": {"<ts>": {"i", "with": [{"slug", "ts", "i"}]}}}`, `i` being the party slot (see [Co-op links](#co-op-links)) |
 | `mod/v1/pack.json.gz` | yes, at `/mod/` | the mod's daily stats snapshot: fight lines, card and relic win and pick totals and event choice totals; kept an hour |
 | `cache/pick-models/<built>.json.gz` | no | a private copy of each published pick model, so a suggestion the mod recorded (with that `built`) can be re-scored with the exact model |
+| `mod/v1/pack.meta.json.gz` | yes, at `/mod/` | `{"built", "id"}` of the snapshot above (both already in it), so the ingest can check an uploaded run's snapshot without downloading the pack |
+| `analytics/snapshots/<upload id>.json.gz` | no | per mod upload, which snapshot its runs were rated on (counts per mod version and class, and the run times of stale, bad or override ones); read only by the morning digest |
 | `mod/v1/synergy.<hash>.json` | yes, at `/mod/` | the synergy tables the snapshot names; named by content, kept a year |
 | `mod/v1/advice.<hash>.json` | yes, at `/mod/` | the mod's card-suggestion data the snapshot names (`mod_advice.json` at the repo root); named by content, kept a year, never deleted |
 | `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP, Hype and Mid runs' card rewards; kept an hour |
@@ -1004,6 +1007,7 @@ It keeps a private cache of each upload's parsed fights (`cache/benchmark-upload
 The cache rebuilds itself after a change to the parsing code.
 The same refresh publishes `users/_op-runs.json.gz`, every OP win of every published profile with what its tile shows (character, ascension, final deck and relics, turn records; the tile counts the deck's cards beside the records, kept per upload in the same cache), which the OP runs page (`/op-runs`, `site/pages/op-runs.html`) draws with the profile OP board's tiles (`js/op-board.js`). The page shows Standard and Dread runs unless Daily, Blitz or Custom is picked from its mode menu (`?mode=daily`), and the Players page's OP count covers the same two modes. All / Solo / Multi buttons narrow it to solo or multiplayer runs (`?players=solo`). A run tile and its player's name open in a new tab, as do a player's name and OP count on the Players page. The home page's Runs worth a look leads with the three newest of these runs as the same tiles (one on a phone), following its All runs / Solo / Multiplayer switch.
 The same refresh publishes the mod's snapshot under `mod/v1/` (`mod_pack.py`), with the synergy file and the advice file it names. A changed `mod_advice.json` rides in the Lambda bundle at deploy and is published by the next refresh (or `{"only":"mod_pack"}`).
+Each run the mod uploads names the snapshot it was rated on (`slay_my_stats_mod.health.snapshot`); the process Lambda compares it with `mod/v1/pack.meta.json.gz` and keeps a private note per upload (`snapshots.py`). The morning digest then counts the runs per mod version as current, stale, bad, unknown or override, and puts a line at the top of the email and in its subject when any is stale, bad or override. Nothing of it is on a public page, file or profile, and it never delays or refuses an upload.
 It also hands the card-reward screens of won runs rated OP, Hype or Mid (solo, standard, on each character's current
 card balance, `pick_screens.py`) to the pick model Lambda (`infra/lambda/pick_model/train.py`, with scikit-learn in a
 layer), which trains the model and publishes `mod/v1/picks.json.gz` with each character's accuracy on held-out runs, plus the confidence tiers
