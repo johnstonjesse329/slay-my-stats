@@ -1,10 +1,9 @@
 // =========================================================================
-// Partners page: /u/<slug>#partners lists the players this profile has saved as partners
-// (and, for the signed-in owner, who they can add); /u/<slug>#partners/<other> is the pair
+// Partners page: /u/<slug>#partners lists every player this profile shares a matched run with;
+// /u/<slug>#partners/<other> is the pair
 // view: the runs the two played together, as each of them recorded it.
 //
-// Data (all public files, see infra/lambda/ingest/partners.py):
-//   users/<slug>/_partners.json.gz   {"v":1,"slugs":[...]}      the saved list (missing = empty)
+// Data (all public files):
 //   users/<slug>/_coop.json.gz       the multiplayer links (boot.js attachCoopLinks -> run.coop)
 //   users/<slug>/<month>.json.gz     the runs, one copy per player
 // A run counts for a pair only when the partner's copy exists at the linked ts and the
@@ -20,8 +19,6 @@
 const PARTNERS_TEXT = {
   tab: "Partners",
   heading: "Partners",
-  add: "Add",
-  remove: "Remove",
   loading: "Loading",
   failed: "Could not load",
   runsTogether: "Runs together",
@@ -256,28 +253,6 @@ async function partnersLoadPair(slug) {
   return { links, ...partnersMatch(links, me, slug, theirCoop, copies) };
 }
 
-// The signed-in owner of this profile: /auth/me names the Steam ID, the browser remembers which
-// profile that ID has (site/upload.js). Anyone else, or nobody signed in, gets false.
-let partnersOwnerAnswer = null;
-function partnersIsOwner() {
-  if (!partnersOwnerAnswer) partnersOwnerAnswer = (async () => {
-    try {
-      const resp = await fetch("/auth/me", { cache: "no-store" });
-      const steamId = resp.ok ? (await resp.json()).steamId : null;
-      if (!steamId) return false;
-      return JSON.parse(localStorage.getItem(`sms-profile-${steamId}`) || "null")?.slug === DATA.profile.slug;
-    } catch { return false; }
-  })();
-  return partnersOwnerAnswer;
-}
-
-async function partnersPost(body) {
-  const resp = await fetch("/auth/partners", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!resp.ok) return null;
-  const slugs = (await resp.json()).slugs;
-  return Array.isArray(slugs) ? slugs : null;
-}
-
 // ---- Drawing -------------------------------------------------------------
 
 const PARTNERS_STYLE = `
@@ -347,36 +322,26 @@ async function renderPartnersPage() {
 }
 let partnersRenderToken = 0;
 
+// Every player this profile shares a matched run with (the same rule as the pair view), most
+// runs together first. Partners load one at a time (each loads its months, four at a time) and
+// the list repaints as they come in.
 async function renderPartnersList(box, token) {
-  box.innerHTML = `<div class="partners-head"><h2>${PARTNERS_TEXT.heading}</h2></div><p class="run-records-none">${PARTNERS_TEXT.loading}</p>`;
-  const [doc, owner] = await Promise.all([
-    partnersJson(`/users/${encodeURIComponent(DATA.profile.slug)}/_partners.json.gz`, { cache: "no-cache" }), partnersIsOwner()]);
-  if (token !== partnersRenderToken) return;
-  let saved = Array.isArray(doc?.slugs) ? doc.slugs : [];
-  const linked = partnersLinked();
+  const head = `<div class="partners-head"><h2>${PARTNERS_TEXT.heading}</h2></div>`;
+  box.innerHTML = `${head}<p class="run-records-none">${PARTNERS_TEXT.loading}</p>`;
+  const linked = [...partnersLinked().values()];
+  const found = [];
   const paint = () => {
-    const tile = slug => {
-      const e = linked.get(slug) || { slug, name: slug, runs: 0 };
-      return `<div class="run-records-peak partners-tile"><a href="#partners/${encodeURIComponent(slug)}"><b>${escapeHtml(e.name)}</b></a>` +
-        `<span class="partners-count">${e.runs}</span>` +
-        (owner ? `<button type="button" class="pill pill-sm" data-remove="${escapeHtml(slug)}">${PARTNERS_TEXT.remove}</button>` : "") + `</div>`;
-    };
-    const candidates = !owner ? [] : [...linked.values()].filter(e => !saved.includes(e.slug)).sort((a, b) => b.runs - a.runs || (a.slug < b.slug ? -1 : 1));
-    box.innerHTML = `<div class="partners-head"><h2>${PARTNERS_TEXT.heading}</h2></div>` +
-      `<div class="partners-grid">${saved.map(tile).join("")}</div>` +
-      (candidates.length ? `<div class="partners-grid">${candidates.map(e => `<div class="run-records-peak partners-tile"><b>${escapeHtml(e.name)}</b>` +
-        `<span class="partners-count">${e.runs}</span><button type="button" class="pill pill-sm" data-add="${escapeHtml(e.slug)}"${saved.length >= 50 ? " disabled" : ""}>${PARTNERS_TEXT.add}</button></div>`).join("")}</div>` : "");
+    const rows = [...found].sort((a, b) => b.runs - a.runs || (a.slug < b.slug ? -1 : 1));
+    box.innerHTML = `${head}<div class="partners-grid">${rows.map(e =>
+      `<a class="run-records-peak partners-tile" href="#partners/${encodeURIComponent(e.slug)}"><b>${escapeHtml(e.name)}</b><span class="partners-count">${e.runs}</span></a>`).join("")}</div>`;
   };
-  paint();
-  box.onclick = async e => {
-    const btn = e.target.closest("[data-add], [data-remove]");
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    const slugs = await partnersPost(btn.dataset.add ? { add: btn.dataset.add } : { remove: btn.dataset.remove });
+  for (const e of linked) {
+    let pair = null;
+    try { pair = await partnersLoadPair(e.slug); } catch { pair = null; }
     if (token !== partnersRenderToken) return;
-    if (slugs) saved = slugs;
-    paint();
-  };
+    if (pair?.matched.length) { found.push({ ...e, runs: pair.matched.length }); paint(); }
+  }
+  if (!found.length) box.innerHTML = head;
 }
 
 const partnersBarsHtml = (key, n) => `<span class="partners-side">${keepBarsHtml(key === "op" ? "op" : "ahead", 4, key === "op" ? "OP" : "Hype")}<b>${n === null ? "-" : n}</b></span>`;
@@ -403,8 +368,7 @@ function partnersRecordCell(row, who) {
 function partnersFastestCell(row, who) {
   const f = row.fastest;
   if (!f) return partnersNone;
-  const mins = f.n;
-  const text = `${Math.floor(mins / 60)}:${String(Math.round(mins % 60)).padStart(2, "0")}`;
+  const text = fmtHrsMin(f.n);
   const at = f[who];
   return `<b>${text}</b><div class="run-records-where"><a href="${partnersHref(at.slug)}#detail/${at.ts}">${partnersDate(at.ts)}</a></div>`;
 }
@@ -425,14 +389,16 @@ async function renderPartnersPair(box, slug, token) {
   const rated = who => reads(who).some(r => r);
   const count = (who, test) => rated(who) ? reads(who).filter(r => r && test(r)).length : null;
   const tile = (label, inner) => `<div class="run-records-peak"><span>${label}</span>${inner}</div>`;
+  const rate = (key, who, test) => `<div class="run-records-peak"><span>${PARTNERS_TEXT[key]}</span>${partnersBarsHtml(key, count(who, test))}</div>`;
+  const side = (who, label, slugOf) => `<div><a href="${partnersHref(slugOf)}">${escapeHtml(label)}</a><div class="run-records-peaks">` +
+    `${rate("hype", who, r => r.verdict === "ahead")}${rate("op", who, r => r.op)}</div></div>`;
   const tiles = `<div class="run-records-peaks">
     ${tile(PARTNERS_TEXT.runsTogether, `<b>${matched.length}</b>`)}
     ${tile(PARTNERS_TEXT.wins, `<b>${wins}</b>`)}
-    ${tile(PARTNERS_TEXT.hype, `<div class="partners-sides">${partnersBarsHtml("hype", count("me", r => r.verdict === "ahead"))}${partnersBarsHtml("hype", count("them", r => r.verdict === "ahead"))}</div>`)}
-    ${tile(PARTNERS_TEXT.op, `<div class="partners-sides">${partnersBarsHtml("op", count("me", r => r.op))}${partnersBarsHtml("op", count("them", r => r.op))}</div>`)}
     ${unmatched ? tile(PARTNERS_TEXT.notMatched, `<b>${unmatched}</b>`) : ""}
     ${disagree ? tile(PARTNERS_TEXT.disagree, `<b>${disagree}</b>`) : ""}
-  </div>`;
+  </div>
+  <div class="partners-names">${side("me", myName, DATA.profile.slug)}${side("them", name, slug)}</div>`;
   const combos = `<div class="partners-combos">${partnersCombos(matched).map(c =>
     `<div class="run-records-peak partners-combo"><span class="partners-chars">${c.combo.map(ch => `<span data-tip="${escapeHtml(fmtCharName(ch))}">${charIconHtml(ch)}</span>`).join("")}</span>` +
     `<b>${c.wins}–${c.losses}</b></div>`).join("")}</div>`;
@@ -445,14 +411,13 @@ async function renderPartnersPair(box, slug, token) {
   const coopIds = new Set(DATA.cardCoop || []);
   const fav = who => partnersCardsHtml(partnersFavoriteCards(matched, who, coopIds));
   box.innerHTML = `${head}
-    <div class="partners-names"><a href="${partnersHref(DATA.profile.slug)}">${escapeHtml(myName)}</a><a href="${partnersHref(slug)}">${escapeHtml(name)}</a></div>
     ${tiles}
     <h3>${PARTNERS_TEXT.characters}</h3>${combos}
     <div class="partners-records"><h3>${PARTNERS_TEXT.records}</h3><div class="partners-recs">${rows}</div></div>
     <h3>${PARTNERS_TEXT.favorites}</h3><div class="partners-fav"><div>${fav("me")}</div><div>${fav("them")}</div></div>`;
 }
 
-// The tab appears for a profile that has played multiplayer; the address #partners works
+// The tab appears for a profile with a linked multiplayer run; the address #partners works
 // either way. A tab click always lands on the list.
 function partnersOpen() {
   partnersOther = null;
@@ -462,5 +427,5 @@ function partnersOpen() {
 
 (function showPartnersTab() {
   const tab = document.getElementById("tab-partners");
-  if (tab && DATA.profile && DATA.runsData.some(run => run.mp)) tab.style.display = "";
+  if (tab && DATA.profile && DATA.runsData.some(run => run.coop)) tab.style.display = "";
 })();
