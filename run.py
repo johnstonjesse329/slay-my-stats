@@ -1033,7 +1033,7 @@ def _act_maps(data: dict) -> list[dict]:
 
 _HELP_CARD = re.compile(r"CARD\.[A-Z0-9_]{1,60}")
 HELP_SKIP = "SKIP"
-MAX_HELP = 300
+MAX_HELP = 400  # the mod keeps up to 400 (HelpLog.MaxEntries), every card screen included
 MAX_HELP_RULES = 40  # longest "rules" kept: "advice.<10 hex>.json" is 21, "built-in.<rev>" is shorter
 _HELP_RULES_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")  # the upload check refuses any other character
 MAX_HELP_OPTIONS = 12
