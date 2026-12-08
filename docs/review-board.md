@@ -22,6 +22,7 @@ When a rule here and a steering file disagree, the steering file wins. Flag the 
 
 ## How a change goes through
 
+0. **Plan review (bug fixes and infra).** Per this repo's CLAUDE.md, the diagnosis and planned change go to Codex Terra (`gpt-6.1-terra`) before building. Record its review as `docs/review/<change>-terra.md` and what it changed in the log.
 1. **Kickoff.** The requester adds a change entry below. It holds the owner's request in the owner's words, a project-specific brief (anything the steering files don't already cover), and a link to the proof packet `docs/review/<change>-proof.md`. The packet states what changed, the claim, the evidence (real output, screenshots, tests) and the known gaps.
 2. **Independent pass.** Each reviewer writes `docs/review/<change>-r<N>-<member>.md` without reading the other reviewer's file for that round. Start with `VERDICT: sign off` or `VERDICT: don't sign off`, then numbered findings, each with file:line, severity (blocker, should fix, nit), evidence and the fix.
 3. **Reconcile.** After both files exist, each reviewer reads the other's file and appends to the change's log: agree, disagree (with the reason), or new. Anything still disputed goes under "Owner calls".
