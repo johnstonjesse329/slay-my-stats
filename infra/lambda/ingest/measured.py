@@ -183,6 +183,22 @@ def party_numbers(events, costs):
         if source is not None and target is not None and source != target and amount > 0:
             row = support.setdefault((source, target), {})
             row[key] = row.get(key, 0) + amount
+            if key in ("damage", "block"):
+                spread = in_turn.setdefault((source, target, turn[0]), {})
+                spread[key] = spread.get(key, 0) + amount
+
+    def give(source, target, a):
+        """One card handed to another seat, whichever event told us. A card is counted once
+        per giver: when the log carries the card's instance, a gen and a cardTransfer for the
+        same instance from the same seat are one card, not two."""
+        if source is None or target is None or source == target:
+            return
+        instance = a.get("instance")
+        if type(instance) is int:
+            if (source, instance) in given:
+                return
+            given.add((source, instance))
+        cards_given[source] += 1
 
     def contributor(a):
         modifiers = a.get("modifiers") or []
@@ -195,6 +211,13 @@ def party_numbers(events, costs):
     turns = [set() for _ in range(size)]
     plays = [dict(draw=0, played=0, listPrice=0, spent=0, junk=0) for _ in range(size)]
     debuffs = [0] * size
+    # The turn number the latest turn0 event carried: both seats of a multiplayer fight emit
+    # one per round with the same number, so counting events would read two turns per round.
+    # A list so `add` can read it. Turn 0 is everything before the first turn0 event.
+    turn = [0]
+    in_turn = {}  # (from, to, turn) -> {"damage": n, "block": n}
+    debuffs_in_turn = {}  # (seat, turn) -> enemy debuffs that seat applied that turn
+    given, cards_given = set(), [0] * size
     enemies = set()
     for event in events:
         a = event.get("a") or {}
@@ -211,6 +234,8 @@ def party_numbers(events, costs):
     previous_kind, previous = None, {}
     for event in events:
         kind, a = event.get("k"), event.get("a") or {}
+        if kind == "turn0" and count(a.get("turn")):
+            turn[0] = a["turn"]
         source, target = seat(a.get("sourceSlot")), seat(a.get("targetSlot"))
         action, instance = count(a.get("action")), count(a.get("instance"))
         actor = actions.get(action)
@@ -243,6 +268,7 @@ def party_numbers(events, costs):
                 if source is not None and ((amount > 0 and power in _DEBUFFS)
                                            or (amount < 0 and power in _SIGNED_DEBUFFS)):
                     debuffs[source] += 1
+                    debuffs_in_turn[source, turn[0]] = debuffs_in_turn.get((source, turn[0]), 0) + 1
                 if power == _DEBILITATE and isinstance(a.get("c"), str):
                     name = a["c"]
                     if not count(a.get("n")):
@@ -302,8 +328,10 @@ def party_numbers(events, costs):
             add(source if source is not None else actor, target, "block", count(a.get("n")))
         elif kind == "gen" and a.get("card") not in dt.JUNK:
             add(source, target, "generated", 1)
+            give(source, target, a)
         elif kind == "cardTransfer":
             add(source, target, "transferred", 1)
+            give(source, target, a)
         elif (kind == "damageResolved" and source is None
               and seat(a.get("petOwnerSlot")) is None and target is not None):
             damage_id = count(a.get("damageId"))
@@ -349,11 +377,29 @@ def party_numbers(events, costs):
 
     by_slot = [{key: round(value / len(played_turns), 2) for key, value in totals.items()}
                if played_turns else None for totals, played_turns in zip(plays, turns)]
+    best = {}  # (from, to) -> {"damage": most in a turn, "damageTurn": its turn, ...}
+    for (source, target, when), spread in sorted(in_turn.items()):
+        row = best.setdefault((source, target), dict(damage=0, block=0, damageTurn=0, blockTurn=0))
+        for key in ("damage", "block"):
+            if spread.get(key, 0) > row[key]:  # the earliest turn keeps a tie
+                row[key], row[key + "Turn"] = spread[key], when
+    peak_debuffs = [max((n for (who, _), n in debuffs_in_turn.items() if who == i), default=0)
+                    for i in range(size)]
     return {
         "playBySlot": by_slot,
         "debuffsBySlot": debuffs,
         "supportBySlot": [{"from": source, "to": target, **row}
                           for (source, target), row in sorted(support.items())],
+        # The most one seat gave another within one turn (turn = the number turn0 carries),
+        # for the partner pages' "enabled" records. One row per pair with any support;
+        # 0 means none of that kind. Absent from fights logged before these keys.
+        "turnPeakBySlot": [{"from": source, "to": target,
+                            **best.get((source, target),
+                                       dict(damage=0, block=0, damageTurn=0, blockTurn=0))}
+                           for (source, target) in sorted(support)],
+        "debuffTurnPeak": peak_debuffs,
+        # Cards a seat generated into or handed to any other seat, each card once.
+        "cardsGivenBySlot": cards_given,
     }
 
 
