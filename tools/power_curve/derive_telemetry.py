@@ -163,8 +163,83 @@ def align_fights(fights, timeline):
     return pairs
 
 
+def _attempt(a):
+    """The attempt number a fight0 carries: 1 when the field is absent or not a count."""
+    n = (a or {}).get("attempt")
+    return n if type(n) is int and n >= 1 else 1
+
+
+def attempt_marks(events):
+    """Which fights the player abandoned, read off the events (sorted by `q`) alone.
+
+    Returns ({fight ordinal: {"attempt", "turn", "hp"}}, [problems]). The ordinal counts the
+    `fight0` events in log order, so it lines up with derive()'s fights list and with the
+    attempts party_fights() yields. A fight is abandoned only when the log says so: a `restart`
+    event closes the last fight, or a later `fight0` of the same encounter carries a higher
+    attempt number while the earlier one is still unfinished (the `restart` was lost). A last
+    attempt that is merely unclosed, or that ended in the player's death, is never marked.
+    Odd logs never raise: a `restart` with nothing open (none yet, or a duplicate) is ignored
+    and reported; a `restart` with no retry leaves its fight abandoned and promotes nothing;
+    attempt numbers out of order are read as they come, in log order.
+    """
+    marks, problems = {}, []
+    last = None          # ordinal of the fight the next event belongs to, None once restarted
+    count = 0
+    enc, attempt, ended = {}, {}, set()
+    for e in events:
+        kind = e.get("k")
+        a = e.get("a") if isinstance(e.get("a"), dict) else {}
+        if kind == "fight0":
+            n = _attempt(a)
+            if (n > 1 and last is not None and n > attempt[last] and last not in marks and last not in ended
+                    and enc[last] == a.get("enc", "")):
+                marks[last] = {"attempt": attempt[last], "turn": None, "hp": None}
+            last = count
+            enc[last], attempt[last] = a.get("enc", ""), n
+            count += 1
+        elif kind == "fight1" and last is not None:
+            ended.add(last)
+        elif kind == "restart":
+            if last is None or last in marks:
+                problems.append(f"restart at event {e.get('q')} has no open fight to abandon")
+                continue
+            hp, turn = a.get("hp"), a.get("turn")
+            marks[last] = {"attempt": attempt[last],
+                           "turn": turn if type(turn) is int else None,
+                           "hp": hp if type(hp) is int else None}
+            last = None
+    return marks, problems
+
+
+def eligible_fights(fights):
+    """The fights that may reach anything public: every one except an abandoned attempt.
+    Abandoned attempts stay in derive()'s output for private study. Anything that adds up
+    turns, plays or draws takes them through a fight from here, not from a loose list."""
+    return [f for f in fights if not f.get("abandoned")]
+
+
+def public_events(events):
+    """The log's events without the abandoned attempts (and the `restart` events that closed
+    them), for a reader that works on raw events instead of derive()'s fights."""
+    events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
+    marks, _ = attempt_marks(events)
+    out, current, count = [], None, 0
+    for e in events:
+        if e.get("k") == "fight0":
+            current = count
+            count += 1
+        if current is not None and current in marks:
+            continue
+        out.append(e)
+    return out
+
+
 def derive(log, moves=None):
-    """{"fights": [...], "checks": [...]} for one run's log object.
+    """{"fights": [...], "restart_problems": [...]} for one run's log object.
+
+    A fight the player quit and replayed is kept, marked `abandoned` and closed by its
+    `restart` event; every fight carries `attempt` (default 1) and `abandoned` (default
+    False). Public readers take `eligible_fights()` of the result.
 
     `moves` maps (encounter, move id) to (hits, cycle): the hits it will land as
     [(damage per hit, hits)], and what the monster that owns the move averages a turn
@@ -178,6 +253,7 @@ def derive(log, moves=None):
     pets = set(PETS)
     events = log.get("log") or []
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
+    marks, restart_problems = attempt_marks(events)
     fights = []
     fight = None
     turn = None
@@ -230,10 +306,23 @@ def derive(log, moves=None):
         if kind == "fight0":
             close_turn()
             fight = _new_fight(e.get("f", 0), a)
+            fight["attempt"] = _attempt(a)
+            fight["abandoned"] = False
             fights.append(fight)
             hand_now.clear()
             eruption.clear()
             fired.clear()
+            continue
+        if kind == "restart":
+            # The player quit this attempt and replayed it: it stays, but nothing that
+            # follows belongs to it.
+            if fight is not None and not fight["abandoned"]:
+                mark = marks.get(len(fights) - 1)
+                if mark is not None:
+                    fight["abandoned"] = True
+                    fight["left_turn"], fight["left_hp"] = mark["turn"], mark["hp"]
+                close_turn()
+                fight = None
             continue
         if fight is None:
             continue
@@ -579,6 +668,14 @@ def derive(log, moves=None):
 
     close_turn()
 
+    # An abandoned attempt a lost `restart` never closed is found by the pre-pass.
+    for ordinal, mark in marks.items():
+        f = fights[ordinal]
+        if not f["abandoned"]:
+            f["abandoned"] = True
+            f["left_turn"], f["left_hp"] = mark["turn"], mark["hp"]
+    live = eligible_fights(fights)
+
     for f in fights:
         incoming = f["incomingBySlot"]
         hits = f.pop("playerHits")
@@ -592,7 +689,7 @@ def derive(log, moves=None):
         # A fight that merely stops (quit, crash, abandoned) is not `lost`.
         slots = len(f["damageBySlot"]) if f["damageBySlot"] is not None else 0
         f["lost"] = bool(
-            not f.get("closed") and slots and deaths >= 1 and f is fights[-1]
+            not f["abandoned"] and not f.get("closed") and slots and deaths >= 1 and f is live[-1]
             and all(hp_now.get(i) == 0 for i in range(slots))
         )
         if incoming is not None and (
@@ -659,7 +756,8 @@ def derive(log, moves=None):
             f["lost_peak"] = ordered[-1]
             f["idle_turns"] = sum(1 for v in f["lost_per_turn"] if v == 0)
 
-    return {"v": log.get("v"), "truncated": bool(log.get("truncated")), "fights": fights}
+    return {"v": log.get("v"), "truncated": bool(log.get("truncated")), "fights": fights,
+            "restart_problems": restart_problems}
 
 
 def check(derived):
@@ -668,8 +766,9 @@ def check(derived):
     These are the checks the first version had no equivalent of: it was wrong and
     looked fine. A failure here names the fight and what disagreed.
     """
-    problems = []
-    for f in derived.get("fights") or []:
+    problems = list(derived.get("restart_problems") or [])
+    # Abandoned attempts are cut off by design; their numbers need not balance.
+    for f in eligible_fights(derived.get("fights") or []):
         tag = f"fight {f['i']} {f['enc']}"
         if f["hp0"] is not None and f["hp1"] is not None:
             lost = f["hp_in"] - f["hp_out"]

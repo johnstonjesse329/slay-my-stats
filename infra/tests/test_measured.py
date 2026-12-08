@@ -413,6 +413,89 @@ class PartySupport(unittest.TestCase):
         self.assertNotIn("private", json.dumps(seats))
 
 
+ROW_KEYS = {  # every key a public row has ever carried; a new name (attempt, abandoned, restart...) is a leak
+    "floor", "draw", "taken", "arrived", "enemyTurns", "junk", "removed", "damageBySlot", "incomingBySlot",
+    "overkillDealt", "overkillBest", "played", "listPrice", "spent",
+    "playBySlot", "debuffsBySlot", "supportBySlot", "resourcesBySlot", "resourceTurns", "gained"}
+SOLO_ROW_KEYS = {"floor", "draw", "taken", "arrived", "enemyTurns", "junk", "removed",
+                 "played", "listPrice", "spent"}
+
+
+def _events():
+    sys.path.insert(0, str(REPO / "tools" / "power_curve"))
+    import test_derive_telemetry as t
+    return t
+
+
+class AbandonedAttemptsStayPrivate(unittest.TestCase):
+    """The owner's rule: attempts the player quit and replayed are for private study and never
+    show in, or skew, anything public. These run the entry point ingest calls."""
+
+    def timeline(self, *encs):
+        return [{"floor": i, "turns": 1, "enc": enc} for i, enc in enumerate(encs)]
+
+    def log(self, *events):
+        return {"v": 3, "log": [e for part in events for e in part]}
+
+    def test_two_abandoned_attempts_and_a_finished_one_make_the_same_row_as_the_finished_one_alone(self):
+        t = _events()
+        full = self.log(t.attempt(0, 0, hp1=50), [t.restart(100, 0, 1)],  # quit after it ended
+                        t.attempt(101, 1, number=2, finish=False, hp1=40), [t.restart(200, 1, 2)],
+                        t.attempt(201, 2, number=3, hp1=71))
+        clean = self.log(t.attempt(201, 2, number=3, hp1=71))
+        tl = self.timeline("ENCOUNTER.X")
+        rows, want = measured.measured(full, tl), measured.measured(clean, tl)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows, want)
+        self.assertEqual(sum(r["taken"] for r in rows), sum(r["taken"] for r in want))
+        self.assertEqual(sum(r["played"] for r in rows), sum(r["played"] for r in want))
+        self.assertEqual(set().union(*rows), SOLO_ROW_KEYS)
+        self.assertLessEqual(set().union(*rows), ROW_KEYS)
+
+    def test_the_same_encounter_on_two_floors_with_a_restart_on_the_second(self):
+        t = _events()
+        full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)],
+                        t.attempt(201, 2, number=2, hp1=60))
+        clean = self.log(t.attempt(0, 0, hp1=70), t.attempt(201, 2, number=2, hp1=60))
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.X")
+        rows = measured.measured(full, tl)
+        self.assertEqual([r["floor"] for r in rows], [1, 2])
+        self.assertEqual(rows, measured.measured(clean, tl))
+
+    def test_a_final_attempt_that_ends_in_death_is_kept_and_the_abandoned_one_is_not(self):
+        t = _events()
+        death = [t.ev(300, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0),
+                 t.ev(301, "hp", c="P", d=-80, hp=0), t.ev(302, "die", c="P", stop=False)]
+        full = self.log(t.attempt(0, 0, finish=False, hp1=10), [t.restart(100, 0, 1)],
+                        t.attempt(101, 1, number=2, finish=False), death)
+        clean = self.log(t.attempt(101, 1, number=2, finish=False), death)
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows, measured.measured(clean, tl))
+
+    def test_a_restart_with_no_retry_leaves_no_public_row(self):
+        t = _events()
+        full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, enc="ENCOUNTER.Y", finish=False),
+                        [t.restart(200, 1, 1)])
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.Y")
+        rows = measured.measured(full, tl)
+        self.assertEqual([r["floor"] for r in rows], [1])
+        self.assertEqual(rows, measured.measured(self.log(t.attempt(0, 0, hp1=70)), tl))
+
+    def test_the_run_records_and_showcase_peaks_ignore_abandoned_attempts(self):
+        import records
+        import showcase
+        t = _events()
+        big = [{**e, "a": {**e["a"], "total": 500, "unb": 500, "ovk": 5}} if e["k"] == "hit" and e["a"].get("by") == "P"
+               else e for e in t.attempt(0, 0, finish=False)]
+        full = self.log(big, [t.restart(100, 0, 1)], t.attempt(101, 1, number=2))
+        clean = self.log(t.attempt(101, 1, number=2))
+        self.assertEqual(showcase.turn_peaks(full), showcase.turn_peaks(clean))
+        got, want = records.records(full, 0), records.records(clean, 0)
+        self.assertEqual(got, want)
+
+
 @unittest.skipUnless(LOCAL, "no local event logs with their runs")
 class ParityWithTheLocalExport(unittest.TestCase):
     def test_card_table_matches_the_report(self):
@@ -430,7 +513,7 @@ class ParityWithTheLocalExport(unittest.TestCase):
             with self.subTest(ts=ts):
                 parsed = run.parse_run_data(raw, steam_id=sid, fallback_ts=ts)
                 expected = []
-                for fight, node in tr.align(tr.dt.derive(log, {})["fights"], parsed.get("timeline") or []):
+                for fight, node in tr.align(tr.dt.eligible_fights(tr.dt.derive(log, {})["fights"]), parsed.get("timeline") or []):
                     if fight["turns"]:
                         row = {"floor": node["floor"] + 1}
                         row.update({k: round(v, 2) if isinstance(v, float) else v
