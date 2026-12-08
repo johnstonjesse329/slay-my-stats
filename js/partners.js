@@ -264,10 +264,8 @@ const PARTNERS_STYLE = `
 .partners-tile b { font-size: var(--fs-md); }
 .partners-tile .partners-count { color: var(--gold); font-family: var(--font-head); font-size: var(--fs-lg); }
 .partners-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
-.partners-side { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.partners-side { display: flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
 .partners-side b { font-size: var(--fs-xl); font-family: var(--font-head); color: var(--gold); line-height: 1.1; }
-.partners-names { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; margin: 0 0 0.75rem; }
-.partners-names a { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .partners-combos { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr)); gap: 0.5rem; margin-bottom: 1rem; }
 .partners-combo { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.4rem 0.7rem; }
 .partners-combo .partners-chars { display: flex; align-items: center; gap: 0.3rem; }
@@ -276,13 +274,14 @@ const PARTNERS_STYLE = `
 .partners-recs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
 .partners-rec-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 0.3rem; }
 .partners-rec-sides b { font-size: var(--fs-xl); }
-.partners-rec-sides > div > .run-records-where:first-child { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.partners-rec-sides > div { min-width: 0; }
+.partners-rec-sides > div > .run-records-where:first-child { font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .partners-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr)); gap: 0.5rem; margin-bottom: 1rem; }
 .partners-cards figure { margin: 0; min-width: 0; text-align: center; }
 .partners-cards figcaption { color: var(--text); font-size: var(--fs-md); font-weight: 600; }
 .partners-fav { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 .partners-flag { color: var(--text-dim); font-size: var(--fs-sm); }
-@media (max-width: 700px) { .partners-fav, .partners-sides { grid-template-columns: 1fr; } .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.5rem), 1fr)); } }
+@media (max-width: 700px) { .partners-rate { grid-column: 1 / -1; } .partners-fav, .partners-sides { grid-template-columns: 1fr; } .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.5rem), 1fr)); } }
 `;
 
 function partnersEnsureStyles() {
@@ -389,20 +388,23 @@ async function renderPartnersPair(box, slug, token) {
   const rated = who => reads(who).some(r => r);
   const count = (who, test) => rated(who) ? reads(who).filter(r => r && test(r)).length : null;
   const tile = (label, inner) => `<div class="run-records-peak"><span>${label}</span>${inner}</div>`;
-  const rate = (key, who, test) => `<div class="run-records-peak"><span>${PARTNERS_TEXT[key]}</span>${partnersBarsHtml(key, count(who, test))}</div>`;
-  const side = (who, label, slugOf) => `<div><a href="${partnersHref(slugOf)}">${escapeHtml(label)}</a><div class="run-records-peaks">` +
-    `${rate("hype", who, r => r.verdict === "ahead")}${rate("op", who, r => r.op)}</div></div>`;
+  const recSide = (n, cell) => `<div><div class="run-records-where" title="${escapeHtml(n)}">${escapeHtml(n)}</div>${cell}</div>`;
+  const rate = key => {
+    const test = key === "op" ? r => r.op : r => r.verdict === "ahead";
+    return `<div class="run-records-peak partners-rate"><span>${PARTNERS_TEXT[key]}</span><div class="partners-rec-sides">` +
+      `${recSide(myName, partnersBarsHtml(key, count("me", test)))}${recSide(name, partnersBarsHtml(key, count("them", test)))}</div></div>`;
+  };
   const tiles = `<div class="run-records-peaks">
     ${tile(PARTNERS_TEXT.runsTogether, `<b>${matched.length}</b>`)}
     ${tile(PARTNERS_TEXT.wins, `<b>${wins}</b>`)}
+    ${rate("hype")}
+    ${rate("op")}
     ${unmatched ? tile(PARTNERS_TEXT.notMatched, `<b>${unmatched}</b>`) : ""}
     ${disagree ? tile(PARTNERS_TEXT.disagree, `<b>${disagree}</b>`) : ""}
-  </div>
-  <div class="partners-names">${side("me", myName, DATA.profile.slug)}${side("them", name, slug)}</div>`;
+  </div>`;
   const combos = `<div class="partners-combos">${partnersCombos(matched).map(c =>
     `<div class="run-records-peak partners-combo"><span class="partners-chars">${c.combo.map(ch => `<span data-tip="${escapeHtml(fmtCharName(ch))}">${charIconHtml(ch)}</span>`).join("")}</span>` +
     `<b>${c.wins}–${c.losses}</b></div>`).join("")}</div>`;
-  const recSide = (n, cell) => `<div><div class="run-records-where">${escapeHtml(n)}</div>${cell}</div>`;
   const rows = partnersRecords(matched).map(row => {
     const cells = row.key === "fastest" ? [partnersFastestCell(row, "me"), partnersFastestCell(row, "them")] : [partnersRecordCell(row, "me"), partnersRecordCell(row, "them")];
     return `<div class="run-records-peak"><span>${PARTNERS_TEXT.record[row.key]}</span><div class="run-records-where">${PARTNERS_TEXT.covered(row.covered, row.of)}</div>` +
