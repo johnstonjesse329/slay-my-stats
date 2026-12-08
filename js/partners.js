@@ -372,11 +372,17 @@ const PARTNERS_STYLE = `
 .partners-summary { margin: 0 0 0.5rem; font-size: var(--fs-md); }
 .partners-summary a { color: inherit; }
 .partners-muted { color: var(--text-dim); font-size: var(--fs-sm); }
-.partners-seg { display: inline-flex; gap: 0.25rem; margin: 0.25rem 0; }
+.partners-seg { display: inline-flex; margin: 0.5rem 0 0.25rem; border: 1px solid var(--hairline, rgba(255,255,255,0.15)); border-radius: 999px; padding: 2px; background: rgba(0,0,0,0.2); }
+.partners-seg button { font: inherit; font-size: var(--fs-sm); color: var(--text-dim); background: transparent; border: 0; border-radius: 999px; padding: 0.3rem 0.9rem; cursor: pointer; }
+.partners-seg button.active { background: var(--gold); color: #1a1426; font-weight: 600; }
+.partners-seg button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.partners-chip-me { border-color: var(--gold); color: var(--gold); }
+.partners-lblrow { display: none; }
+.partners-table td > a, .partners-table td > b, .partners-table .partners-side { white-space: nowrap; }
 .partners-wrap { overflow-x: auto; margin-bottom: 1rem; }
 .partners-table { border-collapse: collapse; width: 100%; }
 .partners-table th, .partners-table td { padding: 0.4rem 0.6rem; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border, rgba(128,128,128,0.25)); }
-.partners-table thead th { overflow-wrap: anywhere; white-space: normal; min-width: 4.5rem; }
+.partners-table thead th { white-space: normal; word-break: keep-all; overflow-wrap: normal; min-width: 4.5rem; }
 .partners-table tbody th { font-weight: 600; min-width: 9rem; position: sticky; left: 0; background: var(--bg, var(--panel, #111)); z-index: 1; }
 .partners-table tbody th small { display: block; font-weight: 400; color: var(--text-dim); font-size: var(--fs-sm); }
 .partners-table td { min-width: 4.5rem; }
@@ -386,7 +392,7 @@ const PARTNERS_STYLE = `
 .partners-table td.partners-lead b, .partners-table td.partners-lead a { color: var(--gold); }
 .partners-table td.partners-lead b::before { content: "★ "; font-size: var(--fs-sm); }
 .partners-table .partners-group th { background: transparent; color: var(--text-dim); font-size: var(--fs-sm); text-transform: uppercase; }
-.partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
+.partners-table .char-icon { width: 2rem; height: 2rem; }
 .partners-table .partners-chars { display: inline-flex; gap: 0.2rem; flex-wrap: wrap; }
 .partners-table .partners-chars .char-icon { width: 1.3rem; height: 1.3rem; }
 .partners-side { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
@@ -401,7 +407,19 @@ const PARTNERS_STYLE = `
 .partners-players > div { min-width: 0; }
 .partners-players h4 { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
 .partners-players h4 a { color: var(--text); text-decoration: none; }
-@media (max-width: 700px) { .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.5rem), 1fr)); } }
+@media (max-width: 700px) {
+  .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5rem), 1fr)); }
+  .partners-lblrow { display: table-row; }
+  .partners-lblrow th { padding: 0.6rem 0.3rem 0.1rem; border-bottom: 0; font-weight: 600; text-align: left; }
+  .partners-lblrow th small { display: inline; margin-left: 0.4rem; font-weight: 400; color: var(--text-dim); font-size: var(--fs-sm); }
+  .partners-lblrow + tr > th, .partners-corner { display: none; }
+  .partners-table th, .partners-table td { padding: 0.3rem; min-width: 0; }
+  .partners-table thead th { font-size: var(--fs-sm); }
+  .partners-table td b { font-size: var(--fs-lg); }
+  .partners-table .partners-group th { position: static; }
+  .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
+  .partners-bar { display: none; }
+}
 `;
 
 function partnersEnsureStyles() {
@@ -511,9 +529,12 @@ function partnersSynergyHtml(rows) {
 // cells[i] = null (not recorded) or {n, html}. The highest n is marked when 2 or more players have data.
 function partnersRowHtml(label, note, cells, title = "") {
   const have = cells.filter(c => c);
-  const top = have.length >= 2 ? Math.max(...have.map(c => c.n)) : null;
-  const tds = cells.map(c => c ? `<td${c.n === top ? ` class="partners-lead" title="${PARTNERS_TEXT.leader}"` : ""}>${c.html}</td>` : `<td>${partnersNone}</td>`).join("");
-  return `<tr><th scope="row"${title ? ` title="${escapeHtml(title)}"` : ""}>${label}${note ? `<small>${note}</small>` : ""}</th>${tds}</tr>`;
+  const hi = Math.max(...have.map(c => c.n)), lo = Math.min(...have.map(c => c.n));
+  const top = have.length >= 2 && hi > lo ? hi : null;
+  const tds = !have.length ? `<td colspan="${cells.length}">${partnersNone}</td>` : cells.map(c => c ? `<td${c.n === top ? ` class="partners-lead" title="${PARTNERS_TEXT.leader}"` : ""}>${c.html}</td>` : `<td>${partnersNone}</td>`).join("");
+  const lbl = `${label}${note ? `<small>${note}</small>` : ""}`;
+  return `<tr class="partners-lblrow" aria-hidden="true"><th colspan="${cells.length}">${lbl}</th></tr>` +
+    `<tr><th scope="row"${title ? ` title="${escapeHtml(title)}"` : ""}>${lbl}</th>${tds}</tr>`;
 }
 
 // A record cell: the number linking to that player's run, a muted card name, "in k of N" when short.
@@ -561,7 +582,7 @@ async function renderPartnersTeam(box, slugs, token) {
     const sum = partnersSummary(matched);
     const fast = partnersFastest(matched);
     const disagree = matched.filter(m => m.disagree).length;
-    const chips = slugs.map(s => `<a class="partners-chip" href="${partnersHref(s)}">${escapeHtml(nameOf.get(s))}</a>`).join("");
+    const chips = order.map((s, i) => `<a class="partners-chip${i ? "" : " partners-chip-me"}" href="${partnersHref(s)}">${escapeHtml(nameOf.get(s))}</a>`).join("");
     const parts = [PARTNERS_TEXT.runsTogether(sum.runs), partnersWL(sum.wins, sum.losses), PARTNERS_TEXT.pctWon(sum.runs ? Math.round(sum.wins / sum.runs * 100) : 0)];
     if (fast) parts.push(`${PARTNERS_TEXT.fastestWin} <a href="${partnersHref(fast.slug)}#detail/${fast.ts}">${fmtHrsMin(fast.n)}</a>`);
     const muted = [team.unmatched ? `${PARTNERS_TEXT.notMatched}: ${team.unmatched}` : "", disagree ? `${PARTNERS_TEXT.disagree}: ${disagree}` : ""].filter(Boolean);
@@ -591,7 +612,7 @@ async function renderPartnersTeam(box, slugs, token) {
       const html = partnersRowHtml(label, row.mod ? PARTNERS_TEXT.needsMod : "", row.cells.map(c => partnersRecordCell(c, row.of)), row.teammates ? PARTNERS_TEXT.toPlayersOnPage : "");
       if (row.totals) totals += html; else body += html;
     });
-    const records = `<h3>${PARTNERS_TEXT.playerRecords}</h3><div class="partners-wrap"><table class="partners-table"><thead><tr><td></td>${th}</tr></thead><tbody>${body}` +
+    const records = `<h3>${PARTNERS_TEXT.playerRecords}</h3><div class="partners-wrap"><table class="partners-table"><thead><tr><td class="partners-corner"></td>${th}</tr></thead><tbody>${body}` +
       `<tr class="partners-group"><th scope="rowgroup" colspan="${size + 1}">${PARTNERS_TEXT.totals}</th></tr>${totals}</tbody></table></div>`;
 
     // Lineups
