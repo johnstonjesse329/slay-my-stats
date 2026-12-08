@@ -209,9 +209,31 @@ def _views(today: dict, earlier: list[dict], domain: str) -> str:
         f'<td width="50%" style="vertical-align:top;padding-left:12px">{right}</td></tr></table>'))
 
 
-def render(up: dict, feedback: list[dict], views: tuple | None, domain: str) -> str:
+def _snapshots(data: dict, domain: str) -> str:
+    """The mod snapshot check (snapshots.report_data): counts per mod version, then each
+    stale, bad or override run."""
+    import snapshots
+    rows = [[escape(v)] + [(f'<span style="color:{WARN}">{_n(c[k])}</span>' if k in snapshots.TROUBLE and c.get(k)
+                            else (_n(c[k]) if c.get(k) else f'<span style="color:#bbb">–</span>'))
+                           for k in snapshots.CLASSES] for v, c in snapshots.ordered_versions(data)]
+    out = _section("Mod snapshot check", "Runs the mod rated, by the stats snapshot it used.") + _block(
+        _table(["Mod"] + list(snapshots.CLASSES), rows, right=tuple(range(1, len(snapshots.CLASSES) + 1)), size=12))
+    if data["cases"]:
+        lines = [f'<span style="color:{WARN}">{escape(c["class"])}</span> '
+                 + _a(f"https://{domain}/u/{c['slug']}", c["slug"]) + f' run {c["run"]}' for c in data["cases"]]
+        more = data["casesTotal"] - len(data["cases"])
+        if more > 0:
+            lines.append(f"... and {more} more")
+        out += _block(f'<div style="font-size:12px;padding-top:8px">{"<br>".join(lines)}</div>')
+    return out
+
+
+def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
+           snapshots: dict | None = None) -> str:
     """The whole email. `up` is build_digest's data, `feedback` each site's report_data,
-    `views` (today, earlier) as views_section counted them, or None when that failed."""
+    `views` (today, earlier) as views_section counted them, or None when that failed,
+    `snapshots` snapshots.report_data's counts (or None). Stale, bad or override runs get a
+    banner above the tiles."""
     day = datetime.strptime(up["day"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
     when = f"{day:%A} {day.day} {day:%b %Y}"
     if feedback and feedback[0]["period"] == "weekly":
@@ -228,11 +250,16 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str) -> 
              ("Site total", _n(up["total_runs"]), f"runs · {_n(up['total_players'])} players", INK)]
     if views:
         tiles.append(("Page views", _n(views[0]["views"]), f"{_n(views[0]['visitors'])} visitors", INK))
-    body = (f'<tr><td style="padding:20px 24px 10px"><div style="font-size:12px;color:{MUTED}">'
+    import snapshots as snap_mod
+    alert = snap_mod.alert_line(snapshots)
+    banner = (_block(f'<div style="background:#fbe3e3;color:#a12a2a;padding:8px 10px;border-radius:6px;'
+                     f'font-size:13px;margin-top:16px">{escape(alert)}</div>') if alert else "")
+    body = (banner + f'<tr><td style="padding:20px 24px 10px"><div style="font-size:12px;color:{MUTED}">'
             f'<a href="https://{domain}/" style="color:{MUTED};text-decoration:none">{escape(domain)}</a>'
             f' · {escape(when)}</div><div style="font-size:22px;font-weight:600;margin-top:4px">'
             f'{escape(title)}</div></td></tr>' + _block(_tiles(tiles))
-            + _uploads(up, domain) + _feedback(feedback) + (_views(*views, domain) if views else "")
+            + _uploads(up, domain) + (_snapshots(snapshots, domain) if snapshots else "")
+            + _feedback(feedback) + (_views(*views, domain) if views else "")
             + '<tr><td style="height:24px"></td></tr>')
     return ('<!doctype html><html><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width"></head>'

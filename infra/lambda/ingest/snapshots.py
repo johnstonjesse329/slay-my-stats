@@ -1,0 +1,200 @@
+"""Which stats snapshot the in-game mod used for each run it uploaded, checked against ours.
+
+The mod downloads the daily pack (mod_pack.py, mod/v1/pack.json.gz) and rates a run against it.
+When that download fails the mod keeps rating on an old copy, so its ratings drift from the site's.
+Each run the mod uploads carries a small record of what it used; the ingest compares it with the
+current pack and keeps an owner-only note per upload (analytics/snapshots/, never served); the
+morning digest reports the counts and any trouble. Nothing here reaches a public page, file or
+profile, and nothing here may reject or delay an upload: every read is bounded, anything of the
+wrong type is ignored, and the callers swallow errors.
+
+The record, as the mod sends it (at "slay_my_stats_mod"."health"."snapshot"; every key optional):
+
+    {"source": "downloaded" | "shipped" | "none", "built": <pack build time, unix seconds>,
+     "id": <short hash of the pack bytes>, "ageDays": <number>, "lastUpdate": <text>,
+     "failed": <consecutive failed updates>, "override": <address host, when one was set>}
+
+The pack side is mod/v1/pack.meta.json.gz (gzip JSON like every file here), {"built", "id"}, written beside the pack by
+mod_pack.publish (id: the first 10 hex digits of the SHA-256 of pack.json.gz as stored).
+
+Classes (CLASSES): "current", "stale", "bad", "unknown", "override". "unchecked" counts runs that
+could be judged only against a pack we have no meta for; it is never reported as trouble.
+"""
+import gzip
+import json
+import re
+import time
+
+PACK_META_KEY = "mod/v1/pack.meta.json.gz"
+NOTE_PREFIX = "analytics/snapshots/"
+CLASSES = ("current", "stale", "bad", "unknown", "override", "unchecked")
+TROUBLE = ("stale", "bad", "override")
+MAX_AGE_S = 2 * 86400        # a pack older than this at the time the run ended is stale
+MAX_FUTURE_S = 86400         # a build time this far ahead is clock skew; beyond it, garbage
+TS_LIMIT = 4102444800        # 2100-01-01: anything later is not a time
+MAX_CASES_PER_UPLOAD = 10
+MAX_CASES_REPORTED = 20
+MAX_VERSIONS = 12
+MAX_ID = 32
+_VERSION = re.compile(r"[A-Za-z0-9._+-]{1,24}")
+_HOST = re.compile(r"[A-Za-z0-9._:-]{1,80}")
+_ID = re.compile(r"[A-Za-z0-9]{1,%d}" % MAX_ID)
+
+
+def _int(v) -> int | None:
+    """A whole number from an int or a float, never a bool."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, float) and v == v and abs(v) < TS_LIMIT * 2:
+        return int(v)
+    return v if isinstance(v, int) and abs(v) < TS_LIMIT * 2 else None
+
+
+def read_record(data: dict):
+    """(mod version, record) from a run's "slay_my_stats_mod", or None when the run has no such
+    object (a run the mod never watched: not counted). The record is None when the mod sent
+    none. Only the keys used are kept, each of the right type, or None."""
+    mod = data.get("slay_my_stats_mod") if isinstance(data, dict) else None
+    if not isinstance(mod, dict):
+        return None
+    version = mod.get("version")
+    version = version if isinstance(version, str) and _VERSION.fullmatch(version) else "?"
+    health = mod.get("health")
+    snap = health.get("snapshot") if isinstance(health, dict) else None
+    if not isinstance(snap, dict):
+        return version, None
+    ident = snap.get("id")
+    override = snap.get("override")
+    return version, {
+        "source": snap.get("source") if snap.get("source") in ("downloaded", "shipped", "none") else None,
+        "built": _int(snap.get("built")),
+        "id": ident if isinstance(ident, str) and _ID.fullmatch(ident) else None,
+        "override": (override if isinstance(override, str) and _HOST.fullmatch(override) else "?")
+        if override not in (None, "", False) else None,
+    }
+
+
+def classify(record: dict | None, ended: int, pack: dict | None) -> str:
+    """The class of one run. `ended` is when the run ended; `pack` the current {"built", "id"} or None."""
+    if record is None:
+        return "unknown"
+    if record["override"]:
+        return "override"
+    built = record["built"]
+    if built is None or built <= 0 or built >= TS_LIMIT:
+        return "bad"
+    if pack is None:
+        return "unchecked"
+    if record["id"] and record["id"] == pack["id"]:
+        return "current"
+    # Judged against the pack as it was when the run ended: a run uploaded late is not stale for
+    # using the pack that was current then, so the reference is the earlier of now and the end.
+    ref = min(pack["built"], ended)
+    if built > ref + MAX_FUTURE_S:
+        return "bad"
+    return "current" if built >= ref - MAX_AGE_S else "stale"
+
+
+def read_pack_meta(store) -> dict | None:
+    """The current pack's {"built": int, "id": str} from its meta file, or None."""
+    try:
+        got = store.get(PACK_META_KEY)
+        meta = json.loads(gzip.decompress(got[0])) if got else None
+    except (OSError, ValueError, EOFError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    built, ident = _int(meta.get("built")), meta.get("id")
+    if built is None or built <= 0 or not isinstance(ident, str):
+        return None
+    return {"built": built, "id": ident}
+
+
+def upload_note(runs, pack: dict | None, slug: str | None, now: float) -> dict | None:
+    """The private note for one upload, from [(ended, version, record)] of the runs it added,
+    or None when there are none. {"at", "slug", "versions": {version: {class: n}},
+    "cases": [{"class", "run"}]} with at most MAX_CASES_PER_UPLOAD cases."""
+    versions, cases = {}, []
+    for ended, version, record in runs:
+        c = classify(record, ended, pack)
+        if version not in versions and len(versions) >= MAX_VERSIONS:
+            version = "?"
+        counts = versions.setdefault(version, {})
+        counts[c] = counts.get(c, 0) + 1
+        if c in TROUBLE and len(cases) < MAX_CASES_PER_UPLOAD:
+            cases.append({"class": c, "run": ended})
+    if not versions:
+        return None
+    return {"at": int(now), "slug": slug, "versions": versions, "cases": cases}
+
+
+def put_note(store, upload_id: str, note: dict | None) -> None:
+    if note:
+        store.put(f"{NOTE_PREFIX}{upload_id}.json.gz", gzip.compress(json.dumps(note).encode(), mtime=0), {}, None)
+
+
+def report_data(store, now: float, window: float = 86400) -> dict | None:
+    """The last window's notes added up for the digest: {"versions": {version: {class: n}},
+    "trouble": {class: n}, "cases": [{"class", "slug", "run"}]} or None when no mod run was
+    checked. Reads only what the listing dates inside the window; unreadable notes are skipped."""
+    versions, trouble, cases = {}, {c: 0 for c in TROUBLE}, []
+    for key, modified in store.list_modified(NOTE_PREFIX):
+        if not now - window <= modified < now:
+            continue
+        try:
+            got = store.get(key)
+            note = json.loads(gzip.decompress(got[0])) if got else None
+        except (OSError, ValueError, EOFError):
+            continue
+        if not isinstance(note, dict) or not isinstance(note.get("versions"), dict):
+            continue
+        for version, counts in note["versions"].items():
+            if not isinstance(counts, dict) or not isinstance(version, str):
+                continue
+            for c, n in counts.items():
+                if c in CLASSES and isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                    into = versions.setdefault(version[:24], {})
+                    into[c] = into.get(c, 0) + n
+                    if c in trouble:
+                        trouble[c] += n
+        slug = note.get("slug") if isinstance(note.get("slug"), str) else "?"
+        for case in note.get("cases") if isinstance(note.get("cases"), list) else []:
+            if isinstance(case, dict) and case.get("class") in TROUBLE and _int(case.get("run")) is not None:
+                cases.append({"class": case["class"], "slug": slug[:60], "run": _int(case["run"])})
+    if not versions:
+        return None
+    return {"versions": versions, "trouble": trouble, "cases": cases[:MAX_CASES_REPORTED],
+            "casesTotal": len(cases)}
+
+
+def _version_key(v: str):
+    return [int(p) if p.isdigit() else 0 for p in re.split(r"[.+-]", v)]
+
+
+def alert_line(data: dict | None) -> str | None:
+    """The one line put at the top of the digest when any run is stale, bad or override."""
+    if not data or not any(data["trouble"].values()):
+        return None
+    parts = ", ".join(f"{n} {c}" for c, n in data["trouble"].items() if n)
+    return f"MOD SNAPSHOT MISMATCH: {parts} run(s) rated on a snapshot that is not the current one."
+
+
+def ordered_versions(data: dict) -> list[tuple[str, dict]]:
+    return sorted(data["versions"].items(), key=lambda kv: _version_key(kv[0]), reverse=True)
+
+
+def section(data: dict | None, domain: str) -> tuple[str, str] | None:
+    """(headline, text) for the plain-text digest, or None when nothing was checked."""
+    if not data:
+        return None
+    lines = []
+    for version, counts in ordered_versions(data):
+        lines.append(f"mod {version}: " + ", ".join(f"{counts[c]} {c}" for c in CLASSES if counts.get(c)))
+    if data["cases"]:
+        lines.append("")
+        for case in data["cases"]:
+            lines.append(f"{case['class']}: https://{domain}/u/{case['slug']} run {case['run']}")
+        more = data["casesTotal"] - len(data["cases"])
+        if more > 0:
+            lines.append(f"... and {more} more")
+    return "Mod snapshot check", "\n".join(lines)

@@ -176,9 +176,11 @@ class Publish(unittest.TestCase):
             benchmark.publish_mod_pack(store, BENCH, 100)
             benchmark.publish_mod_pack(store, BENCH, 200)  # the next day replaces the pack
         files = {k: gzip.decompress(v).decode() for k, v in store.objects.items() if k.startswith("mod/v1/")}
-        self.assertEqual(len(files), 3)  # pack, synergy, advice
+        self.assertEqual(len(files), 4)  # pack, its meta, synergy, advice
         pack = json.loads(files[mod_pack.PACK_KEY])
         self.assertEqual(pack["built"], 200)
+        meta = json.loads(files[mod_pack.META_KEY])  # what the ingest compares uploaded runs with
+        self.assertEqual(meta, {"built": 200, "id": hashlib.sha256(store.objects[mod_pack.PACK_KEY]).hexdigest()[:10]})
         self.assertIn(mod_pack.PREFIX + pack["synergy"], files)
         self.assertIn(mod_pack.PREFIX + pack["advice"], files)
         for text in files.values():
