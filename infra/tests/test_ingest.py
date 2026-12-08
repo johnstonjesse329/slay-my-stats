@@ -712,7 +712,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertNotIn("skip", got)
         self.assertNotIn("modTaken", got)
         self.assertEqual(self.helped("nope"), [])
-        self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 400)), 300)
+        self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 500)), 400)
         self.assertEqual(len(self.helped([{"kind": "card", "floor": 1, "options": [f"CARD.C{i}" for i in range(30)]}])[0]["options"]), 12)
 
     def test_help_survives_the_ingest_round_trip(self):
