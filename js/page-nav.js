@@ -8,11 +8,11 @@ let currentPage = "overview";
 // The URL hash names the tab, and on Run Detail the run as well:
 // #detail/<run ts>, so the address opens the same run for anyone. A multiplayer
 // run's party tab follows it: #detail/<ts>/<partner's slug, or "all">.
-// #partners/<slug> is the pair view with that partner (js/partners.js).
+// #partners/<a>+<b>+<c> is the team view with 1 to 3 other players (js/partners.js).
 function parsePageHash() {
   const [page, ts, view] = location.hash.replace("#", "").split("/");
   const runTs = page === "detail" && /^\d+$/.test(ts || "") ? +ts : null;
-  const other = page === "partners" && /^[a-z0-9]{1,32}(?:-[1-9][0-9]{0,5})?$/i.test(ts || "") ? ts.toLowerCase() : null;
+  const other = page === "partners" && /^[a-z0-9]{1,32}(?:-[1-9][0-9]{0,5})?(?:\+[a-z0-9]{1,32}(?:-[1-9][0-9]{0,5})?){0,2}$/i.test(ts || "") ? ts.toLowerCase() : null;
   return { page, runTs, other, view: runTs != null && /^[a-z0-9_-]+$/i.test(view || "") ? view : "" };
 }
 
