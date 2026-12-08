@@ -595,6 +595,8 @@ function cardSynergyRow(c, table) {
 }
 
 const MIN_LINK_SOURCES = 2;
+// Basic cards and Starter relics: what every run begins with.
+const isStarterItem = x => x.card ? cardInfo(x.id)?.rarity === "Basic" : relicInfo(x.id)?.rarity === "Starter";
 
 function deckLinks(deck, relics) {
   const table = DATA.synergy;
@@ -620,10 +622,12 @@ function deckLinks(deck, relics) {
       return { key, feeders, users: u.filter(y => feeders.some(x => x.id !== y.id)) };
     })
     // One source feeding a payoff is too thin to call a synergy (owner, 2026-12-02): needs 2,
-    // counting copies (two Survivors are two sources).
-    .filter(l => l.feeders.reduce((n, x) => n + (copies[x.id] || 1), 0) >= MIN_LINK_SOURCES && l.users.length &&
+    // counting copies (two Survivors are two sources). Starter items (Basic cards, Starter
+    // relics) every run begins with don't count toward the 2 (owner, 2026-12-07); they are
+    // still listed in a connection that qualifies without them.
+    .filter(l => l.feeders.filter(x => !isStarterItem(x)).reduce((n, x) => n + (copies[x.id] || 1), 0) >= MIN_LINK_SOURCES && l.users.length &&
     // Every deck starts with its starter cards, so a link between starters only says nothing.
-      [...l.feeders, ...l.users].some(x => cardInfo(x.id)?.rarity !== "Basic"))
+      [...l.feeders, ...l.users].some(x => !isStarterItem(x)))
     .sort((a, b) => (b.feeders.length + b.users.length) - (a.feeders.length + a.users.length));
 }
 
