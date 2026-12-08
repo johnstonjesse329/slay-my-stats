@@ -1029,5 +1029,108 @@ class Joining(unittest.TestCase):
                          ["ENCOUNTER.A", "ENCOUNTER.C"])
 
 
+def attempt(q0, f, enc="ENCOUNTER.X", number=1, finish=True, hp1=71):
+    """One attempt of a fight, as the mod logs it: `fight` renumbered to start at q0, on fight
+    index f. An unfinished one stops mid player-turn (what a quit leaves)."""
+    events = [{**e, "q": q0 + i, "f": f, "a": dict(e["a"])} for i, e in enumerate(fight(hp1=hp1))]
+    events[0]["a"]["enc"] = enc
+    if number != 1:
+        events[0]["a"]["attempt"] = number
+    return events if finish else events[:14]
+
+
+def restart(q, f, number, turn=1, hp=80):
+    return {"q": q, "f": f, "t": turn, "k": "restart",
+            "a": {"attempt": number, "next": number + 1, "turn": turn, "hp": hp, "ended": False,
+                  "abandoned": True}}
+
+
+class Restarts(unittest.TestCase):
+    """A fight the player quit and replayed: every attempt stays in derive()'s output, the
+    abandoned ones marked, and only eligible_fights() may reach anything public."""
+
+    def two_abandoned_then_finished(self):
+        return (attempt(0, 0, finish=False) + [restart(100, 0, 1, turn=1, hp=80)]
+                + attempt(101, 1, number=2, finish=False) + [restart(200, 1, 2, turn=1, hp=75)]
+                + attempt(201, 2, number=3))
+
+    def test_every_fight_carries_attempt_and_abandoned(self):
+        (f,) = dt.derive({"v": 3, "log": fight()})["fights"]
+        self.assertEqual((f["attempt"], f["abandoned"]), (1, False))
+
+    def test_restart_marks_the_open_fight_and_closes_it(self):
+        d = dt.derive({"v": 3, "log": self.two_abandoned_then_finished()})
+        self.assertEqual([(f["attempt"], f["abandoned"]) for f in d["fights"]],
+                         [(1, True), (2, True), (3, False)])
+        first = d["fights"][0]
+        self.assertEqual((first["left_turn"], first["left_hp"]), (1, 80))
+        self.assertEqual(dt.eligible_fights(d["fights"]), [d["fights"][2]])
+        self.assertEqual(d["restart_problems"], [])
+        self.assertEqual(dt.check(d), [])
+
+    def test_events_after_a_restart_never_attach_to_the_abandoned_fight(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + [ev(51, "hit", by="P", t="E0", total=99, blk=0, unb=99, ovk=0)]
+        (f,) = dt.derive({"v": 3, "log": log})["fights"]
+        self.assertTrue(f["abandoned"])
+        self.assertEqual(f["dmg"], 9)  # its own hit; not the 99 logged after the restart
+
+    def test_a_lost_restart_is_recovered_from_the_attempt_number(self):
+        log = attempt(0, 0, finish=False) + attempt(100, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertIsNone(d["fights"][0]["left_hp"])
+
+    def test_a_finished_fight_is_not_abandoned_by_a_later_higher_attempt_of_the_same_encounter(self):
+        log = attempt(0, 0) + attempt(100, 1, number=2)
+        self.assertEqual([f["abandoned"] for f in dt.derive({"v": 3, "log": log})["fights"]], [False, False])
+
+    def test_a_different_encounter_is_not_abandoned_by_a_higher_attempt(self):
+        log = attempt(0, 0, finish=False) + attempt(100, 1, enc="ENCOUNTER.Y", number=2)
+        self.assertEqual([f["abandoned"] for f in dt.derive({"v": 3, "log": log})["fights"]], [False, False])
+
+    def test_the_last_attempt_is_never_abandoned_for_being_unclosed(self):
+        for log in (attempt(0, 0, finish=False), attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(51, 1, number=2, finish=False)):
+            fights = dt.derive({"v": 3, "log": log})["fights"]
+            self.assertFalse(fights[-1]["abandoned"])
+
+    def test_the_last_attempt_ending_in_death_is_not_abandoned(self):
+        death = [ev(30, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(31, "hp", c="P", d=-80, hp=0),
+                 ev(32, "die", c="P", stop=False)]
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(51, 1, number=2, finish=False) + death
+        fights = dt.derive({"v": 3, "log": log})["fights"]
+        self.assertEqual([f["abandoned"] for f in fights], [True, False])
+
+    def test_restart_with_no_open_fight_is_ignored_and_reported(self):
+        d = dt.derive({"v": 3, "log": [restart(1, 0, 1)] + attempt(2, 1)})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False])
+        self.assertEqual(len(d["restart_problems"]), 1)
+        self.assertEqual(dt.check(d), d["restart_problems"])
+
+    def test_restart_with_no_retry_leaves_the_fight_abandoned_and_promotes_nothing(self):
+        log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y", finish=False) + [restart(150, 1, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True])
+        self.assertEqual([f["enc"] for f in dt.eligible_fights(d["fights"])], ["ENCOUNTER.X"])
+
+    def test_a_duplicate_restart_is_ignored_and_reported(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1), restart(51, 0, 1)] + attempt(52, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(len(d["restart_problems"]), 1)
+
+    def test_attempt_numbers_out_of_order_do_not_crash_and_keep_log_order(self):
+        log = (attempt(0, 0, number=3, finish=False) + attempt(100, 1, number=2, finish=False)
+               + attempt(200, 2, number=1, finish=False) + attempt(300, 3, number="two"))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["attempt"] for f in d["fights"]], [3, 2, 1, 1])
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, False, False, False])
+
+    def test_public_events_drop_abandoned_attempts_and_their_restart(self):
+        log = self.two_abandoned_then_finished()
+        kept = dt.public_events(log)
+        self.assertEqual(kept, attempt(201, 2, number=3))
+        self.assertNotIn("restart", {e["k"] for e in kept})
+
+
 if __name__ == "__main__":
     unittest.main()

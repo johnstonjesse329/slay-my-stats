@@ -197,5 +197,40 @@ class Build(unittest.TestCase):
             con.close()
 
 
+class AbandonedFights(unittest.TestCase):
+    """A fight the player quit and replayed stays in tel_* for study, but no aggregate counts it."""
+
+    def tables(self, with_columns):
+        import duckdb
+        con = duckdb.connect()
+        con.execute("CREATE TABLE tel_runs (run_key VARCHAR, character VARCHAR, tier VARCHAR, solo_multi VARCHAR, matched BOOLEAN)")
+        con.execute("INSERT INTO tel_runs VALUES ('r1', 'IRONCLAD', 'A0-7', 'solo', true)")
+        con.execute("CREATE TABLE tel_fights (run_key VARCHAR, fight_idx INTEGER"
+                    + (", attempt INTEGER, abandoned BOOLEAN)" if with_columns else ")"))
+        con.execute("INSERT INTO tel_fights VALUES " + ("('r1', 0, 1, true), ('r1', 1, 2, false)" if with_columns
+                                                        else "('r1', 0), ('r1', 1)"))
+        con.execute("CREATE TABLE tel_draws (run_key VARCHAR, fight_idx INTEGER, card VARCHAR, generated BOOLEAN, "
+                    "played BOOLEAN, played_in_fight BOOLEAN)")
+        # fight 0 is the abandoned attempt: drawn twice, never played; fight 1 is the replay: played once.
+        con.execute("INSERT INTO tel_draws VALUES ('r1', 0, 'A', false, false, false), ('r1', 0, 'A', false, false, false), "
+                    "('r1', 1, 'A', false, true, true)")
+        return con
+
+    def test_card_play_rate_counts_only_fights_that_were_not_abandoned(self):
+        con = self.tables(True)
+        self.assertTrue(run_db.prepare_telemetry(con))
+        self.assertEqual(con.execute("SELECT card, draws, share_same_turn, share_in_fight FROM tel_card_play_rate").fetchall(),
+                         [("A", 1, 1.0, 1.0)])
+        # the abandoned fight and its draws are still there for study
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_fights WHERE abandoned").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_draws").fetchone()[0], 3)
+
+    def test_a_telemetry_file_without_the_columns_gets_defaults_and_is_reported(self):
+        con = self.tables(False)
+        self.assertFalse(run_db.prepare_telemetry(con))
+        self.assertEqual(con.execute("SELECT attempt, abandoned FROM tel_fights").fetchall(), [(1, False), (1, False)])
+        self.assertIn("abandoned", run_db.TEL_ABANDONED_MISSING)
+
+
 if __name__ == "__main__":
     unittest.main()
