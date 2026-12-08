@@ -216,7 +216,6 @@ def party_numbers(events, costs):
     # A list so `add` can read it. Turn 0 is everything before the first turn0 event.
     turn = [0]
     in_turn = {}  # (from, to, turn) -> {"damage": n, "block": n}
-    debuffs_in_turn = {}  # (seat, turn) -> enemy debuffs that seat applied that turn
     given, cards_given = set(), [0] * size
     enemies = set()
     for event in events:
@@ -268,7 +267,6 @@ def party_numbers(events, costs):
                 if source is not None and ((amount > 0 and power in _DEBUFFS)
                                            or (amount < 0 and power in _SIGNED_DEBUFFS)):
                     debuffs[source] += 1
-                    debuffs_in_turn[source, turn[0]] = debuffs_in_turn.get((source, turn[0]), 0) + 1
                 if power == _DEBILITATE and isinstance(a.get("c"), str):
                     name = a["c"]
                     if not count(a.get("n")):
@@ -383,8 +381,6 @@ def party_numbers(events, costs):
         for key in ("damage", "block"):
             if spread.get(key, 0) > row[key]:  # the earliest turn keeps a tie
                 row[key], row[key + "Turn"] = spread[key], when
-    peak_debuffs = [max((n for (who, _), n in debuffs_in_turn.items() if who == i), default=0)
-                    for i in range(size)]
     return {
         "playBySlot": by_slot,
         "debuffsBySlot": debuffs,
@@ -397,7 +393,6 @@ def party_numbers(events, costs):
                             **best.get((source, target),
                                        dict(damage=0, block=0, damageTurn=0, blockTurn=0))}
                            for (source, target) in sorted(support)],
-        "debuffTurnPeak": peak_debuffs,
         # Cards a seat generated into or handed to any other seat, each card once.
         "cardsGivenBySlot": cards_given,
     }
