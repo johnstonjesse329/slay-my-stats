@@ -519,7 +519,7 @@ function renderDetailRunList(pageStep = 0) {
     ${sortHead("floor", "Floor")}
     ${sortHead("read", "+/–", `${keepTipBars("ahead", 4, "Hype")} Hype, ${keepTipBars("meeting", 4, "Mid")} Mid or ${keepTipBars("behind", 4, "Rough")} Rough against the average win on this run's fights.\n${keepTipBars("op", 4, "OP")} OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own.`)}
     ${sortHead("date", "Date")}
-  </div>` + runs.slice(firstIndex, firstIndex + DETAIL_RUNS_PER_PAGE).map(run => {
+  </div><div class="detail-run-rows" role="listbox" aria-label="Runs">` + runs.slice(firstIndex, firstIndex + DETAIL_RUNS_PER_PAGE).map(run => {
     const won    = run.won;
     const active = run.ts === detailSelectedTs;
     // A multiplayer run names its party's characters, so show their heads; a solo run is one head.
@@ -527,7 +527,7 @@ function renderDetailRunList(pageStep = 0) {
     const named = coopParty(run);
     const partyLabel = run.mp ? (party.length ? `Party: ${(named || party.map(char => ({ char }))).map(p => (p.label || fmtCharName(p.char)) + (p.name ? ` (${p.name})` : "")).join(", ")}` : "Multiplayer") : `Solo: ${fmtCharName(run.char)}`;
     const partyHtml = party.length ? party.slice(0, 4).map(c => charIconHtml(c)).join("") : (run.mp ? "Multi" : "Solo");
-    return `<div class="detail-run-item${active ? " active" : ""}" data-ts="${run.ts}" tabindex="0">
+    return `<div class="detail-run-item${active ? " active" : ""}" data-ts="${run.ts}" role="option" aria-selected="${active}" tabindex="${active ? 0 : -1}">
       <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}</span>
       <span class="detail-run-asc" style="color:var(--text-dim)">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>
       <span class="detail-run-players" title="${escapeHtml(partyLabel)}" aria-label="${escapeHtml(partyLabel)}">${partyHtml}</span>
@@ -536,7 +536,7 @@ function renderDetailRunList(pageStep = 0) {
       <span class="detail-run-read">${runReadingHtml(run, { short: true })}</span>
       <span class="detail-run-date" style="color:var(--text-dim)">${runDateCellHtml(run, fmtDate)}</span>
     </div>`;
-  }).join("");
+  }).join("") + `</div>`;
 
   container.querySelectorAll(".detail-run-sort").forEach(el => {
     el.addEventListener("click", () => {
@@ -555,10 +555,25 @@ function renderDetailRunList(pageStep = 0) {
       document.getElementById("detail-jump-notice").hidden = true;
       detailSelectedTs = ts;
       syncRunHash();
-      container.querySelectorAll(".detail-run-item").forEach(r => r.classList.toggle("active", +r.dataset.ts === ts));
+      container.querySelectorAll(".detail-run-item").forEach(r => {
+        const on = +r.dataset.ts === ts;
+        r.classList.toggle("active", on);
+        r.setAttribute("aria-selected", String(on));
+        r.tabIndex = on ? 0 : -1;
+      });
       renderDetailRun(run);
     });
     bindEnterSpace(el);
+    // One Tab stop for the list: arrows move between rows (the open run is the stop), Enter or Space opens.
+    el.addEventListener("keydown", e => {
+      const rows = [...container.querySelectorAll(".detail-run-item")];
+      const i = rows.indexOf(el);
+      const to = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : null;
+      if (to === null || !rows[to]) return;
+      e.preventDefault();
+      rows.forEach(r => { r.tabIndex = r === rows[to] ? 0 : -1; });
+      rows[to].focus();
+    });
   });
 
   if (pageStep) {
@@ -810,7 +825,7 @@ function showRunCopy(run, owner, note = "", players = null) {
     { label: "Relics", value: finalRelics.length,  title: relicsTitle },
   ];
   const headlineHtml = headlineStats.map(i =>
-    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
+    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}" tabindex="0"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
   ).join("");
 
   // Three groups, each wrapping as a unit: what you bought, what you removed,
@@ -845,7 +860,7 @@ function showRunCopy(run, owner, note = "", players = null) {
 
   // Same number-over-label pairing as the headline row above, a size down.
   const statHtml = items => items.map(i =>
-    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
+    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}" tabindex="0"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
   ).join("");
 
   // Same rich hover tooltip (portrait, rarity, description) as the Relics
