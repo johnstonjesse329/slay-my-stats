@@ -57,7 +57,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-extras: "Show all N fights" is approved for the Most lethal fights button.
 
-## Loop rules
+- 2026-12-08, partners-extras (Requester): "Not counted: N fights where the result isn't recorded." is approved copy: a line under the table, shown only when some fights' results can't be told from the runs. (Sol r2-3.)
 1. **Caps.**
    - Terra gets 2 rounds on a plan. Sol and Opus get 3 rounds on code.
    - The cap is an escalation point: a reviewer still verifies the requester's fixes, and the owner decides any gating finding left open.
