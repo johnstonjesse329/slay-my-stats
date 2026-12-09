@@ -28,6 +28,7 @@ from aws_cdk import (
     aws_sns_subscriptions as subscriptions,
     aws_ssm as ssm,
 )
+import contextlib
 import json
 import shutil
 import subprocess
@@ -163,10 +164,12 @@ def pick_layer_key() -> str:
 
 
 def _tree_digest(root: Path) -> str:
-    """sha256 over sorted relative paths and file bytes of a finished tree (MANIFEST.json excluded)."""
+    """sha256 over sorted relative paths and file bytes of a finished tree. Only the root MANIFEST.json
+    is left out; a file of that name deeper in the tree is shipped, so it counts."""
     import hashlib
     h = hashlib.sha256()
-    for f in sorted(p for p in root.rglob("*") if p.is_file() and p.name != "MANIFEST.json"):
+    skip = root / "MANIFEST.json"
+    for f in sorted(p for p in root.rglob("*") if p.is_file() and p != skip):
         h.update(f.relative_to(root).as_posix().encode() + b"\0")
         with open(f, "rb") as fh:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
@@ -176,13 +179,44 @@ def _tree_digest(root: Path) -> str:
 
 
 def _cache_entry_ok(entry: Path, key: str) -> bool:
+    """True only for a complete entry; anything unreadable or malformed counts as corrupt."""
     try:
         manifest = json.loads((entry / "MANIFEST.json").read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or manifest.get("key") != key:
+            return False
+        if not isinstance(manifest.get("digest"), str) or not (entry / "python").is_dir():
+            return False
+        return manifest["digest"] == _tree_digest(entry)
     except (OSError, ValueError):
         return False
-    if manifest.get("key") != key or not (entry / "python").is_dir():
-        return False
-    return manifest.get("digest") == _tree_digest(entry)
+
+
+@contextlib.contextmanager
+def _key_lock(lock: Path, timeout: float = 1200.0, stale: float = 1800.0):
+    """An exclusive lock file (O_CREAT|O_EXCL) held across verify, evict, build, publish and copy for
+    one cache key. A lock older than `stale` seconds is taken to be a dead holder's and removed."""
+    import os
+    import time
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > stale:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"pick layer cache lock {lock.name} not released in {timeout:.0f}s")
+            time.sleep(0.5)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
 
 
 def _install_pick_layer(output_dir: Path) -> None:
@@ -209,7 +243,9 @@ def _install_pick_layer(output_dir: Path) -> None:
 
 def build_pick_layer(output_dir: str) -> None:
     """The pick layer into output_dir, from the persistent cache (SMS_PICK_LAYER_CACHE) when it holds
-    a verified entry for the current key, else built (and cached when the env var is set)."""
+    a verified entry for the current key, else built (and cached when the env var is set).
+    Everything for one key runs under its lock file, so a verifier never evicts an entry another
+    process just published or is copying."""
     import os
     import tempfile
     cache_root = os.environ.get("SMS_PICK_LAYER_CACHE")
@@ -220,32 +256,33 @@ def build_pick_layer(output_dir: str) -> None:
     cache.mkdir(parents=True, exist_ok=True)
     key = pick_layer_key()
     dest = cache / key
-    if dest.exists():
-        if _cache_entry_ok(dest, key):
-            print(f"pick layer: cache hit {key[:12]}", flush=True)
-            shutil.copytree(dest / "python", Path(output_dir) / "python", dirs_exist_ok=True)
-            return
-        print(f"pick layer: cache entry {key[:12]} failed verification; rebuilding", flush=True)
-        shutil.rmtree(dest, ignore_errors=True)
-    print(f"pick layer: cache miss {key[:12]}; building", flush=True)
-    tmp = Path(tempfile.mkdtemp(prefix="build-", dir=cache))
-    try:
-        _install_pick_layer(tmp)
-        manifest = {"key": key, "versions": PICK_LAYER_REQUIREMENTS,
-                    "buildVersion": PICK_LAYER_BUILD_VERSION, "digest": _tree_digest(tmp)}
-        (tmp / "MANIFEST.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    with _key_lock(cache / f"{key}.lock"):
+        if dest.exists():
+            if _cache_entry_ok(dest, key):
+                print(f"pick layer: cache hit {key[:12]}", flush=True)
+                shutil.copytree(dest / "python", Path(output_dir) / "python", dirs_exist_ok=True)
+                return
+            print(f"pick layer: cache entry {key[:12]} failed verification; rebuilding", flush=True)
+            shutil.rmtree(dest, ignore_errors=True)
+        print(f"pick layer: cache miss {key[:12]}; building", flush=True)
+        tmp = Path(tempfile.mkdtemp(prefix="build-", dir=cache))
         try:
-            os.rename(tmp, dest)  # onto an absent destination only
-            tmp = None
-        except OSError:
-            if not (dest.exists() and _cache_entry_ok(dest, key)):
-                raise
-            print("pick layer: another build published first; using it", flush=True)
-        src = dest if tmp is None or dest.exists() else tmp
-        shutil.copytree(src / "python", Path(output_dir) / "python", dirs_exist_ok=True)
-    finally:
-        if tmp is not None:
-            shutil.rmtree(tmp, ignore_errors=True)
+            _install_pick_layer(tmp)
+            manifest = {"key": key, "versions": PICK_LAYER_REQUIREMENTS,
+                        "buildVersion": PICK_LAYER_BUILD_VERSION, "digest": _tree_digest(tmp)}
+            (tmp / "MANIFEST.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+            try:
+                os.rename(tmp, dest)  # onto an absent destination only
+                tmp = None
+            except OSError:
+                # a writer that bypassed the lock got there first
+                if not (dest.exists() and _cache_entry_ok(dest, key)):
+                    raise
+                print("pick layer: another build published first; using it", flush=True)
+            shutil.copytree(dest / "python", Path(output_dir) / "python", dirs_exist_ok=True)
+        finally:
+            if tmp is not None:
+                shutil.rmtree(tmp, ignore_errors=True)
 
 
 @jsii.implements(ILocalBundling)

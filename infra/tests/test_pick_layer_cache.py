@@ -116,6 +116,52 @@ class PickLayerCacheTest(unittest.TestCase):
         self.assertFalse((out2 / "python" / "sklearn").exists())
         self.assertEqual([p.name for p in self.cache.iterdir()], [entry.name])  # our temp dir is gone
 
+    def test_nested_manifest_file_is_part_of_the_digest(self):
+        self.build()
+        entry = self.cache / stack.pick_layer_key()
+        nested = entry / "python" / "MANIFEST.json"
+        nested.write_text("one")
+        self.assertFalse(stack._cache_entry_ok(entry, stack.pick_layer_key()))  # added after the digest
+        out2 = self.root / "out2"
+        out2.mkdir()
+        run = self.build(out2)
+        self.assertEqual(run.call_count, 1)
+        self.assertFalse((out2 / "python" / "MANIFEST.json").exists())
+
+    def test_malformed_manifest_is_rebuilt(self):
+        self.build()
+        entry = self.cache / stack.pick_layer_key()
+        for bad in ("[]", "null", '{"key": 1}', "{", '{"key": "%s"}' % stack.pick_layer_key()):
+            (entry / "MANIFEST.json").write_text(bad)
+            self.assertFalse(stack._cache_entry_ok(entry, stack.pick_layer_key()), bad)
+        (entry / "MANIFEST.json").write_text("[]")
+        out2 = self.root / "out2"
+        out2.mkdir()
+        run = self.build(out2)
+        self.assertEqual(run.call_count, 1)
+        self.assertTrue(stack._cache_entry_ok(entry, stack.pick_layer_key()))
+
+    def test_lock_serializes_and_is_released(self):
+        lock = self.cache / f"{stack.pick_layer_key()}.lock"
+        self.cache.mkdir()
+        with stack._key_lock(lock):
+            self.assertTrue(lock.exists())
+            with self.assertRaises(TimeoutError):
+                with stack._key_lock(lock, timeout=0.6):
+                    pass
+        self.assertFalse(lock.exists())
+        self.build()
+        self.assertFalse(lock.exists())
+
+    def test_stale_lock_is_taken_over(self):
+        lock = self.cache / f"{stack.pick_layer_key()}.lock"
+        self.cache.mkdir()
+        lock.write_text("")
+        old = lock.stat().st_mtime - 4000
+        os.utime(lock, (old, old))
+        run = self.build()
+        self.assertEqual(run.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
