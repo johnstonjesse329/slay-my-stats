@@ -3,6 +3,12 @@
 // -------------------------------------------------------------------------
 
 function updateAll() {
+  try { updateAllSections(); }
+  // The profile page holds the Overview's loaded heights until this has drawn it (site/boot.js).
+  finally { document.documentElement.classList.remove("profile-loading", "profile-elsewhere"); }
+}
+
+function updateAllSections() {
   const filteredRuns = overviewRuns();
   const counts = new Map(ALL_MODES.map(mode => [mode, 0]));
   DATA.runsData.forEach(run => counts.set(runModeOf(run), (counts.get(runModeOf(run)) || 0) + 1));
