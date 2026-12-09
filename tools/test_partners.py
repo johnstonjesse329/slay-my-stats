@@ -456,8 +456,21 @@ class Extras(unittest.TestCase):
     def test_abandoned_is_not_charged(self):
         r = duo(wipe(), end_block=end("BOSS.ONE", abandoned=True))
         self.assertEqual(r["bosses"], {"rows": [], "unknown": 0})  # abandoned there: left out of the table
-        row = [x for x in r["lethal"] if x["enc"] == "BOSS.ONE"][0]
-        self.assertEqual((row["ended"], row["unknown"], row["rate"]), (0, 0, 0))
+        self.assertEqual([x["enc"] for x in r["lethal"]], ["ENC.A"])  # the visit abandoned there is left out of both tables
+
+    def test_the_same_encounter_fought_twice_charges_only_the_occurrence_the_run_ended_in(self):
+        tl = [node(1, 0, "monster", "ENC.A", 9), node(1, 1, "monster", "ENC.A", 0)]  # won first, died second
+        e = end("ENC.A", room_type="monster", enc="ENC.A")
+        r = duo(tl, end_block=e, bob_end=e)
+        self.assertEqual([(x["enc"], x["fought"], x["ended"], x["unknown"], x["rate"]) for x in r["lethal"]], [("ENC.A", 2, 1, 0, 0.5)])
+        self.assertEqual((r["combatConflict"], r["disagree"]), ([False], [False]))
+
+    def test_an_elite_beaten_early_and_fatal_later_with_agreeing_copies(self):
+        tl = [node(1, 6, "elite", "ENC.EEL", 40), node(1, 10, "monster", "ENC.A", 30), node(1, 14, "elite", "ENC.EEL", 0)]
+        e = end("ENC.EEL", room_type="elite", enc="ENC.EEL")
+        r = duo(tl, end_block=e, bob_end=e)
+        self.assertEqual((r["combatConflict"], r["disagree"]), ([False], [False]))
+        self.assertEqual([(x["enc"], x["fought"], x["ended"], x["unknown"], x["rate"]) for x in r["lethal"] if x["enc"] == "ENC.EEL"], [("ENC.EEL", 2, 1, 0, 0.5)])
 
     def test_a_death_outside_combat_is_not_charged_to_the_last_fight(self):
         tl = [node(1, 0, "monster", "ENC.A", 40), node(1, 1, "unknown", "EVENT.X", 0)]
@@ -496,7 +509,7 @@ class Extras(unittest.TestCase):
     def test_conflicting_copies_are_unknown_and_listed(self):
         # the owner's copy shows the run going on past the boss; bob's end block says it ended there
         owner = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
-        r = duo(owner, owner, end_block=end("BOSS.ONE"))
+        r = duo(owner, [owner[0]], bob_end=end("BOSS.ONE"))  # bob's own timeline stops at the boss
         self.assertEqual(r["combatConflict"], [True])
         self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
         # copies naming different bosses at one floor: the run is out of the table and listed
@@ -508,7 +521,7 @@ class Extras(unittest.TestCase):
     def test_conflicting_end_blocks_never_give_a_confirmed_win(self):
         # the owner's copy shows the run going on past the boss and its end names a later room; bob's copy says it ended at the boss
         tl = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
-        r = duo(tl, end_block=end("REST", room_type="rest_site"), bob_end=end("BOSS.ONE"))
+        r = duo(tl, [tl[0]], end_block=end("REST", room_type="rest_site"), bob_end=end("BOSS.ONE"))
         self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
         self.assertEqual(r["combatConflict"], [True])
         # the same progress with agreeing end blocks naming a later room is a plain win
