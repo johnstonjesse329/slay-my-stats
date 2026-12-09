@@ -44,6 +44,13 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-extras: the owner pre-approves a gamma deploy once it is aligned (Terra design review plus both reviewer sign-offs) and implemented. Owner: "Build to gamma for my review once aligned and implemented". Prod still needs the owner's OK.
 
+- 2026-12-08, partners-extras and partners-look, the owner said "Yes" to:
+  - Captions: "Runs with two or more of these players together." (Groups) and "Everyone you've played with." (Partners).
+  - The ascension range ("A3 to A10").
+  - **Final bosses** (Boss · Fought · Won · Win rate).
+  - **Most lethal fights**, with the line "Fights that ended the group's runs." (Fight · Fought · Ended the run · Not known · Rate).
+  - Save: the group won the fight and this player was the only one standing after everyone else went down in that same fight (applies to partners-mpstats).
+
 ## Changes
 
 ### partners-teams: Partners page, teams of 2 to 4 players

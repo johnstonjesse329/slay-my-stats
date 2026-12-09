@@ -1,0 +1,3 @@
+VERDICT: don't sign off
+
+- **Should fix: null ascensions still enter numeric UI buckets.** [js/data.js:35](<E:/GitHub repos/smst-wt-groups/js/data.js:35>) can put `null` in `DATA.ascensions`; [js/update.js:67](<E:/GitHub repos/smst-wt-groups/js/update.js:67>) then treats it as A0 through JavaScript coercion, and [js/page-nav.js:376](<E:/GitHub repos/smst-wt-groups/js/page-nav.js:376>) renders an `Anull` checkbox. **Fix:** exclude unknowns from numeric ascension choices and buckets, define whether they remain visible under “All,” and test the controls and aggregates with both known and missing ascensions.
