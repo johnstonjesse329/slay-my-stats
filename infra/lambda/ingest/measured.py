@@ -121,7 +121,8 @@ def floor_numbers(fight, costs):
 
 
 def party_fights(events):
-    """Yield the same attempts, in the same order, as derive()."""
+    """Yield the same attempts, in the same order, as derive() (abandoned ones included:
+    callers zip it with derive()'s full fights list and drop abandoned fights afterwards)."""
     fight = None
     for event in sorted(events, key=lambda event: event.get("q", 0)):
         if event.get("k") == "fight0":
@@ -468,7 +469,9 @@ def measured(log, timeline, *, run=None) -> list[dict]:
             if run is not None and fight["turns"]:
                 fight["resources"] = resource_numbers(events, run, len(fight["turns"]), energy_recorded)
     rows = []
-    for fight, node in align(derived["fights"], timeline or []):
+    # An attempt the player quit and replayed is never public, and goes before alignment so
+    # it cannot take the floor the finished attempt belongs to.
+    for fight, node in align(dt.eligible_fights(derived["fights"]), timeline or []):
         if not fight["turns"]:
             continue
         row = {"floor": node["floor"] + 1}

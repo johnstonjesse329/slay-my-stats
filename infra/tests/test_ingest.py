@@ -2489,6 +2489,13 @@ class EventLogTests(Uploads, unittest.TestCase):
         self.assertEqual(len(cleaned["log"]), handler.TELEMETRY_MAX_EVENTS)
         self.assertTrue(cleaned["truncated"])
 
+    def test_an_attempt_closed_by_a_restart_event_is_kept_in_the_private_copy(self):
+        events = [{"k": "fight0", "a": {"enc": "ENCOUNTER.A"}}, {"k": "hp", "a": {"d": -3}},
+                  {"k": "restart", "a": {"attempt": 1, "next": 2, "turn": 2, "hp": 40, "ended": False, "abandoned": True}},
+                  {"k": "fight0", "a": {"enc": "ENCOUNTER.A", "attempt": 2}}, {"k": "fight1", "a": {}}]
+        cleaned = handler.clean_event_log({"v": 3, "log": events})
+        self.assertEqual([e["k"] for e in cleaned["log"]], ["fight0", "hp", "restart", "fight0", "fight1"])
+
     def test_a_fight_quit_partway_and_started_again_is_dropped(self):
         def fight(enc, *, ended):
             return ([("fight0", {"enc": enc}), ("hp", {"d": -3})]
