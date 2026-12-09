@@ -2579,10 +2579,18 @@ def remove_runs(store, slug: str, ts_list, dry_run: bool = False) -> dict:
 _presign_client = None  # built on first use, reused by warm Lambdas
 
 
+def s3_client_config():
+    """Adaptive retries, up to 8 attempts in all: S3 answers an occasional InternalError or SlowDown
+    (a rebuild writes thousands of objects), and backing off is the cure. There is no retry loop of
+    our own around a write; S3Store.put settles what a retried conditional write means."""
+    from botocore.config import Config
+    return Config(retries={"mode": "adaptive", "total_max_attempts": 8})
+
+
 class S3Store:
     def __init__(self, bucket: str):
         import boto3  # only on Lambda; the dev server uses a local store
-        self._s3 = boto3.client("s3")
+        self._s3 = boto3.client("s3", config=s3_client_config())
         self._bucket = bucket
 
     def get(self, key):
@@ -2615,6 +2623,13 @@ class S3Store:
             )
         except self._s3.exceptions.ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("PreconditionFailed", "ConditionalRequestConflict"):
+                # botocore retries a failed write itself. If an earlier attempt landed but its answer
+                # was lost, the retry meets our own write and is refused. Read the object back: if it
+                # is exactly what we wrote, that is success; anything else is a real conflict.
+                if e.response.get("ResponseMetadata", {}).get("RetryAttempts", 0) > 0:
+                    held = self.get(key)
+                    if held is not None and held[0] == data:
+                        return
                 raise StoreConflict() from e
             raise
 
