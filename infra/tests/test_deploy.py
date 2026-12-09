@@ -269,14 +269,14 @@ class ProfileRebuildGuard(unittest.TestCase):
                                                         Body=json.dumps(self.inputs).encode(), ContentType="application/json",
                                                         IfMatch='"old"')
 
-    def test_a_changed_log_reading_rebuilds_and_re_reads_every_stored_log_before_recording(self):
+    def test_a_changed_log_reading_alone_re_reads_stored_logs_without_a_raw_reparse(self):
         self.marker({**self.inputs, "derivation": 2})
         deploy.rebuild_held_runs("prod")
         args = [call.args[0] for call in deploy.run.call_args_list]
         self.assertEqual([(Path(arg[1]).name, arg[2]) for arg in args],
-                         [("rebuild_profiles.py", "--all"), ("rebuild_profiles.py", "--measured"),
-                          ("rebuild_stats.py", "--bucket")])
-        self.assertIn("--all", args[1])
+                         [("rebuild_profiles.py", "--measured"), ("rebuild_stats.py", "--bucket")])
+        self.assertIn("--all", args[0])
+        self.assertNotIn("--strict", args[0])
         self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
         self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                 Body=json.dumps(self.inputs).encode(), ContentType="application/json",
@@ -286,7 +286,13 @@ class ProfileRebuildGuard(unittest.TestCase):
         old = {k: v for k, v in self.inputs.items() if k != "derivation"}
         self.marker(old)
         deploy.rebuild_held_runs("gamma")
-        self.assertEqual(deploy.run.call_count, 3)
+        self.assertEqual(deploy.run.call_count, 2)
+
+    def test_a_log_reading_with_another_changed_input_does_both_passes(self):
+        self.marker({**self.inputs, "derivation": 2, "parser_version": 6})
+        deploy.rebuild_held_runs("gamma")
+        self.assertEqual([Path(c.args[0][1]).name + c.args[0][2] for c in deploy.run.call_args_list],
+                         ["rebuild_profiles.py--all", "rebuild_profiles.py--measured", "rebuild_stats.py--bucket"])
 
     def test_the_other_inputs_do_not_pay_for_the_log_pass(self):
         self.marker({**self.inputs, "parser_version": 6})
@@ -295,7 +301,7 @@ class ProfileRebuildGuard(unittest.TestCase):
 
     def test_a_failed_log_pass_saves_no_marker(self):
         self.marker({**self.inputs, "derivation": 2})
-        deploy.run.side_effect = [None, deploy.DeployError("log pass failed"), None]
+        deploy.run.side_effect = [deploy.DeployError("log pass failed"), None]
         deploy.rebuild_held_runs("gamma")
         self.s3.put_object.assert_not_called()
 

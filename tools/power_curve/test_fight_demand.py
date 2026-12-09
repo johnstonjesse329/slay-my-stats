@@ -427,6 +427,18 @@ class Deadly(unittest.TestCase):
         self.assertEqual([f["attempt"] for f in public[("sid", 1)]["abandoned"]], [1])
         self.assertEqual([f["abandoned"] for f in private[("sid", 1)]["fights"]], [True, False])
 
+    def test_an_unmarked_unfinished_attempt_is_not_eligible_in_the_loader_either(self):
+        import test_derive_telemetry as t
+        log = t.attempt(0, 0, finish=False) + t.attempt(100, 1)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sid" / "1.json.gz"
+            path.parent.mkdir()
+            with gzip.open(path, "wt", encoding="utf-8") as fh:
+                json.dump({"v": 3, "log": log}, fh)
+            with mock.patch.object(tr, "TELEMETRY", Path(folder)):
+                public, _ = tr.load_logs({})
+        self.assertEqual(len(public[("sid", 1)]["fights"]), 1)
+
 
 DEMAND = {
     "ENCOUNTER.X": {"pool": [100, 120], "tiers": every_tier({"turns": 3, "n": 9})},

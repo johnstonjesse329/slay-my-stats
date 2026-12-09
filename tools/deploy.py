@@ -746,12 +746,17 @@ def rebuild_held_runs(stage: str) -> None:
             TIMINGS.skipped("rebuild_stats", "inputs unchanged")
             return
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
-        with TIMINGS.step("rebuild_profiles", warn_on=carried):
-            run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
+        if changed_keys != ["derivation"]:
+            with TIMINGS.step("rebuild_profiles", warn_on=carried):
+                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
+        else:
+            TIMINGS.skipped("rebuild_profiles", "log reading changed only")
         if "derivation" in changed_keys:
-            # The rebuild above only re-parses runs that have a raw copy; every run with a stored
-            # log (those without a raw copy too) gets its numbers and records read again, and a
-            # run the corrected reading finds nothing for loses what an older reading wrote.
+            # A change to the log reading needs no re-parse (a raw reparse could also write over a
+            # month an upload is writing): every run with a stored log, those without a raw copy
+            # too, gets its numbers and records read again, and a run the corrected reading finds
+            # nothing for loses what an older reading wrote. A run that could not be read, or a
+            # month that kept losing to uploads, fails the step, so the marker below is not moved.
             with TIMINGS.step("rebuild_measured", warn_on=carried):
                 run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--bucket", bucket],
                     stream=True)

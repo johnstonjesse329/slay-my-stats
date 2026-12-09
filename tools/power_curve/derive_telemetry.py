@@ -241,17 +241,19 @@ def eligible_fights(fights):
 
 def drop_unfinished(events):
     """The events (sorted by `q`) without fights that were quit partway and started again by a mod
-    that did not mark them: each runs from its `fight0` up to the next `fight0`, and goes when
-    no `fight1` and no `restart` naming it came between. This is what the ingest cleaner used to
-    cut from the stored log; the stored log now keeps them for private study, and every public
-    reader applies the same cut here, with the same boundaries."""
+    that left no trace of it: each runs from its `fight0` up to the next `fight0`, and goes when
+    no `fight1` came between and attempt_marks() has nothing on it. That is read off the whole
+    ordered log, so a marker that turns up late, or a retry that says it is attempt n + 1, keeps
+    the fight for attempt_marks() to withhold (and number) with the rest, instead of this cut
+    removing it first and leaving the evidence pointing at an innocent fight. This is what the
+    ingest cleaner used to cut from the stored log; the stored log now keeps them for private
+    study, and every public reader applies the same cut here, with the same boundaries."""
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
+    marks, _ = attempt_marks(events)
     starts = [i for i, e in enumerate(events) if e.get("k") == "fight0"]
     kept, at = [], 0
-    for start, end in zip(starts, starts[1:]):
-        fid = events[start].get("f")
-        if not any(e.get("k") == "fight1" or (e.get("k") == "restart" and e.get("f") == fid)
-                   for e in events[start:end]):
+    for ordinal, (start, end) in enumerate(zip(starts, starts[1:])):
+        if ordinal not in marks and not any(e.get("k") == "fight1" for e in events[start:end]):
             kept.extend(events[at:start])
             at = end
     kept.extend(events[at:])
@@ -368,9 +370,9 @@ def derive(log, moves=None):
         if kind == "restart":
             # The player quit this attempt and replayed it: it stays, but nothing that
             # follows belongs to it. Only the marker that names this fight closes it.
-            unreceived = None
             mark = marks.get(len(fights) - 1)
             if fight is not None and not fight["abandoned"] and mark is not None and mark["closed_by"] == id(e):
+                unreceived = None  # only the marker that closes this fight ends its pending hit
                 fight["abandoned"] = True
                 fight["left_turn"], fight["left_hp"] = mark["turn"], mark["hp"]
                 close_turn()

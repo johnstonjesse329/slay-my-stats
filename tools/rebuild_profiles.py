@@ -98,8 +98,10 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
     showcase and the OP runs file from raw uploads (its cache is keyed on the reading's
     source, benchmark._code_version), so nothing is written for them here. Returns
     {"runs": with a log, "added": runs whose numbers or records changed, "unreadable":
-    logs with nothing to read, "cleared": runs that had numbers or records and now have none}."""
-    summary = {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0}
+    logs with nothing to read, "cleared": runs that had numbers or records and now have none,
+    "errors": runs whose log raised while being read (left as they were, never cleared),
+    "exhausted": months whose every write try lost to an upload (left as they were)}."""
+    summary = {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0}
     got = store.get(handler.blob_key(slug))
     doc = handler._unpack(got[0]) if got else None
     if not doc or doc.get("v", 1) < 2:
@@ -122,8 +124,12 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                 if not isinstance(cleaned, dict) or cleaned.get("v") != 3:
                     continue
                 summary["runs"] += 1
-                rows = handler._measured_rows(cleaned, r)
-                found = handler._slot_records(cleaned, r.get("partySlot") or 0)
+                try:
+                    rows = handler._measured_rows(cleaned, r, strict=True)
+                    found = handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True)
+                except Exception:  # noqa: BLE001 -- a log that could not be read must not clear what the run published
+                    summary["errors"] += 1
+                    continue
                 if not rows:
                     summary["unreadable"] += 1
                 if not redo and not rows:
@@ -150,6 +156,8 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
             except handler.StoreConflict:  # an upload wrote this month first: read it again
                 summary.update(runs=0, added=0, unreadable=0, cleared=0)
                 continue
+        else:
+            summary["exhausted"] += 1  # every try lost to an upload: this month was not updated
     return summary
 
 
@@ -218,7 +226,7 @@ def main():
             steam_id, slug = item
             return slug, rederive_measured(store, steam_id, slug, dry_run, redo=True)
 
-        total = 0
+        total = problems = 0
         print(f"{len(plan)} profile(s) with a log, {workers} at a time.", flush=True)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for slug, s in pool.map(one, plan):
@@ -231,7 +239,13 @@ def main():
                         line += f", {s['cleared']} {'would be ' if dry_run else ''}left with none"
                     print(line, flush=True)
                 total += s["added"]
+                if s["errors"] or s["exhausted"]:
+                    problems += s["errors"] + s["exhausted"]
+                    print(f"  {slug}: {s['errors']} run(s) could not be read and {s['exhausted']} month(s) "
+                          f"lost every write to an upload; left as they were", flush=True)
         print(f"{total} run(s) {'would be ' if dry_run else ''}updated.")
+        if problems:
+            sys.exit(f"{problems} run(s) or month(s) were not re-read; run this again.")
         return
 
     def rebuild(steam_id):

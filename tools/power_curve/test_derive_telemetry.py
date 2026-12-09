@@ -1207,6 +1207,34 @@ class Restarts(unittest.TestCase):
         self.assertEqual((both["taken"], both["overkill"] if "overkill" in both else None),
                          (alone["taken"], alone["overkill"] if "overkill" in alone else None))
 
+    def test_a_missing_marker_keeps_the_fight_before_the_retried_one(self):
+        # a finished fight, then an unfinished attempt and its retry (attempt 2) with no marker
+        log = attempt(0, 0, enc="ENCOUNTER.A") + attempt(100, 1, finish=False) + attempt(200, 2, number=2)
+        public = dt.public_events(log)
+        self.assertEqual(public, attempt(0, 0, enc="ENCOUNTER.A") + attempt(200, 1))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True, False])
+
+    def test_a_late_marker_keeps_the_final_attempt(self):
+        log = attempt(0, 0, finish=False) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
+        public = dt.public_events(log)
+        self.assertEqual(public, attempt(100, 0))
+        self.assertEqual(dt.drop_unfinished(log), sorted(log, key=lambda e: e["q"]))
+
+    def test_an_unmarked_legacy_retry_keeps_the_index_gamma_gave_it(self):
+        # no attempt field, no marker: the old cleaner cut the attempt and left the indexes alone
+        log = attempt(0, 0, finish=False) + attempt(100, 1)
+        self.assertEqual(dt.public_events(log), attempt(100, 1))
+
+    def test_a_late_marker_for_an_older_attempt_keeps_the_pending_final_hit(self):
+        blow = {**ev(20, "hit", by="E0", t="P", total=37, blk=0, unb=37, ovk=0), "q": 340, "f": 1}
+        death = [ev(341, "hp", c="P", d=-37, hp=0), ev(342, "die", c="P", stop=False)]
+        base = attempt(0, 0, finish=False) + attempt(100, 1, number=2, finish=False) + [blow] + death
+        alone = dt.derive({"v": 3, "log": base})["fights"][1]
+        late = dt.derive({"v": 3, "log": base[:-2] + [restart(341, 0, 1)] + base[-2:]})["fights"][1]
+        self.assertEqual(late["taken"], alone["taken"])
+        self.assertEqual(late.get("overkill"), alone.get("overkill"))
+
 
 if __name__ == "__main__":
     unittest.main()
