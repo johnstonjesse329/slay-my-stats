@@ -581,6 +581,35 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         rows = measured.measured(full, tl, run={"char": "IRONCLAD"})  # must not raise
         self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
 
+    def test_a_stale_fight1_tagged_with_another_fight_does_not_classify_attempts(self):
+        t = _events()
+        a0 = [e for e in t.attempt(0, 0, hp1=10) if e["k"] != "fight1"]
+        a1 = t.attempt(100, 1, number=2, finish=False)
+        a1.insert(8, t.ev(0, "hp", c="E0", d=-1000, hp=0))
+        a1[8]["f"], a1[8]["q"] = 1, 105
+        stale = {**t.ev(0, "fight1", hp=10), "q": 106, "f": 0}
+        a1.insert(9, stale)
+        a2 = t.attempt(200, 2, hp1=60)
+        full = self.log(a0, a1, a2)
+        clean = self.log(t.attempt(200, 2, hp1=60))
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
+        self.assertLess(rows[0]["removed"], 1000)
+
+    def test_an_untagged_event_in_the_second_of_two_completed_fights_is_kept(self):
+        t = _events()
+        second = t.moved(t.killing_fight(), 100, 1)
+        for e in second:
+            if e["k"] == "hp" and e["a"].get("c") == "E0":
+                del e["f"]  # the mod sent no tag; the event sits in fight 1
+        full = handler.clean_event_log(self.log(t.moved(t.killing_fight(), 0, 0), second))
+        keyed = self.log(t.moved(t.killing_fight(), 0, 0), t.moved(t.killing_fight(), 100, 1))
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertEqual(rows, measured.measured(keyed, tl, run={"char": "IRONCLAD"}))
+        self.assertEqual(rows[1]["removed"], 10)
+
     def test_the_same_encounter_on_two_floors_with_a_restart_on_the_second(self):
         t = _events()
         full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)],
@@ -737,7 +766,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (1, "aeef6860f70a9ff6134b7d1f14971d02272838d9cb5ae53b12fe38a5f98276bc")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (1, "b5eb5029e2942c2a04835c71d5a39655edf3a55d9130494e6767d7a7b0e96ed1")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

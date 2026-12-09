@@ -1129,7 +1129,7 @@ class Restarts(unittest.TestCase):
     def test_a_late_marker_marks_the_fight_it_names_and_never_the_final_death(self):
         death = [ev(300, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(301, "hp", c="P", d=-80, hp=0),
                  ev(302, "die", c="P", stop=False)]
-        log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + death + [restart(400, 0, 1)]
+        log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + [{**e, "f": 1} for e in death] + [restart(400, 0, 1)]
         d = dt.derive({"v": 3, "log": log})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual([f["attempt"] for f in dt.eligible_fights(d["fights"])], [2])
