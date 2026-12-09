@@ -88,6 +88,11 @@ A gamma deploy that changes a Partners file (PARTNERS_FILES) runs the Partners c
 something) and tools/check_table_clip.py (no clipped table cell, no sideways page scroll, phone and desktop).
 `DEPLOY_SKIP_PARTNERS=1` skips them.
 
+A gamma deploy that changes a layout file (OVERFLOW_FILES: stylesheets, pages and page scripts) also
+runs tools/check_overflow.py on the build (five window sizes incl. a phone, about two and a half
+minutes) and stops on a page that scrolls sideways, cut-off text, a squeezed icon or a script error.
+`DEPLOY_SKIP_OVERFLOW=1` skips it.
+
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
@@ -983,6 +988,10 @@ PARTNERS_FILES = ("js/partners.js", "dashboard.css", "js/card-face.js", "js/page
                   "tools/check_partners_sections.py", "tools/check_table_clip.py", "tools/partners_pages.py")
 
 
+# The files that lay out a page. A gamma deploy that changes one runs tools/check_overflow.py on the
+# build (sideways scroll, cut-off text, squeezed icons, script errors) at its default five sizes.
+OVERFLOW_FILES = ("*.css", "*.html", "js/*.js", "site/*.js", "tools/check_overflow.py")
+
 def popup_files_changed(commit: str | None, files: tuple[str, ...] = POPUP_FILES) -> list[str] | None:
     """The `files` that differ between the commit gamma last passed and this one; None when that can't be told."""
     f = _gamma_ok_file()
@@ -1076,6 +1085,45 @@ def check_partners(stage: str, commit: str | None, st: Step | None = None) -> No
                           "Fix it, or DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
 
 
+def check_overflow(stage: str, commit: str | None, st: Step | None = None) -> None:
+    """
+    Gamma only, after the build and before the upload: when this deploy changes a layout file, open the
+    built site's pages in a local browser at five window sizes (tools/check_overflow.py) and stop on a page
+    that scrolls sideways, cut-off or spilling text, a squeezed icon, a missing element or a script error.
+    A check that can't run is noted and doesn't stop the deploy. DEPLOY_SKIP_OVERFLOW=1 skips it.
+    """
+    st = st or Step({})
+    if stage != "gamma":
+        st.skip("gamma only")
+        return
+    if os.environ.get("DEPLOY_SKIP_OVERFLOW") == "1":
+        print("Check: skipping the overflow check (DEPLOY_SKIP_OVERFLOW=1).")
+        st.skip("DEPLOY_SKIP_OVERFLOW=1")
+        return
+    changed = popup_files_changed(commit, OVERFLOW_FILES)
+    if changed == []:
+        print("Check: no layout files changed since gamma's last pass, skipping the overflow check.")
+        st.skip("no layout file changed")
+        return
+    users = LOCAL / "local_data" / "users"
+    if not (users / "_index.json.gz").exists():
+        print(f"Check: no local profiles in {users}, skipping the overflow check.")
+        st.skip("no local profiles")
+        return
+    print("Check: overflow in a local browser (" + (", ".join(changed[:8]) + (" ..." if len(changed) > 8 else "")
+          if changed else "changed files unknown") + ")...", flush=True)
+    result = subprocess.run([sys.executable, str(SRC / "tools" / "check_overflow.py")],
+                            cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", "check_overflow:"))]
+    print("\n".join(lines[-40:]), flush=True)
+    if result.returncode == 1:
+        raise DeployError("a page scrolls sideways, cuts text off or errors (lines above). "
+                          "Fix it, or DEPLOY_SKIP_OVERFLOW=1 to deploy anyway.")
+    if result.returncode:
+        st.warn("could not run")
+        print("Note: the overflow check could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+
 def _feedback_ok_file() -> Path:
     return _gamma_ok_file().with_name("slay-my-stats-feedback-ok")
 
@@ -1143,6 +1191,8 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
         check_popups(stage, commit, st)
     with TIMINGS.step("partners check") as st:
         check_partners(stage, commit, st)
+    with TIMINGS.step("overflow check") as st:
+        check_overflow(stage, commit, st)
     s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:
