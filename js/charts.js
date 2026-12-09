@@ -222,7 +222,7 @@ function makeMultiples(host, idPrefix) {
   return DATA.characters.map(char => {
     const cell = document.createElement("div");
     cell.className = "multiple";
-    cell.innerHTML = `<h4>${charLabelHtml(char, true)}</h4><div class="multiple-plot"><canvas id="${idPrefix}-${char.toLowerCase()}"></canvas></div>`;
+    cell.innerHTML = `<h4>${charLabelHtml(char, true)}</h4><div class="multiple-plot"><canvas id="${idPrefix}-${String(char || "").toLowerCase()}"></canvas></div>`;
     host.appendChild(cell);
     return { char, canvas: cell.querySelector("canvas") };
   });

@@ -168,6 +168,52 @@ class PopupCheck(unittest.TestCase):
         self.assertIn("could not run", printed)
 
 
+class OverflowCheck(unittest.TestCase):
+    """A gamma deploy that changes a layout file runs tools/check_overflow.py; a failure stops it."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "local_data" / "users").mkdir(parents=True)
+        (root / "local_data" / "users" / "_index.json.gz").write_bytes(b"")
+        for target, new in (("LOCAL", root), ("SRC", root)):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("DEPLOY_SKIP_OVERFLOW", None)
+
+    def run_check(self, changed, code=0, stage="gamma", out="check_overflow: 5 sizes, 0 failed (150 s)\n"):
+        done = mock.Mock(returncode=code, stdout=out, stderr="check_overflow: could not finish\n")
+        with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
+             mock.patch.object(deploy.subprocess, "run", return_value=done) as ran, \
+             mock.patch("sys.stdout", io.StringIO()) as printed:
+            deploy.check_overflow(stage, "a" * 40)
+        return ran, printed.getvalue()
+
+    def test_runs_when_a_layout_file_changed(self):
+        ran, _ = self.run_check(["site/players.css"])
+        self.assertEqual(ran.call_count, 1)
+        self.assertTrue(ran.call_args.args[0][-1].endswith("check_overflow.py"))
+
+    def test_skips_when_nothing_changed_on_prod_and_on_the_override(self):
+        self.assertEqual(self.run_check([])[0].call_count, 0)
+        self.assertEqual(self.run_check(["dashboard.css"], stage="prod")[0].call_count, 0)
+        with mock.patch.dict(os.environ, {"DEPLOY_SKIP_OVERFLOW": "1"}):
+            self.assertEqual(self.run_check(["dashboard.css"])[0].call_count, 0)
+
+    def test_a_failure_stops_the_deploy(self):
+        with self.assertRaises(deploy.DeployError):
+            self.run_check(["dashboard.css"], code=1, out="FAIL 390x844m overview page scrolls sideways: 809 > 390\n")
+
+    def test_a_check_that_cannot_run_does_not_stop_the_deploy(self):
+        self.assertIn("could not run", self.run_check(None, code=2, out="")[1])
+
+    def test_layout_pathspecs_match_the_layout_files(self):
+        import fnmatch
+        for path in ("dashboard.css", "site/players.css", "js/charts.js", "site/boot.js", "index.html"):
+            self.assertTrue(any(fnmatch.fnmatch(path, spec) for spec in deploy.OVERFLOW_FILES), path)
+
+
 class FeedbackTableGuard(unittest.TestCase):
     """The table's stack deploys only by --feedback-table; a push stops while its file differs."""
     def setUp(self):
