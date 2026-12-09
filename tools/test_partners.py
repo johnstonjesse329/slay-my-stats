@@ -18,7 +18,7 @@ const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(
   DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}` };
 const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
-vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersHeads, partnersAscRange, partnersAscHtml, partnersCombat };", box);
+vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
 const a = box.api;
 const slugs = input.slugs;
 const links = a.partnersTeamLinks(input.owner, slugs);
@@ -39,7 +39,6 @@ console.log(JSON.stringify({
   groups: input.profile ? a.partnersGroupSets() : null,
   calls: (input.calls || []).map(c => vm.runInContext(c, box)),
   bosses: a.partnersBosses(m.matched), lethal: a.partnersLethal(m.matched), combatConflict: m.matched.map(x => a.partnersCombat(x).conflict),
-  heads: a.partnersHeads(m.matched), headsExact: a.partnersHeads(a.partnersExact(m.matched)),
   ascHtml: m.matched.length ? a.partnersAscHtml(a.partnersAscRange(m.matched.map(x => x.owner.run))) : null,
   enabled: input.enabled && a.partnersEnabled(input.enabled.run, input.enabled.seat, input.enabled.others, input.enabled.key),
 }));
@@ -459,6 +458,26 @@ class Extras(unittest.TestCase):
         r = duo([node(1, 0, "monster", "ENC.A", 10), node(1, 1, "elite", "ENC.E", 0)], end_block=end("ENC.E", room_type="elite", enc="ENC.E"))
         self.assertEqual([(x["enc"], x["fought"], x["ended"], x["rate"]) for x in r["lethal"]], [("ENC.E", 1, 1, 1.0), ("ENC.A", 1, 0, 0.0)])
 
+    def test_a_lost_run_without_end_leaves_its_last_fight_not_known(self):
+        r = duo([node(1, 0, "monster", "ENC.A", 10), node(1, 1, "monster", "ENC.B", 0)])  # lost, no end block
+        by = {x["enc"]: x for x in r["lethal"]}
+        self.assertEqual((by["ENC.B"]["ended"], by["ENC.B"]["unknown"], by["ENC.B"]["rate"]), (0, 1, None))
+        self.assertEqual((by["ENC.A"]["ended"], by["ENC.A"]["unknown"]), (0, 0))  # the run went on past it
+        self.assertEqual(r["lethal"][0]["enc"], "ENC.B")  # unknown results rank above fights known not to have ended it
+
+    def test_lethal_sorts_by_ended_then_not_known_then_fought(self):
+        def mk(ts, tl, e=None):
+            o = {"ts": ts, "won": False, "party": ["A", "B"], "timeline": tl, "partySeats": [None, {"timeline": tl}], "coop": {"i": 0, "with": [link("bob", ts + 100, 1)]}}
+            if e:
+                o["end"] = e
+            return o, {"ts": ts + 100, "won": False, "party": ["A", "B"], "timeline": tl}
+        pairs = [mk(1, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.E", 0)], end("ENC.E", room_type="monster", enc="ENC.E")),
+                 mk(2, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.U", 0)]),
+                 mk(3, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.C", 0)])]
+        r = run_node(pair([o for o, _ in pairs], [b for _, b in pairs], {str(ts + 100): {"i": 1, "with": [link("amy", ts, 0)]} for ts in (1, 2, 3)}))
+        self.assertEqual([(x["enc"], x["ended"], x["unknown"], x["fought"]) for x in r["lethal"]],
+                         [("ENC.E", 1, 0, 1), ("ENC.C", 0, 1, 4), ("ENC.U", 0, 1, 1)])
+
     def test_an_event_fight_is_charged_by_its_fight_id(self):
         tl = [node(1, 1, "unknown", "EVENT.X", 0, fight="ENC.EV")]
         r = duo(tl, end_block=end("EVENT.X", room_type="event", enc="ENC.EV"))
@@ -490,24 +509,6 @@ class Extras(unittest.TestCase):
         self.assertEqual(runs((3, None), (10, "dread"))["ascHtml"], "A3 <dread/>")
         self.assertEqual(runs((10, "dread"))["ascHtml"], "<dread/>")
         self.assertEqual([l["asc"] for l in runs((3, None), (7, None))["lineups"]], [{"min": 3, "max": 7, "dread": False}])
-
-    def test_heads_most_played_tie_to_most_recent_unknown_and_the_toggle(self):
-        def run(ts, party, others=()):
-            return {"ts": ts, "won": True, "party": party, "coop": {"i": 0, "with": [link("bob", ts + 100, 1)] + [link(s, ts + 200, 2) for s in others]}}
-        owner = [run(1, ["IRONCLAD", "SILENT"]), run(2, ["IRONCLAD", "DEFECT"]), run(3, ["IRONCLAD", "SILENT"]), run(4, ["IRONCLAD", "DEFECT"], ["cy"]),
-                 run(5, ["IRONCLAD", "DEFECT", "REGENT"], ["cy"]), run(6, ["IRONCLAD", None])]
-        bob = [{"ts": o["ts"] + 100, "won": True, "party": o["party"]} for o in owner]
-        coop = {str(o["ts"] + 100): {"i": 1, "with": [link("amy", o["ts"], 0)]} for o in owner}
-        r = run_node(pair(owner, bob, coop))
-        # all runs: bob SILENT x2, DEFECT x3 (the one without a character is skipped): DEFECT; exact (no cy): SILENT 2, DEFECT 1, unknown skipped
-        self.assertEqual(r["heads"], ["IRONCLAD", "DEFECT"])
-        self.assertEqual(r["headsExact"], ["IRONCLAD", "SILENT"])
-        tie = run_node(pair(owner[:2], bob[:2], coop))
-        self.assertEqual(tie["heads"][1], "DEFECT")  # 1 each: the most recent
-        none = run_node(pair([run(6, ["IRONCLAD", None])], [{"ts": 106, "won": True, "party": ["IRONCLAD", None]}], coop))
-        self.assertEqual(none["heads"], ["IRONCLAD", None])  # unknown character: no head
-        empty = run_node(pair([], [], {}))
-        self.assertEqual(empty["heads"], [])
 
 
 if __name__ == "__main__":
