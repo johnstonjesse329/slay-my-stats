@@ -688,6 +688,7 @@ def build_catalog() -> dict:
         "nodeIcons":          run.build_node_icons(url_for=repo_url),
         "monsterLabels":      run.build_monster_names()[0],
         "encMonsters":        run.build_monster_names()[1],
+        "encSlots":           run.build_encounter_slots(),
         "encounterArt":       run.build_encounter_art(url_for=versioned_art_url),
         "cardFinal":          run.build_card_final_images(url_for=repo_url),
         "energyIcons":        run.build_energy_icons(url_for=repo_url),

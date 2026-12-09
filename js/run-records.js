@@ -39,13 +39,16 @@ function recordsPlace(row) {
 }
 
 // The log names an enemy by its slot id when the game gave it no title ("wriggler3", "first", "queen").
-// A Title Case or non-Latin name is already the game's; a raw id becomes the monster's name when the id
+// A Title Case or non-Latin name is already the game's; a raw id becomes the monster's name from the encounter's slot table
+// (DATA.encSlots, tools/derive_encounter_slots.py; a slot that can hold several kinds names none), else when the id
 // (digits dropped) is a monster, when the fight has only one kind of monster, or when exactly one of its monsters starts with the id. Else "" (the place line
 // already names the encounter). tools/check_run_data.py mirrors this to count the ids it cannot map.
 function recordsEnemyName(hit) {
   const raw = String(hit.enemy || "");
   if (!/^[a-z][a-z0-9_]*$/.test(raw)) return raw;
   const labels = DATA.monsterLabels || {};
+  const slot = ((DATA.encSlots || {})[`ENCOUNTER.${hit.enc}`] || {})[raw];   // the game's own slot table comes first
+  if (slot) return slot.length === 1 && labels[slot[0]] ? labels[slot[0]] : "";
   const own = `MONSTER.${raw.replace(/\d+$/, "").toUpperCase()}`;
   if (labels[own]) return labels[own];
   const kinds = (DATA.encMonsters || {})[`ENCOUNTER.${hit.enc}`] || [];
