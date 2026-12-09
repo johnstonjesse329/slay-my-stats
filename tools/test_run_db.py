@@ -101,6 +101,25 @@ class Removed(unittest.TestCase):
         self.assertTrue(run[14])  # solo_standard
         self.assertEqual(run[26], "ENCOUNTER.Y")
 
+    def test_end_block_fills_killed_by_and_abandoned(self):
+        r = run_two()
+        r["end"] = {"abandoned": False, "room_type": "event", "room_id": "EVENT.Z",
+                    "killed_by_encounter": None, "killed_by_event": "EVENT.Z"}
+        rows = run_db.parse_run("p", r)
+        run = rows["runs"][0]
+        self.assertEqual(run[26], "EVENT.Z")  # from end, not the timeline guess
+        self.assertEqual(run[31:], (False, "event", "EVENT.Z", None, "EVENT.Z"))
+        r["end"] = {"abandoned": True, "room_type": "monster", "room_id": "ENCOUNTER.Y",
+                    "killed_by_encounter": None, "killed_by_event": None}
+        run = run_db.parse_run("p", r)["runs"][0]
+        self.assertEqual((run[26], run[31]), (None, True))
+
+    def test_timeline_carries_hp_known(self):
+        r = run_two()
+        r["timeline"][1]["hpKnown"] = False
+        rows = run_db.parse_run("p", r)["timeline"]
+        self.assertEqual([x[-1] for x in rows], [None, False, None, None])
+
     def test_own_mod_keeps_a_run_standard(self):
         r = run_two()
         r["mods"] = [{"id": "SlayMyStats", "version": "v0.0.6"}]

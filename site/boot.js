@@ -1016,8 +1016,7 @@
       const show = () => showFloatingHtmlTooltip(node, tip());
       node.addEventListener("mouseenter", show);
       node.addEventListener("mouseleave", hideFloatingHtmlTooltip);
-      node.addEventListener("focus", show);
-      node.addEventListener("blur", hideFloatingHtmlTooltip);
+      bindFocusTip(node, show);
       return node;
     };
     // Each list's row is the character card's, item by item: the item's icon and

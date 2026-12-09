@@ -1,0 +1,5 @@
+VERDICT: don't sign off
+
+- **Confirmed deaths need reliable HP presence.** [Revision 3:51](<E:/GitHub repos/smst-wt-board/docs/review/partners-extras-design.md:51>) requires explicitly recorded HP, but [run.py:497](<E:/GitHub repos/smst-wt-groups/run.py:497>) turns missing local HP into zero. Existing records cannot distinguish that default from a real zero. **Fix:** preserve HP presence for every seat in newly parsed records and treat older ambiguous values as unknown; test a missing local-seat HP value.
+
+- **Unknown ascension needs downstream handling.** [Revision 3:53](<E:/GitHub repos/smst-wt-board/docs/review/partners-extras-design.md:53>) changes missing ascension to unknown, but [run.py:2497](<E:/GitHub repos/smst-wt-groups/run.py:2497>) sorts ascensions as numbers and will fail on mixed `None` and integers; [tools/run_db.py:315](<E:/GitHub repos/smst-wt-groups/tools/run_db.py:315>) converts unknown back to zero. **Fix:** audit and update consumers to retain unknown without breaking dashboard generation, filtering, or DuckDB; test a profile containing both known and missing ascensions.

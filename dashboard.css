@@ -323,8 +323,13 @@ h1 {
 .fav-item:hover {
   z-index: 100;
 }
-.fav-item:focus-within .card-tooltip-wrap,
-.fav-item:focus-within .relic-tooltip-wrap {
+/* Opens by keyboard focus (self or inside) or a tap (.tip-open, js/tooltip.js), never by the focus a mouse
+   click leaves behind. :focus-visible alone is not enough: some elements report it true on a key pressed
+   after a click, so :root.kbd-nav (set by Tab, cleared by any press, js/tooltip.js) is required too. */
+.fav-item.tip-open .card-tooltip-wrap,
+:root.kbd-nav .fav-item:is(:focus-visible, :has(:focus-visible)) .card-tooltip-wrap,
+.fav-item.tip-open .relic-tooltip-wrap,
+:root.kbd-nav .fav-item:is(:focus-visible, :has(:focus-visible)) .relic-tooltip-wrap {
   visibility: visible;
 }
 /* Pick-rate tables (Cards and Relics): full panel width, even figure columns, figures right-aligned under
@@ -2338,7 +2343,8 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .node-tooltip:has(.nt-cardrow) { max-width: 92vw; max-height: 88vh; }
 /* popup-sizing:end */
 .node-card:hover .node-tooltip,
-.node-card:focus .node-tooltip { display: block; }
+.node-card.tip-open .node-tooltip,
+:root.kbd-nav .node-card:focus-visible .node-tooltip { display: block; }
 
 .nt-floor  { font-weight: 700; color: var(--gold); font-size: var(--fs-sm); margin-bottom: 2px; }
 .nt-hp-gold { color: var(--text); font-size: var(--fs-sm); margin-bottom: 4px; }
@@ -2460,7 +2466,8 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   z-index: 200;
 }
 .run-boon-wrap:hover .relic-tooltip-wrap,
-.run-boon-wrap:focus-within .relic-tooltip-wrap {
+.run-boon-wrap.tip-open .relic-tooltip-wrap,
+:root.kbd-nav .run-boon-wrap:is(:focus-visible, :has(:focus-visible)) .relic-tooltip-wrap {
   display: block;
   visibility: visible;
 }
@@ -2614,7 +2621,8 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
    tile per acquisition without hiding what the pick cost. js/card-face.js places
    it; the .node-tooltip default is display:none. */
 .card-tile:hover > .deck-offers-tip,
-.card-tile:focus-within > .deck-offers-tip { display: block; }
+.card-tile.tip-open > .deck-offers-tip,
+:root.kbd-nav .card-tile:is(:focus-visible, :has(:focus-visible)) > .deck-offers-tip { display: block; }
 /* A shop's shelf: each face with what the shop asked for it, under the card the
    way the deck's own captions sit. A price above the gold the run carried is in
    the loss colour, so a shelf the gold could not cover reads at a glance. */
@@ -2729,7 +2737,8 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   z-index: 1;
 }
 .card-tile:hover,
-.card-tile:focus-within {
+.card-tile.tip-open,
+:root.kbd-nav .card-tile:is(:focus-visible, :has(:focus-visible)) {
   z-index: 100;
 }
 .tile-art {
@@ -2803,11 +2812,12 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   transform: translateX(-50%);
   z-index: 200;
 }
-/* :focus-within (not just :hover) so a keyboard-focused or tapped tile
-   (tabindex added in card-face.js) shows its tooltip too -- plain :hover
-   never fires on a touch tap. */
+/* A keyboard-focused tile (tabindex added in card-face.js) shows its tooltip too, and a tapped one
+   (.tip-open, js/tooltip.js): plain :hover never fires on a touch tap, and :focus-within would stay
+   on after a mouse click. */
 .card-tile:hover .card-tooltip-wrap,
-.card-tile:focus-within .card-tooltip-wrap {
+.card-tile.tip-open .card-tooltip-wrap,
+:root.kbd-nav .card-tile:is(:focus-visible, :has(:focus-visible)) .card-tooltip-wrap {
   visibility: visible;
 }
 
@@ -3048,7 +3058,8 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   #detail-deck-relics .relic-tile-art { width: var(--relic-icon); height: var(--relic-icon); }
   #detail-deck-relics .relic-tile:focus { outline: 1px solid var(--gold); }
   #detail-deck-relics .relic-tile:hover > .relic-tooltip-wrap,
-  #detail-deck-relics .relic-tile:focus-within > .relic-tooltip-wrap {
+  #detail-deck-relics .relic-tile.tip-open > .relic-tooltip-wrap,
+:root.kbd-nav #detail-deck-relics .relic-tile:is(:focus-visible, :has(:focus-visible)) > .relic-tooltip-wrap {
     display: block;
     visibility: visible;
     pointer-events: none; /* a tap on the popup reaches the relic under it */
@@ -3125,7 +3136,7 @@ body.suppress-hover-tooltips .node-tooltip {
   display: none !important;
 }
 /* An intentional tap or focus reopens only that boon after scroll/Escape. */
-body.suppress-hover-tooltips .run-boon-wrap.boon-reopened:focus-within .relic-tooltip-wrap {
+body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic-tooltip-wrap {
   visibility: visible !important;
   display: block !important;
 }
@@ -3831,7 +3842,7 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 /* popup-sizing:start */
 .event-art-preview { max-width: min(32rem, calc(100vw - 2rem)); max-height: min(32rem, calc(100dvh - 2rem)); }
 /* popup-sizing:end */
-.event-art-thumbnail:focus-visible + .event-art-preview { display: block; }
+:root.kbd-nav .event-art-thumbnail:focus-visible + .event-art-preview { display: block; }
 @media (hover: hover) {
   body:not(.suppress-hover-tooltips) .event-art-thumbnail:hover + .event-art-preview { display: block; }
 }
@@ -3908,6 +3919,10 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
   .opb-name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .opb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 14px; }
+/* The Overview's own board (player pages and the standalone dashboard): wider tiles so the six cards read at
+   about 91-96px on desktop (owner, 2026-12-08: "OP runs is way too damn tiny on the player pages"). 21rem gave 5 columns
+   at 1920 and 7 at 2560, with ~50px cards. /op-runs and the home showcase set their own columns. */
+#op-board .opb-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 36rem), 1fr)); }
 /* A run tile: the panel surface with the character's colour as a 3px top edge. Large and
    clickable, so it lifts on hover. */
 .opb-tile {

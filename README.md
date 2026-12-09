@@ -46,7 +46,7 @@ the run's header with links to the others.
 
 **Relics:** the same for relics.
 
-**Partners:** every player you have a matched multiplayer run with, listed on `/u/<name>#partners` by runs together (no list to keep). A partner opens a pair view (`#partners/<their name>`): runs together and wins, wins and losses by character combo, each player's Hype and OP runs, each player's best of a set of records with a link to that run on their own profile (biggest damage and block turn, damage and block one player added to the other in a turn, most debuffs in a fight, most cards given in a fight, relics, elites, deck size, copies of one card, fastest win, flawless boss kills) the multiplayer cards their decks hold most (with each player's pick and win rate for them) and the synergies their decks had. A run counts only when the partner's copy exists and their own links point back; each record says how many of the runs it covers. `js/partners.js`; the matching and record math are tested by `tools/test_partners.py`.
+**Partners:** `/u/<name>#partners` lists the groups you play in (2 or 3 other players seen together) and each single partner, by runs together with their wins and losses. A tile opens the team view (`#partners/<a>+<b>+<c>`, 1 to 3 other players; a single `#partners/<name>` link still works): the runs together, one column per player in a table of records (Hype and OP runs, biggest damage and block turn, most damage and block given to teammates in a turn, most debuffs and cards given in a fight, relics, elites, deck size, copies of one card, flawless boss kills) each linking to that player's run, a lineups table (characters per player, wins and losses), and each player's favorite multiplayer cards and synergies. A toggle limits it to games with exactly this group. A run counts only when every player's copy exists and their own links point back; a record says when it was recorded in fewer runs than the team played. `js/partners.js`; the matching and record math are tested by `tools/test_partners.py`.
 ![Cards tab with card pick rates](images/site-card-stats.png)
 
 The dashboard has five pages: Overview, Runs, Cards, Relics and Seeds. They cover win
@@ -100,7 +100,7 @@ slay-my-stats/
 │   ├── relics-page.js       Relics page
 │   ├── events-page.js       Events page: each option taken at an event, how often, what it handed over;
 │                             sectioned by act, with a search box and the event's own illustration
-│   ├── partners.js          Partners page: the partner list and the pair view (runs, records, favorite cards)
+│   ├── partners.js          Partners page: the group and partner list and the team view (records, lineups, favorite cards)
 │   ├── seeds.js             Seeds page
 │   ├── charts.js            Chart.js setup
 │   ├── card-face.js         card rendering
@@ -736,6 +736,14 @@ nothing that blocks rendering comes from another host, and `catalog.json` parses
 request to another host left hanging and fails unless content is on screen within two seconds; that is what a
 slow CDN script looked like when Chart.js still came from jsdelivr. Without Playwright that step is skipped with
 a note. Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
+Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
+warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
+in the main checkout: stage, commit, whether it came from a "commit export", a "clean working tree" or a "dirty working tree", the total,
+the failed step and each step's seconds. The cdk synthesis time (which includes bundling the Lambda layers) is
+listed under the cdk step that ran it. The rebuild gate says why a profile rebuild did or didn't run. A problem
+writing the log only warns. A profile rebuild (`rebuild_profiles.py`) names any profile that still failed by
+slug, never by Steam ID; S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
+
 Production only deploys a commit that gamma has already deployed and passed: a successful gamma deploy of a
 commit records it inside the git directory, and a prod deploy of any other commit stops and says to push to
 gamma first. `DEPLOY_SKIP_GAMMA=1` overrides it for a hotfix.

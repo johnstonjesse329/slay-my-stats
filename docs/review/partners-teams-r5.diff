@@ -1,0 +1,62 @@
+diff --git a/js/partners.js b/js/partners.js
+index 00ab059..acb54d9 100644
+--- a/js/partners.js
++++ b/js/partners.js
+@@ -192,21 +192,27 @@ function partnersFastest(matched) {
+ 
+ // Elite fights the party killed, each elite counted once. fights[].won is "that player survived"
+ // (run.py), so it can't be read from the selected players alone: an elite counts as killed when any
+-// copy marks it won, OR the run goes on past it (a later elite or boss fight is listed in any copy),
+-// OR the run was won (the owner's copy decides). That covers an elite only a player outside the
+-// group finished. Copies are lined up by position in their own elite-and-boss list (the same map for
+-// everyone). null when no copy lists fights, so it is never shown as a 0 it can't back.
++// copy marks it won, OR the run goes on past it (any copy's timeline has a later floor of any kind,
++// or a later elite or boss fight is listed), OR the run was won (the owner's copy decides). That
++// covers an elite only a player outside the group finished, even when the party died in a normal
++// fight afterwards. Copies are lined up by position in their own elite-and-boss list (the same map
++// for everyone). null when no copy lists fights, so it is never shown as a 0 it can't back.
+ function partnersElites(matched) {
+   let n = 0, seen = false;
+   matched.forEach(m => {
+-    const lists = m.players.filter(p => Array.isArray(p.run.fights))
+-      .map(p => p.run.fights.filter(f => f.type === "elite" || f.type === "boss"));
+-    if (!lists.length) return;
++    const copies = m.players.filter(p => Array.isArray(p.run.fights));
++    if (!copies.length) return;
+     seen = true;
++    const lists = copies.map(p => p.run.fights.filter(f => f.type === "elite" || f.type === "boss"));
++    // The floors of each copy's elite/boss nodes (the same order as its fights) and the last floor any copy reached.
++    const floors = m.players.map(p => (Array.isArray(p.run.timeline) ? p.run.timeline : []).filter(x => x.type === "elite" || x.type === "boss").map(x => x.floor));
++    const lastFloor = Math.max(-1, ...m.players.flatMap(p => (Array.isArray(p.run.timeline) ? p.run.timeline : []).map(x => x.floor)).filter(Number.isFinite));
+     const longest = Math.max(...lists.map(l => l.length));
+     for (let k = 0; k < longest; k++) {
+       if (!lists.some(l => l[k]?.type === "elite")) continue;
+-      if (m.owner.run.won === true || k < longest - 1 || lists.some(l => l[k]?.type === "elite" && l[k].won)) n++;
++      const floor = floors.map(f => f[k]).find(Number.isFinite);
++      const later = k < longest - 1 || (floor !== undefined && floor < lastFloor);
++      if (m.owner.run.won === true || later || lists.some(l => l[k]?.type === "elite" && l[k].won)) n++;
+     }
+   });
+   return seen ? n : null;
+diff --git a/tools/test_partners.py b/tools/test_partners.py
+index 5c0180e..5606026 100644
+--- a/tools/test_partners.py
++++ b/tools/test_partners.py
+@@ -295,6 +295,17 @@ class Round2(unittest.TestCase):
+         self.assertEqual(pair_with(False, [fight("elite", False), fight("boss", False)]), 1)  # the run went on to a boss
+         self.assertEqual(pair_with(False, died), 0)  # lost, and it ended there
+ 
++    def test_an_elite_counts_when_the_timeline_has_a_later_floor_of_any_kind(self):
++        def count(timeline):
++            fights = [fight("elite", False)]  # both selected players died on it; an outsider finished it
++            owner = [{"ts": 1, "won": False, "party": ["A", "B", "C"], "fights": fights, "timeline": timeline, "coop": {"i": 0, "with": [link("bob", 101, 1)]}}]
++            bob = [{"ts": 101, "won": False, "party": ["A", "B", "C"], "fights": fights, "timeline": timeline}]
++            return run_node(pair(owner, bob, {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))["elites"]
++        node = lambda floor, kind: {"act": 1, "floor": floor, "type": kind}
++        self.assertEqual(count([node(0, "elite"), node(1, "monster")]), 1)  # the party then died in a normal fight
++        self.assertEqual(count([node(0, "elite"), node(1, "rest_site")]), 1)
++        self.assertEqual(count([node(0, "elite")]), 0)  # nothing after it
++
+     def test_copies_that_list_the_party_in_another_order_do_not_disagree_but_different_characters_do(self):
+         owner = [{"ts": 1, "won": True, "party": ["A", "B"], "coop": {"i": 0, "with": [link("bob", 101, 1)]}}]
+         back = {"101": {"i": 0, "with": [link("amy", 1, 1)]}}
