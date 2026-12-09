@@ -41,7 +41,7 @@ MAX_DEPTH = 4
 
 
 def split_segments(command: str) -> list[str]:
-    """Split on && || ; | and newlines. Never inside $( ) or quotes' content that matters: a refspec
+    """Split on && || ; | & and newlines. Never inside $( ) or quotes' content that matters: a refspec
     like "$(git rev-parse HEAD)":gamma stays whole, because $( ) is not a separator."""
     parts, buf, quote = [], [], ""
     i = 0
@@ -58,7 +58,7 @@ def split_segments(command: str) -> list[str]:
             parts.append("".join(buf))
             buf = []
             i += 1
-        elif c in ";|\n\r":
+        elif c in ";|\n\r" or (c == "&" and not "".join(buf).rstrip().endswith((">", "<"))):
             parts.append("".join(buf))
             buf = []
         else:
@@ -234,51 +234,110 @@ def push_target(args: list[str], cwd) -> str | None:
 
 PY_NAME = re.compile(r"^(python(\d+(\.\d+)?)?|pythonw|py)$")
 PY_LAUNCHER_OPT = re.compile(r"^-(\d+(\.\d+)?(-\d+)?|V:\S+)$")
-PY_FLAGS = ("-u", "-B", "-O", "-OO", "-I", "-E", "-s", "-S", "-q", "-v", "-b", "-d", "-i")
 PY_FLAGS_WITH_VALUE = ("-X", "-W")
+READ_ONLY_CMDS = ("grep", "rg", "cat", "head", "tail", "less", "wc", "ls", "get-content", "gc",
+                  "select-string", "sls", "type", "findstr", "test-path")
+READ_ONLY_GIT = ("diff", "log", "show", "grep", "blame", "status")
 
 
-def python_target(toks: list[str]) -> tuple[str, str] | None:
-    """("script", path) or ("module", name) when toks (after wrappers) is a Python interpreter
-    invocation (python/python3/py or a path ending python.exe), else None. Launcher options
-    (-3, -3.12) and interpreter flags (-u, -X opt, -I, -B, -O) before the target are skipped."""
+def norm_tok(t: str) -> str:
+    """A token as a path comparison wants it: quotes gone, / separators, lowercase, no /./ or //."""
+    t = t.strip().replace('"', "").replace("'", "").replace("\\", "/").lower()
+    t = t.rstrip(")`;")
+    while "//" in t or "/./" in t:
+        t = t.replace("//", "/").replace("/./", "/")
+    return t.removeprefix("./")
+
+
+def script_is(path: str, name: str) -> bool:
+    """path (normalised) names tools/<name> or a bare <name>, compared by components."""
+    parts = path.split("/")
+    return parts[-1] == name and (len(parts) == 1 or parts[-2] == "tools")
+
+
+def python_script(toks: list[str]) -> tuple[str, list[str]] | None:
+    """(script path, script arguments) when toks (after wrappers) run a Python script: an
+    interpreter (python/python3/py or a path ending python.exe), launcher options and interpreter
+    options (never -c or -m, also not inside a cluster or attached), then the script. Else None."""
     toks = strip_prefix(toks)
     if not toks or not PY_NAME.match(base(toks[0])):
         return None
     i = 1
     while i < len(toks):
         t = unquote(toks[i])
-        if t == "-m" and i + 1 < len(toks):
-            return "module", unquote(toks[i + 1])
-        if t in PY_FLAGS or PY_LAUNCHER_OPT.match(t):
+        if t == "--":
             i += 1
-        elif t in PY_FLAGS_WITH_VALUE:
-            i += 2
-        elif t.startswith("-"):
+            break
+        if t[:2] in PY_FLAGS_WITH_VALUE:
+            i += 2 if len(t) == 2 else 1
+        elif PY_LAUNCHER_OPT.match(t):
+            i += 1
+        elif t.startswith("--"):
             return None
+        elif t.startswith("-") and len(t) > 1:
+            if re.search(r"[cmh?V]", t[1:]):
+                return None
+            i += 1
         else:
-            return "script", t.replace("\\", "/")
-    return None
+            break
+    if i >= len(toks):
+        return None
+    return norm_tok(toks[i]), [unquote(a) for a in toks[i + 1:]]
 
 
 def is_ship(toks: list[str]) -> bool:
-    """Only an interpreter running tools/ship.py (or ship.py) counts as the ship wrapper."""
-    tgt = python_target(toks)
-    return bool(tgt and tgt[0] == "script" and (tgt[1].endswith("tools/ship.py") or tgt[1] == "ship.py"))
+    """Only an interpreter running tools/ship.py is the sanctioned path; a ship.py token elsewhere
+    in the segment exempts nothing."""
+    run = python_script(toks)
+    return bool(run and script_is(run[0], "ship.py"))
 
 
-def deploy_call(toks: list[str]) -> bool:
-    tgt = python_target(toks)
-    if not tgt:
+def mentions_deploy(toks: list[str]) -> bool:
+    low = [norm_tok(t) for t in toks]
+    for i, t in enumerate(low):
+        if t.endswith("deploy.py") or t in ("tools.deploy", "-mtools.deploy", "-mdeploy"):
+            return True
+        if t in ("tools.deploy", "deploy") and i and low[i - 1] == "-m":
+            return True
+    return False
+
+
+def lock_status_run(toks: list[str]) -> bool:
+    """Exactly `<python> [options] tools/deploy.py --lock-status`, nothing else after the script."""
+    run = python_script(toks)
+    return bool(run and script_is(run[0], "deploy.py") and run[1] == ["--lock-status"])
+
+
+def read_only_command(toks: list[str], seg: str) -> bool:
+    """A segment that only reads (grep, cat, sed -n, git log ...) and so can name deploy.py safely."""
+    if "$(" in seg or "`" in seg:
         return False
-    kind, name = tgt
-    if kind == "script":
-        hit = name.endswith("tools/deploy.py") or name == "deploy.py"
-    else:
-        hit = name in ("tools.deploy", "deploy")
-    if not hit:
+    for i, t in enumerate(toks):
+        m = re.match(r"^\d*>>?(.*)$", unquote(t))
+        if m:
+            target = m.group(1) or (unquote(toks[i + 1]) if i + 1 < len(toks) else "")
+            if target.lower() not in ("&1", "&2", "/dev/null", "nul", "$null"):
+                return False  # redirecting output could overwrite the file
+    toks = strip_prefix(toks)
+    if not toks:
         return False
-    return not any(unquote(a) in ("--lock-status", "--help", "-h") for a in toks)
+    name = base(toks[0])
+    rest = [unquote(t) for t in toks[1:]]
+    if name == "sed":
+        return "-n" in rest and not any(re.match(r"^-[a-z]*i", a) or a == "--in-place" or a.startswith("--in-place=")
+                                        for a in rest)
+    if name == "git":
+        parsed = parse_git(toks, ".")
+        return bool(parsed and parsed[0] in READ_ONLY_GIT)
+    return name in READ_ONLY_CMDS
+
+
+def deploy_call(toks: list[str], seg: str = "") -> bool:
+    """True when the segment names deploy.py (or -m tools.deploy) and is neither a read-only
+    command nor exactly a --lock-status run. Fail closed: anything else naming deploy is a deploy."""
+    if not mentions_deploy(toks):
+        return False
+    return not (lock_status_run(toks) or read_only_command(toks, seg))
 
 
 WRAPPERS = ("env", "command", "exec", "sudo", "nohup", "time", "call", "start")
@@ -314,14 +373,15 @@ def shell_payload(toks: list[str]) -> str | None:
                 return unquote(toks[i + 1])
         elif name in ("pwsh", "powershell"):
             low = u.lower()
-            if len(low) > 1 and low[0] in "-/" and "command".startswith(low[1:]):
+            if len(low) > 1 and low[0] in "-/" and ("command".startswith(low[1:]) or
+                                                     "commandwithargs".startswith(low[1:]) and len(low) > 8):
                 return " ".join(unquote(x) for x in toks[i + 1:])
             if len(low) > 2 and low[0] in "-/" and low[1] == "e" and "encodedcommand".startswith(low[1:]) and i + 1 < len(toks):
                 try:
                     import base64
                     return base64.b64decode(unquote(toks[i + 1])).decode("utf-16-le")
                 except Exception:  # noqa: BLE001
-                    return None
+                    return "python tools/deploy.py"  # can't read it: treat as a deploy (fail closed)
         elif name == "cmd":
             if u.lower() in ("/c", "/k"):
                 return " ".join(unquote(x) for x in toks[i + 1:])
@@ -355,7 +415,7 @@ def check(command: str, cwd=None, _depth: int = 0) -> str | None:
             b = push_target(parsed[1], parsed[2])
             if b:
                 return f"`git push` to {b} outside tools/ship.py: {seg[:120]}"
-        if deploy_call(toks):
+        if deploy_call(toks, seg):
             return f"direct tools/deploy.py run outside tools/ship.py: {seg[:120]}"
     return None
 

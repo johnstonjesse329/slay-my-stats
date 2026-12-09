@@ -628,7 +628,27 @@ class Guard(Base):
                     "python -u -m tools.deploy", "cd x && python tools/deploy.py", "DEPLOY_YES=1 python tools/deploy.py",
                     "env DEPLOY_YES=prod python tools/deploy.py --stage prod", "python deploy.py"):
             self.assertTrue(self.blocked(cmd), cmd)
-        for cmd in ("python tools/deploy.py --lock-status", "python tools/deploy.py --help", "python tools/deploy.py -h"):
+        for cmd in ("python tools/deploy.py --lock-status", r"py -3 tools\deploy.py --lock-status",
+                    "python -u tools/deploy.py --lock-status"):
+            self.assertFalse(self.blocked(cmd), cmd)
+
+    def test_deploy_guard_fails_closed_on_sols_bypasses(self):
+        for cmd in ("python -IB tools/deploy.py", "python -Xutf8 tools/deploy.py", "python -- tools/deploy.py",
+                    "python -mtools.deploy", "python -m tools.deploy", "true & python tools/deploy.py",
+                    "pwsh -CommandWithArgs 'python tools/deploy.py'", "pwsh -EncodedCommand !!notbase64!!",
+                    "TOOLS/DEPLOY.PY", "python TOOLS/DEPLOY.PY", "python tools/./deploy.py",
+                    r"python E:\GitHub\repo\tools\deploy.py", "python E:/GitHub/repo/tools/deploy.py",
+                    "python tools/deploy.py --help", "python tools/deploy.py -h",
+                    "python -X --lock-status tools/deploy.py", "python tools/deploy.py --lock-status --break-lock",
+                    "python tools/deploy.py --break-lock --lock-status", "python tools/deploy.py --lock-status --stage prod",
+                    "python -c 'x' tools/deploy.py --lock-status", "echo tools/deploy.py", "sed -i s/a/b/ tools/deploy.py",
+                    "cat x > tools/deploy.py", "git commit tools/deploy.py", "grep x $(python tools/deploy.py)",
+                    "python tools/ship.py gamma && python tools/deploy.py", "git push origin gamma tools/ship.py"):
+            self.assertTrue(self.blocked(cmd), cmd)
+        for cmd in ("git diff tools/deploy.py", "git log -p -- tools/deploy.py", "git grep x tools/deploy.py",
+                    "Get-Content tools/deploy.py", "Select-String x tools\\deploy.py", "findstr x tools\\deploy.py",
+                    "tail -n 5 tools/deploy.py", "wc -l tools/deploy.py", "ls tools/deploy.py", "gc tools/deploy.py",
+                    "Test-Path tools/deploy.py", "grep x tools/deploy.py 2>&1"):
             self.assertFalse(self.blocked(cmd), cmd)
 
     def test_ship_exemption_needs_an_interpreter(self):
