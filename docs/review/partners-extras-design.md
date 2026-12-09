@@ -59,3 +59,9 @@ Binding: owner's hard rule fun over competition (no marks ranking players; per-p
 
 ## Revision 5 after Terra r4
 1. Accepted. Unknown ascension is never a numeric choice or bucket: data.js leaves null out of DATA.ascensions; update.js and page-nav.js skip it (no "Anull", no A0 coercion); such runs count only under "All" ascensions and in run lists show no A-level. Test: a profile with known and missing ascensions renders the filter, the ascension aggregates and the tracker without an A0 or Anull entry.
+
+## Revision 6 after Terra r5: ascension stays an integer
+Evidence: the game writes `ascension` as a non-nullable int (RunHistory.cs:37-38 `public int Ascension`), so a game-written history always has it; the 0 default in run.py:1364 only fires on a malformed file. Revisions 4-5's nullable ascension would touch every consumer (run_db.py:324, run-detail.js:747/4220, render-helpers.js:468, filters) for a case the game never produces. Replaced with a fail-loud guard for the class: run.py raises (strict parse) or rejects the run with a logged reason when `ascension` is missing or not an int, in place of the silent 0; the ingest does the same; a test feeds a history without `ascension` and expects the rejection. No consumer changes. Partners shows the ascension range from `runAsc` as before (Dread via the site's mark).
+
+## Revision 7 after Terra r6
+1. Accepted. A run whose raw copy fails the ascension guard during a rebuild keeps its existing published record unchanged and is logged by run id with the reason (data stays); only new uploads are rejected. Test: rebuild a profile with an existing run whose raw copy lacks `ascension`: the published run is unchanged and the log names it.

@@ -18,3 +18,14 @@ Owner on gamma (/u/milworkz#partners): "Why is this page so flat?" Earlier: "Pag
 
 ## Checks
 check_styles, test_partners, screenshots at 1920 and iPhone 16 portrait/landscape (WebKit), compared side by side with Overview. Sol + Opus review, then gamma (owner pre-approved gamma for the Partners additions; this ships with them).
+
+## Revision 2 after Terra r1
+1. Accepted. Tiles inside a chart-box use --panel-2 (as .asc-card does) so they read as a layer. Groups caption: the approved draft is wrong (tiles count exactly that group); the owner is asked to approve "Runs with exactly these players." instead. Partners caption stays as approved.
+2. Accepted. auto-fit, so existing tiles stretch; checked with 1, 3 and 7 tiles and on phone.
+3. Accepted. A player's head is the character they played most in the runs the view shows (exact or played together, recomputed on the toggle); a tie goes to the most recent; no runs or unknown character shows no head; names always shown. Column colouring dropped (characters can repeat).
+4. Accepted. No win bars on tiles; the W-L stays as is.
+5. Accepted. Summary uses the Overview summary card's real scale (--fs-lg) and responsive rules; tables 100% on desktop, horizontal scroll kept on phones.
+6. Accepted. Checks add ties, unknown character, repeated characters, the exact/together toggle, long names, neutral player order and all existing stats intact. After the gamma smoke check, the owner drives the visual review.
+
+## Revision 3 after Terra r2
+1. Accepted. Partners tiles count only runs with exactly that pair, so the caption becomes "Runs with just the two of you." pending the owner's OK (asked together with the corrected Groups caption).

@@ -51,6 +51,8 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
   - **Most lethal fights**, with the line "Fights that ended the group's runs." (Fight · Fought · Ended the run · Not known · Rate).
   - Save: the group won the fight and this player was the only one standing after everyone else went down in that same fight (applies to partners-mpstats).
 
+- 2026-12-08, partners-look: the owner dropped the Groups and Partners captions ("They already explain themselves..."). No captions there; this replaces the earlier caption approval.
+
 ## Changes
 
 ### partners-teams: Partners page, teams of 2 to 4 players
