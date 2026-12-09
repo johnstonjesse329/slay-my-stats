@@ -52,9 +52,9 @@
     return node;
   }
 
-  const runCount = n => `${n} run${n === 1 ? "" : "s"}`;
+  const runCount = n => `${fmtInt(n)} run${n === 1 ? "" : "s"}`;
   const alreadyThere = n => n === 1 ? "That run is already on your profile."
-    : `All ${n} runs are already on your profile.`;
+    : `All ${fmtInt(n)} runs are already on your profile.`;
 
   // ---- Steam sign-in ------------------------------------------------------
 
@@ -481,7 +481,7 @@
     if (result.slug) rememberProfile(steamId, result.slug, result.name);
     // Runs naming a character, card or relic the site doesn't know yet: kept, added later.
     const held = result.held
-      ? `${result.held} run(s) use content from a mod or a newer patch. We kept them and will add them if the site supports it.`
+      ? `${fmtInt(result.held)} run(s) use content from a mod or a newer patch. We kept them and will add them if the site supports it.`
       : "";
     const early = result.skippedEarly
       ? `Skipped ${runCount(result.skippedEarly)} that ended before floor 3.`

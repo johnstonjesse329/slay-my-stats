@@ -241,6 +241,25 @@ def scan_inline(path):
     return problems
 
 
+COUNT_RE = re.compile(r"\$\{(?!fmtInt\()(?![^}]*toLowerCase)[^}]*\}\s+(?:runs?|fights?|cards?|relics?)\b")
+
+
+def scan_counts(path):
+    """A count shown to players (`${n} runs`, `${n} fights`...) must go through fmtInt() (js/tooltip.js),
+    so 10000 prints "10,000" like the rest of the site. Narrow on purpose: a template placeholder
+    followed by one of those nouns. Comment lines are skipped."""
+    problems = []
+    rel = path.relative_to(ROOT).as_posix()
+    if path.suffix != ".js":
+        return problems
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if line.lstrip().startswith("//"):
+            continue
+        for m in COUNT_RE.finditer(line):
+            problems.append(f"{rel}:{n}: count without fmtInt: {m.group(0)} -- wrap the number in fmtInt()")
+    return problems
+
+
 # ---- Contrast: character / loss / card-type colours used as text ----
 MIN_CONTRAST = 4.5
 
@@ -308,6 +327,7 @@ def main():
     for path in INLINE_FILES:
         if path.exists():
             problems += scan_inline(path)
+            problems += scan_counts(path)
     if problems:
         print("check_styles: style rule broken (see AGENTS.md, Styling):", file=sys.stderr)
         for p in problems:

@@ -412,7 +412,7 @@ function runDateCellHtml(run, fmtDate) {
 // needs; the date column has no room to spare).
 function seedTryHtml(run) {
   const att = seedAttempt(run);
-  return att ? `<span class="seed-try" data-tip="${ordinal(att.n)} of ${att.of} runs on this seed">#${att.n}</span>` : "";
+  return att ? `<span class="seed-try" data-tip="${ordinal(att.n)} of ${fmtInt(att.of)} runs on this seed">#${att.n}</span>` : "";
 }
 
 
@@ -422,7 +422,7 @@ function attemptLineHtml(run) {
   if (!att) return "";
   const others = att.runs.map((r, i) => r === run
     ? `<span class="rh-attempt-here" aria-current="true">#${i + 1}</span>`
-    : `<a class="rh-attempt-link" href="#detail/${r.ts}" data-tip="${escapeHtml(`${new Date(r.ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}: ${r.won ? "Victory" : "Defeat"}, floor ${r.floor}`)}">#${i + 1}</a>`).join("");
+    : `<a class="rh-attempt-link" href="#detail/${r.ts}" data-tip="${escapeHtml(`${new Date(r.ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}: ${r.won ? "Victory" : "Defeat"}${r.floor != null ? `, floor ${r.floor}` : ""}`)}">#${i + 1}</a>`).join("");
   return `<span class="rh-attempts"><span class="rh-seed-label">Attempt</span>${att.n} of ${att.of}<span class="rh-attempt-links">${others}</span></span>`;
 }
 
@@ -532,7 +532,7 @@ function renderDetailRunList(pageStep = 0) {
       <span class="detail-run-asc" style="color:var(--text-dim)">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>
       <span class="detail-run-players" title="${escapeHtml(partyLabel)}" aria-label="${escapeHtml(partyLabel)}">${partyHtml}</span>
       <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.lossText}">${won ? "W" : "L"}</span>
-      <span class="detail-run-floor" style="color:var(--text-dim)">F${run.floor}</span>
+      <span class="detail-run-floor" style="color:var(--text-dim)">${run.floor != null ? `F${run.floor}` : "—"}</span>
       <span class="detail-run-read">${runReadingHtml(run, { short: true })}</span>
       <span class="detail-run-date" style="color:var(--text-dim)">${runDateCellHtml(run, fmtDate)}</span>
     </div>`;
@@ -764,7 +764,7 @@ function runHeaderBarHtml(run, owner, party = false) {
       ${navigator.clipboard ? `<button type="button" class="run-copy-link-icon" aria-label="Copy link to this run" title="Copy link"><svg class="rci-share" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M16 6l-4-4-4 4"/><path d="M12 2v13"/></svg><svg class="rci-done" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></button>` : ""}
       ${party ? "" : charLabelHtml(run.char, true)}
       ${run.mode === "dread" ? "" : `<span style="color:var(--text-dim)">A${run.asc}</span>`}
-      <span style="color:var(--text-dim)">Floor ${run.floor}</span>
+      <span style="color:var(--text-dim)">${run.floor != null ? `Floor ${run.floor}` : "—"}</span>
       <span style="color:var(--text-dim)">${fmtHrsMin(run.mins)}</span>
       ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}
       <span class="rh-meta">
@@ -1166,7 +1166,7 @@ function renderPartySupport(owner, runs) {
     selector.innerHTML = `<option value="">All fights</option>${scoped.map(({ floor }) =>
       `<option value="${floor}">Floor ${floor}</option>`).join("")}`;
     selector.disabled = !scoped.length;
-    coverage.textContent = `Attributed effects from ${scoped.length} of ${available} fights.`;
+    coverage.textContent = `Attributed effects from ${fmtInt(scoped.length)} of ${fmtInt(available)} fights.`;
     const renderSelection = () => {
       const selected = Number(selector.value);
       const visible = scoped.filter(fight => !selected || fight.floor === selected);
