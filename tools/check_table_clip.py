@@ -8,15 +8,17 @@ Needs a built dist/ (python build_site.py; exit 2 without one) and Playwright (i
 (phone) and 1920x1080 it fails when, on a page:
   a. a table cell or header (td / th that takes space) is clipped: its scrollWidth is over its clientWidth
      while its overflow is hidden or clip (the same for a clipping element inside the cell);
+  b0. a table is wider than its scrolling wrapper by more than 1px (it would scroll sideways: a column is cut
+     off until the reader scrolls). A table that must scroll opts in with data-scroll-ok on it or a parent,
+     with a comment saying why;
   b. a cell lies outside its panel's box (--panel, default .chart-box, the nearest match) with no
-     sideways-scrolling (overflow-x auto or scroll) wrapper between: content in such a wrapper is reached by
-     scrolling, so a wide table is fine. Rotated headers (a transform) are skipped, their box is not their layout;
+     sideways-scrolling (overflow-x auto or scroll) wrapper between. Rotated headers (a transform) are skipped, their box is not their layout;
   c. the page scrolls horizontally (the document is wider than the window).
 --url is a path on the preview, repeatable, with the hash the page opens on; --wait is the selector that
 shows the page has drawn (default: #partners-box .partners-figs for the Partners pages). Without --url the
 Partners pages come from tools/partners_pages.py.
 
-Output: a NOTE line for each table that scrolls sideways in its wrapper (not a failure), then one line per failure,
+Output: one line per failure,
   FAIL <WxH> <page>: <what, naming the table, column and numbers>
 then `check_table_clip: ...`; exit 1 on a failure, 2 when it cannot run.
 """
@@ -43,7 +45,8 @@ CLIP_JS = r"""([scope, panelSel]) => {
     for (let a = t.parentElement; a && a !== panel && a !== document.body; a = a.parentElement)
       if (scrolls(getComputedStyle(a))) { scroller = a; break; }
     if (scroller && scroller.scrollWidth > scroller.clientWidth + 1)
-      out.push({ rule: 'note-scrolls', what: `table "${title}"`, detail: `scrolls sideways inside ${desc(scroller)}: scrollWidth ${scroller.scrollWidth} > clientWidth ${scroller.clientWidth} (reachable by scrolling, not a failure)`, rect: R(scroller.getBoundingClientRect()) });
+      if (!t.closest('[data-scroll-ok]'))
+        out.push({ rule: 'wider-than-wrapper', what: `table "${title}"`, detail: `table ${t.offsetWidth}px, wrapper ${desc(scroller)} scrollWidth ${scroller.scrollWidth} > clientWidth ${scroller.clientWidth} (a table that must scroll opts in with data-scroll-ok and a comment saying why)`, rect: R(t.getBoundingClientRect()), panel: R(scroller.getBoundingClientRect()) });
     const heads = [...t.querySelectorAll('thead th, thead td')];
     for (const c of t.querySelectorAll('td, th')) {
       if (!c.getClientRects().length || !c.offsetWidth) continue;
@@ -92,7 +95,7 @@ def main():
     pages = [{"name": u, "url": u} for u in args.url] if args.url else \
         [{"name": f"{t['size']}-player {t['owner']}+{t['key']}", "url": t["url"]} for t in pp.team_pages()]
     started = time.time()
-    fails, cases, notes = [], 0, []
+    fails, cases = [], 0
     proc = None
     try:
         proc, base = pp.start_server()
@@ -112,8 +115,6 @@ def main():
                             fails.append(f"FAIL {w}x{h} {pg['name']}: the page did not draw ({args.wait} not found within 30 s)")
                             continue
                         found = page.evaluate(CLIP_JS, [args.scope, args.panel])
-                        notes += [f"NOTE {w}x{h} {pg['name']}: {f['what']} {f['detail']}" for f in found if f["rule"].startswith("note-")]
-                        found = [f for f in found if not f["rule"].startswith("note-")]
                         fails += [f"FAIL {w}x{h} {pg['name']}: [{f['rule']}] {f['what']}: {f['detail']}; rect {f['rect']}" + (f"; panel {f['panel']}" if f.get('panel') else "") for f in found]
                         if args.verbose and not found:
                             print(f"ok {w}x{h} {pg['name']}")
@@ -122,7 +123,6 @@ def main():
                 browser.close()
     finally:
         pp.stop_server(proc)
-    print(chr(10).join(notes))
     print("\n".join(fails))
     print(f"check_table_clip: {cases} pages, {len(fails)} failed, {time.time() - started:.0f} s")
     return 1 if fails else 0
