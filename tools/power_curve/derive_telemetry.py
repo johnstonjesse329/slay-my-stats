@@ -175,7 +175,27 @@ def _mark(info, turn=None, hp=None, closed_by=None, unsure=False, unfinished=Fal
             "unfinished": unfinished}
 
 
-def attempt_marks(events):
+def own_events(events):
+    """Decide once which events belong where they sit. Returns (kept, problems) for events
+    sorted by `q`. An event with an explicit fight tag (`f`, an int) that differs from the tag
+    of the fight0 it sits in is foreign: a late event of another attempt. It is left out of
+    `kept` and reported. An event with no tag is owned by the fight it sits in. `restart`
+    markers are exempt: they name their own target and are matched by it wherever they sit.
+    Every public consumer (attempt classification, the public log) reads this result."""
+    kept, problems, tag = [], [], None
+    for e in events:
+        if e.get("k") == "fight0":
+            tag = e.get("f") if type(e.get("f")) is int else None
+        else:
+            t = e.get("f")
+            if e.get("k") != "restart" and tag is not None and type(t) is int and t != tag:
+                problems.append(f"event {e.get('q')} is tagged fight {t} but sits in fight {tag}; dropped from the public log")
+                continue
+        kept.append(e)
+    return kept, problems
+
+
+def attempt_marks(events, owned=False):
     """Which fights the player abandoned, read off the events (sorted by `q`) alone.
 
     Returns ({fight ordinal: {"attempt", "turn", "hp", "closed_by", "unsure"}}, [problems]).
@@ -198,6 +218,8 @@ def attempt_marks(events):
     and promotes nothing; attempt numbers out of order are read as they come.
     """
     marks, problems = {}, []
+    if not owned:
+        events, problems = own_events(events)
     fights = []          # per ordinal: the fight id, encounter and attempt its fight0 carries
     finished = set()     # ordinals that logged a `fight1`
     for e in events:
@@ -257,30 +279,26 @@ def public_events(events, problems=None):
     same marks), no `restart` events, and the fight index of every later event lowered by the
     attempts dropped before it, so the run reads as it would have without the retry.
 
-    An event tagged with a fight id (`f`) is kept only when the tag is the id of the fight it
-    sits in: a late event of an abandoned attempt that lands inside a replay would otherwise
-    be counted toward the replay. Such an event is dropped and, when `problems` is a list,
-    reported there. Events with no tag are kept as before."""
+    Ownership comes first (own_events): an event tagged with another fight's id is dropped
+    and, when `problems` is a list, reported there, and it takes no part in classification.
+    Events with no tag are owned by the fight they sit in."""
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
-    marks, found = attempt_marks(events)
+    events, found = own_events(events)  # ownership is decided here, once, before anything else
+    more = attempt_marks(events, owned=True)
+    marks = more[0]
+    found += more[1]
     if problems is not None:
         problems += found  # the classification pass sees the restarts the projection removes
-    out, current, count, shift, ids = [], None, 0, 0, []
+    out, current, count, shift = [], None, 0, 0
     for e in events:
         if e.get("k") == "restart":
             continue
         if e.get("k") == "fight0":
-            ids.append(e.get("f"))
             if current is not None and current in marks and not marks[current]["unfinished"]:
                 shift += 1  # an unmarked legacy retry keeps the raw index Gamma gave its successors
             current = count
             count += 1
         if current is not None and current in marks:
-            continue
-        tag = e.get("f")
-        if current is not None and type(tag) is int and type(ids[current]) is int and tag != ids[current]:
-            if problems is not None:
-                problems.append(f"event {e.get('q')} is tagged fight {tag} but sits in fight {ids[current]}; dropped from the public log")
             continue
         if shift and type(e.get("f")) is int:
             e = {**e, "f": e["f"] - shift}

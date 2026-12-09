@@ -945,10 +945,13 @@ def clean_event_log(obj) -> dict | None:
         a = e.get("a")
         args = (_sanitize(a) if a else None) or {}
         q, f, t = e.get("q"), e.get("f"), e.get("t")
-        append({"q": q if type(q) is int else _whole(q),
-                "f": f if type(f) is int else _whole(f),
-                "t": t if type(t) is int else _whole(t),
-                "k": kind, "a": args if isinstance(args, dict) else {}})
+        ev = {"q": q if type(q) is int else _whole(q),
+              "f": f if type(f) is int else _whole(f),
+              "t": t if type(t) is int else _whole(t),
+              "k": kind, "a": args if isinstance(args, dict) else {}}
+        if "f" not in e:
+            ev["f"] = None  # absent stays absent: an untagged event is owned by the fight it sits in
+        append(ev)
     truncated = bool(obj.get("truncated")) or len(log) > len(out)
     if not out:
         return None
