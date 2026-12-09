@@ -134,8 +134,8 @@ def implicit_dests(cwd, remote: str) -> list[str] | None:
     dests: list[str] = []
     cur = current_branch(cwd)
     for spec in config_values(cwd, f"remote.{remote or 'origin'}.push"):
-        if "*" in spec:  # a pattern: whatever the default would push, under the same names
-            dests.append(cur)
+        if "*" in spec or spec.lstrip("+") == ":":  # a pattern or matching spec can reach main/gamma: fail closed
+            return None
         else:
             dests.append(dest_branch(spec, cwd))
     if dests:
@@ -224,6 +224,8 @@ def push_target(args: list[str], cwd) -> str | None:
             return "(unresolved: the push destination can't be worked out)"
         return next((d for d in dests if d in PROTECTED), None)
     for r in positional:
+        if "*" in r or unquote(r).lstrip("+") == ":":  # pattern or matching refspec: can reach main/gamma
+            return "(wildcard: a pattern refspec can update a protected branch)"
         b = dest_branch(r, cwd)
         if b in PROTECTED:
             return b
