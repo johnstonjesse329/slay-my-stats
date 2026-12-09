@@ -160,6 +160,9 @@ function opBoardSortHtml(sort, cls = "opb-sort") {
   return `<select class="${cls}" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension, peakDamage: OP_BOARD_TEXT.sortPeakDamage, peakBlock: OP_BOARD_TEXT.sortPeakBlock }).map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select>`;
 }
 
+// The tiles a first screen shows (a few rows of the grid) load their images at once; the rest wait to be scrolled to.
+const OP_BOARD_EAGER_TILES = 6;
+
 function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = opBoardPageSize() } = {}) {
   const byChar = new Map();
   state.runs.forEach(run => { if (!byChar.has(run.char)) byChar.set(run.char, []); byChar.get(run.char).push(run); });
@@ -178,7 +181,7 @@ function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = o
   return `${heading ? `<h3>${OP_BOARD_TEXT.heading}</h3>` : ""}
     ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, `<span class="char-label" style="--char-color:${charColor(char)}">${charIconHtml(char)}<span class="opb-name">${fmtCharName(char)}</span></span>`, byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
     ${sort ? opBoardSortHtml(state.sort) : ""}</div>` : ""}
-    <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map(opBoardTileHtml).join("")}</div>
+    <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map((run, i) => i < OP_BOARD_EAGER_TILES ? opBoardTileHtml(run).replaceAll('loading="lazy"', 'loading="eager"') : opBoardTileHtml(run)).join("")}</div>
     ${pages > 1 ? `<div class="opb-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
 }
 

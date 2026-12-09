@@ -749,6 +749,10 @@ def build_index_html() -> str:
         'l=function(u,as,c){var e=document.createElement("link");e.rel="preload";e.href=u;e.as=as;if(c)e.crossOrigin="";h.appendChild(e)};'
         'if(p.length>1&&p.slice(-1)==="/")p=p.slice(0,-1);'
         'var u=p.indexOf("/u/")===0;'
+        # A profile holds its band, tab row and Overview frames at their loaded sizes from the first paint
+        # (dashboard.css, .profile-loading); a link to another tab leaves the Overview frames out of it.
+        'if(u){var c=document.documentElement.classList;c.add("profile-loading");'
+        'if(/^#(detail|partners|cards|relics|events|seeds)([/]|$)/.test(location.hash))c.add("profile-elsewhere")}'
         f'if(u||p==="/"||p==="/players"||p==="/op-runs")l("{asset("catalog.json")}","fetch",1);'
         f'if(u)l("{asset("app.js")}","script")}})()'
     )

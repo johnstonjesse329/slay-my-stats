@@ -222,6 +222,7 @@
   // get hidden along with swapping in a short explanation. textContent
   // only: nothing here is ever built from interpolated HTML.
   function showFallback(message) {
+    releaseProfileLayout();
     const main = document.getElementById("main-content");
     if (main) {
       main.textContent = "";
@@ -1099,6 +1100,33 @@
     ]);
   }
 
+  // A profile's band and tab row take their final places before any data arrives, and the Overview's
+  // frames hold their loaded heights (body.profile-loading, dashboard.css), so nothing below them
+  // jumps when the data lands. updateAll() drops the class once the Overview is drawn.
+  function reserveProfileLayout() {
+    const head = document.getElementById("player-head");
+    if (!head) return;
+    // The class is already on <html> (build_site.py's early script); a link to another tab never shows the
+    // Overview, so it is taken out of the page until that tab is left.
+    const root = document.documentElement.classList;
+    root.add("profile-loading");
+    if (root.contains("profile-elsewhere")) document.getElementById("page-overview").style.display = "none";
+    head.classList.add("band-profile");
+    head.hidden = false;
+    joinPageTabs();
+  }
+
+  // The profile has nothing to show after all: the band and tab row go back, the frames stop holding space.
+  function releaseProfileLayout() {
+    document.documentElement.classList.remove("profile-loading", "profile-elsewhere");
+    const head = document.getElementById("player-head");
+    if (head && head.classList.contains("band-profile")) {
+      head.hidden = true;
+      head.classList.remove("band-profile");
+    }
+    document.querySelector(".site-nav")?.classList.remove("has-tabs");
+  }
+
   function showNoProfile() {
     showFallback("There's no player at this address.");
     const main = document.getElementById("main-content");
@@ -1276,6 +1304,7 @@
     }
     const slug = match[1].toLowerCase();
     if (match[1] !== slug) history.replaceState(null, "", `/u/${slug}` + location.search + location.hash);
+    reserveProfileLayout();
 
     let catalogResp, userResp;
     try {
