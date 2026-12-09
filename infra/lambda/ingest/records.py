@@ -10,6 +10,8 @@ Badges are never worked out from stats; a run whose file carries none has none.
 """
 from collections import defaultdict
 
+from measured import dt  # derive_telemetry, loaded the way measured.py loads it
+
 
 def _slot(a):
     """The player a logged event belongs to. Older logs carry no slot: one player."""
@@ -21,7 +23,8 @@ def _slot(a):
 
 def records(log, slot):
     """Largest-of-the-run numbers for one player's slot, from one run's event log."""
-    ev = log.get("log") or []
+    # Attempts the player quit and replayed are for private study: never part of a record.
+    ev = dt.public_events(log.get("log") or [])
     kinds = {e["k"] for e in ev}
     # What this log can say. `action0` and `damageCalc` arrived with the card-attributed hits,
     # `energy+` events and sourceSlot; a log without them cannot name the card or count gained energy.
