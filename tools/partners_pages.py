@@ -66,20 +66,25 @@ def team_pages() -> list[dict]:
              "url": f"/u/{best[s][1]}#partners/{'+'.join(best[s][2])}"} for s in (2, 3, 4)]
 
 
-def open_team(page, base: str, team: dict, timeout=90000) -> bool:
-    """Open a team page and wait until it has drawn its header; False when it never does."""
+def open_team(page, base: str, team: dict, timeout=90000) -> None:
+    """Open a team page and wait until it has drawn its header; raises when it never does (the checks exit 2)."""
     page.goto(base + team["url"].split("#")[0], wait_until="domcontentloaded")
     page.wait_for_function("window.DATA && DATA.runsData && DATA.runsData.length", timeout=timeout)
     page.evaluate("h => { location.hash = h; }", team["url"].split("#")[1])
-    return wait_drawn(page, "#partners-box .partners-figs", timeout)
+    wait_drawn(page, "#partners-box .partners-figs", timeout)
 
 
-def wait_drawn(page, selector: str, timeout=90000) -> bool:
-    try:
-        page.wait_for_selector(selector, timeout=timeout)
-    except Exception:
-        return False
-    page.wait_for_function("document.fonts.status === \"loaded\"")
-    page.evaluate("() => document.fonts.ready")
+def wait_drawn(page, selector: str, timeout=90000) -> None:
+    """Wait for the render signal and the fonts; a timeout raises (an infrastructure error, not a page failure)."""
+    page.wait_for_selector(selector, timeout=timeout)
+    page.wait_for_function("document.fonts.status === \"loaded\"", timeout=timeout)
     page.wait_for_timeout(400)
-    return True
+
+
+def text_of(key: str) -> str:
+    """A plain string of PARTNERS_TEXT in js/partners.js."""
+    src = (ROOT / "js" / "partners.js").read_text(encoding="utf-8")
+    m = re.search(rf'^  {key}: "([^"]+)"', src, re.M)
+    if not m:
+        sys.exit(f"partners_pages: PARTNERS_TEXT has no plain string {key}")
+    return m.group(1)

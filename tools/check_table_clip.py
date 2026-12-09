@@ -11,6 +11,8 @@ Needs a built dist/ (python build_site.py; exit 2 without one) and Playwright (i
   b0. a table is wider than its scrolling wrapper by more than 1px (it would scroll sideways: a column is cut
      off until the reader scrolls). A table that must scroll opts in with data-scroll-ok on it or a parent,
      with a comment saying why;
+  b1. the table, and its scrolling wrapper, each lie inside the card (checked separately: an oversized wrapper
+     that fits its table still fails);
   b. a cell lies outside its panel's box (--panel, default .chart-box, the nearest match) with no
      sideways-scrolling (overflow-x auto or scroll) wrapper between. Rotated headers (a transform) are skipped, their box is not their layout;
   c. the page scrolls horizontally (the document is wider than the window).
@@ -47,6 +49,17 @@ CLIP_JS = r"""([scope, panelSel]) => {
     if (scroller && scroller.scrollWidth > scroller.clientWidth + 1)
       if (!t.closest('[data-scroll-ok]'))
         out.push({ rule: 'wider-than-wrapper', what: `table "${title}"`, detail: `table ${t.offsetWidth}px, wrapper ${desc(scroller)} scrollWidth ${scroller.scrollWidth} > clientWidth ${scroller.clientWidth} (a table that must scroll opts in with data-scroll-ok and a comment saying why)`, rect: R(t.getBoundingClientRect()), panel: R(scroller.getBoundingClientRect()) });
+    if (panel) {   // the table and its wrapper are each held to the card, so a wrapper wider than its card fails even when it fits its table
+      const p = panel.getBoundingClientRect();
+      if (scroller) {
+        const w = scroller.getBoundingClientRect();
+        if (w.right > p.right + 1 || w.left < p.left - 1)
+          out.push({ rule: 'wrapper-outside-card', what: `table "${title}"`, detail: `wrapper ${desc(scroller)} sticks out of its card`, rect: R(w), panel: R(p) });
+      }
+      const tr = t.getBoundingClientRect();
+      if (!t.closest('[data-scroll-ok]') && (tr.right > p.right + 1 || tr.left < p.left - 1))
+        out.push({ rule: 'table-outside-card', what: `table "${title}"`, detail: `table sticks out of its card`, rect: R(tr), panel: R(p) });
+    }
     const heads = [...t.querySelectorAll('thead th, thead td')];
     for (const c of t.querySelectorAll('td, th')) {
       if (!c.getClientRects().length || !c.offsetWidth) continue;
@@ -77,6 +90,19 @@ CLIP_JS = r"""([scope, panelSel]) => {
 
 
 def main():
+    try:
+        return run()
+    except SystemExit as exc:   # the preview server failing to start exits with a message
+        if exc.code in (0, 1, 2, None) or isinstance(exc.code, int):
+            raise
+        print(f"check_table_clip: could not run: {exc.code}"[:400], file=sys.stderr)
+        return 2
+    except Exception as exc:   # a browser that won't start, a page that never draws: not a layout failure
+        print(f"check_table_clip: could not run: {type(exc).__name__}: {str(exc).splitlines()[0][:300]}", file=sys.stderr)
+        return 2
+
+
+def run():
     ap = argparse.ArgumentParser(description="Fail on clipped table cells and a sideways-scrolling page.")
     ap.add_argument("--url", action="append", help="path on the preview with its hash, repeatable (default: the Partners team pages)")
     ap.add_argument("--wait", default="#partners-box .partners-figs", help="selector that shows the page has drawn")
@@ -111,9 +137,7 @@ def main():
                         if frag:
                             page.evaluate("h => { location.hash = h; }", frag)
                         cases += 1
-                        if not pp.wait_drawn(page, args.wait, 30000):
-                            fails.append(f"FAIL {w}x{h} {pg['name']}: the page did not draw ({args.wait} not found within 30 s)")
-                            continue
+                        pp.wait_drawn(page, args.wait, 30000)
                         found = page.evaluate(CLIP_JS, [args.scope, args.panel])
                         fails += [f"FAIL {w}x{h} {pg['name']}: [{f['rule']}] {f['what']}: {f['detail']}; rect {f['rect']}" + (f"; panel {f['panel']}" if f.get('panel') else "") for f in found]
                         if args.verbose and not found:

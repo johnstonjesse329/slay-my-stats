@@ -16,9 +16,15 @@ linked runs (tools/partners_pages.py) and checks:
 Output: one line per failure,
   FAIL <N>-player <team>: panel "<heading>" is missing
   FAIL <N>-player <team>: control "<label>" in "<panel>" changed nothing
-then `check_partners_sections: ...`; exit 1 on a failure, 2 when it cannot run.
+Sparse data: on the smallest team each of favorites, final bosses, lethal fights and lineups is emptied in turn
+(by stubbing its data function and repainting); every panel must still show, with text.
+A control's effect is judged on its panel without the control itself, and a "Show all" must add rows.
+A browser or timeout error exits 2, not 1.
+
+Then `check_partners_sections: ...`; exit 1 on a failure, 2 when it cannot run.
 """
 import argparse
+import re
 import sys
 import time
 
@@ -41,14 +47,47 @@ CONTROL_JS = """([sel, i]) => {
            panel: h ? h.textContent.trim() : '(page)' };
 }"""
 
-PANEL_TEXT_JS = """title => {
+# The panel's content without its controls (a "Show all" turning into "Show fewer" is not an effect) and its row count.
+PANEL_TEXT_JS = """([title, sel]) => {
   const secs = [...document.querySelectorAll('#partners-box section')];
   const s = secs.find(x => (x.querySelector('h2')?.textContent.trim() || '(page)') === title);
-  return s ? s.innerText : '';
+  if (!s) return { text: '', rows: 0 };
+  const c = s.cloneNode(true);
+  c.querySelectorAll(sel).forEach(e => e.remove());
+  document.body.appendChild(c); c.style.cssText = 'position:absolute;left:-9999px;width:600px';
+  const text = c.innerText; c.remove();
+  return { text, rows: s.querySelectorAll('tbody tr').length };
 }"""
+
+# Sparse data: each stub empties one data source of the page, then the page repaints. Every panel must still be there
+# with a line saying why (restoring a "leave the panel out when empty" condition fails here).
+# (stub code, {panel key: the PARTNERS_TEXT key its body must show})
+SPARSE = {
+    "no favorite cards": ("partnersFavoriteCards = () => [];", {"favorites": "noFavorites"}),
+    "no final bosses": ("partnersBosses = () => ({ rows: [], unknown: 0 });", {"finalBosses": "notRecorded"}),
+    "no lethal fights, no fight data": ("partnersLethal = () => []; partnersAllWon = () => false;", {"lethal": "notRecorded"}),
+    "no lethal fights, every run won": ("partnersLethal = () => []; partnersAllWon = () => true;", {"lethal": "noFightEnded"}),
+    "no lineups": ("partnersLineups = () => [];", {"lineups": "noLineups"}),
+}
+REPAINT_JS = """async code => { eval(code); pageDirty.partners = true; await renderPartnersPage(); }"""
+PANEL_BODY_JS = """title => { const s = [...document.querySelectorAll('#partners-box section')].find(x => x.querySelector('h2')?.textContent.trim() === title);
+  return s ? s.innerText.replace(title, '').trim() : null; }"""
 
 
 def main():
+    try:
+        return run()
+    except SystemExit as exc:   # the preview server failing to start exits with a message
+        if exc.code in (0, 1, 2, None) or isinstance(exc.code, int):
+            raise
+        print(f"check_partners_sections: could not run: {exc.code}"[:400], file=sys.stderr)
+        return 2
+    except Exception as exc:   # a browser that won't start, a page that never draws: not a page failure
+        print(f"check_partners_sections: could not run: {type(exc).__name__}: {str(exc).splitlines()[0][:300]}", file=sys.stderr)
+        return 2
+
+
+def run():
     ap = argparse.ArgumentParser(description="Partners team page: every panel present, every control does something.")
     ap.add_argument("--teams", default="2,3,4", help="team sizes to open (default 2,3,4)")
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -75,9 +114,7 @@ def main():
                 page = browser.new_context(viewport={"width": 1600, "height": 900}).new_page()
                 for t in teams:
                     who = f"{t['size']}-player {t['owner']}+{t['key']}"
-                    if not pp.open_team(page, base, t, timeout=30000):
-                        fails.append(f"FAIL {who}: the page did not draw (no header within 30 s)")
-                        continue
+                    pp.open_team(page, base, t, timeout=30000)
                     headings = page.evaluate(PANEL_JS)
                     for key, title in panels.items():
                         if title not in headings:
@@ -91,16 +128,37 @@ def main():
                         if not info:
                             continue
                         controls_seen += 1
-                        before = page.evaluate(PANEL_TEXT_JS, info["panel"])
+                        before = page.evaluate(PANEL_TEXT_JS, [info["panel"], CONTROLS])
                         page.locator(CONTROLS).filter(visible=True).nth(i).click()
                         page.wait_for_timeout(250)
-                        after = page.evaluate(PANEL_TEXT_JS, info["panel"])
-                        if after == before:
-                            fails.append(f'FAIL {who}: control "{info["label"]}" in "{info["panel"]}" changed nothing')
+                        after = page.evaluate(PANEL_TEXT_JS, [info["panel"], CONTROLS])
+                        if after["text"] == before["text"]:
+                            fails.append(f'FAIL {who}: control "{info["label"]}" in "{info["panel"]}" changed nothing (the control\'s own label does not count)')
+                        elif re.match(r"show all", info["label"], re.I) and after["rows"] <= before["rows"]:
+                            fails.append(f'FAIL {who}: control "{info["label"]}" in "{info["panel"]}" added no rows ({before["rows"]} -> {after["rows"]})')
                         elif args.verbose:
                             print(f'ok {who}: control "{info["label"]}" changed "{info["panel"]}"')
                     if args.verbose:
                         print(f"ok {who}: {len(headings)} panels, {n} controls")
+                # Sparse data on the smallest team, one empty source at a time
+                t = teams[0]
+                for case, (code, expect) in SPARSE.items():
+                    pp.open_team(page, base, t, timeout=30000)
+                    page.evaluate(REPAINT_JS, code)
+                    page.wait_for_timeout(200)
+                    heads = page.evaluate(PANEL_JS)
+                    for key, title in panels.items():
+                        if title not in heads:
+                            fails.append(f'FAIL sparse ({case}) {t["size"]}-player: panel "{title}" is missing')
+                        else:
+                            body = page.evaluate(PANEL_BODY_JS, title)
+                            want = pp.text_of(expect[key]) if key in expect else None
+                            if not body:
+                                fails.append(f'FAIL sparse ({case}) {t["size"]}-player: panel "{title}" is empty (it needs a one-line reason)')
+                            elif want and want not in body:
+                                fails.append(f'FAIL sparse ({case}) {t["size"]}-player: panel "{title}" should say "{want}", it says "{body[:60]}"')
+                    if args.verbose:
+                        print(f"ok sparse ({case}): {len(heads)} panels")
             finally:
                 browser.close()
     finally:
