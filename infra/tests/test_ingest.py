@@ -1468,6 +1468,98 @@ class RebuildTests(Uploads, unittest.TestCase):
             handler.rebuild_profile(self.store, STEAM_ID)
 
 
+class RunEndAndGuardTests(Uploads, unittest.TestCase):
+    """The run's `end` block, per-seat HP presence and the ascension guard (parser v17)."""
+
+    def room(self, rtype, mid, **stats):
+        return {"map_point_type": rtype, "rooms": [{"room_type": rtype, "model_id": mid}],
+                "player_stats": [stats or {"current_hp": 40, "max_hp": 80}]}
+
+    def parse(self, **extra):
+        return handler.run.parse_run_data(minimal_run(1700000001, **extra))
+
+    def test_end_of_a_death_in_a_combat_room(self):
+        mph = [[self.room("monster", "ENCOUNTER.JAW_WORM", current_hp=0, max_hp=80)]]
+        end = self.parse(win=False, map_point_history=mph, killed_by_encounter="ENCOUNTER.JAW_WORM")["end"]
+        self.assertEqual(end, {"abandoned": False, "room_type": "monster", "room_id": "ENCOUNTER.JAW_WORM",
+                               "killed_by_encounter": "ENCOUNTER.JAW_WORM", "killed_by_event": None})
+
+    def test_end_of_a_death_outside_combat(self):
+        mph = [[self.room("monster", "ENCOUNTER.X"), self.room("event", "EVENT.BYRDONIS_NEST", current_hp=0)]]
+        end = self.parse(win=False, map_point_history=mph, killed_by_event="EVENT.BYRDONIS_NEST")["end"]
+        self.assertEqual((end["room_type"], end["room_id"]), ("event", "EVENT.BYRDONIS_NEST"))
+        self.assertEqual((end["killed_by_encounter"], end["killed_by_event"]), (None, "EVENT.BYRDONIS_NEST"))
+
+    def test_end_of_an_abandoned_run(self):
+        mph = [[self.room("monster", "ENCOUNTER.X")]]
+        end = self.parse(win=False, was_abandoned=True, map_point_history=mph)["end"]
+        self.assertIs(end["abandoned"], True)
+        self.assertEqual((end["killed_by_encounter"], end["killed_by_event"]), (None, None))
+
+    def test_a_missing_value_stays_null(self):
+        raw = minimal_run(1700000001, map_point_history=[])
+        for key in ("was_abandoned", "killed_by_encounter"):
+            raw.pop(key)
+        self.assertEqual(handler.run.parse_run_data(raw)["end"], {
+            "abandoned": None, "room_type": None, "room_id": None,
+            "killed_by_encounter": None, "killed_by_event": None})
+
+    def test_a_missing_local_seat_hp_is_marked_not_zero_filled(self):
+        node = self.room("monster", "ENCOUNTER.X", max_hp=80)  # no current_hp for the seat
+        known = self.room("monster", "ENCOUNTER.Y", current_hp=0, max_hp=80)
+        got = self.parse(map_point_history=[[node, known]])["timeline"]
+        self.assertEqual([t["hpKnown"] for t in got], [False, True])
+        self.assertEqual(got[1]["hpAfter"], 0)  # a recorded 0 stays distinguishable from a missing one
+
+    def test_a_partner_seat_without_stats_is_marked_unknown(self):
+        raw = multiplayer_run(1700000001)
+        node = raw["map_point_history"][0][0]
+        node["player_stats"][0].pop("current_hp")
+        raw["map_point_history"] = [[node, dict(node)]]
+        parsed = handler.run.parse_run_data(raw, steam_id=STEAM_ID)
+        seat = next(s for s in parsed["partySeats"] if s)
+        self.assertTrue(all("hpKnown" in t for t in seat["timeline"]))
+        self.assertFalse(any(t["hpKnown"] for t in seat["timeline"]))
+
+    def test_a_history_without_an_integer_ascension_is_refused(self):
+        for bad in (None, "3", 3.5, True):
+            raw = minimal_run(1700000001)
+            raw.pop("ascension")
+            if bad is not None:
+                raw["ascension"] = bad
+            with self.assertRaises(handler.run.RunRejected):
+                handler.run.parse_run_data(raw)
+
+    def test_an_upload_without_ascension_is_rejected_and_logged(self):
+        raw = minimal_run(1700000001)
+        raw.pop("ascension")
+        with handler.Spool() as spool, patch("builtins.print") as out:
+            counts = handler.spool_upload(body_of(raw, minimal_run(1700000002)), STEAM_ID, spool)
+        self.assertEqual(counts[:2], (1, 1))
+        logged = [json.loads(c.args[0]) for c in out.call_args_list]
+        self.assertIn({"run_rejected": 1700000001, "reason": "ascension_missing"}, logged)
+
+    def test_a_rebuild_keeps_the_existing_run_whose_raw_copy_lacks_ascension(self):
+        self.ingest(body_of(minimal_run(1700000001), minimal_run(1700000002)))
+        slug, etag, doc = handler._read_profile(self.store, STEAM_ID)
+        runs = self.store.runs()
+        for r in runs:  # stand in for an older parser's output on the profile
+            r["asc"] = -1
+        handler.save_profile(self.store, STEAM_ID, slug, etag, doc["name"], runs, {}, NOW, no_raw=doc["noRaw"])
+        before = {r["ts"]: dict(r) for r in self.store.runs()}
+        broken = minimal_run(1700000001)
+        broken.pop("ascension")
+        self.store.put(self.last_key, body_of(broken, minimal_run(1700000002)), {}, self.store.etag(self.last_key))
+        with patch("builtins.print") as out:
+            summary = handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual((summary["runs"], summary["dropped"]), (2, 0))
+        after = {r["ts"]: r for r in self.store.runs()}
+        self.assertEqual(after[1700000001], before[1700000001])  # kept as published (asc -1)
+        self.assertEqual(after[1700000002]["asc"], 3)            # the other run was re-parsed
+        logged = [json.loads(c.args[0]) for c in out.call_args_list if c.args and str(c.args[0]).startswith("{")]
+        self.assertIn({"run_rejected": 1700000001, "reason": "ascension_missing"}, logged)
+
+
 class HoldTests(Uploads, unittest.TestCase):
     """Runs naming a character, card, relic or event the game data lacks are held, not processed."""
     KNOWN = frozenset({"CHARACTER.IRONCLAD", "CHARACTER.SILENT", "CARD.STRIKE_IRONCLAD",
