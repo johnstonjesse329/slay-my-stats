@@ -228,7 +228,7 @@ function whatIfDeckDiffHtml(planDeck, playedDeck, pathName) {
     : "";
 }
 
-function whatIfCards(n) { return `${n} card${n === 1 ? "" : "s"}`; }
+function whatIfCards(n) { return `${fmtInt(n)} card${n === 1 ? "" : "s"}`; }
 function whatIfConns(n) { return `${n} connection${n === 1 ? "" : "s"}`; }
 
 // A path's body: the deck it ends with first, then how it got there. Built on

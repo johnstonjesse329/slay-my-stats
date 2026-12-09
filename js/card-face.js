@@ -813,7 +813,7 @@ function renderDeckLinksHtml(deck, relics, character, only) {
   if (other.length) groups.push(["More connections", other]);
   const groupHtml = groups.map(([name, matches]) => {
     const items = [...new Map(matches.flatMap(l => [...l.feeders, ...l.users]).map(i => [i.id, i])).values()];
-    return `<details class="synergy-archetype"><summary><span class="synergy-preview" aria-hidden="true">${items.slice(0, 3).map(image).join("")}</span><span class="synergy-group-title">${escapeHtml(name)}<small>${matches.length} connection${matches.length === 1 ? "" : "s"} · ${items.length} cards & relics</small></span></summary><div class="synergy-group-body">${matches.map(connection).join("")}</div></details>`;
+    return `<details class="synergy-archetype"><summary><span class="synergy-preview" aria-hidden="true">${items.slice(0, 3).map(image).join("")}</span><span class="synergy-group-title">${escapeHtml(name)}<small>${matches.length} connection${matches.length === 1 ? "" : "s"} · ${fmtInt(items.length)} cards & relics</small></span></summary><div class="synergy-group-body">${matches.map(connection).join("")}</div></details>`;
   }).join("");
   return `<section class="synergy-explorer" style="--synergy-card-width:${TILE_FACE_W}" aria-label="Explore deck synergies"><div class="deck-group-label">Explore synergies <span class="deck-group-count">${links.length} connections</span></div><div class="synergy-groups">${groupHtml}</div></section>`;
 }

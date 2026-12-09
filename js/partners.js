@@ -38,7 +38,7 @@ const PARTNERS_TEXT = {
   noRuns: "No runs with exactly this group yet",
   notEnoughRuns: "Not enough runs yet",
   modCaption: "Mod stats are from runs played with the mod.",
-  inRuns: (k, n) => `in ${k} of ${n} runs`,
+  inRuns: (k, n) => `in ${fmtInt(k)} of ${fmtInt(n)} runs`,
   elitesLabel: "Elites killed",
   unknownChar: "Unknown",
   favorites: "Favorite multiplayer cards",
@@ -54,7 +54,7 @@ const PARTNERS_TEXT = {
   disagree: "Copies disagree",
   notRecorded: "Not recorded",
   toPlayersOnPage: "To the players on this page",
-  inOf: (k, n) => `in ${k} of ${n}`,
+  inOf: (k, n) => `in ${fmtInt(k)} of ${n}`,
   ascension: "Ascension",
   ascShort: "Asc",
   ascTo: (a, b) => `${a} to ${b}`,
@@ -71,7 +71,7 @@ const PARTNERS_TEXT = {
   endedRun: "Ended the run",
   notKnown: "Not known",
   rate: "Death rate",
-  showAllFights: n => `Show all ${n} fights`,   // draft: the Show all pill's wording for this table
+  showAllFights: n => `Show all ${fmtInt(n)} fights`,   // draft: the Show all pill's wording for this table
   hype: "Hype runs",
   op: "OP runs",
   record: {

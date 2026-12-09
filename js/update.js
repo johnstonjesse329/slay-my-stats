@@ -7,7 +7,7 @@ function updateAll() {
   const counts = new Map(ALL_MODES.map(mode => [mode, 0]));
   DATA.runsData.forEach(run => counts.set(runModeOf(run), (counts.get(runModeOf(run)) || 0) + 1));
   document.getElementById("overview-history-summary").textContent =
-    `${DATA.runsData.length} runs uploaded · ` + [...counts].filter(([, n]) => n)
+    `${fmtInt(DATA.runsData.length)} runs uploaded · ` + [...counts].filter(([, n]) => n)
       .map(([mode, n]) => `${n} ${MODE_LABELS[mode] || mode}`).join(" · ");
 
   const { pivot, grand } = aggregateRuns(filteredRuns);
@@ -113,9 +113,14 @@ let sharedFiltersLoaded = false;
 // `modes` are the pick pages' (Cards, Relics, Events): Standard and Dread, the modes their
 // all-players columns count. `runModes` are the run lists' (Runs, Seeds): every mode, so a
 // player who mostly plays Daily or Custom sees their own runs (see modeKeyOf in page-nav.js).
+// A profile with no Standard or Dread run (Daily-only, say) opens on the modes it does have, not on
+// "0 of N runs". The mode lists are declared below, so the fallback reads run.mode itself.
+const DEFAULT_PICK_MODES = ["standard", "dread"];
+const profileModes = DATA.runsData.map(run => run.mode || "standard");
 const SHARED_FILTER_HARDCODED_DEFAULTS = {
   char: "ALL", ascGranular: false, allBuilds: true, builds: [...DATA.builds],
-  players: "all", modes: ["standard", "dread"], runModes: ["standard", "daily", "blitz", "dread", "custom"],
+  players: "all", modes: !profileModes.length || profileModes.some(m => DEFAULT_PICK_MODES.includes(m))
+    ? [...DEFAULT_PICK_MODES] : [...new Set(profileModes)], runModes: ["standard", "daily", "blitz", "dread", "custom"],
   mods: "all", tsFrom: 0, tsTo: TS_NO_UPPER_BOUND,
 };
 

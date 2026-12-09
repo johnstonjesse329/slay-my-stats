@@ -1709,6 +1709,16 @@ _CARD_VARIANTS_FILE = _HERE / "card_variants.json"
 _MEASURED_FILE = _HERE / "measured_runs.json"
 # What winning runs did on each encounter (tools/power_curve/fight_demand.py).
 _FIGHT_DEMAND_FILE = _HERE / "fight_demand.json"
+
+
+def build_monster_names():
+    """(monster id -> title, encounter id -> its monster ids), from power_data.json. Run records
+    name an enemy by whatever the game's log called it; js/run-records.js turns a raw slot id
+    ("wriggler3", "first") into a monster name with these two tables."""
+    path = _HERE / "power_data.json"
+    power = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    labels = {m: m.replace("MONSTER.", "").replace("_", " ").title() for m in power.get("monsters", {})}
+    return labels, {e: v.get("monsters", []) for e, v in power.get("encounters", {}).items()}
 # What the shop asks for a card (tools/derive_shop_prices.py); absent: no prices.
 _SHOP_PRICES_FILE = _HERE / "shop_prices.json"
 _POWER_DATA_FILE = _HERE / "power_data.json"
@@ -2631,7 +2641,11 @@ def build_html(runs: list[dict]) -> str:
         if _FIGHT_DEMAND_FILE.exists() else None
     )
 
+    monster_labels, enc_monsters = build_monster_names()
+
     chart_data = json.dumps({
+        "monsterLabels":   monster_labels,
+        "encMonsters":     enc_monsters,
         "characters":      characters,
         "charColors":      char_colors,
         "ascensions":      ascensions,

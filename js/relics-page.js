@@ -139,7 +139,7 @@ function renderRelicsTable() {
 
   const scope = sharedActiveChar === "ALL" ? "all characters" : fmtCharName(sharedActiveChar);
   document.getElementById("relics-caption").textContent =
-    `${rows.length} relic${rows.length !== 1 ? "s" : ""} recorded under the current filters (${scope}).`;
+    `${fmtInt(rows.length)} relic${rows.length !== 1 ? "s" : ""} recorded under the current filters (${scope}).`;
 
   const cols = [
     { key: "title",      label: "Relic",         align: "left" },
