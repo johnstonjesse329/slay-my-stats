@@ -456,18 +456,24 @@ def measured(log, timeline, *, run=None) -> list[dict]:
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
     costs = card_table()["costs"]
-    derived = dt.derive(log, {})  # the move table only feeds what an enemy was about to do
-    support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1
-                           for e in log["log"] if isinstance(e, dict))
+    # The log as public readers see it: attempts the player quit and replayed are for private
+    # study. They are derived (so the fights line up) but never read for a number, and what the
+    # log can say (support, energy gain) is decided from the events that may be public only.
+    events = dt.drop_unfinished(log["log"])
+    derived = dt.derive({**log, "log": events}, {})  # the move table only feeds what an enemy was about to do
+    public = dt.public_events(events)
+    support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:
         # `action0` and `energy+` shipped together. It also distinguishes a
         # measured zero from an older log with no Energy gain events.
-        energy_recorded = any(e.get("k") in ("action0", "energy+") for e in log["log"])
-        for fight, events in zip(derived["fights"], party_fights(log["log"])):
+        energy_recorded = any(e.get("k") in ("action0", "energy+") for e in public)
+        for fight, fight_events in zip(derived["fights"], party_fights(events)):
+            if fight["abandoned"]:
+                continue
             if support_recorded:
-                fight["partyNumbers"] = party_numbers(events, costs)
+                fight["partyNumbers"] = party_numbers(fight_events, costs)
             if run is not None and fight["turns"]:
-                fight["resources"] = resource_numbers(events, run, len(fight["turns"]), energy_recorded)
+                fight["resources"] = resource_numbers(fight_events, run, len(fight["turns"]), energy_recorded)
     rows = []
     # An attempt the player quit and replayed is never public, and goes before alignment so
     # it cannot take the floor the finished attempt belongs to.

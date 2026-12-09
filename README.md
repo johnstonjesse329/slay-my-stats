@@ -560,8 +560,12 @@ The check is a lookup of each ID in the run against that list, so it adds next t
 
 The upload's result counts the held runs and names the top IDs; the page tells the player, and they're
 reported for trends. `tools/find_unknown_ids.py --bucket slay-my-stats-data` lists every one in `raw/`, with
-the players and builds. After a patch, refresh the game data and deploy. If the parser version, the stats layout (`PICK_SLOTS` and its siblings in the ingest handler) or the accepted ID
-list changed, the deploy runs `tools/rebuild_profiles.py --all` and `tools/rebuild_stats.py`. Each stage records
+the players and builds. After a patch, refresh the game data and deploy. If the parser version, the stats layout (`PICK_SLOTS` and its siblings in the ingest handler), the log reading
+(`DERIVATION_VERSION`, bumped when `derive_telemetry.py`, `measured.py` or `records.py` change what a run publishes; a test
+pins their text) or the accepted ID
+list changed, the deploy runs `tools/rebuild_profiles.py --all` and `tools/rebuild_stats.py`; a changed log reading also
+runs `tools/rebuild_profiles.py --measured --all` first, which re-reads every stored log and replaces (or removes) each
+run's per-floor numbers and records. Each stage records
 its own last successful rebuild in its private data bucket. The first deploy without a record rebuilds once.
 A failed rebuild leaves the previous record in place so the next deploy can retry. Runs that the updated list
 accepts become visible, including when a player had no profile because every run was held.
@@ -629,7 +633,8 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   rebuilds every profile, and brings in held runs the game data now knows (see "Held runs").
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
-  is the one way to re-derive them after the reading changes. In a co-op fight with support recorded, each row also
+  is the one way to re-derive them after the reading changes (it also re-reads each run's `records`, and removes
+  `measured` and `records` a log no longer gives). In a co-op fight with support recorded, each row also
   carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
   with that turn) and `cardsGivenBySlot` (cards a seat
   generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old

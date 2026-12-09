@@ -252,10 +252,12 @@ def run_fights(runs, any_mode=False):
 
 def logged_pools(logs):
     """{encounter: median HP that came off the enemies} across the fights the mod saw.
-    Gross, so what healed back or respawned still counts."""
+    Gross, so what healed back or respawned still counts. A fight the player quit and replayed
+    is private study data and never counts: this feeds fight_demand.json, which is public."""
+    import derive_telemetry as dt  # beside this file; imported here so the Lambda's import of this module needs nothing
     chewed = defaultdict(list)
     for derived in logs.values():
-        for fight in derived["fights"]:
+        for fight in dt.eligible_fights(derived["fights"]):
             if fight["enemy_lost"]:
                 chewed[fight["enc"]].append(fight["enemy_lost"])
     return {enc: statistics.median(v) for enc, v in chewed.items()}
