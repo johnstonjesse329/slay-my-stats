@@ -3928,7 +3928,8 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 /* The Overview's own board (player pages and the standalone dashboard): wider tiles so the six cards read at
    about 91-96px on desktop (owner, 2026-12-08: "OP runs is way too damn tiny on the player pages"). 21rem gave 5 columns
    at 1920 and 7 at 2560, with ~50px cards. /op-runs and the home showcase set their own columns. */
-#op-board .opb-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 36rem), 1fr)); }
+#op-board .opb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1100px) { #op-board .opb-grid { grid-template-columns: minmax(0, 1fr); } }
 /* A run tile: the panel surface with the character's colour as a 3px top edge. Large and
    clickable, so it lifts on hover. */
 .opb-tile {
@@ -3945,10 +3946,12 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 .opb-player { align-self: flex-start; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #fff; font-family: var(--font-head); font-size: var(--fs-sec); line-height: 1.2; font-weight: 700; text-decoration: none; }
 .opb-player:hover, .opb-player:focus-visible { text-decoration: underline; }
 .opb-pill { margin-left: auto; }
-.opb-mp { padding: 0 0.35rem; border: 1px solid var(--line); border-radius: var(--r-ctl); color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.4; }
-/* The synergy names are quiet chips. */
+.opb-mp { font-size: var(--fs-xs); font-weight: 400; color: var(--text-dim); }
+/* The synergy names are quiet chips, after a small "Synergies" label. */
 .opb-syn { display: flex; flex-wrap: wrap; gap: 6px; margin: 0.35rem 0; font-size: var(--fs-xs); }
-.opb-syn span { padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--text-dim); }
+.opb-syn { align-items: center; }
+.opb-syn-label { color: var(--text-dim); font-size: var(--fs-xs); letter-spacing: 0.05em; text-transform: uppercase; margin-right: 0.25rem; }
+.opb-syn span:not(.opb-syn-label) { padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--text-dim); }
 .opb-cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.3rem; align-items: start; }
 .opb-card { display: block; min-width: 0; }
 .opb-card img { display: block; width: 100%; height: auto; border-radius: 4px; }

@@ -16,6 +16,7 @@ const OP_BOARD_TEXT = {
   sortAscension: "Ascension",
   range: (from, to, total) => `${from}\u2013${to} of ${total}`,
   multiplayer: "Multiplayer",
+  synergies: "Synergies",
   sortPeakDamage: "Peak damage",
   sortPeakBlock: "Peak Block",
   recordDamage: "Peak damage in a turn",
@@ -128,8 +129,8 @@ function opBoardTileHtml(run) {
   return `<div class="opb-tile" role="link" tabindex="0" data-ts="${run.ts}"${run.player ? ` data-slug="${opBoardAttr(run.player.slug)}"` : ""} style="--char-color:${charColor(run.char)}">
     <div class="opb-top"><div class="opb-head">${player}
     <div class="opb-meta">${charLabelHtml(run.char)}<span class="opb-asc">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>` +
-    `<span class="opb-date">${date}</span><span class="opb-pill">${runReadingHtml(run)}</span></div>
-    ${keys.names.length || run.mp ? `<div class="opb-syn">${run.mp ? `<span class="opb-mp">${OP_BOARD_TEXT.multiplayer}</span>` : ""}${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
+    `<span class="opb-date">${date}</span>${run.mp ? `<span class="opb-mp">· ${OP_BOARD_TEXT.multiplayer}</span>` : ""}<span class="opb-pill">${runReadingHtml(run)}</span></div>
+    ${keys.names.length ? `<div class="opb-syn"><span class="opb-syn-label">${OP_BOARD_TEXT.synergies}</span>${keys.names.map(n => `<span>${escapeHtml(n)}</span>`).join("")}</div>` : ""}
     ${opBoardRecordsHtml(run)}</div>
     ${keys.relics.length ? `<div class="opb-relics">${keys.relics.map(opBoardRelicHtml).join("")}</div>` : ""}</div>
     <div class="opb-cards">${keys.cards.map(opBoardCardHtml).join("")}</div>
