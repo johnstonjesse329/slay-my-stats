@@ -287,6 +287,40 @@ function dismissTipsOutside(target) {
 }
 document.addEventListener("pointerdown", e => dismissTipsOutside(e.target), { capture: true, passive: true });
 
+// ---- Which input opened it: a card or tooltip pops only for the pointer over its own trigger ----
+// A mouse click focuses a control (and a click on a row focuses the row), but that focus must never
+// open or hold a popup once the pointer has left: only keyboard focus opens one. :focus-visible is
+// false after a mouse click in Chromium and WebKit but not on every engine and not after a key
+// pressed mid-click, so the last input is tracked as well: keyboardFocus() is true only for a focus
+// that follows a key press and that the browser itself calls focus-visible. A phone tap has its own
+// path (pointerdown with a non-mouse pointer opens the popup, a press elsewhere closes it), so a
+// hybrid device that has both a mouse and a screen behaves by the input actually used.
+let lastInputKeyboard = false;
+document.addEventListener("keydown", () => { lastInputKeyboard = true; }, { capture: true, passive: true });
+document.addEventListener("pointerdown", () => { lastInputKeyboard = false; }, { capture: true, passive: true });
+function keyboardFocus(el) {
+  return lastInputKeyboard && !!el?.matches?.(":focus-visible");
+}
+// The CSS popups that open on :hover (deck tiles, relic tiles, boons, favourites, map nodes) open on a tap
+// by the class this sets (`.tip-open`, which the CSS lists next to :hover and :focus-visible), not by
+// :focus-within, which a mouse click would leave on. A press anywhere else closes it.
+const TOUCH_TIP_TRIGGERS = ".card-tile, .relic-tile, .fav-item, .run-boon-wrap, .node-card";
+function closeTouchTips(except = null) {
+  for (const el of document.querySelectorAll(".tip-open")) if (el !== except) el.classList.remove("tip-open");
+}
+document.addEventListener("pointerdown", e => {
+  const t = e.pointerType !== "mouse" ? e.target.closest?.(TOUCH_TIP_TRIGGERS) : null;
+  closeTouchTips(t);
+  if (t) t.classList.add("tip-open");
+}, { capture: true, passive: true });
+// A floating tooltip a control opens on focus: keyboard focus only, or a tap (pointerdown, non-mouse).
+// The mouse opens it by hovering the control itself.
+function bindFocusTip(el, show, hide = hideFloatingHtmlTooltip) {
+  el.addEventListener("focus", () => { if (keyboardFocus(el)) show(); });
+  el.addEventListener("pointerdown", e => { if (e.pointerType !== "mouse") show(); });
+  el.addEventListener("blur", hide);
+}
+
 // Tap-through: on a touch screen the tap that opens a tooltip lands its click on whatever the
 // tooltip put under the finger, so a link or button in it fired at once with no second tap.
 // A click inside a tooltip is kept only when its press began inside one too.
@@ -331,6 +365,7 @@ document.addEventListener("click", e => {
 // Close shared and inline tooltips on Escape or a click on their surface.
 function dismissTips() {
   hideSharedTooltip();
+  closeTouchTips();
   const active = document.activeElement;
   if (active && active.matches(TIP_FOCUS_TRIGGERS)) active.blur();
   document.body.classList.add("suppress-hover-tooltips");
