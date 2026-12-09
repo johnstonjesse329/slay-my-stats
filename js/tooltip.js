@@ -445,6 +445,6 @@ function charIconHtml(char) {
 // where the character is already shown larger beside it (the Ascension tracker's portrait).
 function charLabelHtml(char, large = false, icon = true) {
   const color = charColor(char);
-  return `<span class="char-label${large ? " char-label-lg" : ""}" style="--char-color:${color}">${icon ? charIconHtml(char) : ""}${fmtCharName(char)}</span>`;
+  return `<span class="char-label${large ? " char-label-lg" : ""}" style="--char-color:${color};--char-text:${charTextColor(char)}">${icon ? charIconHtml(char) : ""}${fmtCharName(char)}</span>`;
 }
 

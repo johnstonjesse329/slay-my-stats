@@ -555,7 +555,8 @@ function favMetricFigures(metric, it) {
 function favCharRowHtml(char, n, hasAll, cellsFor) {
   const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${n} run${n !== 1 ? "s" : ""}</span></th>`;
   const label = hasAll ? `<th scope="row" class="fav-who-label"><span class="fav-who-you">You</span><span class="fav-who-all">All players</span></th>` : "";
-  const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item}</div>`;
+  // A character with no runs of yours keeps its You row, showing a dash rather than a blank band.
+  const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item || (who === "you" && !n ? "—" : "")}</div>`;
   const you = cellsFor("you"), all = hasAll ? cellsFor("all") : null;
   const cells = you.map((item, i) => `<td class="fav-cell">${half("you", item)}${all ? half("all", all[i]) : ""}</td>`).join("");
   return `<tr class="fav-row">${head}${label}${cells}</tr>`;
