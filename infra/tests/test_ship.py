@@ -616,6 +616,28 @@ class Guard(Base):
                     "DEPLOY_YES=edge python tools/deploy.py --edge-alarms"):
             self.assertTrue(self.blocked(cmd), cmd)
 
+    def test_deploy_guard_matches_only_interpreter_runs(self):
+        for cmd in ("grep -n x tools/deploy.py", 'grep -n x "tools/deploy.py"', r"grep -n x tools\deploy.py",
+                    "rg check_art tools/deploy.py", "cat tools/deploy.py", "sed -n 1,5p tools/deploy.py",
+                    "sed -n '1,5p' 'tools/deploy.py'", 'cat "E:/repo/tools/deploy.py"', "head deploy.py",
+                    "grep ship.py x"):
+            self.assertFalse(self.blocked(cmd), cmd)
+        for cmd in ("python tools/deploy.py", r"E:\repo\infra\.venv\Scripts\python.exe tools\deploy.py --stage gamma",
+                    '"E:/repo/infra/.venv/Scripts/python.exe" "tools/deploy.py"', r"py -3 tools\deploy.py",
+                    "py -3.12 tools/deploy.py", "python3 -I -B tools/deploy.py", "python -X utf8 tools/deploy.py",
+                    "python -u -m tools.deploy", "cd x && python tools/deploy.py", "DEPLOY_YES=1 python tools/deploy.py",
+                    "env DEPLOY_YES=prod python tools/deploy.py --stage prod", "python deploy.py"):
+            self.assertTrue(self.blocked(cmd), cmd)
+        for cmd in ("python tools/deploy.py --lock-status", "python tools/deploy.py --help", "python tools/deploy.py -h"):
+            self.assertFalse(self.blocked(cmd), cmd)
+
+    def test_ship_exemption_needs_an_interpreter(self):
+        self.assertTrue(self.blocked("grep ship.py x && git push origin HEAD:gamma"))
+        self.assertTrue(self.blocked("git push origin HEAD:gamma ship.py"))
+        self.assertTrue(self.blocked("echo tools/ship.py; git push origin gamma"))
+        self.assertFalse(self.blocked("python -u tools/ship.py gamma"))
+        self.assertFalse(self.blocked(r"py -3 tools\ship.py gamma"))
+
     def test_allows_ship_and_ordinary_git(self):
         for cmd in ("python tools/ship.py gamma", "python tools/ship.py prod --confirm-prod abc1234",
                     r"infra\.venv\Scripts\python.exe tools\ship.py prod --dry-run", "git push origin my-feature",

@@ -232,17 +232,53 @@ def push_target(args: list[str], cwd) -> str | None:
     return None
 
 
+PY_NAME = re.compile(r"^(python(\d+(\.\d+)?)?|pythonw|py)$")
+PY_LAUNCHER_OPT = re.compile(r"^-(\d+(\.\d+)?(-\d+)?|V:\S+)$")
+PY_FLAGS = ("-u", "-B", "-O", "-OO", "-I", "-E", "-s", "-S", "-q", "-v", "-b", "-d", "-i")
+PY_FLAGS_WITH_VALUE = ("-X", "-W")
+
+
+def python_target(toks: list[str]) -> tuple[str, str] | None:
+    """("script", path) or ("module", name) when toks (after wrappers) is a Python interpreter
+    invocation (python/python3/py or a path ending python.exe), else None. Launcher options
+    (-3, -3.12) and interpreter flags (-u, -X opt, -I, -B, -O) before the target are skipped."""
+    toks = strip_prefix(toks)
+    if not toks or not PY_NAME.match(base(toks[0])):
+        return None
+    i = 1
+    while i < len(toks):
+        t = unquote(toks[i])
+        if t == "-m" and i + 1 < len(toks):
+            return "module", unquote(toks[i + 1])
+        if t in PY_FLAGS or PY_LAUNCHER_OPT.match(t):
+            i += 1
+        elif t in PY_FLAGS_WITH_VALUE:
+            i += 2
+        elif t.startswith("-"):
+            return None
+        else:
+            return "script", t.replace("\\", "/")
+    return None
+
+
 def is_ship(toks: list[str]) -> bool:
-    return any(unquote(t).replace("\\", "/").endswith("tools/ship.py") or unquote(t) == "ship.py" for t in toks[:5])
+    """Only an interpreter running tools/ship.py (or ship.py) counts as the ship wrapper."""
+    tgt = python_target(toks)
+    return bool(tgt and tgt[0] == "script" and (tgt[1].endswith("tools/ship.py") or tgt[1] == "ship.py"))
 
 
 def deploy_call(toks: list[str]) -> bool:
-    low = [unquote(t).replace("\\", "/") for t in toks]
-    direct = any(t.endswith("tools/deploy.py") or t == "deploy.py" for t in low[:5])
-    module = "-m" in low[:4] and any(t in ("tools.deploy", "deploy") for t in low[:5])
-    if not (direct or module):
+    tgt = python_target(toks)
+    if not tgt:
         return False
-    return not any(a in ("--lock-status", "--help", "-h") for a in low)
+    kind, name = tgt
+    if kind == "script":
+        hit = name.endswith("tools/deploy.py") or name == "deploy.py"
+    else:
+        hit = name in ("tools.deploy", "deploy")
+    if not hit:
+        return False
+    return not any(unquote(a) in ("--lock-status", "--help", "-h") for a in toks)
 
 
 WRAPPERS = ("env", "command", "exec", "sudo", "nohup", "time", "call", "start")
