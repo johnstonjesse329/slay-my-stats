@@ -82,12 +82,18 @@ tooltips, the floor box and the other floating boxes) hovers the build's pop-ups
 before uploading (tools/check_popups.py, two window sizes, about a minute) and stops on one that is
 cut off, scrolls with room to spare or covers what it describes. `DEPLOY_SKIP_POPUPS=1` skips it.
 
+Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
+warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
+main checkout: stage, commit, source (commit export or working tree), total, failed step, each step and
+the skipped ones. A problem writing it only warns; it never changes the deploy's result.
+
 Skip the whole thing for one push with `SKIP_DEPLOY=1 git push` or
 `git push --no-verify`.
 """
 
 import contextlib
 import base64
+import datetime
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
@@ -195,6 +201,112 @@ def dist_cache_control(key: str) -> str:
     if key.endswith(".woff2"):
         return ART_CACHE_CONTROL
     return HTML_CACHE_CONTROL if key.endswith(".html") else DIST_CACHE_CONTROL
+
+
+TIMINGS_FILE = Path("local_data") / "deploy-timings.jsonl"
+_SYNTH_TIME = re.compile(r"Synthesis time:\s*([\d.]+)s")
+
+
+def fmt_duration(seconds: float) -> str:
+    """12.3s, or 2m05.3s from a minute up."""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes, rest = divmod(seconds, 60)
+    return f"{int(minutes)}m{rest:04.1f}s"
+
+
+class Step:
+    """What a timed step can say about itself: it warned, or it was skipped."""
+
+    def __init__(self, row: dict):
+        self._row = row
+
+    def warn(self, note: str = "") -> None:
+        self._row["status"] = "warned"
+        if note:
+            self._row["note"] = note
+
+    def skip(self, note: str = "") -> None:
+        self._row["status"] = "skipped"
+        if note:
+            self._row["note"] = note
+
+    def note(self, note: str) -> None:
+        self._row["note"] = note
+
+
+class Timings:
+    """Times each deploy step with a monotonic clock. Rows are flat, in the order steps began;
+    a row's status is ok, failed, warned or skipped."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._start = clock()
+        self.rows: list[dict] = []
+
+    @contextlib.contextmanager
+    def step(self, name: str, *, warn_on_error: bool = False):
+        """Time the block. An exception marks it failed (warned when the caller carries on
+        past it, as the profile rebuild does) and propagates."""
+        row = {"step": name, "status": "ok", "seconds": 0.0, "note": ""}
+        self.rows.append(row)
+        began = self._clock()
+        try:
+            yield Step(row)
+        except BaseException:
+            row["status"] = "warned" if warn_on_error else "failed"
+            raise
+        finally:
+            row["seconds"] = round(self._clock() - began, 3)
+
+    def add(self, name: str, seconds: float, *, within: str, note: str = "") -> None:
+        """A figure read from a tool's own output, already counted in the step `within`."""
+        self.rows.append({"step": name, "status": "ok", "seconds": round(seconds, 3), "note": note, "within": within})
+
+    def skipped(self, name: str, note: str = "") -> None:
+        """A step that did not run, so the table and the record say so."""
+        self.rows.append({"step": name, "status": "skipped", "seconds": 0.0, "note": note})
+
+    def total(self) -> float:
+        return round(self._clock() - self._start, 3)
+
+    def failed_step(self) -> str | None:
+        return next((r["step"] for r in self.rows if r["status"] == "failed"), None)
+
+    def table(self, title: str = "") -> str:
+        width = max([len(r["step"]) + (3 if r.get("within") else 0) for r in self.rows] + [5])
+        lines = [title] if title else []
+        lines.append(f"{'step':<{width}}  {'status':<8}  {'time':>9}  note")
+        for r in self.rows:
+            name = ("  - " + r["step"]) if r.get("within") else r["step"]
+            lines.append(f"{name:<{width}}  {r['status']:<8}  {fmt_duration(r['seconds']):>9}  {r['note']}".rstrip())
+        lines.append(f"{'total':<{width}}  {'':<8}  {fmt_duration(self.total()):>9}")
+        return "\n".join(lines)
+
+    def record(self, stage: str, commit: str | None, source: str) -> dict:
+        return {
+            "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "stage": stage, "commit": commit, "source": source,
+            "total_s": self.total(), "failed_step": self.failed_step(),
+            "steps": [dict(r) for r in self.rows],
+            "skipped": [r["step"] for r in self.rows if r["status"] == "skipped"],
+        }
+
+
+TIMINGS = Timings()
+
+
+def report_timings(timings: Timings, stage: str, commit: str | None, source: str, path: Path) -> None:
+    """Print the table and append one JSON line. Nothing here may change the deploy's exit code."""
+    try:
+        if not timings.rows:
+            return
+        print("\n" + timings.table(f"Deploy timings ({stage}, {commit[:7] if commit else 'no commit'}, {source})"), flush=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(timings.record(stage, commit, source)) + "\n")
+    except Exception as e:  # noqa: BLE001 -- a logging failure is only a warning
+        print(f"Warning: could not record deploy timings ({type(e).__name__}).", file=sys.stderr)
 
 
 class DeployError(Exception):
@@ -489,13 +601,26 @@ def _cdk_env() -> dict:
     return {**os.environ, "PATH": f"{venv_bin}{os.pathsep}{os.environ['PATH']}"}
 
 
+def note_synth_time(output: str, within: str) -> None:
+    """cdk prints how long synthesis took (it includes bundling the Lambda layers); record it under
+    the step that ran it, so synth is told apart from CloudFormation."""
+    m = _SYNTH_TIME.search(output or "")
+    if m:
+        TIMINGS.add("cdk synth", float(m[1]), within=within)
+
+
 def deploy_infra() -> None:
     """Deploy the stack if it differs."""
     env = _cdk_env()
     print("Infra: comparing the stack with AWS (cdk diff, usually a minute or two)...", flush=True)
-    output = run(["cdk", "diff", STACK_NAME], cwd=SRC / "infra", env=env, stream=True).stdout
+    with TIMINGS.step("cdk diff") as st:
+        output = run(["cdk", "diff", STACK_NAME], cwd=SRC / "infra", env=env, stream=True).stdout
+        note_synth_time(output, "cdk diff")
+        if "There were no differences" in output:
+            st.note("no changes")
     if "There were no differences" in output:
         print("Infra: no changes.")
+        TIMINGS.skipped("cdk deploy", "no changes")
         return
     # DEPLOY_YES answers the question up front, for a run with nobody at the terminal.
     # Any value does it for gamma; production wants the word "prod", so a stray
@@ -505,7 +630,10 @@ def deploy_infra() -> None:
         print(f"Infra: deploying these changes (DEPLOY_YES={yes}).")
     elif not ask("Deploy these infra changes?"):
         raise DeployError("infra deploy declined")
-    run(["cdk", "deploy", STACK_NAME, "--require-approval", "never"], cwd=SRC / "infra", env=env)
+    with TIMINGS.step("cdk deploy"):
+        out = run(["cdk", "deploy", STACK_NAME, "--require-approval", "never"], cwd=SRC / "infra", env=env,
+                  stream=True).stdout
+        note_synth_time(out, "cdk deploy")
 
 
 def profile_rebuild_inputs() -> dict:
@@ -539,29 +667,35 @@ def rebuild_held_runs(stage: str) -> None:
     bucket = DATA_BUCKETS[stage]
     python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
     try:
-        inputs = profile_rebuild_inputs()
-        s3 = boto3.client("s3")
-        try:
-            marker = s3.get_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY)
-        except ClientError as exc:
-            if exc.response["Error"]["Code"] not in ("NoSuchKey", "404"):
-                raise
-            marker = None
-        previous = None
-        if marker:
+        with TIMINGS.step("rebuild gate", warn_on_error=True) as gate:
+            inputs = profile_rebuild_inputs()
+            s3 = boto3.client("s3")
             try:
-                previous = json.loads(marker["Body"].read())
-            except ValueError:
-                pass  # Rebuild and replace an unreadable marker.
+                marker = s3.get_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY)
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] not in ("NoSuchKey", "404"):
+                    raise
+                marker = None
+            previous = None
+            if marker:
+                try:
+                    previous = json.loads(marker["Body"].read())
+                except ValueError:
+                    pass  # Rebuild and replace an unreadable marker.
+            labels = {"parser_version": "parser version", "stats_layout": "stats layout", "known_ids_sha256": "known IDs"}
+            changed = ", ".join(labels[key] for key in inputs
+                                if not isinstance(previous, dict) or previous.get(key) != inputs[key])
+            gate.note("rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
         if previous == inputs:
             print(f"Runs: {stage} parser version and known IDs match the last successful rebuild. Skipping.")
+            TIMINGS.skipped("rebuild_profiles", "inputs unchanged")
+            TIMINGS.skipped("rebuild_stats", "inputs unchanged")
             return
-        labels = {"parser_version": "parser version", "stats_layout": "stats layout", "known_ids_sha256": "known IDs"}
-        changed = ", ".join(labels[key] for key in inputs
-                            if not isinstance(previous, dict) or previous.get(key) != inputs[key])
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
-        run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
-        run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
+        with TIMINGS.step("rebuild_profiles", warn_on_error=True):
+            run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
+        with TIMINGS.step("rebuild_stats", warn_on_error=True):
+            run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
         condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
         s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY,
                       Body=json.dumps(inputs).encode(), ContentType="application/json", **condition)
@@ -804,25 +938,30 @@ def popup_files_changed(commit: str | None) -> list[str] | None:
     return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
 
 
-def check_popups(stage: str, commit: str | None) -> None:
+def check_popups(stage: str, commit: str | None, st: Step | None = None) -> None:
     """
     Gamma only, after the build and before the upload: when this deploy changes a pop-up file, hover the
     built site's pop-ups in a local browser (tools/check_popups.py) and stop on one that is cut off, scrolls
     with room to spare or covers what it describes. A check that can't run (no local profiles, no
     Playwright, a browser that won't start) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1 skips it.
     """
+    st = st or Step({})
     if stage != "gamma":
+        st.skip("gamma only")
         return
     if os.environ.get("DEPLOY_SKIP_POPUPS") == "1":
         print("Check: skipping the pop-up check (DEPLOY_SKIP_POPUPS=1).")
+        st.skip("DEPLOY_SKIP_POPUPS=1")
         return
     changed = popup_files_changed(commit)
     if changed == []:
         print("Check: no pop-up files changed since gamma's last pass, skipping the pop-up check.")
+        st.skip("no pop-up file changed")
         return
     users = LOCAL / "local_data" / "users"
     if not (users / "_index.json.gz").exists():
         print(f"Check: no local profiles in {users}, skipping the pop-up check.")
+        st.skip("no local profiles")
         return
     print("Check: pop-ups in a local browser (" + (", ".join(changed) if changed else "changed files unknown") + ")...", flush=True)
     result = subprocess.run([sys.executable, str(SRC / "tools" / "check_popups.py"), "--sizes", POPUP_SIZES],
@@ -834,6 +973,7 @@ def check_popups(stage: str, commit: str | None) -> None:
         raise DeployError("a pop-up is cut off, scrolls or covers what it describes (lines above). "
                           "Fix it, or DEPLOY_SKIP_POPUPS=1 to deploy anyway.")
     if result.returncode:
+        st.warn("could not run")
         print("Note: the pop-up check could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
 
 
@@ -895,36 +1035,48 @@ def require_feedback_table(commit: str | None) -> None:
 def deploy_site(stage: str, commit: str | None = None) -> None:
     import boto3
 
-    check_art()
+    with TIMINGS.step("art check"):
+        check_art()
     print("Site: building dist/...", flush=True)
-    run([sys.executable, str(SRC / "build_site.py")])
-    check_popups(stage, commit)
+    with TIMINGS.step("site build"):
+        run([sys.executable, str(SRC / "build_site.py")])
+    with TIMINGS.step("popup check") as st:
+        check_popups(stage, commit, st)
     s3 = boto3.client("s3")
     bucket = DATA_BUCKETS[stage]
-    art = art_digests()
-    deployed_art, art_etag = read_art_manifest(s3, bucket, art)
-    changed_art = {key: digest for key, digest in art.items() if deployed_art.get(key) != digest}
+    with TIMINGS.step("art discovery") as st:
+        art = art_digests()
+        deployed_art, art_etag = read_art_manifest(s3, bucket, art)
+        changed_art = {key: digest for key, digest in art.items() if deployed_art.get(key) != digest}
+        st.note(f"{len(changed_art)} of {len(art)} changed")
     if changed_art:
         print(f"Site: uploading {len(changed_art)} changed art files...", flush=True)
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with TIMINGS.step("art upload"), ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda item: upload_art_object(s3, *item), changed_art.items()))
     else:
+        TIMINGS.skipped("art upload", "art unchanged")
         print(f"Site: art unchanged ({len(art)} files).", flush=True)
 
     print("Site: uploading changed dist/ files...", flush=True)
-    changed = [*changed_art, *upload_changed_dist()]
+    with TIMINGS.step("dist upload") as st:
+        uploaded = upload_changed_dist()
+        st.note(f"{len(uploaded)} changed file(s)")
+    changed = [*changed_art, *uploaded]
     # A content-hashed name was never requested before this upload, so no edge holds it.
     stale = [key for key in changed if not _HASHED_KEY.search(key)]
     if not stale:
         print("Site: nothing cached changed, skipping CloudFront invalidation.")
+        TIMINGS.skipped("invalidation", "nothing cached changed")
     elif stage != "prod":
         print(f"Site: {stage}'s CloudFront caches nothing, so no invalidation.")
+        TIMINGS.skipped("invalidation", "stage caches nothing")
     else:
         # Each listed path counts against the 1,000 free a month, so past a
         # handful one wildcard is cheaper. /u/* profile URLs are cached under
         # /index.html (the viewer-request rewrite runs before the cache lookup),
         # so invalidating /index.html covers them.
-        invalidate(["/*"] if len(stale) > 10 else ["/" + key for key in stale])
+        with TIMINGS.step("invalidation"):
+            invalidate(["/*"] if len(stale) > 10 else ["/" + key for key in stale])
     if changed_art:
         save_art_manifest(s3, bucket, {**deployed_art, **changed_art}, art_etag)
 
@@ -968,7 +1120,8 @@ def check_site_pages() -> None:
 
 
 def main() -> int:
-    global SRC, LOCAL
+    global SRC, LOCAL, TIMINGS
+    TIMINGS = Timings()
     # The cdk diff echoed below has ✨ and └─; a cp1252 console can't print them.
     sys.stdout.reconfigure(errors="replace")
     pre_push = "--pre-push" in sys.argv
@@ -1003,28 +1156,37 @@ def main() -> int:
                   "keep it until they next ask.")
             return 0
         export = None
+        source = "commit export" if ("--ref" in sys.argv or pre_push) else "clean working tree"
         if commit is None:
             # No --ref: the working tree as it is. Clean, it is HEAD's commit.
             if git("status", "--porcelain", "--untracked-files=no"):
                 print("Note: deploying a working tree with uncommitted changes.")
+                source = "dirty working tree"
             else:
                 commit = git("rev-parse", "HEAD")
         with deploy_lock(f"{stage} deploy", commit):
+            timings_commit = commit or git("rev-parse", "HEAD")
             try:
                 if "--ref" in sys.argv or pre_push:
-                    SRC = export = export_commit(commit)
-                check_site_pages()
+                    with TIMINGS.step("export"):
+                        SRC = export = export_commit(commit)
+                with TIMINGS.step("page check"):
+                    check_site_pages()
                 require_feedback_table(commit)
                 if stage == "prod":
                     require_gamma_ok(commit)
                 deploy_infra()
-                smoke_test_ingest(ingest_function_url())
+                with TIMINGS.step("ingest smoke"):
+                    smoke_test_ingest(ingest_function_url())
                 deploy_site(stage, commit)
-                smoke_test_site()
+                with TIMINGS.step("site smoke"):
+                    smoke_test_site()
                 rebuild_held_runs(stage)
                 if stage == "gamma":
                     record_gamma_ok(commit)
             finally:
+                # In finally, so a failed deploy still says where its time went.
+                report_timings(TIMINGS, stage, timings_commit, source, LOCAL / TIMINGS_FILE)
                 if export:
                     finish_export(export)
                     SRC = _HERE

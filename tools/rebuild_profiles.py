@@ -72,6 +72,18 @@ def _players(store) -> dict[str, str]:
     return players
 
 
+def failure_text(exc: Exception, steam_id: str) -> str:
+    """What to print about a failed profile: never the Steam id, and for an AWS error only its code
+    (its message names the object, and object keys hold the id)."""
+    code = getattr(exc, "response", {}).get("Error", {}).get("Code") if hasattr(exc, "response") else None
+    if code:
+        return f"{type(exc).__name__} ({code})"
+    message = getattr(exc, "message", None)
+    if message:
+        return str(message).replace(steam_id, "<id>")
+    return type(exc).__name__
+
+
 def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, redo: bool = False) -> dict:
     """Re-read this profile's stored logs into its runs' per-floor numbers.
 
@@ -197,19 +209,23 @@ def main():
         return
 
     def rebuild(steam_id):
-        """(steam_id, summary | None, error | None); a worker never raises IngestError."""
+        """(steam_id, summary | None, error text | None); a worker never raises: one profile's
+        failure (an IngestError, or an S3 error that outlived its retries) must not stop the pool."""
         slug = players.get(steam_id)
-        if "--stale" in args:
-            got = store.get(handler.blob_key(slug)) if slug else None
-            version = handler._unpack(got[0]).get("parser", 0) if got else None
-            if version is None or version >= run.PARSER_VERSION:
-                return steam_id, None, None
         try:
+            if "--stale" in args:
+                got = store.get(handler.blob_key(slug)) if slug else None
+                version = handler._unpack(got[0]).get("parser", 0) if got else None
+                if version is None or version >= run.PARSER_VERSION:
+                    return steam_id, None, None
             return steam_id, handler.rebuild_profile(store, steam_id, dry_run=dry_run, strict=strict), None
         except handler.IngestError as e:
-            return steam_id, None, e
+            return steam_id, None, (e.code, failure_text(e, steam_id))
+        except Exception as e:  # noqa: BLE001 -- see above
+            return steam_id, None, ("error", failure_text(e, steam_id))
 
     rebuilt = failed = 0
+    failed_slugs = []
     rebuilt_ids = []
     print(f"{len(targets)} candidate(s), {workers} at a time.", flush=True)
     # Players are independent and the work is mostly waiting on S3, so a few at once;
@@ -218,9 +234,10 @@ def main():
         for done, (steam_id, s, err) in enumerate(pool.map(rebuild, targets), 1):
             slug = players.get(steam_id)
             if err:
-                print(f"  [{done}/{len(targets)}] {slug or steam_id}: {err.message}", flush=True)
-                if err.code != "no_profile":
+                print(f"  [{done}/{len(targets)}] {slug or '(no slug)'}: {err[1]}", flush=True)
+                if err[0] != "no_profile":
                     failed += 1
+                    failed_slugs.append(slug or "(no slug)")
                 continue
             if s is None:
                 continue
@@ -244,15 +261,16 @@ def main():
         def relink(steam_id):
             try:
                 return steam_id, handler.refresh_profile_links(store, steam_id), None
-            except handler.IngestError as e:
-                return steam_id, None, e
+            except Exception as e:  # noqa: BLE001 -- the pool finishes; failures are listed below
+                return steam_id, None, failure_text(e, steam_id)
 
         linked = 0
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for steam_id, s, err in pool.map(relink, rebuilt_ids):
                 if err:
-                    print(f"  links {players.get(steam_id) or steam_id}: {err.message}", flush=True)
+                    print(f"  links {players.get(steam_id) or '(no slug)'}: {err}", flush=True)
                     failed += 1
+                    failed_slugs.append(players.get(steam_id) or "(no slug)")
                 else:
                     linked += 1
         print(f"{linked} profile(s) had their multiplayer links refreshed.")
@@ -260,6 +278,8 @@ def main():
     print(f"{rebuilt} profile(s) {'would be ' if dry_run else ''}rebuilt with parser v{run.PARSER_VERSION}.")
     if rebuilt and not dry_run:
         print("Now run tools/rebuild_stats.py" + (f" --bucket {bucket}" if bucket else "") + " to recount the site stats.")
+    if failed_slugs:
+        print("Failed: " + ", ".join(sorted(set(failed_slugs))))
     if strict and failed:
         sys.exit(f"{failed} profile(s) could not be rebuilt.")
 

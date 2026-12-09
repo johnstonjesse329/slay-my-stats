@@ -736,6 +736,14 @@ nothing that blocks rendering comes from another host, and `catalog.json` parses
 request to another host left hanging and fails unless content is on screen within two seconds; that is what a
 slow CDN script looked like when Chart.js still came from jsdelivr. Without Playwright that step is skipped with
 a note. Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
+Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
+warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
+in the main checkout: stage, commit, whether it came from a commit export or a dirty working tree, the total,
+the failed step and each step's seconds. The cdk synthesis time (which includes bundling the Lambda layers) is
+listed under the cdk step that ran it. The rebuild gate says why a profile rebuild did or didn't run. A problem
+writing the log only warns. A profile rebuild (`rebuild_profiles.py`) names any profile that still failed by
+slug, never by Steam ID; S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
+
 Production only deploys a commit that gamma has already deployed and passed: a successful gamma deploy of a
 commit records it inside the git directory, and a prod deploy of any other commit stops and says to push to
 gamma first. `DEPLOY_SKIP_GAMMA=1` overrides it for a hotfix.
