@@ -360,6 +360,8 @@ function partnersLineups(matched) {
 // team won (the owner's copy decides), offered/picked = how many times the card appeared in this
 // player's own reward screens (copy.cardsOffered[id] = [{floor, picked}], as the Cards page counts
 // them) over all the shared runs. idx = the player's column.
+// Few shared runs rarely repeat a card, so a team with under 10 runs together counts a card held in even one run.
+const partnersFavMinRuns = runs => (runs < 10 ? 1 : 2);
 function partnersFavoriteCards(matched, idx, coopIds, limit = 5, minRuns = 2) {
   const cards = new Map();
   matched.forEach(m => {
@@ -988,11 +990,12 @@ async function renderPartnersTeam(box, slugs, token) {
       const inner = f(i);
       return `<div><h4><a href="${partnersHref(s)}">${escapeHtml(names[i])}</a></h4>${inner || `<p class="chart-caption">${empty}</p>`}</div>`;
     }).join("")}</div>`;
-    const favs = order.map((_, i) => partnersFavoriteCards(matched, i, coopIds));
+    const favMin = partnersFavMinRuns(matched.length);
+    const favs = order.map((_, i) => partnersFavoriteCards(matched, i, coopIds, 5, favMin));
     const fav = i => favs[i].length ? partnersCardsHtml(favs[i], matched.length) : "";
     const syn = i => { const l = partnersSynergies(matched, i, runSynergies); return l.length ? partnersSynergyHtml(l) : ""; };
 
-    // The favourites panel is left out when nobody has a card in 2 or more runs.
+    // The favourites panel is left out when nobody has a card in favMin or more runs.
     box.innerHTML = head + header + `<div class="partners-cols"><div>${records}</div><div>${rightCol}</div></div>` +
       (favs.some(l => l.length) ? partnersPanel(PARTNERS_TEXT.favorites, perPlayer(fav, PARTNERS_TEXT.notEnoughRuns)) : "") +
       partnersPanel(PARTNERS_TEXT.synergies, perPlayer(syn, PARTNERS_TEXT.noSynergies));
