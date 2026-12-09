@@ -9,7 +9,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"E:/GitHub repos/slay-my-stats/tools/claude_push_guard.py\""
+            "command": "python \"%USERPROFILE%/.claude/hooks/claude_push_guard.py\""
           }
         ]
       }

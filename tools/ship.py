@@ -118,6 +118,7 @@ class Plan:
     commits: int = 0
     rewrites: bool = False
     redeploy: bool = False
+    rollback: bool = False
 
     @property
     def sha7(self) -> str:
@@ -144,6 +145,8 @@ class Plan:
                f"  {self.commits} commit(s) go up, {len(self.merges)} merge(s) riding along"]
         if self.rewrites:
             out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it (allowed on gamma).")
+        if self.rollback:
+            out.insert(1, f"  ROLLBACK: serving {self.sha7} while {self.branch} is at {self.tip[:7]}")
         out += [f"    {m}" for m in self.merges]
         return "\n".join(out)
 
@@ -158,7 +161,7 @@ def check_gamma_pass(stage: str, g: Git, target: str, env) -> None:
                             + ". Ship it to gamma first: tools/ship.py gamma")
 
 
-def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None) -> Plan:
+def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollback: bool = False) -> Plan:
     """Fetch, pin full SHAs, and decide what ships. Raises ShipError to refuse."""
     env = os.environ if env is None else env
     g.run("fetch", "origin")
@@ -170,7 +173,10 @@ def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None) -> Plan
         if not g.is_ancestor(target, tip):
             raise ShipError(f"--redeploy {redeploy}: {target[:7]} is not on origin/{branch}, so there is nothing to redeploy.")
         check_gamma_pass(stage, g, target, env)
-        return Plan(stage, branch, target, tip, gamma_tip, main_tip, redeploy=True)
+        if target != tip and not rollback:
+            raise ShipError(f"ROLLBACK: --redeploy {target[:7]} would serve {target[:7]} while {branch} is at {tip[:7]}. "
+                            f"If that is intended, add --rollback.")
+        return Plan(stage, branch, target, tip, gamma_tip, main_tip, redeploy=True, rollback=target != tip)
     if stage == "gamma":
         target, tip = g.rev("HEAD"), gamma_tip
         rewrites = not g.is_ancestor(tip, target)
@@ -331,13 +337,13 @@ def push_rejected_report(plan: Plan, g: Git, log_text: str) -> str | None:
     ])
 
 
-def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, repo: Path = REPO, dry_run: bool = False,
+def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
              data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None,
              clock=time.monotonic, tick: float = 0.05) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
-        plan = make_plan(stage, g, env, redeploy)
+        plan = make_plan(stage, g, env, redeploy, rollback)
     except ShipError as e:
         print(f"ship: refused. {e}", file=out)
         return 1
@@ -374,16 +380,61 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
     return res.rc
 
 
+def install_guard(home: Path | None = None, settings_dir: Path | None = None, src: Path | None = None) -> str:
+    """Copy tools/claude_push_guard.py to <home>/.claude/hooks/ and write <settings_dir>/settings.json from
+    tools/claude_settings_parent.json, merging into any file already there (other keys, other hooks and
+    env values are kept; an earlier guard entry is updated in place). The template's %USERPROFILE% is
+    replaced by the real home, since the hook's shell may not expand it. Defaults: the user's home, and
+    the folder that holds the main checkout."""
+    import shutil
+    home = Path(home) if home else Path.home()
+    src = Path(src) if src else REPO
+    settings_dir = Path(settings_dir) if settings_dir else Git(src).main_checkout().parent / ".claude"
+    hooks = home / ".claude" / "hooks"
+    hooks.mkdir(parents=True, exist_ok=True)
+    dest = hooks / "claude_push_guard.py"
+    shutil.copyfile(src / "tools" / "claude_push_guard.py", dest)
+    tpl = json.loads((src / "tools" / "claude_settings_parent.json").read_text(encoding="utf-8"))
+    entry = tpl["hooks"]["PreToolUse"][0]
+    command = entry["hooks"][0]["command"].replace("%USERPROFILE%", str(home).replace("\\", "/"))
+    entry["hooks"][0]["command"] = command
+    target = settings_dir / "settings.json"
+    cur = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    cur.setdefault("env", {}).update(tpl["env"])
+    pre = cur.setdefault("hooks", {}).setdefault("PreToolUse", [])
+    for e in pre:
+        for h in e.get("hooks", []):
+            if "claude_push_guard.py" in h.get("command", ""):
+                h["command"] = command
+                break
+        else:
+            continue
+        break
+    else:
+        pre.append(entry)
+    settings_dir.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
+    return f"installed the guard at {dest} and its hook and env into {target}"
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Plan, pin, push and watch a deploy.")
-    ap.add_argument("stage", choices=sorted(BRANCH))
+    ap.add_argument("stage", nargs="?", choices=sorted(BRANCH))
     ap.add_argument("--confirm-prod", metavar="SHA7", help="the 7-character commit the owner approved for prod")
     ap.add_argument("--redeploy", metavar="SHA", help="deploy this commit (already on the branch) again, without pushing")
+    ap.add_argument("--rollback", action="store_true", help="allow --redeploy of a commit older than the branch tip")
+    ap.add_argument("--install-guard", action="store_true",
+                    help="copy the push guard to ~/.claude/hooks and merge its hook and env into the parent folder's .claude/settings.json")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and stop")
     a = ap.parse_args(argv)
+    if a.install_guard:
+        print(install_guard())
+        return 0
+    if not a.stage:
+        ap.error("a stage (gamma or prod) is required")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, dry_run=a.dry_run)
+    return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, rollback=a.rollback, dry_run=a.dry_run)
 
 
 if __name__ == "__main__":
