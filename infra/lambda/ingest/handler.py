@@ -569,13 +569,16 @@ class Spool:
             return [json.loads(line) for line in f]
 
 
-def _measured_rows(cleaned: dict, parsed: dict) -> list[dict]:
+def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False) -> list[dict]:
     """The run's per-floor numbers from its event log, or none: a log in an older
     shape has nothing to read, and a log this can't read costs the run's charts, not
-    the run."""
+    the run. `strict` lets the exception through, for a re-read that must tell "nothing
+    to read" from "could not read" before it replaces what a run published."""
     try:
         return measured.measured(cleaned, parsed.get("timeline"), run=parsed)
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
+        if strict:
+            raise
         return []
 
 
@@ -588,13 +591,16 @@ def _run_records(cleaned: dict, data: dict, steam_id: str) -> dict | None:
         return None
 
 
-def _slot_records(cleaned: dict, slot: int) -> dict | None:
-    """`records` of one player's seat, or none for a log with no events (a summary-shaped one)."""
+def _slot_records(cleaned: dict, slot: int, *, strict: bool = False) -> dict | None:
+    """`records` of one player's seat, or none for a log with no events (a summary-shaped one).
+    `strict` lets the exception through, as for _measured_rows."""
     if not isinstance(cleaned.get("log"), list):
         return None
     try:
         return run_records.records(cleaned, slot)
     except Exception:  # noqa: BLE001 -- derived from game-process input
+        if strict:
+            raise
         return None
 
 
@@ -2158,16 +2164,24 @@ def _keep_telemetry(store, key: str, log: dict) -> None:
     (a retry, a reupload from a checkpoint) and must not shorten what the study already
     has. The longer copy is kept whole (not merged: events are not given ids); equal length
     is written again, which is harmless."""
-    got = store.get(key)
-    if got is not None:
+    for _ in range(MERGE_RETRIES):
+        got = store.get(key)
+        if got is not None:
+            try:
+                old = _unpack(got[0])
+            except Exception:  # noqa: BLE001 -- an unreadable copy is replaced
+                old = None
+            old_events = old.get("log") if isinstance(old, dict) else None
+            if isinstance(old_events, list) and len(old_events) > len(log.get("log") or []):
+                return
         try:
-            old = _unpack(got[0])
-        except Exception:  # noqa: BLE001 -- an unreadable copy is replaced
-            old = None
-        old_events = old.get("log") if isinstance(old, dict) else None
-        if isinstance(old_events, list) and len(old_events) > len(log.get("log") or []):
+            # written against the copy that was compared (create-only when there was none), so
+            # a longer copy stored meanwhile is read again, not written over
+            store.put(key, _pack(log), {}, got[2] if got is not None else None)
             return
-    _put_over(store, key, _pack(log))
+        except StoreConflict:
+            continue
+    raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
 
 
 def _put_over(store, key: str, data: bytes) -> None:

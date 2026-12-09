@@ -2153,6 +2153,40 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         self.assertEqual(alerts, [("Subj", "text")] * 3)
 
 
+class KeepTelemetryRaceTests(unittest.TestCase):
+    def logs(self, n):
+        return {"v": 3, "log": [{"q": i, "k": "x"} for i in range(n)]}
+
+    def test_a_longer_copy_stored_between_read_and_write_is_not_written_over(self):
+        store = MemStore()
+        handler._keep_telemetry(store, "k", self.logs(3))
+        racy = MemStore()
+        racy.objects, racy.puts = store.objects, store.puts
+        orig_put, state = racy.put, {"raced": False}
+
+        def put(key, data, metadata, if_match):
+            if not state["raced"]:
+                state["raced"] = True  # the longer upload lands after ours compared lengths
+                orig_put(key, handler._pack(self.logs(9)), {}, if_match)
+            orig_put(key, data, metadata, if_match)
+        racy.put = put
+        handler._keep_telemetry(racy, "k", self.logs(5))
+        self.assertEqual(len(racy.json("k")["log"]), 9)
+
+    def test_a_create_race_is_reread_too(self):
+        store = MemStore()
+        orig_put, state = store.put, {"raced": False}
+
+        def put(key, data, metadata, if_match):
+            if not state["raced"]:
+                state["raced"] = True
+                orig_put(key, handler._pack(self.logs(9)), {}, None)
+            orig_put(key, data, metadata, if_match)
+        store.put = put
+        handler._keep_telemetry(store, "k", self.logs(2))
+        self.assertEqual(len(store.json("k")["log"]), 9)
+
+
 class DirStoreTests(unittest.TestCase):
     def test_roundtrip_and_conflict(self):
         with tempfile.TemporaryDirectory() as d:
@@ -3220,6 +3254,31 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
         self.assertEqual((done["runs"], done["added"]), (0, 0))
         self.assertEqual(self.stored_run()["measured"], [{"floor": 1}])
+
+    def test_a_log_that_raises_keeps_what_the_run_published_and_is_counted(self):
+        import rebuild_profiles
+        t = self.t
+        self.upload(t.attempt(101, 0))
+        self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9}]))
+        with patch.object(handler.measured, "measured", side_effect=ValueError("boom")):
+            done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual((done["errors"], done["added"], done["cleared"]), (1, 0, 0))
+        self.assertEqual(self.stored_run()["measured"], [{"floor": 1, "draw": 9}])
+
+    def test_a_month_that_keeps_losing_to_uploads_is_counted_not_hidden(self):
+        import rebuild_profiles
+        t = self.t
+        self.upload(t.attempt(101, 0))
+        self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9}]))
+        orig = self.store.put
+
+        def busy(key, data, metadata, if_match):
+            if "/2" in key and key.startswith("users/"):
+                raise handler.StoreConflict()
+            return orig(key, data, metadata, if_match)
+        self.store.put = busy
+        done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual(done["exhausted"], 1)
 
 
 if __name__ == "__main__":
