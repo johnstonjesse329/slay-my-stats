@@ -136,7 +136,7 @@ def main():
         return args[args.index(name) + 1] if name in args else None
 
     bucket = arg("--bucket")
-    store = handler.S3Store(bucket) if bucket else handler.DirStore(_DATA_DIR)
+    store = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else handler.DirStore(_DATA_DIR)
     dry_run = "--dry-run" in args
     strict = "--strict" in args
     if "--index" in args:

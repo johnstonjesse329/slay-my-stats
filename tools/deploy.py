@@ -84,7 +84,7 @@ cut off, scrolls with room to spare or covers what it describes. `DEPLOY_SKIP_PO
 
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
-main checkout: stage, commit, source (commit export or working tree), total, failed step, each step and
+main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
 the skipped ones. A problem writing it only warns; it never changes the deploy's result.
 
 Skip the whole thing for one push with `SKIP_DEPLOY=1 git push` or
@@ -245,16 +245,16 @@ class Timings:
         self.rows: list[dict] = []
 
     @contextlib.contextmanager
-    def step(self, name: str, *, warn_on_error: bool = False):
-        """Time the block. An exception marks it failed (warned when the caller carries on
-        past it, as the profile rebuild does) and propagates."""
+    def step(self, name: str, *, warn_on: tuple = ()):
+        """Time the block. An exception marks it failed, or warned when it is one of `warn_on`:
+        the types the caller carries on past, as the profile rebuild does. It always propagates."""
         row = {"step": name, "status": "ok", "seconds": 0.0, "note": ""}
         self.rows.append(row)
         began = self._clock()
         try:
             yield Step(row)
         except BaseException:
-            row["status"] = "warned" if warn_on_error else "failed"
+            row["status"] = "warned" if isinstance(sys.exc_info()[1], warn_on) else "failed"
             raise
         finally:
             row["seconds"] = round(self._clock() - began, 3)
@@ -306,7 +306,8 @@ def report_timings(timings: Timings, stage: str, commit: str | None, source: str
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(timings.record(stage, commit, source)) + "\n")
     except Exception as e:  # noqa: BLE001 -- a logging failure is only a warning
-        print(f"Warning: could not record deploy timings ({type(e).__name__}).", file=sys.stderr)
+        with contextlib.suppress(Exception):  # the warning itself must not raise either (closed or broken stderr)
+            print(f"Warning: could not record deploy timings ({type(e).__name__}).", file=sys.stderr)
 
 
 class DeployError(Exception):
@@ -601,6 +602,12 @@ def _cdk_env() -> dict:
     return {**os.environ, "PATH": f"{venv_bin}{os.pathsep}{os.environ['PATH']}"}
 
 
+def retry_config():
+    """The same adaptive, 8-attempt S3 retries the rebuild tools use (handler.s3_client_config)."""
+    from botocore.config import Config
+    return Config(retries={"mode": "adaptive", "total_max_attempts": 8})
+
+
 def note_synth_time(output: str, within: str) -> None:
     """cdk prints how long synthesis took (it includes bundling the Lambda layers); record it under
     the step that ran it, so synth is told apart from CloudFormation."""
@@ -664,12 +671,14 @@ def rebuild_held_runs(stage: str) -> None:
     import boto3
     from botocore.exceptions import BotoCoreError, ClientError
 
+    # The exceptions the warning below carries on past; the timings call only these "warned".
+    carried = (BotoCoreError, ClientError, DeployError, OSError, ValueError)
     bucket = DATA_BUCKETS[stage]
     python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
     try:
-        with TIMINGS.step("rebuild gate", warn_on_error=True) as gate:
+        with TIMINGS.step("rebuild gate", warn_on=carried) as gate:
             inputs = profile_rebuild_inputs()
-            s3 = boto3.client("s3")
+            s3 = boto3.client("s3", config=retry_config())
             try:
                 marker = s3.get_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY)
             except ClientError as exc:
@@ -692,14 +701,14 @@ def rebuild_held_runs(stage: str) -> None:
             TIMINGS.skipped("rebuild_stats", "inputs unchanged")
             return
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
-        with TIMINGS.step("rebuild_profiles", warn_on_error=True):
+        with TIMINGS.step("rebuild_profiles", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
-        with TIMINGS.step("rebuild_stats", warn_on_error=True):
+        with TIMINGS.step("rebuild_stats", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
         condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
         s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY,
                       Body=json.dumps(inputs).encode(), ContentType="application/json", **condition)
-    except (BotoCoreError, ClientError, DeployError, OSError, ValueError) as exc:
+    except carried as exc:
         print(f"Warning: {stage} profile rebuild did not complete ({exc}). The next deploy will retry.",
               file=sys.stderr)
 
@@ -1042,7 +1051,7 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
         run([sys.executable, str(SRC / "build_site.py")])
     with TIMINGS.step("popup check") as st:
         check_popups(stage, commit, st)
-    s3 = boto3.client("s3")
+    s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:
         art = art_digests()

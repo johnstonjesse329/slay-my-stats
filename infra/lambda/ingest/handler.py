@@ -2580,17 +2580,18 @@ _presign_client = None  # built on first use, reused by warm Lambdas
 
 
 def s3_client_config():
-    """Adaptive retries, up to 8 attempts in all: S3 answers an occasional InternalError or SlowDown
-    (a rebuild writes thousands of objects), and backing off is the cure. There is no retry loop of
-    our own around a write; S3Store.put settles what a retried conditional write means."""
+    """For the tools (rebuild, deploy), not the ingest Lambda, which keeps boto3's defaults: adaptive
+    retries, up to 8 attempts in all. S3 answers an occasional InternalError or SlowDown (a rebuild
+    writes thousands of objects), and backing off is the cure. There is no retry loop of our own around
+    a write; S3Store.put settles what a retried conditional write means."""
     from botocore.config import Config
     return Config(retries={"mode": "adaptive", "total_max_attempts": 8})
 
 
 class S3Store:
-    def __init__(self, bucket: str):
+    def __init__(self, bucket: str, config=None):
         import boto3  # only on Lambda; the dev server uses a local store
-        self._s3 = boto3.client("s3", config=s3_client_config())
+        self._s3 = boto3.client("s3", config=config) if config else boto3.client("s3")
         self._bucket = bucket
 
     def get(self, key):
@@ -2605,6 +2606,10 @@ class S3Store:
         # we read it (or created it, when we saw none), S3 refuses with 412
         # instead of one upload silently discarding the other's runs.
         cond = {"IfMatch": if_match} if if_match else {"IfNoneMatch": "*"}
+        # A unique id in the object's metadata, so that after a retried write we can tell our own
+        # object from someone else's with the same bytes.
+        write_id = secrets.token_hex(16)
+        metadata = {**metadata, "write-id": write_id}
         # Month files are fetched at a URL keyed by their run list (site/boot.js), so
         # a browser may keep one for a year; a changed month is a different URL.
         if re.search(r"/\d{4}-\d{2}\.json\.gz$", key):
@@ -2625,10 +2630,10 @@ class S3Store:
             if e.response.get("Error", {}).get("Code") in ("PreconditionFailed", "ConditionalRequestConflict"):
                 # botocore retries a failed write itself. If an earlier attempt landed but its answer
                 # was lost, the retry meets our own write and is refused. Read the object back: if it
-                # is exactly what we wrote, that is success; anything else is a real conflict.
+                # carries our write id, that is success; anything else (equal bytes included) is a real conflict.
                 if e.response.get("ResponseMetadata", {}).get("RetryAttempts", 0) > 0:
                     held = self.get(key)
-                    if held is not None and held[0] == data:
+                    if held is not None and held[3].get("write-id") == write_id:
                         return
                 raise StoreConflict() from e
             raise
