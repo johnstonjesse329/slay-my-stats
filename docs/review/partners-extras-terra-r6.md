@@ -1,0 +1,3 @@
+VERDICT: don't sign off
+
+- **Blocking — rebuild can remove existing runs.** [Revision 6](<E:/GitHub repos/smst-wt-board/docs/review/partners-extras-design.md:64>) rejects histories with missing or invalid ascension, while [rebuild_profile](<E:/GitHub repos/smst-wt-groups/infra/lambda/ingest/handler.py:2297>) replaces raw-backed records with successfully parsed runs. A previously published run rejected by the new guard can disappear, contrary to the data-stays rule. **Fix:** retain the existing published record when its raw copy fails this validation, or abort the rebuild without writing; test the rebuild with an existing affected run.

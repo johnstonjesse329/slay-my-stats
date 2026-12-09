@@ -33,7 +33,52 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 ## Owner calls (open)
 
-- 2026-12-08, mod-nobars: does the red "don't take" outline stay on a pick-one screen with no bars? Code has one switch for it (`RedOnNoBarRewards`, currently true).
+(none)
+
+## Owner calls (settled)
+
+- 2026-12-08, mod-nobars: red stays on pick-one screens with no bars. Owner: "Red stands for hell no like green should mean strong yes". `RedOnNoBarRewards` stays true.
+
+- 2026-12-08, partners-teams (exact group): a game counts as a group's own game when no other site player is in it. Players not on the site are fine; a group needs at least 2 known players. Owner: "outliers are fine - at least 2 players known." This matches the round 2/3 behaviour (partnersExact).
+- 2026-12-08, partners-teams (copy): approved as written: "Mod stats are from runs played with the mod." and "Not enough runs yet".
+
+- 2026-12-08, partners-extras: the owner pre-approves a gamma deploy once it is aligned (Terra design review plus both reviewer sign-offs) and implemented. Owner: "Build to gamma for my review once aligned and implemented". Prod still needs the owner's OK.
+
+- 2026-12-08, partners-extras and partners-look, the owner said "Yes" to:
+  - Captions: "Runs with two or more of these players together." (Groups) and "Everyone you've played with." (Partners).
+  - The ascension range ("A3 to A10").
+  - **Final bosses** (Boss · Fought · Won · Win rate).
+  - **Most lethal fights**, with the line "Fights that ended the group's runs." (Fight · Fought · Ended the run · Not known · Rate).
+  - Save: the group won the fight and this player was the only one standing after everyone else went down in that same fight (applies to partners-mpstats).
+
+- 2026-12-08, partners-look: the owner dropped the Groups and Partners captions ("They already explain themselves..."). No captions there; this replaces the earlier caption approval.
+
+- 2026-12-08, partners-look: the owner removed the most-played character heads beside names ("Remove."). Nothing on the page explained them, and they read as each player's own character.
+
+- 2026-12-08, partners-extras: the owner approved "Show all N fights" for the Most lethal fights button ("Ok").
+
+- 2026-12-08, partners-extras (Requester): "Not counted: N fights where the result isn't recorded." is owner-approved. It was shown verbatim in the copy request ("Line under the table, shown only when some fights' results can't be told from the runs"), and the owner's "Yes" covered "the earlier copy". (Sol r2-3.)
+
+## Loop rules (owner agreed 2026-12-08: "Agreed otherwise." after setting 5 minutes; Terra-reviewed: docs/review/board-tuning-*.md)
+1. **Caps.**
+   - Terra gets 2 rounds on a plan. Sol and Opus get 3 rounds on code.
+   - The cap is an escalation point: a reviewer still verifies the requester's fixes, and the owner decides any gating finding left open.
+2. **Scope.** After round 1, reviewers check only the new diff and earlier findings.
+   - A new finding blocks only if it is material, wherever it is found: a wrong or guessed number, a rule break (fun over competition, styling, copy), data loss, a crash, a broken flow, or an accessibility failure.
+   - A minor issue can be deferred, with a note.
+3. **Nits never block.**
+4. **Stalls.** Repeated churn of the same kind goes to the owner: continue, narrow the scope, or stop.
+5. **Time.**
+   - Every job runs with a completion notice.
+   - A job not finished in **5 minutes** is checked, then retried or replaced (owner: "None of this should take 20 minutes").
+   - The owner is told when a review can't be completed.
+   - Round start and end times go on the board.
+6. **Requester gate.** The requester checks screenshots and numbers before the reviewers see a build.
+7. **Copy.**
+   - All new public text goes to the owner in one request, before building.
+   - Reviewers check against the approved-copy entries here.
+8. **Parallel.** Sol and Opus review at the same time. The builder fixes both reviewers' findings in one round.
+9. **Gamma.** Per-change owner approval, unless the owner grants a standing approval. Before a deploy, record the commit and any open follow-ups.
 
 ## Changes
 
@@ -80,6 +125,14 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
   - Codex Sol: open
   - Opus reviewer: open
 
+  - 2026-12-08, Requester: rounds 3 to 5 reviewed (files r3/r4/r5 -sol and -opus). Round 5 is 56079f3. Deployed to gamma aa2f396 with op-runs-size, with the owner's OK. Smoke test passed.
+  - 2026-12-08, Opus reviewer: the gamma Hype check passes. Gamma's live benchmark gives 0 2 0 0 / 0 0 0 0, matching the page, so the local gap was the benchmark alone (see partners-teams-r5-opus.md).
+  - 2026-12-08, Owner on gamma: "Looks good". Asked for ascension info, most lethal enemies for the group, and relic rock-paper-scissors wins. This is a follow-up change, partners-extras.
+- **Sign-off (round 5, 56079f3):**
+  - Requester: signed
+  - Codex Sol: signed
+  - Opus reviewer: signed
+
 ### mod-nobars: no outlines on pick-one card screens without bars
 
 - **Request (owner):** screenshot of the Crystal Sphere "Choose a Card" with all three cards outlined and no bars. "Why are these highlighted in a rewards screen? No bars, no highlighting for sure."
@@ -103,7 +156,24 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
     - Packet understates the scope (combat rewards with no suggestion are affected too).
     - TUNING.md unreleased block missing.
     - Replay wording.
+  - 2026-12-08, Terra, Codex Sol and Opus round 2: all don't sign off. Their files are mod-nobars-terra.md, -r2-sol.md and -r2-opus.md (the last with a reconcile section). Shared blockers: the red call (since settled: red stays), and the wiring isn't proven in the game.
+  - 2026-12-08, Requester: round 3 is 55166df.
+    - Red is a parameter, tested both ways.
+    - The grid read fails loudly.
+    - pickOne has no defaults.
+    - The help log records pick1, and a probe check guards it.
+    - Release build OK; probe advice, adviceid, help and shop: 0 FAIL.
+    - Installed in the game with the owner's OK (dll md5 c8f82096; previous dll backed up). The built-in advice rev 19 beats the loose rev 18 file.
+    - Waiting for the owner's in-game check.
 - **Sign-off:**
   - Requester: open
   - Codex Sol: open
   - Opus reviewer: open
+
+- 2026-12-08, Codex Sol, partners-teams round 4 at 16e8852: don't sign off, including when the Gamma Hype check is deferred. Last elite still undercounts when an outsider finishes it and the run ends later without another elite/boss. All other actionable r3 code findings verified fixed; 32 Partners tests and check_styles pass. See [partners-teams-r4-sol.md](review/partners-teams-r4-sol.md).
+
+- 2026-12-08, Codex Sol, partners-teams round 5 at 56079f3: sign off except the gamma Hype check. R4 elite undercount fixed; no regression found. 33 Partners tests, check_styles and five targeted timeline probes pass. See [partners-teams-r5-sol.md](review/partners-teams-r5-sol.md).
+
+- 2026-12-08, Codex Sol, op-runs-size round 1 at e516a81: sign off. No blocking code findings; one nit corrects the proof packet's settled board height (about 1476px, not 777px). check_styles passes; local WebKit desktop and named iPhone 16 orientations preserve /op-runs and showcase behavior. See [op-runs-size-r1-sol.md](review/op-runs-size-r1-sol.md). Independent pass only; no reconcile performed.
+
+- 2026-12-08, Codex Sol, partners-extras round 1 at 5def1d4: don't sign off. Three blockers: ignored HP presence, fallback HP falsely marked known, and conflicting endings counted as boss wins. Two should-fix table issues. Requested suites pass (Partners 46; run_db 12; infra 572 run, 5 skipped; styles OK). Automatic rebuild and independent Gamma data paths verified from code. See [partners-extras-r1-sol.md](review/partners-extras-r1-sol.md). Independent pass only; no reconcile performed.

@@ -1,0 +1,3 @@
+VERDICT: don't sign off
+
+- **Should fix — Partners caption is inaccurate.** [design:23](</E:/GitHub repos/smst-wt-board/docs/review/partners-look-design.md:23>), [partners.js:580](</E:/GitHub repos/smst-wt-groups/js/partners.js:580>). “Everyone you've played with” promises more than the list shows: a partner appears only if a matched run contains exactly that pair. Omit the caption or seek approval for wording that describes that restriction.
