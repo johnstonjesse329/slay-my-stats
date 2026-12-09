@@ -22,6 +22,11 @@ fixes: FB-12, FB-31
 <p>Pick a span on any floor chart and a panel adds up what changed in it.</p>
 ```
 
+Declare what each screenshot shows, one header line per screenshot, so it can't go stale unnoticed:
+`screenshot: partners-pair.webp shows js/partners.js` (several sources comma-separated; `shows external`
+for a game screenshot). `python tools/check_whatsnew_shots.py` fails when a source has a newer commit than
+the screenshot, or a screenshot has no line; see the script for `ok-through <sha>`.
+
 `title` is required. `fixes` is optional: the feedback notes this post closes. The post then says
 how many players asked for it (their +1s on those notes), and players who filed or +1'd one see
 "You asked for this" on it.
