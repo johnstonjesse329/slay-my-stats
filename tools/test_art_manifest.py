@@ -52,6 +52,29 @@ class ArtManifestTests(unittest.TestCase):
         self.assertIn("ui_icons/map/circle.png", files)
         self.assertIn("card_final/CARD.BASH.webp", files)
 
+    def test_scan_matches_old_algorithm_and_timings_present(self):
+        import hashlib
+        (self.root / "thumbs").mkdir()
+        (self.root / "thumbs" / "a.webp").write_bytes(b"aa")
+        (self.root / "ui_icons" / "map_scroll.webp").write_bytes(b"scroll")
+        old = {}
+        for prefix in art_manifest.ART_DIRS:
+            base = self.root / prefix
+            if base.is_file():
+                old[prefix] = hashlib.sha256(base.read_bytes()).hexdigest()
+            elif base.is_dir():
+                for p in sorted(base.rglob("*")):
+                    if p.is_file():
+                        old[p.relative_to(self.root).as_posix()] = hashlib.sha256(p.read_bytes()).hexdigest()
+        self.assertEqual(art_manifest.scan(self.root), old)
+        self.assertEqual(list(art_manifest.scan(self.root)), list(old))
+        art_manifest.save(old, self.manifest)
+        t = {}
+        self.assertEqual(art_manifest.problems(self.root, self.manifest, t), [])
+        self.assertEqual(sorted(t), ["bytes", "compare", "files", "read_hash", "walk"])
+        self.assertEqual(t["files"], len(old))
+        self.assertEqual(t["bytes"], 1 + 4 + 2 + 6)
+
 
 if __name__ == "__main__":
     unittest.main()
