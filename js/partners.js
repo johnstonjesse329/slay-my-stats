@@ -55,6 +55,7 @@ const PARTNERS_TEXT = {
   toPlayersOnPage: "To the players on this page",
   inOf: (k, n) => `in ${k} of ${n}`,
   ascension: "Ascension",
+  ascShort: "Asc",
   ascTo: (a, b) => `${a} to ${b}`,
   finalBosses: "Final bosses",
   boss: "Boss",
@@ -67,7 +68,7 @@ const PARTNERS_TEXT = {
   fight: "Fight",
   endedRun: "Ended the run",
   notKnown: "Not known",
-  rate: "Rate",
+  rate: "Death rate",
   showAllFights: n => `Show all ${n} fights`,   // draft: the Show all pill's wording for this table
   hype: "Hype runs",
   op: "OP runs",
@@ -656,7 +657,12 @@ const PARTNERS_STYLE = `
    .pivot tables, .chart-caption. The rules here only place them. */
 #partners-box h2 a { color: inherit; text-decoration: none; }
 #partners-box .partners-head { margin: 0 0 0.75rem; }
-.partners-fights { align-items: start; }
+.partners-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: start; margin-bottom: 2rem; }
+.partners-cols > div { display: flex; flex-direction: column; gap: 1.5rem; min-width: 0; }
+.partners-asc-short { display: none; }
+.osyn-bar.osyn-bar-loss { background: var(--hairline); }
+.osyn-bar-loss i { background: var(--loss); }
+@media (max-width: 900px) { .partners-cols { grid-template-columns: minmax(0, 1fr); gap: 1rem; } .partners-cols > div { gap: 1rem; } }
 .partners-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
 .partners-grid .roster-card { background: var(--panel-2); }
 .partners-names { display: flex; flex-direction: column; min-width: 0; }
@@ -702,6 +708,19 @@ const PARTNERS_STYLE = `
 .partners-players h4 { margin: 0 0 0.5rem; font-size: var(--fs-md); overflow-wrap: anywhere; }
 .partners-players h4 a { color: var(--text); text-decoration: none; }
 @media (max-width: 700px) {
+  .partners-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
+  .partners-figs .card { padding: 0.6rem 0.7rem; }
+  .partners-figs .card .label { font-size: var(--fs-sm); }
+  .partners-asc-long { display: none; }
+  .partners-asc-short { display: inline; }
+  .partners-lineups .osyn-bar { display: none; }
+  .partners-lineups .partners-lu-pct { display: table-cell; }
+  .partners-lineups.partners-table { width: 100%; min-width: 0; }
+  .partners-lineups th, .partners-lineups td { padding: 0.3rem 0.15rem; }
+  .partners-lineups thead th { white-space: nowrap; vertical-align: bottom; }
+  .partners-lineups thead .partners-lu-name { writing-mode: vertical-rl; transform: rotate(180deg); text-align: left; }
+  .partners-lineups .char-icon { width: 1.4rem; height: 1.4rem; }
+  .partners-lineups td b { font-size: var(--fs-md); }
   .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5rem), 1fr)); }
   .partners-lblrow { display: table-row; }
   .partners-lblrow th { padding: 0.6rem 0.3rem 0.1rem; border-bottom: 0; font-weight: 600; text-align: left; }
@@ -712,7 +731,6 @@ const PARTNERS_STYLE = `
   .partners-table td b { font-size: var(--fs-lg); }
   .partners-table .partners-group th { position: static; }
   .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
-  .partners-lineups .partners-lu-pct { display: none; }
   .partners-table { width: max-content; min-width: 100%; }
   .partners-table.partners-fit { width: 100%; min-width: 0; }
   .partners-fit th, .partners-fit td { overflow-wrap: anywhere; }
@@ -870,8 +888,8 @@ function partnersLineupsHtml(lineups, names) {
   }).join("");
   const more = lineups.length > PARTNERS_TOP_LINEUPS
     ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-lineups>${partnersAllLineups ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAll(lineups.length)}</button></div>` : "";
-  return `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-lineups"><thead><tr>${names.map(n => `<th scope="col">${escapeHtml(n)}</th>`).join("")}` +
-    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}${showAsc ? `<th scope="col">${PARTNERS_TEXT.ascension}</th>` : ""}<th scope="col" class="partners-lu-wl">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
+  return `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-lineups"><thead><tr>${names.map(n => `<th scope="col" class="partners-lu-name">${escapeHtml(n)}</th>`).join("")}` +
+    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}${showAsc ? `<th scope="col" aria-label="${PARTNERS_TEXT.ascension}"><span class="partners-asc-long">${PARTNERS_TEXT.ascension}</span><span class="partners-asc-short" aria-hidden="true">${PARTNERS_TEXT.ascShort}</span></th>` : ""}<th scope="col" class="partners-lu-wl">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
 }
 
 async function renderPartnersTeam(box, slugs, token) {
@@ -955,14 +973,14 @@ async function renderPartnersTeam(box, slugs, token) {
     const lethalBody = lethalShown.map(r => {
       const pct = r.rate === null ? null : Math.round(r.rate * 100);
       return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: r.type }))}</th><td>${r.fought}</td><td>${r.ended}</td><td>${r.unknown}</td>` +
-        `<td>${pct === null ? PARTNERS_NONE : `${pct}%`}</td></tr>`;
+        `<td class="osyn-pct">${pct === null ? PARTNERS_NONE : `<span class="osyn-bar osyn-bar-loss" role="img" aria-label="${pct}% ended the run"><i style="width:${pct}%"></i></span>${pct}%`}</td></tr>`;
     }).join("");
     const lethalMore = lethal.length > PARTNERS_TOP_FIGHTS
       ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-fights>${partnersAllFights ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAllFights(lethal.length)}</button></div>` : "";
     const lethalHtml = lethal.length ? partnersPanel(PARTNERS_TEXT.lethal, `<p class="chart-caption">${PARTNERS_TEXT.lethalLine}</p>` +
       `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-fit"><thead><tr><th scope="col">${PARTNERS_TEXT.fight}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
       `<th scope="col">${PARTNERS_TEXT.endedRun}</th><th scope="col">${PARTNERS_TEXT.notKnown}</th><th scope="col">${PARTNERS_TEXT.rate}</th></tr></thead><tbody>${lethalBody}</tbody></table></div>${lethalMore}`, true) : "";
-    const fightsRow = bossHtml || lethalHtml ? `<div class="grid-2 partners-fights">${bossHtml}${lethalHtml}</div>` : "";
+    const rightCol = lineupHtml + bossHtml + lethalHtml;
 
     // Cards and synergies, one block per player
     const coopIds = new Set(DATA.cardCoop || []);
@@ -975,7 +993,7 @@ async function renderPartnersTeam(box, slugs, token) {
     const syn = i => { const l = partnersSynergies(matched, i, runSynergies); return l.length ? partnersSynergyHtml(l) : ""; };
 
     // The favourites panel is left out when nobody has a card in 2 or more runs.
-    box.innerHTML = head + header + `<div class="grid-2">${records}${lineupHtml}</div>` + fightsRow +
+    box.innerHTML = head + header + `<div class="partners-cols"><div>${records}</div><div>${rightCol}</div></div>` +
       (favs.some(l => l.length) ? partnersPanel(PARTNERS_TEXT.favorites, perPlayer(fav, PARTNERS_TEXT.notEnoughRuns)) : "") +
       partnersPanel(PARTNERS_TEXT.synergies, perPlayer(syn, PARTNERS_TEXT.noSynergies));
     box.querySelector("[data-partners-lineups]")?.addEventListener("click", () => { partnersAllLineups = !partnersAllLineups; paint(); });
