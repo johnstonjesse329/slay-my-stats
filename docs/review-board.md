@@ -60,6 +60,12 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 - 2026-12-08, partners-extras (Requester): "Not counted: N fights where the result isn't recorded." is owner-approved. It was shown verbatim in the copy request ("Line under the table, shown only when some fights' results can't be told from the runs"), and the owner's "Yes" covered "the earlier copy". (Sol r2-3.)
 
 ## Loop rules (owner agreed 2026-12-08: "Agreed otherwise." after setting 5 minutes; Terra-reviewed: docs/review/board-tuning-*.md)
+0. **Tier first (owner, 2026-12-08: "I didn't mean to take literally HOURS to fix a single page [and] a few feedback items").**
+   - **Small change:** a UI tweak, copy, layout, removing a control, a single owner feedback item, no data/parser/infra/deploy logic.
+     - One Codex Sol review plus the requester's own browser check, about 15 minutes in all, then to gamma.
+     - No Opus reviewer rounds and no Terra.
+   - **Full board:** data, parser, infra, deploy, money/privacy, or anything that changes numbers. These follow the rules below.
+   - Extras a reviewer finds beyond what the owner asked for never hold up a ship. They go into a later change.
 1. **Caps.**
    - Terra gets 2 rounds on a plan. Sol and Opus get 3 rounds on code.
    - The cap is an escalation point: a reviewer still verifies the requester's fixes, and the owner decides any gating finding left open.
@@ -177,3 +183,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 - 2026-12-08, Codex Sol, op-runs-size round 1 at e516a81: sign off. No blocking code findings; one nit corrects the proof packet's settled board height (about 1476px, not 777px). check_styles passes; local WebKit desktop and named iPhone 16 orientations preserve /op-runs and showcase behavior. See [op-runs-size-r1-sol.md](review/op-runs-size-r1-sol.md). Independent pass only; no reconcile performed.
 
 - 2026-12-08, Codex Sol, partners-extras round 1 at 5def1d4: don't sign off. Three blockers: ignored HP presence, fallback HP falsely marked known, and conflicting endings counted as boss wins. Two should-fix table issues. Requested suites pass (Partners 46; run_db 12; infra 572 run, 5 skipped; styles OK). Automatic rebuild and independent Gamma data paths verified from code. See [partners-extras-r1-sol.md](review/partners-extras-r1-sol.md). Independent pass only; no reconcile performed.
+
+- 2026-12-08, Codex Sol, partners-notoggle round 1 at c1cf82f: sign off. No findings; 54 Partners tests and check_styles pass. See [partners-notoggle-r1-sol.md](review/partners-notoggle-r1-sol.md). Independent pass only; no reconcile performed. End 20:55 CST, elapsed under five minutes (exact start not captured).
+
+- 2026-12-08 20:56:19 -06:00, Codex Sol, deploy-timing round 1 at fafd80b: don't sign off. Independent review completed; 17 tests pass. Blocker: conditional-PUT body equality can accept another player's same-name slug reservation. Should fix: timing warning can escape and override the deploy result. See [deploy-timing-r1-sol.md](review/deploy-timing-r1-sol.md). Round start: this session's review request; end: 2026-12-08 20:56:19 -06:00. No reconcile performed.

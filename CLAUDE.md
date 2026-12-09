@@ -148,6 +148,7 @@ Codex second opinions.
 `docs/review-board.md` is the shared charter and changelog for every change:
 - **What it holds:** the members (requester, Codex Sol, the Opus reviewer, and Terra for plans), the steps, the owner's settled calls, the approved copy, and the loop rules.
 - **Read it** before planning, reviewing or signing off a change, and add each change's entries there.
+- **Tier first:** small page changes (UI tweak, copy, layout, one feedback item) get one Sol review plus a browser check, about 15 minutes, then gamma. The full board is only for data, parser, infra and deploy changes. Reviewer extras the owner didn't ask for never hold up a ship.
 - **Loop rules:**
   - Caps: Terra 2 rounds, code reviews 3 rounds.
   - Later rounds review only the new diff.
