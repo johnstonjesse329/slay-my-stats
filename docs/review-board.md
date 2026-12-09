@@ -42,6 +42,13 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-extras: a gamma deploy is pre-approved once the change is aligned (Terra design review plus both reviewer sign-offs) and implemented. Prod still needs approval.
 
+- 2026-12-08, partners-extras and partners-look, approved:
+  - Captions: "Runs with two or more of these players together." (Groups) and "Everyone you've played with." (Partners).
+  - The ascension range ("A3 to A10").
+  - **Final bosses** (Boss · Fought · Won · Win rate).
+  - **Most lethal fights**, with the line "Fights that ended the group's runs." (Fight · Fought · Ended the run · Not known · Rate).
+  - Save: the group won the fight and this player was the only one standing after everyone else went down in that same fight (applies to partners-mpstats).
+
 ## Changes
 
 ### partners-teams: Partners page, teams of 2 to 4 players
