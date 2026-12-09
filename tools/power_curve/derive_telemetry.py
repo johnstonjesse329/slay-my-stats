@@ -250,24 +250,37 @@ def eligible_fights(fights):
     return [f for f in fights if not f.get("abandoned")]
 
 
-def public_events(events):
+def public_events(events, problems=None):
     """The log's events as anything public may read them, for a reader that works on raw events
     instead of derive()'s fights: no abandoned attempt (marked, or quit unfinished and replayed:
     attempt_marks() classifies them all on the whole ordered log, once, and derive() reads the
     same marks), no `restart` events, and the fight index of every later event lowered by the
-    attempts dropped before it, so the run reads as it would have without the retry."""
+    attempts dropped before it, so the run reads as it would have without the retry.
+
+    An event tagged with a fight id (`f`) is kept only when the tag is the id of the fight it
+    sits in: a late event of an abandoned attempt that lands inside a replay would otherwise
+    be counted toward the replay. Such an event is dropped and, when `problems` is a list,
+    reported there. Events with no tag are kept as before."""
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
-    marks, _ = attempt_marks(events)
-    out, current, count, shift = [], None, 0, 0
+    marks, found = attempt_marks(events)
+    if problems is not None:
+        problems += found  # the classification pass sees the restarts the projection removes
+    out, current, count, shift, ids = [], None, 0, 0, []
     for e in events:
         if e.get("k") == "restart":
             continue
         if e.get("k") == "fight0":
+            ids.append(e.get("f"))
             if current is not None and current in marks and not marks[current]["unfinished"]:
                 shift += 1  # an unmarked legacy retry keeps the raw index Gamma gave its successors
             current = count
             count += 1
         if current is not None and current in marks:
+            continue
+        tag = e.get("f")
+        if current is not None and type(tag) is int and type(ids[current]) is int and tag != ids[current]:
+            if problems is not None:
+                problems.append(f"event {e.get('q')} is tagged fight {tag} but sits in fight {ids[current]}; dropped from the public log")
             continue
         if shift and type(e.get("f")) is int:
             e = {**e, "f": e["f"] - shift}
@@ -288,7 +301,11 @@ def public_log(log):
     cleaner kept."""
     if not isinstance(log, dict):
         return log
-    return {**log, "log": public_events(log.get("log") or [])}
+    problems = []
+    out = {**log, "log": public_events(log.get("log") or [], problems)}
+    if problems:
+        out["projection_problems"] = problems  # derive() reports them with the restart problems
+    return out
 
 
 def derive(log, moves=None):
@@ -311,6 +328,7 @@ def derive(log, moves=None):
     events = log.get("log") or []
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
     marks, restart_problems = attempt_marks(events)
+    restart_problems += [p for p in (log.get("projection_problems") or []) if isinstance(p, str)]
     fights = []
     fight = None
     turn = None
