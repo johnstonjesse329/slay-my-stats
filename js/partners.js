@@ -66,6 +66,7 @@ const PARTNERS_TEXT = {
   notCounted: n => `Not counted: ${n} ${n === 1 ? "fight" : "fights"} where the result isn't recorded.`,
   lethal: "Most lethal fights",
   lethalLine: "Fights that ended the group's runs.",
+  noFightEnded: "No fight ended a run yet",
   fight: "Fight",
   endedRun: "Ended the run",
   notKnown: "Not known",
@@ -578,6 +579,9 @@ function partnersBosses(matched) {
   return { rows: [...rows.values()].sort((a, b) => b.fought - a.fought || (a.enc < b.enc ? -1 : 1)), unknown };
 }
 
+// Every run of the group finished as a win (at least one run): then no fight ended a run.
+function partnersAllWon(matched) { return matched.length > 0 && matched.every(m => m.owner.run.won === true); }
+
 // Most lethal fights: each fight counted once per game, the final bosses (Final bosses table) left out. {enc, type, fought, ended, unknown, rate} with
 // rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then highest rate, then most not known, then most fought.
 function partnersLethal(matched) {
@@ -990,7 +994,7 @@ async function renderPartnersTeam(box, slugs, token) {
     }).join("");
     const lethalMore = lethal.length > PARTNERS_TOP_FIGHTS
       ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-fights>${partnersAllFights ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAllFights(lethal.length)}</button></div>` : "";
-    const lethalHtml = partnersPanel(PARTNERS_TEXT.lethal, !lethal.length ? `<p class="chart-caption">${PARTNERS_TEXT.notRecorded}</p>` : `<p class="chart-caption">${PARTNERS_TEXT.lethalLine}</p>` +
+    const lethalHtml = partnersPanel(PARTNERS_TEXT.lethal, partnersAllWon(matched) && !lethal.some(r => r.ended) ? `<p class="chart-caption">${PARTNERS_TEXT.noFightEnded}</p>` : !lethal.length ? `<p class="chart-caption">${PARTNERS_TEXT.notRecorded}</p>` : `<p class="chart-caption">${PARTNERS_TEXT.lethalLine}</p>` +
       `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-fit"><thead><tr><th scope="col">${PARTNERS_TEXT.fight}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
       `<th scope="col">${PARTNERS_TEXT.endedRun}</th><th scope="col">${PARTNERS_TEXT.notKnown}</th><th scope="col">${PARTNERS_TEXT.rate}</th></tr></thead><tbody>${lethalBody}</tbody></table></div>${lethalMore}`, true);
     const rightCol = lineupHtml + bossHtml + lethalHtml;
