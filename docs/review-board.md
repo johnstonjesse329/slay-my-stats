@@ -87,6 +87,14 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
   - Codex Sol: open
   - Opus reviewer: open
 
+  - 2026-12-08, Requester: rounds 3 to 5 reviewed (files r3/r4/r5 -sol and -opus). Round 5 is 56079f3. Deployed to gamma aa2f396 with op-runs-size, with the owner's OK. Smoke test passed.
+  - 2026-12-08, Opus reviewer: the gamma Hype check passes. Gamma's live benchmark gives 0 2 0 0 / 0 0 0 0, matching the page, so the local gap was the benchmark alone (see partners-teams-r5-opus.md).
+  - 2026-12-08, Owner on gamma: "Looks good". Asked for ascension info, most lethal enemies for the group, and relic rock-paper-scissors wins. This is a follow-up change, partners-extras.
+- **Sign-off (round 5, 56079f3):**
+  - Requester: signed
+  - Codex Sol: signed
+  - Opus reviewer: signed
+
 ### mod-nobars: no outlines on pick-one card screens without bars
 
 - **Request (owner):** screenshot of the Crystal Sphere "Choose a Card" with all three cards outlined and no bars. "Why are these highlighted in a rewards screen? No bars, no highlighting for sure."
@@ -123,3 +131,9 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
   - Requester: open
   - Codex Sol: open
   - Opus reviewer: open
+
+- 2026-12-08, Codex Sol, partners-teams round 4 at 16e8852: don't sign off, including when the Gamma Hype check is deferred. Last elite still undercounts when an outsider finishes it and the run ends later without another elite/boss. All other actionable r3 code findings verified fixed; 32 Partners tests and check_styles pass. See [partners-teams-r4-sol.md](review/partners-teams-r4-sol.md).
+
+- 2026-12-08, Codex Sol, partners-teams round 5 at 56079f3: sign off except the gamma Hype check. R4 elite undercount fixed; no regression found. 33 Partners tests, check_styles and five targeted timeline probes pass. See [partners-teams-r5-sol.md](review/partners-teams-r5-sol.md).
+
+- 2026-12-08, Codex Sol, op-runs-size round 1 at e516a81: sign off. No blocking code findings; one nit corrects the proof packet's settled board height (about 1476px, not 777px). check_styles passes; local WebKit desktop and named iPhone 16 orientations preserve /op-runs and showcase behavior. See [op-runs-size-r1-sol.md](review/op-runs-size-r1-sol.md). Independent pass only; no reconcile performed.
