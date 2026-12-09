@@ -206,6 +206,7 @@
       encounterArt: catalog.encounterArt,
       monsterLabels: catalog.monsterLabels || {},
       encMonsters: catalog.encMonsters || {},
+      encSlots: catalog.encSlots || {},
       cardFinal: catalog.cardFinal,
       energyIcons: catalog.energyIcons,
       statIcons: catalog.statIcons,

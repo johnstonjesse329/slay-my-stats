@@ -1711,16 +1711,29 @@ _MEASURED_FILE = _HERE / "measured_runs.json"
 _FIGHT_DEMAND_FILE = _HERE / "fight_demand.json"
 
 
+def _encounter_slots():
+    """encounter_slots.json (tools/derive_encounter_slots.py), committed: {} when it is missing."""
+    path = _HERE / "encounter_slots.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
 def build_monster_names():
-    """(monster id -> title, encounter id -> its monster ids), from power_data.json. Run records
-    name an enemy by whatever the game's log called it; js/run-records.js turns a raw slot id
-    ("wriggler3", "first") into a monster name with these two tables."""
+    """(monster id -> name, encounter id -> its monster ids), from power_data.json and the game's own
+    monster names in encounter_slots.json. Run records name an enemy by whatever the game's log called
+    it; js/run-records.js turns a raw slot id ("wriggler3", "first") into a monster name with these
+    tables and build_encounter_slots()."""
     path = _HERE / "power_data.json"
     power = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     labels = {m: m.replace("MONSTER.", "").replace("_", " ").title() for m in power.get("monsters", {})}
+    labels.update(_encounter_slots().get("names", {}))
     return labels, {e: v.get("monsters", []) for e, v in power.get("encounters", {}).items()}
-# What the shop asks for a card (tools/derive_shop_prices.py); absent: no prices.
-_SHOP_PRICES_FILE = _HERE / "shop_prices.json"
+
+
+def build_encounter_slots():
+    """encounter id (ENCOUNTER.X) -> {slot id -> [monster ids that can stand there]}."""
+    return {f"ENCOUNTER.{e}": t for e, t in _encounter_slots().get("slots", {}).items()}
+
+
 _POWER_DATA_FILE = _HERE / "power_data.json"
 
 
@@ -2646,6 +2659,7 @@ def build_html(runs: list[dict]) -> str:
     chart_data = json.dumps({
         "monsterLabels":   monster_labels,
         "encMonsters":     enc_monsters,
+        "encSlots":        build_encounter_slots(),
         "characters":      characters,
         "charColors":      char_colors,
         "ascensions":      ascensions,
