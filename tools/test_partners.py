@@ -32,7 +32,7 @@ console.log(JSON.stringify({
   players: m.matched.map(x => x.players.map(p => p.slug)),
   exact: a.partnersExact(m.matched).map(x => x.owner.run.ts),
   summary: a.partnersSummary(m.matched), fastest: a.partnersFastest(m.matched),
-  records: a.partnersRecords(m.matched, input.players), elites: a.partnersElites(m.matched), unmatchedExact: a.partnersUnmatched(links, slugs, a.partnersExact(m.matched), true), lineups: a.partnersLineups(m.matched),
+  records: a.partnersRecords(m.matched, input.players), elites: a.partnersElites(m.matched), unmatchedExact: a.partnersUnmatched(links, slugs, a.partnersExact(m.matched)), lineups: a.partnersLineups(m.matched),
   fav: Array.from({ length: n }, (_, i) => a.partnersFavoriteCards(m.matched, i, coopIds)),
   synOwner: a.partnersSynergies(m.matched, 0, run => new Set(run.syn || [])),
   keys: (input.keys || []).map(k => a.partnersTeamKey("amy", k)),
@@ -354,7 +354,7 @@ class Round2(unittest.TestCase):
         r = run_node({**self.NONE, "profile": {"slug": "amy"}, "runsData": runs})
         self.assertEqual(sorted(g["key"] for g in r["groups"]), ["bob+cy", "bob+cy+dee"])  # 1 other player is a partner, 4 is too many
 
-    def test_exact_toggle_both_ways_and_the_not_matched_note_follows_it(self):
+    def test_team_page_counts_only_games_with_exactly_this_group(self):
         P = ["IRONCLAD", "SILENT", "DEFECT"]
         dee = {"slug": "dee", "ts": 999, "i": 3}
         owner = [trio_run(1, True, P, 0, 101, 201, 1, 2), trio_run(2, True, P + ["NECROBINDER"], 0, 102, 202, 1, 2), trio_run(3, False, P + ["REGENT"], 0, 103, 203, 1, 2),
@@ -366,8 +366,13 @@ class Round2(unittest.TestCase):
         r = run_node({"owner": owner, "slugs": ["bob", "cy"], "coop": [], "members": {
             "bob": {"runs": bob, "coop": {str(100 + t): back(100 + t, 1, t) for t in range(1, 5)}},
             "cy": {"runs": cy, "coop": {str(200 + t): back(200 + t, 2, t) for t in range(1, 5)}}}})
-        self.assertEqual((r["matched"], r["exact"]), ([1, 2, 3], [1, 2]))  # "Played together" 3 runs, "Only this group" 2
+        self.assertEqual((r["matched"], r["exact"]), ([1, 2, 3], [1, 2]))  # 3 matched, 2 with exactly this group
         self.assertEqual((r["unmatched"], r["unmatchedExact"]), (1, 1))  # run 4 is unmatched either way
+
+    def test_team_page_renders_no_played_together_control(self):
+        src = (ROOT / "js" / "partners.js").read_text(encoding="utf8")
+        for gone in ("Played together", "Only this group", "data-partners-exact", "partnersExactOnly", "Includes games with other players"):
+            self.assertNotIn(gone, src)
 
     def test_show_all_lists_every_lineup_when_there_are_more_than_eight(self):
         chars = ["C%d" % n for n in range(9)]
@@ -439,10 +444,18 @@ class Extras(unittest.TestCase):
     def test_older_records_without_end_leave_a_death_unknown_but_progress_still_counts(self):
         r = duo([node(3, 40, "boss", "BOSS.ONE", 0)])
         self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
-        self.assertEqual(r["lethal"][0]["ended"], 0)
-        self.assertEqual((r["lethal"][0]["unknown"], r["lethal"][0]["rate"]), (1, None))
+        self.assertEqual(r["lethal"], [])  # a final boss is only in Final bosses
         later = duo([node(3, 40, "boss", "BOSS.ONE", 10), node(3, 41, "rest_site", None, 10)])
         self.assertEqual(later["bosses"]["rows"], [{"enc": "BOSS.ONE", "fought": 1, "won": 1, "unknown": 0}])
+
+    def test_no_encounter_is_in_both_final_bosses_and_most_lethal(self):
+        tl = [node(1, 0, "monster", "ENC.A", 9), node(2, 20, "boss", "BOSS.ACT2", 9), node(3, 40, "boss", "BOSS.ONE", 30), node(3, 41, "boss", "BOSS.TWO", 0)]
+        r = duo(tl, end_block=end("BOSS.TWO"))
+        final = {x["enc"] for x in r["bosses"]["rows"]}
+        lethal = {x["enc"] for x in r["lethal"]}
+        self.assertEqual(final, {"BOSS.ONE", "BOSS.TWO"})
+        self.assertEqual(lethal, {"ENC.A", "BOSS.ACT2"})  # act 1 and 2 fights stay
+        self.assertEqual(final & lethal, set())
 
     def test_missing_hp_is_unknown_never_zero(self):
         # the owner's HP is explicit 0 but bob's seat has no HP recorded: no wipe can be confirmed
@@ -550,7 +563,7 @@ class Extras(unittest.TestCase):
         missing = parsed(max_hp=80)                    # the save has no HP for the seat
         self.assertIs(missing["timeline"][0]["hpKnown"], False)
         r = duo(missing["timeline"], end_block=missing["end"])
-        self.assertEqual((r["bosses"], [(x["ended"], x["unknown"]) for x in r["lethal"]]), ({"rows": [{"enc": "ENCOUNTER.BOSS", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1}, [(0, 1)]))
+        self.assertEqual((r["bosses"], [(x["ended"], x["unknown"]) for x in r["lethal"]]), ({"rows": [{"enc": "ENCOUNTER.BOSS", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1}, []))
         known = parsed(current_hp=0, max_hp=80)         # a recorded 0 is a death
         self.assertIs(known["timeline"][0]["hpKnown"], True)
         k = duo(known["timeline"], end_block=known["end"])
