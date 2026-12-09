@@ -4,8 +4,12 @@ After a change is pushed and merged, fetch and verify it is present on the
 intended upstream branch (`origin/gamma` for Gamma work, `origin/main` for
 production work). Remove the completed worktree and its local topic branch
 before closing the task. Keep active branches and any unique or uncommitted
-work. Check for junctions before removing a Windows worktree and unlink them
-without deleting their targets.
+work. Remove worktrees ONLY with `python tools/worktree_remove.py <worktree>`,
+never with `git worktree remove` or `rm -r` directly: it finds every junction
+and symlink at any depth, unlinks them without touching their targets, and
+checks the main checkout's art folders before and after (exit 3 on any loss).
+Use `--dry-run` first. A hand-listed link check once missed junctions and a
+plain removal emptied the main checkout's art folders.
 
 # The C: drive is not scratch space
 
