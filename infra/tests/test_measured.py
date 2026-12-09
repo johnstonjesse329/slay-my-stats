@@ -554,6 +554,33 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         self.assertEqual(rows, measured.measured(self.log(later), tl))
         self.assertEqual(rows[0]["removed"], 10)
 
+    def stray_in_the_replay(self, stray):
+        """The abandoned attempt (fight 0), its replay (fight 1, attempt 2) with one event still
+        tagged fight 0 landing inside it, and the late restart marker for fight 0."""
+        t = _events()
+        quit_early = t.moved(t.killing_fight()[:-2], 0, 0)
+        later = t.moved(t.killing_fight(), 100, 1)
+        later[0]["a"]["attempt"] = 2
+        later.insert(8, {**stray, "q": 105, "f": 0})
+        return self.log(quit_early, later, [t.restart(300, 0, 1)]), self.log(t.moved(t.killing_fight(), 100, 1))
+
+    def test_a_late_event_tagged_with_the_abandoned_fight_is_not_the_replays(self):
+        t = _events()
+        full, clean = self.stray_in_the_replay(t.ev(0, "hp", c="E0", d=-1000, hp=0))
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertEqual(rows[0]["removed"], 10)
+        self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
+        import derive_telemetry as dt
+        self.assertTrue(any("tagged fight 0" in p for p in dt.derive(dt.public_log(full))["restart_problems"]))
+
+    def test_a_bad_snapshot_tagged_with_the_abandoned_fight_in_the_replay_changes_nothing(self):
+        t = _events()
+        full, clean = self.stray_in_the_replay(t.ev(0, "snap", why="turn0", round=1, creatures=[5, None], you=[]))
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})  # must not raise
+        self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
+
     def test_the_same_encounter_on_two_floors_with_a_restart_on_the_second(self):
         t = _events()
         full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)],
@@ -710,7 +737,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (1, "bdc67dd1f3a0c12eac1ad039645e13c4668b1e71c0b73b27ee962cfd8e77dddd")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (1, "aeef6860f70a9ff6134b7d1f14971d02272838d9cb5ae53b12fe38a5f98276bc")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

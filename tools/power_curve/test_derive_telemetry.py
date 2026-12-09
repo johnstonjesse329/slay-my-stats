@@ -1181,6 +1181,10 @@ class Restarts(unittest.TestCase):
         clean = attempt(0, 0) + attempt(201, 1)
         self.assertEqual(dt.public_events(retried), dt.public_events(clean))
 
+    def test_a_restart_before_the_first_fight_is_still_reported_through_the_projection(self):
+        log = {"v": 3, "log": [restart(0, 0, 1)] + attempt(1, 0)}
+        self.assertEqual(len(dt.check(dt.derive(dt.public_log(log)))), 1)
+
     def test_a_late_restart_event_is_not_public_either(self):
         log = attempt(0, 0) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
         self.assertNotIn("restart", {e["k"] for e in dt.public_events(log)})
