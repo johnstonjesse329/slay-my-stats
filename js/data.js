@@ -54,6 +54,10 @@ if (DATA.runsData.some(run => run.mode === "dread")) {
 // list knows. CHAR_FALLBACK_COLOR lives in tooltip.js so the finder page can use it too.
 const CHAR_COLORS = Object.fromEntries(DATA.characters.map((char, i) => [char, DATA.charColors[i]]));
 const charColor = char => CHAR_COLORS[char] || CHAR_FALLBACK_COLOR;
+// The same colour for TEXT: the red, blue and purple fall under 4.5:1 on the panels, so those three
+// get a lighter tint of their own hue (swatches, bars and chart fills keep charColor).
+const CHAR_TEXT_TINT = { "#e05c5c": "#e28b8b", "#5b9bd5": "#7fb0e0", "#b07dd4": "#c08ee0" };
+const charTextColor = char => CHAR_TEXT_TINT[charColor(char).toLowerCase()] || charColor(char);
 
 // The win/loss/accent colours, read from the tokens in dashboard.css's :root (--win, --loss,
 // --gold, --warn) so a script and the stylesheet never hold two copies. The literals are the
@@ -65,6 +69,7 @@ const COLORS = (() => {
   return {
     win:  read("--win",  "#5cba7d"),
     loss: read("--loss", "#e05c5c"),
+    lossText: read("--loss-text", "#e28b8b"),
     gold: read("--gold", "#e0c468"),
     warn: read("--warn", "#e0c468"),
   };

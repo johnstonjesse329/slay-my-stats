@@ -531,7 +531,7 @@ function renderDetailRunList(pageStep = 0) {
       <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}</span>
       <span class="detail-run-asc" style="color:var(--text-dim)">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>
       <span class="detail-run-players" title="${escapeHtml(partyLabel)}" aria-label="${escapeHtml(partyLabel)}">${partyHtml}</span>
-      <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.loss}">${won ? "W" : "L"}</span>
+      <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.lossText}">${won ? "W" : "L"}</span>
       <span class="detail-run-floor" style="color:var(--text-dim)">F${run.floor}</span>
       <span class="detail-run-read">${runReadingHtml(run, { short: true })}</span>
       <span class="detail-run-date" style="color:var(--text-dim)">${runDateCellHtml(run, fmtDate)}</span>
@@ -557,6 +557,10 @@ function renderDetailRunList(pageStep = 0) {
       syncRunHash();
       container.querySelectorAll(".detail-run-item").forEach(r => r.classList.toggle("active", +r.dataset.ts === ts));
       renderDetailRun(run);
+      // On a phone the list is a short scroller far above the run: bring the run header up after a tap.
+      if (window.matchMedia("(max-width: 700px)").matches) {
+        document.getElementById("detail-run-header")?.scrollIntoView({ block: "start" });
+      }
     });
     bindEnterSpace(el);
   });
@@ -5051,6 +5055,10 @@ function renderDetailKeepCharts(run, party = false) {
 
 // ---- Final deck + relics ----
 
+// Text tints for the group labels (the swatch colours below are too dark to read on the panel).
+const CARD_TYPE_TEXT = {
+  Attack: "#e28b8b", Skill: "#7fb0e0", Power: "#c49fe8", Curse: "#e8789f", Quest: "#d6a840",
+};
 const CARD_TYPE_ORDER  = ["Attack", "Skill", "Power", "Status", "Curse", "Quest", "None"];
 const CARD_TYPE_COLOR  = {
   Attack: "#b84040",

@@ -53,7 +53,7 @@
     #launcher:hover{background:var(--panel-2,#2a2548);color:#fff}
     #launcher.sent{background:var(--raise,#302949);border-color:transparent}
     #launcher-count{min-width:20px;padding:1px 4px;border-radius:999px;background:var(--raise,#302949);color:#fff;font-size:var(--fs-xs);font-weight:700;text-align:center}
-    #launcher:focus-visible,button:focus-visible{outline:2px solid var(--gold,#f1ce63);outline-offset:2px}
+    #launcher:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--gold,#f1ce63);outline-offset:2px}
     #panel{order:1;background:var(--panel,#211d3a);border:1px solid var(--line,rgba(140,125,200,.2));border-radius:12px;padding:16px;width:420px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 100px);min-width:300px;min-height:180px;display:flex;flex-direction:column;overflow:hidden;resize:both;box-shadow:0 8px 40px #0009}
     #panel > header,#panel > #tabs{flex-shrink:0}
     #view-compose,#view-inbox{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
