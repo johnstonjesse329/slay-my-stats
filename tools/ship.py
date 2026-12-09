@@ -425,7 +425,10 @@ def guard_status(home: Path | None = None, src: Path | None = None) -> str:
     copy = home / ".claude" / "hooks" / "claude_push_guard.py"
     if not copy.exists():
         return "missing"
-    return "ok" if copy.read_bytes() == (src / "tools" / "claude_push_guard.py").read_bytes() else "stale"
+    # Line endings differ by checkout (core.autocrlf), so compare the text, not the bytes.
+    def text(p):
+        return p.read_bytes().replace(b"\r\n", b"\n")
+    return "ok" if text(copy) == text(src / "tools" / "claude_push_guard.py") else "stale"
 
 
 def check_guard(out, home: Path | None = None, src: Path | None = None) -> bool:

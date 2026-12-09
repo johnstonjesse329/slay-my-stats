@@ -798,3 +798,17 @@ class Guard(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuardLineEndings(unittest.TestCase):
+    def test_crlf_checkout_matches_lf_copy(self):
+        # 2026-12-09: a CRLF worktree refused every deploy against the LF installed copy.
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); (d / "src" / "tools").mkdir(parents=True)
+            hooks = d / "home" / ".claude" / "hooks"; hooks.mkdir(parents=True)
+            (d / "src" / "tools" / "claude_push_guard.py").write_bytes(b"a\r\nb\r\n")
+            (hooks / "claude_push_guard.py").write_bytes(b"a\nb\n")
+            self.assertEqual(ship.guard_status(d / "home", d / "src"), "ok")
+            (hooks / "claude_push_guard.py").write_bytes(b"a\nc\n")
+            self.assertEqual(ship.guard_status(d / "home", d / "src"), "stale")
