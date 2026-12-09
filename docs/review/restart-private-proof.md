@@ -1,18 +1,25 @@
 # restart-private: abandoned fight attempts stay out of everything public
 
-**Change:** site branch `restart-attempts-private` (f50e64b, 28c3725), merged onto origin/gamma in `ship-restart-private` (merge b7617da, then gamma e6924a0 merged in). Diff to review: `git diff e6924a0 HEAD` (10 files: infra/lambda/ingest/{handler,measured,records,showcase}.py, infra/tests/{test_ingest,test_measured}.py, tools/power_curve/{derive_telemetry,test_derive_telemetry}.py, tools/run_db.py, tools/test_run_db.py).
+**Change (round 2 at 2812873; round 1 reviewed at bdf219d):** site branch `restart-attempts-private` (f50e64b, 28c3725), merged onto origin/gamma in `ship-restart-private` (merge b7617da, then gamma e6924a0 merged in). Diff to review: `git diff e6924a0 HEAD` (10 files: infra/lambda/ingest/{handler,measured,records,showcase}.py, infra/tests/{test_ingest,test_measured}.py, tools/power_curve/{derive_telemetry,test_derive_telemetry}.py, tools/run_db.py, tools/test_run_db.py).
 
 **Owner request:** 2026-12-07, fight restarts "are recorded for study, never on public profiles/pages/files" (memory feedback_fight_restarts_private). 2026-12-09: "Yes, ship it" (gamma, then prod).
 
 **Problem:** mod v0.0.13-test.7+ logs a `restart` event when the player quits a fight and replays it. derive() opened a fight per fight0 and ignored `restart`, so an abandoned attempt became an extra unclosed fight: public `measured` rows (users/<slug>/YYYY-MM.json.gz, rendered by js/run-detail.js) could take its numbers, records/showcase peaks could too, and run_db double-counted. Ingest `_drop_abandoned_fights` also stripped unfinished attempts from the stored private copy, losing the study data.
 
-**Claim:**
-- derive() marks abandoned attempts (`attempt_marks`, `eligible_fights`, `public_events`) and closes them so later events cannot attach; a final attempt that ends in death is kept.
-- measured.py, records.py, showcase.py read only eligible fights / public events.
-- run_db: tel_fights gains attempt/abandoned; play rates exclude abandoned.
-- Private telemetry copy keeps restart-closed attempts (legacy unmarked unfinished attempts still dropped).
-- Guard: `AbandonedAttemptsStayPrivate` (test_measured.py) compares full vs clean logs and checks the public row keys against an allowlist (`ROW_KEYS`); merge added gamma's newer `turnPeakBySlot`, `cardsGivenBySlot` to it.
+**Claim (round 2):**
+- derive() marks abandoned attempts (`attempt_marks`, `eligible_fights`, `public_events`). A `restart` marker is matched to the fight it names by fight id and attempt number, wherever it sits in the log (a late marker never marks the open fight); a fight0 with attempt n > 1 marks the fight0 right before it as abandoned, finished or not. A log that contradicts itself (marker naming no fight; replay of another encounter or attempt) withholds the fight in question from every public reader instead of guessing. A final attempt, including one that ends in death, is kept.
+- Every public reader (measured, records, showcase turn peaks) reads `public_events` / `eligible_fights`: abandoned attempts, `restart` events and the fight0 `attempt` counter are gone, the fight index is lowered by the attempts dropped before it (a run with a retry publishes what the same run without one would), and capability flags (support, energy gain) come from those events only.
+- The stored private log is not edited: the old ingest cut of unmarked unfinished attempts moved to `drop_unfinished`, applied in the public projection with derive's ordering and boundaries. It is written whether or not the month changed, and a shorter copy never replaces a longer one.
+- Deploy: `DERIVATION_VERSION` (handler.py) is a rebuild input; a change also runs `rebuild_profiles.py --measured --all`, which now replaces or removes each run's `measured` and `records`. A test pins the text of derive_telemetry.py, measured.py and records.py to the version. The benchmark cache version covers those files, so the nightly refresh re-reads uploads (showcase tiles and peaks).
+- Study loaders (`telemetry_report.load_logs`), `fight_demand.logged_pools` and run_db count eligible fights only.
+- Guards: `AbandonedAttemptsStayPrivate` and `DerivationVersionGuard` (test_measured.py), `RestartsStayPrivateEndToEnd` (test_ingest.py: upload to storage, equivalent runs with and without retries, solo, multiplayer, final death, late marker, interrupted and partial reuploads, backfill), `LoggedPools` (test_fight_demand.py).
 
-**Evidence (2026-12-09, merged tree):** infra tests 667 OK (5 skipped: need local event logs); tools/power_curve 290 OK (1 skipped); tools.test_run_db 14 OK; check_docs 0 problems. Plan reviewed by Terra 2026-12-07 (logbook).
+**Evidence (2026-12-09, tip 2812873):** infra tests 689 OK (4 skipped: need local event logs); tools/power_curve 304 OK (1 skipped); tools.test_run_db + tools.test_deploy 23 OK; check_docs 0 problems. No-restart check: e6924a0 exported to a scratch folder and compared with this tree over all 928 local v3 logs (12,279 fights; telemetry_prod, owner_telemetry, act_validation): derive fights (minus attempt/abandoned/withheld), check(), measured() x3 run shapes, records() slots 0/1 and turn_peaks() x3 give 0 differences, 0 errors, 0 restart events among them (it proves the no-restart path only). Mutation probes: removing the fight renumber, the eligible-only capability flags or the marker identity match fails the new tests. Per-finding detail: [restart-private-r2-fixes.md](restart-private-r2-fixes.md).
 
-**Known gaps:** telemetry_db.py (worktree smst-wt-deck-diagnostics) doesn't write attempt/abandoned; run_db fills defaults and warns. Not checked: whether the mod's help/maps counters in the .run block include an abandoned attempt. No real upload with a restart event has been through this code yet.
+**Known gaps:**
+- telemetry_db.py (worktree smst-wt-deck-diagnostics) doesn't write attempt/abandoned; run_db fills defaults and warns.
+- The power_curve study scripts read logs through `telemetry_report.load_logs`, which now drops abandoned attempts from `fights` (kept under `abandoned`, or `keep_abandoned=True`); study scripts that open telemetry files themselves were not searched beyond the six `load_logs` callers.
+- A legacy log with an unmarked unfinished attempt (old mod, no restart events) keeps the raw fight index of the surviving attempt in its published records, exactly as gamma published it: the no-restart rule (byte-identical to gamma) wins over renumbering there.
+- A truncated log (event cap) whose cap was reached because of abandoned events publishes `truncated: true`; not changed.
+- Not checked: whether the mod's help/maps counters in the .run block include an abandoned attempt. No real upload with a restart event has been through this code yet.
+- No real deploy or backfill was run (tests with fake stores only).
