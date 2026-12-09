@@ -22,13 +22,16 @@ html {
 
 @font-face { font-family: Kreon; font-weight: 400; font-display: swap; src: url(/kreon-400.woff2) format("woff2"); }
 @font-face { font-family: Kreon; font-weight: 700; font-display: swap; src: url(/kreon-700.woff2) format("woff2"); }
+/* Georgia stretched to Kreon's width and line box (measured), so the swap does not reflow. */
+@font-face { font-family: "Kreon Fallback"; font-weight: 400; src: local(Georgia); size-adjust: 92.7%; ascent-override: 104.6%; descent-override: 31.3%; line-gap-override: 0%; }
+@font-face { font-family: "Kreon Fallback"; font-weight: 700; src: local("Georgia Bold"), local(Georgia); size-adjust: 82.5%; ascent-override: 117.6%; descent-override: 35.2%; line-gap-override: 0%; }
 
 /* Direction D tokens. Surfaces are flat panels on the page's two colour fields; a
    selected control is --raise with white text, gold stays for achievements, the
    brand and the one primary action. */
 :root {
   /* The game's own heading face; everything else stays in the system sans. */
-  --font-head: Kreon, Georgia, serif;
+  --font-head: Kreon, "Kreon Fallback", Georgia, serif;
   --bg-deep:      #0b0a17;
   --bg-mid:       #15122b;
   --bg-warm:      #1b1733;
@@ -3194,7 +3197,10 @@ body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic
 .cardface {
   display: block;
   user-select: none;
+  aspect-ratio: 332 / 454;   /* the slot keeps its size before the art loads, or when it is missing */
 }
+/* Missing art (js/item-tips.js marks the img): same box, a flat panel, no alt-text strip. */
+.cardface.is-missing { background: var(--panel-2); border-radius: 3px; color: transparent; overflow: hidden; }
 
 /* When the tooltip carries a real card face it needs no chrome of its own. */
 .card-tooltip-face {
