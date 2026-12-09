@@ -14,10 +14,11 @@ HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id };
+const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id,
+  DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}` };
 const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
-vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree };", box);
+vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
 const a = box.api;
 const slugs = input.slugs;
 const links = a.partnersTeamLinks(input.owner, slugs);
@@ -37,6 +38,8 @@ console.log(JSON.stringify({
   keys: (input.keys || []).map(k => a.partnersTeamKey("amy", k)),
   groups: input.profile ? a.partnersGroupSets() : null,
   calls: (input.calls || []).map(c => vm.runInContext(c, box)),
+  bosses: a.partnersBosses(m.matched), lethal: a.partnersLethal(m.matched), combatConflict: m.matched.map(x => a.partnersCombat(x).conflict),
+  ascHtml: m.matched.length ? a.partnersAscHtml(a.partnersAscRange(m.matched.map(x => x.owner.run))) : null,
   enabled: input.enabled && a.partnersEnabled(input.enabled.run, input.enabled.seat, input.enabled.others, input.enabled.key),
 }));
 """
@@ -378,6 +381,195 @@ class Round2(unittest.TestCase):
         self.assertIn("Show all 9 lineups", few)
         self.assertIn("Show fewer", many)
         self.assertNotIn("data-partners-lineups", fewer_btn)  # 8 or fewer: no button
+
+
+def node(act, floor, kind, enc=None, hp=None, **kw):
+    n = {"act": act, "floor": floor, "type": kind, "enc": enc}
+    if hp is not None:
+        n["hpAfter"] = hp
+    n.update(kw)
+    return n
+
+
+def end(room, abandoned=False, room_type="boss", enc=None, event=None):
+    return {"abandoned": abandoned, "room_type": room_type, "room_id": room, "killed_by_encounter": enc, "killed_by_event": event}
+
+
+def duo(owner_tl, bob_tl=None, won=False, end_block=None, bob_end=None, party=("A", "B"), asc=5, bob_asc=None, seats=True, extra=None):
+    """One shared run: amy (seat 0, timeline owner_tl, bob's seat kept in partySeats) and bob's own copy."""
+    o = {"ts": 1, "won": won, "asc": asc, "party": list(party), "timeline": owner_tl, "coop": {"i": 0, "with": [link("bob", 101, 1)]}}
+    if seats:
+        o["partySeats"] = [None, {"timeline": bob_tl if bob_tl is not None else owner_tl}]
+    if end_block is not None:
+        o["end"] = end_block
+    o.update(extra or {})
+    b = {"ts": 101, "won": won, "asc": asc if bob_asc is None else bob_asc, "party": list(party), "timeline": bob_tl if bob_tl is not None else owner_tl}
+    if bob_end is not None:
+        b["end"] = bob_end
+    return run_node(pair([o], [b], {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))
+
+
+def wipe(floor_hp=0):
+    return [node(1, 0, "monster", "ENC.A", 40), node(3, 40, "boss", "BOSS.ONE", floor_hp)]
+
+
+class Extras(unittest.TestCase):
+    def test_a10_stage_one_won_then_stage_two_lost(self):
+        tl = [node(3, 40, "boss", "BOSS.ONE", 30), node(3, 41, "boss", "BOSS.TWO", 0)]
+        r = duo(tl, end_block=end("BOSS.TWO"))
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 1, "unknown": 0}, {"enc": "BOSS.TWO", "fought": 1, "won": 0, "unknown": 0}], "unknown": 0})
+        self.assertEqual(r["combatConflict"], [False])
+
+    def test_a10_both_stages_won_and_a_won_run_counts_the_last_boss(self):
+        tl = [node(3, 40, "boss", "BOSS.ONE", 30), node(3, 41, "boss", "BOSS.TWO", 20)]
+        r = duo(tl, won=True, end_block=end(None, room_type=None))
+        self.assertEqual([(x["enc"], x["won"]) for x in r["bosses"]["rows"]], [("BOSS.ONE", 1), ("BOSS.TWO", 1)])
+
+    def test_final_boss_fought_counts_every_visit_and_the_rate_leaves_unknowns_out(self):
+        def mk(ts, tl, e=None):
+            o = {"ts": ts, "won": False, "party": ["A", "B"], "timeline": tl, "partySeats": [None, {"timeline": tl}], "coop": {"i": 0, "with": [link("bob", ts + 100, 1)]}}
+            return o, {"ts": ts + 100, "won": False, "party": ["A", "B"], "timeline": tl}
+        won = [node(3, 40, "boss", "BOSS.QUEEN", 9), node(3, 41, "rest_site", None, 9)]
+        pairs = [mk(1, won), mk(2, won), mk(3, won), mk(4, [node(3, 40, "boss", "BOSS.QUEEN", 0)])]  # the last: lost, no end block
+        r = run_node(pair([o for o, _ in pairs], [b for _, b in pairs], {str(ts + 100): {"i": 1, "with": [link("amy", ts, 0)]} for ts in (1, 2, 3, 4)}))
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.QUEEN", "fought": 4, "won": 3, "unknown": 1}], "unknown": 1})
+        row = r["bosses"]["rows"][0]
+        self.assertEqual(round(row["won"] / (row["fought"] - row["unknown"]) * 100), 100)
+
+    def test_older_records_without_end_leave_a_death_unknown_but_progress_still_counts(self):
+        r = duo([node(3, 40, "boss", "BOSS.ONE", 0)])
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
+        self.assertEqual(r["lethal"][0]["ended"], 0)
+        self.assertEqual((r["lethal"][0]["unknown"], r["lethal"][0]["rate"]), (1, None))
+        later = duo([node(3, 40, "boss", "BOSS.ONE", 10), node(3, 41, "rest_site", None, 10)])
+        self.assertEqual(later["bosses"]["rows"], [{"enc": "BOSS.ONE", "fought": 1, "won": 1, "unknown": 0}])
+
+    def test_missing_hp_is_unknown_never_zero(self):
+        # the owner's HP is explicit 0 but bob's seat has no HP recorded: no wipe can be confirmed
+        owner = [node(3, 40, "boss", "BOSS.ONE", 0)]
+        bob = [node(3, 40, "boss", "BOSS.ONE")]
+        r = duo(owner, bob, end_block=end("BOSS.ONE"), bob_end=end("BOSS.ONE"), extra={"partySeats": [None, {"timeline": bob}]})
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
+        full = duo(owner, [node(3, 40, "boss", "BOSS.ONE", 0)], end_block=end("BOSS.ONE"))
+        self.assertEqual(full["bosses"]["rows"], [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 0}])
+
+    def test_abandoned_is_not_charged(self):
+        r = duo(wipe(), end_block=end("BOSS.ONE", abandoned=True))
+        self.assertEqual(r["bosses"], {"rows": [], "unknown": 0})  # abandoned there: left out of the table
+        self.assertEqual([x["enc"] for x in r["lethal"]], ["ENC.A"])  # the visit abandoned there is left out of both tables
+
+    def test_the_same_encounter_fought_twice_charges_only_the_occurrence_the_run_ended_in(self):
+        tl = [node(1, 0, "monster", "ENC.A", 9), node(1, 1, "monster", "ENC.A", 0)]  # won first, died second
+        e = end("ENC.A", room_type="monster", enc="ENC.A")
+        r = duo(tl, end_block=e, bob_end=e)
+        self.assertEqual([(x["enc"], x["fought"], x["ended"], x["unknown"], x["rate"]) for x in r["lethal"]], [("ENC.A", 2, 1, 0, 0.5)])
+        self.assertEqual((r["combatConflict"], r["disagree"]), ([False], [False]))
+
+    def test_an_elite_beaten_early_and_fatal_later_with_agreeing_copies(self):
+        tl = [node(1, 6, "elite", "ENC.EEL", 40), node(1, 10, "monster", "ENC.A", 30), node(1, 14, "elite", "ENC.EEL", 0)]
+        e = end("ENC.EEL", room_type="elite", enc="ENC.EEL")
+        r = duo(tl, end_block=e, bob_end=e)
+        self.assertEqual((r["combatConflict"], r["disagree"]), ([False], [False]))
+        self.assertEqual([(x["enc"], x["fought"], x["ended"], x["unknown"], x["rate"]) for x in r["lethal"] if x["enc"] == "ENC.EEL"], [("ENC.EEL", 2, 1, 0, 0.5)])
+
+    def test_a_death_outside_combat_is_not_charged_to_the_last_fight(self):
+        tl = [node(1, 0, "monster", "ENC.A", 40), node(1, 1, "unknown", "EVENT.X", 0)]
+        r = duo(tl, end_block=end("EVENT.X", room_type="event", event="EVENT.X"))
+        row = r["lethal"][0]
+        self.assertEqual((row["enc"], row["fought"], row["ended"], row["unknown"]), ("ENC.A", 1, 0, 0))
+
+    def test_a_combat_death_is_charged_once_with_its_rate(self):
+        r = duo([node(1, 0, "monster", "ENC.A", 10), node(1, 1, "elite", "ENC.E", 0)], end_block=end("ENC.E", room_type="elite", enc="ENC.E"))
+        self.assertEqual([(x["enc"], x["fought"], x["ended"], x["rate"]) for x in r["lethal"]], [("ENC.E", 1, 1, 1.0), ("ENC.A", 1, 0, 0.0)])
+
+    def test_a_lost_run_without_end_leaves_its_last_fight_not_known(self):
+        r = duo([node(1, 0, "monster", "ENC.A", 10), node(1, 1, "monster", "ENC.B", 0)])  # lost, no end block
+        by = {x["enc"]: x for x in r["lethal"]}
+        self.assertEqual((by["ENC.B"]["ended"], by["ENC.B"]["unknown"], by["ENC.B"]["rate"]), (0, 1, None))
+        self.assertEqual((by["ENC.A"]["ended"], by["ENC.A"]["unknown"]), (0, 0))  # the run went on past it
+
+    def test_lethal_sorts_by_ended_then_rate_then_not_known_then_fought(self):
+        def mk(ts, tl, e=None):
+            o = {"ts": ts, "won": False, "party": ["A", "B"], "timeline": tl, "partySeats": [None, {"timeline": tl}], "coop": {"i": 0, "with": [link("bob", ts + 100, 1)]}}
+            if e:
+                o["end"] = e
+            return o, {"ts": ts + 100, "won": False, "party": ["A", "B"], "timeline": tl}
+        pairs = [mk(1, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.E", 0)], end("ENC.E", room_type="monster", enc="ENC.E")),
+                 mk(2, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.U", 0)]),
+                 mk(3, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.C", 0)])]
+        r = run_node(pair([o for o, _ in pairs], [b for _, b in pairs], {str(ts + 100): {"i": 1, "with": [link("amy", ts, 0)]} for ts in (1, 2, 3)}))
+        self.assertEqual([(x["enc"], x["ended"], x["unknown"], x["fought"]) for x in r["lethal"]],
+                         [("ENC.E", 1, 0, 1), ("ENC.C", 0, 1, 4), ("ENC.U", 0, 1, 1)])
+
+    def test_an_event_fight_is_charged_by_its_fight_id(self):
+        tl = [node(1, 1, "unknown", "EVENT.X", 0, fight="ENC.EV")]
+        r = duo(tl, end_block=end("EVENT.X", room_type="event", enc="ENC.EV"))
+        self.assertEqual([(x["enc"], x["ended"]) for x in r["lethal"]], [("ENC.EV", 1)])
+
+    def test_conflicting_copies_are_unknown_and_listed(self):
+        # the owner's copy shows the run going on past the boss; bob's end block says it ended there
+        owner = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
+        r = duo(owner, [owner[0]], bob_end=end("BOSS.ONE"))  # bob's own timeline stops at the boss
+        self.assertEqual(r["combatConflict"], [True])
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
+        # copies naming different bosses at one floor: the run is out of the table and listed
+        d = duo([node(3, 40, "boss", "BOSS.ONE", 0)], [node(3, 40, "boss", "BOSS.TWO", 0)], extra={"partySeats": [None, {"timeline": [node(3, 40, "boss", "BOSS.ONE", 0)]}]})
+        self.assertEqual((d["bosses"], d["combatConflict"]), ({"rows": [], "unknown": 0}, [True]))
+        e = duo(wipe(), end_block=end("BOSS.ONE"), bob_end=end("ENC.A", room_type="monster"))
+        self.assertEqual(e["combatConflict"], [True])
+
+    def test_an_end_block_that_does_not_match_its_own_timeline_is_unknown_and_listed(self):
+        # the first version of the conflict fixture: one timeline with progress past the boss, an end block naming the boss
+        owner = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
+        r = duo(owner, owner, end_block=end("BOSS.ONE"))
+        self.assertEqual(r["combatConflict"], [True])
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
+
+    def test_conflicting_end_blocks_never_give_a_confirmed_win(self):
+        # the owner's copy shows the run going on past the boss and its end names a later room; bob's copy says it ended at the boss
+        tl = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
+        r = duo(tl, [tl[0]], end_block=end("REST", room_type="rest_site"), bob_end=end("BOSS.ONE"))
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
+        self.assertEqual(r["combatConflict"], [True])
+        # the same progress with agreeing end blocks naming a later room is a plain win
+        ok = duo(tl, end_block=end("REST", room_type="rest_site"), bob_end=end("REST", room_type="rest_site"))
+        self.assertEqual(ok["bosses"]["rows"], [{"enc": "BOSS.ONE", "fought": 1, "won": 1, "unknown": 0}])
+
+    def test_hp_known_false_from_the_real_parser_is_never_a_death(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        import run as parser
+
+        def parsed(**stats):
+            raw = {"start_time": 1700000001, "run_time": 1200, "ascension": 3, "win": False, "was_abandoned": False,
+                   "killed_by_encounter": "ENCOUNTER.BOSS", "seed": "S", "build_id": "v0.99.1", "game_mode": "standard",
+                   "players": [{"character": "CHARACTER.IRONCLAD", "deck": [], "relics": []}],
+                   "map_point_history": [[], [], [{"map_point_type": "boss", "rooms": [{"room_type": "boss", "model_id": "ENCOUNTER.BOSS", "monster_ids": ["M"]}],
+                                          "player_stats": [stats]}]]}
+            return parser.parse_run_data(raw)
+        missing = parsed(max_hp=80)                    # the save has no HP for the seat
+        self.assertIs(missing["timeline"][0]["hpKnown"], False)
+        r = duo(missing["timeline"], end_block=missing["end"])
+        self.assertEqual((r["bosses"], [(x["ended"], x["unknown"]) for x in r["lethal"]]), ({"rows": [{"enc": "ENCOUNTER.BOSS", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1}, [(0, 1)]))
+        known = parsed(current_hp=0, max_hp=80)         # a recorded 0 is a death
+        self.assertIs(known["timeline"][0]["hpKnown"], True)
+        k = duo(known["timeline"], end_block=known["end"])
+        self.assertEqual(k["bosses"]["rows"], [{"enc": "ENCOUNTER.BOSS", "fought": 1, "won": 0, "unknown": 0}])
+
+    def test_copies_disagreeing_on_ascension_are_listed(self):
+        self.assertEqual(duo(wipe(), asc=5, bob_asc=6)["disagree"], [True])
+        self.assertEqual(duo(wipe(), asc=5, bob_asc=5)["disagree"], [False])
+
+    def test_ascension_range_single_value_and_dread(self):
+        def runs(*ascs):
+            owner = [{"ts": i + 1, "won": True, "party": ["A", "B"], "asc": a[0], "mode": a[1], "coop": {"i": 0, "with": [link("bob", i + 101, 1)]}} for i, a in enumerate(ascs)]
+            bob = [{"ts": i + 101, "won": True, "party": ["A", "B"], "asc": a[0], "mode": a[1]} for i, a in enumerate(ascs)]
+            return run_node(pair(owner, bob, {str(i + 101): {"i": 1, "with": [link("amy", i + 1, 0)]} for i in range(len(ascs))}))
+        self.assertEqual(runs((3, None), (10, None), (5, None))["ascHtml"], "A3 to A10")
+        self.assertEqual(runs((4, None), (4, None))["ascHtml"], "A4")
+        self.assertEqual(runs((3, None), (10, "dread"))["ascHtml"], "A3 <dread/>")
+        self.assertEqual(runs((10, "dread"))["ascHtml"], "<dread/>")
+        self.assertEqual([l["asc"] for l in runs((3, None), (7, None))["lineups"]], [{"min": 3, "max": 7, "dread": False}])
 
 
 if __name__ == "__main__":
