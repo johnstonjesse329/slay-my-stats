@@ -618,8 +618,7 @@ class Guard(Base):
 
     def test_deploy_guard_matches_only_interpreter_runs(self):
         for cmd in ("grep -n x tools/deploy.py", 'grep -n x "tools/deploy.py"', r"grep -n x tools\deploy.py",
-                    "rg check_art tools/deploy.py", "cat tools/deploy.py", "sed -n 1,5p tools/deploy.py",
-                    "sed -n '1,5p' 'tools/deploy.py'", 'cat "E:/repo/tools/deploy.py"', "head deploy.py",
+                    "rg check_art tools/deploy.py", "cat tools/deploy.py", 'cat "E:/repo/tools/deploy.py"', "head deploy.py",
                     "grep ship.py x"):
             self.assertFalse(self.blocked(cmd), cmd)
         for cmd in ("python tools/deploy.py", r"E:\repo\infra\.venv\Scripts\python.exe tools\deploy.py --stage gamma",
@@ -643,7 +642,15 @@ class Guard(Base):
                     "python tools/deploy.py --break-lock --lock-status", "python tools/deploy.py --lock-status --stage prod",
                     "python -c 'x' tools/deploy.py --lock-status", "echo tools/deploy.py", "sed -i s/a/b/ tools/deploy.py",
                     "cat x > tools/deploy.py", "git commit tools/deploy.py", "grep x $(python tools/deploy.py)",
-                    "python tools/ship.py gamma && python tools/deploy.py", "git push origin gamma tools/ship.py"):
+                    "python tools/ship.py gamma && python tools/deploy.py", "git push origin gamma tools/ship.py",
+                    "git push origin 'feat&x:gamma'", "git push origin feat\\&x:gamma", 'git push origin "feat&x:main"',
+                    "sed -n 1,5p tools/deploy.py", "sed -n '1e touch x' tools/deploy.py",
+                    "rg --pre ./run.sh x tools/deploy.py", "rg --pre-glob '*.py' x tools/deploy.py",
+                    "rg --hostname-bin ./h x tools/deploy.py", "git grep -O sh x tools/deploy.py",
+                    "git grep --open-files-in-pager=sh x tools/deploy.py", "git grep -nOsh x tools/deploy.py",
+                    "git -c core.pager=sh log tools/deploy.py", "git log --output=x tools/deploy.py",
+                    "python -Bm tools.deploy", "python -IBm tools.deploy", "python -Im tools.deploy",
+                    "python -bbc 'import x' tools/deploy.py"):
             self.assertTrue(self.blocked(cmd), cmd)
         for cmd in ("git diff tools/deploy.py", "git log -p -- tools/deploy.py", "git grep x tools/deploy.py",
                     "Get-Content tools/deploy.py", "Select-String x tools\\deploy.py", "findstr x tools\\deploy.py",
