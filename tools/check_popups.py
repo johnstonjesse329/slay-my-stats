@@ -657,15 +657,32 @@ def check_floor_scrub(page, rep, size, who, scope, floors=10):
     if not rep.wants(group):
         return
     charts = page.evaluate(CHART_JS.replace("%SCOPE%", json.dumps(scope)), [0, "x"])
-    chart = next((c for c in charts if c["n"] >= floors + 2), None)
-    if not chart:
-        rep.skip(group, "no floor chart with enough floors")
+    if not charts:
+        rep.skip(group, "no chart on this view")
+        return
+    chart = max(charts, key=lambda c: c["n"])
+    floors = min(floors, chart["n"] - 2)
+    if floors < 4:
+        rep.skip(group, "the run is too short to scrub across")
         return
     park(page)
+    # The floor box can sit over the next column on its side (it is hoverable when it shows an
+    # encounter), so a pointer cannot scrub toward it: learn the side from the middle floor, then
+    # scrub away from the box.
+    mid = chart["n"] // 2
+    pt = page.evaluate(POINT_JS, [chart["id"], mid, "column", scope, "center"])
+    away = 1
+    if pt:
+        hover_at(page, pt["x"], pt["y"])
+        appear(page, 600)
+        page.wait_for_timeout(250)
+        side = page.evaluate("() => document.querySelector('.floor-tip')?.dataset.placed || ''")
+        away = 1 if side == "left" else -1 if side == "right" else 1
+        park(page)
+    order = [mid + away * k for k in range(floors)]
     seen = []
-    start = max(0, chart["n"] // 2 - floors // 2)
-    for k in range(floors):
-        pt = page.evaluate(POINT_JS, [chart["id"], start + k, "column", scope, "center"])
+    for k, fl in enumerate(order):
+        pt = page.evaluate(POINT_JS, [chart["id"], fl, "column", scope, "center"])
         if not pt:
             continue
         if not seen:
@@ -685,11 +702,15 @@ def check_floor_scrub(page, rep, size, who, scope, floors=10):
             seen.append(info)
     park(page)
     if len(seen) < floors // 2:
-        rep.skip(group, "the box did not follow a scrub across the floors")
+        rep.case(page, size, who, group, f"{len(seen)} of {floors} floors showed the box", [("floor-tip", "", ["the box did not follow a scrub across the floors"])])
         return
     probs = []
     changes = sum(1 for a, b in zip(seen, seen[1:]) if a["side"] != b["side"])
-    if changes > 1:
+    # A floor whose box is too wide or tall for the kept side legitimately takes another one for that
+    # floor (and the next goes back), so a single change, or at most half the floors off the first side, passes;
+    # hopping between places every floor does not.
+    off = sum(1 for s in seen if s["side"] != seen[0]["side"])
+    if changes > 1 and off > len(seen) // 2:
         probs.append(f"the box changed side {changes} times over {len(seen)} floors ({' '.join(s['side'] for s in seen)})")
     far = max(max(s["dx"], s["dy"]) for s in seen)
     if far > 420:

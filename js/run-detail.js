@@ -3320,7 +3320,9 @@ function showFloorTip(context, html) {
     const res = placePopup(floorTip, { left: px - 3, right: px + 3, top: plot.top, bottom: plot.bottom }, {
       center: { y: py },
       sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: panel, within: panel, scrollable: true });
-    floorTipSide = res.side;
+    // The hover's first side is what stays kept: a floor whose box does not fit there takes another side
+    // for that floor only, and the next floor goes back to the kept one instead of hopping on from it.
+    if (!keepSide) floorTipSide = res.side;
     floorTip.classList.toggle("above", res.side === "above");
     floorTip.classList.toggle("beside-r", res.side === "right");
     floorTip.classList.toggle("beside-l", res.side === "left");
