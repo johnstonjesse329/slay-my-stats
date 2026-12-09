@@ -38,7 +38,7 @@ DEFAULT_WORKERS = 8
 def main():
     args = sys.argv[1:]
     bucket = args[args.index("--bucket") + 1] if "--bucket" in args else None
-    store = handler.S3Store(bucket) if bucket else handler.DirStore(_DATA_DIR)
+    store = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else handler.DirStore(_DATA_DIR)
     workers = max(1, int(args[args.index("--workers") + 1]) if "--workers" in args else DEFAULT_WORKERS)
     r = handler.recount_stats(store, workers, report=lambda line: print(line, flush=True))
     print(f"{r['players']} players, {r['allRuns']} runs ({r['solo']} solo, "

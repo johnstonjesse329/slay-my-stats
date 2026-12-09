@@ -48,7 +48,7 @@ class TimingsTests(unittest.TestCase):
             self.clock.advance(12.3)
         with self.t.step("popup check") as st:
             st.skip("no pop-up file changed")
-        with self.t.step("rebuild_profiles", warn_on_error=True) as st:
+        with self.t.step("rebuild_profiles", warn_on=(ValueError,)) as st:
             self.clock.advance(65.5)
             st.note("slow")
 
@@ -74,7 +74,7 @@ class TimingsTests(unittest.TestCase):
 
     def test_a_warned_step_and_a_skip_are_not_failures(self):
         with self.assertRaises(ValueError):
-            with self.t.step("rebuild_profiles", warn_on_error=True):
+            with self.t.step("rebuild_profiles", warn_on=(ValueError,)):
                 raise ValueError("S3")
         self.t.skipped("cdk deploy", "no changes")
         rec = self.t.record("gamma", "c" * 40, "dirty working tree")
@@ -111,6 +111,43 @@ class TimingsTests(unittest.TestCase):
                 deploy.report_timings(self.t, "gamma", "a" * 40, "commit export", path)
         self.assertIn("could not record deploy timings", err.getvalue())
 
+    def test_an_exception_outside_warn_on_is_failed_and_sets_failed_step(self):
+        with self.assertRaises(KeyError):
+            with self.t.step("rebuild gate", warn_on=(ValueError,)):
+                raise KeyError("marker")
+        rec = self.t.record("gamma", "c" * 40, "commit export")
+        self.assertEqual(rec["steps"][0]["status"], "failed")
+        self.assertEqual(rec["failed_step"], "rebuild gate")
+
+    def test_the_fallback_warning_cannot_raise(self):
+        self.run_steps()
+
+        class Broken:
+            def write(self, *a):
+                raise OSError("closed")
+
+            def flush(self):
+                raise OSError("closed")
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "deploy-timings.jsonl"
+            path.mkdir()  # the append fails, so the warning runs, onto a broken stderr
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(Broken()):
+                deploy.report_timings(self.t, "gamma", "a" * 40, "commit export", path)
+
+    def test_a_broken_stdout_does_not_raise_either(self):
+        self.run_steps()
+
+        class Broken:
+            def write(self, *a):
+                raise OSError("closed")
+
+            def flush(self):
+                raise OSError("closed")
+
+        with contextlib.redirect_stdout(Broken()), contextlib.redirect_stderr(Broken()):
+            deploy.report_timings(self.t, "gamma", "a" * 40, "commit export", Path("unused.jsonl"))
+
     def test_synthesis_time_from_cdk_output_is_a_nested_row(self):
         with mock.patch.object(deploy, "TIMINGS", self.t):
             deploy.note_synth_time("x\n\u2728  Synthesis time: 8.25s\ny", "cdk diff")
@@ -132,16 +169,21 @@ def client_error(code, retries):
 class FakeS3:
     exceptions = mock.Mock(ClientError=ClientError, NoSuchKey=type("NoSuchKey", (Exception,), {}))
 
-    def __init__(self, error, stored):
-        self.error, self.stored, self.reads = error, stored, 0
+    """put_object always fails; get_object returns `stored` with metadata `stored_meta`, where
+    write-id "ours" stands for the id the put sent."""
+
+    def __init__(self, error, stored, stored_meta="ours"):
+        self.error, self.stored, self.stored_meta, self.reads, self.sent = error, stored, stored_meta, 0, None
 
     def put_object(self, **kw):
+        self.sent = kw["Metadata"]["write-id"]
         raise self.error
 
     def get_object(self, **kw):
         self.reads += 1
+        wid = self.sent if self.stored_meta == "ours" else self.stored_meta
         return {"Body": io.BytesIO(self.stored), "LastModified": mock.Mock(timestamp=lambda: 1.0),
-                "ETag": '"e"', "Metadata": {}}
+                "ETag": '"e"', "Metadata": {"write-id": wid}}
 
 
 def store_with(s3):
@@ -156,8 +198,23 @@ class ConditionalPutTests(unittest.TestCase):
         store_with(s3).put("users/x.json.gz", b"mine", {}, '"old"')
         self.assertEqual(s3.reads, 1)
 
+    def test_the_same_bytes_with_another_write_id_are_a_conflict(self):
+        s3 = FakeS3(client_error("PreconditionFailed", 2), b"mine", stored_meta="someone-else")
+        with self.assertRaises(handler.StoreConflict):
+            store_with(s3).put("users/x.json.gz", b"mine", {}, None)
+        self.assertEqual(s3.reads, 1)
+
+    def test_every_put_carries_a_fresh_write_id(self):
+        ids = []
+        for _ in range(2):
+            s3 = FakeS3(client_error("PreconditionFailed", 0), b"mine")
+            with self.assertRaises(handler.StoreConflict):
+                store_with(s3).put("k", b"mine", {"other": "x"}, '"old"')
+            ids.append(s3.sent)
+        self.assertNotEqual(ids[0], ids[1])
+
     def test_a_different_object_after_a_retry_is_a_conflict(self):
-        s3 = FakeS3(client_error("PreconditionFailed", 1), b"someone else's upload")
+        s3 = FakeS3(client_error("PreconditionFailed", 1), b"someone else's upload", stored_meta="theirs")
         with self.assertRaises(handler.StoreConflict):
             store_with(s3).put("users/x.json.gz", b"mine", {}, '"old"')
 
@@ -177,6 +234,15 @@ class RetryConfigTests(unittest.TestCase):
     def test_config_is_adaptive_with_eight_attempts(self):
         cfg = handler.s3_client_config()
         self.assertEqual(cfg.retries, {"mode": "adaptive", "total_max_attempts": 8})
+
+    def test_the_ingest_path_keeps_the_default_client_and_tools_get_the_config(self):
+        with mock.patch("boto3.client") as client:
+            handler.S3Store("b")
+            self.assertEqual(client.call_args.kwargs, {})
+            handler.S3Store("b", config=handler.s3_client_config())
+            self.assertIn("config", client.call_args.kwargs)
+        self.assertIn("config=handler.s3_client_config()", (REPO / "tools" / "rebuild_profiles.py").read_text(encoding="utf-8"))
+        self.assertIn("config=handler.s3_client_config()", (REPO / "tools" / "rebuild_stats.py").read_text(encoding="utf-8"))
 
     def test_a_put_that_fails_twice_with_internal_error_then_succeeds(self):
         import boto3
