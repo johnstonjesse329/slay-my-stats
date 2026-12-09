@@ -1,0 +1,7 @@
+VERDICT: don't sign off
+
+1. **Critical · `tools/power_curve/derive_telemetry.py:270` · #1.** The original probes pass, but `public_log()` still lets late events from an abandoned attempt reach `derive()`. In a probe accepted by `clean_event_log()`, fight `f=1` replayed `f=0`. An `hp` event tagged `f=0` with `d=-1000` arrived during the replay, before the late restart marker. Strict ingest published `removed=1010` instead of `10`. A malformed `f=0` snapshot in the same position erased the upload’s chart row and raised during strict backfill. Resolve event ownership using the original fight ID and attempt boundaries before filtering or renumbering. Add both probes as regressions.
+
+2. **Fixed · `tools/deploy.py:792` · #3.** The deploy guard tests passed. An unreadable marker, unreadable inputs, a failed reparse with backfill pending, and a failed backfill all prevent Gamma certification. A reparse failure still warns when the marker proves the backfill already ran.
+
+3. **Low · `tools/power_curve/telemetry_report.py:138`.** A restart before the first fight now produces zero report self-check warnings where it previously produced one. Preserve restart diagnostics from the classification pass for the report.

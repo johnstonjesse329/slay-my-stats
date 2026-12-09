@@ -121,7 +121,8 @@ def floor_numbers(fight, costs):
 
 
 def party_fights(events):
-    """Yield the same attempts, in the same order, as derive()."""
+    """Yield the same attempts, in the same order, as derive() (abandoned ones included:
+    callers zip it with derive()'s full fights list and drop abandoned fights afterwards)."""
     fight = None
     for event in sorted(events, key=lambda event: event.get("q", 0)):
         if event.get("k") == "fight0":
@@ -455,20 +456,30 @@ def measured(log, timeline, *, run=None) -> list[dict]:
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
     costs = card_table()["costs"]
-    derived = dt.derive(log, {})  # the move table only feeds what an enemy was about to do
-    support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1
-                           for e in log["log"] if isinstance(e, dict))
+    # The log as public readers see it: attempts the player quit and replayed are for private
+    # study. They are derived (so the fights line up) but never read for a number, and what the
+    # log can say (support, energy gain) is decided from the events that may be public only.
+    # derive() reads the projected log only: an attempt left in its input could change a later
+    # fight (pets, debuffs, snapshots), so none is ever derived and filtered after.
+    projected = dt.public_log(log)
+    public = events = projected["log"]
+    derived = dt.derive(projected, {})  # the move table only feeds what an enemy was about to do
+    support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:
         # `action0` and `energy+` shipped together. It also distinguishes a
         # measured zero from an older log with no Energy gain events.
-        energy_recorded = any(e.get("k") in ("action0", "energy+") for e in log["log"])
-        for fight, events in zip(derived["fights"], party_fights(log["log"])):
+        energy_recorded = any(e.get("k") in ("action0", "energy+") for e in public)
+        for fight, fight_events in zip(derived["fights"], party_fights(events)):
+            if fight["abandoned"]:  # guard: the projection leaves none
+                continue
             if support_recorded:
-                fight["partyNumbers"] = party_numbers(events, costs)
+                fight["partyNumbers"] = party_numbers(fight_events, costs)
             if run is not None and fight["turns"]:
-                fight["resources"] = resource_numbers(events, run, len(fight["turns"]), energy_recorded)
+                fight["resources"] = resource_numbers(fight_events, run, len(fight["turns"]), energy_recorded)
     rows = []
-    for fight, node in align(derived["fights"], timeline or []):
+    # An attempt the player quit and replayed is never public, and goes before alignment so
+    # it cannot take the floor the finished attempt belongs to.
+    for fight, node in align(dt.eligible_fights(derived["fights"]), timeline or []):
         if not fight["turns"]:
             continue
         row = {"floor": node["floor"] + 1}

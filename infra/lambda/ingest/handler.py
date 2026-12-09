@@ -569,13 +569,16 @@ class Spool:
             return [json.loads(line) for line in f]
 
 
-def _measured_rows(cleaned: dict, parsed: dict) -> list[dict]:
+def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False) -> list[dict]:
     """The run's per-floor numbers from its event log, or none: a log in an older
     shape has nothing to read, and a log this can't read costs the run's charts, not
-    the run."""
+    the run. `strict` lets the exception through, for a re-read that must tell "nothing
+    to read" from "could not read" before it replaces what a run published."""
     try:
         return measured.measured(cleaned, parsed.get("timeline"), run=parsed)
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
+        if strict:
+            raise
         return []
 
 
@@ -583,10 +586,21 @@ def _run_records(cleaned: dict, data: dict, steam_id: str) -> dict | None:
     """The uploader's largest-of-the-run numbers, or none: a summary-shaped log has no events
     to read, and one this can't read costs the run its records panel, not the run."""
     try:
-        if not isinstance(cleaned.get("log"), list):
-            return None
-        return run_records.records(cleaned, run.local_player_index(data, steam_id))
+        return _slot_records(cleaned, run.local_player_index(data, steam_id))
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
+        return None
+
+
+def _slot_records(cleaned: dict, slot: int, *, strict: bool = False) -> dict | None:
+    """`records` of one player's seat, or none for a log with no events (a summary-shaped one).
+    `strict` lets the exception through, as for _measured_rows."""
+    if not isinstance(cleaned.get("log"), list):
+        return None
+    try:
+        return run_records.records(cleaned, slot)
+    except Exception:  # noqa: BLE001 -- derived from game-process input
+        if strict:
+            raise
         return None
 
 
@@ -906,9 +920,11 @@ def clean_event_log(obj) -> dict | None:
     is untrusted input like the rest of the upload -- and nothing is summed or
     interpreted here, so a wrong reading later costs a re-derive, not another run.
 
-    The one thing dropped is a fight that never ended (no `fight1`) with another
-    fight after it: an attempt the player quit out of, which the game replays from
-    the start. Only the run's last fight may lack its end -- a death has none.
+    Nothing about fights is dropped here. A fight the player quit and replayed (closed by a
+    `restart` event, or an attempt that never ended with another fight after it) is recorded
+    for private study (owner, 2026-12-07) and stays in this copy, which is never public. Every
+    public reader cuts it itself, from the same events: `derive_telemetry.attempt_marks`,
+    `eligible_fights` and `public_events`.
     """
     if not isinstance(obj, dict) or obj.get("v") != 3:
         return None
@@ -929,12 +945,14 @@ def clean_event_log(obj) -> dict | None:
         a = e.get("a")
         args = (_sanitize(a) if a else None) or {}
         q, f, t = e.get("q"), e.get("f"), e.get("t")
-        append({"q": q if type(q) is int else _whole(q),
-                "f": f if type(f) is int else _whole(f),
-                "t": t if type(t) is int else _whole(t),
-                "k": kind, "a": args if isinstance(args, dict) else {}})
+        ev = {"q": q if type(q) is int else _whole(q),
+              "f": f if type(f) is int else _whole(f),
+              "t": t if type(t) is int else _whole(t),
+              "k": kind, "a": args if isinstance(args, dict) else {}}
+        if "f" not in e:
+            ev["f"] = None  # absent stays absent: an untagged event is owned by the fight it sits in
+        append(ev)
     truncated = bool(obj.get("truncated")) or len(log) > len(out)
-    out = _drop_abandoned_fights(out)
     if not out:
         return None
     cleaned = {"v": 3, "log": out, "truncated": truncated}
@@ -944,19 +962,6 @@ def clean_event_log(obj) -> dict | None:
     if isinstance(health, dict) and health:
         cleaned["health"] = health
     return cleaned
-
-
-def _drop_abandoned_fights(events: list[dict]) -> list[dict]:
-    """The log without fights that were quit partway and started again: each runs from
-    its `fight0` up to the next `fight0`, and goes when no `fight1` came between."""
-    starts = [i for i, e in enumerate(events) if e["k"] == "fight0"]
-    kept, at = [], 0
-    for start, end in zip(starts, starts[1:]):
-        if not any(e["k"] == "fight1" for e in events[start:end]):
-            kept.extend(events[at:start])
-            at = end
-    kept.extend(events[at:])
-    return kept
 
 
 def clean_telemetry(obj) -> dict | None:
@@ -1456,6 +1461,12 @@ ASC_PICK_VERSION = 1
 # actPicks (the same pick tallies split by act) exist only in a total counted from empty.
 ACT_PICK_VERSION = 1
 LAST_ACT = 3
+# Bump when the reading of an event log changes what a run publishes: tools/power_curve/
+# derive_telemetry.py, measured.py or records.py (a test pins their text and says when). The
+# deploy treats it as a rebuild input, re-deriving every run's per-floor numbers and records
+# from its stored log (tools/rebuild_profiles.py --measured), so a published month never keeps
+# what an older reading wrote.
+DERIVATION_VERSION = 1
 EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 OFFERS_VERSION = 1
@@ -2082,6 +2093,13 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                 except StoreConflict:
                     pass
 
+        # What each run's deck actually did, one small object per run, so the
+        # site only pays for it when someone opens that run. Written before any public
+        # month or summary: if the private write is busy (503), public state is untouched
+        # and the retry publishes normally instead of finding months already written.
+        for ts, telemetry in spool.telemetry():
+            _keep_telemetry(store, telemetry_key(steam_id, ts), telemetry)
+
         # One month at a time: merged into its file, written, then dropped.
         months, delta, changed, seeded = {}, empty_stats(), False, []
         tallied = {}  # month -> month_tally of the months this upload touched
@@ -2115,11 +2133,6 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             return result
         name = name or clean_name(lookup_name(steam_id)) or doc["name"]
 
-        # What each run's deck actually did, one small object per run, so the
-        # site only pays for it when someone opens that run.
-        for ts, telemetry in spool.telemetry():
-            _put_over(store, telemetry_key(steam_id, ts), _pack(telemetry))
-
         # The summary last. Another upload may have added to the same months
         # meanwhile; runs are never taken away here, so the ts lists are
         # unioned rather than replaced.
@@ -2146,6 +2159,32 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         _update_stats(store, delta)
     result.update(slug=slug, name=name, total=_total(new))
     return result
+
+
+def _keep_telemetry(store, key: str, log: dict) -> None:
+    """Write a run's private event log, unless the stored copy is fuller. A run's log only
+    grows, so a later copy with fewer events is an older or partial upload of the same run
+    (a retry, a reupload from a checkpoint) and must not shorten what the study already
+    has. The longer copy is kept whole (not merged: events are not given ids); equal length
+    is written again, which is harmless."""
+    for _ in range(MERGE_RETRIES):
+        got = store.get(key)
+        if got is not None:
+            try:
+                old = _unpack(got[0])
+            except Exception:  # noqa: BLE001 -- an unreadable copy is replaced
+                old = None
+            old_events = old.get("log") if isinstance(old, dict) else None
+            if isinstance(old_events, list) and len(old_events) > len(log.get("log") or []):
+                return
+        try:
+            # written against the copy that was compared (create-only when there was none), so
+            # a longer copy stored meanwhile is read again, not written over
+            store.put(key, _pack(log), {}, got[2] if got is not None else None)
+            return
+        except StoreConflict:
+            continue
+    raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
 
 
 def _put_over(store, key: str, data: bytes) -> None:

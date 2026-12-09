@@ -31,9 +31,10 @@ Usage:
         re-parsed. An upload does this for its own profile anyway.
     python tools/rebuild_profiles.py --measured --all
         Re-read every stored log into its run's per-floor numbers (energy and
-        cards for the Keeping Up charts), without re-parsing any run. The one
-        way to give runs uploaded before those numbers their charts, and to
-        re-derive them after the reading changes.
+        cards for the Keeping Up charts) and records, without re-parsing any run.
+        The one way to give runs uploaded before those numbers their charts, and to
+        re-derive them after the reading changes; what the log no longer gives
+        is removed from the run. The deploy runs it when DERIVATION_VERSION moves.
 
     python tools/rebuild_profiles.py --index
         Only fill the roster figures (wins, a10, dread, last, chars) of every
@@ -85,13 +86,22 @@ def failure_text(exc: Exception, steam_id: str) -> str:
 
 
 def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, redo: bool = False) -> dict:
-    """Re-read this profile's stored logs into its runs' per-floor numbers.
+    """Re-read this profile's stored logs into its runs' per-floor numbers and records.
 
     Nothing is re-parsed: the fix was in how a log is turned into numbers, and a run
     whose raw copy was never kept still has its log. `redo` re-reads runs that already
-    have numbers, which is what a change to the reading needs. Returns {"runs": with a
-    log, "added": runs given numbers, "unreadable": logs with nothing to read}."""
-    summary = {"runs": 0, "added": 0, "unreadable": 0}
+    have numbers, which is what a change to the reading needs: the run's `measured` and
+    `records` are then replaced by what the log now gives, and removed when it gives
+    nothing (a reading that stopped counting an attempt can leave a run with no row to
+    publish; the old rows must not outlive it). A log that is not an event log (the older
+    per-turn summaries) is left alone. The nightly benchmark refresh regenerates the
+    showcase and the OP runs file from raw uploads (its cache is keyed on the reading's
+    source, benchmark._code_version), so nothing is written for them here. Returns
+    {"runs": with a log, "added": runs whose numbers or records changed, "unreadable":
+    logs with nothing to read, "cleared": runs that had numbers or records and now have none,
+    "errors": runs whose log raised while being read (left as they were, never cleared),
+    "exhausted": months whose every write try lost to an upload (left as they were)}."""
+    summary = {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0}
     got = store.get(handler.blob_key(slug))
     doc = handler._unpack(got[0]) if got else None
     if not doc or doc.get("v", 1) < 2:
@@ -110,12 +120,32 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                 log = store.get(handler.telemetry_key(steam_id, r["ts"]))
                 if log is None:
                     continue
+                cleaned = handler._unpack(log[0])
+                if not isinstance(cleaned, dict) or cleaned.get("v") != 3:
+                    continue
                 summary["runs"] += 1
-                rows = handler._measured_rows(handler._unpack(log[0]), r)
+                try:
+                    rows = handler._measured_rows(cleaned, r, strict=True)
+                    found = handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True)
+                except Exception:  # noqa: BLE001 -- a log that could not be read must not clear what the run published
+                    summary["errors"] += 1
+                    continue
                 if not rows:
                     summary["unreadable"] += 1
+                if not redo and not rows:
                     continue
-                r["measured"] = rows
+                before = (r.get("measured"), r.get("records"))
+                for name, value in (("measured", rows), ("records", found)):
+                    if name == "records" and not redo:
+                        continue  # a first fill gives numbers only; records are re-read by a redo
+                    if value:
+                        r[name] = value
+                    else:
+                        r.pop(name, None)
+                if (r.get("measured"), r.get("records")) == before:
+                    continue
+                if not (r.get("measured") or r.get("records")):
+                    summary["cleared"] += 1
                 summary["added"] += 1
                 changed = True
             if not changed or dry_run:
@@ -124,8 +154,10 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                 store.put(key, handler._pack({"v": 2, "runs": runs}), {}, held[2])
                 break
             except handler.StoreConflict:  # an upload wrote this month first: read it again
-                summary["runs"] = summary["added"] = summary["unreadable"] = 0
+                summary.update(runs=0, added=0, unreadable=0, cleared=0)
                 continue
+        else:
+            summary["exhausted"] += 1  # every try lost to an upload: this month was not updated
     return summary
 
 
@@ -194,7 +226,7 @@ def main():
             steam_id, slug = item
             return slug, rederive_measured(store, steam_id, slug, dry_run, redo=True)
 
-        total = 0
+        total = problems = 0
         print(f"{len(plan)} profile(s) with a log, {workers} at a time.", flush=True)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for slug, s in pool.map(one, plan):
@@ -203,9 +235,17 @@ def main():
                             f"{s['added']} {'would get' if dry_run else 'given'} numbers")
                     if s["unreadable"]:
                         line += f", {s['unreadable']} with nothing to read"
+                    if s["cleared"]:
+                        line += f", {s['cleared']} {'would be ' if dry_run else ''}left with none"
                     print(line, flush=True)
                 total += s["added"]
+                if s["errors"] or s["exhausted"]:
+                    problems += s["errors"] + s["exhausted"]
+                    print(f"  {slug}: {s['errors']} run(s) could not be read and {s['exhausted']} month(s) "
+                          f"lost every write to an upload; left as they were", flush=True)
         print(f"{total} run(s) {'would be ' if dry_run else ''}updated.")
+        if problems:
+            sys.exit(f"{problems} run(s) or month(s) were not re-read; run this again.")
         return
 
     def rebuild(steam_id):

@@ -85,8 +85,13 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    but not damage-all, Basic excluded), block (block or damage-reduction, Basic
                    excluded), draw, energy, scaling, powers. Counts only what card_jobs knows, so
                    poison to all, Shiv spread and orbs are not damage_all.
-  tel_*            the telemetry tables copied unchanged (tel_runs, tel_fights, tel_turns,
-                   tel_plays, tel_draws, tel_deck_at_fight, tel_card_play_rate);
+  tel_*            the telemetry tables as the telemetry builder wrote them (tel_runs, tel_fights,
+                   tel_turns, tel_plays, tel_draws, tel_deck_at_fight, tel_card_play_rate), with
+                   two changes made here: tel_fights gains attempt (default 1) and abandoned
+                   (default false) when the source lacks them, and tel_card_play_rate is rebuilt
+                   from tel_draws through the fights that are not abandoned. A fight the player
+                   quit and replayed stays in every other tel_* table, with its turns, plays and
+                   draws, for private study: sum tel rows over `NOT abandoned` fights;
                    runs.tel_run_key = tel_runs.run_key. Linked like the telemetry builder:
                    ids/<steam id> gives the profile for a 'steam_id' match, and a 'ts_unique'
                    match is the one non-multiplayer run at that ts with that character.
@@ -211,6 +216,33 @@ CARDS_SCHEMA = """card VARCHAR PRIMARY KEY, name VARCHAR, pool VARCHAR, type VAR
     damage DOUBLE, damage_upgraded DOUBLE, block DOUBLE, block_upgraded DOUBLE, hit_count DOUBLE,
     cards_drawn DOUBLE, energy_gain DOUBLE, vars VARCHAR"""
 TEL_TABLES = ("runs", "fights", "turns", "plays", "draws", "deck_at_fight", "card_play_rate")
+
+TEL_ABANDONED_MISSING = ("tel_fights has no `abandoned` column: the telemetry file was built before restarted "
+                         "fights were marked, so every fight is taken as played once")
+
+
+def prepare_telemetry(con):
+    """Make the copied tel_* tables safe to aggregate; True when the source marked abandoned fights.
+
+    tel_fights always ends up with `attempt` (default 1) and `abandoned` (default false). The
+    abandoned rows stay, with their turns, plays and draws. tel_card_play_rate is rebuilt here
+    from tel_draws joined through the fights that are not abandoned, so a replayed fight's
+    first attempt never counts toward a card's rates (same definition as the telemetry
+    builder's view: matched runs, generated cards left out)."""
+    have = {r[0] for r in con.execute("DESCRIBE tel_fights").fetchall()}
+    if "attempt" not in have:
+        con.execute("ALTER TABLE tel_fights ADD COLUMN attempt INTEGER DEFAULT 1")
+    if "abandoned" not in have:
+        con.execute("ALTER TABLE tel_fights ADD COLUMN abandoned BOOLEAN DEFAULT false")
+    con.execute("DROP TABLE IF EXISTS tel_card_play_rate")
+    con.execute("""CREATE TABLE tel_card_play_rate AS
+        SELECT d.card, r.character, r.tier, r.solo_multi, count(*) AS draws,
+               avg(d.played::INT) AS share_same_turn, avg(d.played_in_fight::INT) AS share_in_fight
+        FROM tel_draws d JOIN tel_runs r USING (run_key)
+        JOIN tel_fights f ON f.run_key = d.run_key AND f.fight_idx = d.fight_idx
+        WHERE NOT d.generated AND r.matched AND NOT coalesce(f.abandoned, false) GROUP BY ALL""")
+    return "abandoned" in have
+
 
 VIEW = """
 CREATE VIEW act3_boss_runs AS
@@ -678,6 +710,9 @@ def build(args):
         for t in TEL_TABLES:
             con.execute(f"CREATE TABLE tel_{t} AS SELECT * FROM tel.{t}")
         con.execute("DETACH tel")
+        if not prepare_telemetry(con):
+            tel_note = TEL_ABANDONED_MISSING
+            print("WARNING:", tel_note, file=sys.stderr)
         link = link_telemetry(con, data)
     else:
         tel_note = f"telemetry skipped: {tel} not found" if tel else "telemetry skipped"
@@ -686,8 +721,12 @@ def build(args):
     con.execute(VIEW)
     shutil.rmtree(scratch, ignore_errors=True)
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
+    if tel_note and tel and tel.exists():
+        telemetry_meta = f"{tel}; {tel_note}"  # used, with a warning about what it lacks
+    else:
+        telemetry_meta = tel_note or str(tel)
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
-            ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", tel_note or str(tel)),
+            ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", telemetry_meta),
             ("patch_notes", notes_note), ("jobs", jobs_note)]
     meta += [(f"skipped:{k}", str(v)) for k, v in sorted(skips.items())] or [("skipped", "0")]
     if link:

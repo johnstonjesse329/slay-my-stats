@@ -1,0 +1,7 @@
+VERDICT: don't sign off
+
+1. **Critical — `tools/power_curve/derive_telemetry.py:435` — #1.** The original 1,000-damage leak is fixed. The new derivation still lets an unfinished attempt change later public values. In a cleaned-log probe, a 9,999-HP `E0` in an unfinished attempt caused the next fight’s ordinary `E0` to be treated as a pet, changing published `removed` from 9 to 0. A malformed snapshot in the unfinished attempt also erased the valid chart row and raised in strict backfill. Fix by classifying the whole log first, then skipping abandoned attempt bodies during public derivation.
+
+2. **Fixed — `infra/lambda/ingest/handler.py:2097` — #4.** The in-memory upload probe exhausted telemetry conflicts and got 503 before any month write. Retrying added the run and listed its month in the profile summary.
+
+3. **High — `tools/deploy.py:782` — #5.** A measured subprocess failure now exits 1 without stamping Gamma OK. Two mocked deploys still exited 0 and stamped Gamma OK without running the required backfill. One failed the strict raw reparse with parser and derivation changes pending. The other got `AccessDenied` reading the rebuild marker. Fix by blocking certification whenever the deploy cannot establish that the required privacy backfill completed.

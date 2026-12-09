@@ -39,7 +39,7 @@ function started (it answers 404 there: uploads come through /auth/upload, the m
 deploy before the site goes up, which is how a bundle that crashes on import (a 502 for every
 upload from the mod) gets caught on gamma rather than found in the mod's log.
 
-After smoke checks, a changed parser version or known-ID list triggers a profile and stats rebuild.
+After smoke checks, a changed parser version, log reading (DERIVATION_VERSION) or known-ID list triggers a profile and stats rebuild.
 Each stage records the inputs of its last successful rebuild in its own data bucket. A failure
 warns and leaves the previous marker in place so the next deploy retries.
 
@@ -87,6 +87,11 @@ A gamma deploy that changes a Partners file (PARTNERS_FILES) runs the Partners c
 20 s: tools/check_partners_sections.py (every panel on a 2-, 3- and 4-player team page, every control does
 something) and tools/check_table_clip.py (no clipped table cell, no sideways page scroll, phone and desktop).
 `DEPLOY_SKIP_PARTNERS=1` skips them.
+
+A gamma deploy that changes a layout file (OVERFLOW_FILES: stylesheets, pages and page scripts) also
+runs tools/check_overflow.py on the build (five window sizes incl. a phone, about two and a half
+minutes) and stops on a page that scrolls sideways, cut-off text, a squeezed icon or a script error.
+`DEPLOY_SKIP_OVERFLOW=1` skips it.
 
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
@@ -329,6 +334,10 @@ def report_timings(timings: Timings, stage: str, commit: str | None, source: str
 
 class DeployError(Exception):
     pass
+
+
+class BackfillFailed(DeployError):
+    """The log-reading backfill did not finish: unlike the other rebuilds, it fails the deploy."""
 
 
 def set_stage(stage: str) -> None:
@@ -699,13 +708,19 @@ def profile_rebuild_inputs() -> dict:
               for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION")]
     if not all(layout):
         raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION) from handler.py")
+    # How an event log is read into what a run publishes (per-floor numbers, records): a change
+    # to that reading re-derives every run from its stored log, whether or not the parser moved.
+    derivation = re.search(r"^DERIVATION_VERSION = (\d+)\s*$", handler_src, re.MULTILINE)
+    if derivation is None:
+        raise DeployError("Could not read DERIVATION_VERSION from handler.py")
     known = None
     if all((SRC / name).is_file() for name in ("card_data.json", "relic_data.json")):
         spec = importlib.util.spec_from_file_location("deploy_known_ids", SRC / "tools" / "build_known_ids.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
-    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout), "known_ids_sha256": known}
+    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout),
+            "derivation": int(derivation[1]), "known_ids_sha256": known}
 
 
 def rebuild_held_runs(stage: str) -> None:
@@ -717,6 +732,10 @@ def rebuild_held_runs(stage: str) -> None:
     carried = (BotoCoreError, ClientError, DeployError, OSError, ValueError)
     bucket = DATA_BUCKETS[stage]
     python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
+    # Whether the log-reading (privacy) backfill is pending: None until the marker says so. A stage
+    # is only certified when this function can prove a pending backfill completed.
+    backfill_pending = None
+    backfill_done = False
     try:
         with TIMINGS.step("rebuild gate", warn_on=carried) as gate:
             inputs = profile_rebuild_inputs()
@@ -733,24 +752,57 @@ def rebuild_held_runs(stage: str) -> None:
                     previous = json.loads(marker["Body"].read())
                 except ValueError:
                     pass  # Rebuild and replace an unreadable marker.
-            labels = {"parser_version": "parser version", "stats_layout": "stats layout", "known_ids_sha256": "known IDs"}
-            changed = ", ".join(labels[key] for key in inputs
-                                if not isinstance(previous, dict) or previous.get(key) != inputs[key])
+            labels = {"parser_version": "parser version", "stats_layout": "stats layout",
+                      "derivation": "log reading", "known_ids_sha256": "known IDs"}
+            changed_keys = [key for key in inputs if not isinstance(previous, dict) or previous.get(key) != inputs[key]]
+            changed = ", ".join(labels[key] for key in changed_keys)
+            backfill_pending = "derivation" in changed_keys
             gate.note("rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
         if previous == inputs:
-            print(f"Runs: {stage} parser version and known IDs match the last successful rebuild. Skipping.")
+            print(f"Runs: {stage} parser version, log reading and known IDs match the last successful rebuild. Skipping.")
             TIMINGS.skipped("rebuild_profiles", "inputs unchanged")
             TIMINGS.skipped("rebuild_stats", "inputs unchanged")
             return
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
-        with TIMINGS.step("rebuild_profiles", warn_on=carried):
-            run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
+        if changed_keys != ["derivation"]:
+            with TIMINGS.step("rebuild_profiles", warn_on=carried):
+                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
+        else:
+            TIMINGS.skipped("rebuild_profiles", "log reading changed only")
+        if "derivation" in changed_keys:
+            # A change to the log reading needs no re-parse (a raw reparse could also write over a
+            # month an upload is writing): every run with a stored log, those without a raw copy
+            # too, gets its numbers and records read again, and a run the corrected reading finds
+            # nothing for loses what an older reading wrote. A run that could not be read, or a
+            # month that kept losing to uploads, fails the step, so the marker below is not moved.
+            # Not carried on past like the other rebuilds: until this pass has read every stored
+            # log, public numbers may still hold what an older reading published (a privacy
+            # fix), so a failure here fails the deploy: nothing is stamped Gamma OK, the marker
+            # stays, and the next deploy runs the pass again.
+            try:
+                with TIMINGS.step("rebuild_measured", warn_on=carried):
+                    run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--bucket", bucket],
+                        stream=True)
+            except carried as exc:
+                raise BackfillFailed(f"{stage} log-reading backfill did not complete ({exc}); "
+                                  "the deploy is not certified. Fix it and deploy again.") from exc
+            backfill_done = True
+        if backfill_pending and not backfill_done:  # guard: a pending backfill that never ran
+            raise BackfillFailed(f"{stage} log-reading backfill was required but did not run; "
+                                 "the deploy is not certified. Fix it and deploy again.")
         with TIMINGS.step("rebuild_stats", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
         condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
         s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY,
                       Body=json.dumps(inputs).encode(), ContentType="application/json", **condition)
+    except BackfillFailed:
+        raise
     except carried as exc:
+        if backfill_pending is not False and not backfill_done:
+            # Could not read the marker, or the raw reparse failed ahead of the log pass: the
+            # backfill is pending or unknowable, so nothing is certified.
+            raise BackfillFailed(f"{stage} log-reading backfill could not be shown to complete ({exc}); "
+                                 "the deploy is not certified. Fix it and deploy again.") from exc
         print(f"Warning: {stage} profile rebuild did not complete ({exc}). The next deploy will retry.",
               file=sys.stderr)
 
@@ -990,6 +1042,10 @@ PARTNERS_FILES = ("js/partners.js", "dashboard.css", "js/card-face.js", "js/page
                   "tools/check_partners_sections.py", "tools/check_table_clip.py", "tools/partners_pages.py")
 
 
+# The files that lay out a page. A gamma deploy that changes one runs tools/check_overflow.py on the
+# build (sideways scroll, cut-off text, squeezed icons, script errors) at its default five sizes.
+OVERFLOW_FILES = ("*.css", "*.html", "js/*.js", "site/*.js", "tools/check_overflow.py")
+
 def popup_files_changed(commit: str | None, files: tuple[str, ...] = POPUP_FILES) -> list[str] | None:
     """The `files` that differ between the commit gamma last passed and this one; None when that can't be told."""
     f = _gamma_ok_file()
@@ -1083,6 +1139,45 @@ def check_partners(stage: str, commit: str | None, st: Step | None = None) -> No
                           "Fix it, or DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
 
 
+def check_overflow(stage: str, commit: str | None, st: Step | None = None) -> None:
+    """
+    Gamma only, after the build and before the upload: when this deploy changes a layout file, open the
+    built site's pages in a local browser at five window sizes (tools/check_overflow.py) and stop on a page
+    that scrolls sideways, cut-off or spilling text, a squeezed icon, a missing element or a script error.
+    A check that can't run is noted and doesn't stop the deploy. DEPLOY_SKIP_OVERFLOW=1 skips it.
+    """
+    st = st or Step({})
+    if stage != "gamma":
+        st.skip("gamma only")
+        return
+    if os.environ.get("DEPLOY_SKIP_OVERFLOW") == "1":
+        print("Check: skipping the overflow check (DEPLOY_SKIP_OVERFLOW=1).")
+        st.skip("DEPLOY_SKIP_OVERFLOW=1")
+        return
+    changed = popup_files_changed(commit, OVERFLOW_FILES)
+    if changed == []:
+        print("Check: no layout files changed since gamma's last pass, skipping the overflow check.")
+        st.skip("no layout file changed")
+        return
+    users = LOCAL / "local_data" / "users"
+    if not (users / "_index.json.gz").exists():
+        print(f"Check: no local profiles in {users}, skipping the overflow check.")
+        st.skip("no local profiles")
+        return
+    print("Check: overflow in a local browser (" + (", ".join(changed[:8]) + (" ..." if len(changed) > 8 else "")
+          if changed else "changed files unknown") + ")...", flush=True)
+    result = subprocess.run([sys.executable, str(SRC / "tools" / "check_overflow.py")],
+                            cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
+    lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", "check_overflow:"))]
+    print("\n".join(lines[-40:]), flush=True)
+    if result.returncode == 1:
+        raise DeployError("a page scrolls sideways, cuts text off or errors (lines above). "
+                          "Fix it, or DEPLOY_SKIP_OVERFLOW=1 to deploy anyway.")
+    if result.returncode:
+        st.warn("could not run")
+        print("Note: the overflow check could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+
 def _feedback_ok_file() -> Path:
     return _gamma_ok_file().with_name("slay-my-stats-feedback-ok")
 
@@ -1150,6 +1245,8 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
         check_popups(stage, commit, st)
     with TIMINGS.step("partners check") as st:
         check_partners(stage, commit, st)
+    with TIMINGS.step("overflow check") as st:
+        check_overflow(stage, commit, st)
     s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:

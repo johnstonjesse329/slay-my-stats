@@ -489,6 +489,207 @@ class TurnPeaks(unittest.TestCase):
         self.assertEqual(rows, [])
 
 
+ROW_KEYS = {  # every key a public row has ever carried; a new name (attempt, abandoned, restart...) is a leak
+    "floor", "draw", "taken", "arrived", "enemyTurns", "junk", "removed", "damageBySlot", "incomingBySlot",
+    "overkillDealt", "overkillBest", "played", "listPrice", "spent",
+    "playBySlot", "debuffsBySlot", "supportBySlot", "resourcesBySlot", "resourceTurns", "gained",
+    "turnPeakBySlot", "cardsGivenBySlot"}
+SOLO_ROW_KEYS = {"floor", "draw", "taken", "arrived", "enemyTurns", "junk", "removed",
+                 "played", "listPrice", "spent"}
+
+
+def _events():
+    sys.path.insert(0, str(REPO / "tools" / "power_curve"))
+    import test_derive_telemetry as t
+    return t
+
+
+class AbandonedAttemptsStayPrivate(unittest.TestCase):
+    """The owner's rule: attempts the player quit and replayed are for private study and never
+    show in, or skew, anything public. These run the entry point ingest calls."""
+
+    def timeline(self, *encs):
+        return [{"floor": i, "turns": 1, "enc": enc} for i, enc in enumerate(encs)]
+
+    def log(self, *events):
+        return {"v": 3, "log": [e for part in events for e in part]}
+
+    def test_two_abandoned_attempts_and_a_finished_one_make_the_same_row_as_the_finished_one_alone(self):
+        t = _events()
+        full = self.log(t.attempt(0, 0, hp1=50), [t.restart(100, 0, 1)],  # quit after it ended
+                        t.attempt(101, 1, number=2, finish=False, hp1=40), [t.restart(200, 1, 2)],
+                        t.attempt(201, 2, number=3, hp1=71))
+        clean = self.log(t.attempt(201, 2, number=3, hp1=71))
+        tl = self.timeline("ENCOUNTER.X")
+        rows, want = measured.measured(full, tl), measured.measured(clean, tl)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows, want)
+        self.assertEqual(sum(r["taken"] for r in rows), sum(r["taken"] for r in want))
+        self.assertEqual(sum(r["played"] for r in rows), sum(r["played"] for r in want))
+        self.assertEqual(set().union(*rows), SOLO_ROW_KEYS)
+        self.assertLessEqual(set().union(*rows), ROW_KEYS)
+
+    def test_an_unmarked_unfinished_attempt_changes_no_row(self):
+        # no marker and no attempt number: a fight quit with turns played, then a different one.
+        # Only the classification keeps it from taking floor 1 (an extra matched floor beats
+        # everything in the alignment).
+        t = _events()
+        quit_early = [e for e in t.attempt(0, 0, hp1=10) if e["k"] != "fight1"]
+        full = self.log(quit_early, t.attempt(100, 1, enc="ENCOUNTER.Z", hp1=60))
+        clean = self.log(t.attempt(100, 1, enc="ENCOUNTER.Z", hp1=60))
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.Z")
+        rows = measured.measured(full, tl)
+        self.assertEqual([r["floor"] for r in rows], [2])
+        self.assertEqual(rows, measured.measured(clean, tl))
+
+    def test_a_9999_hp_enemy_and_a_bad_snapshot_in_an_unfinished_attempt_leave_the_next_fights_row_alone(self):
+        t = _events()
+        quit_early = t.moved(t.killing_fight(enemies=(("E0", 9999, 9999),))[:-2], 0, 0)
+        bad = {**t.ev(8, "snap", why="turn0", round=1, creatures=[5, None], you=[]), "q": 8}
+        quit_early.insert(8, bad)
+        later = t.moved(t.killing_fight(), 100, 1)
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(self.log(quit_early, later), tl)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows, measured.measured(self.log(later), tl))
+        self.assertEqual(rows[0]["removed"], 10)
+
+    def stray_in_the_replay(self, stray):
+        """The abandoned attempt (fight 0), its replay (fight 1, attempt 2) with one event still
+        tagged fight 0 landing inside it, and the late restart marker for fight 0."""
+        t = _events()
+        quit_early = t.moved(t.killing_fight()[:-2], 0, 0)
+        later = t.moved(t.killing_fight(), 100, 1)
+        later[0]["a"]["attempt"] = 2
+        later.insert(8, {**stray, "q": 105, "f": 0})
+        return self.log(quit_early, later, [t.restart(300, 0, 1)]), self.log(t.moved(t.killing_fight(), 100, 1))
+
+    def test_a_late_event_tagged_with_the_abandoned_fight_is_not_the_replays(self):
+        t = _events()
+        full, clean = self.stray_in_the_replay(t.ev(0, "hp", c="E0", d=-1000, hp=0))
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertEqual(rows[0]["removed"], 10)
+        self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
+        import derive_telemetry as dt
+        self.assertTrue(any("tagged fight 0" in p for p in dt.derive(dt.public_log(full))["restart_problems"]))
+
+    def test_a_bad_snapshot_tagged_with_the_abandoned_fight_in_the_replay_changes_nothing(self):
+        t = _events()
+        full, clean = self.stray_in_the_replay(t.ev(0, "snap", why="turn0", round=1, creatures=[5, None], you=[]))
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})  # must not raise
+        self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
+
+    def test_a_stale_fight1_tagged_with_another_fight_does_not_classify_attempts(self):
+        t = _events()
+        a0 = [e for e in t.attempt(0, 0, hp1=10) if e["k"] != "fight1"]
+        a1 = t.attempt(100, 1, number=2, finish=False)
+        a1.insert(8, t.ev(0, "hp", c="E0", d=-1000, hp=0))
+        a1[8]["f"], a1[8]["q"] = 1, 105
+        stale = {**t.ev(0, "fight1", hp=10), "q": 106, "f": 0}
+        a1.insert(9, stale)
+        a2 = t.attempt(200, 2, hp1=60)
+        full = self.log(a0, a1, a2)
+        clean = self.log(t.attempt(200, 2, hp1=60))
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
+        self.assertLess(rows[0]["removed"], 1000)
+
+    def test_an_untagged_event_in_the_second_of_two_completed_fights_is_kept(self):
+        t = _events()
+        second = t.moved(t.killing_fight(), 100, 1)
+        for e in second:
+            if e["k"] == "hp" and e["a"].get("c") == "E0":
+                del e["f"]  # the mod sent no tag; the event sits in fight 1
+        full = handler.clean_event_log(self.log(t.moved(t.killing_fight(), 0, 0), second))
+        keyed = self.log(t.moved(t.killing_fight(), 0, 0), t.moved(t.killing_fight(), 100, 1))
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.X")
+        rows = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertEqual(rows, measured.measured(keyed, tl, run={"char": "IRONCLAD"}))
+        self.assertEqual(rows[1]["removed"], 10)
+
+    def test_the_same_encounter_on_two_floors_with_a_restart_on_the_second(self):
+        t = _events()
+        full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)],
+                        t.attempt(201, 2, number=2, hp1=60))
+        clean = self.log(t.attempt(0, 0, hp1=70), t.attempt(201, 1, hp1=60))  # numbered as if no retry happened
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.X")
+        rows = measured.measured(full, tl)
+        self.assertEqual([r["floor"] for r in rows], [1, 2])
+        self.assertEqual(rows, measured.measured(clean, tl))
+
+    def test_a_final_attempt_that_ends_in_death_is_kept_and_the_abandoned_one_is_not(self):
+        t = _events()
+        death = [t.ev(300, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0),
+                 t.ev(301, "hp", c="P", d=-80, hp=0), t.ev(302, "die", c="P", stop=False)]
+        full = self.log(t.attempt(0, 0, finish=False, hp1=10), [t.restart(100, 0, 1)],
+                        t.attempt(101, 1, number=2, finish=False), death)
+        clean = self.log(t.attempt(101, 1, number=2, finish=False), death)
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(full, tl)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows, measured.measured(clean, tl))
+
+    def test_a_restart_with_no_retry_leaves_no_public_row(self):
+        t = _events()
+        full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, enc="ENCOUNTER.Y", finish=False),
+                        [t.restart(200, 1, 1)])
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.Y")
+        rows = measured.measured(full, tl)
+        self.assertEqual([r["floor"] for r in rows], [1])
+        self.assertEqual(rows, measured.measured(self.log(t.attempt(0, 0, hp1=70)), tl))
+
+    def test_the_run_records_and_showcase_peaks_ignore_abandoned_attempts(self):
+        import records
+        import showcase
+        t = _events()
+        big = [{**e, "a": {**e["a"], "total": 500, "unb": 500, "ovk": 5}} if e["k"] == "hit" and e["a"].get("by") == "P"
+               else e for e in t.attempt(0, 0, finish=False)]
+        full = self.log(big, [t.restart(100, 0, 1)], t.attempt(101, 1, number=2))
+        clean = self.log(t.attempt(101, 0))  # numbered as if no retry happened
+        self.assertEqual(showcase.turn_peaks(full), showcase.turn_peaks(clean))
+        got, want = records.records(full, 0), records.records(clean, 0)
+        self.assertEqual(got, want)
+
+    def test_what_only_an_abandoned_attempt_recorded_adds_no_field_to_the_public_row(self):
+        t = _events()
+        tl = self.timeline("ENCOUNTER.X")
+        run_doc = {"char": "IRONCLAD"}
+        abandoned = t.attempt(0, 0, finish=False)
+        abandoned.append({"q": 90, "f": 0, "t": 1, "k": "action0", "a": {}})   # energy gain was recorded here only
+        abandoned[0]["a"]["support"] = 1                                       # and so was support
+        full = self.log(abandoned, [t.restart(100, 0, 1)], t.attempt(101, 1, number=2))
+        clean = self.log(t.attempt(101, 0))
+        rows = measured.measured(full, tl, run=run_doc)
+        self.assertEqual(rows, measured.measured(clean, tl, run=run_doc))
+        self.assertNotIn("gained", rows[0])
+        self.assertNotIn("resourceTurns", rows[0])
+        self.assertNotIn("playBySlot", rows[0])
+
+    def test_a_field_the_final_attempt_recorded_is_still_published(self):
+        t = _events()
+        tl = self.timeline("ENCOUNTER.X")
+        final = t.attempt(101, 1, number=2)
+        final.append({"q": 190, "f": 1, "t": 1, "k": "action0", "a": {}})
+        full = self.log(t.attempt(0, 0, finish=False), [t.restart(100, 0, 1)], final)
+        (row,) = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertIn("gained", row)
+
+    def test_the_published_fight_index_is_the_one_a_run_without_a_retry_has(self):
+        import records
+        t = _events()
+        first = t.attempt(0, 0, hp1=70)
+        full = self.log(first, t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)], t.attempt(201, 2, number=2))
+        clean = self.log(first, t.attempt(201, 1))
+        got, want = records.records(full, 0), records.records(clean, 0)
+        self.assertEqual(got, want)
+        fights = {v["fight"] for v in got.values() if isinstance(v, dict) and "fight" in v}
+        self.assertTrue(fights, "the fixture must publish a fight index")
+        self.assertLessEqual(fights, {0, 1})
+
+
 @unittest.skipUnless(LOCAL, "no local event logs with their runs")
 class ParityWithTheLocalExport(unittest.TestCase):
     def test_card_table_matches_the_report(self):
@@ -506,7 +707,7 @@ class ParityWithTheLocalExport(unittest.TestCase):
             with self.subTest(ts=ts):
                 parsed = run.parse_run_data(raw, steam_id=sid, fallback_ts=ts)
                 expected = []
-                for fight, node in tr.align(tr.dt.derive(log, {})["fights"], parsed.get("timeline") or []):
+                for fight, node in tr.align(tr.dt.eligible_fights(tr.dt.derive(log, {})["fights"]), parsed.get("timeline") or []):
                     if fight["turns"]:
                         row = {"floor": node["floor"] + 1}
                         row.update({k: round(v, 2) if isinstance(v, float) else v
@@ -555,6 +756,31 @@ class Backfill(unittest.TestCase):
 
             again = rebuild_profiles.rederive_measured(store, sid, slug)
             self.assertEqual((again["runs"], again["added"]), (0, 0))
+
+
+class DerivationVersionGuard(unittest.TestCase):
+    """What a published run holds comes from reading its event log. When that reading changes, the
+    deploy must read every stored log again, or a month already published keeps what the older
+    reading wrote (an abandoned attempt's numbers, for one). That is the version in handler.py,
+    and this fails loudly the moment the reading's text moves without it."""
+
+    FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
+             "infra/lambda/ingest/records.py")
+    PINNED_AT = (1, "b5eb5029e2942c2a04835c71d5a39655edf3a55d9130494e6767d7a7b0e96ed1")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+
+    def digest(self):
+        import hashlib
+        h = hashlib.sha256()
+        for name in self.FILES:
+            h.update((REPO / name).read_bytes().replace(b"\r\n", b"\n"))
+        return h.hexdigest()
+
+    def test_the_reading_and_its_version_move_together(self):
+        self.assertEqual(
+            (handler.DERIVATION_VERSION, self.digest()), self.PINNED_AT,
+            "The text of derive_telemetry.py, measured.py or records.py changed. If what a run publishes "
+            "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
+            "numbers and records from its stored log); either way put the new pair in PINNED_AT.")
 
 
 class WithoutALog(unittest.TestCase):

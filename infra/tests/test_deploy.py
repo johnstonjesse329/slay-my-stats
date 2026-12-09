@@ -168,6 +168,52 @@ class PopupCheck(unittest.TestCase):
         self.assertIn("could not run", printed)
 
 
+class OverflowCheck(unittest.TestCase):
+    """A gamma deploy that changes a layout file runs tools/check_overflow.py; a failure stops it."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "local_data" / "users").mkdir(parents=True)
+        (root / "local_data" / "users" / "_index.json.gz").write_bytes(b"")
+        for target, new in (("LOCAL", root), ("SRC", root)):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("DEPLOY_SKIP_OVERFLOW", None)
+
+    def run_check(self, changed, code=0, stage="gamma", out="check_overflow: 5 sizes, 0 failed (150 s)\n"):
+        done = mock.Mock(returncode=code, stdout=out, stderr="check_overflow: could not finish\n")
+        with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
+             mock.patch.object(deploy.subprocess, "run", return_value=done) as ran, \
+             mock.patch("sys.stdout", io.StringIO()) as printed:
+            deploy.check_overflow(stage, "a" * 40)
+        return ran, printed.getvalue()
+
+    def test_runs_when_a_layout_file_changed(self):
+        ran, _ = self.run_check(["site/players.css"])
+        self.assertEqual(ran.call_count, 1)
+        self.assertTrue(ran.call_args.args[0][-1].endswith("check_overflow.py"))
+
+    def test_skips_when_nothing_changed_on_prod_and_on_the_override(self):
+        self.assertEqual(self.run_check([])[0].call_count, 0)
+        self.assertEqual(self.run_check(["dashboard.css"], stage="prod")[0].call_count, 0)
+        with mock.patch.dict(os.environ, {"DEPLOY_SKIP_OVERFLOW": "1"}):
+            self.assertEqual(self.run_check(["dashboard.css"])[0].call_count, 0)
+
+    def test_a_failure_stops_the_deploy(self):
+        with self.assertRaises(deploy.DeployError):
+            self.run_check(["dashboard.css"], code=1, out="FAIL 390x844m overview page scrolls sideways: 809 > 390\n")
+
+    def test_a_check_that_cannot_run_does_not_stop_the_deploy(self):
+        self.assertIn("could not run", self.run_check(None, code=2, out="")[1])
+
+    def test_layout_pathspecs_match_the_layout_files(self):
+        import fnmatch
+        for path in ("dashboard.css", "site/players.css", "js/charts.js", "site/boot.js", "index.html"):
+            self.assertTrue(any(fnmatch.fnmatch(path, spec) for spec in deploy.OVERFLOW_FILES), path)
+
+
 class FeedbackTableGuard(unittest.TestCase):
     """The table's stack deploys only by --feedback-table; a push stops while its file differs."""
     def setUp(self):
@@ -234,7 +280,7 @@ class FeedbackTableGuard(unittest.TestCase):
 
 class ProfileRebuildGuard(unittest.TestCase):
     def setUp(self):
-        self.inputs = {"parser_version": 7, "known_ids_sha256": "new"}
+        self.inputs = {"parser_version": 7, "derivation": 3, "known_ids_sha256": "new"}
         self.s3 = mock.Mock()
         mocks = (
             mock.patch("boto3.client", return_value=self.s3),
@@ -269,10 +315,112 @@ class ProfileRebuildGuard(unittest.TestCase):
                                                         Body=json.dumps(self.inputs).encode(), ContentType="application/json",
                                                         IfMatch='"old"')
 
+    def test_a_changed_log_reading_alone_re_reads_stored_logs_without_a_raw_reparse(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.rebuild_held_runs("prod")
+        args = [call.args[0] for call in deploy.run.call_args_list]
+        self.assertEqual([(Path(arg[1]).name, arg[2]) for arg in args],
+                         [("rebuild_profiles.py", "--measured"), ("rebuild_stats.py", "--bucket")])
+        self.assertIn("--all", args[0])
+        self.assertNotIn("--strict", args[0])
+        self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
+        self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
+                                                Body=json.dumps(self.inputs).encode(), ContentType="application/json",
+                                                IfMatch='"old"')
+
+    def test_a_marker_from_before_the_log_reading_was_versioned_rebuilds(self):
+        old = {k: v for k, v in self.inputs.items() if k != "derivation"}
+        self.marker(old)
+        deploy.rebuild_held_runs("gamma")
+        self.assertEqual(deploy.run.call_count, 2)
+
+    def test_a_log_reading_with_another_changed_input_does_both_passes(self):
+        self.marker({**self.inputs, "derivation": 2, "parser_version": 6})
+        deploy.rebuild_held_runs("gamma")
+        self.assertEqual([Path(c.args[0][1]).name + c.args[0][2] for c in deploy.run.call_args_list],
+                         ["rebuild_profiles.py--all", "rebuild_profiles.py--measured", "rebuild_stats.py--bucket"])
+
+    def test_the_other_inputs_do_not_pay_for_the_log_pass(self):
+        self.marker({**self.inputs, "parser_version": 6})
+        deploy.rebuild_held_runs("gamma")
+        self.assertEqual(deploy.run.call_count, 2)
+
+    def test_a_failed_log_pass_saves_no_marker(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.run.side_effect = [deploy.DeployError("log pass failed"), None]
+        with self.assertRaises(deploy.DeployError):
+            deploy.rebuild_held_runs("gamma")
+        self.s3.put_object.assert_not_called()
+
+    def test_a_failed_backfill_fails_the_deploy_and_saves_no_marker(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.run.side_effect = deploy.DeployError("a run could not be read")
+        with self.assertRaises(deploy.DeployError):
+            deploy.rebuild_held_runs("gamma")
+        self.s3.put_object.assert_not_called()
+
+    def test_a_failed_backfill_stamps_no_gamma_ok_and_main_returns_non_zero(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.run.side_effect = deploy.DeployError("a run could not be read")
+        stamped = mock.Mock()
+        patches = [mock.patch.object(deploy, name) for name in (
+            "check_site_pages", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(deploy, "record_gamma_ok", stamped),                 mock.patch.object(deploy, "use_stage", return_value="gamma"),                 mock.patch.object(deploy, "use_ref", return_value="a" * 40),                 mock.patch.object(deploy, "deploy_lock"),                 mock.patch.object(sys, "argv", ["deploy.py"]):
+            self.assertEqual(deploy.main(), 1)
+        stamped.assert_not_called()
+
+    def main_with_rebuild(self):
+        """deploy.main() with everything but the rebuild mocked: (exit code, the Gamma OK stamp)."""
+        stamped = mock.Mock()
+        patches = [mock.patch.object(deploy, name) for name in (
+            "check_site_pages", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(deploy, "record_gamma_ok", stamped),                 mock.patch.object(deploy, "use_stage", return_value="gamma"),                 mock.patch.object(deploy, "use_ref", return_value="a" * 40),                 mock.patch.object(deploy, "deploy_lock"),                 mock.patch.object(sys, "argv", ["deploy.py"]):
+            return deploy.main(), stamped
+
+    def test_an_unreadable_marker_fails_the_deploy_and_stamps_nothing(self):
+        self.s3.get_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 1)
+        stamped.assert_not_called()
+        self.s3.put_object.assert_not_called()
+
+    def test_a_failed_raw_reparse_with_a_log_pass_pending_fails_the_deploy_and_stamps_nothing(self):
+        self.marker({**self.inputs, "derivation": 2, "parser_version": 6})
+        deploy.run.side_effect = deploy.DeployError("strict reparse failed")
+        code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 1)
+        self.assertEqual(deploy.run.call_count, 1)  # the log pass never started
+        stamped.assert_not_called()
+        self.s3.put_object.assert_not_called()
+
+    def test_a_failed_raw_reparse_with_no_log_pass_pending_still_only_warns(self):
+        self.marker({**self.inputs, "parser_version": 6})
+        deploy.run.side_effect = deploy.DeployError("strict reparse failed")
+        code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 0)
+        self.s3.put_object.assert_not_called()
+
+    def test_a_backfill_that_was_required_but_could_not_be_worked_out_fails_the_deploy(self):
+        # the inputs cannot be read, so whether the log pass is owed is unknown: not certified
+        with mock.patch.object(deploy, "profile_rebuild_inputs", side_effect=deploy.DeployError("no PARSER_VERSION")):
+            code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 1)
+        deploy.run.assert_not_called()
+        stamped.assert_not_called()
+        self.s3.put_object.assert_not_called()
+
     def test_missing_marker_initializes_after_success(self):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         deploy.rebuild_held_runs("gamma")
-        self.assertEqual(deploy.run.call_count, 2)
+        self.assertEqual(deploy.run.call_count, 3)  # a missing marker has no log reading to compare
         self.assertEqual(self.s3.put_object.call_args.kwargs["IfNoneMatch"], "*")
 
     def test_failed_rebuild_saves_no_marker(self):
