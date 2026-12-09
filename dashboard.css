@@ -3059,7 +3059,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   #detail-deck-relics .relic-tile:focus { outline: 1px solid var(--gold); }
   #detail-deck-relics .relic-tile:hover > .relic-tooltip-wrap,
   #detail-deck-relics .relic-tile.tip-open > .relic-tooltip-wrap,
-:root.kbd-nav #detail-deck-relics .relic-tile:is(:focus-visible, :has(:focus-visible)) > .relic-tooltip-wrap {
+  :root.kbd-nav #detail-deck-relics .relic-tile:is(:focus-visible, :has(:focus-visible)) > .relic-tooltip-wrap {
     display: block;
     visibility: visible;
     pointer-events: none; /* a tap on the popup reaches the relic under it */
@@ -3129,9 +3129,15 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   height: 6px;
 }
 
-body.suppress-hover-tooltips .relic-tooltip-wrap,
-body.suppress-hover-tooltips .card-tooltip-wrap,
-body.suppress-hover-tooltips .node-tooltip {
+/* Except the box of a trigger that was just opened on purpose: a tap (.tip-open), a boon reopened by keyboard
+   focus, or keyboard focus after Tab (:root.kbd-nav). Tab onto an element scrolls the page to it, and that
+   scroll sets this class, which would otherwise hide the very box the Tab opened. The open rules stay as they
+   are; this only stops the suppression from beating them. .nt-measuring is skipped too: the :not() list raised
+   this rule's specificity above the measuring rule (about 3300), whose display:block !important must win while
+   fitNodeTooltip measures, or the tooltip is placed from a 0x0 box and lands off screen. */
+body.suppress-hover-tooltips :is(.relic-tooltip-wrap, .card-tooltip-wrap, .node-tooltip):not(
+  .nt-measuring, .tip-open > *, .boon-reopened > *,
+  :root.kbd-nav :focus-visible > *, :root.kbd-nav :has(:focus-visible) > *) {
   visibility: hidden !important;
   display: none !important;
 }
