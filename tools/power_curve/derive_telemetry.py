@@ -278,6 +278,19 @@ def public_events(events):
     return out
 
 
+def public_log(log):
+    """The log object as every public number may derive it: the run's events with every
+    abandoned attempt (marked, or quit unfinished and replayed) removed from fight0 to its
+    end/restart marker, by public_events(). Public readers call derive() on this, never on the
+    raw log and filter after: derive() carries state from one fight to the next (pets, debuffs,
+    snapshots), so an attempt left in the input can change a later fight's numbers. Private study
+    derives the raw log. For a log with no restart events it keeps what Gamma's old ingest
+    cleaner kept."""
+    if not isinstance(log, dict):
+        return log
+    return {**log, "log": public_events(log.get("log") or [])}
+
+
 def derive(log, moves=None):
     """{"fights": [...], "restart_problems": [...]} for one run's log object.
 
