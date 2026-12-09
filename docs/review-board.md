@@ -60,6 +60,16 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 - 2026-12-08, partners-extras (Requester): "Not counted: N fights where the result isn't recorded." is owner-approved. It was shown verbatim in the copy request ("Line under the table, shown only when some fights' results can't be told from the runs"), and the owner's "Yes" covered "the earlier copy". (Sol r2-3.)
 
 ## Loop rules (owner agreed 2026-12-08: "Agreed otherwise." after setting 5 minutes; Terra-reviewed: docs/review/board-tuning-*.md)
+**Levels (owner 2026-12-09: "Yes, add them"; Sol-reviewed).** Every finding gets an ID, a level and evidence; duplicates from the two reviewers merge, keeping both sources.
+- **Critical:** wrong or leaked public data, privacy breach, data loss, crash in a real flow, broken deploy, or a hard owner rule broken. Blocks the ship until fixed and the fix is shown working (a test or probe that failed before and passes after).
+- **High:** a severe outcome with a concrete path that isn't proven yet. Blocks until fixed, shown impossible, or contained by a guard that fails loudly without breaking uploads or the site. "Not in today's data" alone doesn't clear it.
+- **Medium:** real, not blocking. Fixed in this change if it fits the change's single 15-minute budget for optional fixes; otherwise it goes on the running list.
+- **Low:** nice to have. Running list only.
+
+Rigor follows the level: probes and repro work go to Critical and High; Medium and Low get one line each. Later rounds review the fixes, what they touch, and open Critical/High findings. A settled finding reopens only with a named reason (a fix changed the assumption it rested on). A disputed level goes to the owner. After round 3, a change with an open Critical or High either waits or drops the affected part, and the slimmer diff gets one more check before it ships.
+
+**Running list:** [`docs/followups.md`](followups.md), shared by every session. Each item has an ID, level, source (change and finding), date, evidence, status and next-look date. Items close with a reason (fixed in a commit, duplicate of another item, disproven, or declined), never by deletion. An overdue item goes to the owner once to be scheduled, deferred or closed. Read it before starting work in that area.
+
 0. **Tier first (owner, 2026-12-08: "I didn't mean to take literally HOURS to fix a single page [and] a few feedback items").**
    - **Small change:** a UI tweak, copy, layout, removing a control, a single owner feedback item, no data/parser/infra/deploy logic.
      - One Codex Sol review plus the requester's own browser check, about 15 minutes in all, then to gamma.
