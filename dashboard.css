@@ -1552,7 +1552,8 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   grid-template-columns: auto repeat(6, minmax(min-content, 1fr));
   align-content: start;
 }
-#detail-run-list > * { grid-column: 1 / -1; }
+#detail-run-list > *, .detail-run-rows > * { grid-column: 1 / -1; }
+.detail-run-rows { display: contents; }
 
 .detail-run-item {
   display: grid;
