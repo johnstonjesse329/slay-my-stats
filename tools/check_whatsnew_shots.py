@@ -141,8 +141,8 @@ def check(root=ROOT, use_index: bool = False) -> list[str]:
                 newer = last_commit(src, root, staged)
                 if newer is None or newer == taken or (newer != STAGED and taken != STAGED and is_ancestor(newer, taken, root)):
                     continue
-                if taken == STAGED and newer == STAGED:
-                    continue
+                if taken == STAGED:
+                    continue  # a staged screenshot is the newest thing there is: fresh against every source
                 if ok_full and newer != STAGED and is_ancestor(newer, ok_full, root):
                     notes.append(f"note: {shot} is older than {src} ({newer[:7]}), accepted by ok-through {ok_sha}")
                     continue
