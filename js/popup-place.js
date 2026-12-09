@@ -64,6 +64,7 @@ const POPUP_MAX_SLIDE = 80;
 //   opts.keepOut     rects the box never covers while any position can avoid them (a widget fixed to the
 //                    window's edge): a candidate over one is slid clear, or dropped if it can't be
 //   opts.clearFrom   a rect clear-left/clear-right try first (the whole chart, so the box leaves its axis free)
+//   opts.within      a rect clear-left/clear-right must stay inside (the chart's panel): past it they are dropped
 //   opts.center      a point {x, y} the box centres on across its side instead of the anchor's centre
 //                    (the pointer, when the anchor is a tall column)
 //   opts.align       "center" (on the anchor, the default) or "start" (at its near edge)
@@ -83,6 +84,7 @@ function placePopup(box, anchor, opts = {}) {
   const a = popupRect(anchor);
   const avoid = (opts.avoid || []).map(popupRect).filter(Boolean);
   const clearFrom = popupRect(opts.clearFrom);
+  const within = popupRect(opts.within);
   const keep = (opts.keepOut || []).map(popupRect).filter(Boolean);
 
   box.style.maxHeight = "";
@@ -131,6 +133,9 @@ function placePopup(box, anchor, opts = {}) {
       }
     }
     const c = { left, top, right: left + w, bottom: top + h };
+    // clear-* past the edge of opts.within is no side at all (kept in the raw form, which only sizes a fallback).
+    if (!raw && within && (side === "clear-left" || side === "clear-right") &&
+        (c.left < within.left - 0.5 || c.right > within.right + 0.5)) return null;
     return raw ? c : slide(c);
   };
   // A candidate over a keepOut rect, moved the shortest way (along either axis, at most POPUP_MAX_SLIDE) that
