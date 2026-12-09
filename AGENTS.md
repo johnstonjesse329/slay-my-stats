@@ -104,6 +104,19 @@ from the type scale in `dashboard.css` `:root`:
   A gamma deploy that changes one of `POPUP_FILES` in `tools/deploy.py` runs it by itself at
   1600x790 and 1920x1080 before uploading (about a minute) and stops on a failure;
   `DEPLOY_SKIP_POPUPS=1` skips that. A new script that places a pop-up goes in `POPUP_FILES`.
+- Nothing may scroll the page sideways or be cut off. `python tools/check_overflow.py` (starts its
+  own local preview from `dist/`, so build first) opens a profile's Overview, Runs, a solo and a
+  multiplayer run, Seeds and Relics, plus Players and OP runs, at 1280x720, 1600x790 at 1.25 scale,
+  1920x1080 and a 390x844 phone, with a 64-character player name and runs with an empty or missing
+  character injected. It fails on a page wider than the window and on a clipped or spilling run
+  banner stat, seed, name, relic tile name or site bar link; `--shots DIR` saves a picture of each
+  failure. A gamma deploy runs it by itself when a layout file changes (`OVERFLOW_FILES` in
+  `tools/deploy.py`: CSS, HTML, `js/`, `site/` scripts) and stops on a failure; `DEPLOY_SKIP_OVERFLOW=1`
+  skips that. It also covers 1100x800. A long name wraps (`overflow-wrap: anywhere`, `min-width:
+  0`) and the number or tag beside it keeps its size (`flex-shrink: 0`); ellipsis only where a tap shows
+  the full text.
+- `python tools/check_run_data.py` lists local runs whose character is empty or missing (the site
+  leaves them out of the character list). It is a report, not a build blocker.
 - A new floating box (anything positioned next to a trigger) is placed with `placePopup(box,
   anchor, opts)` from `js/popup-place.js`, never with its own clamp maths: it picks a side, keeps
   the box inside the window and below the sticky bars, off the anchor and `avoid` rects, and
