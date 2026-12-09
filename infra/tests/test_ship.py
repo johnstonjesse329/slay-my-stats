@@ -798,3 +798,25 @@ class Guard(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GuardLineEndings(unittest.TestCase):
+    def test_crlf_checkout_matches_lf_copy(self):
+        # 2026-12-09: a CRLF worktree refused every deploy against the LF installed copy.
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); (d / "src" / "tools").mkdir(parents=True)
+            hooks = d / "home" / ".claude" / "hooks"; hooks.mkdir(parents=True)
+            (d / "src" / "tools" / "claude_push_guard.py").write_bytes(b"a\r\nb\r\n")
+            (hooks / "claude_push_guard.py").write_bytes(b"a\nb\n")
+            self.assertEqual(ship.guard_status(d / "home", d / "src"), "ok")
+            (hooks / "claude_push_guard.py").write_bytes(b"a\nc\n")
+            self.assertEqual(ship.guard_status(d / "home", d / "src"), "stale")
+
+
+class AwsProfileDefault(unittest.TestCase):
+    def test_sets_profile_only_when_no_credentials_named(self):
+        e = {}
+        self.assertEqual(ship.default_aws_profile(e), "sms-claude"); self.assertEqual(e["AWS_PROFILE"], "sms-claude")
+        e = {"AWS_PROFILE": "other"}; self.assertIsNone(ship.default_aws_profile(e)); self.assertEqual(e["AWS_PROFILE"], "other")
+        e = {"AWS_ACCESS_KEY_ID": "x"}; self.assertIsNone(ship.default_aws_profile(e)); self.assertNotIn("AWS_PROFILE", e)
