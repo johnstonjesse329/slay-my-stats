@@ -82,8 +82,10 @@ branches. Assume they are, even when nothing shows it.
   `--break-lock` unless `tools/deploy.py --lock-status` shows it is over an
   hour old and nothing is deploying.
 - Clean up the completed worktree and topic branch after verifying the merge
-  on its upstream branch. Follow the cleanup rule in `AGENTS.md`,
-  including checking and unlinking junctions before removing a worktree.
+  on its upstream branch. Follow the cleanup rule in `AGENTS.md`: remove
+  worktrees ONLY with `python tools/worktree_remove.py <worktree>` (it unlinks
+  junctions first and guards the main checkout's art), never with
+  `git worktree remove` or `rm -r` directly.
 
 ## Run data questions go to the DuckDB
 
