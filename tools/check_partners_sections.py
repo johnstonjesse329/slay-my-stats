@@ -18,6 +18,7 @@ Output: one line per failure,
   FAIL <N>-player <team>: control "<label>" in "<panel>" changed nothing
 Sparse data: on the smallest team each of favorites, final bosses, lethal fights and lineups is emptied in turn
 (by stubbing its data function and repainting); every panel must still show, with text.
+A control that turns into another (Show all -> Show fewer) is clicked again and must undo its effect.
 A control's effect is judged on its panel without the control itself, and a "Show all" must add rows.
 A browser or timeout error exits 2, not 1.
 
@@ -53,7 +54,8 @@ PANEL_TEXT_JS = """([title, sel]) => {
   const s = secs.find(x => (x.querySelector('h2')?.textContent.trim() || '(page)') === title);
   if (!s) return { text: '', rows: 0 };
   const c = s.cloneNode(true);
-  c.querySelectorAll(sel).forEach(e => e.remove());
+  // the selectors are page-rooted (#partners-box ...); inside the detached clone they are scoped to it
+  c.querySelectorAll(sel.replace(/#partners-box /g, '')).forEach(e => e.remove());
   document.body.appendChild(c); c.style.cssText = 'position:absolute;left:-9999px;width:600px';
   const text = c.innerText; c.remove();
   return { text, rows: s.querySelectorAll('tbody tr').length };
@@ -138,6 +140,16 @@ def run():
                             fails.append(f'FAIL {who}: control "{info["label"]}" in "{info["panel"]}" added no rows ({before["rows"]} -> {after["rows"]})')
                         elif args.verbose:
                             print(f'ok {who}: control "{info["label"]}" changed "{info["panel"]}"')
+                        # A toggle: the control that took its place ("Show fewer") must undo it, not only change its label
+                        back = page.evaluate(CONTROL_JS, [CONTROLS, i])
+                        if back and back["label"] != info["label"] and back["panel"] == info["panel"]:
+                            page.locator(CONTROLS).filter(visible=True).nth(i).click()
+                            page.wait_for_timeout(250)
+                            undone = page.evaluate(PANEL_TEXT_JS, [info["panel"], CONTROLS])
+                            if undone["text"] == after["text"]:
+                                fails.append(f'FAIL {who}: control "{back["label"]}" in "{info["panel"]}" changed nothing (its own label does not count)')
+                            elif re.match(r"show fewer", back["label"], re.I) and undone["rows"] >= after["rows"]:
+                                fails.append(f'FAIL {who}: control "{back["label"]}" in "{info["panel"]}" removed no rows ({after["rows"]} -> {undone["rows"]})')
                     if args.verbose:
                         print(f"ok {who}: {len(headings)} panels, {n} controls")
                 # Sparse data on the smallest team, one empty source at a time
