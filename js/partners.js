@@ -889,7 +889,7 @@ function partnersLineupsHtml(lineups, names) {
   const more = lineups.length > PARTNERS_TOP_LINEUPS
     ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-lineups>${partnersAllLineups ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAll(lineups.length)}</button></div>` : "";
   return `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-lineups"><thead><tr>${names.map(n => `<th scope="col" class="partners-lu-name">${escapeHtml(n)}</th>`).join("")}` +
-    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}${showAsc ? `<th scope="col"><span class="partners-asc-long">${PARTNERS_TEXT.ascension}</span><span class="partners-asc-short" aria-hidden="true">${PARTNERS_TEXT.ascShort}</span></th>` : ""}<th scope="col" class="partners-lu-wl">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
+    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}${showAsc ? `<th scope="col" aria-label="${PARTNERS_TEXT.ascension}"><span class="partners-asc-long">${PARTNERS_TEXT.ascension}</span><span class="partners-asc-short" aria-hidden="true">${PARTNERS_TEXT.ascShort}</span></th>` : ""}<th scope="col" class="partners-lu-wl">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
 }
 
 async function renderPartnersTeam(box, slugs, token) {
