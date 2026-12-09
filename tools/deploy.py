@@ -630,7 +630,11 @@ def _cdk_env() -> dict:
     # cdk.json runs `python app.py`; put the infra venv first so that resolves
     # to the interpreter with aws_cdk installed.
     venv_bin = _venv_bin()
-    return {**os.environ, "PATH": f"{venv_bin}{os.pathsep}{os.environ['PATH']}"}
+    # The pick model's finished layer is cached in the main checkout, since every deploy builds
+    # from a fresh export (build_pick_layer reads this; unset means no cache).
+    cache = main_checkout() / "local_data" / "layer-cache"
+    return {**os.environ, "PATH": f"{venv_bin}{os.pathsep}{os.environ['PATH']}",
+            "SMS_PICK_LAYER_CACHE": str(cache)}
 
 
 def retry_config():
