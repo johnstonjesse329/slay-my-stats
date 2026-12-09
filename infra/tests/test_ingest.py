@@ -3130,6 +3130,41 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         fights = {rec[k]["fight"] for k in ("damageInTurn", "blockInTurn") if rec.get(k)}
         self.assertTrue(fights <= {0, 1}, fights)
 
+    def test_a_cut_attempt_carrying_the_only_marker_still_keeps_the_earlier_attempt_private(self):
+        t = self.t
+        big = {**t.ev(50, "hit", by="P", t="E0", total=1000, ovk=0, card="STRIKE"), "q": 50}
+        log = (t.attempt(0, 0, finish=False) + [big]
+               + t.attempt(100, 1, number=2, finish=False) + [t.restart(150, 0, 1)]
+               + t.attempt(200, 2, enc="ENCOUNTER.Z"))
+        _, month, _ = self.upload(log, floors=3)
+        self.assertNotEqual(((month["runs"][0].get("records") or {}).get("largestHit") or {}).get("n"), 1000)
+        import records
+        self.assertNotEqual(((records.records({"v": 3, "log": log}, 0) or {}).get("largestHit") or {}).get("n"), 1000)
+
+    def test_a_busy_private_log_leaves_public_state_untouched_and_a_retry_publishes(self):
+        t = self.t
+        self.store = MemStore()
+        self.ingest_error = None
+        orig = self.store.put
+        busy = {"on": True}
+
+        def put(key, data, metadata, if_match):
+            if busy["on"] and "telemetry" in key:
+                raise handler.StoreConflict()
+            return orig(key, data, metadata, if_match)
+        self.store.put = put
+        body = body_of({**self.run_doc(1), "telemetry": {"v": 3, "log": t.attempt(101, 0)}})
+        with self.assertRaises(handler.IngestError) as caught:
+            self.ingest(body)
+        self.assertEqual(caught.exception.status, 503)
+        month_key = handler.month_key("mrbean", handler.month_of(self.TS))
+        self.assertIsNone(self.store.get(month_key))
+        busy["on"] = False
+        result = self.process(self.last_key)
+        self.assertEqual(result["added"], 1)
+        self.assertIn(handler.month_of(self.TS), self.store.json(handler.blob_key("mrbean"))["months"])
+        self.assertIsNotNone(self.store.get(month_key))
+
     def test_a_completed_attempt_replayed_to_a_death_without_a_marker(self):
         t = self.t
         retried = t.attempt(0, 0, hp1=50) + t.attempt(100, 1, number=2, finish=False) + self.death(150, 1)
@@ -3182,10 +3217,11 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
             with self.assertRaises(handler.IngestError):
                 self.process(auth["fields"]["key"])
         self.assertIsNone(store.get(key))
-        self.assertIsNotNone(store.get(handler.month_key("mrbean", handler.month_of(self.TS))))
-        # The month is in; the retried delivery finds nothing to change publicly and still writes the log.
+        # The private log goes first: nothing public was written, so the retry publishes normally.
+        self.assertIsNone(store.get(handler.month_key("mrbean", handler.month_of(self.TS))))
         self.process(auth["fields"]["key"])
         self.assertEqual(len(store.json(key)["log"]), len(events))
+        self.assertIsNotNone(store.get(handler.month_key("mrbean", handler.month_of(self.TS))))
 
     def test_a_partial_reupload_never_shortens_the_private_log(self):
         t = self.t

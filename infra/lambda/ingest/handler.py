@@ -923,7 +923,7 @@ def clean_event_log(obj) -> dict | None:
     Nothing about fights is dropped here. A fight the player quit and replayed (closed by a
     `restart` event, or an attempt that never ended with another fight after it) is recorded
     for private study (owner, 2026-12-07) and stays in this copy, which is never public. Every
-    public reader cuts it itself, from the same events: `derive_telemetry.drop_unfinished`,
+    public reader cuts it itself, from the same events: `derive_telemetry.attempt_marks`,
     `eligible_fights` and `public_events`.
     """
     if not isinstance(obj, dict) or obj.get("v") != 3:
@@ -2090,6 +2090,13 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                 except StoreConflict:
                     pass
 
+        # What each run's deck actually did, one small object per run, so the
+        # site only pays for it when someone opens that run. Written before any public
+        # month or summary: if the private write is busy (503), public state is untouched
+        # and the retry publishes normally instead of finding months already written.
+        for ts, telemetry in spool.telemetry():
+            _keep_telemetry(store, telemetry_key(steam_id, ts), telemetry)
+
         # One month at a time: merged into its file, written, then dropped.
         months, delta, changed, seeded = {}, empty_stats(), False, []
         tallied = {}  # month -> month_tally of the months this upload touched
@@ -2113,13 +2120,6 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
 
         if builds:
             result["builds"] = builds  # the digest flags any newer than our card data
-
-        # What each run's deck actually did, one small object per run, so the
-        # site only pays for it when someone opens that run. Written whether or not the
-        # public month changed: an upload that stopped after its month was written must
-        # still leave the private log when it is retried.
-        for ts, telemetry in spool.telemetry():
-            _keep_telemetry(store, telemetry_key(steam_id, ts), telemetry)
 
         # Before the early return below, so a copy sent again still refreshes its links.
         coop, coop_drop = spool.coop()

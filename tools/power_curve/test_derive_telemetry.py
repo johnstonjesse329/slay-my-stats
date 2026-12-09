@@ -1168,7 +1168,7 @@ class Restarts(unittest.TestCase):
                + attempt(200, 2, number=1, finish=False) + attempt(300, 3, number="two"))
         d = dt.derive({"v": 3, "log": log})
         self.assertEqual([f["attempt"] for f in d["fights"]], [3, 2, 1, 1])
-        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False, False, False])
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, True, True, False])
 
     def test_public_events_drop_abandoned_attempts_their_restart_and_renumber(self):
         log = self.two_abandoned_then_finished()
@@ -1187,16 +1187,33 @@ class Restarts(unittest.TestCase):
 
     def test_an_unmarked_unfinished_attempt_is_cut_for_the_public_only(self):
         log = attempt(0, 0, finish=False) + attempt(100, 1)
-        self.assertEqual(dt.drop_unfinished(log), attempt(100, 1))
+        self.assertEqual(dt.public_events(log), attempt(100, 1))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])  # private study keeps it
         self.assertEqual(len([e for e in log if e["k"] == "fight0"]), 2)  # the input is not changed
 
     def test_the_cut_orders_by_q_like_derive(self):
         a, b = attempt(0, 0, finish=False), attempt(100, 1)
-        self.assertEqual(dt.drop_unfinished(b + a), dt.drop_unfinished(a + b))
+        self.assertEqual(dt.public_events(b + a), dt.public_events(a + b))
 
     def test_an_unfinished_attempt_with_its_marker_is_not_cut_by_the_unfinished_rule(self):
         log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(100, 1, number=2)
-        self.assertEqual(dt.drop_unfinished(log), sorted(log, key=lambda e: e["q"]))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(d["fights"][0]["left_turn"], 1)
+
+    def test_a_cut_attempt_that_carries_the_only_marker_still_hides_the_earlier_one(self):
+        # unfinished X attempt 1 (a 1000 hit), unfinished X attempt 2 with a late marker for
+        # attempt 1, then a finished Z: classification is read off the whole log once
+        big = {**ev(50, "hit", by="P", t="E0", total=1000, ovk=0, card="STRIKE"), "q": 50}
+        log = (attempt(0, 0, enc="ENCOUNTER.X", finish=False) + [big]
+               + attempt(100, 1, enc="ENCOUNTER.X", number=2, finish=False) + [restart(150, 0, 1)]
+               + attempt(200, 2, enc="ENCOUNTER.Z"))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, True, False])
+        public = dt.public_events(log)
+        self.assertNotIn(1000, [(e.get("a") or {}).get("total") for e in public])
+        self.assertEqual([e["a"].get("enc") for e in public if e["k"] == "fight0"], ["ENCOUNTER.Z"])
 
     def test_an_unanswered_hit_of_an_abandoned_attempt_is_not_a_later_fights_killing_blow(self):
         blow = ev(20, "hit", by="E0", t="P", total=30, blk=0, unb=30, ovk=0)
@@ -1206,6 +1223,16 @@ class Restarts(unittest.TestCase):
         both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=2, finish=False) + death})["fights"][1]
         self.assertEqual((both["taken"], both["overkill"] if "overkill" in both else None),
                          (alone["taken"], alone["overkill"] if "overkill" in alone else None))
+
+    def test_an_unanswered_hit_with_no_marker_is_not_the_next_attempts_killing_blow(self):
+        # only the fight0 reset stands between the pending hit and the next attempt's death
+        blow = ev(20, "hit", by="E0", t="P", total=30, blk=0, unb=30, ovk=0)
+        stale = attempt(0, 0, finish=False) + [{**blow, "q": 40, "f": 0}]
+        death = [ev(330, "hp", c="P", d=-80, hp=0), ev(331, "die", c="P", stop=False)]
+        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=1, finish=False) + death})["fights"][0]
+        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=1, finish=False) + death})["fights"][1]
+        self.assertEqual(both["taken"], alone["taken"])
+        self.assertEqual(both.get("overkill"), alone.get("overkill"))
 
     def test_a_missing_marker_keeps_the_fight_before_the_retried_one(self):
         # a finished fight, then an unfinished attempt and its retry (attempt 2) with no marker
@@ -1219,7 +1246,8 @@ class Restarts(unittest.TestCase):
         log = attempt(0, 0, finish=False) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
         public = dt.public_events(log)
         self.assertEqual(public, attempt(100, 0))
-        self.assertEqual(dt.drop_unfinished(log), sorted(log, key=lambda e: e["q"]))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
 
     def test_an_unmarked_legacy_retry_keeps_the_index_gamma_gave_it(self):
         # no attempt field, no marker: the old cleaner cut the attempt and left the indexes alone

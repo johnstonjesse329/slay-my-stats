@@ -529,6 +529,19 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         self.assertEqual(set().union(*rows), SOLO_ROW_KEYS)
         self.assertLessEqual(set().union(*rows), ROW_KEYS)
 
+    def test_an_unmarked_unfinished_attempt_changes_no_row(self):
+        # no marker and no attempt number: a fight quit with turns played, then a different one.
+        # Only the classification keeps it from taking floor 1 (an extra matched floor beats
+        # everything in the alignment).
+        t = _events()
+        quit_early = [e for e in t.attempt(0, 0, hp1=10) if e["k"] != "fight1"]
+        full = self.log(quit_early, t.attempt(100, 1, enc="ENCOUNTER.Z", hp1=60))
+        clean = self.log(t.attempt(100, 1, enc="ENCOUNTER.Z", hp1=60))
+        tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.Z")
+        rows = measured.measured(full, tl)
+        self.assertEqual([r["floor"] for r in rows], [2])
+        self.assertEqual(rows, measured.measured(clean, tl))
+
     def test_the_same_encounter_on_two_floors_with_a_restart_on_the_second(self):
         t = _events()
         full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)],
@@ -685,7 +698,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (1, "472353dde706e8a4821552148ce3d9fcbce99349ecae2f05e50b072f7a98823b")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (1, "48ed38e6f914bb291c85582421b9ce5bb8d40b5a23a781f285029f2e7911b2ed")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

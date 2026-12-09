@@ -302,8 +302,30 @@ class ProfileRebuildGuard(unittest.TestCase):
     def test_a_failed_log_pass_saves_no_marker(self):
         self.marker({**self.inputs, "derivation": 2})
         deploy.run.side_effect = [deploy.DeployError("log pass failed"), None]
-        deploy.rebuild_held_runs("gamma")
+        with self.assertRaises(deploy.DeployError):
+            deploy.rebuild_held_runs("gamma")
         self.s3.put_object.assert_not_called()
+
+    def test_a_failed_backfill_fails_the_deploy_and_saves_no_marker(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.run.side_effect = deploy.DeployError("a run could not be read")
+        with self.assertRaises(deploy.DeployError):
+            deploy.rebuild_held_runs("gamma")
+        self.s3.put_object.assert_not_called()
+
+    def test_a_failed_backfill_stamps_no_gamma_ok_and_main_returns_non_zero(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.run.side_effect = deploy.DeployError("a run could not be read")
+        stamped = mock.Mock()
+        patches = [mock.patch.object(deploy, name) for name in (
+            "check_site_pages", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(deploy, "record_gamma_ok", stamped),                 mock.patch.object(deploy, "use_stage", return_value="gamma"),                 mock.patch.object(deploy, "use_ref", return_value="a" * 40),                 mock.patch.object(deploy, "deploy_lock"),                 mock.patch.object(sys, "argv", ["deploy.py"]):
+            self.assertEqual(deploy.main(), 1)
+        stamped.assert_not_called()
 
     def test_missing_marker_initializes_after_success(self):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")

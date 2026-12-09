@@ -211,4 +211,5 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-09, Codex Sol, restart-private round 3 at 157b85a: don't sign off. Critical: abandoned attempt leaks via a late marker in a cut attempt (#1); telemetry 503 after month write leaves the summary short on retry (#4). High: deploy reports success after a failed backfill (#5); reparse can overwrite a concurrent upload (#6, pre-existing, to followups). Medium #7, Low #8. See restart-private-r3-sol.md.
 - 2026-12-09, Opus reviewer, round 3 at 157b85a: sign off; 9/12 guards bite, 2 Medium test gaps. See restart-private-r3-opus.md.
+- 2026-12-09, Requester, restart-private round 4 (extra, owner-approved): Sol r3 #1, #4, #5 and Opus r3 Medium #1-#2 fixed (whole-log attempt classification, telemetry written before public state, failed backfill fails the deploy, guard tests; one redundant reset removed). #6 and #7 left to followups. See [restart-private-r4-fixes.md](review/restart-private-r4-fixes.md). Sign-offs still open.
 - 2026-12-09, Owner: "Ok" to one bounded extra round for Sol #1, #4, #5 plus Opus's two Medium test gaps; #6, #7 to docs/followups.md.

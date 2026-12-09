@@ -331,6 +331,10 @@ class DeployError(Exception):
     pass
 
 
+class BackfillFailed(DeployError):
+    """The log-reading backfill did not finish: unlike the other rebuilds, it fails the deploy."""
+
+
 def set_stage(stage: str) -> None:
     """Point the deploy at a stage's bucket, domain and stack."""
     global SITE_BUCKET, DOMAIN_NAME, STACK_NAME
@@ -757,14 +761,24 @@ def rebuild_held_runs(stage: str) -> None:
             # too, gets its numbers and records read again, and a run the corrected reading finds
             # nothing for loses what an older reading wrote. A run that could not be read, or a
             # month that kept losing to uploads, fails the step, so the marker below is not moved.
-            with TIMINGS.step("rebuild_measured", warn_on=carried):
-                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--bucket", bucket],
-                    stream=True)
+            # Not carried on past like the other rebuilds: until this pass has read every stored
+            # log, public numbers may still hold what an older reading published (a privacy
+            # fix), so a failure here fails the deploy: nothing is stamped Gamma OK, the marker
+            # stays, and the next deploy runs the pass again.
+            try:
+                with TIMINGS.step("rebuild_measured", warn_on=carried):
+                    run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--bucket", bucket],
+                        stream=True)
+            except carried as exc:
+                raise BackfillFailed(f"{stage} log-reading backfill did not complete ({exc}); "
+                                  "the deploy is not certified. Fix it and deploy again.") from exc
         with TIMINGS.step("rebuild_stats", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
         condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
         s3.put_object(Bucket=bucket, Key=PROFILE_REBUILD_KEY,
                       Body=json.dumps(inputs).encode(), ContentType="application/json", **condition)
+    except BackfillFailed:
+        raise
     except carried as exc:
         print(f"Warning: {stage} profile rebuild did not complete ({exc}). The next deploy will retry.",
               file=sys.stderr)
