@@ -31,7 +31,8 @@ Pushing the gamma branch does the same; pushing main always deploys production.
 `--reheader` takes `--stage` too. `DEPLOY_YES=1` skips the y/N on gamma's stack changes, so
 it can run with nobody at the terminal. Production only skips it for `DEPLOY_YES=prod`, a
 value nothing sets by accident: the prompt reads the console, so without it a push run by
-an agent or an editor just stalls there.
+an agent or an editor just stalls there. `DEPLOY_NONINTERACTIVE=1` (set by `tools/ship.py`) or `CLAUDECODE=1` (set by Claude Code) makes every y/N exit 2 at once, naming the command that answers it, instead of waiting.
+Each timed step prints `::step <name> start` and `::step <name> end <status>` lines for ship.py's watchdog.
 
 After the stack step, the ingest Function URL gets an empty POST. Any answer below 500 means the
 function started (it answers 404 there: uploads come through /auth/upload, the mod through /mod); a 5xx or no answer fails the
@@ -220,6 +221,14 @@ def fmt_duration(seconds: float) -> str:
     return f"{int(minutes)}m{rest:04.1f}s"
 
 
+def step_event(name: str, edge: str, status: str = "") -> None:
+    """Print a `::step <name> start` or `::step <name> end <status>` line, which tools/ship.py reads to
+    know which step a deploy is in. Names have no spaces in the line: they are joined with underscores."""
+    line = f"::step {name.replace(' ', '_')} {edge}" + (f" {status}" if status else "")
+    with contextlib.suppress(Exception):  # a closed stdout must not fail a deploy
+        print(line, flush=True)
+
+
 class Step:
     """What a timed step can say about itself: it warned, or it was skipped."""
 
@@ -256,6 +265,7 @@ class Timings:
         row = {"step": name, "status": "ok", "seconds": 0.0, "note": ""}
         self.rows.append(row)
         began = self._clock()
+        step_event(name, "start")
         try:
             yield Step(row)
         except BaseException:
@@ -263,6 +273,7 @@ class Timings:
             raise
         finally:
             row["seconds"] = round(self._clock() - began, 3)
+            step_event(name, "end", row["status"])
 
     def add(self, name: str, seconds: float, *, within: str, note: str = "") -> None:
         """A figure read from a tool's own output, already counted in the step `within`."""
@@ -299,6 +310,7 @@ class Timings:
 
 
 TIMINGS = Timings()
+CURRENT_COMMIT: str | None = None  # what main() is deploying, for the commands prompts name
 
 
 def report_timings(timings: Timings, stage: str, commit: str | None, source: str, path: Path) -> None:
@@ -377,11 +389,25 @@ def git(*args, cwd=None) -> str:
     ).stdout.strip()
 
 
-def ask(question: str) -> bool:
+def noninteractive() -> bool:
+    """No operator can answer: DEPLOY_NONINTERACTIVE=1 (set by tools/ship.py), or CLAUDECODE=1, which Claude
+    Code sets in every command it runs, so a Claude-launched push fails fast wherever the session started."""
+    return os.environ.get("DEPLOY_NONINTERACTIVE") == "1" or os.environ.get("CLAUDECODE") == "1"
+
+
+def ask(question: str, rerun: str = "") -> bool:
     """
     y/N from the terminal itself, since stdin belongs to git in pre-push.
     No terminal (e.g. pushing from an editor's git UI) counts as "no".
+    Under DEPLOY_NONINTERACTIVE=1 nobody can answer, so it stops at once (exit 2) and says
+    what to run instead (`rerun`) rather than waiting on a prompt nobody sees.
     """
+    if noninteractive():
+        print(f"::prompt {question}", flush=True)
+        print(f"Needs an answer: {question} Not asking (non-interactive: DEPLOY_NONINTERACTIVE=1 or CLAUDECODE=1). Rerun with: "
+              f"{rerun or 'a human at the console'}", file=sys.stderr, flush=True)
+        print(f"Needs an answer. Rerun with: {rerun or 'a human at the console'}", flush=True)
+        raise SystemExit(2)
     tty = "CONIN$" if os.name == "nt" else "/dev/tty"
     try:
         with open(tty, "r") as con:
@@ -621,6 +647,13 @@ def note_synth_time(output: str, within: str) -> None:
         TIMINGS.add("cdk synth", float(m[1]), within=within)
 
 
+def _infra_rerun() -> str:
+    """The command that answers the infra y/N for the stage being deployed."""
+    if STACK_NAME == STAGES["prod"][2]:
+        return f"tools/ship.py prod --confirm-prod {(CURRENT_COMMIT or '<sha7>')[:7]}"
+    return "tools/ship.py gamma"
+
+
 def deploy_infra() -> None:
     """Deploy the stack if it differs."""
     env = _cdk_env()
@@ -640,7 +673,7 @@ def deploy_infra() -> None:
     yes = os.environ.get("DEPLOY_YES", "")
     if (STACK_NAME == STAGES["gamma"][2] and yes) or (STACK_NAME == STAGES["prod"][2] and yes == "prod"):
         print(f"Infra: deploying these changes (DEPLOY_YES={yes}).")
-    elif not ask("Deploy these infra changes?"):
+    elif not ask("Deploy these infra changes?", _infra_rerun()):
         raise DeployError("infra deploy declined")
     with TIMINGS.step("cdk deploy"):
         out = run(["cdk", "deploy", STACK_NAME, "--require-approval", "never"], cwd=SRC / "infra", env=env,
@@ -1054,7 +1087,7 @@ def deploy_feedback_table() -> None:
     else:
         if os.environ.get("DEPLOY_YES") == "feedback":
             print("Feedback table: deploying these changes (DEPLOY_YES=feedback).")
-        elif not ask("Deploy these feedback table changes?"):
+        elif not ask("Deploy these feedback table changes?", "owner step, not for agents: DEPLOY_YES=feedback python tools/deploy.py --feedback-table"):
             raise DeployError("feedback table deploy declined")
         run(["cdk", "deploy", FEEDBACK_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
     if git("status", "--porcelain", "--", FEEDBACK_STACK_FILE):
@@ -1076,7 +1109,7 @@ def deploy_edge_alarms() -> None:
         return
     if os.environ.get("DEPLOY_YES") == "edge":
         print("Edge alarms: deploying these changes (DEPLOY_YES=edge).")
-    elif not ask("Deploy these edge alarm changes?"):
+    elif not ask("Deploy these edge alarm changes?", "owner step, not for agents: DEPLOY_YES=edge python tools/deploy.py --edge-alarms"):
         raise DeployError("edge alarms deploy declined")
     run(["cdk", "deploy", EDGE_ALARMS_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
     print("Edge alarms: deployed. A first deploy emails a subscription link; confirm it.")
@@ -1184,7 +1217,7 @@ def check_site_pages() -> None:
 
 
 def main() -> int:
-    global SRC, LOCAL, TIMINGS
+    global SRC, LOCAL, TIMINGS, CURRENT_COMMIT
     TIMINGS = Timings()
     # The cdk diff echoed below has ✨ and └─; a cp1252 console can't print them.
     sys.stdout.reconfigure(errors="replace")
@@ -1228,6 +1261,7 @@ def main() -> int:
                 source = "dirty working tree"
             else:
                 commit = git("rev-parse", "HEAD")
+        CURRENT_COMMIT = commit
         with deploy_lock(f"{stage} deploy", commit):
             timings_commit = commit or git("rev-parse", "HEAD")
             try:

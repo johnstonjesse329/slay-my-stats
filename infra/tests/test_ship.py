@@ -1,0 +1,800 @@
+"""tools/ship.py (plan, pin, push, watch), the non-interactive prompt contract in tools/deploy.py, and the
+Claude push guard (tools/claude_push_guard.py). Touches no AWS: git runs on throwaway repos, and the deploy
+is a fake child process.
+
+    infra\\.venv\\Scripts\\python.exe -m unittest infra.tests.test_ship
+"""
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO / "tools")]
+
+import claude_push_guard as guard  # noqa: E402
+import deploy  # noqa: E402
+import ship  # noqa: E402
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def git(cwd, *args):
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env={**os.environ, **GIT_ENV})
+    assert p.returncode == 0, f"git {args}: {p.stderr}"
+    return p.stdout.strip()
+
+
+def commit(cwd, name, msg=None):
+    Path(cwd, name).write_text(name)
+    git(cwd, "add", name)
+    git(cwd, "commit", "-m", msg or f"add {name}")
+    return git(cwd, "rev-parse", "HEAD")
+
+
+class Repos:
+    """A bare origin, a work clone (main = gamma = A), and a second clone for moving the remote."""
+
+    def __init__(self, root: Path):
+        self.origin = root / "slay-my-stats-origin.git"
+        self.work = root / "work"
+        self.other = root / "other"
+        git(root, "init", "--bare", "-b", "main", str(self.origin))
+        git(root, "clone", str(self.origin), str(self.work))
+        git(self.work, "checkout", "-b", "main")
+        self.a = commit(self.work, "a")
+        git(self.work, "push", "origin", "main")
+        git(self.work, "branch", "gamma")
+        git(self.work, "push", "origin", "gamma")
+        git(root, "clone", str(self.origin), str(self.other))
+
+    def gamma_ahead(self, with_merge=True):
+        """Put gamma one merge ahead of main, on the remote; the work clone ends up on gamma."""
+        git(self.work, "checkout", "-b", "feat")
+        commit(self.work, "f")
+        git(self.work, "checkout", "gamma")
+        git(self.work, "merge", "--no-ff", "feat", "-m", "Merge feat into gamma")
+        git(self.work, "push", "origin", "gamma")
+        return git(self.work, "rev-parse", "HEAD")
+
+    def marker(self, sha):
+        (Path(git(self.work, "rev-parse", "--absolute-git-dir")) / ship.GAMMA_OK_FILE).write_text(sha)
+
+    def remote(self, branch):
+        return git(self.origin, "rev-parse", branch)
+
+    def move_remote(self, branch, name):
+        git(self.other, "fetch", "origin")
+        git(self.other, "checkout", "-B", branch, f"origin/{branch}")
+        sha = commit(self.other, name)
+        git(self.other, "push", "origin", branch)
+        return sha
+
+
+def py(code):
+    return [sys.executable, "-u", "-c", code]
+
+
+SLOW_STEP = ("import sys,time\n"
+             "print('::step slow start',flush=True)\n"
+             "time.sleep({sleep})\n"
+             "print('::step slow end ok',flush=True)\n"
+             "sys.exit({rc})\n")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        p = mock.patch.dict(os.environ, GIT_ENV)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def repos(self):
+        return Repos(self.root)
+
+
+class PromptContract(Base):
+    def test_ask_exits_2_with_the_command_when_noninteractive(self):
+        with mock.patch.dict(os.environ, {"DEPLOY_NONINTERACTIVE": "1"}), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err, mock.patch("sys.stdout", new=io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                deploy.ask("Deploy these infra changes?", "tools/ship.py prod --confirm-prod abc1234")
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("tools/ship.py prod --confirm-prod abc1234", err.getvalue())
+
+    def test_claudecode_alone_makes_a_prompt_exit_2(self):
+        """Claude Code sets CLAUDECODE=1 in every command it runs, wherever the session started."""
+        env = {k: v for k, v in os.environ.items() if k != "DEPLOY_NONINTERACTIVE"}
+        env["CLAUDECODE"] = "1"
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.stderr", new=io.StringIO()), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            self.assertTrue(deploy.noninteractive())
+            with self.assertRaises(SystemExit) as cm:
+                deploy.ask("Q?", "RERUN")
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_neither_variable_means_a_human(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("DEPLOY_NONINTERACTIVE", "CLAUDECODE")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertFalse(deploy.noninteractive())
+
+    def test_exit_2_under_git_hook_stdin_and_redirected_output(self):
+        """pre-push owns stdin (ref lines) and its output is piped: no console is ever opened."""
+        code = f"import sys; sys.path.insert(0, r'{REPO / 'tools'}'); import deploy; deploy.ask('Q?', 'RERUN THIS')"
+        p = subprocess.run([sys.executable, "-c", code], input="refs/heads/gamma abc refs/heads/gamma def\n",
+                           capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "DEPLOY_NONINTERACTIVE": "1"})
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("RERUN THIS", p.stdout + p.stderr)
+
+    def test_infra_prompt_names_the_prod_command(self):
+        diff = mock.Mock(stdout="Stack changes\n")
+        with mock.patch.dict(os.environ, {"DEPLOY_NONINTERACTIVE": "1", "DEPLOY_YES": "1"}), \
+                mock.patch.object(deploy, "STACK_NAME", deploy.STAGES["prod"][2]), \
+                mock.patch.object(deploy, "CURRENT_COMMIT", "abcdef1234567"), \
+                mock.patch.object(deploy, "_cdk_env", return_value={}), mock.patch.object(deploy, "run", return_value=diff), \
+                mock.patch("sys.stderr", new=io.StringIO()) as err, mock.patch("sys.stdout", new=io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                deploy.deploy_infra()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("tools/ship.py prod --confirm-prod abcdef1", err.getvalue())
+
+    def test_feedback_and_edge_prompts_name_their_commands(self):
+        for fn, want in ((deploy.deploy_feedback_table, "owner step, not for agents: DEPLOY_YES=feedback"), (deploy.deploy_edge_alarms, "owner step, not for agents: DEPLOY_YES=edge")):
+            with mock.patch.dict(os.environ, {"DEPLOY_NONINTERACTIVE": "1"}), mock.patch.object(deploy, "_cdk_env", return_value={}), \
+                    mock.patch.object(deploy, "run", return_value=mock.Mock(stdout="changes")), \
+                    mock.patch("sys.stderr", new=io.StringIO()) as err, mock.patch("sys.stdout", new=io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    fn()
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn(want, err.getvalue())
+
+    def test_a_preset_answer_still_skips_the_prompt(self):
+        with mock.patch.dict(os.environ, {"DEPLOY_NONINTERACTIVE": "1", "DEPLOY_YES": "1"}), \
+                mock.patch.object(deploy, "STACK_NAME", deploy.STAGES["gamma"][2]), mock.patch.object(deploy, "_cdk_env", return_value={}), \
+                mock.patch.object(deploy, "run", return_value=mock.Mock(stdout="changes")), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            deploy.deploy_infra()  # reaches the cdk deploy run() without asking
+
+    def test_interactive_behaviour_is_unchanged(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("DEPLOY_NONINTERACTIVE", "CLAUDECODE")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.stdout", new=io.StringIO()):
+            with mock.patch("builtins.open", mock.mock_open(read_data="y\n")) as o:
+                self.assertTrue(deploy.ask("Q?", "hint"))
+            self.assertIn(o.call_args[0][0], ("CONIN$", "/dev/tty"))
+            with mock.patch("builtins.open", mock.mock_open(read_data="n\n")):
+                self.assertFalse(deploy.ask("Q?"))
+            with mock.patch("builtins.open", side_effect=OSError):
+                self.assertFalse(deploy.ask("Q?"))
+
+
+class StepLines(unittest.TestCase):
+    def test_timings_print_step_start_and_end(self):
+        t = deploy.Timings()
+        with mock.patch("sys.stdout", new=io.StringIO()) as out:
+            with t.step("page check"):
+                pass
+            with t.step("cdk deploy") as st:
+                st.skip("no changes")
+            with self.assertRaises(ValueError):
+                with t.step("site smoke"):
+                    raise ValueError("x")
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines, ["::step page_check start", "::step page_check end ok",
+                                 "::step cdk_deploy start", "::step cdk_deploy end skipped",
+                                 "::step site_smoke start", "::step site_smoke end failed"])
+
+
+class Plan(Base):
+    def test_prod_fast_forwards_to_gamma_and_lists_the_merges(self):
+        r = self.repos()
+        tip = r.gamma_ahead()
+        r.marker(tip)
+        plan = ship.make_plan("prod", ship.Git(r.work))
+        self.assertEqual(plan.target, tip)
+        self.assertEqual(plan.tip, r.a)
+        self.assertEqual(plan.branch, "main")
+        self.assertEqual(len(plan.target), 40)
+        self.assertEqual(plan.merges and plan.merges[0].split(" ", 1)[1], "Merge feat into gamma")
+        self.assertEqual(plan.command(), ["git", "push", "origin", f"{tip}:refs/heads/main", f"--force-with-lease=main:{r.a}"])
+
+    def test_prod_refuses_when_main_is_ahead(self):
+        r = self.repos()
+        r.gamma_ahead()
+        r.move_remote("main", "hotfix")
+        with self.assertRaises(ship.ShipError) as cm:
+            ship.make_plan("prod", ship.Git(r.work), {"DEPLOY_SKIP_GAMMA": "1"})
+        self.assertIn("main has commits", str(cm.exception))
+        self.assertIn("hotfix", str(cm.exception))
+
+    def test_prod_refuses_when_gamma_has_not_passed_the_pinned_commit(self):
+        r = self.repos()
+        r.gamma_ahead()
+        r.marker(r.a)
+        with self.assertRaises(ship.ShipError) as cm:
+            ship.make_plan("prod", ship.Git(r.work), {})
+        self.assertIn("tools/ship.py gamma", str(cm.exception))
+        # the hotfix override is a human's env var
+        ship.make_plan("prod", ship.Git(r.work), {"DEPLOY_SKIP_GAMMA": "1"})
+
+    def test_plan_fetches_so_a_stale_origin_gamma_is_not_pinned(self):
+        r = self.repos()
+        newer = r.move_remote("gamma", "late")
+        plan = ship.make_plan("gamma", ship.Git(r.work))  # work's origin/gamma was stale; HEAD is behind the tip
+        self.assertEqual(plan.tip, newer)
+        self.assertTrue(plan.rewrites)  # HEAD (A) does not contain the newer tip: flagged, not silent
+
+    def test_nothing_to_push_is_refused(self):
+        r = self.repos()
+        with self.assertRaises(ship.ShipError):
+            ship.make_plan("gamma", ship.Git(r.work))
+
+    def test_gamma_ships_head(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        head = commit(r.work, "g1")
+        plan = ship.make_plan("gamma", ship.Git(r.work))
+        self.assertEqual((plan.target, plan.tip, plan.rewrites), (head, r.a, False))
+
+
+class Redeploy(Base):
+    def test_redeploy_allows_target_equal_to_tip_and_pushes_nothing(self):
+        r = self.repos()
+        plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a)
+        self.assertTrue(plan.redeploy)
+        self.assertEqual(plan.target, plan.tip)
+        cmd = plan.command()
+        self.assertNotIn("push", cmd)
+        self.assertEqual(cmd[1:], [str(ship.REPO / "tools" / "deploy.py"), "--stage", "gamma", "--ref", r.a])
+        self.assertIn("REDEPLOY (no push)", plan.text())
+
+    def test_redeploy_of_a_commit_not_on_the_branch_is_refused(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        stray = commit(r.work, "stray")  # local only
+        with self.assertRaises(ship.ShipError):
+            ship.make_plan("gamma", ship.Git(r.work), redeploy=stray)
+
+    def test_prod_redeploy_needs_confirm_and_the_gamma_pass(self):
+        r = self.repos()
+        out = io.StringIO()
+        rc = ship.run_ship("prod", None, redeploy=r.a, repo=r.work, data_dir=self.root / "d", out=out, env={**os.environ})
+        self.assertEqual(rc, 1)  # gamma never passed it: refused before anything
+        r.marker(r.a)
+        ran = []
+        rc = ship.run_ship("prod", None, redeploy=r.a, repo=r.work, data_dir=self.root / "d", out=out, env={**os.environ},
+                           build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual((rc, ran), (2, []))
+        rc = ship.run_ship("prod", r.a[:7], redeploy=r.a, repo=r.work, data_dir=self.root / "d", out=out, heartbeat=60,
+                           env={**os.environ}, build_cmd=lambda p: ran.append(p) or py("print('YES='+__import__('os').environ['DEPLOY_YES'])"))
+        self.assertEqual((rc, len(ran)), (0, 1))
+        self.assertIn("YES=prod", out.getvalue())
+        self.assertEqual(r.remote("main"), r.a)  # nothing pushed
+
+    def test_the_recovery_command_in_the_report_really_plans(self):
+        """The command the push-rejected report prints must be accepted by ship.py itself."""
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        seen = {}
+
+        def deployed_then_rejected(plan):
+            seen["moved"] = r.move_remote("gamma", "sneaky")
+            return py(f"print('Deployed {plan.sha7}.');import sys;sys.exit(1)")
+        out = io.StringIO()
+        ship.run_ship("gamma", None, repo=r.work, data_dir=self.root / "d", out=out, heartbeat=60, env={**os.environ},
+                      build_cmd=deployed_then_rejected)
+        text = out.getvalue()
+        line = [x.strip() for x in text.splitlines() if "--redeploy" in x][0]
+        self.assertEqual(line, f"python tools/ship.py gamma --redeploy {seen['moved']}")
+        plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=line.split("--redeploy ")[1])
+        self.assertEqual(plan.target, seen["moved"])
+
+    def test_the_redeploy_command_quotes_paths_with_spaces(self):
+        r = self.repos()
+        text = ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a).text()
+        line = [x for x in text.splitlines() if x.strip().startswith("command")][0]
+        self.assertEqual(subprocess.list2cmdline(ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a).command()),
+                         line.split("command      ", 1)[1])
+        with mock.patch.object(ship, "REPO", Path("E:/a b/repo")), mock.patch.object(ship, "venv_python", return_value="E:/a b/py.exe"):
+            cmd = subprocess.list2cmdline(ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a).command())
+        self.assertIn('"E:/a b/py.exe"', cmd)
+        self.assertIn("deploy.py\"", cmd)
+
+    def test_the_plan_text_has_no_doubled_push(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        text = ship.make_plan("gamma", ship.Git(r.work)).text()
+        self.assertNotIn("push push", text)
+        self.assertIn("command      git push origin", text)
+
+
+class Rollback(Base):
+    def test_redeploy_of_an_older_commit_needs_rollback(self):
+        r = self.repos()
+        tip = r.gamma_ahead()
+        with self.assertRaises(ship.ShipError) as cm:
+            ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a)
+        self.assertIn(f"ROLLBACK: --redeploy {r.a[:7]} would serve {r.a[:7]} while gamma is at {tip[:7]}", str(cm.exception))
+        plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a, rollback=True)
+        self.assertTrue(plan.rollback)
+        self.assertIn(f"ROLLBACK: serving {r.a[:7]} while gamma is at {tip[:7]}", plan.text())
+        # the branch tip itself is a plain redeploy, not a rollback
+        self.assertFalse(ship.make_plan("gamma", ship.Git(r.work), redeploy=tip).rollback)
+
+    def test_cli_flag_reaches_run_ship(self):
+        r = self.repos()
+        tip = r.gamma_ahead()
+        out = io.StringIO()
+        self.assertEqual(ship.run_ship("gamma", None, redeploy=r.a, repo=r.work, dry_run=True, out=out, env={**os.environ}), 1)
+        self.assertIn("ROLLBACK", out.getvalue())
+        self.assertEqual(ship.run_ship("gamma", None, redeploy=r.a, rollback=True, repo=r.work, dry_run=True, out=io.StringIO(),
+                                       env={**os.environ}), 0)
+
+
+class InstallGuard(Base):
+    def test_installs_and_merges_into_existing_settings(self):
+        home, parent = self.root / "home", self.root / "parent" / ".claude"
+        parent.mkdir(parents=True)
+        (parent / "settings.json").write_text(json.dumps({
+            "model": "x", "env": {"A": "1"},
+            "hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "other"}]}],
+                      "Stop": [{"hooks": []}]}}), encoding="utf-8")
+        msg = ship.install_guard(home=home, settings_dir=parent)
+        self.assertIn("installed", msg)
+        copy = home / ".claude" / "hooks" / "claude_push_guard.py"
+        self.assertEqual(copy.read_bytes(), (REPO / "tools" / "claude_push_guard.py").read_bytes())
+        s = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual((s["model"], s["env"]), ("x", {"A": "1", "DEPLOY_NONINTERACTIVE": "1"}))
+        self.assertIn("Stop", s["hooks"])
+        cmds = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertEqual(cmds[0], "other")
+        self.assertEqual(len(cmds), 2)
+        self.assertNotIn("%USERPROFILE%", cmds[1])
+        self.assertIn(str(home).replace("\\", "/") + "/.claude/hooks/claude_push_guard.py", cmds[1])
+        ship.install_guard(home=home, settings_dir=parent)  # again: updated in place, not duplicated
+        s2 = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(len([h for e in s2["hooks"]["PreToolUse"] for h in e["hooks"]]), 2)
+
+    def test_updating_an_entry_also_sets_the_template_matcher(self):
+        home, parent = self.root / "h5", self.root / "p5" / ".claude"
+        parent.mkdir(parents=True)
+        (parent / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python "old/claude_push_guard.py"'}]}]}}), encoding="utf-8")
+        ship.install_guard(home=home, settings_dir=parent)
+        s = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(s["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(s["hooks"]["PreToolUse"][0]["matcher"], "Bash|PowerShell")
+
+    def test_guard_copy_status_ok_stale_missing(self):
+        home = self.root / "h6"
+        self.assertEqual(ship.guard_status(home), "missing")
+        out = io.StringIO()
+        self.assertTrue(ship.check_guard(out, home))
+        self.assertIn("warning", out.getvalue())
+        self.assertEqual(len(out.getvalue().strip().splitlines()), 1)
+        ship.install_guard(home=home, settings_dir=self.root / "p6")
+        self.assertEqual(ship.guard_status(home), "ok")
+        self.assertTrue(ship.check_guard(io.StringIO(), home))
+        copy = home / ".claude" / "hooks" / "claude_push_guard.py"
+        copy.write_text(copy.read_text(encoding="utf-8") + "# old" + chr(10), encoding="utf-8")
+        self.assertEqual(ship.guard_status(home), "stale")
+        out = io.StringIO()
+        self.assertFalse(ship.check_guard(out, home))
+        self.assertIn("run: python tools/ship.py --install-guard", out.getvalue())
+
+    def test_main_fails_loudly_on_a_stale_guard_and_not_on_install(self):
+        out = io.StringIO()
+        with mock.patch.object(ship, "guard_status", return_value="stale"), mock.patch("sys.stdout", new=out):
+            self.assertEqual(ship.main(["gamma", "--dry-run"]), 1)
+        self.assertIn("--install-guard", out.getvalue())
+
+    def test_installs_fresh_when_no_settings_exist(self):
+        home, parent = self.root / "h2", self.root / "p2" / ".claude"
+        ship.install_guard(home=home, settings_dir=parent)
+        s = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(s["env"]["DEPLOY_NONINTERACTIVE"], "1")
+        self.assertEqual(len(s["hooks"]["PreToolUse"]), 1)
+
+    def test_the_installed_hook_command_runs_the_copy(self):
+        home, parent = self.root / "h3", self.root / "p3" / ".claude"
+        ship.install_guard(home=home, settings_dir=parent)
+        copy = home / ".claude" / "hooks" / "claude_push_guard.py"
+        p = subprocess.run([sys.executable, str(copy)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}}),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0)
+
+
+class Confirm(Base):
+    def run_ship(self, r, stage, confirm=None, **kw):
+        out = io.StringIO()
+        rc = ship.run_ship(stage, confirm, repo=r.work, data_dir=self.root / "data", out=out, heartbeat=60,
+                           env={**os.environ, "SHIP_TEST": "1"}, **kw)
+        return rc, out.getvalue()
+
+    def ready_prod(self):
+        r = self.repos()
+        r.marker(r.gamma_ahead())
+        return r
+
+    def test_prod_without_confirm_prints_the_plan_and_exits_2(self):
+        r = self.ready_prod()
+        ran = []
+        rc, out = self.run_ship(r, "prod", build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual(rc, 2)
+        self.assertEqual(ran, [])
+        self.assertIn("--confirm-prod " + r.remote("gamma")[:7], out)
+
+    def test_a_wrong_confirm_sha_is_refused_and_pushes_nothing(self):
+        r = self.ready_prod()
+        ran = []
+        rc, out = self.run_ship(r, "prod", "deadbee", build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(ran, [])
+        self.assertEqual(r.remote("main"), r.a)
+        self.assertIn("does not match", out)
+
+    def test_the_right_confirm_ships_with_the_flags_the_tool_sets(self):
+        r = self.ready_prod()
+        env_dump = py("import os;print('YES='+os.environ['DEPLOY_YES'],'NI='+os.environ['DEPLOY_NONINTERACTIVE'],'SO='+os.environ['SHIP_ORCHESTRATED'])")
+        with mock.patch.dict(os.environ, {"DEPLOY_YES": "stale"}):
+            rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], build_cmd=lambda p: env_dump)
+        self.assertEqual(rc, 0)
+        self.assertIn("YES=prod NI=1 SO=1", out)
+
+    def test_gamma_sets_deploy_yes_1_and_logs_in_full(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("import os;print('YES='+os.environ['DEPLOY_YES'])"))
+        self.assertEqual(rc, 0)
+        logs = list((self.root / "data" / "deploy-logs").glob("gamma-*.log"))
+        self.assertEqual(len(logs), 1)
+        self.assertRegex(logs[0].name, r"^gamma-[0-9a-f]{7}-\d{8}-\d{6}\.log$")
+        self.assertIn("YES=1", logs[0].read_text())
+
+    def test_real_pushes_land_the_pinned_shas(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        head = commit(r.work, "g1")
+        self.assertEqual(self.run_ship(r, "gamma")[0], 0)
+        self.assertEqual(r.remote("gamma"), head)
+        r.marker(head)
+        rc, _ = self.run_ship(r, "prod", head[:7])
+        self.assertEqual(rc, 0)
+        self.assertEqual(r.remote("main"), head)
+
+    def test_the_lease_rejects_a_push_when_the_remote_moved_after_planning(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+
+        def moved(plan):
+            r.move_remote("gamma", "sneaky")
+            return plan.command()
+        rc, out = self.run_ship(r, "gamma", build_cmd=moved)
+        self.assertNotEqual(rc, 0)
+        self.assertNotEqual(r.remote("gamma"), git(r.work, "rev-parse", "HEAD"))
+
+    def test_push_rejected_after_a_successful_deploy_reports_both_states(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        head = commit(r.work, "g1")
+
+        def deployed_then_rejected(plan):
+            moved = r.move_remote("gamma", "sneaky")
+            self.moved = moved
+            return py(f"print('Deployed {plan.sha7}.');import sys;sys.exit(1)")
+        rc, out = self.run_ship(r, "gamma", build_cmd=deployed_then_rejected)
+        self.assertEqual(rc, 1)  # the child's code
+        self.assertIn("PUSH REJECTED AFTER A SUCCESSFUL DEPLOY", out)
+        self.assertIn(head, out)
+        self.assertIn(self.moved, out)
+        self.assertIn("python tools/ship.py gamma --redeploy " + self.moved, out)
+
+    def test_a_plain_failure_is_not_reported_as_a_rejected_push(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("import sys;print('Deploy failed: x');sys.exit(1)"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("PUSH REJECTED", out)
+
+
+class Watchdog(Base):
+    def go(self, code, budget, heartbeat=0.3):
+        out = io.StringIO()
+        log, alert = self.root / "d" / "x.log", self.root / "d" / "ALERT"
+        res = ship.supervise(py(code), dict(os.environ), self.root, log, alert, budget, stage="gamma",
+                             heartbeat=heartbeat, out=out)
+        return res, out.getvalue(), log, alert
+
+    def test_a_stall_alerts_but_the_deploy_finishes_successfully(self):
+        res, out, log, alert = self.go(SLOW_STEP.format(sleep=1.5, rc=0), lambda n: 0.4)
+        self.assertEqual(res.rc, 0)
+        self.assertEqual([a[0] for a in res.alerts], ["slow"])
+        self.assertIn("STALLED: step 'slow'", out)
+        self.assertIn("STALLED", log.read_text())
+        self.assertTrue(alert.exists())
+        self.assertEqual(len(alert.read_text().strip().splitlines()), 1)
+        self.assertIn("step=slow", alert.read_text())
+        self.assertIn("::step slow end ok", out)  # still attached to the end
+
+    def test_a_stall_then_failure_returns_the_childs_failure(self):
+        res, out, log, alert = self.go(SLOW_STEP.format(sleep=1.0, rc=3), lambda n: 0.3)
+        self.assertEqual(res.rc, 3)
+        self.assertEqual(len(res.alerts), 1)
+        self.assertTrue(alert.exists())
+
+    def test_the_alert_fires_once_per_step(self):
+        res, out, *_ = self.go(SLOW_STEP.format(sleep=1.2, rc=0), lambda n: 0.2)
+        self.assertEqual(out.count("STALLED"), 1)
+
+    def test_the_heartbeat_names_the_step_and_elapsed_time(self):
+        res, out, log, alert = self.go(SLOW_STEP.format(sleep=1.2, rc=0), lambda n: 99)
+        self.assertRegex(out, r"ship: still in slow, \d+s")
+        self.assertNotIn("still in", log.read_text())  # heartbeats are console-only
+        self.assertFalse(alert.exists())
+
+    def test_a_quiet_step_within_budget_never_alerts(self):
+        res, out, log, alert = self.go(SLOW_STEP.format(sleep=1.0, rc=0), lambda n: 300)
+        self.assertEqual((res.rc, res.alerts), (0, []))
+        self.assertNotIn("STALLED", out)
+        self.assertFalse(alert.exists())
+
+    def test_silence_between_steps_never_alerts(self):
+        res, out, *_ = self.go("import time;print('hello',flush=True);time.sleep(0.8)", lambda n: 0.1)
+        self.assertEqual(res.alerts, [])
+
+    def test_full_output_reaches_the_log(self):
+        res, out, log, _ = self.go("for i in range(500): print('line', i)", lambda n: 300)
+        self.assertEqual(len(log.read_text().splitlines()), 500)
+
+    def timings(self, rows):
+        p = self.root / "t.jsonl"
+        p.write_text("\n".join(json.dumps({"stage": s, "steps": [{"step": "cdk deploy", "status": st, "seconds": sec}]})
+                               for s, st, sec in rows), encoding="utf-8")
+        return p
+
+    def test_budget_is_2x_p90_with_a_floor_and_300_s_when_sparse(self):
+        self.assertEqual(ship.step_budgets(self.root / "none.jsonl", "gamma")("cdk_deploy"), 300)
+        two = self.timings([("gamma", "ok", 500)] * 2)
+        self.assertEqual(ship.step_budgets(two, "gamma")("cdk_deploy"), 300)
+        three = self.timings([("gamma", "ok", 100)] * 3)
+        self.assertEqual(ship.step_budgets(three, "gamma")("cdk_deploy"), 200)
+        fast = self.timings([("gamma", "ok", 10)] * 3)
+        self.assertEqual(ship.step_budgets(fast, "gamma")("cdk_deploy"), 120)
+        ten = self.timings([("gamma", "ok", s) for s in (10, 20, 30, 40, 50, 60, 70, 80, 90, 400)])
+        self.assertEqual(ship.step_budgets(ten, "gamma")("cdk_deploy"), 180)  # p90 = 90
+
+    def test_budget_counts_only_successful_runs_on_the_same_stage(self):
+        mixed = self.timings([("gamma", "ok", 100)] * 2 + [("prod", "ok", 100)] * 5 + [("gamma", "failed", 100)] * 5)
+        self.assertEqual(ship.step_budgets(mixed, "gamma")("cdk_deploy"), 300)
+
+
+class Guard(Base):
+    def setUp(self):
+        super().setUp()
+        self.r = Repos(self.root)
+        self.cwd = str(self.r.work)
+        git(self.r.work, "checkout", "gamma")
+
+    def blocked(self, cmd, cwd=None):
+        return guard.check(cmd, cwd or self.cwd) is not None
+
+    def test_blocks_raw_pushes_to_gamma_and_main(self):
+        for cmd in ("git push origin gamma", "git push origin main", "git push origin HEAD:gamma",
+                    "git push origin abc123:refs/heads/main --force-with-lease=main:def", "git push -f origin +gamma",
+                    "git push --all", "cd . && git push origin main:main", "git push origin feature gamma",
+                    "git push origin +refs/heads/x:refs/heads/gamma", "git push origin @:gamma", 'git push origin "HEAD:gamma"',
+                    "git -c k=v push origin main", "git push --repo=origin origin gamma", "git push --repo=origin HEAD:main",
+                    "git push --repo origin HEAD:main", "git push origin :gamma",
+                    'git push origin "$(git rev-parse HEAD)":gamma', "git push origin $(git rev-parse HEAD):main",
+                    "git push origin `git rev-parse HEAD`:gamma", 'git push origin "$(git rev-parse HEAD):refs/heads/main"',
+                    "& git push origin main", "DEPLOY_YES=prod git push origin main", "sudo git push origin gamma"):
+            self.assertTrue(self.blocked(cmd), cmd)
+
+    def test_blocks_pushes_inside_shell_wrappers(self):
+        for cmd in ('pwsh -c "git push origin main"', 'pwsh -Command git push origin main', 'powershell -NoProfile -Command "git push origin gamma"',
+                    'bash -c "git push origin main"', "sh -c 'git push origin gamma'", 'cmd /c git push origin main',
+                    'pwsh -NoProfile -c "cd . ; git push origin main"', "bash -c \"bash -c 'git push origin main'\"",
+                    'pwsh -c "python tools/deploy.py --stage prod"'):
+            self.assertTrue(self.blocked(cmd), cmd)
+
+    def test_blocks_direct_deploys(self):
+        for cmd in ("python tools/deploy.py --stage gamma", r"infra\.venv\Scripts\python.exe tools\deploy.py --ref origin/gamma",
+                    "DEPLOY_YES=1 python tools/deploy.py", "python tools/deploy.py --feedback-table",
+                    "python -m tools.deploy --stage prod", "python -m deploy --stage gamma",
+                    "DEPLOY_YES=edge python tools/deploy.py --edge-alarms"):
+            self.assertTrue(self.blocked(cmd), cmd)
+
+    def test_allows_ship_and_ordinary_git(self):
+        for cmd in ("python tools/ship.py gamma", "python tools/ship.py prod --confirm-prod abc1234",
+                    r"infra\.venv\Scripts\python.exe tools\ship.py prod --dry-run", "git push origin my-feature",
+                    "git push -u origin feat/x", "git status", "git commit -m 'git push origin gamma'",
+                    "python tools/deploy.py --lock-status", "git fetch origin gamma", "git log origin/gamma",
+                    "git push origin feat --push-option gamma", "git push -o gamma origin feat", "git push --push-option=main origin feat",
+                    "python tools/ship.py gamma --redeploy abc1234", "git push origin feature-branch"):
+            self.assertFalse(self.blocked(cmd), cmd)
+
+    def test_a_bare_push_resolves_through_push_then_upstream(self):
+        r = self.r
+        git(r.work, "checkout", "gamma")
+        self.assertTrue(self.blocked("git push"))          # branch gamma, upstream origin/gamma
+        self.assertTrue(self.blocked("git push origin HEAD"))
+        git(r.work, "checkout", "-b", "feat2")
+        self.assertFalse(self.blocked("git push"))
+        self.assertFalse(self.blocked("git push origin HEAD"))
+        git(r.work, "branch", "--set-upstream-to=origin/gamma", "feat2")   # feat2 tracks gamma
+        git(r.work, "config", "push.default", "upstream")
+        self.assertTrue(self.blocked("git push"))
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "remote.origin.pushurl", str(r.origin))
+        git(r.work, "config", "branch.feat2.pushRemote", "origin")
+        git(r.work, "config", "--unset", "push.default")
+        git(r.work, "config", "push.default", "current")
+        git(r.work, "branch", "--unset-upstream", "feat2")
+        self.assertFalse(self.blocked("git push"))
+
+    def test_dash_C_and_cd_pick_the_target_repo(self):
+        r = self.r
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        git(r.work, "checkout", "gamma")
+        # session cwd is somewhere harmless; the command points at the repo on gamma
+        self.assertTrue(self.blocked(f'git -C "{r.work}" push', str(elsewhere)))
+        self.assertTrue(self.blocked(f'git -C "{r.work}" push origin gamma', str(elsewhere)))
+        self.assertTrue(self.blocked(f'cd "{r.work}" && git push', str(elsewhere)))
+        self.assertTrue(self.blocked(f'cd "{r.work}"; git push origin main', str(elsewhere)))
+        self.assertTrue(self.blocked(f'Set-Location "{r.work}"; git push', str(elsewhere)))
+        # the caller's cwd is on gamma but the command targets a different branch's checkout
+        git(r.work, "worktree", "add", "-b", "wt-feat", str(self.root / "wt"), "gamma")
+        self.assertFalse(self.blocked(f'git -C "{self.root / "wt"}" push origin HEAD', self.cwd))
+        self.assertFalse(self.blocked(f'cd "{self.root / "wt"}" && git push origin HEAD', self.cwd))
+        # relative -C
+        self.assertTrue(self.blocked("git -C work push origin gamma", str(self.root)))
+
+    def test_only_slay_my_stats_repos_are_guarded(self):
+        other = self.root / "other-project"
+        other.mkdir()
+        git(other, "init", "-b", "main")
+        git(other, "remote", "add", "origin", "https://github.com/someone/else.git")
+        self.assertFalse(self.blocked("git push origin main", str(other)))
+        self.assertFalse(self.blocked("git push origin gamma", str(other)))
+        self.assertFalse(self.blocked("git push", str(other)))
+        self.assertFalse(self.blocked("git push origin main", str(self.root)))  # not a repo at all
+        git(other, "remote", "set-url", "origin", "https://example.invalid/me/slay-my-stats.git")
+        self.assertTrue(self.blocked("git push origin main", str(other)))
+        self.assertTrue(self.blocked("git push https://example.invalid/me/slay-my-stats.git HEAD:main", str(self.root)))
+        # a deploy run is caught by its path, from any cwd
+        self.assertTrue(self.blocked("python tools/deploy.py --stage prod", str(self.root)))
+
+    def test_implicit_destination_follows_remote_push_config(self):
+        r = self.r
+        git(r.work, "checkout", "-b", "feat3")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "remote.origin.push", "HEAD:main")
+        self.assertTrue(self.blocked("git push"))
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "remote.origin.push", "HEAD:feat3")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "--add", "remote.origin.push", "HEAD:gamma")
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "--unset-all", "remote.origin.push")
+        git(r.work, "config", "remote.origin.push", "refs/heads/*:refs/heads/*")
+        # Sol r3: a pattern push spec updates every matching branch, local main included; fail closed.
+        self.assertTrue(self.blocked("git push"))
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "--unset-all", "remote.origin.push")
+        git(r.work, "config", "remote.origin.push", ":")
+        self.assertTrue(self.blocked("git push"))
+        git(r.work, "config", "--unset-all", "remote.origin.push")
+        self.assertFalse(self.blocked("git push origin feat3"))
+
+    def test_pattern_and_matching_refspecs_on_the_command_line_block(self):
+        for cmd in ("git push origin 'refs/heads/*:refs/heads/*'", "git push origin refs/heads/*", "git push origin :",
+                    "git push origin +refs/heads/*:refs/heads/*"):
+            self.assertTrue(self.blocked(cmd), cmd)
+
+    def test_implicit_destination_follows_push_default(self):
+        r = self.r
+        git(r.work, "checkout", "-b", "feat4")
+        git(r.work, "config", "push.default", "matching")
+        self.assertTrue(self.blocked("git push"))  # local main and gamma exist: matching would push them
+        git(r.work, "config", "push.default", "nothing")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "push.default", "upstream")
+        self.assertTrue(self.blocked("git push"))  # no upstream: unresolved, fails closed
+        git(r.work, "config", "push.default", "current")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "push.default", "simple")
+        git(r.work, "branch", "--set-upstream-to=origin/main", "feat4")
+        self.assertTrue(self.blocked("git push"))
+
+    def test_a_push_it_cannot_resolve_fails_closed_with_the_ship_message(self):
+        r = self.r
+        git(r.work, "checkout", "--detach")
+        why = guard.check("git push", self.cwd)
+        self.assertIn("unresolved", why)
+        p = self.run_hook("git push")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("tools/ship.py gamma", p.stderr)
+
+    def test_shell_wrapper_flag_variants(self):
+        import base64
+        enc = base64.b64encode("git push origin main".encode("utf-16-le")).decode()
+        for cmd in ('bash -lc "git push origin main"', "sh -ec 'git push origin gamma'", 'bash -xc "git push origin main"',
+                    'bash --norc -c "git push origin main"', 'bash -l -c "git push origin main"',
+                    'pwsh -NoProfile -Command "git push origin main"', 'pwsh -NoProfile -c "git push origin main"',
+                    'pwsh -Com "git push origin main"', 'powershell -NoLogo -NoProfile -Command git push origin gamma',
+                    f"pwsh -EncodedCommand {enc}", "env VAR=x git push origin main", "env -i git push origin main",
+                    'env FOO=1 bash -lc "git push origin main"', 'FOO=1 bash -lc "git push origin main"',
+                    'env -u X bash -c "git push origin main"', "nohup git push origin main"):
+            self.assertTrue(self.blocked(cmd), cmd)
+        for cmd in ('bash -lc "git status"', "bash -l script.sh", 'pwsh -NoProfile -Command "git log"',
+                    "env VAR=x git push origin feat", "sh -ec 'git push origin feat'"):
+            self.assertFalse(self.blocked(cmd), cmd)
+
+    def run_hook(self, command, tool="Bash"):
+        payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "cwd": self.cwd})
+        return subprocess.run([sys.executable, str(REPO / "tools" / "claude_push_guard.py")], input=payload,
+                              capture_output=True, text=True, timeout=30)
+
+    def test_hook_exit_2_names_the_ship_command(self):
+        p = self.run_hook("git push origin gamma")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("tools/ship.py gamma", p.stderr)
+        self.assertIn("--confirm-prod", p.stderr)
+        self.assertEqual(self.run_hook("git push origin main", tool="PowerShell").returncode, 2)
+
+    def test_hook_allows_ship_and_other_tools(self):
+        self.assertEqual(self.run_hook("python tools/ship.py gamma").returncode, 0)
+        self.assertEqual(self.run_hook("git push origin gamma", tool="Read").returncode, 0)
+
+    def test_hook_fails_visible_but_open_on_bad_input(self):
+        p = subprocess.run([sys.executable, str(REPO / "tools" / "claude_push_guard.py")], input="not json",
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("could not check", p.stderr)
+
+    def test_settings_register_the_hook_and_the_noninteractive_env(self):
+        s = json.loads((REPO / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(s["env"]["DEPLOY_NONINTERACTIVE"], "1")
+        hook = s["hooks"]["PreToolUse"][0]
+        self.assertIn("Bash", hook["matcher"])
+        self.assertIn("PowerShell", hook["matcher"])
+        self.assertIn("claude_push_guard.py", hook["hooks"][0]["command"])
+
+    def test_the_parent_folder_template_uses_an_absolute_path_and_the_env(self):
+        s = json.loads((REPO / "tools" / "claude_settings_parent.json").read_text(encoding="utf-8"))
+        self.assertEqual(s["env"]["DEPLOY_NONINTERACTIVE"], "1")
+        cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertNotIn("CLAUDE_PROJECT_DIR", cmd)
+        self.assertIn("%USERPROFILE%/.claude/hooks/claude_push_guard.py", cmd)
+
+    def test_the_hook_runs_from_an_unrelated_cwd_by_absolute_path(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f'git -C "{self.cwd}" push origin gamma'}, "cwd": str(self.root)})
+        p = subprocess.run([sys.executable, str(REPO / "tools" / "claude_push_guard.py")], input=payload, capture_output=True,
+                           text=True, timeout=30, cwd=str(self.root), env={k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"})
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("tools/ship.py gamma", p.stderr)
+
+    def test_a_crash_inside_the_guard_allows_with_a_warning(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push origin gamma"}, "cwd": self.cwd})
+        code = (f"import sys,runpy; sys.path.insert(0, r'{REPO / 'tools'}'); import claude_push_guard as g; "
+                "g.check = lambda *a, **k: 1/0; sys.exit(g.main())")
+        p = subprocess.run([sys.executable, "-c", code], input=payload, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("allowing it", p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
