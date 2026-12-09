@@ -646,9 +646,19 @@ class Guard(Base):
         self.assertTrue(self.blocked("git push origin"))
         git(r.work, "config", "--unset-all", "remote.origin.push")
         git(r.work, "config", "remote.origin.push", "refs/heads/*:refs/heads/*")
-        self.assertFalse(self.blocked("git push"))
-        git(r.work, "checkout", "gamma")
+        # Sol r3: a pattern push spec updates every matching branch, local main included; fail closed.
         self.assertTrue(self.blocked("git push"))
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "--unset-all", "remote.origin.push")
+        git(r.work, "config", "remote.origin.push", ":")
+        self.assertTrue(self.blocked("git push"))
+        git(r.work, "config", "--unset-all", "remote.origin.push")
+        self.assertFalse(self.blocked("git push origin feat3"))
+
+    def test_pattern_and_matching_refspecs_on_the_command_line_block(self):
+        for cmd in ("git push origin 'refs/heads/*:refs/heads/*'", "git push origin refs/heads/*", "git push origin :",
+                    "git push origin +refs/heads/*:refs/heads/*"):
+            self.assertTrue(self.blocked(cmd), cmd)
 
     def test_implicit_destination_follows_push_default(self):
         r = self.r
