@@ -1490,7 +1490,7 @@ function renderPartyPlayCharts(roster, nodes, sources) {
     panel.className = "party-floor-player";
     panel.style.setProperty("--player-color", player.color);
     panel.innerHTML = `<h4 class="party-member">${partyPlayerName(player)}</h4>` + (recorded
-      ? `<div class="chart-wrap"><canvas role="img" aria-label="Energy and cards per turn for ${escapeHtml(player.label)}"></canvas></div>${legend}`
+      ? `${legend}<div class="chart-wrap"><canvas role="img" aria-label="Energy and cards per turn for ${escapeHtml(player.label)}"></canvas></div>`
       : '<p class="chart-caption">No per-turn log for this player.</p>');
     charts.append(panel);
     if (!recorded) return;
@@ -1591,6 +1591,9 @@ function spreadTiedLines(keys, counts) {
   })]));
 }
 
+// Attack and Skill look alike to a red-green colourblind eye and their lines cross, so Skill is dashed.
+const DECK_DASH = { Skill: [6, 4] };
+
 function renderPartyComposition(run, panel) {
   const nodes = run.timeline || [];
   if (!nodes.length || !run.deckAdded) return;
@@ -1604,7 +1607,7 @@ function renderPartyComposition(run, panel) {
   const changed = floorChangeTip(runFloorChanges(run), synergies);
   const drawn = spreadTiedLines(keys, counts);
   const datasets = keys.map(key => ({
-    label: key, data: drawn[key], borderColor: T.color[key], pointBackgroundColor: T.color[key],
+    label: key, data: drawn[key], borderColor: T.color[key], pointBackgroundColor: T.color[key], borderDash: DECK_DASH[key] || [],
   }));
   const tip = context => showFloorTip(context, i => {
     const table = keys.filter(key => counts[key][i] > 0).map(key =>
@@ -1651,8 +1654,8 @@ function renderPartyFloorPanels(players) {
       panel.dataset.player = i;
       panel.style.setProperty("--player-color", player.color);
       panel.innerHTML = `<h4 class="party-member">${charIconHtml(player.char)}<span class="party-name">${escapeHtml(player.label)}</span></h4>
-        <div class="chart-wrap" data-chart-part="box"><canvas data-chart-part="chart"></canvas></div>
-        <div class="floor-legend" data-chart-part="legend"></div>`;
+        <div class="floor-legend" data-chart-part="legend"></div>
+        <div class="chart-wrap" data-chart-part="box"><canvas data-chart-part="chart"></canvas></div>`;
       grid.append(panel);
       const chart = render(player.run, panel);
       if (chart) {
@@ -2875,7 +2878,7 @@ function renderDetailGoldChart(run) {
         tooltip: { enabled: false, external: context => showFloorTip(context, i => `${floorTipHead(nodes[i])}<div>Gold: ${goldData[i]}</div>`) },
       },
       scales: {
-        x: floorAxis(),
+        x: floorAxis(actWindow(nodes)),
         y: iconAxis({ min: 0 }),
       },
     },
@@ -3278,7 +3281,7 @@ function showFloorTip(context, html) {
   const area = context.chart.chartArea;
   const plot = { left: r.left + (area?.left ?? 0), right: r.left + (area?.right ?? r.width),
     top: r.top + (area?.top ?? 0), bottom: r.top + (area?.bottom ?? r.height) };
-  const legendRow = context.chart.canvas.closest(".chart-wrap")?.nextElementSibling;
+  const legendRow = context.chart.canvas.closest(".chart-wrap")?.previousElementSibling;
   const avoid = [plot];
   if (legendRow?.matches(".floor-legend")) avoid.push(legendRow.getBoundingClientRect());
   const leftFirst = px < r.left + r.width / 2;
@@ -3836,7 +3839,7 @@ function renderDetailDeckChart(run, panel = null) {
     floorChartConfig(nodes, [floorDotDensity, makeMarkPlugin(marks, totals, R.color, panel ? 0.75 : 1), halves], tip, y, floorBands([
       ...tKeys.map(k => ({ key: k, data: byT[k], color: T.color[k], stack: "type" })),
       ...rKeys.map(k => ({ key: k, data: byR[k].map(v => -v), color: R.color[k], stack: "rarity" })),
-    ])));
+    ]), actWindow(nodes)));
   bindRangeSelect(chart, nodes);
   if (!panel) detailDeckChart = chart;
 
@@ -3919,7 +3922,7 @@ function renderDetailRelicChart(run, panel = null) {
   const chart = new Chart(get("chart").getContext("2d"),
     floorChartConfig(nodes, [floorDotDensity, makeMarkPlugin(marks, totals, G.color, panel ? 0.75 : 1)], tip,
       { min: 0, max: Math.ceil(peak * 1.3 / 2) * 2, afterDataLimits: markHeadroom(marks, totals, 2, panel ? 0.75 : 1) },
-      floorBands(keys.map(k => ({ key: k, data: counts[k], color: G.color[k], stack: "relics" })))));
+      floorBands(keys.map(k => ({ key: k, data: counts[k], color: G.color[k], stack: "relics" }))), actWindow(nodes)));
   bindRangeSelect(chart, nodes);
   if (!panel) detailRelicChart = chart;
 
@@ -3956,7 +3959,8 @@ const KEEP_ENERGY_SPENT = {
   style: { borderDash: [5, 3], order: -1, pointRadius: 2 },
 };
 const KEEP_RESOURCE_LINES = {
-  gained: { label: "Energy gained", color: "#5aa0e6", icon: "energy" },
+  // Dashed: blue-violet Cards drawn and this blue are close, so one of the pair carries a dash.
+  gained: { label: "Energy gained", color: "#5aa0e6", icon: "energy", dash: [3, 3], style: { borderDash: [3, 3] } },
   stars: { label: "Stars gained", color: "#ec86c8", icon: "stars" },
 };
 const resourceRate = (row, key) => Number.isFinite(row?.[key]) && row.resourceTurns > 0
@@ -4791,7 +4795,7 @@ function renderKeepActPicker() {
   box.innerHTML = spans.map(s => `<button type="button" data-act="${s.act}" aria-pressed="${s.act === on}"${s.act === on ? ` class="on"` : ""}>Act ${s.act}${s.name ? `<small>${s.name}</small>` : ""}</button>`).join("");
 }
 function applyKeepAct() {
-  [detailHpChart, ...detailKeepCharts].filter(Boolean).forEach(c => {
+  [detailHpChart, detailGoldChart, detailDeckChart, detailRelicChart, ...detailKeepCharts].filter(Boolean).forEach(c => {
     const w = actWindow(keepActNodes), x = c.options.scales.x;
     x.min = w.min; x.max = w.max; x.offset = !!w.offset;
     c.data.datasets.forEach(d => { if (d.clip !== undefined) d.clip = iconClip(); });
@@ -5022,7 +5026,7 @@ function renderDetailKeepCharts(run, party = false) {
       borderDash: dash || [],
     });
     const drawn = spreadTiedLines(tKeys, byT);
-    chart("deck", [...tKeys.map(k => deckLine(k, T.color[k], drawn[k])), ...points], deckTip, null, [floorDotDensity]);
+    chart("deck", [...tKeys.map(k => deckLine(k, T.color[k], drawn[k], DECK_DASH[k])), ...points], deckTip, null, [floorDotDensity]);
     if (points.length) document.getElementById("detail-keep-deck-legend").insertAdjacentHTML("beforeend", deckSynergyLegend);
   }
 
