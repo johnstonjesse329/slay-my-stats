@@ -27,6 +27,7 @@ def serve(status):
     """A local server that answers every POST with this status; returns (url, stop)."""
     class H(BaseHTTPRequestHandler):
         def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))  # unread bodies reset the connection on Windows
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.end_headers()

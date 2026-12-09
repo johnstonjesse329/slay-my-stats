@@ -1,0 +1,18 @@
+{
+  "env": {
+    "DEPLOY_NONINTERACTIVE": "1"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"%USERPROFILE%/.claude/hooks/claude_push_guard.py\""
+          }
+        ]
+      }
+    ]
+  }
+}
