@@ -59,6 +59,27 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-extras (Requester): "Not counted: N fights where the result isn't recorded." is owner-approved. It was shown verbatim in the copy request ("Line under the table, shown only when some fights' results can't be told from the runs"), and the owner's "Yes" covered "the earlier copy". (Sol r2-3.)
 
+## Loop rules (owner, 2026-12-08; Terra-reviewed: docs/review/board-tuning-*.md)
+1. **Caps.**
+   - Terra gets 2 rounds on a plan. Sol and Opus get 3 rounds on code.
+   - The cap is an escalation point: a reviewer still verifies the requester's fixes, and the owner decides any gating finding left open.
+2. **Scope.** After round 1, reviewers check only the new diff and earlier findings.
+   - A new finding blocks only if it is material, wherever it is found: a wrong or guessed number, a rule break (fun over competition, styling, copy), data loss, a crash, a broken flow, or an accessibility failure.
+   - A minor issue can be deferred, with a note.
+3. **Nits never block.**
+4. **Stalls.** Repeated churn of the same kind goes to the owner: continue, narrow the scope, or stop.
+5. **Time.**
+   - Every job runs with a completion notice.
+   - A job not finished in **5 minutes** is checked, then retried or replaced (owner: "None of this should take 20 minutes").
+   - The owner is told when a review can't be completed.
+   - Round start and end times go on the board.
+6. **Requester gate.** The requester checks screenshots and numbers before the reviewers see a build.
+7. **Copy.**
+   - All new public text goes to the owner in one request, before building.
+   - Reviewers check against the approved-copy entries here.
+8. **Parallel.** Sol and Opus review at the same time. The builder fixes both reviewers' findings in one round.
+9. **Gamma.** Per-change owner approval, unless the owner grants a standing approval. Before a deploy, record the commit and any open follow-ups.
+
 ## Changes
 
 ### partners-teams: Partners page, teams of 2 to 4 players
