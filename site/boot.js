@@ -204,6 +204,8 @@
       eventCatalog: catalog.eventCatalog || {},
       nodeIcons: catalog.nodeIcons,
       encounterArt: catalog.encounterArt,
+      monsterLabels: catalog.monsterLabels || {},
+      encMonsters: catalog.encMonsters || {},
       cardFinal: catalog.cardFinal,
       energyIcons: catalog.energyIcons,
       statIcons: catalog.statIcons,
@@ -738,7 +740,7 @@
         el("a", { href: `/u/${p.slug}` }, [
           el("span", { className: "site-row-name", textContent: p.name }),
           el("span", { className: "recent-meta", textContent:
-            `${p.runs} run${p.runs === 1 ? "" : "s"} · updated ${whenLabel(p.updated, true)}` }),
+            `${fmtInt(p.runs)} run${p.runs === 1 ? "" : "s"} · updated ${whenLabel(p.updated, true)}` }),
         ]),
       ]))),
     ]));
@@ -759,7 +761,7 @@
     ["boss_no_damage", "Flawless final boss", null, "The player shown took 0 damage in the final boss fight."],
     ["held", "Peak Block in a turn", n => `${n} Block`],
     ["hit", "Biggest hit in a turn", n => `${n} damage`],
-    ["deck", "Most cards in a deck", n => `${n} cards`],
+    ["deck", "Most cards in a deck", n => `${fmtInt(n)} cards`],
   ];
 
   async function showShowcase(main, dashboard) {
@@ -934,7 +936,7 @@
     // (js/item-tips.js), which read a global DATA: here, a profile's with no runs.
     window.DATA = buildData(catalog, []);
 
-    const num = n => (n || 0).toLocaleString();
+    const num = n => fmtInt(n || 0);
     const pct = (w, n) => n ? (100 * w / n).toFixed(1) + "%" : "—";
     const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
     const cardMeta = id => catalog.cardData[id] || {};
@@ -1088,11 +1090,11 @@
               lane(killShare(m, enc), killMax, "var(--loss)", pct((m.killers || {})[enc] || 0, lossesOf(m)), cls)]),
             catalog.encounterArt?.[enc] ? () => buildEncounterTooltip(enc, fmtEncounter(enc)) : null]), killMax),
         list("Cards in winning decks",
-          `Highest win rate when in the final deck, solo and multiplayer apart. Uncommon and rarer cards in at least ${MIN_RUNS} runs, ranked by the two modes together.`,
+          `Highest win rate when in the final deck, solo and multiplayer apart. Uncommon and rarer cards in at least ${fmtInt(MIN_RUNS)} runs, ranked by the two modes together.`,
           modeRows(ranked(pooled(solo.cards, multi.cards), id => !DULL_RARITIES.has(cardMeta(id).rarity)),
             cardName, cardIcon, cardTip, { solo: solo.cards || {}, multi: multi.cards || {} }), 100),
         list("Relics in winning runs",
-          `Highest win rate when held at the end, solo and multiplayer apart. Relics in at least ${MIN_RUNS} runs, ranked by the two modes together.`,
+          `Highest win rate when held at the end, solo and multiplayer apart. Relics in at least ${fmtInt(MIN_RUNS)} runs, ranked by the two modes together.`,
           modeRows(ranked(pooled(solo.relics, multi.relics)), relicName, relicIcon, buildRelicTooltip,
             { solo: solo.relics || {}, multi: multi.relics || {} }), 100),
       ]),
@@ -1107,6 +1109,8 @@
 
   function showNoRuns() {
     showFallback("No runs have been uploaded for this profile yet.");
+    const main = document.getElementById("main-content");
+    if (main) main.append(el("p", {}, [el("a", { href: "/upload", textContent: "Upload runs" })]));
   }
 
   // The tab title says whose runs these are, and so does the page heading: the
@@ -1126,7 +1130,7 @@
     document.getElementById("player-name").textContent = name;
     const bits = [];
     if (entry && entry.runs) {
-      bits.push(`${entry.runs} run${entry.runs === 1 ? "" : "s"}`);
+      bits.push(`${fmtInt(entry.runs)} run${entry.runs === 1 ? "" : "s"}`);
     }
     if (entry && entry.updated) bits.push(`updated ${whenLabel(entry.updated, true)}`);
     document.getElementById("player-meta").textContent = bits.join(" · ");

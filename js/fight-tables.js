@@ -237,7 +237,7 @@ function renderFightLanes(elId, encGroups, fightData, opts) {
 }
 
 const WON_LOST_LEGEND = `<div class="fl-legend"><i class="fl-won"></i>won<i class="fl-lost"></i>lost</div>`;
-const fightCount = n => `${n} fight${n !== 1 ? "s" : ""}`;
+const fightCount = n => `${fmtInt(n)} fight${n !== 1 ? "s" : ""}`;
 
 // A dot for fights won and a dot for fights lost, joined by a line that runs
 // from the one colour to the other, on a 0..max scale.

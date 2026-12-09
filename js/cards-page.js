@@ -192,7 +192,7 @@ function renderCardsPage() {
     : fmtCharName(sharedActiveChar);
   const cardsCaption = document.getElementById("cards-caption");
   if (cardsCaption) cardsCaption.textContent =
-    `${rows.length} card${rows.length !== 1 ? "s" : ""} offered under the current filters (${scopeLabel}).`;
+    `${fmtInt(rows.length)} card${rows.length !== 1 ? "s" : ""} offered under the current filters (${scopeLabel}).`;
 
   // Header
   // Widths are shares of the table; the figure columns are even, the name column leads.
@@ -553,7 +553,7 @@ function favMetricFigures(metric, it) {
 // One character's row of the favorites grid (Cards and Relics): the character, then per column a
 // cell with You above All players. cellsFor("you" | "all") gives each column's item markup ("" for none).
 function favCharRowHtml(char, n, hasAll, cellsFor) {
-  const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${n} run${n !== 1 ? "s" : ""}</span></th>`;
+  const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${fmtInt(n)} run${n !== 1 ? "s" : ""}</span></th>`;
   const label = hasAll ? `<th scope="row" class="fav-who-label"><span class="fav-who-you">You</span><span class="fav-who-all">All players</span></th>` : "";
   const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item}</div>`;
   const you = cellsFor("you"), all = hasAll ? cellsFor("all") : null;

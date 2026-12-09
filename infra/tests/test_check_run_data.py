@@ -33,7 +33,7 @@ class T(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             self.profile(root, [{"ts": 1, "char": "FOOL"}, {"ts": 2, "char": ""}, {"ts": 3}])
-            scanned, bad = crd.scan([root])
+            scanned, bad, _ = crd.scan([root])
         self.assertEqual(scanned, 3)
         self.assertEqual([(b[0], b[2], b[3]) for b in bad], [("bob", 2, ""), ("bob", 3, "<missing>")])
 
@@ -51,7 +51,7 @@ class T(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             write(root / "_index.json.gz", {"players": []})
-            self.assertEqual(crd.scan([root]), (0, []))
+            self.assertEqual(crd.scan([root]), (0, [], {}))
 
 
 if __name__ == "__main__":

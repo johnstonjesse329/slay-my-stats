@@ -102,7 +102,7 @@ function updateFilterSummary() {
     control.disabled = (locked && !control.closest("[data-overview='unlocked']")) || (control.id === "shared-filter-preset-delete"
       && !document.getElementById("shared-filter-presets").value.startsWith("preset:"));
   });
-  const summary = `${visible} of ${DATA.runsData.length} runs · ${parts.join(" · ")}`;
+  const summary = `${visible === DATA.runsData.length ? runCount(visible) : `${fmtInt(visible)} of ${fmtInt(DATA.runsData.length)} runs`} · ${parts.join(" · ")}`;
   const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
   summaryText.textContent = summary;
   summaryText.title = summary;
