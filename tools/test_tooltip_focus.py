@@ -335,6 +335,24 @@ def _run_control(case, ctrl):
                 case.record(name, "Tab lands on the control", False)
             else:
                 expect("Tab opens" if not never else "Tab opens nothing", not never)
+        # Tab from far away: the page scrolls to the control, and that scroll shuts every hover popup
+        # (body.suppress-hover-tooltips). The popup the Tab opened must survive it.
+        if not never:
+            case.reset()
+            page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)" if page.evaluate("el => el.getBoundingClientRect().top + scrollY < innerHeight * 1.5", th)
+                          else "window.scrollTo(0, 0)")
+            page.wait_for_timeout(400)
+            page.keyboard.press("Shift")
+            offscreen = page.evaluate("el => { const r = el.getBoundingClientRect(); return r.bottom < 0 || r.top > innerHeight; }", th)
+            if not offscreen:
+                case.skips.append(f"{name}: n/a, Tab from afar: the page is too short to put it off screen")
+            elif not page.evaluate(PREV_TABBABLE_JS, th):
+                case.record(name, "Tab from afar can run", False)
+            else:
+                page.keyboard.press("Tab")
+                page.wait_for_timeout(900)
+                case.record(name, "Tab from afar scrolled the page", page.evaluate("el => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }", th))
+                expect("Tab from afar opens (after the scroll)", True)
     if case.touch:
         case.reset()
         x, y = case.blank()
