@@ -494,6 +494,10 @@ function partnersFightOutcomes(m) {
   const won = m.owner.run.won === true;
   let conflict = end === "conflict";
   const fights = [];
+  // An end block's room is the last node of its own copy's timeline: that act and floor is the occurrence it
+  // describes (the same encounter can be fought more than once in a run).
+  const lastKeyOf = p => { const t = partnersTimeline(p.run); return t.length ? partnersNodeKey(t.reduce((a, x) => partnersNodeOrder(x) > partnersNodeOrder(a) ? x : a)) : null; };
+  const endKeys = new Set(m.players.filter(p => p.run.end && typeof p.run.end === "object").map(lastKeyOf).filter(Boolean));
   nodes.forEach(n => {
     const isFight = [...n.types].some(t => PARTNERS_COMBAT_TYPES.has(t)) || n.fights.size > 0;
     if (!isFight) return;
@@ -504,7 +508,7 @@ function partnersFightOutcomes(m) {
     const passed = won || partnersNodeOrder(n) < last;
     const terminal = partnersNodeOrder(n) === last;
     let ended = false, other = false, abandoned = false;
-    if (end && end !== "conflict") {
+    if (end && end !== "conflict" && endKeys.has(n.key)) {
       // The end block names this fight and every seat is explicitly at 0 there. A copy that shows the run
       // going on past it (passed) makes that a conflict below.
       const here = [end.room_id, end.killed_by_encounter, end.killed_by_event].some(x => x && ids.includes(x));
@@ -522,7 +526,7 @@ function partnersFightOutcomes(m) {
     // room it ended in. Kept per copy so differing end blocks never hide it; against later progress it is a conflict.
     const claimed = m.players.some(p => {
       const e = p.run.end;
-      return e && typeof e === "object" && p.run.won !== true && e.abandoned === false &&
+      return e && typeof e === "object" && lastKeyOf(p) === n.key && p.run.won !== true && e.abandoned === false &&
         [e.room_id, e.killed_by_encounter, e.killed_by_event].some(x => x && ids.includes(x)) &&
         (PARTNERS_COMBAT_TYPES.has(e.room_type) || e.room_type === "event");
     });
@@ -564,7 +568,7 @@ function partnersBosses(matched) {
 function partnersLethal(matched) {
   const rows = new Map();
   matched.forEach(m => partnersCombat(m).fights.forEach(f => {
-    if (!f.enc) return;
+    if (!f.enc || f.outcome === "abandoned") return;  // a visit in a run abandoned there is left out, as in Final bosses
     const r = rows.get(f.enc) || { enc: f.enc, type: f.type, fought: 0, ended: 0, unknown: 0 };
     r.fought++;
     if (f.outcome === "ended") r.ended++;
