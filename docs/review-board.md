@@ -139,6 +139,19 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
   - Codex Sol: signed
   - Opus reviewer: signed
 
+### restart-private: abandoned fight attempts stay out of everything public
+
+- **Request (owner):** 2026-12-07 "fight restarts ... recorded for study, never on public profiles/pages/files"; 2026-12-09 "Yes, ship it".
+- **Tier:** full board (privacy, data, parser).
+- **Code:** site branch `restart-attempts-private` merged onto gamma in `ship-restart-private` (worktree `smst-wt-ship-restart`).
+- **Packet:** [restart-private-proof.md](review/restart-private-proof.md)
+- **Log:**
+  - 2026-12-09, Requester: Terra plan review done 2026-12-07 (logbook). Round 1 sent to Sol and Opus in parallel.
+- **Sign-off:**
+  - Requester: open
+  - Codex Sol: open
+  - Opus reviewer: open
+
 ### mod-nobars: no outlines on pick-one card screens without bars
 
 - **Request (owner):** screenshot of the Crystal Sphere "Choose a Card" with all three cards outlined and no bars. "Why are these highlighted in a rewards screen? No bars, no highlighting for sure."
@@ -187,3 +200,5 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 - 2026-12-08, Codex Sol, partners-notoggle round 1 at c1cf82f: sign off. No findings; 54 Partners tests and check_styles pass. See [partners-notoggle-r1-sol.md](review/partners-notoggle-r1-sol.md). Independent pass only; no reconcile performed. End 20:55 CST, elapsed under five minutes (exact start not captured).
 
 - 2026-12-08 20:56:19 -06:00, Codex Sol, deploy-timing round 1 at fafd80b: don't sign off. Independent review completed; 17 tests pass. Blocker: conditional-PUT body equality can accept another player's same-name slug reservation. Should fix: timing warning can escape and override the deploy result. See [deploy-timing-r1-sol.md](review/deploy-timing-r1-sol.md). Round start: this session's review request; end: 2026-12-08 20:56:19 -06:00. No reconcile performed.
+
+- 2026-12-08, Requester (restart/srcgate session): mod-nobars merged into mod gamma as v0.0.14-test.6 (advice rev 20) and installed on the owner's "Yes, merge it"; board sign-offs were still open at that point.
