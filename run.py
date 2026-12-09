@@ -338,9 +338,11 @@ def player_stats_at(node: dict, idx: int) -> dict:
 
 
 def _hp_known(node: dict, idx: int) -> bool:
-    """True when the save records this seat's current HP at a node as a real number."""
+    """True when the save records this seat's current HP at a node as a real number (False when the seat has no stats there)."""
     stats = node.get("player_stats") or [{}]
-    ps = stats[idx] if 0 <= idx < len(stats) else stats[0]
+    if not 0 <= idx < len(stats):
+        return False  # the seat has no stats here: _player_stats falls back to seat 0's, which are not this seat's HP
+    ps = stats[idx]
     hp = ps.get("current_hp") if isinstance(ps, dict) else None
     return isinstance(hp, (int, float)) and not isinstance(hp, bool) and hp == hp and abs(hp) != float("inf")
 
