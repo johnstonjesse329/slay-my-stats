@@ -48,7 +48,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
   - Captions: "Runs with two or more of these players together." (Groups) and "Everyone you've played with." (Partners).
   - The ascension range ("A3 to A10").
   - **Final bosses** (Boss · Fought · Won · Win rate).
-  - **Most lethal fights**, with the line "Fights that ended the group's runs." (Fight · Fought · Ended the run · Not known · Rate).
+  - **Most lethal fights**, with the line "Fights that ended the group's runs." (Fight · Fought · Ended the run · Not known · Death rate; owner 2026-12-08 "Sure", with a red bar like Final bosses).
   - Save: the group won the fight and this player was the only one standing after everyone else went down in that same fight (applies to partners-mpstats).
 
 - 2026-12-08, partners-look: the owner dropped the Groups and Partners captions ("They already explain themselves..."). No captions there; this replaces the earlier caption approval.
