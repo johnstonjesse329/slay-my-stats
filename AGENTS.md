@@ -246,6 +246,8 @@ table, the docstring and `tools/test_run_db.py`. Then rebuild. The docstring's
   and names the command to run.
 - A STALLED line or a `local_data/deploy-logs/ALERT` file is an alert, not a failure: the deploy holds the lock
   and ship.py is still attached. Check the log, then decide; don't `--break-lock` under an hour.
-- `DEPLOY_SKIP_GAMMA=1` and `SKIP_DEPLOY=1` are for humans.
+- `DEPLOY_SKIP_GAMMA=1` and `SKIP_DEPLOY=1` are for humans. So are the `--feedback-table` and `--edge-alarms` deploys the prompt hints name.
+- After a push rejected following a good deploy, `tools/ship.py <stage> --redeploy <sha>` (the report prints it) redeploys without pushing.
+- Sessions started in the parent folder need `tools/claude_settings_parent.json` installed as that folder's `.claude/settings.json` (owner step); `CLAUDECODE=1` already makes deploy prompts exit 2 everywhere.
 - `.claude/settings.json` (force-added, since `.gitignore` lists it) registers `tools/claude_push_guard.py`, which
   blocks raw pushes to gamma/main and direct `tools/deploy.py` runs. Tests: `infra/tests/test_ship.py`.

@@ -717,11 +717,11 @@ the one-line `local_data/deploy-logs/ALERT`; the deploy keeps going and ship.py 
 code is the push's. If the deploy finished but git rejected the push (the remote moved), it prints what is
 deployed against what is on the branch, and how to recover.
 
-Under `DEPLOY_NONINTERACTIVE=1` (ship.py sets it, and Claude's `.claude/settings.json` sets it) every y/N in
+Under `DEPLOY_NONINTERACTIVE=1` (ship.py sets it) or `CLAUDECODE=1` (Claude Code sets it in every command it runs, wherever the session started) every y/N in
 `tools/deploy.py` exits 2 at once and prints the command that answers it, instead of waiting on a console.
 A human pushing by hand is unchanged: the prompt still reads the console. Claude's
 `.claude/settings.json` also registers `tools/claude_push_guard.py`, which blocks `git push` to gamma or
-main and direct `tools/deploy.py` deploys unless they go through ship.py. That hook is a guard against
+main and direct `tools/deploy.py` deploys unless they go through ship.py. It reads the repo from the command (`git -C`, a preceding `cd`) or the cwd, resolves a bare push through `@{push}` then `@{upstream}`, looks inside `pwsh -c`/`bash -c`/`cmd /c` strings, and only acts on slay-my-stats repos. For sessions started in the parent folder, copy `tools/claude_settings_parent.json` to that folder's `.claude/settings.json` (absolute hook path plus the env). `ship.py <stage> --redeploy <sha>` deploys a commit already on the branch again without pushing; it is the recovery after a rejected push. That hook is a guard against
 mistakes, not a lock; the escape hatches (`DEPLOY_SKIP_GAMMA=1`, `SKIP_DEPLOY=1`) are for humans.
 
 The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` run `tools/deploy.py`, and

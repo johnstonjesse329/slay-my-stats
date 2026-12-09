@@ -41,7 +41,7 @@ class Repos:
     """A bare origin, a work clone (main = gamma = A), and a second clone for moving the remote."""
 
     def __init__(self, root: Path):
-        self.origin = root / "origin.git"
+        self.origin = root / "slay-my-stats-origin.git"
         self.work = root / "work"
         self.other = root / "other"
         git(root, "init", "--bare", "-b", "main", str(self.origin))
@@ -109,6 +109,22 @@ class PromptContract(Base):
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("tools/ship.py prod --confirm-prod abc1234", err.getvalue())
 
+    def test_claudecode_alone_makes_a_prompt_exit_2(self):
+        """Claude Code sets CLAUDECODE=1 in every command it runs, wherever the session started."""
+        env = {k: v for k, v in os.environ.items() if k != "DEPLOY_NONINTERACTIVE"}
+        env["CLAUDECODE"] = "1"
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.stderr", new=io.StringIO()), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            self.assertTrue(deploy.noninteractive())
+            with self.assertRaises(SystemExit) as cm:
+                deploy.ask("Q?", "RERUN")
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_neither_variable_means_a_human(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("DEPLOY_NONINTERACTIVE", "CLAUDECODE")}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertFalse(deploy.noninteractive())
+
     def test_exit_2_under_git_hook_stdin_and_redirected_output(self):
         """pre-push owns stdin (ref lines) and its output is piped: no console is ever opened."""
         code = f"import sys; sys.path.insert(0, r'{REPO / 'tools'}'); import deploy; deploy.ask('Q?', 'RERUN THIS')"
@@ -131,7 +147,7 @@ class PromptContract(Base):
         self.assertIn("tools/ship.py prod --confirm-prod abcdef1", err.getvalue())
 
     def test_feedback_and_edge_prompts_name_their_commands(self):
-        for fn, want in ((deploy.deploy_feedback_table, "DEPLOY_YES=feedback"), (deploy.deploy_edge_alarms, "DEPLOY_YES=edge")):
+        for fn, want in ((deploy.deploy_feedback_table, "owner step, not for agents: DEPLOY_YES=feedback"), (deploy.deploy_edge_alarms, "owner step, not for agents: DEPLOY_YES=edge")):
             with mock.patch.dict(os.environ, {"DEPLOY_NONINTERACTIVE": "1"}), mock.patch.object(deploy, "_cdk_env", return_value={}), \
                     mock.patch.object(deploy, "run", return_value=mock.Mock(stdout="changes")), \
                     mock.patch("sys.stderr", new=io.StringIO()) as err, mock.patch("sys.stdout", new=io.StringIO()):
@@ -148,7 +164,7 @@ class PromptContract(Base):
             deploy.deploy_infra()  # reaches the cdk deploy run() without asking
 
     def test_interactive_behaviour_is_unchanged(self):
-        env = {k: v for k, v in os.environ.items() if k != "DEPLOY_NONINTERACTIVE"}
+        env = {k: v for k, v in os.environ.items() if k not in ("DEPLOY_NONINTERACTIVE", "CLAUDECODE")}
         with mock.patch.dict(os.environ, env, clear=True), mock.patch("sys.stdout", new=io.StringIO()):
             with mock.patch("builtins.open", mock.mock_open(read_data="y\n")) as o:
                 self.assertTrue(deploy.ask("Q?", "hint"))
@@ -226,6 +242,68 @@ class Plan(Base):
         head = commit(r.work, "g1")
         plan = ship.make_plan("gamma", ship.Git(r.work))
         self.assertEqual((plan.target, plan.tip, plan.rewrites), (head, r.a, False))
+
+
+class Redeploy(Base):
+    def test_redeploy_allows_target_equal_to_tip_and_pushes_nothing(self):
+        r = self.repos()
+        plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a)
+        self.assertTrue(plan.redeploy)
+        self.assertEqual(plan.target, plan.tip)
+        cmd = plan.command()
+        self.assertNotIn("push", cmd)
+        self.assertEqual(cmd[1:], [str(ship.REPO / "tools" / "deploy.py"), "--stage", "gamma", "--ref", r.a])
+        self.assertIn("REDEPLOY (no push)", plan.text())
+
+    def test_redeploy_of_a_commit_not_on_the_branch_is_refused(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        stray = commit(r.work, "stray")  # local only
+        with self.assertRaises(ship.ShipError):
+            ship.make_plan("gamma", ship.Git(r.work), redeploy=stray)
+
+    def test_prod_redeploy_needs_confirm_and_the_gamma_pass(self):
+        r = self.repos()
+        out = io.StringIO()
+        rc = ship.run_ship("prod", None, redeploy=r.a, repo=r.work, data_dir=self.root / "d", out=out, env={**os.environ})
+        self.assertEqual(rc, 1)  # gamma never passed it: refused before anything
+        r.marker(r.a)
+        ran = []
+        rc = ship.run_ship("prod", None, redeploy=r.a, repo=r.work, data_dir=self.root / "d", out=out, env={**os.environ},
+                           build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual((rc, ran), (2, []))
+        rc = ship.run_ship("prod", r.a[:7], redeploy=r.a, repo=r.work, data_dir=self.root / "d", out=out, heartbeat=60,
+                           env={**os.environ}, build_cmd=lambda p: ran.append(p) or py("print('YES='+__import__('os').environ['DEPLOY_YES'])"))
+        self.assertEqual((rc, len(ran)), (0, 1))
+        self.assertIn("YES=prod", out.getvalue())
+        self.assertEqual(r.remote("main"), r.a)  # nothing pushed
+
+    def test_the_recovery_command_in_the_report_really_plans(self):
+        """The command the push-rejected report prints must be accepted by ship.py itself."""
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        seen = {}
+
+        def deployed_then_rejected(plan):
+            seen["moved"] = r.move_remote("gamma", "sneaky")
+            return py(f"print('Deployed {plan.sha7}.');import sys;sys.exit(1)")
+        out = io.StringIO()
+        ship.run_ship("gamma", None, repo=r.work, data_dir=self.root / "d", out=out, heartbeat=60, env={**os.environ},
+                      build_cmd=deployed_then_rejected)
+        text = out.getvalue()
+        line = [x.strip() for x in text.splitlines() if "--redeploy" in x][0]
+        self.assertEqual(line, f"python tools/ship.py gamma --redeploy {seen['moved']}")
+        plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=line.split("--redeploy ")[1])
+        self.assertEqual(plan.target, seen["moved"])
+
+    def test_the_plan_text_has_no_doubled_push(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        text = ship.make_plan("gamma", ship.Git(r.work)).text()
+        self.assertNotIn("push push", text)
+        self.assertIn("command      git push origin", text)
 
 
 class Confirm(Base):
@@ -313,7 +391,7 @@ class Confirm(Base):
         self.assertIn("PUSH REJECTED AFTER A SUCCESSFUL DEPLOY", out)
         self.assertIn(head, out)
         self.assertIn(self.moved, out)
-        self.assertIn("tools/ship.py gamma", out)
+        self.assertIn("python tools/ship.py gamma --redeploy " + self.moved, out)
 
     def test_a_plain_failure_is_not_reported_as_a_rejected_push(self):
         r = self.repos()
@@ -396,39 +474,104 @@ class Watchdog(Base):
 
 
 class Guard(Base):
+    def setUp(self):
+        super().setUp()
+        self.r = Repos(self.root)
+        self.cwd = str(self.r.work)
+        git(self.r.work, "checkout", "gamma")
+
     def blocked(self, cmd, cwd=None):
-        return guard.check(cmd, cwd) is not None
+        return guard.check(cmd, cwd or self.cwd) is not None
 
     def test_blocks_raw_pushes_to_gamma_and_main(self):
         for cmd in ("git push origin gamma", "git push origin main", "git push origin HEAD:gamma",
                     "git push origin abc123:refs/heads/main --force-with-lease=main:def", "git push -f origin +gamma",
-                    "git -C ../x push origin gamma", "git push --all", "cd x && git push origin main:main",
-                    "git push origin feature gamma"):
+                    "git push --all", "cd . && git push origin main:main", "git push origin feature gamma",
+                    "git push origin +refs/heads/x:refs/heads/gamma", "git push origin @:gamma", 'git push origin "HEAD:gamma"',
+                    "git -c k=v push origin main", "git push --repo=origin origin gamma", "git push --repo=origin HEAD:main",
+                    "git push --repo origin HEAD:main", "git push origin :gamma",
+                    'git push origin "$(git rev-parse HEAD)":gamma', "git push origin $(git rev-parse HEAD):main",
+                    "git push origin `git rev-parse HEAD`:gamma", 'git push origin "$(git rev-parse HEAD):refs/heads/main"',
+                    "& git push origin main", "DEPLOY_YES=prod git push origin main", "sudo git push origin gamma"):
+            self.assertTrue(self.blocked(cmd), cmd)
+
+    def test_blocks_pushes_inside_shell_wrappers(self):
+        for cmd in ('pwsh -c "git push origin main"', 'pwsh -Command git push origin main', 'powershell -NoProfile -Command "git push origin gamma"',
+                    'bash -c "git push origin main"', "sh -c 'git push origin gamma'", 'cmd /c git push origin main',
+                    'pwsh -NoProfile -c "cd . ; git push origin main"', "bash -c \"bash -c 'git push origin main'\"",
+                    'pwsh -c "python tools/deploy.py --stage prod"'):
             self.assertTrue(self.blocked(cmd), cmd)
 
     def test_blocks_direct_deploys(self):
         for cmd in ("python tools/deploy.py --stage gamma", r"infra\.venv\Scripts\python.exe tools\deploy.py --ref origin/gamma",
-                    "DEPLOY_YES=1 python tools/deploy.py", "python tools/deploy.py --feedback-table"):
+                    "DEPLOY_YES=1 python tools/deploy.py", "python tools/deploy.py --feedback-table",
+                    "python -m tools.deploy --stage prod", "python -m deploy --stage gamma",
+                    "DEPLOY_YES=edge python tools/deploy.py --edge-alarms"):
             self.assertTrue(self.blocked(cmd), cmd)
 
     def test_allows_ship_and_ordinary_git(self):
         for cmd in ("python tools/ship.py gamma", "python tools/ship.py prod --confirm-prod abc1234",
                     r"infra\.venv\Scripts\python.exe tools\ship.py prod --dry-run", "git push origin my-feature",
                     "git push -u origin feat/x", "git status", "git commit -m 'git push origin gamma'",
-                    "python tools/deploy.py --lock-status", "git fetch origin gamma", "git log origin/gamma"):
+                    "python tools/deploy.py --lock-status", "git fetch origin gamma", "git log origin/gamma",
+                    "git push origin feat --push-option gamma", "git push -o gamma origin feat", "git push --push-option=main origin feat",
+                    "python tools/ship.py gamma --redeploy abc1234", "git push origin feature-branch"):
             self.assertFalse(self.blocked(cmd), cmd)
 
-    def test_a_bare_push_depends_on_the_checked_out_branch(self):
-        r = Repos(self.root)
+    def test_a_bare_push_resolves_through_push_then_upstream(self):
+        r = self.r
         git(r.work, "checkout", "gamma")
-        self.assertTrue(self.blocked("git push", r.work))
-        self.assertTrue(self.blocked("git push origin HEAD", r.work))
-        git(r.work, "checkout", "-b", "topic")
-        self.assertFalse(self.blocked("git push", r.work))
-        self.assertFalse(self.blocked("git push origin HEAD", r.work))
+        self.assertTrue(self.blocked("git push"))          # branch gamma, upstream origin/gamma
+        self.assertTrue(self.blocked("git push origin HEAD"))
+        git(r.work, "checkout", "-b", "feat2")
+        self.assertFalse(self.blocked("git push"))
+        self.assertFalse(self.blocked("git push origin HEAD"))
+        git(r.work, "branch", "--set-upstream-to=origin/gamma", "feat2")   # feat2 tracks gamma
+        git(r.work, "config", "push.default", "upstream")
+        self.assertTrue(self.blocked("git push"))
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "remote.origin.pushurl", str(r.origin))
+        git(r.work, "config", "branch.feat2.pushRemote", "origin")
+        git(r.work, "config", "--unset", "push.default")
+        git(r.work, "config", "push.default", "current")
+        git(r.work, "branch", "--unset-upstream", "feat2")
+        self.assertFalse(self.blocked("git push"))
+
+    def test_dash_C_and_cd_pick_the_target_repo(self):
+        r = self.r
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        git(r.work, "checkout", "gamma")
+        # session cwd is somewhere harmless; the command points at the repo on gamma
+        self.assertTrue(self.blocked(f'git -C "{r.work}" push', str(elsewhere)))
+        self.assertTrue(self.blocked(f'git -C "{r.work}" push origin gamma', str(elsewhere)))
+        self.assertTrue(self.blocked(f'cd "{r.work}" && git push', str(elsewhere)))
+        self.assertTrue(self.blocked(f'cd "{r.work}"; git push origin main', str(elsewhere)))
+        self.assertTrue(self.blocked(f'Set-Location "{r.work}"; git push', str(elsewhere)))
+        # the caller's cwd is on gamma but the command targets a different branch's checkout
+        git(r.work, "worktree", "add", "-b", "wt-feat", str(self.root / "wt"), "gamma")
+        self.assertFalse(self.blocked(f'git -C "{self.root / "wt"}" push origin HEAD', self.cwd))
+        self.assertFalse(self.blocked(f'cd "{self.root / "wt"}" && git push origin HEAD', self.cwd))
+        # relative -C
+        self.assertTrue(self.blocked("git -C work push origin gamma", str(self.root)))
+
+    def test_only_slay_my_stats_repos_are_guarded(self):
+        other = self.root / "other-project"
+        other.mkdir()
+        git(other, "init", "-b", "main")
+        git(other, "remote", "add", "origin", "https://github.com/someone/else.git")
+        self.assertFalse(self.blocked("git push origin main", str(other)))
+        self.assertFalse(self.blocked("git push origin gamma", str(other)))
+        self.assertFalse(self.blocked("git push", str(other)))
+        self.assertFalse(self.blocked("git push origin main", str(self.root)))  # not a repo at all
+        git(other, "remote", "set-url", "origin", "https://example.invalid/me/slay-my-stats.git")
+        self.assertTrue(self.blocked("git push origin main", str(other)))
+        self.assertTrue(self.blocked("git push https://example.invalid/me/slay-my-stats.git HEAD:main", str(self.root)))
+        # a deploy run is caught by its path, from any cwd
+        self.assertTrue(self.blocked("python tools/deploy.py --stage prod", str(self.root)))
 
     def run_hook(self, command, tool="Bash"):
-        payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.root)})
+        payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "cwd": self.cwd})
         return subprocess.run([sys.executable, str(REPO / "tools" / "claude_push_guard.py")], input=payload,
                               capture_output=True, text=True, timeout=30)
 
@@ -456,6 +599,28 @@ class Guard(Base):
         self.assertIn("Bash", hook["matcher"])
         self.assertIn("PowerShell", hook["matcher"])
         self.assertIn("claude_push_guard.py", hook["hooks"][0]["command"])
+
+    def test_the_parent_folder_template_uses_an_absolute_path_and_the_env(self):
+        s = json.loads((REPO / "tools" / "claude_settings_parent.json").read_text(encoding="utf-8"))
+        self.assertEqual(s["env"]["DEPLOY_NONINTERACTIVE"], "1")
+        cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertNotIn("CLAUDE_PROJECT_DIR", cmd)
+        self.assertRegex(cmd, r'[A-Za-z]:/.*tools/claude_push_guard\.py')
+
+    def test_the_hook_runs_from_an_unrelated_cwd_by_absolute_path(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f'git -C "{self.cwd}" push origin gamma'}, "cwd": str(self.root)})
+        p = subprocess.run([sys.executable, str(REPO / "tools" / "claude_push_guard.py")], input=payload, capture_output=True,
+                           text=True, timeout=30, cwd=str(self.root), env={k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"})
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("tools/ship.py gamma", p.stderr)
+
+    def test_a_crash_inside_the_guard_allows_with_a_warning(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push origin gamma"}, "cwd": self.cwd})
+        code = (f"import sys,runpy; sys.path.insert(0, r'{REPO / 'tools'}'); import claude_push_guard as g; "
+                "g.check = lambda *a, **k: 1/0; sys.exit(g.main())")
+        p = subprocess.run([sys.executable, "-c", code], input=payload, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("allowing it", p.stderr)
 
 
 if __name__ == "__main__":

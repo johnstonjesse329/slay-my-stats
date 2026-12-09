@@ -31,8 +31,7 @@ Pushing the gamma branch does the same; pushing main always deploys production.
 `--reheader` takes `--stage` too. `DEPLOY_YES=1` skips the y/N on gamma's stack changes, so
 it can run with nobody at the terminal. Production only skips it for `DEPLOY_YES=prod`, a
 value nothing sets by accident: the prompt reads the console, so without it a push run by
-an agent or an editor just stalls there. `DEPLOY_NONINTERACTIVE=1` (set by `tools/ship.py`, which is how
-agents deploy) makes every y/N exit 2 at once, naming the command that answers it, instead of waiting.
+an agent or an editor just stalls there. `DEPLOY_NONINTERACTIVE=1` (set by `tools/ship.py`) or `CLAUDECODE=1` (set by Claude Code) makes every y/N exit 2 at once, naming the command that answers it, instead of waiting.
 Each timed step prints `::step <name> start` and `::step <name> end <status>` lines for ship.py's watchdog.
 
 After the stack step, the ingest Function URL gets an empty POST. Any answer below 500 means the
@@ -386,8 +385,9 @@ def git(*args, cwd=None) -> str:
 
 
 def noninteractive() -> bool:
-    """DEPLOY_NONINTERACTIVE=1 (set by tools/ship.py and by Claude's hook) means no operator can answer."""
-    return os.environ.get("DEPLOY_NONINTERACTIVE") == "1"
+    """No operator can answer: DEPLOY_NONINTERACTIVE=1 (set by tools/ship.py), or CLAUDECODE=1, which Claude
+    Code sets in every command it runs, so a Claude-launched push fails fast wherever the session started."""
+    return os.environ.get("DEPLOY_NONINTERACTIVE") == "1" or os.environ.get("CLAUDECODE") == "1"
 
 
 def ask(question: str, rerun: str = "") -> bool:
@@ -399,7 +399,7 @@ def ask(question: str, rerun: str = "") -> bool:
     """
     if noninteractive():
         print(f"::prompt {question}", flush=True)
-        print(f"Needs an answer: {question} Not asking (DEPLOY_NONINTERACTIVE=1). Rerun with: "
+        print(f"Needs an answer: {question} Not asking (non-interactive: DEPLOY_NONINTERACTIVE=1 or CLAUDECODE=1). Rerun with: "
               f"{rerun or 'a human at the console'}", file=sys.stderr, flush=True)
         print(f"Needs an answer. Rerun with: {rerun or 'a human at the console'}", flush=True)
         raise SystemExit(2)
@@ -1034,7 +1034,7 @@ def deploy_feedback_table() -> None:
     else:
         if os.environ.get("DEPLOY_YES") == "feedback":
             print("Feedback table: deploying these changes (DEPLOY_YES=feedback).")
-        elif not ask("Deploy these feedback table changes?", "DEPLOY_YES=feedback python tools/deploy.py --feedback-table"):
+        elif not ask("Deploy these feedback table changes?", "owner step, not for agents: DEPLOY_YES=feedback python tools/deploy.py --feedback-table"):
             raise DeployError("feedback table deploy declined")
         run(["cdk", "deploy", FEEDBACK_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
     if git("status", "--porcelain", "--", FEEDBACK_STACK_FILE):
@@ -1056,7 +1056,7 @@ def deploy_edge_alarms() -> None:
         return
     if os.environ.get("DEPLOY_YES") == "edge":
         print("Edge alarms: deploying these changes (DEPLOY_YES=edge).")
-    elif not ask("Deploy these edge alarm changes?", "DEPLOY_YES=edge python tools/deploy.py --edge-alarms"):
+    elif not ask("Deploy these edge alarm changes?", "owner step, not for agents: DEPLOY_YES=edge python tools/deploy.py --edge-alarms"):
         raise DeployError("edge alarms deploy declined")
     run(["cdk", "deploy", EDGE_ALARMS_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
     print("Edge alarms: deployed. A first deploy emails a subscription link; confirm it.")

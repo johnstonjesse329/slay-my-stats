@@ -1,0 +1,18 @@
+{
+  "env": {
+    "DEPLOY_NONINTERACTIVE": "1"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"E:/GitHub repos/slay-my-stats/tools/claude_push_guard.py\""
+          }
+        ]
+      }
+    ]
+  }
+}
