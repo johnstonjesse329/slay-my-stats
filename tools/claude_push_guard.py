@@ -15,7 +15,8 @@ Blocked, unless the command is a tools/ship.py call:
   - running tools/deploy.py (also `python -m tools.deploy`) to deploy: anything but --lock-status/--help.
   - the same inside `pwsh/powershell -c/-Command`, `bash/sh -c` and `cmd /c` strings.
 
-Pushes in other repos are allowed. A guard failure (bad input, a crash) is allowed with a stderr warning,
+Pushes in other repos are allowed. When the push destination can't be worked out in our repo, it blocks.
+Never set PUSH_GUARD_ORIGIN in settings env: it exists for tests, and pointing it elsewhere switches the guard off. A guard failure (bad input, a crash) is allowed with a stderr warning,
 never a block of every command. It is a guard against mistakes, not a security boundary: scripts and
 aliases get past it. The policy itself lives in tools/deploy.py and tools/ship.py.
 """
@@ -118,13 +119,43 @@ def current_branch(cwd) -> str:
     return git_out(cwd, "rev-parse", "--abbrev-ref", "HEAD")
 
 
-def default_dest(cwd) -> str:
-    """Where a push with no refspec goes: @{push}, then @{upstream}, then the branch's own name."""
+def config_values(cwd, key: str) -> list[str]:
+    out = git_out(cwd, "config", "--get-all", key)
+    return [x.strip() for x in out.splitlines() if x.strip()]
+
+
+def short_branch(full: str) -> str:
+    return full.split("/", 1)[-1] if "/" in full else full
+
+
+def implicit_dests(cwd, remote: str) -> list[str] | None:
+    """The branches a push with no refspec updates, the way git decides: remote.<name>.push first, then
+    push.default (simple by default) with @{push} and @{upstream}. None means it can't be worked out."""
+    dests: list[str] = []
+    cur = current_branch(cwd)
+    for spec in config_values(cwd, f"remote.{remote or 'origin'}.push"):
+        if "*" in spec:  # a pattern: whatever the default would push, under the same names
+            dests.append(cur)
+        else:
+            dests.append(dest_branch(spec, cwd))
+    if dests:
+        return dests
+    mode = (git_out(cwd, "config", "push.default") or "simple").lower()
+    if mode == "nothing":
+        return []
+    if not cur or cur == "HEAD":  # detached or not a branch: nothing says where it goes
+        return None
+    if mode == "current":
+        return [cur]
+    if mode == "matching":
+        return [cur] + [b for b in PROTECTED if git_out(cwd, "rev-parse", "--verify", "--quiet", f"refs/heads/{b}")]
     for spec in ("@{push}", "@{upstream}"):
         full = git_out(cwd, "rev-parse", "--abbrev-ref", spec)
         if full:
-            return full.split("/", 1)[-1] if "/" in full else full
-    return current_branch(cwd)
+            return [short_branch(full)]
+    if mode in ("upstream", "tracking"):
+        return None  # git would refuse without an upstream; fail closed rather than guess
+    return [cur]
 
 
 def dest_branch(ref: str, cwd) -> str:
@@ -188,8 +219,10 @@ def push_target(args: list[str], cwd) -> str | None:
     if not is_our_repo(cwd, repo or "origin"):
         return None
     if not positional:
-        dest = default_dest(cwd)
-        return dest if dest in PROTECTED else None
+        dests = implicit_dests(cwd, repo or "origin")
+        if dests is None:
+            return "(unresolved: the push destination can't be worked out)"
+        return next((d for d in dests if d in PROTECTED), None)
     for r in positional:
         b = dest_branch(r, cwd)
         if b in PROTECTED:
@@ -210,16 +243,50 @@ def deploy_call(toks: list[str]) -> bool:
     return not any(a in ("--lock-status", "--help", "-h") for a in low)
 
 
+WRAPPERS = ("env", "command", "exec", "sudo", "nohup", "time", "call", "start")
+
+
+def strip_prefix(toks: list[str]) -> list[str]:
+    """Drop what runs a command without being it: VAR=x assignments, `env [-i] [-u N]`, sudo, `&`."""
+    i = 0
+    while i < len(toks):
+        t = unquote(toks[i])
+        if re.match(r"^\w+=", t) or t == "&" or t == ".":
+            i += 1
+        elif base(t) in WRAPPERS:
+            i += 1
+            while i < len(toks) and unquote(toks[i]).startswith("-"):
+                i += 2 if unquote(toks[i]) in ("-u", "-C", "-S", "-g") else 1
+        else:
+            break
+    return toks[i:]
+
+
 def shell_payload(toks: list[str]) -> str | None:
-    """The command string a shell wrapper runs (pwsh -Command ..., bash -c '...', cmd /c ...), or None."""
+    """The command string a shell wrapper runs (pwsh -NoProfile -Command ..., bash -lc '...', sh -ec ...,
+    cmd /c ...), or None. -c may follow other flags, and in a POSIX shell sit in a cluster (-lc, -xec)."""
+    toks = strip_prefix(toks)
     if not toks:
         return None
-    flags = SHELLS.get(base(toks[0]))
-    if not flags:
-        return None
+    name = base(toks[0])
     for i, t in enumerate(toks[1:], 1):
-        if unquote(t).lower() in flags:
-            return " ".join(unquote(x) for x in toks[i + 1:])
+        u = unquote(t)
+        if name in ("bash", "sh", "zsh", "dash", "ksh"):
+            if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", u) and i + 1 < len(toks):
+                return unquote(toks[i + 1])
+        elif name in ("pwsh", "powershell"):
+            low = u.lower()
+            if len(low) > 1 and low[0] in "-/" and "command".startswith(low[1:]):
+                return " ".join(unquote(x) for x in toks[i + 1:])
+            if len(low) > 2 and low[0] in "-/" and low[1] == "e" and "encodedcommand".startswith(low[1:]) and i + 1 < len(toks):
+                try:
+                    import base64
+                    return base64.b64decode(unquote(toks[i + 1])).decode("utf-16-le")
+                except Exception:  # noqa: BLE001
+                    return None
+        elif name == "cmd":
+            if u.lower() in ("/c", "/k"):
+                return " ".join(unquote(x) for x in toks[i + 1:])
     return None
 
 
@@ -244,6 +311,7 @@ def check(command: str, cwd=None, _depth: int = 0) -> str | None:
             if why:
                 return why
             continue
+        toks = strip_prefix(toks) or toks
         parsed = parse_git(toks, cwd)
         if parsed and parsed[0] == "push":
             b = push_target(parsed[1], parsed[2])

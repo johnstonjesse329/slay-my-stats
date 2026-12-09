@@ -306,6 +306,69 @@ class Redeploy(Base):
         self.assertIn("command      git push origin", text)
 
 
+class Rollback(Base):
+    def test_redeploy_of_an_older_commit_needs_rollback(self):
+        r = self.repos()
+        tip = r.gamma_ahead()
+        with self.assertRaises(ship.ShipError) as cm:
+            ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a)
+        self.assertIn(f"ROLLBACK: --redeploy {r.a[:7]} would serve {r.a[:7]} while gamma is at {tip[:7]}", str(cm.exception))
+        plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a, rollback=True)
+        self.assertTrue(plan.rollback)
+        self.assertIn(f"ROLLBACK: serving {r.a[:7]} while gamma is at {tip[:7]}", plan.text())
+        # the branch tip itself is a plain redeploy, not a rollback
+        self.assertFalse(ship.make_plan("gamma", ship.Git(r.work), redeploy=tip).rollback)
+
+    def test_cli_flag_reaches_run_ship(self):
+        r = self.repos()
+        tip = r.gamma_ahead()
+        out = io.StringIO()
+        self.assertEqual(ship.run_ship("gamma", None, redeploy=r.a, repo=r.work, dry_run=True, out=out, env={**os.environ}), 1)
+        self.assertIn("ROLLBACK", out.getvalue())
+        self.assertEqual(ship.run_ship("gamma", None, redeploy=r.a, rollback=True, repo=r.work, dry_run=True, out=io.StringIO(),
+                                       env={**os.environ}), 0)
+
+
+class InstallGuard(Base):
+    def test_installs_and_merges_into_existing_settings(self):
+        home, parent = self.root / "home", self.root / "parent" / ".claude"
+        parent.mkdir(parents=True)
+        (parent / "settings.json").write_text(json.dumps({
+            "model": "x", "env": {"A": "1"},
+            "hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "other"}]}],
+                      "Stop": [{"hooks": []}]}}), encoding="utf-8")
+        msg = ship.install_guard(home=home, settings_dir=parent)
+        self.assertIn("installed", msg)
+        copy = home / ".claude" / "hooks" / "claude_push_guard.py"
+        self.assertEqual(copy.read_bytes(), (REPO / "tools" / "claude_push_guard.py").read_bytes())
+        s = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual((s["model"], s["env"]), ("x", {"A": "1", "DEPLOY_NONINTERACTIVE": "1"}))
+        self.assertIn("Stop", s["hooks"])
+        cmds = [h["command"] for e in s["hooks"]["PreToolUse"] for h in e["hooks"]]
+        self.assertEqual(cmds[0], "other")
+        self.assertEqual(len(cmds), 2)
+        self.assertNotIn("%USERPROFILE%", cmds[1])
+        self.assertIn(str(home).replace("\\", "/") + "/.claude/hooks/claude_push_guard.py", cmds[1])
+        ship.install_guard(home=home, settings_dir=parent)  # again: updated in place, not duplicated
+        s2 = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(len([h for e in s2["hooks"]["PreToolUse"] for h in e["hooks"]]), 2)
+
+    def test_installs_fresh_when_no_settings_exist(self):
+        home, parent = self.root / "h2", self.root / "p2" / ".claude"
+        ship.install_guard(home=home, settings_dir=parent)
+        s = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(s["env"]["DEPLOY_NONINTERACTIVE"], "1")
+        self.assertEqual(len(s["hooks"]["PreToolUse"]), 1)
+
+    def test_the_installed_hook_command_runs_the_copy(self):
+        home, parent = self.root / "h3", self.root / "p3" / ".claude"
+        ship.install_guard(home=home, settings_dir=parent)
+        copy = home / ".claude" / "hooks" / "claude_push_guard.py"
+        p = subprocess.run([sys.executable, str(copy)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}}),
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0)
+
+
 class Confirm(Base):
     def run_ship(self, r, stage, confirm=None, **kw):
         out = io.StringIO()
@@ -570,6 +633,62 @@ class Guard(Base):
         # a deploy run is caught by its path, from any cwd
         self.assertTrue(self.blocked("python tools/deploy.py --stage prod", str(self.root)))
 
+    def test_implicit_destination_follows_remote_push_config(self):
+        r = self.r
+        git(r.work, "checkout", "-b", "feat3")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "remote.origin.push", "HEAD:main")
+        self.assertTrue(self.blocked("git push"))
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "remote.origin.push", "HEAD:feat3")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "--add", "remote.origin.push", "HEAD:gamma")
+        self.assertTrue(self.blocked("git push origin"))
+        git(r.work, "config", "--unset-all", "remote.origin.push")
+        git(r.work, "config", "remote.origin.push", "refs/heads/*:refs/heads/*")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "checkout", "gamma")
+        self.assertTrue(self.blocked("git push"))
+
+    def test_implicit_destination_follows_push_default(self):
+        r = self.r
+        git(r.work, "checkout", "-b", "feat4")
+        git(r.work, "config", "push.default", "matching")
+        self.assertTrue(self.blocked("git push"))  # local main and gamma exist: matching would push them
+        git(r.work, "config", "push.default", "nothing")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "push.default", "upstream")
+        self.assertTrue(self.blocked("git push"))  # no upstream: unresolved, fails closed
+        git(r.work, "config", "push.default", "current")
+        self.assertFalse(self.blocked("git push"))
+        git(r.work, "config", "push.default", "simple")
+        git(r.work, "branch", "--set-upstream-to=origin/main", "feat4")
+        self.assertTrue(self.blocked("git push"))
+
+    def test_a_push_it_cannot_resolve_fails_closed_with_the_ship_message(self):
+        r = self.r
+        git(r.work, "checkout", "--detach")
+        why = guard.check("git push", self.cwd)
+        self.assertIn("unresolved", why)
+        p = self.run_hook("git push")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("tools/ship.py gamma", p.stderr)
+
+    def test_shell_wrapper_flag_variants(self):
+        import base64
+        enc = base64.b64encode("git push origin main".encode("utf-16-le")).decode()
+        for cmd in ('bash -lc "git push origin main"', "sh -ec 'git push origin gamma'", 'bash -xc "git push origin main"',
+                    'bash --norc -c "git push origin main"', 'bash -l -c "git push origin main"',
+                    'pwsh -NoProfile -Command "git push origin main"', 'pwsh -NoProfile -c "git push origin main"',
+                    'pwsh -Com "git push origin main"', 'powershell -NoLogo -NoProfile -Command git push origin gamma',
+                    f"pwsh -EncodedCommand {enc}", "env VAR=x git push origin main", "env -i git push origin main",
+                    'env FOO=1 bash -lc "git push origin main"', 'FOO=1 bash -lc "git push origin main"',
+                    'env -u X bash -c "git push origin main"', "nohup git push origin main"):
+            self.assertTrue(self.blocked(cmd), cmd)
+        for cmd in ('bash -lc "git status"', "bash -l script.sh", 'pwsh -NoProfile -Command "git log"',
+                    "env VAR=x git push origin feat", "sh -ec 'git push origin feat'"):
+            self.assertFalse(self.blocked(cmd), cmd)
+
     def run_hook(self, command, tool="Bash"):
         payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "cwd": self.cwd})
         return subprocess.run([sys.executable, str(REPO / "tools" / "claude_push_guard.py")], input=payload,
@@ -605,7 +724,7 @@ class Guard(Base):
         self.assertEqual(s["env"]["DEPLOY_NONINTERACTIVE"], "1")
         cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertNotIn("CLAUDE_PROJECT_DIR", cmd)
-        self.assertRegex(cmd, r'[A-Za-z]:/.*tools/claude_push_guard\.py')
+        self.assertIn("%USERPROFILE%/.claude/hooks/claude_push_guard.py", cmd)
 
     def test_the_hook_runs_from_an_unrelated_cwd_by_absolute_path(self):
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f'git -C "{self.cwd}" push origin gamma'}, "cwd": str(self.root)})
