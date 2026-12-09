@@ -784,7 +784,20 @@ def build_index_html() -> str:
 </html>"""
 
 
+def check_data() -> None:
+    """Stop, naming the files, when a gitignored data file the preview reads is missing."""
+    from tools import worktree_setup
+    missing = worktree_setup.missing_data(_HERE)
+    if missing:
+        sys.exit("ERROR: " + worktree_setup.missing_message(missing, _HERE))
+
+
 def main():
+    if "--fetch-data" in sys.argv[1:]:
+        from tools import worktree_setup
+        for line in worktree_setup.setup(_HERE):
+            print(line)
+    check_data()
     try:
         for name, f, _ in site_pages():
             page_body(name, f)
