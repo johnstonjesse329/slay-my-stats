@@ -24,9 +24,6 @@ const PARTNERS_TEXT = {
   partners: "Partners",
   loading: "Loading",
   failed: "Could not load",
-  playedTogether: "Played together",
-  onlyThisGroup: "Only this group",
-  includesOthers: "Includes games with other players.",
   runsLabel: n => n === 1 ? "Run together" : "Runs together",
   runsShort: n => n === 1 ? "Run" : "Runs",
   wonLabel: "Won",
@@ -93,7 +90,6 @@ const PARTNERS_TOP_LINEUPS = 8;
 const PARTNERS_TOP_FIGHTS = 5;
 const PARTNERS_NONE = "—";  // the one mark for a value that is not there
 let partnersOther = null;        // the team key the team view shows ("a+b+c"), null for the list
-let partnersExactOnly = true;    // team view: only games with exactly this group (the default)
 let partnersShownTeam = null;    // the team key the state below belongs to; a different team resets it
 let partnersAllLineups = false;  // team view: every lineup instead of the top few
 let partnersAllFights = false;   // team view: every lethal fight instead of the top few
@@ -186,9 +182,9 @@ function partnersDisagree(owner, members) {
 const partnersExactLink = (run, slugs) => Array.isArray(run.coop?.with) && run.coop.with.every(w => slugs.includes(w.slug));
 const partnersExact = matched => matched.filter(m => partnersExactLink(m.owner.run, m.members.map(x => x.slug)));
 
-// Linked runs that did not match, among the games the toggle shows.
-const partnersUnmatched = (links, slugs, matched, exactOnly) =>
-  (exactOnly ? links.filter(l => partnersExactLink(l.run, slugs)) : links).length - matched.length;
+// Linked runs that did not match, among the games with exactly this group.
+const partnersUnmatched = (links, slugs, matched) =>
+  links.filter(l => partnersExactLink(l.run, slugs)).length - matched.length;
 
 // Where each player sat in the OWNER's party order (the frame the lineups read): null when unknown.
 const partnersOwnerSeats = m => m.players.map((p, i) => i === 0 ? m.owner.seat : (m.owner.frame.get(p.slug) ?? null));
@@ -573,12 +569,13 @@ function partnersBosses(matched) {
   return { rows: [...rows.values()].sort((a, b) => b.fought - a.fought || (a.enc < b.enc ? -1 : 1)), unknown };
 }
 
-// Most lethal fights: each fight counted once per game. {enc, type, fought, ended, unknown, rate} with
+// Most lethal fights: each fight counted once per game, the final bosses (Final bosses table) left out. {enc, type, fought, ended, unknown, rate} with
 // rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then highest rate, then most not known, then most fought.
 function partnersLethal(matched) {
   const rows = new Map();
   matched.forEach(m => partnersCombat(m).fights.forEach(f => {
     if (!f.enc || f.outcome === "abandoned") return;  // a visit in a run abandoned there is left out, as in Final bosses
+    if (f.type === "boss" && f.act === 3) return;  // the final bosses have their own table
     const r = rows.get(f.enc) || { enc: f.enc, type: f.type, fought: 0, ended: 0, unknown: 0 };
     r.fought++;
     if (f.outcome === "ended") r.ended++;
@@ -676,7 +673,6 @@ const PARTNERS_STYLE = `
   .partners-figs .card .label { margin: 0; }
   .partners-figs .card .value { line-height: 1; }
 }
-.partners-seg-row { margin: 0 0 0.6rem; }
 .partners-wrap { overflow-x: auto; }
 .partners-table { width: 100%; min-width: 0; }
 .partners-table th, .partners-table td { padding: 0.4rem 0.9rem; vertical-align: top; text-align: left; border-bottom: 1px solid var(--hairline); }
@@ -882,7 +878,7 @@ async function renderPartnersTeam(box, slugs, token) {
   const head = partnersHead(`<a href="#partners">${PARTNERS_TEXT.heading}</a>`);
   box.innerHTML = `${head}<p class="run-records-none">${PARTNERS_TEXT.loading}</p>`;
   const teamKey = slugs.join("+");
-  if (partnersShownTeam !== teamKey) { partnersShownTeam = teamKey; partnersExactOnly = true; partnersAllLineups = false; partnersAllFights = false; }
+  if (partnersShownTeam !== teamKey) { partnersShownTeam = teamKey; partnersAllLineups = false; partnersAllFights = false; }
   let team;
   try { team = await partnersLoadTeam(slugs); } catch { team = null; }
   if (token !== partnersRenderToken) return;
@@ -895,13 +891,13 @@ async function renderPartnersTeam(box, slugs, token) {
   const size = order.length;
   const paint = () => {
     const all = team.matched;
-    const matched = partnersExactOnly ? partnersExact(all) : all;
+    const matched = partnersExact(all);
     const sum = partnersSummary(matched);
     const fast = partnersFastest(matched);
     const elites = partnersElites(matched);
     const disagree = matched.filter(m => m.disagree || partnersCombat(m).conflict).length;
     const asc = partnersAscHtml(partnersAscRange(matched.map(m => m.owner.run)));
-    const unmatched = partnersUnmatched(team.links, slugs, matched, partnersExactOnly);
+    const unmatched = partnersUnmatched(team.links, slugs, matched);
     const chips = order.map(s => `<a class="pill pill-sm" href="${partnersHref(s)}">${escapeHtml(nameOf.get(s))}</a>`).join("");
     const figure = (big, label) => `<div class="card"><div class="label">${label}</div><div class="value">${big}</div></div>`;
     const figures = [figure(sum.runs, PARTNERS_TEXT.runsLabel(sum.runs)), figure(partnersWL(sum.wins, sum.losses), PARTNERS_TEXT.record_),
@@ -910,14 +906,9 @@ async function renderPartnersTeam(box, slugs, token) {
     if (elites !== null) figures.push(figure(elites, PARTNERS_TEXT.elitesLabel));
     if (asc) figures.push(figure(asc, PARTNERS_TEXT.ascension));
     const muted = [unmatched ? `${PARTNERS_TEXT.notMatched}: ${unmatched}` : "", disagree ? `${PARTNERS_TEXT.disagree}: ${disagree}` : ""].filter(Boolean);
-    const seg = `<div class="roster-seg partners-seg-row" role="group">` +
-      [[false, PARTNERS_TEXT.playedTogether], [true, PARTNERS_TEXT.onlyThisGroup]].map(([exact, label]) =>
-        `<button type="button" class="roster-seg-btn" data-partners-exact="${exact}" aria-pressed="${exact === partnersExactOnly}">${label}</button>`).join("") + `</div>`;
-    // Said only when "Played together" really holds more games than "Only this group".
-    const note = !partnersExactOnly && all.length > partnersExact(all).length ? `<p class="chart-caption">${PARTNERS_TEXT.includesOthers}</p>` : "";
     const empty = matched.length ? "" : `<p class="chart-caption">${PARTNERS_TEXT.noRuns}</p>`;
     const header = `<section class="chart-box grid-1"><div class="partners-chips">${chips}</div><div class="partners-figs">${figures.join("")}</div>` +
-      `${muted.length ? `<p class="chart-caption">${muted.join(" · ")}</p>` : ""}${seg}${note}${empty}</section>`;
+      `${muted.length ? `<p class="chart-caption">${muted.join(" · ")}</p>` : ""}${empty}</section>`;
 
     // Player records
     const reads = i => matched.map(m => partnersReading(m.players[i].run));
@@ -987,10 +978,6 @@ async function renderPartnersTeam(box, slugs, token) {
     box.innerHTML = head + header + `<div class="grid-2">${records}${lineupHtml}</div>` + fightsRow +
       (favs.some(l => l.length) ? partnersPanel(PARTNERS_TEXT.favorites, perPlayer(fav, PARTNERS_TEXT.notEnoughRuns)) : "") +
       partnersPanel(PARTNERS_TEXT.synergies, perPlayer(syn, PARTNERS_TEXT.noSynergies));
-    box.querySelectorAll("[data-partners-exact]").forEach(btn => btn.addEventListener("click", () => {
-      partnersExactOnly = btn.dataset.partnersExact === "true";
-      paint();
-    }));
     box.querySelector("[data-partners-lineups]")?.addEventListener("click", () => { partnersAllLineups = !partnersAllLineups; paint(); });
     box.querySelector("[data-partners-fights]")?.addEventListener("click", () => { partnersAllFights = !partnersAllFights; paint(); });
   };
