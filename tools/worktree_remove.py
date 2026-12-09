@@ -155,36 +155,54 @@ def _hook(path: str) -> None:
 
 def safe_rmtree(root: str) -> None:
     """Delete a tree without ever following a link. Every entry is re-lstat'ed
-    right before it is descended into or deleted."""
+    right before it is descended into or deleted, and the whole chain of
+    directories from the root down to it is re-checked (still not a link, same
+    device and inode) before each child operation. A swap is refused and
+    nothing more is touched.
+
+    Known and accepted: the instant between the last check and the unlink/rmdir
+    call itself can still be raced by another process relinking the tree. That
+    is not material for accidental cleanup; only a concurrent process doing it
+    on purpose could hit it.
+    """
     root_dev = os.lstat(root).st_dev
+    chain: list[tuple[str, tuple]] = []
+
+    def verify() -> None:
+        for dpath, ident in chain:
+            st = os.lstat(dpath)
+            if is_link(dpath) or (st.st_dev, st.st_ino) != ident:
+                raise RuntimeError(f"{dpath} changed (link or new identity) during removal; "
+                                   "stopped, nothing further touched")
 
     def rm(d: str) -> None:
         if is_link(d):
             _drop_link(d)
             return
-        if os.lstat(d).st_dev != root_dev:
+        st = os.lstat(d)
+        if st.st_dev != root_dev:
             raise RuntimeError(f"{d} is on a different device than the worktree root")
-        with os.scandir(d) as it:
-            entries = [e.path for e in it]
-        if is_link(d):  # swapped while listing; nothing below was ours to touch
-            _drop_link(d)
-            return
-        for path in entries:
-            _hook(path)
-            if is_link(path):
-                _drop_link(path)
-            elif stat.S_ISDIR(os.lstat(path).st_mode):
-                rm(path)
-            else:
-                try:
-                    os.unlink(path)
-                except PermissionError:
-                    os.chmod(path, stat.S_IWRITE)
-                    os.unlink(path)
-        if is_link(d):
-            _drop_link(d)
-        else:
+        chain.append((d, (st.st_dev, st.st_ino)))
+        try:
+            with os.scandir(d) as it:
+                entries = [e.path for e in it]
+            for path in entries:
+                _hook(path)
+                verify()
+                if is_link(path):
+                    _drop_link(path)
+                elif stat.S_ISDIR(os.lstat(path).st_mode):
+                    rm(path)
+                else:
+                    try:
+                        os.unlink(path)
+                    except PermissionError:
+                        os.chmod(path, stat.S_IWRITE)
+                        os.unlink(path)
+            verify()
             os.rmdir(d)
+        finally:
+            chain.pop()
 
     rm(root)
 

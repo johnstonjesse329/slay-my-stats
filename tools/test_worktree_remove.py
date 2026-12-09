@@ -101,6 +101,20 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.assertEqual(len(list(self.art.iterdir())), 5)
         self.assertFalse(self.wt.exists())
 
+    def test_ancestor_swapped_after_listing(self):
+        (self.wt / "sub").mkdir()
+        (self.wt / "sub" / "0.png").write_text("x")
+        (self.wt / "sub" / "1.png").write_text("x")
+
+        def swap(path):
+            if path.replace("\\", "/").endswith("sub/0.png") and (self.wt / "sub").is_dir()                     and not wr.is_link(str(self.wt / "sub")):
+                shutil.rmtree(self.wt / "sub")
+                junction(self.wt / "sub", self.art)
+        with mock.patch.object(wr, "_hook", swap):
+            rc = self.run_rm(self.wt, "--force-dirty")
+        self.assertEqual(rc, wr.EXIT_REFUSED)
+        self.assertEqual(len(list(self.art.iterdir())), 5)
+
     def test_local_data_deep_loss_detected(self):
         f = self.main / "local_data" / "users" / "valuable.txt"
         f.parent.mkdir(parents=True)
