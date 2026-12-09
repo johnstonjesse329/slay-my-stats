@@ -22,3 +22,11 @@ Screenshot: Crystal Sphere / Divination event "Choose a Card" (Cho Ready+, Ki Ch
 - The test calls RulesMark, not Shown (Shown needs Godot types); the wiring in Shown is by inspection.
 - Not run in the game.
 - Is every non-shop caller of Offer/NoteOpen with kind "card" a pick-one reward? (Neow, event card picks, etc.) Not audited.
+
+---
+## Round 2 state (Requester, 2026-12-08), commit 658ca3d; round 3 in progress
+- Scope: every pick-one card screen with no suggestion, including combat rewards when the model is silent, event and relic rewards, Neow, Blitz packs, and the Brain Leech one-card grid (MaxSelect == 1). Shop inventory and grids that pick 2 or more keep the rules' white outlines.
+- Caller audit: done by Sol r1 (reward picker callers) and Opus r2 (grid callers: Brain Leech 1, Cheese 2, Blitz Neow 3, Sealed Deck 10, Sea Glass 0..n).
+- Decision: pure PickMarks.OutlineName; Shown maps the name to a colour. Red is behind RedOnNoBarRewards (open owner call).
+- Probe replay: runs (1292 combat screens, exit 0) but every replayed screen had a suggestion, so it can't exercise this path.
+- Open gaps: wiring not covered by the probe (round 3 adds a help-log pick1 guard); not checked in the game (needs the owner's OK to install); red owner call.

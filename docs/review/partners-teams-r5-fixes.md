@@ -1,0 +1,1 @@
+# partners-teams round 5 (Requester, 2026-12-08): commit 56079f3. One item: partnersElites counts an elite when any copy's timeline has a later floor of any kind (Sol r4-1, Opus r4 nit 1); new test; 33 tests pass. Diff: partners-teams-r5.diff

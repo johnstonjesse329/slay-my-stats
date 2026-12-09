@@ -1,0 +1,3 @@
+VERDICT: don't sign off
+
+- **Should fix — both captions still overstate who was present.** “Runs with just the two of you” and “Runs with exactly these players” describe the whole party, but [partnersExactLink](</E:/GitHub repos/smst-wt-groups/js/partners.js:167>) checks only linked players. A three-player run with one unlinked player can count as a pair; the [tests](</E:/GitHub repos/smst-wt-groups/tools/test_partners.py:188>) include that shape. Either use wording that describes linked players or change the matching rule and test it.

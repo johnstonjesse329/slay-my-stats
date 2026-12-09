@@ -668,7 +668,8 @@ def _ends_before_floor_three(parsed: dict) -> bool:
 def spool_upload(body: bytes, steam_id: str, spool: Spool,
                  held: dict | None = None,
                  keep_telemetry: bool = True,
-                 rejected_why: list | None = None) -> tuple[int, int, int, int]:
+                 rejected_why: list | None = None,
+                 guarded: set | None = None) -> tuple[int, int, int, int]:
     """Parse every run in the upload into the spool; returns (count good,
     count rejected, count that looked like .run files at all -- rejected ones
     included, since a run the parser can't handle yet may be the parser's
@@ -677,12 +678,16 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
     is held: left out, counted in `held` ({"runs": n, "ids": {id: runs}}), and
     kept in raw/ for a rebuild once the game data has it. `keep_telemetry` False
     (a rebuild, which never writes telemetry) still reads each run's cleaned log
-    for its measured rows and records, but doesn't store it."""
+    for its measured rows and records, but doesn't store it. A run the parser refuses
+    on purpose (no integer `ascension`) is rejected and logged by start time and
+    reason; a `guarded` set, when given, gets its start time so a rebuild can keep the
+    run's existing record."""
     good, rejected, run_shaped, held_n, skipped_early = 0, 0, 0, 0, 0
     for line_number, line in enumerate(iter_upload_lines(body), start=1):
         if line_number > MAX_RUNS_PER_UPLOAD:
             raise IngestError(413, "too_many_runs", f"At most {MAX_RUNS_PER_UPLOAD} runs per upload.")
         parsed = None
+        data = None
         try:
             data = json.loads(line, parse_constant=lambda c: None)
             if not isinstance(data, dict):
@@ -706,6 +711,13 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             ts = parsed.get("ts")
             ok = (isinstance(ts, int) and not isinstance(ts, bool) and TS_MIN <= ts <= TS_MAX
                   and check_safe(parsed))
+        except run.RunRejected as e:
+            ok = False
+            start = data.get("start_time") if isinstance(data, dict) else None
+            start = start if isinstance(start, int) and not isinstance(start, bool) else None
+            print(json.dumps({"run_rejected": start, "reason": e.reason}))
+            if guarded is not None and start is not None:
+                guarded.add(start)
         except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
             ok = False
         if ok and _ends_before_floor_three(parsed):
@@ -2272,15 +2284,18 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
         if not store.list(f"raw/{steam_id}/"):
             raise IngestError(404, "no_profile", f"No profile for {steam_id}.")
         return _replay_raw(store, steam_id, time.time() if now is None else now, dry_run, lookup_name, strict)
-    unreadable, held = 0, {}
+    unreadable, held, guarded = 0, {}, set()
     with Spool() as spool:
         for key, body in _timed(_raw_uploads(store, steam_id), timings, "read_raw"):  # oldest first: later copies win
             try:
                 with _Clock(timings, "parse"):
-                    spool_upload(body, steam_id, spool, held, keep_telemetry=False)
+                    spool_upload(body, steam_id, spool, held, keep_telemetry=False, guarded=guarded)
             except IngestError:
                 unreadable += 1
         no_raw = _no_raw(doc) - spool.ts
+        # A raw copy the parser refuses (no integer ascension) leaves the run's published
+        # record as it is (spool_upload logged it); the profile still counts the run as raw-backed.
+        keep = no_raw | (guarded - spool.ts)
         fresh_months = set(spool.months())
 
         def every_month():
@@ -2294,7 +2309,8 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
         for m, old in every_month():
             early = [r for r in old if _ends_before_floor_three(r)]
             no_raw.difference_update(r["ts"] for r in early)
-            runs = merge_runs([r for r in old if r["ts"] in no_raw], spool.runs(m))[0]
+            keep.difference_update(r["ts"] for r in early)
+            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
             retained = {r["ts"] for r in runs}
             early_coop.extend(_coop_runs(r for r in early if r["ts"] not in retained))
             dropped += len({r["ts"] for r in old} - {r["ts"] for r in runs})
@@ -2563,10 +2579,19 @@ def remove_runs(store, slug: str, ts_list, dry_run: bool = False) -> dict:
 _presign_client = None  # built on first use, reused by warm Lambdas
 
 
+def s3_client_config():
+    """For the tools (rebuild, deploy), not the ingest Lambda, which keeps boto3's defaults: adaptive
+    retries, up to 8 attempts in all. S3 answers an occasional InternalError or SlowDown (a rebuild
+    writes thousands of objects), and backing off is the cure. There is no retry loop of our own around
+    a write; S3Store.put settles what a retried conditional write means."""
+    from botocore.config import Config
+    return Config(retries={"mode": "adaptive", "total_max_attempts": 8})
+
+
 class S3Store:
-    def __init__(self, bucket: str):
+    def __init__(self, bucket: str, config=None):
         import boto3  # only on Lambda; the dev server uses a local store
-        self._s3 = boto3.client("s3")
+        self._s3 = boto3.client("s3", config=config) if config else boto3.client("s3")
         self._bucket = bucket
 
     def get(self, key):
@@ -2581,6 +2606,10 @@ class S3Store:
         # we read it (or created it, when we saw none), S3 refuses with 412
         # instead of one upload silently discarding the other's runs.
         cond = {"IfMatch": if_match} if if_match else {"IfNoneMatch": "*"}
+        # A unique id in the object's metadata, so that after a retried write we can tell our own
+        # object from someone else's with the same bytes.
+        write_id = secrets.token_hex(16)
+        metadata = {**metadata, "write-id": write_id}
         # Month files are fetched at a URL keyed by their run list (site/boot.js), so
         # a browser may keep one for a year; a changed month is a different URL.
         if re.search(r"/\d{4}-\d{2}\.json\.gz$", key):
@@ -2599,6 +2628,13 @@ class S3Store:
             )
         except self._s3.exceptions.ClientError as e:
             if e.response.get("Error", {}).get("Code") in ("PreconditionFailed", "ConditionalRequestConflict"):
+                # botocore retries a failed write itself. If an earlier attempt landed but its answer
+                # was lost, the retry meets our own write and is refused. Read the object back: if it
+                # carries our write id, that is success; anything else (equal bytes included) is a real conflict.
+                if e.response.get("ResponseMetadata", {}).get("RetryAttempts", 0) > 0:
+                    held = self.get(key)
+                    if held is not None and held[3].get("write-id") == write_id:
+                        return
                 raise StoreConflict() from e
             raise
 

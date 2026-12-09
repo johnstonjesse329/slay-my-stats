@@ -1,0 +1,376 @@
+diff --git a/Probe/Advice.cs b/Probe/Advice.cs
+index 6adecb5..6914f8f 100644
+--- a/Probe/Advice.cs
++++ b/Probe/Advice.cs
+@@ -105,6 +105,44 @@ public static class Advice
+         have.Where(i => !i.Relic).Select(i => catalog.Facts(i)).ToList(), have.Where(i => i.Relic).ToList(), table,
+         lists, actDamage, recent, encounterFought);
+ 
++    /// <summary>The outline-name decision (<see cref="PickMarks.OutlineName"/>, which the game's Shown only maps to colours):
++    /// every state, with and without a suggestion, pick-one or not, and the red cases (owner, 2026-12-08: "No bars, no
++    /// highlighting for sure" on a pick-one screen).</summary>
++    private static bool OutlineNameTest(Action<string, bool> check)
++    {
++        bool ok = true;
++        void C(string what, bool passed) { check(what, passed); ok &= passed; }
++        Suggestion Sug(int card, int bars) => new(card, bars, 0.5, [], 0.1, 0);
++        static bool Favoured(PickState st) => st is PickState.Need or PickState.PaysOff or PickState.ThinStrong or PickState.Strong or PickState.Data;
++        foreach (PickState st in Enum.GetValues<PickState>())
++        {
++            string? shop = PickMarks.OutlineName(false, false, st, null, 0, pickOne: false);
++            string? pick = PickMarks.OutlineName(false, false, st, null, 0, pickOne: true);
++            C($"outline {st}: shop or grid of 2+, no suggestion: {(Favoured(st) ? "white (yellow)" : "none")}", shop == (Favoured(st) ? "yellow" : null));
++            C($"outline {st}: pick-one, no suggestion: no outline and no logged mark", pick == null);
++            foreach (bool pickOne in new[] { false, true })
++                foreach (int bars in new[] { 1, 2, 3 })
++                {
++                    string? suggested = PickMarks.OutlineName(false, false, st, Sug(1, bars), 1, pickOne);
++                    string? other = PickMarks.OutlineName(false, false, st, Sug(1, bars), 0, pickOne);
++                    C($"outline {st}: suggestion {bars} bars, pickOne={pickOne}: the suggested card {(bars == 3 ? "is green" : "glows nothing")}, another card none",
++                        suggested == (bars == 3 ? "green" : null) && other == null);
++                }
++        }
++        foreach (bool pickOne in new[] { false, true })
++            foreach (PickState st in Enum.GetValues<PickState>())
++            {
++                C($"outline red {st}, pickOne={pickOne}: never suggested is red with or without a suggestion",
++                    PickMarks.OutlineName(true, false, st, null, 0, pickOne) == "red" && PickMarks.OutlineName(true, false, st, Sug(1, 3), 0, pickOne) == "red");
++                C($"outline red {st}, pickOne={pickOne}: late all-enemy is red", PickMarks.OutlineName(false, true, st, null, 0, pickOne) == "red");
++            }
++        C("outline red: still on a no-bar pick-one screen while RedOnNoBarRewards is on", !PickMarks.RedOnNoBarRewards || PickMarks.OutlineName(true, false, PickState.Plain, null, 0, true) == "red");
++        C("outline: dropping the pick-one flag would fail (a favoured card on a pick-one screen is yellow without it, none with it)",
++            PickMarks.OutlineName(false, false, PickState.Strong, null, 0, pickOne: false) == "yellow" &&
++            PickMarks.OutlineName(false, false, PickState.Strong, null, 0, pickOne: true) == null);
++        return ok;
++    }
++
+     public static int SelfTest()
+     {
+         bool ok = true;
+@@ -2175,7 +2213,9 @@ public static class Advice
+         JobGateTest.Run(Check);
+         ok &= CondJobsTest.Run(Check);
+         ok &= PicksTest.SelfTest(Check);
++        ok &= OutlineNameTest(Check);
+         Console.WriteLine(ok ? "Advice self-test passed.": "Advice self-test FAILED.");
++
+         return ok ? 0 : 1;
+     }
+ }
+diff --git a/Probe/Replay.cs b/Probe/Replay.cs
+index a5efde2..d50a348 100644
+--- a/Probe/Replay.cs
++++ b/Probe/Replay.cs
+@@ -270,7 +270,7 @@ public static class Replay
+     {
+         List<Marked> all = screens.Select(s => s.Composed!).ToList();
+         Console.WriteLine($"With the pick model: {all.Count} screens, {all.Count(m => m.Cards.Any(c => c.State == PickState.Data))} with a data green, " +
+-                          $"{all.Count(m => m.Cards.Any(c => c.Green))} with any green shown, {all.Count(m => m.Skip)} with a skip suggested, " +
++                          $"{all.Count(m => m.Cards.Any(c => c.Green))} with any rules green, {all.Count(m => m.Skip)} with a skip suggested, " +
+                           $"{all.Sum(m => m.Overridden)} where a data green replaced a yellow or red rule mark");
+         Console.WriteLine($"Suggestions: {all.Count(m => m.Suggestion != null)} screens; bars 3: {all.Count(m => m.Suggestion?.Bars == 3)}, " +
+                           $"2: {all.Count(m => m.Suggestion?.Bars == 2)}, 1: {all.Count(m => m.Suggestion?.Bars == 1)}; " +
+@@ -294,11 +294,11 @@ public static class Replay
+             Console.WriteLine($"  act {act.Key}: {Share(act.Count(s => s.Agree), act.Count())}");
+ 
+         List<Screen> took = screens.Where(s => s.Took).ToList(), skipped = screens.Where(s => !s.Took).ToList();
+-        Console.WriteLine($"Took a card: {took.Count}. A green card: {Share(took.Count(s => s.Agree), took.Count)}");
+-        Console.WriteLine($"  took an unmarked card while another was green: {took.Count(s => !s.Agree && s.AnyGreen)}");
+-        Console.WriteLine($"  took a card with nothing green on offer: {took.Count(s => !s.AnyGreen)}" +
++        Console.WriteLine($"Took a card: {took.Count}. A rules-green card: {Share(took.Count(s => s.Agree), took.Count)}");
++        Console.WriteLine($"  took an unmarked card while another was rules green: {took.Count(s => !s.Agree && s.AnyGreen)}");
++        Console.WriteLine($"  took a card with no rules green on offer: {took.Count(s => !s.AnyGreen)}" +
+                           $" (skip was the suggestion on {took.Count(s => s.SkipGood)})");
+-        Console.WriteLine($"Skipped: {skipped.Count}. Nothing green: {Share(skipped.Count(s => s.Agree), skipped.Count)}");
++        Console.WriteLine($"Skipped: {skipped.Count}. No rules green: {Share(skipped.Count(s => s.Agree), skipped.Count)}");
+ 
+         void Top(string title, IEnumerable<(string Card, PickState State)> rows, Func<string, int> outOf)
+         {
+diff --git a/Probe/ShopScreenTest.cs b/Probe/ShopScreenTest.cs
+index 852cc68..19cd02d 100644
+--- a/Probe/ShopScreenTest.cs
++++ b/Probe/ShopScreenTest.cs
+@@ -155,7 +155,7 @@ public static class ShopScreenTest
+         RunFacts reward = Run(deck);
+         CardReasons g = CardJudge.Judge(reward, [_catalog!.Facts(Item("CARD.ENFEEBLING_TOUCH"))])[0];
+         Console.WriteLine($"  -- g. card reward: {g.State}, needs [{string.Join(",", g.Solves)}], line {PickReasons.Words([g]).Replace("\n", " | ")}");
+-        Check("g: card reward with an open Block need marks the damage-cutting card, with the Block-need line", g.Green && g.Solves.Contains(SolveLists.FewBlock));
++        Check("g: card reward with an open Block need is rules green for the damage-cutting card, with the Block-need line", g.Green && g.Solves.Contains(SolveLists.FewBlock));
+         Check("g: it does not count toward the deck's Block cards (a second damage-cutting card still fills the open Block need with two held)",
+             CardJudge.Judge(Run([.. deck, "CARD.ENFEEBLING_TOUCH", "CARD.ENFEEBLING_TOUCH"]), [_catalog!.Facts(Item("CARD.DEATHBRINGER"))])[0].Solves.Contains(SolveLists.FewBlock));
+ 
+diff --git a/SlayMyStatsCode/AdviceIdentity.cs b/SlayMyStatsCode/AdviceIdentity.cs
+index cdf9520..473b70a 100644
+--- a/SlayMyStatsCode/AdviceIdentity.cs
++++ b/SlayMyStatsCode/AdviceIdentity.cs
+@@ -17,6 +17,7 @@ public static class AdviceIdentity
+     public static readonly IReadOnlyList<(int Rev, string Build)> History =
+     [
+         (18, "3d17a75479de"),
++        (19, "15fe9b4f46da"),
+     ];
+ 
+     /// <summary>The fingerprint of the advice code and rules in this build (the newest history entry).</summary>
+diff --git a/SlayMyStatsCode/CardAdvicePatch.cs b/SlayMyStatsCode/CardAdvicePatch.cs
+index 85e6d76..f1fa4b3 100644
+--- a/SlayMyStatsCode/CardAdvicePatch.cs
++++ b/SlayMyStatsCode/CardAdvicePatch.cs
+@@ -56,11 +56,11 @@ public static class CardAdvicePatch
+             {
+                 AdviceButton.Withdraw(__instance);
+                 // No suggestions to make, but the screen is still logged.
+-                NoteOpen("card", () => RawOptions(__instance), true,
++                NoteOpen("card", () => RawOptions(__instance), true, true,
+                     noData: Solves == null && LiveRun.Pack?.Synergy == null ? "no-data" : "no-run");
+                 return;
+             }
+-            Offer(__instance, "card", null, () => cards, RewardPainter(__instance));
++            Offer(__instance, "card", null, () => cards, RewardPainter(__instance), pickOne: true);
+         }
+         catch (Exception e)
+         {
+@@ -84,9 +84,12 @@ public static class CardAdvicePatch
+     /// <summary>What the suggestions say about some offered cards, in the order given, and the act (1 to 3).</summary>
+     /// <param name="Links">The deck cards the suggested card links to, titled, with the keys they share
+     /// (<see cref="PickModel.Links"/>); empty for Skip or when there is no suggestion.</param>
++    /// <param name="PickOne">A pick-one choice: a card reward screen, or a grid that takes one card (a pick of one). With no suggestion it gets no white
++    /// outlines from the rules (owner, 2026-12-08: "No bars, no highlighting for sure"); the red outline is governed by
++    /// <see cref="PickMarks.RedOnNoBarRewards"/>. A shop or a grid that takes 2 or more keeps its white outlines.</param>
+     internal sealed record Judged(int Act, IReadOnlyList<(CardModel Card, CardReasons Reasons)> Cards, bool Skip,
+         Suggestion? Suggestion = null, IReadOnlyList<(string Title, IReadOnlyList<string> Keys)>? Links = null,
+-        IReadOnlySet<int>? Barred = null, bool Sacrifice = false, IReadOnlyList<string>? ActLines = null)
++        IReadOnlySet<int>? Barred = null, bool Sacrifice = false, IReadOnlyList<string>? ActLines = null, bool PickOne = false)
+     {
+         /// <summary>The tip's words: led by the suggestion when the pick model made one (<see cref="SuggestionWords"/>),
+         /// else the rules' words for each card.</summary>
+@@ -105,8 +108,9 @@ public static class CardAdvicePatch
+     /// <summary>These cards against the deck and relics as they are now; null outside a run. The rules live in
+     /// <see cref="CardJudge"/>, shared with the probe's replay. <paramref name="oneKind"/> keeps one kind of mark
+     /// on the screen (<see cref="PickReasons.OneKind"/>). The rules' answer and the pick model's are put together by
+-    /// <see cref="PickMarks.Compose"/>, as in the probe's replay; the model only reads a card reward after a fight.</summary>
+-    private static Judged? Judge(List<CardModel> cards, bool oneKind, bool reward, Func<RunFacts, IReadOnlyList<CardFacts>, List<CardReasons>, List<CardReasons>>? shopBudget = null)
++    /// <see cref="PickMarks.Compose"/>, as in the probe's replay; the model only reads a card reward after a fight.
++    /// <paramref name="pickOne"/> is whether the screen takes one card, which decides the rules' outlines (<see cref="PickMarks.OutlineName"/>).</summary>
++    private static Judged? Judge(List<CardModel> cards, bool oneKind, bool reward, bool pickOne, Func<RunFacts, IReadOnlyList<CardFacts>, List<CardReasons>, List<CardReasons>>? shopBudget = null)
+     {
+         if (Run() is not { } run) return null;
+         List<CardFacts> facts = cards.Select(Facts).ToList();
+@@ -139,7 +143,7 @@ public static class CardAdvicePatch
+             (bool available, ActRead? read) = LiveRun.ActNow();
+             actLines = ActReadingTip.Lines(marked.Suggestion?.Bars ?? 0, available, read, StrengthMarkPatch.VerdictTipBars);
+         }
+-        return new Judged(run.Act, cards.Zip(marked.Cards).ToList(), marked.Skip, marked.Suggestion, links, barred, sacrifice, actLines);
++        return new Judged(run.Act, cards.Zip(marked.Cards).ToList(), marked.Skip, marked.Suggestion, links, barred, sacrifice, actLines, pickOne);
+     }
+ 
+     /// <summary>The run as the rules read it now; null outside a run.</summary>
+@@ -174,22 +178,6 @@ public static class CardAdvicePatch
+     /// <summary>Whether the deck's block is covered, the block half of <see cref="CardJudge.Solved"/>.</summary>
+     internal static bool BlockCovered() => Run() is { } run && CardJudge.Solved(run).Block;
+ 
+-    /// <summary>With no suggestion on the screen (the shop, other card picks, no model) the rules still use the one scale
+-    /// (owner, 2026-12-06): a card they favour gets the "some confidence" white, never the sure green, and their softer
+-    /// verdicts and "late in run" get no outline, only their line in the tip.</summary>
+-    private static Color? Outline(PickState state) => state switch
+-    {
+-        PickState.Need or PickState.PaysOff or PickState.ThinStrong or PickState.Strong or PickState.Data => Guess,
+-        _ => null,
+-    };
+-
+-    /// <summary>The outline's colour by name, as the help log keeps it; null where no outline is drawn.</summary>
+-    private static string? Mark(PickState state) => state switch
+-    {
+-        PickState.Need or PickState.PaysOff or PickState.ThinStrong or PickState.Strong or PickState.Data => "yellow",
+-        _ => null,
+-    };
+-
+     /// <summary>How many of a card the local player's deck holds, as the help log asks it; null outside a run.</summary>
+     internal static Func<string, int>? DeckCounts()
+     {
+@@ -230,7 +218,7 @@ public static class CardAdvicePatch
+     /// mark; nothing is drawn. The same judging as the click's, so the log matches what a click would show. When judging
+     /// fails (or there is no data), the entry is still made, with the reason as its "error". Never throws.</summary>
+     /// <param name="noData">A reason to log with no judging at all ("no-data"), or null to judge.</param>
+-    internal static void NoteOpen(string kind, Func<List<CardModel>> cards, bool reward,
++    internal static void NoteOpen(string kind, Func<List<CardModel>> cards, bool reward, bool pickOne,
+         Func<RunFacts, IReadOnlyList<CardFacts>, List<CardReasons>, List<CardReasons>>? shopBudget = null, string? noData = null)
+     {
+         try
+@@ -244,7 +232,7 @@ public static class CardAdvicePatch
+             {
+                 try
+                 {
+-                    judged = Judge(offered, oneKind: kind != "shop", reward, shopBudget);
++                    judged = Judge(offered, oneKind: kind != "shop", reward, pickOne, shopBudget);
+                     if (judged == null) error = "no-run";
+                 }
+                 catch (Exception e)
+@@ -288,7 +276,8 @@ public static class CardAdvicePatch
+     }
+ 
+     /// <summary>The "some confidence" colour for the rules' outlines where no suggestion is made (the shop, other card picks):
+-    /// white, because the game's gold highlight disappears on the Fool's gold card frames (owner, 2026-12-05).</summary>
++    /// white, because the game's gold highlight disappears on the Fool's gold card frames (owner, 2026-12-05). Not drawn on a
++    /// pick-one screen with no suggestion (owner, 2026-12-08: "No bars, no highlighting for sure").</summary>
+     internal static readonly Color Guess = new(1f, 1f, 1f, NCardHighlight.gold.A);
+ 
+     /// <summary>The Skip button's colour: green only for a sure Skip (3 bars, which no rule gives today), none otherwise.
+@@ -301,19 +290,20 @@ public static class CardAdvicePatch
+     /// card glows, green when the model is sure (3 bars). A best guess (2 bars) and a 1-bar guess
+     /// glow nothing, card or Skip (owner, 2026-12-07: players read any glow as "the right call"; 2026-12-05, on Danse Macabre lit as a first pick: "why tf is this highlighted?"); the tip and its bars say how sure. The rules' red "too late"
+     /// stays on other cards and their other outlines are put away, so one card stands out. Without a suggestion the
+-    /// rules' outlines show as before.</summary>
++    /// rules' white outlines show on a shop or a grid of 2 or more as before, but not on a pick-one screen (<see cref="Judged.PickOne"/>;
++    /// owner, 2026-12-08: "No bars, no highlighting for sure"); the red outline stays (<see cref="PickMarks.RedOnNoBarRewards"/>).</summary>
+     internal static (Color? Colour, string? Name) Shown(Judged judged, int index)
+     {
+-        // Red is kept for the cards never worth suggesting (owner, 2026-12-06: "Red reserved for straight up dumb shit unless
+-        // the power user knows the use case. Gamble, panic button, etc").
+-        if (PickReasons.NeverSuggested.Contains(judged.Cards[index].Card.Id.ToString()) ||
+-            PickReasons.LateAllEnemy(judged.Cards[index].Reasons)) return (NCardHighlight.red, "red");
+-        PickState state = judged.Cards[index].Reasons.State;
+-        if (judged.Suggestion is not { } s) return (Outline(state), Mark(state));
+-        // Only the sure pick glows; a best guess (2 bars) or no clear pick shows in the tip alone.
+-        if (index == s.Card)
+-            return PickMarks.Glows(s, index) ? (new Color(StsColors.green, NCardHighlight.gold.A), "green") : (null, null);
+-        return (null, null);
++        // The decision is PickMarks.OutlineName (tested in the probe); this only turns its name into a colour.
++        string? name = PickMarks.OutlineName(PickReasons.NeverSuggested.Contains(judged.Cards[index].Card.Id.ToString()),
++            PickReasons.LateAllEnemy(judged.Cards[index].Reasons), judged.Cards[index].Reasons.State, judged.Suggestion, index, judged.PickOne);
++        return name switch
++        {
++            "red" => (NCardHighlight.red, name),
++            "green" => (new Color(StsColors.green, NCardHighlight.gold.A), name),
++            "yellow" => (Guess, name),
++            _ => (null, null),
++        };
+     }
+ 
+     /// <summary>Draws the outlines on the cards a screen shows; called with null it puts back what the game had.</summary>
+@@ -361,12 +351,13 @@ public static class CardAdvicePatch
+     /// card removal); null for none. When the cards have nothing to say, only these words show.</param>
+     /// <param name="paintExtra">Draws the extra's mark: true after <paramref name="extra"/> gave words, false to take it away.</param>
+     /// <param name="shopBudget">The shop's gold limit on the marks (<see cref="ShopBudget"/>), applied to the rules' answer; null elsewhere.</param>
++    /// <param name="pickOne">The screen takes one card: true for a card reward and for a grid with a maximum pick of 1.</param>
+     internal static void Offer(Control screen, string kind, Func<bool>? live, Func<List<CardModel>> cards,
+         Action<Judged?>? paint = null, Func<string?>? extra = null, Action<bool>? paintExtra = null,
+-        Func<RunFacts, IReadOnlyList<CardFacts>, List<CardReasons>, List<CardReasons>>? shopBudget = null)
++        Func<RunFacts, IReadOnlyList<CardFacts>, List<CardReasons>, List<CardReasons>>? shopBudget = null, bool pickOne = false)
+     {
+         // The call is logged now, at screen open; a click only flips it to asked (HelpLog).
+-        NoteOpen(kind, cards, reward: kind == "card", shopBudget);
++        NoteOpen(kind, cards, reward: kind == "card", pickOne, shopBudget);
+         string? words = null;
+         AdviceButton.Offer(screen, PickReasons.TipTitle,
+             () => !SwitchedOff && screen.IsVisibleInTree() && (live?.Invoke() ?? true),
+@@ -375,7 +366,7 @@ public static class CardAdvicePatch
+                 // A second click puts the words away again.
+                 bool putAway = words != null;
+                 List<CardModel> offered = putAway ? [] : cards();
+-                Judged? judged = putAway || offered.Count == 0 ? null : Judge(offered, oneKind: kind != "shop", reward: kind == "card", shopBudget);
++                Judged? judged = putAway || offered.Count == 0 ? null : Judge(offered, oneKind: kind != "shop", reward: kind == "card", pickOne, shopBudget);
+                 string? more = putAway ? null : extra?.Invoke();
+                 string? cardWords = judged?.Words;
+                 if (cardWords == PickReasons.Nothing && more != null) cardWords = null;
+diff --git a/SlayMyStatsCode/CardGridAdvicePatch.cs b/SlayMyStatsCode/CardGridAdvicePatch.cs
+index f654d9d..89531c0 100644
+--- a/SlayMyStatsCode/CardGridAdvicePatch.cs
++++ b/SlayMyStatsCode/CardGridAdvicePatch.cs
+@@ -32,7 +32,7 @@ public static class CardGridAdvicePatch
+             if (screen.Field("_cardResults").GetValue<List<CardCreationResult>>() is not { Count: > 0 } offered) return;
+             if (CardAdvicePatch.Solves == null && LiveRun.Pack?.Synergy == null)
+             {
+-                CardAdvicePatch.NoteOpen("grid", () => offered.Select(o => o.Card).ToList(), false, noData: "no-data");
++                CardAdvicePatch.NoteOpen("grid", () => offered.Select(o => o.Card).ToList(), false, false, noData: "no-data");
+                 return;
+             }
+             Control prompt = screen.Field("_bottomTextContainer").GetValue<Control>();
+@@ -52,7 +52,9 @@ public static class CardGridAdvicePatch
+                     if (grid.GetCardNode(card) is { } node) node.CardHighlight.AnimShow();
+             }
+             Redraw.AddOrUpdate(__instance, () => { if (shown != null) Paint(shown); });
+-            CardAdvicePatch.Offer(__instance, "grid", () => prompt.Visible, () => cards, Paint);
++            // A grid that takes one card (Brain Leech's Share Knowledge) is a pick-one like a card reward; a bigger pick keeps its outlines.
++            bool pickOne = screen.Field("_prefs").Property("MaxSelect").GetValue<int>() == 1;
++            CardAdvicePatch.Offer(__instance, "grid", () => prompt.Visible, () => cards, Paint, pickOne: pickOne);
+         }
+         catch (Exception e)
+         {
+diff --git a/SlayMyStatsCode/PickMarks.cs b/SlayMyStatsCode/PickMarks.cs
+index 24fe73e..f747f15 100644
+--- a/SlayMyStatsCode/PickMarks.cs
++++ b/SlayMyStatsCode/PickMarks.cs
+@@ -250,6 +250,30 @@ public static class PickMarks
+         return new(oneKind ? PickReasons.OneKind(cards) : cards, skip, overridden, suggestion);
+     }
+ 
++    /// <summary>Red outlines (never suggested, late all-enemy) stay on a pick-one screen with no suggestion. The owner's ruling on
++    /// this is pending (2026-12-08); false takes them off there, as the white ones are, with no other change.</summary>
++    public const bool RedOnNoBarRewards = true;
++
++    /// <summary>The help-log colour name of the outline one offered card gets, null for none: "green" (the model's sure pick),
++    /// "red" (never suggested, or late all-enemy; see <see cref="RedOnNoBarRewards"/>) or "yellow" (the rules favour it, drawn
++    /// white). With a suggestion only its card glows, and only when sure (<see cref="Glows"/>); the rules' outlines are put
++    /// away. With none, a shop or a grid of 2 or more marks the states the rules favour (owner, 2026-12-05) and a pick-one
++    /// screen marks none (owner, 2026-12-08: "No bars, no highlighting for sure").</summary>
++    public static string? OutlineName(bool neverSuggested, bool lateAllEnemy, PickState state, Suggestion? suggestion, int index, bool pickOne)
++    {
++        // Red is kept for the cards never worth suggesting (owner, 2026-12-06: "Red reserved for straight up dumb shit unless
++        // the power user knows the use case. Gamble, panic button, etc").
++        if ((neverSuggested || lateAllEnemy) && (RedOnNoBarRewards || !pickOne || suggestion != null)) return "red";
++        if (suggestion is not { } s) return RulesMark(state, pickOne);
++        return index == s.Card && Glows(s, index) ? "green" : null;
++    }
++
++    /// <summary>The help-log colour name of the rules' own outline for a card when no suggestion is on the screen, null for none:
++    /// "yellow" for the states the rules favour on a shop or a grid of 2 or more (owner, 2026-12-05), none on a pick-one screen
++    /// (<paramref name="pickOne"/>; owner, 2026-12-08: "No bars, no highlighting for sure").</summary>
++    public static string? RulesMark(PickState state, bool pickOne) => !pickOne && state is
++        PickState.Need or PickState.PaysOff or PickState.ThinStrong or PickState.Strong or PickState.Data ? "yellow" : null;
++
+     /// <summary>Whether the suggested card glows on a reward screen: only the model's sure pick (3 bars, green). A best guess
+     /// (2 bars) and "no clear pick" glow nothing (owner, 2026-12-07: players read any confidence as "the right call").</summary>
+     public static bool Glows(Suggestion suggestion, int index) => index == suggestion.Card && suggestion.Bars >= 3;
+diff --git a/SlayMyStatsCode/ShopAdvicePatch.cs b/SlayMyStatsCode/ShopAdvicePatch.cs
+index 768c81c..f2910a7 100644
+--- a/SlayMyStatsCode/ShopAdvicePatch.cs
++++ b/SlayMyStatsCode/ShopAdvicePatch.cs
+@@ -37,7 +37,7 @@ public static class ShopAdvicePatch
+                 inventory.CardRemovalEntry == null) return;
+             if (noData)
+             {
+-                CardAdvicePatch.NoteOpen("shop", OnSale, false, noData: "no-data");
++                CardAdvicePatch.NoteOpen("shop", OnSale, false, false, noData: "no-data");
+                 return;
+             }
+             RemovalMark mark = new(__instance, inventory);
+diff --git a/TUNING.md b/TUNING.md
+index 41f6fe7..2cf6dd9 100644
+--- a/TUNING.md
++++ b/TUNING.md
+@@ -20,6 +20,13 @@ Advice rev 18. Scoring table: prod's daily model at staging time, bundled.
+ - Stale stats: the mod records which snapshot it rates on, retries a failed update, and shows one line when the stats are old because an update failed. With no address in a config file it uses the site's.
+ - Workshop change note: General tuning.
+ 
++## Unreleased (reward-nobars branch, 2026-12-08)
++
++- Owner, 2026-12-08: "No bars, no highlighting for sure" on a reward screen. A card reward with no suggestion (an event or other non-combat reward, which gets no model call) no longer paints the rules' white outlines, and a grid that takes one card (Brain Leech's Share Knowledge) is treated the same. Shops and grids that take 2 or more (Room Full of Cheese, Sealed Deck, Blitz Neow, Sea Glass) keep their white outlines (owner, 2026-12-05). The tip's text lines are unchanged.
++- Red outlines (never suggested, late all-enemy) stay on those screens for now; `PickMarks.RedOnNoBarRewards` (true) is the one switch for the owner's pending ruling.
++- Help log: reward and pick-one grid entries with no suggestion log `mark` null where advice rev 18 logged "yellow". Advice rev 19.
++- The outline decision is `PickMarks.OutlineName`, tested by the Probe `advice` self-test (every state, with and without a suggestion, pick-one or not, red cases).
++
+ ## Unreleased (advice-identity branch, 2026-12-08)
+ 
+ - Advice rev bump rule: any change to a file in `AdviceIdentity.Files` (judging, marks, model, rules, shop, map and tip code, `data/advice.json`) needs a new `rev` in `data/advice.json` and a new (rev, fingerprint) line at the end of `AdviceIdentity.History`. `SlayMyStatsProbe adviceid` fails with "advice code changed: bump the advice rev and update the fingerprint" otherwise, and when the rev and the fingerprint do not change together. The fingerprint is `build` in each help-log entry beside `rules`, and `advice_rev` / `advice_build` are the last two columns of the replay TSV. Compare two replays or calls only when both match. Each log entry (`commit`) and replay row (`probe_commit`, last column) also carries the git commit the binary was built from, for looking up the code; it is never used to match. Builds that get installed or uploaded use `-p:RequireCleanCommit=true`.
+diff --git a/data/advice.json b/data/advice.json
+index 222d3d4..37e9b59 100644
+--- a/data/advice.json
++++ b/data/advice.json
+@@ -1,6 +1,6 @@
+ {
+   "v": 1,
+-  "rev": 18,
++  "rev": 19,
+   "LateBar": true,
+   "UseEnoughNamedLine": false,
+   "AllEnemyNeedEnds": true,

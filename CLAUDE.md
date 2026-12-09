@@ -142,3 +142,16 @@ per change. Fold in what holds up, say what was set aside and why, and tell the
 owner what the review changed. The owner's approval of a plan does not replace
 the review. Usage limits and how to call it are in the owner's steering notes on
 Codex second opinions.
+
+## Every change goes through the review board
+
+`docs/review-board.md` is the shared charter and changelog for every change:
+- **What it holds:** the members (requester, Codex Sol, the Opus reviewer, and Terra for plans), the steps, the owner's settled calls, the approved copy, and the loop rules.
+- **Read it** before planning, reviewing or signing off a change, and add each change's entries there.
+- **Tier first:** small page changes (UI tweak, copy, layout, one feedback item) get one Sol review plus a browser check, about 15 minutes, then gamma. The full board is only for data, parser, infra and deploy changes. Reviewer extras the owner didn't ask for never hold up a ship.
+- **Loop rules:**
+  - Caps: Terra 2 rounds, code reviews 3 rounds.
+  - Later rounds review only the new diff.
+  - Nits never block.
+  - A job not done in 5 minutes gets checked.
+  - All new copy goes to the owner in one request.

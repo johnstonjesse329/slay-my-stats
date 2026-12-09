@@ -41,11 +41,15 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    standard game runs"). own_mod is true when ours was loaded; n_mods / mods cover
                    the other mods, gameplay_mods those of them that say they change gameplay.
                    Only runs our mod sent carry a mod list, so a run without one is not known to
-                   be unmodded. killed_by is derived: on a lost run whose last timeline
-                   entry ends at 0 HP, that entry's encounter (the record has no such field).
+                   be unmodded. killed_by is the record's `end` block (killed_by_encounter, else
+                   killed_by_event); a record from before parser v17 has no `end`, so there it is
+                   derived: on a lost run whose last timeline entry ends at 0 HP, that entry's
+                   encounter. `end` also fills abandoned, end_room_type, end_room_id,
+                   killed_by_encounter and killed_by_event (NULL where the save lacks them).
                    deck_aligned = len(finalDeck) == len(deckAdded) (deck rebuilds need it).
   timeline         one row per floor entered (act, floor, type, encounter, hp, damage, healed,
-                   turns, gold, picks, rest choice, `fight` for an event that started a fight)
+                   turns, gold, picks, rest choice, `fight` for an event that started a fight,
+                   hp_known = the save recorded the seat's HP there; NULL on records before v17)
   fights           one row per fights[] entry. The record only lists elite and boss fights, so
                    kind is 'elite' or 'boss'. floor/act come from aligning fights to timeline
                    combat entries in order (NULL when a fight cannot be aligned).
@@ -178,11 +182,12 @@ SCHEMA = {
         n_mods INTEGER, has_modifiers BOOLEAN, has_party BOOLEAN, solo_standard BOOLEAN, deck_aligned BOOLEAN,
         seed VARCHAR, build VARCHAR, floors INTEGER, last_act INTEGER, minutes DOUBLE, gold_gained INTEGER,
         final_deck_size INTEGER, final_relics INTEGER, strikes INTEGER, defends INTEGER, killed_by VARCHAR, own_mod BOOLEAN, mods VARCHAR, gameplay_mods INTEGER,
-        tel_run_key VARCHAR""",
+        tel_run_key VARCHAR, abandoned BOOLEAN, end_room_type VARCHAR, end_room_id VARCHAR,
+        killed_by_encounter VARCHAR, killed_by_event VARCHAR""",
     "timeline": """run_id VARCHAR, idx INTEGER, act INTEGER, floor INTEGER, type VARCHAR, encounter VARCHAR,
         fight VARCHAR, hp_before INTEGER, hp_after INTEGER, max_hp INTEGER, damage_taken INTEGER, healed INTEGER,
         turns INTEGER, gold INTEGER, gold_gained INTEGER, card_picked VARCHAR, relic_picked VARCHAR,
-        rest_choice VARCHAR""",
+        rest_choice VARCHAR, hp_known BOOLEAN""",
     "fights": """run_id VARCHAR, idx INTEGER, floor INTEGER, act INTEGER, timeline_idx INTEGER, encounter VARCHAR,
         kind VARCHAR, won BOOLEAN, turns INTEGER, damage_taken INTEGER, hp INTEGER, max_hp INTEGER, cards INTEGER,
         deck_rebuilt INTEGER, relics INTEGER, potions INTEGER, strikes INTEGER, defends INTEGER""",
@@ -314,9 +319,13 @@ def parse_run(profile, r):
     mp = bool(r.get("mp"))
     asc = _int(r.get("asc")) or 0
     solo_std = r.get("mode") == "standard" and not mp and not mods and not modifiers and not party
+    end = r.get("end") if isinstance(r.get("end"), dict) else None
     killed = None
-    if not r.get("won") and tl and _int(tl[-1].get("hpAfter")) == 0:
+    if end is not None:
+        killed = end.get("killed_by_encounter") or end.get("killed_by_event")
+    elif not r.get("won") and tl and _int(tl[-1].get("hpAfter")) == 0:
         killed = tl[-1].get("fight") or tl[-1].get("enc")
+    end = end or {}
     aligned_deck = len(fd) == len(da)
     out = {k: [] for k in SCHEMA}
     out["runs"].append((
@@ -326,12 +335,15 @@ def parse_run(profile, r):
         _int(r.get("floor")), max((t.get("act") or 0 for t in tl), default=None), r.get("mins"),
         _int(r.get("goldGained")), len(fd), len(r.get("finalRelics") or []), _int(r.get("strikes")),
         _int(r.get("defends")), killed, len(mods) < len(all_mods), ",".join(mod_ids) or None,
-        sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None))
+        sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None,
+        end.get("abandoned"), end.get("room_type"), end.get("room_id"),
+        end.get("killed_by_encounter"), end.get("killed_by_event")))
     for i, t in enumerate(tl):
         out["timeline"].append((
             run_id, i, t.get("act"), t.get("floor"), t.get("type"), t.get("enc"), t.get("fight"),
             t.get("hpBefore"), t.get("hpAfter"), t.get("maxHp"), t.get("dmg"), t.get("healed"), t.get("turns"),
-            t.get("gold"), t.get("goldGained"), t.get("cardPicked"), t.get("relicPicked"), t.get("restChoice")))
+            t.get("gold"), t.get("goldGained"), t.get("cardPicked"), t.get("relicPicked"), t.get("restChoice"),
+            t.get("hpKnown")))
         for key, kind in FLOOR_LISTS:
             for it in t.get(key) or []:
                 out["floor_items"].append((run_id, t.get("floor"), kind, _item(it)))
