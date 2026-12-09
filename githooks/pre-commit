@@ -36,3 +36,20 @@ fi
 if git diff --cached --name-only | grep -qE '^(dashboard\.css|site/.*\.(css|js)|js/.*\.js|run\.py|tools/check_styles\.py)$'; then
     "$py" "$root/tools/check_styles.py" || exit 1
 fi
+
+# What's new screenshots stay newer than the page code they show (see
+# tools/check_whatsnew_shots.py): run when a post, a screenshot or a declared source is in the commit.
+staged=$(git diff --cached --name-only)
+shots_needed=0
+if echo "$staged" | grep -qE '^(site/whats-new/|tools/check_whatsnew_shots.py)'; then
+    shots_needed=1
+else
+    sources=$(grep -rhE '^screenshot:.* shows ' "$root/site/whats-new" --include=*.html         | sed -E 's/^screenshot: *[^ ]+ +shows +//; s/ +ok-through.*$//' | tr ',' '
+' | sed 's/^ *//; s/ *$//' | grep -v '^external$')
+    for f in $staged; do
+        if echo "$sources" | grep -qxF "$f"; then shots_needed=1; fi
+    done
+fi
+if [ "$shots_needed" = 1 ]; then
+    "$py" "$root/tools/check_whatsnew_shots.py" --staged || exit 1
+fi
