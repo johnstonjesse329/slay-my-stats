@@ -79,5 +79,7 @@ def wait_drawn(page, selector: str, timeout=90000) -> bool:
         page.wait_for_selector(selector, timeout=timeout)
     except Exception:
         return False
-    page.wait_for_timeout(1200)
+    page.wait_for_function("document.fonts.status === \"loaded\"")
+    page.evaluate("() => document.fonts.ready")
+    page.wait_for_timeout(400)
     return True
