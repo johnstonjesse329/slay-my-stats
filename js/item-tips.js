@@ -266,7 +266,7 @@ document.addEventListener("focusin", e => {
   // Keyboard focus only: a mouse click that focuses a pill or a tile must not hold the card open.
   if (!keyboardFocus(e.target)) return;
   const t = e.target.closest?.(CARD_POP_SEL) || ownCardPopTrigger(e.target);
-  if (t) cardPopShow(t);
+  if (t) { cardPopShow(t); cardPopOpenedByFocusAt = performance.now(); }
 });
 document.addEventListener("focusout", e => {
   if (cardPopTrigger && !cardPopTrigger.contains(e.relatedTarget)) cardPopHide();
@@ -276,10 +276,17 @@ document.addEventListener("pointerdown", e => {
   if (e.pointerType === "mouse") { if (!t) cardPopHide(); return; }
   // A tap: the pill, or the first card of the tabbable tile that was tapped (a favourites row).
   const own = t || ownCardPopTrigger(e.target.closest?.("[tabindex]:not([tabindex='-1'])"));
-  if (own) cardPopShow(own); else cardPopHide();
+  if (own) { cardPopShow(own); cardPopOpenedByFocusAt = performance.now(); } else cardPopHide();
 }, { capture: true, passive: true });
 document.addEventListener("keydown", e => { if (e.key === "Escape") cardPopHide(); });
-document.addEventListener("scroll", cardPopHide, { capture: true, passive: true });
+// Any scroll closes it, except the one the focus or tap that opened it caused (Tab onto a pill below the fold
+// scrolls the page to it): that one only puts it back beside its trigger.
+let cardPopOpenedByFocusAt = 0;
+document.addEventListener("scroll", () => {
+  const t = cardPopTrigger;
+  if (t && t.isConnected && performance.now() - cardPopOpenedByFocusAt < 400) { cardPopHide(); cardPopShow(t); return; }
+  cardPopHide();
+}, { capture: true, passive: true });
 
 // =========================================================================
 // Tooltips that open by CSS inside their trigger (.card-tooltip-wrap, .relic-tooltip-wrap)
