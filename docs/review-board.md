@@ -55,6 +55,8 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-look: the owner removed the most-played character heads beside names ("Remove."). Nothing on the page explained them, and they read as each player's own character.
 
+- 2026-12-08, partners-extras: the owner approved "Show all N fights" for the Most lethal fights button ("Ok").
+
 ## Changes
 
 ### partners-teams: Partners page, teams of 2 to 4 players
@@ -150,3 +152,5 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 - 2026-12-08, Codex Sol, partners-teams round 5 at 56079f3: sign off except the gamma Hype check. R4 elite undercount fixed; no regression found. 33 Partners tests, check_styles and five targeted timeline probes pass. See [partners-teams-r5-sol.md](review/partners-teams-r5-sol.md).
 
 - 2026-12-08, Codex Sol, op-runs-size round 1 at e516a81: sign off. No blocking code findings; one nit corrects the proof packet's settled board height (about 1476px, not 777px). check_styles passes; local WebKit desktop and named iPhone 16 orientations preserve /op-runs and showcase behavior. See [op-runs-size-r1-sol.md](review/op-runs-size-r1-sol.md). Independent pass only; no reconcile performed.
+
+- 2026-12-08, Codex Sol, partners-extras round 1 at 5def1d4: don't sign off. Three blockers: ignored HP presence, fallback HP falsely marked known, and conflicting endings counted as boss wins. Two should-fix table issues. Requested suites pass (Partners 46; run_db 12; infra 572 run, 5 skipped; styles OK). Automatic rebuild and independent Gamma data paths verified from code. See [partners-extras-r1-sol.md](review/partners-extras-r1-sol.md). Independent pass only; no reconcile performed.

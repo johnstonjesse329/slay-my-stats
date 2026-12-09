@@ -1,0 +1,7 @@
+VERDICT: don't sign off
+
+- **Should fix — touch paths are lost.** [cardpop-click-plan.md:38](</E:/GitHub repos/smst-wt-board/docs/review/cardpop-click-plan.md:38>) gates focus openers on `:focus-visible`, but relic tips and favorites currently rely on focus for touch. The CSS media-query split also misses touch on hybrid devices. Add explicit touch opening and outside dismissal for the affected controls, and test touch on a hover-capable device.
+
+- **Should fix — existing CSS tooltip openers are omitted.** [cardpop-click-plan.md:40](</E:/GitHub repos/smst-wt-board/docs/review/cardpop-click-plan.md:40>) addresses `:focus`, but the inventory also identifies `:focus-within` openers for favorites, boons, deck cards and relics. Handle both self and descendant keyboard focus, preserve touch behavior, and update the boon suppression override. Test the no-baked-face fallback and Jump-to.
+
+- **Should fix — synergy clicks have a different intended outcome.** [card-face.js:837](</E:/GitHub repos/smst-wt-cardpop/js/card-face.js:837>) opens a tooltip on focus, while its click handler opens a lightbox. The plan’s universal tap-opens-tooltip test conflicts with that behavior. Preserve and test the lightbox on tap and click, with no lingering tooltip.

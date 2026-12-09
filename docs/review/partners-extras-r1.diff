@@ -1,0 +1,977 @@
+diff --git a/infra/lambda/ingest/handler.py b/infra/lambda/ingest/handler.py
+index 26f5e03..5ad74bb 100644
+--- a/infra/lambda/ingest/handler.py
++++ b/infra/lambda/ingest/handler.py
+@@ -668,7 +668,8 @@ def _ends_before_floor_three(parsed: dict) -> bool:
+ def spool_upload(body: bytes, steam_id: str, spool: Spool,
+                  held: dict | None = None,
+                  keep_telemetry: bool = True,
+-                 rejected_why: list | None = None) -> tuple[int, int, int, int]:
++                 rejected_why: list | None = None,
++                 guarded: set | None = None) -> tuple[int, int, int, int]:
+     """Parse every run in the upload into the spool; returns (count good,
+     count rejected, count that looked like .run files at all -- rejected ones
+     included, since a run the parser can't handle yet may be the parser's
+@@ -677,12 +678,16 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
+     is held: left out, counted in `held` ({"runs": n, "ids": {id: runs}}), and
+     kept in raw/ for a rebuild once the game data has it. `keep_telemetry` False
+     (a rebuild, which never writes telemetry) still reads each run's cleaned log
+-    for its measured rows and records, but doesn't store it."""
++    for its measured rows and records, but doesn't store it. A run the parser refuses
++    on purpose (no integer `ascension`) is rejected and logged by start time and
++    reason; a `guarded` set, when given, gets its start time so a rebuild can keep the
++    run's existing record."""
+     good, rejected, run_shaped, held_n, skipped_early = 0, 0, 0, 0, 0
+     for line_number, line in enumerate(iter_upload_lines(body), start=1):
+         if line_number > MAX_RUNS_PER_UPLOAD:
+             raise IngestError(413, "too_many_runs", f"At most {MAX_RUNS_PER_UPLOAD} runs per upload.")
+         parsed = None
++        data = None
+         try:
+             data = json.loads(line, parse_constant=lambda c: None)
+             if not isinstance(data, dict):
+@@ -706,6 +711,13 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
+             ts = parsed.get("ts")
+             ok = (isinstance(ts, int) and not isinstance(ts, bool) and TS_MIN <= ts <= TS_MAX
+                   and check_safe(parsed))
++        except run.RunRejected as e:
++            ok = False
++            start = data.get("start_time") if isinstance(data, dict) else None
++            start = start if isinstance(start, int) and not isinstance(start, bool) else None
++            print(json.dumps({"run_rejected": start, "reason": e.reason}))
++            if guarded is not None and start is not None:
++                guarded.add(start)
+         except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+             ok = False
+         if ok and _ends_before_floor_three(parsed):
+@@ -2272,15 +2284,18 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
+         if not store.list(f"raw/{steam_id}/"):
+             raise IngestError(404, "no_profile", f"No profile for {steam_id}.")
+         return _replay_raw(store, steam_id, time.time() if now is None else now, dry_run, lookup_name, strict)
+-    unreadable, held = 0, {}
++    unreadable, held, guarded = 0, {}, set()
+     with Spool() as spool:
+         for key, body in _timed(_raw_uploads(store, steam_id), timings, "read_raw"):  # oldest first: later copies win
+             try:
+                 with _Clock(timings, "parse"):
+-                    spool_upload(body, steam_id, spool, held, keep_telemetry=False)
++                    spool_upload(body, steam_id, spool, held, keep_telemetry=False, guarded=guarded)
+             except IngestError:
+                 unreadable += 1
+         no_raw = _no_raw(doc) - spool.ts
++        # A raw copy the parser refuses (no integer ascension) leaves the run's published
++        # record as it is (spool_upload logged it); the profile still counts the run as raw-backed.
++        keep = no_raw | (guarded - spool.ts)
+         fresh_months = set(spool.months())
+ 
+         def every_month():
+@@ -2294,7 +2309,8 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
+         for m, old in every_month():
+             early = [r for r in old if _ends_before_floor_three(r)]
+             no_raw.difference_update(r["ts"] for r in early)
+-            runs = merge_runs([r for r in old if r["ts"] in no_raw], spool.runs(m))[0]
++            keep.difference_update(r["ts"] for r in early)
++            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
+             retained = {r["ts"] for r in runs}
+             early_coop.extend(_coop_runs(r for r in early if r["ts"] not in retained))
+             dropped += len({r["ts"] for r in old} - {r["ts"] for r in runs})
+diff --git a/infra/tests/test_ingest.py b/infra/tests/test_ingest.py
+index 637145e..8579834 100644
+--- a/infra/tests/test_ingest.py
++++ b/infra/tests/test_ingest.py
+@@ -1468,6 +1468,98 @@ class RebuildTests(Uploads, unittest.TestCase):
+             handler.rebuild_profile(self.store, STEAM_ID)
+ 
+ 
++class RunEndAndGuardTests(Uploads, unittest.TestCase):
++    """The run's `end` block, per-seat HP presence and the ascension guard (parser v17)."""
++
++    def room(self, rtype, mid, **stats):
++        return {"map_point_type": rtype, "rooms": [{"room_type": rtype, "model_id": mid}],
++                "player_stats": [stats or {"current_hp": 40, "max_hp": 80}]}
++
++    def parse(self, **extra):
++        return handler.run.parse_run_data(minimal_run(1700000001, **extra))
++
++    def test_end_of_a_death_in_a_combat_room(self):
++        mph = [[self.room("monster", "ENCOUNTER.JAW_WORM", current_hp=0, max_hp=80)]]
++        end = self.parse(win=False, map_point_history=mph, killed_by_encounter="ENCOUNTER.JAW_WORM")["end"]
++        self.assertEqual(end, {"abandoned": False, "room_type": "monster", "room_id": "ENCOUNTER.JAW_WORM",
++                               "killed_by_encounter": "ENCOUNTER.JAW_WORM", "killed_by_event": None})
++
++    def test_end_of_a_death_outside_combat(self):
++        mph = [[self.room("monster", "ENCOUNTER.X"), self.room("event", "EVENT.BYRDONIS_NEST", current_hp=0)]]
++        end = self.parse(win=False, map_point_history=mph, killed_by_event="EVENT.BYRDONIS_NEST")["end"]
++        self.assertEqual((end["room_type"], end["room_id"]), ("event", "EVENT.BYRDONIS_NEST"))
++        self.assertEqual((end["killed_by_encounter"], end["killed_by_event"]), (None, "EVENT.BYRDONIS_NEST"))
++
++    def test_end_of_an_abandoned_run(self):
++        mph = [[self.room("monster", "ENCOUNTER.X")]]
++        end = self.parse(win=False, was_abandoned=True, map_point_history=mph)["end"]
++        self.assertIs(end["abandoned"], True)
++        self.assertEqual((end["killed_by_encounter"], end["killed_by_event"]), (None, None))
++
++    def test_a_missing_value_stays_null(self):
++        raw = minimal_run(1700000001, map_point_history=[])
++        for key in ("was_abandoned", "killed_by_encounter"):
++            raw.pop(key)
++        self.assertEqual(handler.run.parse_run_data(raw)["end"], {
++            "abandoned": None, "room_type": None, "room_id": None,
++            "killed_by_encounter": None, "killed_by_event": None})
++
++    def test_a_missing_local_seat_hp_is_marked_not_zero_filled(self):
++        node = self.room("monster", "ENCOUNTER.X", max_hp=80)  # no current_hp for the seat
++        known = self.room("monster", "ENCOUNTER.Y", current_hp=0, max_hp=80)
++        got = self.parse(map_point_history=[[node, known]])["timeline"]
++        self.assertEqual([t["hpKnown"] for t in got], [False, True])
++        self.assertEqual(got[1]["hpAfter"], 0)  # a recorded 0 stays distinguishable from a missing one
++
++    def test_a_partner_seat_without_stats_is_marked_unknown(self):
++        raw = multiplayer_run(1700000001)
++        node = raw["map_point_history"][0][0]
++        node["player_stats"][0].pop("current_hp")
++        raw["map_point_history"] = [[node, dict(node)]]
++        parsed = handler.run.parse_run_data(raw, steam_id=STEAM_ID)
++        seat = next(s for s in parsed["partySeats"] if s)
++        self.assertTrue(all("hpKnown" in t for t in seat["timeline"]))
++        self.assertFalse(any(t["hpKnown"] for t in seat["timeline"]))
++
++    def test_a_history_without_an_integer_ascension_is_refused(self):
++        for bad in (None, "3", 3.5, True):
++            raw = minimal_run(1700000001)
++            raw.pop("ascension")
++            if bad is not None:
++                raw["ascension"] = bad
++            with self.assertRaises(handler.run.RunRejected):
++                handler.run.parse_run_data(raw)
++
++    def test_an_upload_without_ascension_is_rejected_and_logged(self):
++        raw = minimal_run(1700000001)
++        raw.pop("ascension")
++        with handler.Spool() as spool, patch("builtins.print") as out:
++            counts = handler.spool_upload(body_of(raw, minimal_run(1700000002)), STEAM_ID, spool)
++        self.assertEqual(counts[:2], (1, 1))
++        logged = [json.loads(c.args[0]) for c in out.call_args_list]
++        self.assertIn({"run_rejected": 1700000001, "reason": "ascension_missing"}, logged)
++
++    def test_a_rebuild_keeps_the_existing_run_whose_raw_copy_lacks_ascension(self):
++        self.ingest(body_of(minimal_run(1700000001), minimal_run(1700000002)))
++        slug, etag, doc = handler._read_profile(self.store, STEAM_ID)
++        runs = self.store.runs()
++        for r in runs:  # stand in for an older parser's output on the profile
++            r["asc"] = -1
++        handler.save_profile(self.store, STEAM_ID, slug, etag, doc["name"], runs, {}, NOW, no_raw=doc["noRaw"])
++        before = {r["ts"]: dict(r) for r in self.store.runs()}
++        broken = minimal_run(1700000001)
++        broken.pop("ascension")
++        self.store.put(self.last_key, body_of(broken, minimal_run(1700000002)), {}, self.store.etag(self.last_key))
++        with patch("builtins.print") as out:
++            summary = handler.rebuild_profile(self.store, STEAM_ID)
++        self.assertEqual((summary["runs"], summary["dropped"]), (2, 0))
++        after = {r["ts"]: r for r in self.store.runs()}
++        self.assertEqual(after[1700000001], before[1700000001])  # kept as published (asc -1)
++        self.assertEqual(after[1700000002]["asc"], 3)            # the other run was re-parsed
++        logged = [json.loads(c.args[0]) for c in out.call_args_list if c.args and str(c.args[0]).startswith("{")]
++        self.assertIn({"run_rejected": 1700000001, "reason": "ascension_missing"}, logged)
++
++
+ class HoldTests(Uploads, unittest.TestCase):
+     """Runs naming a character, card, relic or event the game data lacks are held, not processed."""
+     KNOWN = frozenset({"CHARACTER.IRONCLAD", "CHARACTER.SILENT", "CARD.STRIKE_IRONCLAD",
+diff --git a/js/partners.js b/js/partners.js
+index acb54d9..6f46074 100644
+--- a/js/partners.js
++++ b/js/partners.js
+@@ -57,6 +57,21 @@ const PARTNERS_TEXT = {
+   notRecorded: "Not recorded",
+   toPlayersOnPage: "To the players on this page",
+   inOf: (k, n) => `in ${k} of ${n}`,
++  ascension: "Ascension",
++  ascTo: (a, b) => `${a} to ${b}`,
++  finalBosses: "Final bosses",
++  boss: "Boss",
++  fought: "Fought",
++  wonCol: "Won",
++  winRate: "Win rate",
++  notCounted: n => `Not counted: ${n} ${n === 1 ? "fight" : "fights"} where the result isn't recorded.`,
++  lethal: "Most lethal fights",
++  lethalLine: "Fights that ended the group's runs.",
++  fight: "Fight",
++  endedRun: "Ended the run",
++  notKnown: "Not known",
++  rate: "Rate",
++  showAllFights: n => `Show all ${n} fights`,   // draft: the Show all pill's wording for this table
+   hype: "Hype runs",
+   op: "OP runs",
+   record: {
+@@ -75,10 +90,12 @@ const PARTNERS_TEXT = {
+ 
+ const PARTNERS_MAX_FETCHES = 4;
+ const PARTNERS_TOP_LINEUPS = 8;
++const PARTNERS_TOP_FIGHTS = 5;
+ let partnersOther = null;        // the team key the team view shows ("a+b+c"), null for the list
+ let partnersExactOnly = true;    // team view: only games with exactly this group (the default)
+ let partnersShownTeam = null;    // the team key the state below belongs to; a different team resets it
+ let partnersAllLineups = false;  // team view: every lineup instead of the top few
++let partnersAllFights = false;   // team view: every lethal fight instead of the top few
+ 
+ // ---- Team key ------------------------------------------------------------
+ 
+@@ -153,6 +170,7 @@ function partnersDisagree(owner, members) {
+   const mine = view(owner);
+   return members.some(m => {
+     if (m.run.won !== owner.run.won) return true;
++    if (partnersAsc(m.run) !== partnersAsc(owner.run)) return true;  // the owner's copy is used; the run is listed in the note
+     const theirs = view(m);
+     if (!mine || !theirs) return false;  // a copy with no party list is not a disagreement
+     if (JSON.stringify(mine.all) !== JSON.stringify(theirs.all)) return true;
+@@ -329,11 +347,13 @@ function partnersLineups(matched) {
+     pairs.sort((x, y) => cmp(x.ch, y.ch) || cmp(x.who?.slug ?? null, y.who?.slug ?? null));
+     const extras = pairs.map(x => x.ch), extraWho = pairs.map(x => x.who);
+     const key = JSON.stringify([chars, extras, extraWho.map(w => w?.slug ?? null)]);
+-    const row = map.get(key) || { chars, extras, extraWho, wins: 0, losses: 0 };
++    const row = map.get(key) || { chars, extras, extraWho, wins: 0, losses: 0, ascRuns: [] };
++    row.ascRuns.push(m.owner.run);
+     if (m.owner.run.won === true) row.wins++; else row.losses++;
+     map.set(key, row);
+   });
+   const games = r => r.wins + r.losses;
++  map.forEach(row => { row.asc = partnersAscRange(row.ascRuns); delete row.ascRuns; });
+   return [...map.entries()].sort((a, b) => games(b[1]) - games(a[1]) || (a[0] < b[0] ? -1 : 1)).map(e => e[1]);
+ }
+ 
+@@ -378,6 +398,172 @@ function partnersSynergies(matched, idx, namesOf, limit = 5) {
+   return [...rows.values()].sort((a, b) => b.wins + b.losses - a.wins - a.losses || a.name.localeCompare(b.name)).slice(0, limit);
+ }
+ 
++// ---- Ascension ------------------------------------------------------------
++
++// A run's ascension as the site reads it (Dread is its own rung); null when the record has none.
++const partnersAsc = run => { const a = runAsc(run); return Number.isInteger(a) ? a : null; };
++
++// The ascensions a set of runs covers, from the runs' own copy: {min, max, dread} or null when none is known.
++// Dread is kept apart so it is never part of the number range.
++function partnersAscRange(runs) {
++  let min = null, max = null, dread = false;
++  runs.forEach(r => {
++    const a = partnersAsc(r);
++    if (a === null) return;
++    if (a === DREAD_ASC) { dread = true; return; }
++    min = min === null ? a : Math.min(min, a);
++    max = max === null ? a : Math.max(max, a);
++  });
++  return min === null && !dread ? null : { min, max, dread };
++}
++
++// "A3 to A10", one value when all match, plus the site's Dread mark when Dread runs are covered; null when unknown.
++function partnersAscHtml(range) {
++  if (!range) return null;
++  const parts = [];
++  if (range.min !== null) parts.push(range.min === range.max ? ascHtml(range.min) : PARTNERS_TEXT.ascTo(ascHtml(range.min), ascHtml(range.max)));
++  if (range.dread) parts.push(ascHtml(DREAD_ASC));
++  return parts.join(" ");
++}
++
++// ---- Combat outcomes -------------------------------------------------------
++
++const PARTNERS_COMBAT_TYPES = new Set(["monster", "elite", "boss"]);
++const partnersNodeKey = n => `${n.act}:${n.floor}`;
++const partnersNodeOrder = n => n.act * 100000 + n.floor;
++const partnersTimeline = r => Array.isArray(r?.timeline) ? r.timeline.filter(n => n && Number.isFinite(n.act) && Number.isFinite(n.floor)) : [];
++
++// Every timeline of the run, each with the seat it belongs to in the OWNER's party order: the owner's own,
++// the other seats' timelines the owner's copy keeps (partySeats), and each other player's own copy.
++function partnersSources(m) {
++  const out = [{ seat: m.owner.seat, nodes: partnersTimeline(m.owner.run) }];
++  (Array.isArray(m.owner.run.partySeats) ? m.owner.run.partySeats : []).forEach((s, slot) => {
++    if (s && Array.isArray(s.timeline)) out.push({ seat: slot, nodes: partnersTimeline(s) });
++  });
++  const seats = partnersOwnerSeats(m);
++  m.players.forEach((p, i) => { if (i > 0) out.push({ seat: seats[i], nodes: partnersTimeline(p.run) }); });
++  return out;
++}
++
++// One seat's HP after a node, from every source for that seat: "zero", "alive", "unknown" (no explicit
++// HP: a missing value is never read as 0) or "conflict" (sources disagree).
++function partnersSeatHp(sources, seat, key) {
++  const vals = [];
++  sources.forEach(s => {
++    if (s.seat !== seat) return;
++    const n = s.nodes.find(x => partnersNodeKey(x) === key);
++    if (n && typeof n.hpAfter === "number" && Number.isFinite(n.hpAfter)) vals.push(n.hpAfter);
++  });
++  if (!vals.length) return "unknown";
++  if (vals.every(v => v <= 0)) return "zero";
++  return vals.every(v => v > 0) ? "alive" : "conflict";
++}
++
++// What the copies say about how the run ended: the one `end` block, null when no copy has one (older
++// records), or "conflict" when the copies' blocks differ.
++function partnersEnd(m) {
++  const ends = m.players.map(p => p.run.end).filter(e => e && typeof e === "object");
++  if (!ends.length) return null;
++  const sig = e => JSON.stringify([e.abandoned ?? null, e.room_type ?? null, e.room_id ?? null, e.killed_by_encounter ?? null, e.killed_by_event ?? null]);
++  return ends.every(e => sig(e) === sig(ends[0])) ? ends[0] : "conflict";
++}
++
++// The fights of one run, once each, aligned across the copies by act and floor:
++// {fights: [{key, act, floor, type, enc, outcome}], conflict}.
++// outcome: "passed" (the run went on past it, or was won), "ended" (it ended the run: the run's last room is this
++// combat, not abandoned, every seat explicitly at 0), "other" (known not to have ended the run: abandoned, ended
++// in another room, or a seat still alive) or "unknown". A fight where the copies name different encounters, or
++// show both progress and an ending there, is a conflict (listed in the disagreement note; shown as unknown, or
++// left out when the encounter itself is in dispute).
++function partnersFightOutcomes(m) {
++  const sources = partnersSources(m);
++  const union = new Map();
++  sources.forEach(s => s.nodes.forEach(n => {
++    const e = union.get(partnersNodeKey(n)) || { key: partnersNodeKey(n), act: n.act, floor: n.floor, types: new Set(), encs: new Set(), fights: new Set() };
++    if (n.type) e.types.add(n.type);
++    if (n.enc) e.encs.add(n.enc);
++    if (n.fight) e.fights.add(n.fight);
++    union.set(e.key, e);
++  }));
++  const nodes = [...union.values()];
++  const last = nodes.reduce((a, n) => Math.max(a, partnersNodeOrder(n)), -Infinity);
++  const end = partnersEnd(m);
++  const partyLen = Array.isArray(m.owner.run.party) ? m.owner.run.party.length : 0;
++  const won = m.owner.run.won === true;
++  let conflict = end === "conflict";
++  const fights = [];
++  nodes.forEach(n => {
++    const isFight = [...n.types].some(t => PARTNERS_COMBAT_TYPES.has(t)) || n.fights.size > 0;
++    if (!isFight) return;
++    if (n.types.size > 1 || n.encs.size > 1 || n.fights.size > 1) { conflict = true; return; }  // the encounter itself is in dispute
++    const type = [...n.types][0] || "monster";
++    const enc = [...n.fights][0] || [...n.encs][0] || null;
++    const ids = [...n.encs, ...n.fights];
++    const passed = won || partnersNodeOrder(n) < last;
++    const terminal = partnersNodeOrder(n) === last;
++    let ended = false, other = false;
++    if (end && end !== "conflict") {
++      // The end block names this fight and every seat is explicitly at 0 there. A copy that shows the run
++      // going on past it (passed) makes that a conflict below.
++      const here = [end.room_id, end.killed_by_encounter, end.killed_by_event].some(x => x && ids.includes(x));
++      const roomOk = PARTNERS_COMBAT_TYPES.has(end.room_type) || end.room_type === "event";
++      if (here && roomOk && end.abandoned === false) {
++        const seatsHp = partyLen ? Array.from({ length: partyLen }, (_, s) => partnersSeatHp(sources, s, n.key)) : ["unknown"];
++        if (seatsHp.every(x => x === "zero")) ended = true;
++        else if (terminal && seatsHp.includes("alive")) other = true;
++      } else if (terminal) {
++        if (end.abandoned === true) other = true;
++        else if (end.abandoned === false && end.room_id && !here) other = true;  // the run ended in another room
++      }
++    }
++    let outcome = "unknown";
++    if (passed && ended) { conflict = true; outcome = "unknown"; }
++    else if (passed) outcome = "passed";
++    else if (ended) outcome = "ended";
++    else if (other) outcome = "other";
++    if (end === "conflict" && terminal && !passed) outcome = "unknown";
++    fights.push({ key: n.key, act: n.act, floor: n.floor, type, enc, outcome });
++  });
++  return { fights, conflict };
++}
++
++const partnersCombatCache = new WeakMap();
++const partnersCombat = m => { if (!partnersCombatCache.has(m)) partnersCombatCache.set(m, partnersFightOutcomes(m)); return partnersCombatCache.get(m); };
++
++// Final bosses: every act 3 boss encounter the group reached (A10's two stages are separate rows).
++// {rows: [{enc, fought, won}], unknown}; fought = won + lost, an unknown result is left out of the rate
++// and counted in `unknown`. Most fought first, then by encounter id.
++function partnersBosses(matched) {
++  const rows = new Map();
++  let unknown = 0;
++  matched.forEach(m => partnersCombat(m).fights.forEach(f => {
++    if (f.type !== "boss" || f.act !== 3 || !f.enc) return;
++    if (f.outcome === "passed" || f.outcome === "ended") {
++      const r = rows.get(f.enc) || { enc: f.enc, fought: 0, won: 0 };
++      r.fought++;
++      if (f.outcome === "passed") r.won++;
++      rows.set(f.enc, r);
++    } else unknown++;
++  }));
++  return { rows: [...rows.values()].sort((a, b) => b.fought - a.fought || (a.enc < b.enc ? -1 : 1)), unknown };
++}
++
++// Most lethal fights: each fight counted once per game. {enc, type, fought, ended, unknown, rate} with
++// rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then most not known, then most fought.
++function partnersLethal(matched) {
++  const rows = new Map();
++  matched.forEach(m => partnersCombat(m).fights.forEach(f => {
++    if (!f.enc) return;
++    const r = rows.get(f.enc) || { enc: f.enc, type: f.type, fought: 0, ended: 0, unknown: 0 };
++    r.fought++;
++    if (f.outcome === "ended") r.ended++;
++    else if (f.outcome === "unknown") r.unknown++;
++    rows.set(f.enc, r);
++  }));
++  return [...rows.values()].map(r => ({ ...r, rate: r.fought - r.unknown > 0 ? r.ended / (r.fought - r.unknown) : null }))
++    .sort((a, b) => b.ended - a.ended || b.unknown - a.unknown || b.fought - a.fought || (a.enc < b.enc ? -1 : 1));
++}
++
+ // ---- Loading -------------------------------------------------------------
+ 
+ const partnersCache = { docs: new Map(), coops: new Map(), months: new Map() };
+@@ -448,16 +634,25 @@ const PARTNERS_STYLE = `
+    .pivot tables, .chart-caption. The rules here only place them. */
+ #partners-box h2 a { color: inherit; text-decoration: none; }
+ #partners-box .partners-head { margin: 0 0 0.75rem; }
+-.partners-list-section { margin: 0 0 2rem; }
+-.partners-list-section > h2 { margin: 0 0 0.75rem; font-size: var(--fs-sec); color: #fff; }
++.partners-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
++.partners-grid .roster-card { background: var(--panel-2); }
+ .partners-names { display: flex; flex-direction: column; min-width: 0; }
++.partners-names .rs-name { min-width: 0; overflow-wrap: anywhere; }
+ .partners-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
+-.partners-summary { flex-wrap: wrap; justify-content: flex-start; align-items: flex-end; gap: 0.75rem 2rem; margin: 0 0 1rem; }
+-.partners-summary .rs-tile { border-left: 0; padding-left: 0; }
+-.partners-summary .rs-big a { color: inherit; text-decoration: none; white-space: nowrap; }
++/* The summary figures use the Overview summary card's scale: the name at --fs-md, the figure at --fs-lg, a bar of label and value on wide screens. */
++.partners-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 1rem; margin: 0 0 1rem; }
++.partners-figs .card { background: var(--panel-2); min-width: 0; }
++.partners-figs .card .label { font-size: var(--fs-md); color: var(--text-dim); }
++.partners-figs .card .value { color: var(--text); white-space: nowrap; font-size: var(--fs-lg); }
++.partners-figs .card .value a { color: inherit; text-decoration: none; }
++@media (min-width: 1251px) {
++  .partners-figs .card { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; padding: 0.55rem 0.9rem; }
++  .partners-figs .card .label { margin: 0; }
++  .partners-figs .card .value { line-height: 1; }
++}
+ .partners-seg-row { margin: 0 0 0.6rem; }
+ .partners-wrap { overflow-x: auto; }
+-.partners-table { width: auto; min-width: 0; max-width: 100%; }
++.partners-table { width: 100%; min-width: 0; }
+ .partners-table th, .partners-table td { padding: 0.4rem 0.9rem; vertical-align: top; text-align: left; border-bottom: 1px solid var(--hairline); }
+ .partners-table thead th { white-space: normal; overflow-wrap: normal; word-break: normal; }
+ .partners-table tbody th { max-width: 16rem; font-weight: 600; color: var(--text); white-space: normal; position: sticky; left: 0; background: var(--panel); z-index: 1; }
+@@ -471,7 +666,8 @@ const PARTNERS_STYLE = `
+ .partners-table .char-icon { width: 2rem; height: 2rem; }
+ .partners-table .partners-chars { display: inline-flex; gap: 0.4rem; flex-wrap: wrap; }
+ .partners-side { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
+-.partners-lineups .partners-lu-wl { white-space: nowrap; }
++.partners-lineups .partners-lu-wl, .partners-lineups .partners-lu-asc { white-space: nowrap; }
++.partners-lineups .partners-lu-asc .asc-filter-dread { height: 1.2em; width: auto; vertical-align: middle; }
+ .partners-lineups .partners-side { flex-wrap: wrap; white-space: normal; }
+ .partners-lineups .pill { min-width: 0; overflow-wrap: anywhere; }
+ .partners-lineups-more { margin: 0.75rem 0 0; }
+@@ -495,6 +691,7 @@ const PARTNERS_STYLE = `
+   .partners-table .partners-group th { position: static; }
+   .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
+   .partners-lineups .partners-lu-pct { display: none; }
++  .partners-table { width: max-content; min-width: 100%; }
+ }
+ `;
+ 
+@@ -568,7 +765,7 @@ async function renderPartnersList(box, token) {
+   const tile = e => `<a class="roster-card" href="#partners/${e.slugs.map(encodeURIComponent).join("+")}"><span class="partners-names">${e.names.map(n => `<span class="rs-name">${escapeHtml(n)}</span>`).join("")}</span>` +
+     `<span class="rs-tiles"><span class="rs-tile"><span class="rs-big"><b>${e.runs}</b></span><span class="rs-label">${PARTNERS_TEXT.runsShort(e.runs)}</span></span>` +
+     `<span class="rs-tile"><span class="rs-big">${partnersWL(e.wins, e.losses)}</span><span class="rs-label">${PARTNERS_TEXT.record_}</span></span></span></a>`;
+-  const section = (title, rows) => rows.length ? `<div class="partners-list-section"><h2>${title}</h2><div class="roster-grid">${rows.map(tile).join("")}</div></div>` : "";
++  const section = (title, rows) => rows.length ? `<section class="chart-box grid-1"><h2>${title}</h2><div class="roster-grid partners-grid">${rows.map(tile).join("")}</div></section>` : "";
+   const paint = () => {
+     const rows = [...found].sort((a, b) => b.runs - a.runs || (a.key < b.key ? -1 : 1));
+     box.innerHTML = head + section(PARTNERS_TEXT.groups, rows.filter(e => !e.solo)) + section(PARTNERS_TEXT.partners, rows.filter(e => e.solo));
+@@ -632,6 +829,7 @@ function partnersRecordCell(c, of) {
+ 
+ function partnersLineupsHtml(lineups, names) {
+   const showExtras = lineups.some(l => l.extras.length);
++  const showAsc = lineups.some(l => l.asc);
+   const shown = partnersAllLineups ? lineups : lineups.slice(0, PARTNERS_TOP_LINEUPS);
+   const icon = ch => ch ? charIconHtml(ch) : `<span class="chart-caption">${PARTNERS_TEXT.unknownChar}</span>`;
+   // A known character is its icon (the team's size); the word is only for an unknown character. A player on the site gets a name pill.
+@@ -641,20 +839,21 @@ function partnersLineupsHtml(lineups, names) {
+     const pct = Math.round(l.wins / (l.wins + l.losses) * 100);
+     return `<tr>${l.chars.map(ch => `<td>${icon(ch)}</td>`).join("")}` +
+       (showExtras ? `<td><span class="partners-chars">${l.extras.map((ch, i) => extra(ch, l.extraWho?.[i])).join("")}</span></td>` : "") +
++      (showAsc ? `<td class="partners-lu-asc">${partnersAscHtml(l.asc) || "—"}</td>` : "") +
+       `<td class="partners-lu-wl">${partnersWL(l.wins, l.losses)}</td>` +
+       `<td class="osyn-pct partners-lu-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
+   }).join("");
+   const more = lineups.length > PARTNERS_TOP_LINEUPS
+     ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-lineups>${partnersAllLineups ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAll(lineups.length)}</button></div>` : "";
+   return `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-lineups"><thead><tr>${names.map(n => `<th scope="col">${escapeHtml(n)}</th>`).join("")}` +
+-    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}<th scope="col" class="partners-lu-wl">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
++    `${showExtras ? `<th scope="col">${PARTNERS_TEXT.others}</th>` : ""}${showAsc ? `<th scope="col">${PARTNERS_TEXT.ascension}</th>` : ""}<th scope="col" class="partners-lu-wl">${PARTNERS_TEXT.record_}</th><th scope="col" class="partners-lu-pct">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows}</tbody></table></div>${more}`;
+ }
+ 
+ async function renderPartnersTeam(box, slugs, token) {
+   const head = partnersHead(`<a href="#partners">${PARTNERS_TEXT.heading}</a>`);
+   box.innerHTML = `${head}<p class="run-records-none">${PARTNERS_TEXT.loading}</p>`;
+   const teamKey = slugs.join("+");
+-  if (partnersShownTeam !== teamKey) { partnersShownTeam = teamKey; partnersExactOnly = true; partnersAllLineups = false; }
++  if (partnersShownTeam !== teamKey) { partnersShownTeam = teamKey; partnersExactOnly = true; partnersAllLineups = false; partnersAllFights = false; }
+   let team;
+   try { team = await partnersLoadTeam(slugs); } catch { team = null; }
+   if (token !== partnersRenderToken) return;
+@@ -671,14 +870,16 @@ async function renderPartnersTeam(box, slugs, token) {
+     const sum = partnersSummary(matched);
+     const fast = partnersFastest(matched);
+     const elites = partnersElites(matched);
+-    const disagree = matched.filter(m => m.disagree).length;
++    const disagree = matched.filter(m => m.disagree || partnersCombat(m).conflict).length;
++    const asc = partnersAscHtml(partnersAscRange(matched.map(m => m.owner.run)));
+     const unmatched = partnersUnmatched(team.links, slugs, matched, partnersExactOnly);
+     const chips = order.map(s => `<a class="pill pill-sm" href="${partnersHref(s)}">${escapeHtml(nameOf.get(s))}</a>`).join("");
+-    const figure = (big, label) => `<span class="rs-tile"><span class="rs-big">${big}</span><span class="rs-label">${label}</span></span>`;
++    const figure = (big, label) => `<div class="card"><div class="label">${label}</div><div class="value">${big}</div></div>`;
+     const figures = [figure(sum.runs, PARTNERS_TEXT.runsLabel(sum.runs)), figure(partnersWL(sum.wins, sum.losses), PARTNERS_TEXT.record_),
+       figure(`${sum.runs ? Math.round(sum.wins / sum.runs * 100) : 0}%`, PARTNERS_TEXT.wonLabel)];
+     if (fast) figures.push(figure(`<a href="${partnersHref(fast.slug)}#detail/${fast.ts}">${fmtHrsMin(fast.n)}</a>`, PARTNERS_TEXT.fastestWin));
+     if (elites !== null) figures.push(figure(elites, PARTNERS_TEXT.elitesLabel));
++    if (asc) figures.push(figure(asc, PARTNERS_TEXT.ascension));
+     const muted = [unmatched ? `${PARTNERS_TEXT.notMatched}: ${unmatched}` : "", disagree ? `${PARTNERS_TEXT.disagree}: ${disagree}` : ""].filter(Boolean);
+     const seg = `<div class="roster-seg partners-seg-row" role="group">` +
+       [[false, PARTNERS_TEXT.playedTogether], [true, PARTNERS_TEXT.onlyThisGroup]].map(([exact, label]) =>
+@@ -686,7 +887,7 @@ async function renderPartnersTeam(box, slugs, token) {
+     // Said only when "Played together" really holds more games than "Only this group".
+     const note = !partnersExactOnly && all.length > partnersExact(all).length ? `<p class="chart-caption">${PARTNERS_TEXT.includesOthers}</p>` : "";
+     const empty = matched.length ? "" : `<p class="chart-caption">${PARTNERS_TEXT.noRuns}</p>`;
+-    const header = `<section class="chart-box grid-1"><div class="partners-chips">${chips}</div><div class="rs-tiles partners-summary">${figures.join("")}</div>` +
++    const header = `<section class="chart-box grid-1"><div class="partners-chips">${chips}</div><div class="partners-figs">${figures.join("")}</div>` +
+       `${muted.length ? `<p class="chart-caption">${muted.join(" · ")}</p>` : ""}${seg}${note}${empty}</section>`;
+ 
+     // Player records
+@@ -717,6 +918,31 @@ async function renderPartnersTeam(box, slugs, token) {
+     const lineups = partnersLineups(matched);
+     const lineupHtml = partnersPanel(PARTNERS_TEXT.lineups, lineups.length ? partnersLineupsHtml(lineups, names) : `<p class="chart-caption">${PARTNERS_TEXT.noLineups}</p>`, true);
+ 
++    // Final bosses and the most lethal fights, group-level (an encounter, never a player)
++    const bosses = partnersBosses(matched);
++    const bossBody = bosses.rows.map(r => {
++      const pct = Math.round(r.won / r.fought * 100);
++      return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: "boss" }))}</th><td>${r.fought}</td><td>${r.won}</td>` +
++        `<td class="osyn-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
++    }).join("");
++    const bossHtml = bosses.rows.length || bosses.unknown ? partnersPanel(PARTNERS_TEXT.finalBosses,
++      (bosses.rows.length ? `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table"><thead><tr><th scope="col">${PARTNERS_TEXT.boss}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
++        `<th scope="col">${PARTNERS_TEXT.wonCol}</th><th scope="col">${PARTNERS_TEXT.winRate}</th></tr></thead><tbody>${bossBody}</tbody></table></div>` : "") +
++      (bosses.unknown ? `<p class="chart-caption">${PARTNERS_TEXT.notCounted(bosses.unknown)}</p>` : ""), true) : "";
++    const lethal = partnersLethal(matched);
++    const lethalShown = partnersAllFights ? lethal : lethal.slice(0, PARTNERS_TOP_FIGHTS);
++    const lethalBody = lethalShown.map(r => {
++      const pct = r.rate === null ? null : Math.round(r.rate * 100);
++      return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: r.type }))}</th><td>${r.fought}</td><td>${r.ended}</td><td>${r.unknown}</td>` +
++        `<td>${pct === null ? "-" : `${pct}%`}</td></tr>`;
++    }).join("");
++    const lethalMore = lethal.length > PARTNERS_TOP_FIGHTS
++      ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-fights>${partnersAllFights ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAllFights(lethal.length)}</button></div>` : "";
++    const lethalHtml = lethal.length ? partnersPanel(PARTNERS_TEXT.lethal, `<p class="chart-caption">${PARTNERS_TEXT.lethalLine}</p>` +
++      `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table"><thead><tr><th scope="col">${PARTNERS_TEXT.fight}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
++      `<th scope="col">${PARTNERS_TEXT.endedRun}</th><th scope="col">${PARTNERS_TEXT.notKnown}</th><th scope="col">${PARTNERS_TEXT.rate}</th></tr></thead><tbody>${lethalBody}</tbody></table></div>${lethalMore}`, true) : "";
++    const fightsRow = bossHtml || lethalHtml ? `<div class="grid-2">${bossHtml}${lethalHtml}</div>` : "";
++
+     // Cards and synergies, one block per player
+     const coopIds = new Set(DATA.cardCoop || []);
+     const perPlayer = (f, empty) => `<div class="partners-players">${order.map((s, i) => {
+@@ -728,7 +954,7 @@ async function renderPartnersTeam(box, slugs, token) {
+     const syn = i => { const l = partnersSynergies(matched, i, runSynergies); return l.length ? partnersSynergyHtml(l) : ""; };
+ 
+     // The favourites panel is left out when nobody has a card in 2 or more runs.
+-    box.innerHTML = head + header + `<div class="grid-2">${records}${lineupHtml}</div>` +
++    box.innerHTML = head + header + `<div class="grid-2">${records}${lineupHtml}</div>` + fightsRow +
+       (favs.some(l => l.length) ? partnersPanel(PARTNERS_TEXT.favorites, perPlayer(fav, PARTNERS_TEXT.notEnoughRuns)) : "") +
+       partnersPanel(PARTNERS_TEXT.synergies, perPlayer(syn, PARTNERS_TEXT.noSynergies));
+     box.querySelectorAll("[data-partners-exact]").forEach(btn => btn.addEventListener("click", () => {
+@@ -736,6 +962,7 @@ async function renderPartnersTeam(box, slugs, token) {
+       paint();
+     }));
+     box.querySelector("[data-partners-lineups]")?.addEventListener("click", () => { partnersAllLineups = !partnersAllLineups; paint(); });
++    box.querySelector("[data-partners-fights]")?.addEventListener("click", () => { partnersAllFights = !partnersAllFights; paint(); });
+   };
+   paint();
+ }
+diff --git a/run.py b/run.py
+index 5ca6dad..ec26b13 100644
+--- a/run.py
++++ b/run.py
+@@ -337,6 +337,14 @@ def player_stats_at(node: dict, idx: int) -> dict:
+     return clean
+ 
+ 
++def _hp_known(node: dict, idx: int) -> bool:
++    """True when the save records this seat's current HP at a node as a real number."""
++    stats = node.get("player_stats") or [{}]
++    ps = stats[idx] if 0 <= idx < len(stats) else stats[0]
++    hp = ps.get("current_hp") if isinstance(ps, dict) else None
++    return isinstance(hp, (int, float)) and not isinstance(hp, bool) and hp == hp and abs(hp) != float("inf")
++
++
+ def _plain_number(value):
+     """value if it is a real int or float (not bool, nan or inf), else 0."""
+     if isinstance(value, bool) or not isinstance(value, (int, float)):
+@@ -488,11 +496,13 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
+             stats = node.get("player_stats") or []
+             if strict_seat and (len(stats) <= local_idx or not isinstance(stats[local_idx], dict)):
+                 nodes.append({"act": act_num, "floor": floor_idx, "type": ntype,
+-                              "enc": enc_id, "turns": turns, **({"fight": fight["model_id"]}
++                              "enc": enc_id, "turns": turns, "hpKnown": False,
++                              **({"fight": fight["model_id"]}
+                               if fight.get("model_id", enc_id) != enc_id else {})})
+                 floor_idx += 1
+                 continue
+             ps = player_stats_at(node, local_idx)
++            hp_known = _hp_known(node, local_idx)
+ 
+             hp_after = ps.get("current_hp",   0)
+             dmg      = ps.get("damage_taken", 0)
+@@ -583,6 +593,9 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
+                 "enc":            enc_id,
+                 "hpBefore":       hp_before,
+                 "hpAfter":        hp_after,
++                # False when the save has no HP for this seat here: hpAfter above is then
++                # a 0 filled in by the parser, not a recorded 0 (records before v17 lack this key).
++                "hpKnown":        hp_known,
+                 "maxHp":          max_hp,
+                 "dmg":            dmg,
+                 "healed":         healed,
+@@ -677,7 +690,7 @@ def parse_run(path: Path) -> dict:
+     Key fields in the JSON:
+         players         — list of players; length > 1 means a multiplayer run
+         start_time      — Unix timestamp (also encoded in the filename)
+-        ascension       — ascension level (0 = no ascension)
++        ascension       — ascension level (0 = no ascension); required, an int
+         win             — true/false
+         game_mode       — "standard", "daily", "blitz", "dread" or "custom" (a custom run lists
+                           its rule changes under "modifiers")
+@@ -734,7 +747,11 @@ def parse_run(path: Path) -> dict:
+ # v15: retain cards handed out directly by events for seed searches.
+ # v16: a fight's `measured` row gains turnPeakBySlot and cardsGivenBySlot
+ # (infra/lambda/ingest/measured.py), so older profiles are rebuilt to carry them.
+-PARSER_VERSION = 16
++# v17: each run carries `end` ({abandoned, room_type, room_id, killed_by_encounter,
++# killed_by_event}, null where the save lacks a value) and each timeline node `hpKnown`
++# (false when the seat's HP is missing, not a recorded 0). A history without an integer
++# `ascension` is rejected (RunRejected) instead of read as ascension 0.
++PARSER_VERSION = 17
+ 
+ # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
+ TOUCH_UPGRADES = {
+@@ -1319,6 +1336,44 @@ def party_seats(data: dict, players: list, local_idx: int) -> list:
+     return seats
+ 
+ 
++class RunRejected(ValueError):
++    """A history the parser refuses to publish; `reason` is a short code safe to log."""
++
++    def __init__(self, reason: str):
++        super().__init__(reason)
++        self.reason = reason
++
++
++_NO_MODEL = ("", "NONE.NONE", "NONE.none")
++
++
++def _model_or_none(value):
++    """A model id from the save, or None when it is missing, not a string or the game's "none"."""
++    return value if isinstance(value, str) and value not in _NO_MODEL else None
++
++
++def run_end(data: dict) -> dict:
++    """How the run ended, from the raw history (RunHistoryUtilities.CreateRunHistoryEntry).
++
++    room_type / room_id are the last room of the last map point; killed_by_* are what the
++    game recorded (a combat room or an event). A value the save lacks stays None: never
++    False or "".
++    """
++    abandoned = data.get("was_abandoned")
++    acts = data.get("map_point_history")
++    last_act = acts[-1] if isinstance(acts, list) and acts else None
++    last_node = last_act[-1] if isinstance(last_act, list) and last_act else None
++    rooms = last_node.get("rooms") if isinstance(last_node, dict) else None
++    room = rooms[-1] if isinstance(rooms, list) and rooms and isinstance(rooms[-1], dict) else {}
++    return {
++        "abandoned":           abandoned if isinstance(abandoned, bool) else None,
++        "room_type":           room.get("room_type") if isinstance(room.get("room_type"), str) else None,
++        "room_id":             _model_or_none(room.get("model_id")),
++        "killed_by_encounter": _model_or_none(data.get("killed_by_encounter")),
++        "killed_by_event":     _model_or_none(data.get("killed_by_event")),
++    }
++
++
+ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | None = None) -> dict:
+     """
+     parse_run() minus the file: takes an already-loaded .run JSON object, the
+@@ -1361,7 +1416,11 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
+     defends = len([c for c in player.get("deck", []) if c.get("id", "").startswith("CARD.DEFEND_")])
+ 
+     char = character or "UNKNOWN"
+-    asc  = data.get("ascension", 0)
++    asc  = data.get("ascension")
++    if not isinstance(asc, int) or isinstance(asc, bool):
++        # The game always writes an int (RunHistory.Ascension); a silent 0 would put the run
++        # in the wrong ascension, so a history without one is refused.
++        raise RunRejected("ascension_missing" if asc is None else "ascension_not_int")
+     run_won = bool(data.get("win", False))
+ 
+     # Tally every card and relic offered to the local player, recording where each appeared.
+@@ -1512,6 +1571,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
+         "char":          char,
+         "asc":           asc,
+         "won":           run_won,
++        "end":           run_end(data),
+         "floor":         floor_reached,
+         "mins":          run_time_min,
+         "cards":         cards,
+diff --git a/tools/run_db.py b/tools/run_db.py
+index df2578c..e17e5ce 100644
+--- a/tools/run_db.py
++++ b/tools/run_db.py
+@@ -41,11 +41,15 @@ Tables (all keyed by run_id; idx is list order, 0-based):
+                    standard game runs"). own_mod is true when ours was loaded; n_mods / mods cover
+                    the other mods, gameplay_mods those of them that say they change gameplay.
+                    Only runs our mod sent carry a mod list, so a run without one is not known to
+-                   be unmodded. killed_by is derived: on a lost run whose last timeline
+-                   entry ends at 0 HP, that entry's encounter (the record has no such field).
++                   be unmodded. killed_by is the record's `end` block (killed_by_encounter, else
++                   killed_by_event); a record from before parser v17 has no `end`, so there it is
++                   derived: on a lost run whose last timeline entry ends at 0 HP, that entry's
++                   encounter. `end` also fills abandoned, end_room_type, end_room_id,
++                   killed_by_encounter and killed_by_event (NULL where the save lacks them).
+                    deck_aligned = len(finalDeck) == len(deckAdded) (deck rebuilds need it).
+   timeline         one row per floor entered (act, floor, type, encounter, hp, damage, healed,
+-                   turns, gold, picks, rest choice, `fight` for an event that started a fight)
++                   turns, gold, picks, rest choice, `fight` for an event that started a fight,
++                   hp_known = the save recorded the seat's HP there; NULL on records before v17)
+   fights           one row per fights[] entry. The record only lists elite and boss fights, so
+                    kind is 'elite' or 'boss'. floor/act come from aligning fights to timeline
+                    combat entries in order (NULL when a fight cannot be aligned).
+@@ -178,11 +182,12 @@ SCHEMA = {
+         n_mods INTEGER, has_modifiers BOOLEAN, has_party BOOLEAN, solo_standard BOOLEAN, deck_aligned BOOLEAN,
+         seed VARCHAR, build VARCHAR, floors INTEGER, last_act INTEGER, minutes DOUBLE, gold_gained INTEGER,
+         final_deck_size INTEGER, final_relics INTEGER, strikes INTEGER, defends INTEGER, killed_by VARCHAR, own_mod BOOLEAN, mods VARCHAR, gameplay_mods INTEGER,
+-        tel_run_key VARCHAR""",
++        tel_run_key VARCHAR, abandoned BOOLEAN, end_room_type VARCHAR, end_room_id VARCHAR,
++        killed_by_encounter VARCHAR, killed_by_event VARCHAR""",
+     "timeline": """run_id VARCHAR, idx INTEGER, act INTEGER, floor INTEGER, type VARCHAR, encounter VARCHAR,
+         fight VARCHAR, hp_before INTEGER, hp_after INTEGER, max_hp INTEGER, damage_taken INTEGER, healed INTEGER,
+         turns INTEGER, gold INTEGER, gold_gained INTEGER, card_picked VARCHAR, relic_picked VARCHAR,
+-        rest_choice VARCHAR""",
++        rest_choice VARCHAR, hp_known BOOLEAN""",
+     "fights": """run_id VARCHAR, idx INTEGER, floor INTEGER, act INTEGER, timeline_idx INTEGER, encounter VARCHAR,
+         kind VARCHAR, won BOOLEAN, turns INTEGER, damage_taken INTEGER, hp INTEGER, max_hp INTEGER, cards INTEGER,
+         deck_rebuilt INTEGER, relics INTEGER, potions INTEGER, strikes INTEGER, defends INTEGER""",
+@@ -314,9 +319,13 @@ def parse_run(profile, r):
+     mp = bool(r.get("mp"))
+     asc = _int(r.get("asc")) or 0
+     solo_std = r.get("mode") == "standard" and not mp and not mods and not modifiers and not party
++    end = r.get("end") if isinstance(r.get("end"), dict) else None
+     killed = None
+-    if not r.get("won") and tl and _int(tl[-1].get("hpAfter")) == 0:
++    if end is not None:
++        killed = end.get("killed_by_encounter") or end.get("killed_by_event")
++    elif not r.get("won") and tl and _int(tl[-1].get("hpAfter")) == 0:
+         killed = tl[-1].get("fight") or tl[-1].get("enc")
++    end = end or {}
+     aligned_deck = len(fd) == len(da)
+     out = {k: [] for k in SCHEMA}
+     out["runs"].append((
+@@ -326,12 +335,15 @@ def parse_run(profile, r):
+         _int(r.get("floor")), max((t.get("act") or 0 for t in tl), default=None), r.get("mins"),
+         _int(r.get("goldGained")), len(fd), len(r.get("finalRelics") or []), _int(r.get("strikes")),
+         _int(r.get("defends")), killed, len(mods) < len(all_mods), ",".join(mod_ids) or None,
+-        sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None))
++        sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None,
++        end.get("abandoned"), end.get("room_type"), end.get("room_id"),
++        end.get("killed_by_encounter"), end.get("killed_by_event")))
+     for i, t in enumerate(tl):
+         out["timeline"].append((
+             run_id, i, t.get("act"), t.get("floor"), t.get("type"), t.get("enc"), t.get("fight"),
+             t.get("hpBefore"), t.get("hpAfter"), t.get("maxHp"), t.get("dmg"), t.get("healed"), t.get("turns"),
+-            t.get("gold"), t.get("goldGained"), t.get("cardPicked"), t.get("relicPicked"), t.get("restChoice")))
++            t.get("gold"), t.get("goldGained"), t.get("cardPicked"), t.get("relicPicked"), t.get("restChoice"),
++            t.get("hpKnown")))
+         for key, kind in FLOOR_LISTS:
+             for it in t.get(key) or []:
+                 out["floor_items"].append((run_id, t.get("floor"), kind, _item(it)))
+diff --git a/tools/test_partners.py b/tools/test_partners.py
+index 5606026..e99ceef 100644
+--- a/tools/test_partners.py
++++ b/tools/test_partners.py
+@@ -14,10 +14,11 @@ HARNESS = r"""
+ const fs = require("fs"), vm = require("vm");
+ const src = fs.readFileSync(process.argv[1], "utf8");
+ const input = JSON.parse(fs.readFileSync(0, "utf8"));
+-const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id };
++const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id,
++  DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}` };
+ const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
+ vm.createContext(box);
+-vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree };", box);
++vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
+ const a = box.api;
+ const slugs = input.slugs;
+ const links = a.partnersTeamLinks(input.owner, slugs);
+@@ -37,6 +38,8 @@ console.log(JSON.stringify({
+   keys: (input.keys || []).map(k => a.partnersTeamKey("amy", k)),
+   groups: input.profile ? a.partnersGroupSets() : null,
+   calls: (input.calls || []).map(c => vm.runInContext(c, box)),
++  bosses: a.partnersBosses(m.matched), lethal: a.partnersLethal(m.matched), combatConflict: m.matched.map(x => a.partnersCombat(x).conflict),
++  ascHtml: m.matched.length ? a.partnersAscHtml(a.partnersAscRange(m.matched.map(x => x.owner.run))) : null,
+   enabled: input.enabled && a.partnersEnabled(input.enabled.run, input.enabled.seat, input.enabled.others, input.enabled.key),
+ }));
+ """
+@@ -380,5 +383,133 @@ class Round2(unittest.TestCase):
+         self.assertNotIn("data-partners-lineups", fewer_btn)  # 8 or fewer: no button
+ 
+ 
++def node(act, floor, kind, enc=None, hp=None, **kw):
++    n = {"act": act, "floor": floor, "type": kind, "enc": enc}
++    if hp is not None:
++        n["hpAfter"] = hp
++    n.update(kw)
++    return n
++
++
++def end(room, abandoned=False, room_type="boss", enc=None, event=None):
++    return {"abandoned": abandoned, "room_type": room_type, "room_id": room, "killed_by_encounter": enc, "killed_by_event": event}
++
++
++def duo(owner_tl, bob_tl=None, won=False, end_block=None, bob_end=None, party=("A", "B"), asc=5, bob_asc=None, seats=True, extra=None):
++    """One shared run: amy (seat 0, timeline owner_tl, bob's seat kept in partySeats) and bob's own copy."""
++    o = {"ts": 1, "won": won, "asc": asc, "party": list(party), "timeline": owner_tl, "coop": {"i": 0, "with": [link("bob", 101, 1)]}}
++    if seats:
++        o["partySeats"] = [None, {"timeline": bob_tl if bob_tl is not None else owner_tl}]
++    if end_block is not None:
++        o["end"] = end_block
++    o.update(extra or {})
++    b = {"ts": 101, "won": won, "asc": asc if bob_asc is None else bob_asc, "party": list(party), "timeline": bob_tl if bob_tl is not None else owner_tl}
++    if bob_end is not None:
++        b["end"] = bob_end
++    return run_node(pair([o], [b], {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))
++
++
++def wipe(floor_hp=0):
++    return [node(1, 0, "monster", "ENC.A", 40), node(3, 40, "boss", "BOSS.ONE", floor_hp)]
++
++
++class Extras(unittest.TestCase):
++    def test_a10_stage_one_won_then_stage_two_lost(self):
++        tl = [node(3, 40, "boss", "BOSS.ONE", 30), node(3, 41, "boss", "BOSS.TWO", 0)]
++        r = duo(tl, end_block=end("BOSS.TWO"))
++        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 1}, {"enc": "BOSS.TWO", "fought": 1, "won": 0}], "unknown": 0})
++        self.assertEqual(r["combatConflict"], [False])
++
++    def test_a10_both_stages_won_and_a_won_run_counts_the_last_boss(self):
++        tl = [node(3, 40, "boss", "BOSS.ONE", 30), node(3, 41, "boss", "BOSS.TWO", 20)]
++        r = duo(tl, won=True, end_block=end(None, room_type=None))
++        self.assertEqual([(x["enc"], x["won"]) for x in r["bosses"]["rows"]], [("BOSS.ONE", 1), ("BOSS.TWO", 1)])
++
++    def test_older_records_without_end_leave_a_death_unknown_but_progress_still_counts(self):
++        r = duo([node(3, 40, "boss", "BOSS.ONE", 0)])
++        self.assertEqual(r["bosses"], {"rows": [], "unknown": 1})
++        self.assertEqual(r["lethal"][0]["ended"], 0)
++        self.assertEqual((r["lethal"][0]["unknown"], r["lethal"][0]["rate"]), (1, None))
++        later = duo([node(3, 40, "boss", "BOSS.ONE", 10), node(3, 41, "rest_site", None, 10)])
++        self.assertEqual(later["bosses"]["rows"], [{"enc": "BOSS.ONE", "fought": 1, "won": 1}])
++
++    def test_missing_hp_is_unknown_never_zero(self):
++        # the owner's HP is explicit 0 but bob's seat has no HP recorded: no wipe can be confirmed
++        owner = [node(3, 40, "boss", "BOSS.ONE", 0)]
++        bob = [node(3, 40, "boss", "BOSS.ONE")]
++        r = duo(owner, bob, end_block=end("BOSS.ONE"), bob_end=end("BOSS.ONE"), extra={"partySeats": [None, {"timeline": bob}]})
++        self.assertEqual(r["bosses"], {"rows": [], "unknown": 1})
++        full = duo(owner, [node(3, 40, "boss", "BOSS.ONE", 0)], end_block=end("BOSS.ONE"))
++        self.assertEqual(full["bosses"]["rows"], [{"enc": "BOSS.ONE", "fought": 1, "won": 0}])
++
++    def test_abandoned_is_not_charged(self):
++        r = duo(wipe(), end_block=end("BOSS.ONE", abandoned=True))
++        self.assertEqual(r["bosses"], {"rows": [], "unknown": 1})
++        row = [x for x in r["lethal"] if x["enc"] == "BOSS.ONE"][0]
++        self.assertEqual((row["ended"], row["unknown"], row["rate"]), (0, 0, 0))
++
++    def test_a_death_outside_combat_is_not_charged_to_the_last_fight(self):
++        tl = [node(1, 0, "monster", "ENC.A", 40), node(1, 1, "unknown", "EVENT.X", 0)]
++        r = duo(tl, end_block=end("EVENT.X", room_type="event", event="EVENT.X"))
++        row = r["lethal"][0]
++        self.assertEqual((row["enc"], row["fought"], row["ended"], row["unknown"]), ("ENC.A", 1, 0, 0))
++
++    def test_a_combat_death_is_charged_once_with_its_rate(self):
++        r = duo([node(1, 0, "monster", "ENC.A", 10), node(1, 1, "elite", "ENC.E", 0)], end_block=end("ENC.E", room_type="elite", enc="ENC.E"))
++        self.assertEqual([(x["enc"], x["fought"], x["ended"], x["rate"]) for x in r["lethal"]], [("ENC.E", 1, 1, 1.0), ("ENC.A", 1, 0, 0.0)])
++
++    def test_a_lost_run_without_end_leaves_its_last_fight_not_known(self):
++        r = duo([node(1, 0, "monster", "ENC.A", 10), node(1, 1, "monster", "ENC.B", 0)])  # lost, no end block
++        by = {x["enc"]: x for x in r["lethal"]}
++        self.assertEqual((by["ENC.B"]["ended"], by["ENC.B"]["unknown"], by["ENC.B"]["rate"]), (0, 1, None))
++        self.assertEqual((by["ENC.A"]["ended"], by["ENC.A"]["unknown"]), (0, 0))  # the run went on past it
++        self.assertEqual(r["lethal"][0]["enc"], "ENC.B")  # unknown results rank above fights known not to have ended it
++
++    def test_lethal_sorts_by_ended_then_not_known_then_fought(self):
++        def mk(ts, tl, e=None):
++            o = {"ts": ts, "won": False, "party": ["A", "B"], "timeline": tl, "partySeats": [None, {"timeline": tl}], "coop": {"i": 0, "with": [link("bob", ts + 100, 1)]}}
++            if e:
++                o["end"] = e
++            return o, {"ts": ts + 100, "won": False, "party": ["A", "B"], "timeline": tl}
++        pairs = [mk(1, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.E", 0)], end("ENC.E", room_type="monster", enc="ENC.E")),
++                 mk(2, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.U", 0)]),
++                 mk(3, [node(1, 0, "monster", "ENC.C", 9), node(1, 1, "monster", "ENC.C", 0)])]
++        r = run_node(pair([o for o, _ in pairs], [b for _, b in pairs], {str(ts + 100): {"i": 1, "with": [link("amy", ts, 0)]} for ts in (1, 2, 3)}))
++        self.assertEqual([(x["enc"], x["ended"], x["unknown"], x["fought"]) for x in r["lethal"]],
++                         [("ENC.E", 1, 0, 1), ("ENC.C", 0, 1, 4), ("ENC.U", 0, 1, 1)])
++
++    def test_an_event_fight_is_charged_by_its_fight_id(self):
++        tl = [node(1, 1, "unknown", "EVENT.X", 0, fight="ENC.EV")]
++        r = duo(tl, end_block=end("EVENT.X", room_type="event", enc="ENC.EV"))
++        self.assertEqual([(x["enc"], x["ended"]) for x in r["lethal"]], [("ENC.EV", 1)])
++
++    def test_conflicting_copies_are_unknown_and_listed(self):
++        # the owner's copy shows the run going on past the boss; bob's end block says it ended there
++        owner = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
++        r = duo(owner, owner, end_block=end("BOSS.ONE"))
++        self.assertEqual(r["combatConflict"], [True])
++        self.assertEqual(r["bosses"], {"rows": [], "unknown": 1})
++        # copies naming different bosses at one floor: the run is out of the table and listed
++        d = duo([node(3, 40, "boss", "BOSS.ONE", 0)], [node(3, 40, "boss", "BOSS.TWO", 0)], extra={"partySeats": [None, {"timeline": [node(3, 40, "boss", "BOSS.ONE", 0)]}]})
++        self.assertEqual((d["bosses"], d["combatConflict"]), ({"rows": [], "unknown": 0}, [True]))
++        e = duo(wipe(), end_block=end("BOSS.ONE"), bob_end=end("ENC.A", room_type="monster"))
++        self.assertEqual(e["combatConflict"], [True])
++
++    def test_copies_disagreeing_on_ascension_are_listed(self):
++        self.assertEqual(duo(wipe(), asc=5, bob_asc=6)["disagree"], [True])
++        self.assertEqual(duo(wipe(), asc=5, bob_asc=5)["disagree"], [False])
++
++    def test_ascension_range_single_value_and_dread(self):
++        def runs(*ascs):
++            owner = [{"ts": i + 1, "won": True, "party": ["A", "B"], "asc": a[0], "mode": a[1], "coop": {"i": 0, "with": [link("bob", i + 101, 1)]}} for i, a in enumerate(ascs)]
++            bob = [{"ts": i + 101, "won": True, "party": ["A", "B"], "asc": a[0], "mode": a[1]} for i, a in enumerate(ascs)]
++            return run_node(pair(owner, bob, {str(i + 101): {"i": 1, "with": [link("amy", i + 1, 0)]} for i in range(len(ascs))}))
++        self.assertEqual(runs((3, None), (10, None), (5, None))["ascHtml"], "A3 to A10")
++        self.assertEqual(runs((4, None), (4, None))["ascHtml"], "A4")
++        self.assertEqual(runs((3, None), (10, "dread"))["ascHtml"], "A3 <dread/>")
++        self.assertEqual(runs((10, "dread"))["ascHtml"], "<dread/>")
++        self.assertEqual([l["asc"] for l in runs((3, None), (7, None))["lineups"]], [{"min": 3, "max": 7, "dread": False}])
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tools/test_run_db.py b/tools/test_run_db.py
+index 9ba16d7..b55addd 100644
+--- a/tools/test_run_db.py
++++ b/tools/test_run_db.py
+@@ -101,6 +101,25 @@ class Removed(unittest.TestCase):
+         self.assertTrue(run[14])  # solo_standard
+         self.assertEqual(run[26], "ENCOUNTER.Y")
+ 
++    def test_end_block_fills_killed_by_and_abandoned(self):
++        r = run_two()
++        r["end"] = {"abandoned": False, "room_type": "event", "room_id": "EVENT.Z",
++                    "killed_by_encounter": None, "killed_by_event": "EVENT.Z"}
++        rows = run_db.parse_run("p", r)
++        run = rows["runs"][0]
++        self.assertEqual(run[26], "EVENT.Z")  # from end, not the timeline guess
++        self.assertEqual(run[31:], (False, "event", "EVENT.Z", None, "EVENT.Z"))
++        r["end"] = {"abandoned": True, "room_type": "monster", "room_id": "ENCOUNTER.Y",
++                    "killed_by_encounter": None, "killed_by_event": None}
++        run = run_db.parse_run("p", r)["runs"][0]
++        self.assertEqual((run[26], run[31]), (None, True))
++
++    def test_timeline_carries_hp_known(self):
++        r = run_two()
++        r["timeline"][1]["hpKnown"] = False
++        rows = run_db.parse_run("p", r)["timeline"]
++        self.assertEqual([x[-1] for x in rows], [None, False, None, None])
++
+     def test_own_mod_keeps_a_run_standard(self):
+         r = run_two()
+         r["mods"] = [{"id": "SlayMyStats", "version": "v0.0.6"}]
