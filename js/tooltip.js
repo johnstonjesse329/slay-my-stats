@@ -296,8 +296,17 @@ document.addEventListener("pointerdown", e => dismissTipsOutside(e.target), { ca
 // path (pointerdown with a non-mouse pointer opens the popup, a press elsewhere closes it), so a
 // hybrid device that has both a mouse and a screen behaves by the input actually used.
 let lastInputKeyboard = false;
-document.addEventListener("keydown", () => { lastInputKeyboard = true; }, { capture: true, passive: true });
-document.addEventListener("pointerdown", () => { lastInputKeyboard = false; }, { capture: true, passive: true });
+document.addEventListener("keydown", e => {
+  lastInputKeyboard = true;
+  if (e.key === "Tab") {
+    closeTouchTips();
+    document.documentElement.classList.add("kbd-nav"); // the CSS openers' keyboard gate (dashboard.css :root.kbd-nav)
+  }
+}, { capture: true, passive: true });
+document.addEventListener("pointerdown", () => {
+  lastInputKeyboard = false;
+  document.documentElement.classList.remove("kbd-nav");
+}, { capture: true, passive: true });
 function keyboardFocus(el) {
   return lastInputKeyboard && !!el?.matches?.(":focus-visible");
 }
@@ -305,13 +314,42 @@ function keyboardFocus(el) {
 // by the class this sets (`.tip-open`, which the CSS lists next to :hover and :focus-visible), not by
 // :focus-within, which a mouse click would leave on. A press anywhere else closes it.
 const TOUCH_TIP_TRIGGERS = ".card-tile, .relic-tile, .fav-item, .run-boon-wrap, .node-card";
+const TOUCH_TIP_BOXES = ".card-tooltip-wrap, .relic-tooltip-wrap, .node-tooltip, .deck-offers-tip";
+let touchTipOpenedAt = 0;
 function closeTouchTips(except = null) {
   for (const el of document.querySelectorAll(".tip-open")) if (el !== except) el.classList.remove("tip-open");
+}
+// True when the trigger has a box that is showing (a relic tile only has one inside the phone layout).
+function tipBoxShows(trigger) {
+  // A scroll shuts every hover popup until the mouse moves (suppress-hover-tooltips); a tap still owns its own.
+  const suppressed = document.body.classList.contains("suppress-hover-tooltips");
+  if (suppressed) document.body.classList.remove("suppress-hover-tooltips");
+  const shows = [...trigger.querySelectorAll(TOUCH_TIP_BOXES)].some(b => {
+    const cs = getComputedStyle(b);
+    return cs.display !== "none" && cs.visibility !== "hidden";
+  });
+  if (suppressed) document.body.classList.add("suppress-hover-tooltips");
+  return shows;
 }
 document.addEventListener("pointerdown", e => {
   const t = e.pointerType !== "mouse" ? e.target.closest?.(TOUCH_TIP_TRIGGERS) : null;
   closeTouchTips(t);
-  if (t) t.classList.add("tip-open");
+  if (!t) return;
+  t.classList.add("tip-open");
+  if (tipBoxShows(t)) touchTipOpenedAt = performance.now();
+  else t.classList.remove("tip-open"); // nothing shows here: leave no class behind
+}, { capture: true, passive: true });
+// A tap owns the popup only until the input changes: a mouse moving, Tab, focus leaving it, or a scroll
+// (the scroll a tap's own focus causes is let through).
+document.addEventListener("pointermove", e => {
+  if (e.pointerType === "mouse" && document.querySelector(".tip-open")) closeTouchTips();
+}, { capture: true, passive: true });
+document.addEventListener("focusout", e => {
+  const owner = e.target.closest?.(".tip-open");
+  if (owner && !owner.contains(e.relatedTarget)) owner.classList.remove("tip-open");
+});
+document.addEventListener("scroll", () => {
+  if (performance.now() - touchTipOpenedAt > 400) closeTouchTips();
 }, { capture: true, passive: true });
 // A floating tooltip a control opens on focus: keyboard focus only, or a tap (pointerdown, non-mouse).
 // The mouse opens it by hovering the control itself.

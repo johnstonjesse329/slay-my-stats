@@ -66,17 +66,17 @@ INVENTORY = [
     ("js/tooltip.js", 'el?.matches?.(":focus-visible")', "keyboardFocus itself"),
     ("js/tooltip.js", 'floatingTooltipEl.addEventListener("focusout"', "closes the party-support tooltip"),
     # CSS openers (selector text, whitespace-collapsed).
-    ("dashboard.css", ".fav-item:is(.tip-open, :focus-visible, :has(:focus-visible)) .card-tooltip-wrap", "keyboard or tap"),
-    ("dashboard.css", ".fav-item:is(.tip-open, :focus-visible, :has(:focus-visible)) .relic-tooltip-wrap", "keyboard or tap"),
-    ("dashboard.css", ".node-card:is(.tip-open, :focus-visible) .node-tooltip", "keyboard or tap"),
-    ("dashboard.css", ".run-boon-wrap:is(.tip-open, :focus-visible, :has(:focus-visible)) .relic-tooltip-wrap", "keyboard or tap"),
-    ("dashboard.css", ".card-tile:is(.tip-open, :focus-visible, :has(:focus-visible)) > .deck-offers-tip", "keyboard or tap"),
-    ("dashboard.css", ".card-tile:is(.tip-open, :focus-visible, :has(:focus-visible)) .card-tooltip-wrap", "keyboard or tap"),
-    ("dashboard.css", "#detail-deck-relics .relic-tile:is(.tip-open, :focus-visible, :has(:focus-visible)) > .relic-tooltip-wrap", "keyboard or tap"),
-    ("dashboard.css", ".card-tile:is(.tip-open, :focus-visible, :has(:focus-visible))", "z-index only"),
-    ("dashboard.css", "body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic-tooltip-wrap", "boon suppression override: keyboard or tap"),
+    ("dashboard.css", ":root.kbd-nav .fav-item:is(:focus-visible, :has(:focus-visible)) .card-tooltip-wrap", "keyboard (Tab) gate"),
+    ("dashboard.css", ":root.kbd-nav .fav-item:is(:focus-visible, :has(:focus-visible)) .relic-tooltip-wrap", "keyboard (Tab) gate"),
+    ("dashboard.css", ":root.kbd-nav .node-card:focus-visible .node-tooltip", "keyboard (Tab) gate"),
+    ("dashboard.css", ":root.kbd-nav .run-boon-wrap:is(:focus-visible, :has(:focus-visible)) .relic-tooltip-wrap", "keyboard (Tab) gate"),
+    ("dashboard.css", ":root.kbd-nav .card-tile:is(:focus-visible, :has(:focus-visible)) > .deck-offers-tip", "keyboard (Tab) gate"),
+    ("dashboard.css", ":root.kbd-nav .card-tile:is(:focus-visible, :has(:focus-visible)) .card-tooltip-wrap", "keyboard (Tab) gate"),
+    ("dashboard.css", ":root.kbd-nav #detail-deck-relics .relic-tile:is(:focus-visible, :has(:focus-visible)) > .relic-tooltip-wrap", "keyboard (Tab) gate"),
+    ("dashboard.css", ":root.kbd-nav .card-tile:is(:focus-visible, :has(:focus-visible))", "z-index only"),
+    ("dashboard.css", "body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic-tooltip-wrap", "boon suppression override: keyboard (boon-reopened) or tap"),
     ("dashboard.css", "#detail-deck-relics .relic-tile:focus", "outline only"),
-    ("dashboard.css", ".event-art-thumbnail:focus-visible + .event-art-preview", "events: keyboard"),
+    ("dashboard.css", ":root.kbd-nav .event-art-thumbnail:focus-visible + .event-art-preview", "events: keyboard (Tab) gate"),
     ("dashboard.css", ".event-art-thumbnail:focus + .event-art-preview", "events: tap under hover:none"),
     ("dashboard.css", ".seeds-input:focus", "style only"),
 ]
@@ -206,10 +206,9 @@ class Fail(Exception):
 class Case:
     """One browser configuration on one page, with a list of failures."""
 
-    def __init__(self, name, page, touch, mouse):
-        self.name, self.page, self.touch, self.mouse = name, page, touch, mouse
-        self.failures, self.passes, self.skips = [], 0, []
-        self.no_click = False  # a press on blank space clears the range span: that control resets without one
+    def __init__(self, name, page, touch, mouse, hybrid=False):
+        self.name, self.page, self.touch, self.mouse, self.hybrid = name, page, touch, mouse, hybrid
+        self.failures, self.passes, self.skips = [], 0, []  # skips: n/a by design, named; a missing control is a failure
 
     def record(self, control, step, ok, detail=""):
         if ok:
@@ -228,11 +227,14 @@ class Case:
             page.mouse.move(x, y)
         if self.touch and not self.mouse:
             page.touchscreen.tap(x, y)
-        elif not self.no_click:
+        else:
             page.mouse.click(x, y)
         page.evaluate("document.activeElement && document.activeElement.blur && document.activeElement.blur()")
         page.wait_for_timeout(450)
         return page.evaluate(ANY_OPEN_JS)
+
+    def narrow(self):
+        return self.page.evaluate("innerWidth <= 600")
 
     def opened(self, handle, tip):
         return self.page.evaluate(OPENED_JS, [handle, tip])
@@ -240,11 +242,15 @@ class Case:
 
 def first_visible(page, selector, ok_js=None):
     loc = page.locator(selector)
-    n = min(loc.count(), 80)
-    for i in range(n):
-        item = loc.nth(i)
-        if item.is_visible() and (not ok_js or item.evaluate(ok_js)):
-            return item
+    for attempt in range(2):
+        for i in range(min(loc.count(), 80)):
+            item = loc.nth(i)
+            if item.is_visible() and (not ok_js or item.evaluate(ok_js)):
+                return item
+        if attempt == 0 and loc.count():
+            # Lazy art keeps tiles zero-height until they are scrolled near: go to the first one and look again.
+            loc.first.evaluate("e => e.scrollIntoView({ block: 'center' })")
+            page.wait_for_timeout(1200)
     return None
 
 
@@ -258,9 +264,19 @@ def run_control(case, ctrl):
 def _run_control(case, ctrl):
     """The behaviours that apply to one control in this configuration."""
     page, name = case.page, ctrl["name"]
+    when = ctrl.get("when")
+    if when == "narrow" and not case.narrow():
+        case.skips.append(f"{name}: n/a, its popup exists only in the phone portrait layout (width <= 600)")
+        return
+    if when == "wide" and page.evaluate("innerWidth <= 560"):
+        case.skips.append(f"{name}: n/a, at width <= 560 a tap opens the card large instead and the tile's own popup is display:none (dashboard.css)")
+        return
+    if when == "touch-only-no-hybrid" and case.hybrid:
+        case.skips.append(f"{name}: n/a, its tap path is the hover:none rule, which a hybrid device does not match")
+        return
     loc = first_visible(page, ctrl["sel"], ctrl.get("ok_js"))
     if loc is None:
-        case.skips.append(f"{name}: none on the page in this view")
+        case.record(name, "control is on the page", False, f"(nothing matches {ctrl['sel']!r}: a missing control is a failure, not a skip)")
         return
     loc.scroll_into_view_if_needed()
     page.wait_for_timeout(250)
@@ -279,8 +295,6 @@ def _run_control(case, ctrl):
     stale = case.reset()
     if stale:
         case.record(name, "starts clean", False, f"(something is still open: {stale})")
-    if ctrl.get("pre_tap_only") and not case.touch:
-        pass
 
     if case.mouse:
         # Hover opens; moving away closes.
@@ -301,15 +315,18 @@ def _run_control(case, ctrl):
         page.wait_for_timeout(600)
         focused = page.evaluate("el => el.contains(document.activeElement)", handle)
         expect("mouse click then leave closes", False, f"(focus stayed on it: {focused})")
-        if ctrl.get("click_effect"):
-            ctrl["click_effect"](case, loc)
+        # A key pressed after the click (focus is still on the control) makes :focus-visible true in Chromium:
+        # the CSS openers must not read that as keyboard arrival.
+        page.keyboard.press("ArrowDown")
+        page.wait_for_timeout(500)
+        expect("mouse click, leave, then ArrowDown stays closed", False, f"(focus stayed on it: {focused})")
         # Tab onto it.
         case.reset()
         page.keyboard.press("Shift")
         target = loc.locator(ctrl["tab"]).first if ctrl.get("tab") else loc
         th = target.element_handle()
         if not page.evaluate(PREV_TABBABLE_JS, th):
-            case.skips.append(f"{name}: Tab step needs a tabbable control before it")
+            case.record(name, "Tab step can run", False, "(no tabbable control before it, or it is not tabbable)")
         else:
             page.keyboard.press("Tab")
             page.wait_for_timeout(500)
@@ -331,8 +348,6 @@ def _run_control(case, ctrl):
             expect("tap elsewhere closes", False)
         elif never:
             expect("tap opens nothing", False)
-        if ctrl.get("click_effect"):
-            ctrl["click_effect"](case, loc, tap=True)
     case.reset()
 
 
@@ -353,16 +368,19 @@ RUN_CONTROLS = [
     dict(name="Help pill", sel=HELP_PILL, prep=open_help),
     dict(name="Help floor row (summary)", sel="#detail-help .run-help-floor > summary", never=True,
          hot=".run-help-floor-n", prep=open_help),
-    dict(name="Deck tile (card tooltip)", sel=".card-tile:has(.card-tooltip-wrap)", tip=".card-tooltip-wrap"),
+    dict(name="Deck tile (card tooltip)", sel=".card-tile:has(.card-tooltip-wrap)", tip=".card-tooltip-wrap", when="wide"),
+    dict(name="Deck tile (offers tip, fixture)", sel="#fx-offers", tip=":scope > .deck-offers-tip", when="wide"),
     dict(name="Map node tooltip", sel=".node-card:has(.node-tooltip)", tip=".node-tooltip"),
-    dict(name="Relic tile", sel=".relic-tile:has(.relic-tooltip-wrap)", tip=".relic-tooltip-wrap"),
-    dict(name="Ancient boon", sel=".run-boon-wrap:has(.relic-tooltip-wrap)", tip=".relic-tooltip-wrap"),
-    dict(name="Modded tag [data-tip]", sel=".run-modded-tag[tabindex]", tap_opens=True),
+    dict(name="Relic tile (fixture tooltip)", sel="#detail-deck-relics .relic-tile:has(.relic-tooltip-wrap)", tip=".relic-tooltip-wrap", when="narrow"),
+    dict(name="Ancient boon (fixture tooltip)", sel=".run-boon-wrap:has(.relic-tooltip-wrap)", tip=".relic-tooltip-wrap"),
+    dict(name="Relic tip [data-relic-tip] (fixture)", sel="#fx-relic-tip"),
+    dict(name="Range chip (fixture panel)", sel="#tip-fixture [data-range-tip]"),
+    dict(name="Modded tag [data-tip]", sel=".run-modded-tag[tabindex]"),
 ]
 PAGE_CONTROLS = [
     ("Cards page favourite", "/u/beerozz#cards", dict(name="Cards page favourite", sel=".fav-item[data-fav-id]", hot=".fav-item-face, .fav-pic, [data-card-pop]")),
-    ("Relics page row", "/u/beerozz#relics", dict(name="Relics page row", sel=".fav-item[data-relic-id]", ok_js="e => buildRelicTooltip(e.dataset.relicId).length > 0")),
-    ("Event art", "/u/beerozz#events", dict(name="Event art thumbnail", sel=".event-art-thumbnail", tip="next", hybrid_tap=False)),
+    ("Relics page row", "/u/beerozz#relics", dict(name="Relics page row (fixture relic data)", sel=".fav-item[data-relic-id]")),
+    ("Event art", "/u/beerozz#events", dict(name="Event art thumbnail", sel=".event-art-thumbnail", tip="next", when="touch-only-no-hybrid")),
     ("Home list row", "/", dict(name="Home list row (site-tip)", sel=".site-tip[tabindex]")),
 ]
 
@@ -374,19 +392,19 @@ def run_config(p, cfg, only, report):
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    case = Case(cfg["name"], page, touch=cfg["touch"], mouse=cfg["mouse"])
+    case = Case(cfg["name"], page, touch=cfg["touch"], mouse=cfg["mouse"], hybrid=cfg.get("hybrid", False))
     try:
         # --- run page controls
         page.goto(BASE + RUN_URL)
         page.wait_for_selector(".node-card, .card-tile", state="attached", timeout=30000)
         page.wait_for_timeout(1500)
+        add_fixtures(page)
         for ctrl in RUN_CONTROLS:
             if only and only.lower() not in ctrl["name"].lower():
                 continue
             if ctrl.get("prep"):
                 ctrl["prep"](page)
-            c = dict(ctrl)
-            run_control(case, c)
+            run_control(case, dict(ctrl))
         # --- Help pill when the card has no baked face: the older floating tooltip
         if not only or "fallback" in only.lower() or "help" in only.lower():
             page.evaluate("window.__cardFinal = DATA.cardFinal; DATA.cardFinal = {}")
@@ -397,18 +415,16 @@ def run_config(p, cfg, only, report):
         # --- Jump to: a script-focused section opens nothing
         if not only or "jump" in only.lower():
             jump_to(case)
-        # --- Range chips and synergy items: need a dragged span, or the synergy explorer
-        if not only or "range" in only.lower():
-            range_chips(case, p)
+        # --- Synergy items (fixture button): the click and tap open the lightbox, not a tooltip
+        if not only or "synergy" in only.lower():
+            synergy_case(case)
         # --- other pages
         for label, url, ctrl in PAGE_CONTROLS:
             if only and only.lower() not in label.lower():
                 continue
-            if ctrl.get("hybrid_tap") is False and cfg.get("hybrid"):
-                case.skips.append(f"{ctrl['name']}: its tap path is the hover:none rule, which a hybrid device does not match")
-                continue
             page.goto(BASE + url)
             page.wait_for_timeout(3500)
+            add_fixtures(page)
             run_control(case, ctrl)
     finally:
         browser.close()
@@ -417,6 +433,166 @@ def run_config(p, cfg, only, report):
             continue  # a browser warning about layout loops, not ours
         case.failures.append(f"[{case.name}] page error: {e[:160]}")
     report.append(case)
+
+
+# ---------------------------------------------------------------------------------------------
+# Fixtures. The local profile has no relic data, no boon or relic-tile tooltip, no synergy explorer and no
+# dragged range, so those controls are added to the live page here, built by the page's own code
+# (makeRangePanel, buildRelicTooltip over a fixture relic, the page's delegated synergy handlers) so the
+# real listeners and CSS run. Nothing is stubbed that the behaviour depends on.
+# ---------------------------------------------------------------------------------------------
+FIXTURE_JS = """() => {
+  DATA.relicData = DATA.relicData || {};
+  const fake = id => { if (!DATA.relicData[id]) DATA.relicData[id] = { title: 'Fixture ' + id.slice(6), rarity: 'Common', desc: 'Fixture relic text.', vars: {} }; };
+  fake('RELIC.FIXTURE');
+  document.querySelectorAll('.fav-item[data-relic-id]').forEach(e => fake(e.dataset.relicId));
+  if (document.getElementById('tip-fixture')) return;
+  const box = '<div class="relic-tooltip-wrap"><div class="relic-tooltip"><div class="rt-header">Fixture</div><div class="rt-desc">Fixture relic text.</div></div></div>';
+  document.querySelectorAll('#detail-deck-relics .relic-tile, .run-boon-wrap').forEach(t => {
+    if (!t.querySelector('.relic-tooltip-wrap')) t.insertAdjacentHTML('beforeend', box);
+  });
+  // The list variant of a deck tile is tabbable (js/card-face.js); the face variant is not: make them all tabbable.
+  document.querySelectorAll('.card-tile').forEach(t => t.setAttribute('tabindex', '0'));
+  const plain = [...document.querySelectorAll('.card-tile')].find(t => !t.querySelector('.card-tooltip-wrap') && !t.querySelector(':scope > .deck-offers-tip'));
+  if (plain) {
+    plain.id = 'fx-offers';
+    plain.insertAdjacentHTML('beforeend', '<div class="node-tooltip deck-offers-tip">Fixture offers</div>');
+  }
+  const pill = [...document.querySelectorAll('[data-card-pop]')].find(e => renderCardFace(e.dataset.cardPop, 0, 100));
+  const cardId = pill ? pill.dataset.cardPop : 'CARD.STRIKE_IRONCLAD';
+  const enc = encodeURIComponent(JSON.stringify({ id: cardId, upgrade: 0 }));
+  const fx = document.createElement('div');
+  fx.id = 'tip-fixture';
+  fx.setAttribute('style', 'position:relative;z-index:50;padding:140px 16px 20px;display:flex;flex-wrap:wrap;gap:24px;background:#111;align-items:center');
+  fx.innerHTML = '<button type="button" id="fx-first">Fixture start</button><span id="fx-relic-tip" data-relic-tip="RELIC.FIXTURE" tabindex="0">Fixture relic</span>'
+    + '<button id="fx-synergy" type="button" data-synergy-item="' + enc + '">Inspect fixture card</button>';
+  const panel = makeRangePanel();
+  panel.innerHTML = '<span class="range-chip" data-range-tip="card:' + cardId + ':0" tabindex="0">fixture chip</span>';
+  fx.appendChild(panel);
+  document.body.prepend(fx);
+}"""
+
+
+def add_fixtures(page):
+    page.evaluate(FIXTURE_JS)
+    page.wait_for_timeout(300)
+
+
+def synergy_case(case):
+    """A synergy item: hover shows its tooltip (mouse), Tab shows it, a click or tap opens the lightbox with no
+    tooltip left behind, and Escape or a tap closes the lightbox."""
+    page, name = case.page, "Synergy item (fixture)"
+    try:
+        btn = page.locator("#fx-synergy")
+        btn.scroll_into_view_if_needed()
+        page.wait_for_timeout(250)
+        handle = btn.element_handle()
+
+        def lightbox():
+            return page.locator(".card-lightbox").count()
+
+        def close_lightbox():
+            if lightbox():
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(300)
+            if lightbox():
+                page.evaluate("document.querySelector('.card-lightbox').click()")
+                page.wait_for_timeout(300)
+
+        case.reset()
+        if case.mouse:
+            btn.hover()
+            page.wait_for_timeout(500)
+            case.record(name, "hover opens the tooltip", bool(case.opened(handle, None)), f"(got {case.opened(handle, None)})")
+            x, y = case.blank(handle)
+            page.mouse.move(x, y)
+            page.wait_for_timeout(500)
+            case.record(name, "leaving closes it", not case.opened(handle, None))
+            btn.click()
+            page.wait_for_timeout(600)
+            case.record(name, "click opens the lightbox", lightbox() == 1)
+            case.record(name, "click leaves no tooltip behind", page.evaluate(ANY_OPEN_JS) is None, f"(got {page.evaluate(ANY_OPEN_JS)})")
+            close_lightbox()
+            case.reset()
+            case.record(name, "closed and clean after the lightbox", lightbox() == 0 and page.evaluate(ANY_OPEN_JS) is None)
+            page.keyboard.press("Shift")
+            if not page.evaluate(PREV_TABBABLE_JS, handle):
+                case.record(name, "Tab step can run", False)
+            else:
+                page.keyboard.press("Tab")
+                page.wait_for_timeout(500)
+                case.record(name, "Tab lands on it", page.evaluate("el => el === document.activeElement", handle))
+                case.record(name, "Tab opens the tooltip", bool(case.opened(handle, None)))
+                case.record(name, "Enter opens the lightbox", (page.keyboard.press("Enter") or True) and (page.wait_for_timeout(500) or True) and lightbox() == 1)
+                close_lightbox()
+        if case.touch:
+            case.reset()
+            btn.tap()
+            page.wait_for_timeout(700)
+            case.record(name, "tap opens the lightbox", lightbox() == 1)
+            case.record(name, "tap leaves no tooltip behind", page.evaluate(ANY_OPEN_JS) is None, f"(got {page.evaluate(ANY_OPEN_JS)})")
+            close_lightbox()
+        case.reset()
+    except Exception as exc:  # noqa: BLE001
+        case.record(name, "ran to the end", False, f"({type(exc).__name__}: {str(exc).splitlines()[0][:120]})")
+
+
+MIXED_STATE_JS = """el => ({ cls: el.classList.contains('tip-open'), hover: el.matches(':hover'),
+  vis: [...el.querySelectorAll('.card-tooltip-wrap, .relic-tooltip-wrap, .node-tooltip, .deck-offers-tip')].some(b => {
+    const cs = getComputedStyle(b); return cs.display !== 'none' && cs.visibility !== 'hidden'; }) })"""
+MIXED_CONTROLS = [
+    ("Deck tile", ".card-tile:has(.card-tooltip-wrap)"),
+    ("Map node", ".node-card:has(.node-tooltip)"),
+]
+
+
+def mixed_input(p, report):
+    """A hybrid device (touchscreen and mouse): a tap owns a popup only until the input changes. Tap, then
+    a mouse hover and leave; and tap, then Tab away. Each scenario starts in its own context because Chromium
+    replays the last mouse position after a tap."""
+    for scenario in ("tap, then mouse hover and leave", "tap, then Tab away"):
+        for label, sel in MIXED_CONTROLS:
+            browser = p.chromium.launch()
+            context = browser.new_context(viewport={"width": 1920, "height": 1080}, has_touch=True)
+            page = context.new_page()
+            case = Case(f"chromium-1920-hybrid-mixed", page, touch=True, mouse=True, hybrid=True)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            name = f"{label}: {scenario}"
+            try:
+                page.goto(BASE + RUN_URL)
+                page.wait_for_selector(".node-card, .card-tile", state="attached", timeout=30000)
+                page.wait_for_timeout(1500)
+                add_fixtures(page)
+                loc = first_visible(page, sel)
+                if loc is None:
+                    case.record(name, "control is on the page", False)
+                else:
+                    loc.scroll_into_view_if_needed()
+                    page.wait_for_timeout(300)
+                    handle = loc.element_handle()
+                    loc.tap()
+                    page.wait_for_timeout(500)
+                    st = page.evaluate(MIXED_STATE_JS, handle)
+                    case.record(name, "tap opens it", st["cls"] and st["vis"], f"({st})")
+                    if scenario.endswith("leave"):
+                        box = loc.bounding_box()
+                        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        page.wait_for_timeout(300)
+                        x, y = case.blank(handle)
+                        page.mouse.move(x, y)
+                    else:
+                        page.keyboard.press("Tab")
+                    page.wait_for_timeout(600)
+                    st = page.evaluate(MIXED_STATE_JS, handle)
+                    ok = (not st["cls"]) and (st["hover"] or not st["vis"])
+                    case.record(name, "the tap's popup is gone once the input changes", ok, f"({st})")
+            except Exception as exc:  # noqa: BLE001
+                case.record(name, "ran to the end", False, f"({type(exc).__name__}: {str(exc).splitlines()[0][:120]})")
+            finally:
+                browser.close()
+            case.failures += [f"[{case.name}] page error: {e[:160]}" for e in errors if "ResizeObserver" not in e]
+            report.append(case)
 
 
 def jump_to(case):
@@ -433,7 +609,7 @@ def _jump_to(case):
     page.wait_for_timeout(200)
     button = page.locator("[data-section='detail-help']:visible").first
     if not button.count():
-        case.skips.append("Jump to: no bar button visible")
+        case.record("Jump to Suggestions", "bar button is on the page", False)
         return
     for how in ("click", "keyboard") if case.mouse else ("tap",):
         case.reset()
@@ -452,39 +628,6 @@ def _jump_to(case):
         landed = page.evaluate("document.activeElement && document.activeElement.id")
         case.record("Jump to Suggestions", f"{how} focused the section", landed == "detail-help", f"(active id {landed!r})")
     case.reset()
-
-
-def range_chips(case, p):
-    """Range chips: drag a floor chart; each chip's tooltip follows the same rule."""
-    page = case.page
-    if not case.mouse:
-        case.skips.append("Range chips: the drag needs a mouse")
-        return
-    try:
-        page.wait_for_function("() => typeof detailKeepCharts !== 'undefined' && detailKeepCharts.length > 0", timeout=8000)
-        el = page.locator("#detail-keep-damage-chart")
-        el.scroll_into_view_if_needed()
-        page.wait_for_timeout(300)
-        box = el.bounding_box()
-        xs = page.evaluate("""id => { const c = Chart.getChart(document.getElementById(id)); const m = c.getDatasetMeta(0);
-            const n = m.data.length; return [m.data[Math.floor(n * 0.1)].x, m.data[Math.floor(n * 0.5)].x]; }""", "detail-keep-damage-chart")
-        y = box["y"] + 60
-        page.mouse.move(box["x"] + xs[0], y)
-        page.mouse.down()
-        page.mouse.move(box["x"] + xs[1], y, steps=10)
-        page.mouse.up()
-        page.wait_for_timeout(500)
-    except Exception as exc:  # noqa: BLE001
-        case.skips.append(f"Range chips: could not drag a span ({str(exc)[:60]})")
-        return
-    if not page.locator("[data-range-tip]:visible").count():
-        case.skips.append("Range chips: the span has no card or relic chips")
-        return
-    case.no_click = True
-    run_control(case, dict(name="Range chip", sel="[data-range-tip]"))
-    case.no_click = False
-    # The span clears on any press elsewhere: leave the page as it was.
-    page.keyboard.press("Escape")
 
 
 CONFIGS = [
@@ -520,17 +663,20 @@ def main():
             dict(name="iphone16-portrait", engine="webkit", device=p.devices["iPhone 16"], touch=True, mouse=False),
             dict(name="iphone16-landscape", engine="webkit", device=p.devices["iPhone 16 landscape"], touch=True, mouse=False),
         ]
-        for cfg in configs:
+        for cfg in ([] if args.only == "mixed" else configs):
             if args.only and args.only.lower() in {c["name"] for c in configs} and args.only != cfg["name"]:
                 continue
             print(f"--- {cfg['name']}", flush=True)
             run_config(p, cfg, "" if args.only in {c["name"] for c in configs} else args.only, report)
+        if not args.only or "mixed" in args.only.lower() or "hybrid" in args.only.lower():
+            print("--- chromium-1920-hybrid-mixed", flush=True)
+            mixed_input(p, report)
 
     failures = list(problems)
     for case in report:
         print(f"{case.name}: {case.passes} checks passed, {len(case.failures)} failed")
         for s in case.skips:
-            print(f"  skipped: {s}")
+            print(f"  n/a: {s}")
         failures += case.failures
     for f in failures:
         print("FAIL:", f)
