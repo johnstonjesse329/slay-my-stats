@@ -116,7 +116,9 @@
   // Every character the game has, with or without runs, so a new one (or one the
   // player hasn't tried) shows with zero history; a modded character appears by its runs.
   function deriveCharacters(catalog, runs) {
-    return [...new Set([...Object.keys(catalog.charColorMap), ...runs.map(r => r.char)])].sort();
+    // A run with no character (an empty or missing `char`) belongs to no one's tracker card or chart:
+    // it stays in the run list, but must not add a nameless character or break the Overview.
+    return [...new Set([...Object.keys(catalog.charColorMap), ...runs.map(r => r.char)])].filter(Boolean).sort();
   }
 
   function deriveAscensions(runs) {
