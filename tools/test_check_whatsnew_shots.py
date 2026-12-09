@@ -57,6 +57,24 @@ class Repo(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertIn("INFO", out)
 
+    def test_staged_retake_after_committed_source_change_passes(self):
+        r = self.make("2026-12-01")  # shot committed 12-01, p.js changed and committed 12-08: stale
+        self.assertEqual(len(self.run_check(r)[0]), 1)
+        (r / "site/whats-new/screenshots/a.webp").write_bytes(b"retaken")
+        sh(r, "git", "add", "site/whats-new/screenshots/a.webp")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(c.check(r, use_index=True), [])
+
+    def test_staged_source_alone_fails(self):
+        r = self.make("2026-12-01")
+        (r / "site/whats-new/screenshots/a.webp").write_bytes(b"retaken")
+        sh(r, "git", "add", "-A"); sh(r, "git", "commit", "-qm", "retake", date="2026-12-08")
+        (r / "js/p.js").write_text("3")
+        sh(r, "git", "add", "js/p.js")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(len(c.check(r, use_index=True)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
