@@ -57,6 +57,8 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-extras: the owner approved "Show all N fights" for the Most lethal fights button ("Ok").
 
+- 2026-12-08, partners-extras (Requester): "Not counted: N fights where the result isn't recorded." is owner-approved. It was shown verbatim in the copy request ("Line under the table, shown only when some fights' results can't be told from the runs"), and the owner's "Yes" covered "the earlier copy". (Sol r2-3.)
+
 ## Changes
 
 ### partners-teams: Partners page, teams of 2 to 4 players
