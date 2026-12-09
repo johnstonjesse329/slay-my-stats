@@ -11,7 +11,7 @@ Needs a built dist/ (python build_site.py; exit 2 without one), Playwright (infr
 local profiles (local_data/users).
 
 Pages: a profile's Overview, Runs, a solo run, a multiplayer run, Seeds, Relics, and the site's
-Players and OP runs. Sizes: 1280x720, 1600x790 at device scale 1.25 (the owner's 125% zoom),
+Players and OP runs. Sizes: 1100x800, 1280x720, 1600x790 at device scale 1.25 (the owner's 125% zoom),
 1920x1080 and 390x844 (phone: touch, mobile). --sizes WxH[@scale][,...] (add "m" after the size
 for a phone: 390x844m).
 
@@ -22,6 +22,10 @@ gets two extra runs, one with an empty character and one with no character key a
 Overview must still render, and must not add a nameless tracker card). On Seeds every character
 label is set to "Necrobinder", the longest name, and every relic tile name to a 27-letter word without
 a space, so a narrow cell or tile is tested whatever the data holds.
+
+Also: every page must show what it is expected to (EXPECT: a selector that matches nothing fails as
+"expected element missing"), script errors are collected on every page, an icon or swatch inside a checked
+element must not be squeezed below its own size, and table cells must not run into their neighbours.
 
 What fails (one line each, "FAIL <size> <page> <what>: <numbers>"):
   page scrolls sideways      documentElement.scrollWidth > clientWidth
@@ -47,7 +51,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_popups import ROOT, start_server, stop_server   # noqa: E402  (the same local-server startup)
 
-DEFAULT_SIZES = "1280x720,1600x790@1.25,1920x1080,390x844m"
+DEFAULT_SIZES = "1100x800,1280x720,1600x790@1.25,1920x1080,390x844m"
 PAGES = ["overview", "runs", "solo", "multi", "seeds", "relics", "players", "op-runs"]
 LONG_NAME = "W" * 64   # unbreakable, wider than any box
 
@@ -65,9 +69,29 @@ TARGETS = [
     ("site bar link", ".site-links .site-link, .site-links a", ".site-nav"),
     ("site bar", ".site-nav, .site-links", None),
     ("seeds cell", "#seeds-table tr.seed-row > td", "#seeds-table tr.seed-row"),
-    ("roster name", ".rs-name, .roster-name, .rs-tile .rs-title", ".rs-tile, .roster-card"),
-    ("op run name", ".op-tile-name, .op-run-name, .op-name", ".op-tile, .op-run"),
+    ("relics table name", ".relics-name", "td"),
+    ("roster name", ".rs-name", ".roster-card"),
+    ("op run name", ".opb-player", ".opb-tile"),
 ]
+
+# What a page must show (at least one visible match each), or the check fails: a selector that
+# quietly matches nothing would pass every test.
+EXPECT = {
+    "overview": [".asc-card", ".site-links .site-link"],
+    "runs": [".rh-date", ".site-links .site-link"],
+    "solo": [".rh-stats-wide, .rh-stats-phone", ".rh-seed", ".rh-date", ".relic-tile", ".site-links .site-link"],
+    "multi": [".rh-stats-wide, .rh-stats-phone", ".party-name", ".act-count-who", ".act-count", ".site-links .site-link"],
+    "seeds": ["#seeds-table tr.seed-row > td", ".site-links .site-link"],
+    "relics": [".relics-name", ".site-links .site-link"],
+    "players": [".rs-name", ".site-links .site-link"],
+    "op-runs": [".opb-player", ".opb-tile", ".site-links .site-link"],
+}
+# Icons and swatches inside a checked element keep their own size: one that a long name squeezes (a flex item
+# that may shrink) is wrong even when nothing overflows.
+ICONS = "img, svg, .fl-swatch, .char-icon"
+# Names that are cut with an ellipsis on purpose (the OP tile's player name; finding B12 in the UI review asks for a
+# way to read it): they must still stay inside their tile and the window, but a cut is not a failure.
+ELLIPSIS_OK = ".opb-player"
 
 PAGE_JS = r"""
 ([targets, cfg]) => {
@@ -94,6 +118,9 @@ PAGE_JS = r"""
       .map(e => `${name(e)} '${text(e)}' right ${f(e.getBoundingClientRect().right)}`);
     out.push(["page scrolls sideways", `scrollWidth ${de.scrollWidth} > clientWidth ${vw}; widest: ${wide.join("; ")}`]);
   }
+  for (const sel of cfg.expect || []) {
+    if (![...document.querySelectorAll(sel)].some(vis)) out.push(["expected element missing", `${sel} matches no visible element on this page`]);
+  }
   if (cfg.section) {
     const sec = document.querySelector(cfg.section);
     const len = sec && vis(sec) ? sec.innerText.trim().length : 0;
@@ -111,9 +138,8 @@ PAGE_JS = r"""
       // Inside a box that scrolls or clips on purpose (a table wrapper, the phone's tab row) what lies
       // beyond the box is reached by scrolling it; the box itself is checked as its own target.
       const inScroller = (() => { for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX)) return true; return false; })();
-      if (inScroller) continue;
-      if (r.right > vw + 1 || r.left < -1) probs.push(`outside the window: [${f(r.left)}..${f(r.right)}] in ${vw}`);
-      if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1) probs.push(`cut off: scrollWidth ${el.scrollWidth} > clientWidth ${el.clientWidth}`);
+      if (!inScroller && (r.right > vw + 1 || r.left < -1)) probs.push(`outside the window: [${f(r.left)}..${f(r.right)}] in ${vw}`);
+      if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && !el.matches(cfg.ellipsis)) probs.push(`cut off: scrollWidth ${el.scrollWidth} > clientWidth ${el.clientWidth}`);
       const box = cont && el.parentElement ? el.parentElement.closest(cont) : null;
       if (box) {
         const b = box.getBoundingClientRect();
@@ -124,6 +150,21 @@ PAGE_JS = r"""
         if (!vis(k) || scrolls(k)) continue;
         const kr = k.getBoundingClientRect();
         if (kr.right > r.right + 1 || kr.left < r.left - 1) { probs.push(`spills: ${name(k)} '${text(k)}' [${f(kr.left)}..${f(kr.right)}] sticks out of [${f(r.left)}..${f(r.right)}]`); break; }
+      }
+      // Neighbouring table cells on one line must not run into each other (also inside the sideways-scrolling table).
+      if (el.matches("td") && el.nextElementSibling && vis(el.nextElementSibling)) {
+        const n = el.nextElementSibling.getBoundingClientRect();
+        const reach = Math.max(r.right, ...[...el.querySelectorAll("*")].filter(vis).map(k => k.getBoundingClientRect().right));
+        if (n.top < r.bottom - 1 && n.bottom > r.top + 1 && reach > n.left + 1) probs.push(`runs into the next cell: content reaches ${f(reach)}, next cell starts ${f(n.left)}`);
+      }
+      // Icons and swatches: the size they would have unsqueezed is the size they must have.
+      for (const ic of el.querySelectorAll(cfg.icons)) {
+        if (!vis(ic)) continue;
+        const w0 = ic.getBoundingClientRect().width, old = ic.style.flexShrink;
+        ic.style.flexShrink = "0";
+        const w1 = ic.getBoundingClientRect().width;
+        ic.style.flexShrink = old;
+        if (w1 - w0 > 1) { probs.push(`${name(ic)} squeezed from ${f(w1)} to ${f(w0)} wide`); break; }
       }
       if (!probs.length) continue;
       const key = label + "|" + probs[0].split(":")[0];
@@ -204,7 +245,14 @@ def install_fixtures(page, slug, month, empty_char=True):
             doc["runs"] = runs + [empty, missing]
         route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
 
+    def ops(route):
+        doc = route.fetch().json()
+        for r in doc.get("runs", []):
+            r["name"] = LONG_NAME
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
+
     page.route(re.compile(r"/users/_index\.json\.gz"), index)
+    page.route(re.compile(r"/users/_op-runs\.json\.gz"), ops)
     if month:
         page.route(re.compile(rf"/users/{re.escape(slug)}/{month}\.json\.gz"), newest)
 
@@ -234,8 +282,8 @@ def open_profile(browser, base, slug, size, hash_="", empty_char=True):
     return ctx, page, errors
 
 
-def scan(page, section, min_text):
-    return page.evaluate(PAGE_JS, [[list(t) for t in TARGETS], {"section": section, "minText": min_text}])
+def scan(page, section, min_text, expect=()):
+    return page.evaluate(PAGE_JS, [[list(t) for t in TARGETS], {"section": section, "minText": min_text, "expect": list(expect), "icons": ICONS, "ellipsis": ELLIPSIS_OK}])
 
 
 def settle(page, ms=1500):
@@ -269,7 +317,8 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
                      ("solo", f"#detail/{runs['solo']}", "detail", "#page-detail", 300, ".rh-stats-wide, .rh-stats-phone"),
                      ("multi", f"#detail/{runs['multi']}", "detail", "#page-detail", 300, ".act-count"),
                      ("seeds", "#seeds", "seeds", "#page-seeds", 100, "#seeds-table tr.seed-row"),
-                     ("relics", "#relics", "relics", "#page-relics", 100, ".relic-tile-name")]
+                     ("relics", "#relics", "relics", "#page-relics", 100, ".relics-name")]
+            seen_errors = 0
             for name, hash_, _, section, min_text, wait_for in views:
                 if name not in pages:
                     continue
@@ -284,10 +333,10 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
                 page.evaluate("() => document.querySelectorAll('.relic-tile-name').forEach(n => { const t = [...n.childNodes].find(c => c.nodeType === 3); if (t) t.nodeValue = 'Wiederbelebungstrankflasche'; })")
                 if name == "seeds":   # the longest character name, whatever the profile's seeds hold
                     page.evaluate("() => document.querySelectorAll('#seeds-table .char-label').forEach(l => { if (l.lastChild && l.lastChild.nodeType === 3) l.lastChild.nodeValue = 'Necrobinder'; })")
-                if errors and name == "overview":
-                    for e in errors[:3]:
-                        fails.append((name, "script error", e))
-                for what, detail in scan(page, section, min_text):
+                for e in errors[seen_errors:][:3]:   # every page, not just the first
+                    fails.append((name, "script error", e))
+                seen_errors = len(errors)
+                for what, detail in scan(page, section, min_text, EXPECT[name]):
                     fails.append((name, what, detail))
                 if not any(f[0] == name for f in fails):
                     passes.append(name)
@@ -300,11 +349,11 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
             for name, url, section in (("players", "/players", "#main-content"), ("op-runs", "/op-runs", "#main-content")):
                 if name not in pages:
                     continue
-                ctx, page, _ = open_profile(browser, base, slug, size, "", empty_char)   # carries the fixtures; the page itself is the site's
+                ctx, page, errors = open_profile(browser, base, slug, size, "", empty_char)   # carries the fixtures; the page itself is the site's
                 page.goto(f"{base}{url}", wait_until="domcontentloaded")
                 page.wait_for_timeout(2500)
                 settle(page, 1000)
-                found = scan(page, section, 100)
+                found = [("script error", e) for e in errors[:3]] + scan(page, section, 100, EXPECT[name])
                 for what, detail in found:
                     fails.append((name, what, detail))
                 if found:
