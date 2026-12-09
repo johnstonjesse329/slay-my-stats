@@ -74,7 +74,7 @@ const POPUP_MAX_SLIDE = 80;
 //                    `clipped` class; any other box is never given a scrollbar or a height smaller than its
 //                    content: it is clamped into the window and may overlap `avoid`.
 // The first side where the whole box fits without covering the anchor or `avoid` wins; else the first where it
-// fits whole covering only `avoid` (never the anchor); else, for a scrollable box, the roomiest side with a
+// fits whole covering only `avoid` (never the anchor); else, for a scrollable box taller than the window, the roomiest side with a
 // max-height; else the box is clamped into the window. Always inside the window on both axes.
 function placePopup(box, anchor, opts = {}) {
   const { sides = ["below", "above", "right", "left"], margin = 8, align = "center", stickyAware = true,
@@ -165,7 +165,8 @@ function placePopup(box, anchor, opts = {}) {
     if (c && inside(c) && !popupOverlap(c, a)) { pick = { side, c, fits: true }; break; }
   }
   let clipped = false;
-  if (!pick && scrollable) {
+  // A box that fits the window's height never scrolls: it is held inside the window below instead.
+  if (!pick && scrollable && h > free.bottom - free.top) {
     // The roomiest side, if that is more than a sliver: its room becomes the box's max-height.
     let best = null;
     for (const side of sides) {
