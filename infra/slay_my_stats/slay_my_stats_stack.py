@@ -147,7 +147,45 @@ class _CopyIngestSources:
         return True
 
 
-def build_pick_layer(output_dir: str) -> None:
+# Bump when the shrink steps, the pip arguments or the validation in build_pick_layer change.
+PICK_LAYER_BUILD_VERSION = "1"
+_PICK_PIP_ARGS = ["--platform", "manylinux_2_28_x86_64", "--platform", "manylinux2014_x86_64",
+                  "--python-version", "3.12", "--implementation", "cp", "--only-binary=:all:",
+                  "--no-cache-dir", "--disable-pip-version-check"]
+
+
+def pick_layer_key() -> str:
+    """What the finished layer is a function of: requirements, pip target arguments, build version.
+    Also the layer's CDK asset hash, so its identity changes exactly when these do."""
+    import hashlib
+    blob = json.dumps([PICK_LAYER_REQUIREMENTS, _PICK_PIP_ARGS, PICK_LAYER_BUILD_VERSION])
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
+def _tree_digest(root: Path) -> str:
+    """sha256 over sorted relative paths and file bytes of a finished tree (MANIFEST.json excluded)."""
+    import hashlib
+    h = hashlib.sha256()
+    for f in sorted(p for p in root.rglob("*") if p.is_file() and p.name != "MANIFEST.json"):
+        h.update(f.relative_to(root).as_posix().encode() + b"\0")
+        with open(f, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _cache_entry_ok(entry: Path, key: str) -> bool:
+    try:
+        manifest = json.loads((entry / "MANIFEST.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if manifest.get("key") != key or not (entry / "python").is_dir():
+        return False
+    return manifest.get("digest") == _tree_digest(entry)
+
+
+def _install_pick_layer(output_dir: Path) -> None:
     """Linux wheels of the trainer's requirements into <output_dir>/python, shrunk to fit.
     Installed unpacked they are 257 MB, over Lambda's 250 MB for function and layers together;
     the packages' own test suites are the bulk of what can go (about 60 MB), and with the sources
@@ -155,9 +193,7 @@ def build_pick_layer(output_dir: str) -> None:
     target = Path(output_dir) / "python"
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "--target", str(target),
-         "--platform", "manylinux_2_28_x86_64", "--platform", "manylinux2014_x86_64",
-         "--python-version", "3.12", "--implementation", "cp", "--only-binary=:all:", "--no-cache-dir",
-         "--disable-pip-version-check", *PICK_LAYER_REQUIREMENTS],
+         *_PICK_PIP_ARGS, *PICK_LAYER_REQUIREMENTS],
         check=True)
     for tests in list(target.rglob("tests")):
         if tests.is_dir():
@@ -169,6 +205,47 @@ def build_pick_layer(output_dir: str) -> None:
             f.unlink()
     # NumPy's headers are for compiling against it
     shutil.rmtree(target / "numpy" / "_core" / "include", ignore_errors=True)
+
+
+def build_pick_layer(output_dir: str) -> None:
+    """The pick layer into output_dir, from the persistent cache (SMS_PICK_LAYER_CACHE) when it holds
+    a verified entry for the current key, else built (and cached when the env var is set)."""
+    import os
+    import tempfile
+    cache_root = os.environ.get("SMS_PICK_LAYER_CACHE")
+    if not cache_root:
+        _install_pick_layer(Path(output_dir))
+        return
+    cache = Path(cache_root)
+    cache.mkdir(parents=True, exist_ok=True)
+    key = pick_layer_key()
+    dest = cache / key
+    if dest.exists():
+        if _cache_entry_ok(dest, key):
+            print(f"pick layer: cache hit {key[:12]}", flush=True)
+            shutil.copytree(dest / "python", Path(output_dir) / "python", dirs_exist_ok=True)
+            return
+        print(f"pick layer: cache entry {key[:12]} failed verification; rebuilding", flush=True)
+        shutil.rmtree(dest, ignore_errors=True)
+    print(f"pick layer: cache miss {key[:12]}; building", flush=True)
+    tmp = Path(tempfile.mkdtemp(prefix="build-", dir=cache))
+    try:
+        _install_pick_layer(tmp)
+        manifest = {"key": key, "versions": PICK_LAYER_REQUIREMENTS,
+                    "buildVersion": PICK_LAYER_BUILD_VERSION, "digest": _tree_digest(tmp)}
+        (tmp / "MANIFEST.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+        try:
+            os.rename(tmp, dest)  # onto an absent destination only
+            tmp = None
+        except OSError:
+            if not (dest.exists() and _cache_entry_ok(dest, key)):
+                raise
+            print("pick layer: another build published first; using it", flush=True)
+        src = dest if tmp is None or dest.exists() else tmp
+        shutil.copytree(src / "python", Path(output_dir) / "python", dirs_exist_ok=True)
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 @jsii.implements(ILocalBundling)
@@ -964,8 +1041,8 @@ class SlayMyStatsStack(Stack):
                 code=lambda_.Code.from_asset(
                     str(PICK_DIR),
                     bundling=BundlingOptions(image=DockerImage.from_registry("unused"), local=_BuildPickLayer()),
-                    # The requirements are the whole input, not the folder it is built beside.
-                    asset_hash=" ".join(PICK_LAYER_REQUIREMENTS),
+                    # The build inputs are the whole identity, not the folder it is built beside.
+                    asset_hash=pick_layer_key(),
                 ),
                 compatible_runtimes=[lambda_.Runtime.PYTHON_3_12],
             )
