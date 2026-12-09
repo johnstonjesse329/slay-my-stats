@@ -1,0 +1,359 @@
+#!/usr/bin/env python
+"""The one way to deploy: plan, pin, push, and watch it run.
+
+    infra\\.venv\\Scripts\\python.exe tools/ship.py gamma
+    infra\\.venv\\Scripts\\python.exe tools/ship.py prod                      # prints the plan, exits 2
+    infra\\.venv\\Scripts\\python.exe tools/ship.py prod --confirm-prod <sha7>
+    infra\\.venv\\Scripts\\python.exe tools/ship.py prod --dry-run            # the plan only
+
+What it does, in order:
+1. Fetches origin, then pins full commit IDs: the gamma tip, the main tip and the target.
+   gamma ships the current HEAD. prod ships origin/gamma, and only when origin/main is an ancestor of
+   it (a fast-forward); if main has commits gamma lacks it refuses. It prints the commit and the merges
+   riding along. For prod it checks the gamma-pass marker covers the pinned commit.
+2. prod needs `--confirm-prod <sha7>` matching the planned commit, the sha the owner approved, so a
+   stale approval can't ship a different commit. Without it the plan is printed and the exit is 2.
+3. Sets the flags itself (DEPLOY_YES=1 for gamma, =prod for prod, DEPLOY_NONINTERACTIVE=1,
+   SHIP_ORCHESTRATED=1), then runs `git push origin <sha>:refs/heads/<branch>
+   --force-with-lease=<branch>:<pinned tip>`. The pre-push hook (githooks/pre-push -> tools/deploy.py)
+   does the deploy before git updates the remote.
+4. Stays attached until the push exits. Output goes to the console and in full to
+   local_data/deploy-logs/<stage>-<sha7>-<time>.log (the main checkout's). Every 30 s it prints
+   "still in <step>, <elapsed>", from the `::step` lines deploy.py prints.
+5. A step over its budget (2x the p90 of that step's successful runs on the same stage, floor 120 s,
+   or 300 s with fewer than 3 runs) is an alert, not an exit: a STALLED line goes to the log and console
+   and a one-line local_data/deploy-logs/ALERT file is written. The deploy keeps running and holds the
+   lock; the operator decides. Silence alone never alerts.
+6. The exit code is the push's. If the deploy finished but the push was rejected (the remote moved),
+   it says what is deployed vs. what is on the branch, and the commands to recover.
+
+Exit codes: 0 shipped, the push's own code when it fails, 1 refused to plan, 2 needs `--confirm-prod`.
+Escape hatches for humans (not for agents): DEPLOY_SKIP_GAMMA=1, SKIP_DEPLOY=1.
+"""
+import argparse
+import datetime
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+BRANCH = {"gamma": "gamma", "prod": "main"}
+GAMMA_OK_FILE = "slay-my-stats-gamma-ok"
+HEARTBEAT_S = 30.0
+FLOOR_S = 120.0
+NO_HISTORY_S = 300.0
+MIN_RUNS = 3
+
+STEP_RE = re.compile(r"^::step (\S+) (start|end)(?: (\S+))?\s*$")
+DEPLOYED_RE = re.compile(r"^Deployed ([0-9a-f]{7})\.\s*$", re.MULTILINE)
+
+
+class ShipError(Exception):
+    """A refusal to plan or ship. The message says why and what to do."""
+
+
+class Git:
+    """The few git questions the plan asks, against one checkout. Tests build this on throwaway repos."""
+
+    def __init__(self, cwd: Path):
+        self.cwd = Path(cwd)
+
+    def run(self, *args, check: bool = True) -> subprocess.CompletedProcess:
+        p = subprocess.run(["git", *args], cwd=self.cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace")
+        if check and p.returncode != 0:
+            raise ShipError(f"git {' '.join(args)} failed: {(p.stderr or p.stdout).strip()}")
+        return p
+
+    def out(self, *args) -> str:
+        return self.run(*args).stdout.strip()
+
+    def rev(self, ref: str) -> str:
+        return self.out("rev-parse", "--verify", f"{ref}^{{commit}}")
+
+    def is_ancestor(self, a: str, b: str) -> bool:
+        return self.run("merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+
+    def lines(self, *args) -> list[str]:
+        return [x for x in self.out(*args).splitlines() if x.strip()]
+
+    def common_dir(self) -> Path:
+        d = Path(self.out("rev-parse", "--git-common-dir"))
+        return d if d.is_absolute() else (self.cwd / d).resolve()
+
+    def main_checkout(self) -> Path:
+        return self.common_dir().parent
+
+
+@dataclass
+class Plan:
+    stage: str
+    branch: str
+    target: str          # full sha being shipped
+    tip: str             # full sha the remote branch is pinned at (the lease)
+    gamma_tip: str
+    main_tip: str
+    merges: list[str] = field(default_factory=list)
+    commits: int = 0
+    rewrites: bool = False
+
+    @property
+    def sha7(self) -> str:
+        return self.target[:7]
+
+    def refspec(self) -> str:
+        return f"{self.target}:refs/heads/{self.branch}"
+
+    def lease(self) -> str:
+        return f"--force-with-lease={self.branch}:{self.tip}"
+
+    def command(self) -> list[str]:
+        return ["git", "push", "origin", self.refspec(), self.lease()]
+
+    def text(self) -> str:
+        out = [f"Plan: ship {self.stage}",
+               f"  commit      {self.target} ({self.sha7})",
+               f"  origin/{self.branch} now  {self.tip} (the push is leased to this)",
+               f"  origin/gamma {self.gamma_tip[:7]}   origin/main {self.main_tip[:7]}",
+               f"  push        {' '.join(self.command()[1:])}",
+               f"  {self.commits} commit(s) go up, {len(self.merges)} merge(s) riding along"]
+        if self.rewrites:
+            out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it (allowed on gamma).")
+        out += [f"    {m}" for m in self.merges]
+        return "\n".join(out)
+
+
+def make_plan(stage: str, g: Git, env=None) -> Plan:
+    """Fetch, pin full SHAs, and decide what ships. Raises ShipError to refuse."""
+    env = os.environ if env is None else env
+    g.run("fetch", "origin")
+    gamma_tip, main_tip = g.rev("origin/gamma"), g.rev("origin/main")
+    branch = BRANCH[stage]
+    if stage == "gamma":
+        target, tip = g.rev("HEAD"), gamma_tip
+        rewrites = not g.is_ancestor(tip, target)
+    else:
+        target, tip = gamma_tip, main_tip
+        rewrites = False
+        if not g.is_ancestor(main_tip, gamma_tip):
+            ahead = g.lines("log", "--format=%h %s", f"{gamma_tip}..{main_tip}")
+            raise ShipError("origin/main has commits origin/gamma lacks, so prod can't fast-forward to gamma:\n  "
+                            + "\n  ".join(ahead[:10]) + "\nMerge main into gamma (and deploy gamma) first.")
+    if target == tip:
+        raise ShipError(f"origin/{branch} is already at {target[:7]}: nothing to push, so no deploy would run.")
+    if stage == "prod" and env.get("DEPLOY_SKIP_GAMMA") != "1":
+        f = g.common_dir() / GAMMA_OK_FILE
+        ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
+        if ok != target:
+            raise ShipError(f"gamma hasn't deployed and passed {target[:7]}"
+                            + (f" (it last passed {ok[:7]})" if ok else " (no pass recorded)")
+                            + ". Ship it to gamma first: tools/ship.py gamma")
+    base = g.run("merge-base", tip, target, check=False).stdout.strip() or tip
+    merges = g.lines("log", "--merges", "--format=%h %s", f"{base}..{target}")
+    commits = int(g.out("rev-list", "--count", f"{base}..{target}") or 0)
+    return Plan(stage, branch, target, tip, gamma_tip, main_tip, merges, commits, rewrites)
+
+
+def child_env(plan: Plan, base=None) -> dict:
+    env = dict(os.environ if base is None else base)
+    env.pop("DEPLOY_YES", None)
+    env["DEPLOY_YES"] = "1" if plan.stage == "gamma" else "prod"
+    env["DEPLOY_NONINTERACTIVE"] = "1"
+    env["SHIP_ORCHESTRATED"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def step_budgets(timings_path: Path, stage: str):
+    """name -> seconds. 2x the p90 of that step's successful runs on this stage (floor 120 s); 300 s with
+    fewer than 3 runs. Step names are keyed the way deploy.py prints them (spaces as underscores)."""
+    runs: dict[str, list[float]] = {}
+    try:
+        for line in Path(timings_path).read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if rec.get("stage") != stage:
+                continue
+            for r in rec.get("steps", []):
+                if r.get("status") == "ok" and not r.get("within"):
+                    runs.setdefault(r["step"].replace(" ", "_"), []).append(float(r.get("seconds", 0)))
+    except OSError:
+        pass
+
+    def budget(name: str) -> float:
+        xs = sorted(runs.get(name, []))
+        if len(xs) < MIN_RUNS:
+            return NO_HISTORY_S
+        p90 = xs[max(0, math.ceil(0.9 * len(xs)) - 1)]
+        return max(FLOOR_S, 2 * p90)
+    return budget
+
+
+@dataclass
+class Result:
+    rc: int
+    alerts: list[tuple[str, float]]
+    log: Path
+    seconds: float
+
+
+def supervise(cmd, env, cwd, log_path: Path, alert_path: Path, budget, *, stage: str = "", heartbeat: float = HEARTBEAT_S,
+              out=None, clock=time.monotonic, tick: float = 0.05) -> Result:
+    """Run `cmd`, tee its output to `out` and the log, print a heartbeat, raise an alert for a step over
+    budget, and return only when the child has exited. Never kills the child; rc is the child's."""
+    out = sys.stdout if out is None else out
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    wlock = threading.Lock()
+    state = {"step": None, "since": 0.0, "alerted": set()}
+    alerts: list[tuple[str, float]] = []
+    began = clock()
+    logf = open(log_path, "ab")
+
+    def emit(text: str, to_log: bool = True) -> None:
+        with wlock:
+            if to_log:
+                logf.write((text + "\n").encode("utf-8", "replace"))
+                logf.flush()
+            try:
+                out.write(text + "\n")
+                out.flush()
+            except (UnicodeError, ValueError, OSError):
+                pass
+
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+
+    def reader() -> None:
+        for raw in iter(proc.stdout.readline, b""):
+            text = raw.decode("utf-8", "replace").rstrip("\r\n")
+            emit(text)
+            m = STEP_RE.match(text)
+            if m:
+                name, edge = m.group(1), m.group(2)
+                with wlock:
+                    if edge == "start":
+                        state["step"], state["since"] = name, clock()
+                    elif state["step"] == name:
+                        state["step"] = None
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    last_beat = began
+    try:
+        while proc.poll() is None:
+            time.sleep(tick)
+            now = clock()
+            with wlock:
+                step, since = state["step"], state["since"]
+            if step and step not in state["alerted"] and now - since > budget(step):
+                state["alerted"].add(step)
+                el = now - since
+                alerts.append((step, el))
+                emit(f"STALLED: step '{step}' has run {el:.0f}s, over its {budget(step):.0f}s budget. "
+                     f"The deploy is still running and holds the lock; ship.py stays attached. Log: {log_path}")
+                try:
+                    alert_path.write_text(
+                        f"{datetime.datetime.now().isoformat(timespec='seconds')} STALLED {stage} step={step} "
+                        f"elapsed={el:.0f}s budget={budget(step):.0f}s log={log_path}\n", encoding="utf-8")
+                except OSError as e:
+                    emit(f"(could not write the ALERT file: {e})")
+            if now - last_beat >= heartbeat:
+                last_beat = now
+                if step:
+                    emit(f"ship: still in {step}, {now - since:.0f}s (run total {now - began:.0f}s)", to_log=False)
+                else:
+                    emit(f"ship: still running, between steps (run total {now - began:.0f}s)", to_log=False)
+        t.join()
+        proc.stdout.close()
+    except KeyboardInterrupt:
+        emit("ship: interrupted; the push/deploy it started is still running. Check tools/deploy.py --lock-status.")
+        raise
+    finally:
+        logf.close()
+    return Result(proc.returncode, alerts, log_path, clock() - began)
+
+
+def push_rejected_report(plan: Plan, g: Git, log_text: str) -> str | None:
+    """When the deploy finished (`Deployed <sha7>.` in the log) but the push failed, say where things stand."""
+    if not any(m == plan.sha7 for m in DEPLOYED_RE.findall(log_text)):
+        return None
+    g.run("fetch", "origin", check=False)
+    now = g.run("rev-parse", "--verify", f"origin/{plan.branch}^{{commit}}", check=False).stdout.strip() or "unknown"
+    cmd = f"tools/ship.py {plan.stage}" + (" --confirm-prod <new sha7 from the new plan>" if plan.stage == "prod" else "")
+    return "\n".join([
+        f"PUSH REJECTED AFTER A SUCCESSFUL DEPLOY ({plan.stage}).",
+        f"  deployed to {plan.stage}:      {plan.target}",
+        f"  origin/{plan.branch} is now:  {now}   (it was {plan.tip} when planned)",
+        f"  So {plan.stage} serves a commit the branch does not point at.",
+        f"  See what moved:  git log --oneline {plan.target}..origin/{plan.branch}",
+        f"  Recover: put your commit under or beside the new tip, then run {cmd} again "
+        f"(it re-plans on the fetched tip and redeploys), or ship the new tip as is.",
+    ])
+
+
+def run_ship(stage: str, confirm: str | None = None, *, repo: Path = REPO, dry_run: bool = False,
+             data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None,
+             clock=time.monotonic, tick: float = 0.05) -> int:
+    out = sys.stdout if out is None else out
+    g = Git(repo)
+    try:
+        plan = make_plan(stage, g, env)
+    except ShipError as e:
+        print(f"ship: refused. {e}", file=out)
+        return 1
+    print(plan.text(), file=out)
+    if dry_run:
+        return 0
+    if stage == "prod":
+        if not confirm:
+            print(f"ship: prod needs the owner's approval of {plan.sha7}. Once approved, run:\n"
+                  f"  python tools/ship.py prod --confirm-prod {plan.sha7}", file=out)
+            return 2
+        if confirm != plan.sha7:
+            print(f"ship: refused. --confirm-prod {confirm} does not match the planned commit {plan.sha7} "
+                  "(origin/gamma moved, or the approval is for another commit). Nothing was pushed.", file=out)
+            return 1
+    data = Path(data_dir) if data_dir else g.main_checkout() / "local_data"
+    logs = data / "deploy-logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    alert = logs / "ALERT"
+    alert.unlink(missing_ok=True)
+    log = logs / f"{stage}-{plan.sha7}-{datetime.datetime.now():%Y%m%d-%H%M%S}.log"
+    cmd = build_cmd(plan) if build_cmd else plan.command()
+    print(f"ship: pushing; full log {log}", file=out)
+    res = supervise(cmd, child_env(plan, env), repo, log, alert, step_budgets(data / "deploy-timings.jsonl", stage),
+                    stage=stage, heartbeat=heartbeat, out=out, clock=clock, tick=tick)
+    note = f" (alerted: {', '.join(f'{s} at {e:.0f}s' for s, e in res.alerts)})" if res.alerts else ""
+    print(f"ship: {stage} {plan.sha7} finished with exit code {res.rc} after {res.seconds:.0f}s{note}. Log: {log}", file=out)
+    if res.rc != 0:
+        report = push_rejected_report(plan, g, log.read_text(encoding="utf-8", errors="replace"))
+        if report:
+            print(report, file=out)
+            with log.open("a", encoding="utf-8") as f:
+                f.write(report + "\n")
+    return res.rc
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Plan, pin, push and watch a deploy.")
+    ap.add_argument("stage", choices=sorted(BRANCH))
+    ap.add_argument("--confirm-prod", metavar="SHA7", help="the 7-character commit the owner approved for prod")
+    ap.add_argument("--dry-run", action="store_true", help="print the plan and stop")
+    a = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    return run_ship(a.stage, a.confirm_prod, dry_run=a.dry_run)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

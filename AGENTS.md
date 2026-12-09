@@ -235,3 +235,17 @@ When a change adds, renames or removes a field in the published run record
 (`run.py`, the ingest Lambda), update `tools/run_db.py` in the same change: the
 table, the docstring and `tools/test_run_db.py`. Then rebuild. The docstring's
 "Not loaded" list names what is left out on purpose.
+
+## Deploying
+
+- Deploy only through `python tools/ship.py gamma` or `python tools/ship.py prod --confirm-prod <sha7>`.
+  It plans (fetch, pinned full SHAs, merges riding along), sets the flags, pushes `<sha>:refs/heads/<branch>`
+  with a lease, logs to `local_data/deploy-logs/`, prints a heartbeat, and exits with the push's code.
+- prod needs the owner's approval of the exact sha7 the plan prints. Run `tools/ship.py prod` first to see it.
+- Never answer a deploy prompt by guessing a `DEPLOY_YES` value. Under `DEPLOY_NONINTERACTIVE=1` a prompt exits 2
+  and names the command to run.
+- A STALLED line or a `local_data/deploy-logs/ALERT` file is an alert, not a failure: the deploy holds the lock
+  and ship.py is still attached. Check the log, then decide; don't `--break-lock` under an hour.
+- `DEPLOY_SKIP_GAMMA=1` and `SKIP_DEPLOY=1` are for humans.
+- `.claude/settings.json` (force-added, since `.gitignore` lists it) registers `tools/claude_push_guard.py`, which
+  blocks raw pushes to gamma/main and direct `tools/deploy.py` runs. Tests: `infra/tests/test_ship.py`.

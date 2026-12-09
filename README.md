@@ -141,6 +141,8 @@ slay-my-stats/
 ├── tools/
 │   ├── serve_site.py        local dev server emulating CloudFront + the Lambda
 │   ├── deploy.py            pre-push deploy (see "Deploying")
+│   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
+│   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
 │   ├── test_whatif.py       Run Detail's "What if" panel, desktop and the iPhone 16 presets
 │   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
@@ -697,7 +699,32 @@ parse against the game's own labels.
 
 ### Deploying
 
-`git config core.hooksPath githooks` (once per clone) makes every push of `main` run `tools/deploy.py`, and
+**Deploy with `tools/ship.py`**, not a hand-typed `git push`:
+
+    infra\.venv\Scripts\python.exe tools/ship.py gamma
+    infra\.venv\Scripts\python.exe tools/ship.py prod                    # prints the plan, exits 2
+    infra\.venv\Scripts\python.exe tools/ship.py prod --confirm-prod <sha7>
+
+It fetches, pins full commit IDs, and prints the commit and the merges riding along. gamma ships the
+current HEAD. prod ships `origin/gamma` as a fast-forward of `origin/main` (it refuses when main has
+commits gamma lacks, or when gamma hasn't passed that commit) and only runs with `--confirm-prod <sha7>`
+matching the planned commit, so a stale approval can't ship a different commit. It sets the deploy flags
+itself (`DEPLOY_YES`, `DEPLOY_NONINTERACTIVE=1`) and pushes `<sha>:refs/heads/<branch>` with
+`--force-with-lease` on the pinned tip. The full output goes to `local_data/deploy-logs/<stage>-<sha7>-<time>.log`
+in the main checkout; every 30 s it prints which step it is in. A step over its budget (2x the p90 of its
+successful runs on that stage, at least 120 s, or 300 s with under three runs) prints STALLED and writes
+the one-line `local_data/deploy-logs/ALERT`; the deploy keeps going and ship.py stays attached. The exit
+code is the push's. If the deploy finished but git rejected the push (the remote moved), it prints what is
+deployed against what is on the branch, and how to recover.
+
+Under `DEPLOY_NONINTERACTIVE=1` (ship.py sets it, and Claude's `.claude/settings.json` sets it) every y/N in
+`tools/deploy.py` exits 2 at once and prints the command that answers it, instead of waiting on a console.
+A human pushing by hand is unchanged: the prompt still reads the console. Claude's
+`.claude/settings.json` also registers `tools/claude_push_guard.py`, which blocks `git push` to gamma or
+main and direct `tools/deploy.py` deploys unless they go through ship.py. That hook is a guard against
+mistakes, not a lock; the escape hatches (`DEPLOY_SKIP_GAMMA=1`, `SKIP_DEPLOY=1`) are for humans.
+
+The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` run `tools/deploy.py`, and
 every push of `gamma` run it for [gamma](#gamma):
 
 ```mermaid

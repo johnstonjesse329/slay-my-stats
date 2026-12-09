@@ -57,11 +57,16 @@ for a run hides its button by itself.
 ## Branches: gamma is the base, main is prod
 
 `gamma` is the trunk for new work. Branch every change from the current
-`origin/gamma` (not `main`), merge it back into `gamma` with `--no-ff`, and push
-`gamma` to deploy it there. Prod is downstream: merge `gamma` into `main` and push
-`main`. Nothing reaches `main` except through `gamma`, so prod gets everything
-that was on gamma at that point. A change that must not ship is reverted on
-`gamma` first. Deploy steps are in the memory runbook.
+`origin/gamma` (not `main`), merge it back into `gamma` with `--no-ff`, and deploy
+it with `python tools/ship.py gamma` (never a raw `git push`). Prod is downstream:
+`python tools/ship.py prod` fast-forwards `main` to `origin/gamma` (no merge commit
+on `main`), prints the plan, and ships only with `--confirm-prod <sha7>` for the
+sha the owner approved. Nothing reaches `main` except through `gamma`, so prod gets
+everything that was on gamma at that point. A change that must not ship is reverted
+on `gamma` first. A PreToolUse hook in `.claude/settings.json` blocks raw pushes to
+gamma/main and direct `tools/deploy.py` runs; a STALLED line or
+`local_data/deploy-logs/ALERT` means a step is over budget (the deploy keeps going).
+Details are in the README's Deploying section.
 
 ## Worktrees: assume someone else is working here too
 
@@ -75,8 +80,8 @@ branches. Assume they are, even when nothing shows it.
 - Don't build on a local branch you didn't make. Re-fetch before merging or
   pushing: if `origin/gamma` moved, merge onto the new tip, and say what else
   is riding along before it goes to prod.
-- Push to deploy from your own worktree; leave the repo folder alone. The
-  push builds the pushed commit in an export that borrows the repo folder's
+- Deploy with `tools/ship.py` from your own worktree; leave the repo folder alone. The
+  push it runs builds the pushed commit in an export that borrows the repo folder's
   ignored inputs (`cdk.context.json`, art, venv), and only one deploy runs at
   a time. If yours stops on the deploy lock, wait and push again; don't
   `--break-lock` unless `tools/deploy.py --lock-status` shows it is over an
