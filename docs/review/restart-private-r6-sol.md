@@ -1,0 +1,5 @@
+VERDICT: don't sign off
+
+1. **Critical, `tools/power_curve/derive_telemetry.py:206`** — Both round-5 probes pass through strict ingest, but a stale `fight1` still affects classification before the tag check runs. Probe: abandon `f=0`, start an unfinished replay `f=1` with a 1,000-damage hit, insert a late `fight1` tagged `f=0`, then finish `f=2`. Strict ingest publishes a 1,010-damage turn from the abandoned replay. Without the stale close it publishes 10. Validate ownership before counting `fight1` as completion.
+
+2. **High, `tools/power_curve/derive_telemetry.py:281`** — Strict ingest regresses on two completed fights when the second fight’s valid `hp` event omits `f`. Its published `removed` falls from 10 at `40a5410` to 0 at HEAD because the cleaner converts the missing tag to `0`. Preserve the distinction between an absent tag and explicit fight `0` through cleaning and projection.
