@@ -724,10 +724,11 @@ const PARTNERS_STYLE = `
   .partners-lineups .osyn-bar { display: none; }
   .partners-lineups .partners-lu-pct { display: table-cell; }
   .partners-lineups.partners-table { width: 100%; min-width: 0; }
-  .partners-lineups th, .partners-lineups td { padding: 0.3rem 0.15rem; }
-  .partners-lineups thead th { white-space: nowrap; vertical-align: bottom; }
+  .partners-lineups th, .partners-lineups td { padding: 0.3rem 0.1rem; }
+  .partners-lineups thead th { white-space: normal; vertical-align: bottom; }
+  .partners-lineups thead .partners-lu-wl, .partners-lineups thead .partners-lu-pct { white-space: nowrap; }
   .partners-lineups thead .partners-lu-name { writing-mode: vertical-rl; transform: rotate(180deg); text-align: left; }
-  .partners-lineups .char-icon { width: 1.4rem; height: 1.4rem; }
+  .partners-lineups .char-icon { width: 1.25rem; height: 1.25rem; }
   .partners-lineups td b { font-size: var(--fs-md); }
   .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5rem), 1fr)); }
   .partners-lblrow { display: table-row; }
@@ -737,10 +738,13 @@ const PARTNERS_STYLE = `
   .partners-table th, .partners-table td { padding: 0.3rem; min-width: 0; }
   .partners-table thead th { font-size: var(--fs-xs); }
   .partners-table td b { font-size: var(--fs-lg); }
+  .partners-records td small { overflow-wrap: anywhere; }
+  .partners-records.partners-4 th, .partners-records.partners-4 td { padding: 0.3rem 0.2rem; }
+  .partners-records.partners-4 td b { font-size: var(--fs-md); }
   .partners-table .partners-group th { position: static; }
   .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
   .partners-table { width: max-content; min-width: 100%; }
-  .partners-table.partners-fit { width: 100%; min-width: 0; }
+  .partners-table.partners-fit, .partners-table.partners-records { width: 100%; min-width: 0; }
   .partners-fit th, .partners-fit td { overflow-wrap: anywhere; }
   .partners-fit thead th { white-space: normal; }
 }
@@ -957,7 +961,7 @@ async function renderPartnersTeam(box, slugs, token) {
       if (row.totals) totals += html; else body += html;
     });
     const modLine = modShown ? `<p class="chart-caption">${PARTNERS_TEXT.modCaption}</p>` : "";
-    const records = partnersPanel(PARTNERS_TEXT.playerRecords, `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table"><thead><tr><td class="partners-corner"></td>${th}</tr></thead><tbody>${body}` +
+    const records = partnersPanel(PARTNERS_TEXT.playerRecords, `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-records partners-${size}"><thead><tr><td class="partners-corner"></td>${th}</tr></thead><tbody>${body}` +
       `<tr class="partners-group"><th scope="rowgroup" colspan="${size + 1}">${PARTNERS_TEXT.totals}</th></tr>${totals}</tbody></table></div>${modLine}`, true);
 
     // Lineups
