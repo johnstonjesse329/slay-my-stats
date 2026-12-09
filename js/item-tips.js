@@ -186,8 +186,11 @@ function attachCardPop(el, id, opts = {}) {
   return el;
 }
 
+// The no-bake fallback opens the older floating tooltip instead of the pop; it closes the same ways.
+let cardPopFallbackOpen = false;
 function cardPopHide() {
   cardPopTrigger = null;
+  if (cardPopFallbackOpen) { cardPopFallbackOpen = false; hideFloatingHtmlTooltip(); }
   if (cardPopEl) cardPopEl.classList.remove("open");
 }
 
@@ -203,6 +206,8 @@ function cardPopShow(trigger) {
     cardPopHide();
     if (typeof buildCardTooltip === "function" && typeof showFloatingHtmlTooltip === "function") {
       showFloatingHtmlTooltip(trigger, buildCardTooltip(id, upgrade));
+      cardPopTrigger = trigger;
+      cardPopFallbackOpen = true;
     }
     return;
   }
@@ -250,12 +255,16 @@ function ownCardPopTrigger(container) {
   if (!container?.querySelectorAll || container === document.body) return null;
   // Focused by script only (a run page section its Jump to button landed on): not a tile someone tabbed to.
   if (container.getAttribute("tabindex") === "-1") return null;
+  // A help floor's row: only its own pill pops, never the first card of a row that was clicked or focused.
+  if (container.matches("summary, details")) return null;
   return [...container.querySelectorAll(CARD_POP_SEL)].find(el => {
     const panel = el.closest(".node-tooltip, .card-tooltip-wrap");
     return !panel || panel.contains(container);
   }) || null;
 }
 document.addEventListener("focusin", e => {
+  // Keyboard focus only: a mouse click that focuses a pill or a tile must not hold the card open.
+  if (!keyboardFocus(e.target)) return;
   const t = e.target.closest?.(CARD_POP_SEL) || ownCardPopTrigger(e.target);
   if (t) cardPopShow(t);
 });
@@ -264,8 +273,10 @@ document.addEventListener("focusout", e => {
 });
 document.addEventListener("pointerdown", e => {
   const t = e.target.closest?.(CARD_POP_SEL);
-  if (!t) cardPopHide();
-  else if (e.pointerType !== "mouse") cardPopShow(t);
+  if (e.pointerType === "mouse") { if (!t) cardPopHide(); return; }
+  // A tap: the pill, or the first card of the tabbable tile that was tapped (a favourites row).
+  const own = t || ownCardPopTrigger(e.target.closest?.("[tabindex]:not([tabindex='-1'])"));
+  if (own) cardPopShow(own); else cardPopHide();
 }, { capture: true, passive: true });
 document.addEventListener("keydown", e => { if (e.key === "Escape") cardPopHide(); });
 document.addEventListener("scroll", cardPopHide, { capture: true, passive: true });
@@ -312,6 +323,11 @@ document.addEventListener("pointerover", e => {
   const t = e.target.closest?.(HOVER_TIP_TRIGGERS);
   if (t && !t.contains(e.relatedTarget)) fitHoverTipSoon(t);
 });
+document.addEventListener("pointerdown", e => {
+  if (e.pointerType === "mouse") return;
+  const t = e.target.closest?.(HOVER_TIP_TRIGGERS);
+  if (t) fitHoverTipSoon(t);
+}, { passive: true });
 document.addEventListener("focusin", e => {
   const t = e.target.closest?.(HOVER_TIP_TRIGGERS);
   if (t) fitHoverTipSoon(t);
@@ -322,7 +338,7 @@ document.addEventListener("scroll", () => {
   if (hoverTipScrollFrame) return;
   hoverTipScrollFrame = requestAnimationFrame(() => {
     hoverTipScrollFrame = 0;
-    if (hoverTipLast?.isConnected && hoverTipLast.matches(":hover, :focus-within")) fitHoverTip(hoverTipLast);
+    if (hoverTipLast?.isConnected && hoverTipLast.matches(":hover, :focus-within, .tip-open")) fitHoverTip(hoverTipLast);
   });
 }, { capture: true, passive: true });
 
@@ -407,7 +423,8 @@ function relicTipClose(e) {
 }
 document.addEventListener("pointerover", e => { if (e.pointerType === "mouse") relicTipOpen(e); });
 document.addEventListener("pointerout", e => { if (e.pointerType === "mouse") relicTipClose(e); });
-document.addEventListener("focusin", relicTipOpen);
+document.addEventListener("focusin", e => { if (keyboardFocus(e.target)) relicTipOpen(e); });
+document.addEventListener("pointerdown", e => { if (e.pointerType !== "mouse") relicTipOpen(e); }, { passive: true });
 document.addEventListener("focusout", relicTipClose);
 
 // Resolves {{Placeholder}} tokens in a card or relic description.

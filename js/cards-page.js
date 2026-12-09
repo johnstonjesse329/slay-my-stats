@@ -629,7 +629,6 @@ function renderCardFavorites() {
     const target = el.querySelector(".fav-item-face, .fav-pic") || el;
     target.addEventListener("mouseenter", show);
     target.addEventListener("mouseleave", hideFloatingHtmlTooltip);
-    el.addEventListener("focus", show);
-    el.addEventListener("blur", hideFloatingHtmlTooltip);
+    bindFocusTip(el, show);
   });
 }

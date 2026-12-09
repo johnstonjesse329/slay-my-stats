@@ -478,7 +478,7 @@ function fitDeckOffersTipOf(tile) {
   tip.querySelectorAll("img").forEach(img => {
     if (img.complete) return;
     img.addEventListener("load", () => {
-      if (tile.matches(":hover, :focus-within")) fitNodeTooltip(tip, tile);
+      if (tile.matches(":hover, :focus-within, .tip-open")) fitNodeTooltip(tip, tile);
     }, { once: true });
   });
 }
@@ -834,9 +834,10 @@ document.addEventListener("pointerout", e => {
   const button = e.target.closest("[data-synergy-item]");
   if (button && !button.contains(e.relatedTarget)) hideFloatingHtmlTooltip();
 });
+// Keyboard focus only: a click or tap on the button opens the lightbox, with no tooltip left behind.
 document.addEventListener("focusin", e => {
   const button = e.target.closest("[data-synergy-item]");
-  if (button) showSynergyItemTooltip(button);
+  if (button && keyboardFocus(e.target)) showSynergyItemTooltip(button);
 });
 document.addEventListener("focusout", e => {
   if (e.target.closest("[data-synergy-item]")) hideFloatingHtmlTooltip();
