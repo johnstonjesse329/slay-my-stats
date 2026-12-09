@@ -3930,8 +3930,6 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
    at 1920 and 7 at 2560, with ~50px cards. /op-runs and the home showcase set their own columns. */
 #op-board .opb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 1100px) { #op-board .opb-grid { grid-template-columns: minmax(0, 1fr); } }
-/* Two tiles a row at most, so each run's six faces sit three a row (two rows): about twice the width of the old six-across row. */
-:is(#op-board, #op-runs) .opb-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
 /* A run tile: the panel surface with the character's colour as a 3px top edge. Large and
    clickable, so it lifts on hover. */
 .opb-tile {

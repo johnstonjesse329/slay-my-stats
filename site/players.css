@@ -453,7 +453,7 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
 
 /* The Players page (site/boot.js placeRoster): a grid of cards, each a link to a profile. The page is
    the band and the tiles; there is no panel around them. */
-/* OP runs page: two tiles a row on desktop, each run's synergy cards three a row (hover a card to
+/* OP runs page: two tiles a row on desktop, each run's synergy cards on one row (hover a card to
    read it); one tile a row as it narrows. */
 #op-runs .opb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 1100px) { #op-runs .opb-grid { grid-template-columns: minmax(0, 1fr); } }
