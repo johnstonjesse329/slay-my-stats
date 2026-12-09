@@ -51,8 +51,10 @@ def split_segments(command: str) -> list[str]:
             buf.append(c)
             if c == quote:
                 quote = ""
-        elif c == "\\" and i + 1 < len(command) and command[i + 1] in "&;|":
-            buf.append(command[i:i + 2])  # an escaped operator is an ordinary character
+        elif c == "\\" and i + 1 < len(command):
+            # A backslash escapes the next character, whatever it is: \& is literal, but \\& is a
+            # literal backslash followed by a real & separator.
+            buf.append(command[i:i + 2])
             i += 1
         elif c in "'\"":
             quote = c
@@ -302,6 +304,10 @@ def mentions_deploy(toks: list[str]) -> bool:
             return True
         if t in ("tools.deploy", "deploy") and i and low[i - 1] == "-m":
             return True
+        # Python takes -m inside a short-option cluster, with the module attached or next:
+        # -Bm tools.deploy, -Bmtools.deploy, -IBm deploy.
+        if re.match(r"^-[a-z]*m", t) and ("deploy" in t or (i + 1 < len(low) and "deploy" in low[i + 1])):
+            return True
     return False
 
 
@@ -325,9 +331,10 @@ def read_only_command(toks: list[str], seg: str) -> bool:
     if not toks:
         return False
     name = base(toks[0])
-    rest = [unquote(t) for t in toks[1:]]
-    if name == "rg":  # --pre / --pre-glob / --hostname-bin run a program
-        return not any(a.startswith(("--pre", "--hostname-bin")) for a in rest)
+    # The shell drops quotes anywhere in a word (--p're' is --pre), so strip them all before matching.
+    rest = [re.sub(r"['\"]", "", t) for t in toks[1:]]
+    if name == "rg":  # --pre / --pre-glob / --hostname-bin run a program (--pretty is fine)
+        return not any(re.match(r"^--(pre|pre-glob|hostname-bin)(=|$)", a) for a in rest)
     if name == "git":
         # -c can set a pager or other program; --output writes a file; -O / --open-files-in-pager runs one
         if any(a in ("-c", "--paginate") or a.startswith(("--output", "--ext-diff", "--open-files-in-pager", "--exec-path"))

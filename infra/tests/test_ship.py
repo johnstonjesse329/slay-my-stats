@@ -650,8 +650,12 @@ class Guard(Base):
                     "git grep --open-files-in-pager=sh x tools/deploy.py", "git grep -nOsh x tools/deploy.py",
                     "git -c core.pager=sh log tools/deploy.py", "git log --output=x tools/deploy.py",
                     "python -Bm tools.deploy", "python -IBm tools.deploy", "python -Im tools.deploy",
-                    "python -bbc 'import x' tools/deploy.py"):
+                    "python -bbc 'import x' tools/deploy.py",
+                    "echo a\\\\& git push origin HEAD:gamma", "echo a\\\\&& git push origin main",
+                    "rg --p're' ./run.sh x tools/deploy.py", 'rg "--pre=./run.sh" x tools/deploy.py',
+                    "python -Bmtools.deploy", "python -IBmdeploy", "python -Bm deploy"):
             self.assertTrue(self.blocked(cmd), cmd)
+        self.assertFalse(self.blocked("rg --pretty x tools/deploy.py"))
         for cmd in ("git diff tools/deploy.py", "git log -p -- tools/deploy.py", "git grep x tools/deploy.py",
                     "Get-Content tools/deploy.py", "Select-String x tools\\deploy.py", "findstr x tools\\deploy.py",
                     "tail -n 5 tools/deploy.py", "wc -l tools/deploy.py", "ls tools/deploy.py", "gc tools/deploy.py",
