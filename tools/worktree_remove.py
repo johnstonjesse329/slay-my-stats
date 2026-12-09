@@ -6,8 +6,8 @@ Usage: python tools/worktree_remove.py <worktree> [...] [--dry-run]
 Why: on Windows a worktree can hold junctions (and symlinks) into the main
 checkout's art folders. `git worktree remove` and `rm -r` follow them and
 delete the targets' files. This tool finds every link at any depth, unlinks
-each one first (removing only the link), rescans, snapshots the main checkout
-before and after, and only then runs `git worktree remove`.
+each one first (removing only the link), rescans, inventories the main checkout
+before and after, then deletes the tree itself with a link-safe walk.
 
 Exit codes: 0 ok, 2 refused, 3 main-checkout file count dropped.
 """
@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -43,18 +45,18 @@ def list_worktrees(cwd=None) -> list[Path]:
 
 
 def is_link(path: str, entry: os.DirEntry | None = None) -> bool:
+    """True for symlinks, junctions and any reparse point. Raises on error:
+    a path we cannot inspect is never assumed safe."""
     try:
         if entry is not None and entry.is_symlink():
             return True
-        if os.path.islink(path):
-            return True
-        isj = getattr(os.path, "isjunction", None)
-        if isj and isj(path):
-            return True
         st = os.lstat(path)
-        return bool(getattr(st, "st_file_attributes", 0) & REPARSE)
-    except OSError:
-        return False
+    except OSError as e:
+        raise RuntimeError(f"cannot inspect {path}: {e}")
+    if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & REPARSE:
+        return True
+    isj = getattr(os.path, "isjunction", None)
+    return bool(isj and isj(path))
 
 
 def find_links(root) -> list[str]:
@@ -92,35 +94,104 @@ def baked_art_dirs() -> tuple[str, ...]:
     raise RuntimeError("BAKED_ART_DIRS not found in tools/deploy.py")
 
 
-def count_files(path: Path) -> int:
-    n = 0
-    stack = [str(path)]
+EXCLUDED = ("local_data/deploy-build", "local_data/worktrees", "local_data/feedback/worktrees")
+
+
+def inventory(root: Path, skip: tuple[str, ...] = ()) -> dict[str, tuple]:
+    """relative path -> (size, mtime_ns) for every entry under root. Links are
+    recorded, never followed. Size+mtime rather than sha256: art is thousands of
+    files and the check has to stay quick."""
+    out: dict[str, tuple] = {}
+    skip_n = tuple(x.rstrip("/") for x in skip)
+    stack = [root]
     while stack:
         d = stack.pop()
-        with os.scandir(d) as it:
-            for e in it:
-                if e.is_dir(follow_symlinks=False):
-                    if not is_link(e.path, e):
-                        stack.append(e.path)
-                else:
-                    n += 1
-    return n
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError as e:
+            raise RuntimeError(f"cannot scan {d}: {e}")
+        for e in entries:
+            rel = os.path.relpath(e.path, root.parent).replace(os.sep, "/")
+            if any(rel == x or rel.startswith(x + "/") for x in skip_n):
+                continue
+            st = os.lstat(e.path)
+            out[rel] = (st.st_size, st.st_mtime_ns)
+            if e.is_dir(follow_symlinks=False) and not is_link(e.path, e):
+                stack.append(Path(e.path))
+    return out
 
 
-def snapshot(main: Path) -> dict[str, int]:
-    snap: dict[str, int] = {}
-    for name in (*baked_art_dirs(), "encounter_art"):
+def snapshot(main: Path, skip_abs: tuple[Path, ...] = ()) -> dict[str, tuple]:
+    skip = list(EXCLUDED)
+    for sp in skip_abs:
+        try:
+            skip.append(Path(sp).relative_to(main).as_posix())
+        except ValueError:
+            pass
+    snap: dict[str, tuple] = {}
+    for name in (*baked_art_dirs(), "encounter_art", "local_data"):
         p = main / name
         if p.is_dir():
-            snap[name] = count_files(p)
-    ld = main / "local_data"
-    if ld.is_dir():
-        snap["local_data (entries)"] = sum(1 for _ in os.scandir(ld))
+            snap.update(inventory(p, tuple(skip)))
     return snap
 
 
-def do_git_remove(path: Path, cwd: Path) -> None:
-    git(["worktree", "remove", "--force", str(path)], cwd=cwd)
+def diff_loss(before: dict, after: dict) -> list[str]:
+    return [f"{k}: before={v} after={after.get(k, 'MISSING')}"
+            for k, v in sorted(before.items()) if after.get(k) != v]
+
+
+def _drop_link(path: str) -> None:
+    try:
+        os.rmdir(path)  # junction or directory symlink: removes the link only
+    except OSError:
+        os.unlink(path)
+
+
+def _hook(path: str) -> None:
+    """Test seam: called before each entry is examined during deletion."""
+
+
+def safe_rmtree(root: str) -> None:
+    """Delete a tree without ever following a link. Every entry is re-lstat'ed
+    right before it is descended into or deleted."""
+    root_dev = os.lstat(root).st_dev
+
+    def rm(d: str) -> None:
+        if is_link(d):
+            _drop_link(d)
+            return
+        if os.lstat(d).st_dev != root_dev:
+            raise RuntimeError(f"{d} is on a different device than the worktree root")
+        with os.scandir(d) as it:
+            entries = [e.path for e in it]
+        if is_link(d):  # swapped while listing; nothing below was ours to touch
+            _drop_link(d)
+            return
+        for path in entries:
+            _hook(path)
+            if is_link(path):
+                _drop_link(path)
+            elif stat.S_ISDIR(os.lstat(path).st_mode):
+                rm(path)
+            else:
+                try:
+                    os.unlink(path)
+                except PermissionError:
+                    os.chmod(path, stat.S_IWRITE)
+                    os.unlink(path)
+        if is_link(d):
+            _drop_link(d)
+        else:
+            os.rmdir(d)
+
+    rm(root)
+
+
+def remove_tree_step(path: Path, cwd: Path) -> None:
+    safe_rmtree(str(path))
+    git(["worktree", "prune"], cwd=cwd)
 
 
 def remove_one(wt: str, args, main: Path, here: Path) -> int:
@@ -133,12 +204,14 @@ def remove_one(wt: str, args, main: Path, here: Path) -> int:
         print(f"REFUSED {p}: it is the main checkout")
         return EXIT_REFUSED
     links = find_links(p)
-    # git follows junctions and lists their targets as untracked; ignore those.
+    # git follows junctions and lists their targets as untracked. Ignore only
+    # those "??" entries; the link itself and tracked/index changes still count.
     prefixes = [os.path.relpath(l, p).replace(os.sep, "/") for l in links]
     lines = git(["status", "--porcelain", "--untracked-files=all"], cwd=p).stdout.splitlines()
-    status = "\n".join(
+    status = chr(10).join(
         l for l in lines
-        if not any((l[3:].strip('"').rstrip("/") + "/").startswith(x + "/") for x in prefixes))
+        if not (l.startswith("?? ") and any(
+            l[3:].strip('"').startswith(x + "/") for x in prefixes)))
     if status:
         if not args.force_dirty:
             print(f"REFUSED {p}: dirty (use --force-dirty to discard):\n{status}")
@@ -154,30 +227,37 @@ def remove_one(wt: str, args, main: Path, here: Path) -> int:
     print(f"{p}: {len(links)} link(s)")
     for l in links:
         print(f"  link: {l}")
-    before = snapshot(main)
-    print(f"main checkout snapshot before: {before}")
+    before = snapshot(main, (p,))
+    print(f"main checkout snapshot before: {len(before)} entries")
     if args.dry_run:
         print("dry run: nothing changed")
         return 0
 
-    for l in links:
-        unlink(l)
-    left = find_links(p)
-    if left:
-        print(f"REFUSED {p}: links remain after unlinking: {left}")
-        return EXIT_REFUSED
-
-    do_git_remove(p, here)
-    git(["worktree", "prune"], cwd=here)
-
-    after = snapshot(main)
-    print(f"main checkout snapshot after: {after}")
-    bad = [(k, v, after.get(k, 0)) for k, v in before.items() if after.get(k, 0) < v]
-    if bad:
-        for k, b, a in bad:
-            print(f"!!!!!! FILE LOSS IN MAIN CHECKOUT: {k}: before={b} after={a} !!!!!!",
-                  file=sys.stderr)
+    err = None
+    try:
+        for l in links:
+            _drop_link(l)
+        left = find_links(p)
+        if left:
+            raise RuntimeError(f"links remain after unlinking: {left}")
+        remove_tree_step(p, here)
+    except Exception as e:  # verification below still runs
+        err = e
+    finally:
+        try:
+            lost = diff_loss(before, snapshot(main, (p,)))
+        except Exception as e:
+            lost = [f"after-snapshot failed, cannot verify: {e}"]
+    if lost:
+        print("!!!!!! FILE LOSS IN MAIN CHECKOUT !!!!!!", file=sys.stderr)
+        for l in lost[:50]:
+            print(f"  {l}", file=sys.stderr)
+        if err:
+            print(f"  (removal also failed: {err})", file=sys.stderr)
         return EXIT_LOSS
+    if err:
+        print(f"REFUSED {p}: {err}")
+        return EXIT_REFUSED
     print(f"removed {p}")
     return 0
 
