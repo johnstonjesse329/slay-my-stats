@@ -789,10 +789,17 @@ def check_art() -> None:
     spec = importlib.util.spec_from_file_location("art_manifest", Path(__file__).with_name("art_manifest.py"))
     art_manifest = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(art_manifest)
+    timings: dict = {}
     try:
-        art_manifest.require_match(LOCAL, SRC / "tools" / "art_manifest.json", "the deploy")
+        art_manifest.require_match(LOCAL, SRC / "tools" / "art_manifest.json", "the deploy", timings)
     except SystemExit as e:
         raise DeployError(str(e))
+    finally:
+        if timings:
+            print(f"Site: art check timings: root={Path(LOCAL).resolve()} files={timings['files']} "
+                  f"bytes={timings['bytes']} walk={timings['walk']:.2f}s "
+                  f"read+hash={timings['read_hash']:.2f}s compare={timings.get('compare', 0.0):.2f}s",
+                  flush=True)
     print("Site: art matches tools/art_manifest.json.", flush=True)
 
 

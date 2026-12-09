@@ -20,6 +20,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,19 +34,34 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def scan(root: Path = ROOT, prefixes=ART_DIRS) -> dict[str, str]:
-    """{relative posix path: sha256} for every file under the given prefixes."""
-    out = {}
+def walk(root: Path = ROOT, prefixes=ART_DIRS) -> list[tuple[str, Path, int]]:
+    """[(relative posix path, absolute path, size)] for every file under the prefixes
+    (list + stat only, no reads)."""
+    out = []
     for prefix in prefixes:
         base = root / prefix
         if base.is_file():
-            out[prefix] = _digest(base)
+            out.append((prefix, base, base.stat().st_size))
             continue
         if not base.is_dir():
             continue
         for p in sorted(base.rglob("*")):
             if p.is_file():
-                out[p.relative_to(root).as_posix()] = _digest(p)
+                out.append((p.relative_to(root).as_posix(), p, p.stat().st_size))
+    return out
+
+
+def scan(root: Path = ROOT, prefixes=ART_DIRS, timings: dict | None = None) -> dict[str, str]:
+    """{relative posix path: sha256} for every file under the given prefixes.
+    If timings is a dict it gets files, bytes, walk (s) and read_hash (s)."""
+    t0 = time.perf_counter()
+    entries = walk(root, prefixes)
+    t1 = time.perf_counter()
+    out = {rel: _digest(p) for rel, p, _ in entries}
+    t2 = time.perf_counter()
+    if timings is not None:
+        timings.update(files=len(entries), bytes=sum(n for _, _, n in entries),
+                       walk=t1 - t0, read_hash=t2 - t1)
     return out
 
 
@@ -70,22 +86,27 @@ def update(prefixes, root: Path = ROOT, manifest: Path = MANIFEST) -> None:
     print(f"art manifest: recorded {', '.join(prefixes)} -> {manifest.relative_to(root).as_posix()}")
 
 
-def problems(art_root: Path, manifest: Path = MANIFEST) -> list[str]:
+def problems(art_root: Path, manifest: Path = MANIFEST, timings: dict | None = None) -> list[str]:
     """What differs between the art under art_root and the manifest: missing,
-    changed and unlisted files. Empty when they match."""
+    changed and unlisted files. Empty when they match. If timings is a dict it
+    gets files, bytes, walk, read_hash and compare (seconds)."""
     if not manifest.exists():
         return [f"{manifest.name} is missing: run `python tools/art_manifest.py --write` "
                 f"after a bake from an up-to-date checkout and commit it"]
     want = load(manifest)
-    have = scan(art_root)
+    have = scan(art_root, timings=timings)
+    t0 = time.perf_counter()
     out = [f"missing: {k}" for k in sorted(want.keys() - have.keys())]
     out += [f"different: {k}" for k in sorted(k for k in want.keys() & have.keys() if want[k] != have[k])]
     out += [f"not in manifest: {k}" for k in sorted(have.keys() - want.keys())]
+    if timings is not None:
+        timings["compare"] = time.perf_counter() - t0
     return out
 
 
-def require_match(art_root: Path, manifest: Path = MANIFEST, what: str = "this") -> None:
-    found = problems(art_root, manifest)
+def require_match(art_root: Path, manifest: Path = MANIFEST, what: str = "this",
+                  timings: dict | None = None) -> None:
+    found = problems(art_root, manifest, timings)
     if found:
         shown = "\n  ".join(found[:20]) + (f"\n  ... and {len(found) - 20} more" if len(found) > 20 else "")
         raise SystemExit(
