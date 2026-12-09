@@ -24,7 +24,8 @@ What it does, in order:
    or 300 s with fewer than 3 runs) is an alert, not an exit: a STALLED line goes to the log and console
    and a one-line local_data/deploy-logs/ALERT file is written. The deploy keeps running and holds the
    lock; the operator decides. Silence alone never alerts.
-6. The exit code is the push's. If the deploy finished but the push was rejected (the remote moved),
+6. `--redeploy <sha>` deploys a commit already on the branch again, without pushing (the recovery for 7).
+7. The exit code is the push's. If the deploy finished but the push was rejected (the remote moved),
    it says what is deployed vs. what is on the branch, and the commands to recover.
 
 Exit codes: 0 shipped, the push's own code when it fails, 1 refused to plan, 2 needs `--confirm-prod`.
@@ -92,6 +93,19 @@ class Git:
         return self.common_dir().parent
 
 
+def venv_python() -> str:
+    """The infra venv's python (CDK and boto3 live there), from this checkout or the main one; else this python."""
+    try:
+        roots = [REPO, Git(REPO).main_checkout()]
+    except ShipError:
+        roots = [REPO]
+    for root in roots:
+        for rel in ("infra/.venv/Scripts/python.exe", "infra/.venv/bin/python"):
+            if (root / rel).exists():
+                return str(root / rel)
+    return sys.executable
+
+
 @dataclass
 class Plan:
     stage: str
@@ -103,6 +117,7 @@ class Plan:
     merges: list[str] = field(default_factory=list)
     commits: int = 0
     rewrites: bool = False
+    redeploy: bool = False
 
     @property
     def sha7(self) -> str:
@@ -115,14 +130,17 @@ class Plan:
         return f"--force-with-lease={self.branch}:{self.tip}"
 
     def command(self) -> list[str]:
+        if self.redeploy:  # deploy this commit again, no push: the branch already points where it should
+            return [venv_python(), str(REPO / "tools" / "deploy.py"), "--stage", "gamma" if self.stage == "gamma" else "prod",
+                    "--ref", self.target]
         return ["git", "push", "origin", self.refspec(), self.lease()]
 
     def text(self) -> str:
-        out = [f"Plan: ship {self.stage}",
-               f"  commit      {self.target} ({self.sha7})",
-               f"  origin/{self.branch} now  {self.tip} (the push is leased to this)",
+        out = [f"Plan: {'REDEPLOY (no push)' if self.redeploy else 'ship'} {self.stage}",
+               f"  commit       {self.target} ({self.sha7})",
+               f"  origin/{self.branch:<5} {self.tip}" + ("" if self.redeploy else " (the push is leased to this)"),
                f"  origin/gamma {self.gamma_tip[:7]}   origin/main {self.main_tip[:7]}",
-               f"  push        {' '.join(self.command()[1:])}",
+               f"  command      {' '.join(self.command())}",
                f"  {self.commits} commit(s) go up, {len(self.merges)} merge(s) riding along"]
         if self.rewrites:
             out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it (allowed on gamma).")
@@ -130,12 +148,29 @@ class Plan:
         return "\n".join(out)
 
 
-def make_plan(stage: str, g: Git, env=None) -> Plan:
+def check_gamma_pass(stage: str, g: Git, target: str, env) -> None:
+    if stage == "prod" and env.get("DEPLOY_SKIP_GAMMA") != "1":
+        f = g.common_dir() / GAMMA_OK_FILE
+        ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
+        if ok != target:
+            raise ShipError(f"gamma hasn't deployed and passed {target[:7]}"
+                            + (f" (it last passed {ok[:7]})" if ok else " (no pass recorded)")
+                            + ". Ship it to gamma first: tools/ship.py gamma")
+
+
+def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None) -> Plan:
     """Fetch, pin full SHAs, and decide what ships. Raises ShipError to refuse."""
     env = os.environ if env is None else env
     g.run("fetch", "origin")
     gamma_tip, main_tip = g.rev("origin/gamma"), g.rev("origin/main")
     branch = BRANCH[stage]
+    if redeploy:
+        target = g.rev(redeploy)
+        tip = gamma_tip if stage == "gamma" else main_tip
+        if not g.is_ancestor(target, tip):
+            raise ShipError(f"--redeploy {redeploy}: {target[:7]} is not on origin/{branch}, so there is nothing to redeploy.")
+        check_gamma_pass(stage, g, target, env)
+        return Plan(stage, branch, target, tip, gamma_tip, main_tip, redeploy=True)
     if stage == "gamma":
         target, tip = g.rev("HEAD"), gamma_tip
         rewrites = not g.is_ancestor(tip, target)
@@ -148,13 +183,7 @@ def make_plan(stage: str, g: Git, env=None) -> Plan:
                             + "\n  ".join(ahead[:10]) + "\nMerge main into gamma (and deploy gamma) first.")
     if target == tip:
         raise ShipError(f"origin/{branch} is already at {target[:7]}: nothing to push, so no deploy would run.")
-    if stage == "prod" and env.get("DEPLOY_SKIP_GAMMA") != "1":
-        f = g.common_dir() / GAMMA_OK_FILE
-        ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
-        if ok != target:
-            raise ShipError(f"gamma hasn't deployed and passed {target[:7]}"
-                            + (f" (it last passed {ok[:7]})" if ok else " (no pass recorded)")
-                            + ". Ship it to gamma first: tools/ship.py gamma")
+    check_gamma_pass(stage, g, target, env)
     base = g.run("merge-base", tip, target, check=False).stdout.strip() or tip
     merges = g.lines("log", "--merges", "--format=%h %s", f"{base}..{target}")
     commits = int(g.out("rev-list", "--count", f"{base}..{target}") or 0)
@@ -289,25 +318,26 @@ def push_rejected_report(plan: Plan, g: Git, log_text: str) -> str | None:
         return None
     g.run("fetch", "origin", check=False)
     now = g.run("rev-parse", "--verify", f"origin/{plan.branch}^{{commit}}", check=False).stdout.strip() or "unknown"
-    cmd = f"tools/ship.py {plan.stage}" + (" --confirm-prod <new sha7 from the new plan>" if plan.stage == "prod" else "")
+    cmd = f"python tools/ship.py {plan.stage} --redeploy {now}" + (f" --confirm-prod {now[:7]}" if plan.stage == "prod" else "")
     return "\n".join([
         f"PUSH REJECTED AFTER A SUCCESSFUL DEPLOY ({plan.stage}).",
         f"  deployed to {plan.stage}:      {plan.target}",
         f"  origin/{plan.branch} is now:  {now}   (it was {plan.tip} when planned)",
         f"  So {plan.stage} serves a commit the branch does not point at.",
         f"  See what moved:  git log --oneline {plan.target}..origin/{plan.branch}",
-        f"  Recover: put your commit under or beside the new tip, then run {cmd} again "
-        f"(it re-plans on the fetched tip and redeploys), or ship the new tip as is.",
+        f"  Recover, option 1: make {plan.stage} serve what the branch holds (deploys, pushes nothing):",
+        f"    {cmd}",
+        f"  Option 2: merge the new tip into your work and run python tools/ship.py {plan.stage} again (it re-plans on the fetched tip).",
     ])
 
 
-def run_ship(stage: str, confirm: str | None = None, *, repo: Path = REPO, dry_run: bool = False,
+def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, repo: Path = REPO, dry_run: bool = False,
              data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None,
              clock=time.monotonic, tick: float = 0.05) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
-        plan = make_plan(stage, g, env)
+        plan = make_plan(stage, g, env, redeploy)
     except ShipError as e:
         print(f"ship: refused. {e}", file=out)
         return 1
@@ -348,11 +378,12 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Plan, pin, push and watch a deploy.")
     ap.add_argument("stage", choices=sorted(BRANCH))
     ap.add_argument("--confirm-prod", metavar="SHA7", help="the 7-character commit the owner approved for prod")
+    ap.add_argument("--redeploy", metavar="SHA", help="deploy this commit (already on the branch) again, without pushing")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and stop")
     a = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
-    return run_ship(a.stage, a.confirm_prod, dry_run=a.dry_run)
+    return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, dry_run=a.dry_run)
 
 
 if __name__ == "__main__":
