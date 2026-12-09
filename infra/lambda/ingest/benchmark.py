@@ -43,8 +43,10 @@ import run as run_module
 from run import local_player_index
 from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _measured_rows, _pack,
                      _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines, telemetry_key)
+import measured
 import mod_pack
 import pick_screens
+import records as run_records
 import showcase
 from tools.power_curve import fight_demand
 from tools.power_curve.fight_demand import act_readings, cuts_of, rating_mix, run_fights, run_reading, table
@@ -63,13 +65,14 @@ READ_WORKERS = 8
 
 def _code_version():
     """A hash of the files whose logic decides a cached upload: this module, the fight parser, the
-    showcase facts (and the synergy table they read) and run.py. Each is found through its module's
+    showcase facts (and the synergy table they read), run.py, and how an event log is read
+    (derive_telemetry, measured, records: a tile's turn records come from the log). Each is found through its module's
     `__file__`, so it is the file in the Lambda bundle; one that can't be read counts as empty
     rather than breaking the import. power_data.json is not here: only `table` reads it, and
     `run_fights` doesn't."""
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
-                 pick_screens.__file__, PICK_CARDS_FILE):
+                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.__file__, run_records.__file__):
         try:
             h.update(Path(path).read_bytes())
         except Exception:  # noqa: BLE001 -- a missing file must never stop the job

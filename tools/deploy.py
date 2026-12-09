@@ -39,7 +39,7 @@ function started (it answers 404 there: uploads come through /auth/upload, the m
 deploy before the site goes up, which is how a bundle that crashes on import (a 502 for every
 upload from the mod) gets caught on gamma rather than found in the mod's log.
 
-After smoke checks, a changed parser version or known-ID list triggers a profile and stats rebuild.
+After smoke checks, a changed parser version, log reading (DERIVATION_VERSION) or known-ID list triggers a profile and stats rebuild.
 Each stage records the inputs of its last successful rebuild in its own data bucket. A failure
 warns and leaves the previous marker in place so the next deploy retries.
 
@@ -695,13 +695,19 @@ def profile_rebuild_inputs() -> dict:
               for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION")]
     if not all(layout):
         raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION) from handler.py")
+    # How an event log is read into what a run publishes (per-floor numbers, records): a change
+    # to that reading re-derives every run from its stored log, whether or not the parser moved.
+    derivation = re.search(r"^DERIVATION_VERSION = (\d+)\s*$", handler_src, re.MULTILINE)
+    if derivation is None:
+        raise DeployError("Could not read DERIVATION_VERSION from handler.py")
     known = None
     if all((SRC / name).is_file() for name in ("card_data.json", "relic_data.json")):
         spec = importlib.util.spec_from_file_location("deploy_known_ids", SRC / "tools" / "build_known_ids.py")
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
-    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout), "known_ids_sha256": known}
+    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout),
+            "derivation": int(derivation[1]), "known_ids_sha256": known}
 
 
 def rebuild_held_runs(stage: str) -> None:
@@ -729,18 +735,26 @@ def rebuild_held_runs(stage: str) -> None:
                     previous = json.loads(marker["Body"].read())
                 except ValueError:
                     pass  # Rebuild and replace an unreadable marker.
-            labels = {"parser_version": "parser version", "stats_layout": "stats layout", "known_ids_sha256": "known IDs"}
-            changed = ", ".join(labels[key] for key in inputs
-                                if not isinstance(previous, dict) or previous.get(key) != inputs[key])
+            labels = {"parser_version": "parser version", "stats_layout": "stats layout",
+                      "derivation": "log reading", "known_ids_sha256": "known IDs"}
+            changed_keys = [key for key in inputs if not isinstance(previous, dict) or previous.get(key) != inputs[key]]
+            changed = ", ".join(labels[key] for key in changed_keys)
             gate.note("rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
         if previous == inputs:
-            print(f"Runs: {stage} parser version and known IDs match the last successful rebuild. Skipping.")
+            print(f"Runs: {stage} parser version, log reading and known IDs match the last successful rebuild. Skipping.")
             TIMINGS.skipped("rebuild_profiles", "inputs unchanged")
             TIMINGS.skipped("rebuild_stats", "inputs unchanged")
             return
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
         with TIMINGS.step("rebuild_profiles", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
+        if "derivation" in changed_keys:
+            # The rebuild above only re-parses runs that have a raw copy; every run with a stored
+            # log (those without a raw copy too) gets its numbers and records read again, and a
+            # run the corrected reading finds nothing for loses what an older reading wrote.
+            with TIMINGS.step("rebuild_measured", warn_on=carried):
+                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--bucket", bucket],
+                    stream=True)
         with TIMINGS.step("rebuild_stats", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
         condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}

@@ -92,6 +92,22 @@ class BodyPool(unittest.TestCase):
         self.assertEqual(self.pool("MONSTER.DOORMAKER"), (0, 0))
 
 
+class LoggedPools(unittest.TestCase):
+    """fight_demand.json is public: a fight the player quit and replayed must not move it."""
+
+    def fight(self, lost, abandoned=False):
+        return {"enc": "ENCOUNTER.X", "enemy_lost": lost, "abandoned": abandoned}
+
+    def test_an_abandoned_attempt_does_not_count_toward_the_pool(self):
+        with_retry = {("a", 1): {"fights": [self.fight(5, True), self.fight(40)]}}
+        without = {("a", 1): {"fights": [self.fight(40)]}}
+        self.assertEqual(fd.logged_pools(with_retry), fd.logged_pools(without))
+        self.assertEqual(fd.logged_pools(with_retry), {"ENCOUNTER.X": 40})
+
+    def test_a_log_with_only_abandoned_attempts_gives_no_pool(self):
+        self.assertEqual(fd.logged_pools({("a", 1): {"fights": [self.fight(5, True)]}}), {})
+
+
 class HpShare(unittest.TestCase):
     def test_follows_the_games_steps(self):
         self.assertEqual(fd.hp_share(0, "boss"), 1.1)
@@ -395,6 +411,21 @@ class Deadly(unittest.TestCase):
         self.assertEqual(logs[("sid", 2)], [(7, 2)])
         # No run file to say otherwise: base.
         self.assertEqual(logs[("sid", 3)], [(6, 2)])
+
+    def test_abandoned_attempts_are_set_aside_unless_asked_for(self):
+        import test_derive_telemetry as t
+        log = t.attempt(0, 0, finish=False) + [t.restart(100, 0, 1)] + t.attempt(101, 1, number=2)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sid" / "1.json.gz"
+            path.parent.mkdir()
+            with gzip.open(path, "wt", encoding="utf-8") as fh:
+                json.dump({"v": 3, "log": log}, fh)
+            with mock.patch.object(tr, "TELEMETRY", Path(folder)):
+                public, _ = tr.load_logs({})
+                private, _ = tr.load_logs({}, keep_abandoned=True)
+        self.assertEqual([f["attempt"] for f in public[("sid", 1)]["fights"]], [2])
+        self.assertEqual([f["attempt"] for f in public[("sid", 1)]["abandoned"]], [1])
+        self.assertEqual([f["abandoned"] for f in private[("sid", 1)]["fights"]], [True, False])
 
 
 DEMAND = {

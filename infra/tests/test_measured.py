@@ -533,7 +533,7 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         t = _events()
         full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)],
                         t.attempt(201, 2, number=2, hp1=60))
-        clean = self.log(t.attempt(0, 0, hp1=70), t.attempt(201, 2, number=2, hp1=60))
+        clean = self.log(t.attempt(0, 0, hp1=70), t.attempt(201, 1, hp1=60))  # numbered as if no retry happened
         tl = self.timeline("ENCOUNTER.X", "ENCOUNTER.X")
         rows = measured.measured(full, tl)
         self.assertEqual([r["floor"] for r in rows], [1, 2])
@@ -567,10 +567,46 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         big = [{**e, "a": {**e["a"], "total": 500, "unb": 500, "ovk": 5}} if e["k"] == "hit" and e["a"].get("by") == "P"
                else e for e in t.attempt(0, 0, finish=False)]
         full = self.log(big, [t.restart(100, 0, 1)], t.attempt(101, 1, number=2))
-        clean = self.log(t.attempt(101, 1, number=2))
+        clean = self.log(t.attempt(101, 0))  # numbered as if no retry happened
         self.assertEqual(showcase.turn_peaks(full), showcase.turn_peaks(clean))
         got, want = records.records(full, 0), records.records(clean, 0)
         self.assertEqual(got, want)
+
+    def test_what_only_an_abandoned_attempt_recorded_adds_no_field_to_the_public_row(self):
+        t = _events()
+        tl = self.timeline("ENCOUNTER.X")
+        run_doc = {"char": "IRONCLAD"}
+        abandoned = t.attempt(0, 0, finish=False)
+        abandoned.append({"q": 90, "f": 0, "t": 1, "k": "action0", "a": {}})   # energy gain was recorded here only
+        abandoned[0]["a"]["support"] = 1                                       # and so was support
+        full = self.log(abandoned, [t.restart(100, 0, 1)], t.attempt(101, 1, number=2))
+        clean = self.log(t.attempt(101, 0))
+        rows = measured.measured(full, tl, run=run_doc)
+        self.assertEqual(rows, measured.measured(clean, tl, run=run_doc))
+        self.assertNotIn("gained", rows[0])
+        self.assertNotIn("resourceTurns", rows[0])
+        self.assertNotIn("playBySlot", rows[0])
+
+    def test_a_field_the_final_attempt_recorded_is_still_published(self):
+        t = _events()
+        tl = self.timeline("ENCOUNTER.X")
+        final = t.attempt(101, 1, number=2)
+        final.append({"q": 190, "f": 1, "t": 1, "k": "action0", "a": {}})
+        full = self.log(t.attempt(0, 0, finish=False), [t.restart(100, 0, 1)], final)
+        (row,) = measured.measured(full, tl, run={"char": "IRONCLAD"})
+        self.assertIn("gained", row)
+
+    def test_the_published_fight_index_is_the_one_a_run_without_a_retry_has(self):
+        import records
+        t = _events()
+        first = t.attempt(0, 0, hp1=70)
+        full = self.log(first, t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)], t.attempt(201, 2, number=2))
+        clean = self.log(first, t.attempt(201, 1))
+        got, want = records.records(full, 0), records.records(clean, 0)
+        self.assertEqual(got, want)
+        fights = {v["fight"] for v in got.values() if isinstance(v, dict) and "fight" in v}
+        self.assertTrue(fights, "the fixture must publish a fight index")
+        self.assertLessEqual(fights, {0, 1})
 
 
 @unittest.skipUnless(LOCAL, "no local event logs with their runs")
@@ -639,6 +675,31 @@ class Backfill(unittest.TestCase):
 
             again = rebuild_profiles.rederive_measured(store, sid, slug)
             self.assertEqual((again["runs"], again["added"]), (0, 0))
+
+
+class DerivationVersionGuard(unittest.TestCase):
+    """What a published run holds comes from reading its event log. When that reading changes, the
+    deploy must read every stored log again, or a month already published keeps what the older
+    reading wrote (an abandoned attempt's numbers, for one). That is the version in handler.py,
+    and this fails loudly the moment the reading's text moves without it."""
+
+    FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
+             "infra/lambda/ingest/records.py")
+    PINNED_AT = (1, "cdcb91d8b37229dc5f226085105d40980a71f185648c8dc867f6da19b1370b98")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+
+    def digest(self):
+        import hashlib
+        h = hashlib.sha256()
+        for name in self.FILES:
+            h.update((REPO / name).read_bytes().replace(b"\r\n", b"\n"))
+        return h.hexdigest()
+
+    def test_the_reading_and_its_version_move_together(self):
+        self.assertEqual(
+            (handler.DERIVATION_VERSION, self.digest()), self.PINNED_AT,
+            "The text of derive_telemetry.py, measured.py or records.py changed. If what a run publishes "
+            "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
+            "numbers and records from its stored log); either way put the new pair in PINNED_AT.")
 
 
 class WithoutALog(unittest.TestCase):

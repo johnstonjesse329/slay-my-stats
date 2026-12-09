@@ -133,6 +133,7 @@ class RebuildInputsTest(unittest.TestCase):
         inputs = deploy.profile_rebuild_inputs()
         self.assertRegex(inputs["stats_layout"], r"^\d+\.\d+\.\d+\.\d+\.\d+$")
         self.assertIn("parser_version", inputs)
+        self.assertIsInstance(inputs["derivation"], int)  # a change to how a log is read re-derives every run
 
 
 if __name__ == "__main__":

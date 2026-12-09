@@ -107,10 +107,14 @@ def move_table(key="dmg"):
     return out
 
 
-def load_logs(runs=None):
+def load_logs(runs=None, *, keep_abandoned=False):
     """{(steam id, run start time): derived run} for every v3 log on disk.
     Older per-turn summaries are counted and set aside: they carry v1's reading.
-    A log does not carry its ascension, so the run file says which moves it faced."""
+    A log does not carry its ascension, so the run file says which moves it faced.
+    A fight the player quit and replayed is private study data and would be counted twice by
+    every report and study that adds fights up, so `fights` holds the eligible ones only
+    (what the site publishes) and the abandoned attempts are under `abandoned`;
+    `keep_abandoned=True` leaves all of them in `fights`, as derive() returns them."""
     runs = load_runs() if runs is None else runs
     out, older = {}, 0
     base, deadly = move_table(), move_table("dmgAsc")
@@ -126,7 +130,10 @@ def load_logs(runs=None):
         try:
             key = (f.parent.name, int(f.name.split(".")[0]))
             asc = runs.get(key, {}).get("ascension") or 0
-            out[key] = dt.derive(log, deadly if asc >= DEADLY else base)
+            out[key] = derived = dt.derive(log, deadly if asc >= DEADLY else base)
+            if not keep_abandoned:
+                derived["abandoned"] = [f for f in derived["fights"] if f.get("abandoned")]
+                derived["fights"] = dt.eligible_fights(derived["fights"])
         except (ValueError, TypeError, KeyError):
             continue
     return out, older

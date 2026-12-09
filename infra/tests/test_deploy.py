@@ -234,7 +234,7 @@ class FeedbackTableGuard(unittest.TestCase):
 
 class ProfileRebuildGuard(unittest.TestCase):
     def setUp(self):
-        self.inputs = {"parser_version": 7, "known_ids_sha256": "new"}
+        self.inputs = {"parser_version": 7, "derivation": 3, "known_ids_sha256": "new"}
         self.s3 = mock.Mock()
         mocks = (
             mock.patch("boto3.client", return_value=self.s3),
@@ -269,10 +269,40 @@ class ProfileRebuildGuard(unittest.TestCase):
                                                         Body=json.dumps(self.inputs).encode(), ContentType="application/json",
                                                         IfMatch='"old"')
 
+    def test_a_changed_log_reading_rebuilds_and_re_reads_every_stored_log_before_recording(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.rebuild_held_runs("prod")
+        args = [call.args[0] for call in deploy.run.call_args_list]
+        self.assertEqual([(Path(arg[1]).name, arg[2]) for arg in args],
+                         [("rebuild_profiles.py", "--all"), ("rebuild_profiles.py", "--measured"),
+                          ("rebuild_stats.py", "--bucket")])
+        self.assertIn("--all", args[1])
+        self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
+        self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
+                                                Body=json.dumps(self.inputs).encode(), ContentType="application/json",
+                                                IfMatch='"old"')
+
+    def test_a_marker_from_before_the_log_reading_was_versioned_rebuilds(self):
+        old = {k: v for k, v in self.inputs.items() if k != "derivation"}
+        self.marker(old)
+        deploy.rebuild_held_runs("gamma")
+        self.assertEqual(deploy.run.call_count, 3)
+
+    def test_the_other_inputs_do_not_pay_for_the_log_pass(self):
+        self.marker({**self.inputs, "parser_version": 6})
+        deploy.rebuild_held_runs("gamma")
+        self.assertEqual(deploy.run.call_count, 2)
+
+    def test_a_failed_log_pass_saves_no_marker(self):
+        self.marker({**self.inputs, "derivation": 2})
+        deploy.run.side_effect = [None, deploy.DeployError("log pass failed"), None]
+        deploy.rebuild_held_runs("gamma")
+        self.s3.put_object.assert_not_called()
+
     def test_missing_marker_initializes_after_success(self):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         deploy.rebuild_held_runs("gamma")
-        self.assertEqual(deploy.run.call_count, 2)
+        self.assertEqual(deploy.run.call_count, 3)  # a missing marker has no log reading to compare
         self.assertEqual(self.s3.put_object.call_args.kwargs["IfNoneMatch"], "*")
 
     def test_failed_rebuild_saves_no_marker(self):

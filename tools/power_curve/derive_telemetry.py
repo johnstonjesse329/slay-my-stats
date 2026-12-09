@@ -169,45 +169,66 @@ def _attempt(a):
     return n if type(n) is int and n >= 1 else 1
 
 
+def _mark(info, turn=None, hp=None, closed_by=None, unsure=False):
+    return {"attempt": info["attempt"], "turn": turn if type(turn) is int else None,
+            "hp": hp if type(hp) is int else None, "closed_by": closed_by, "unsure": unsure}
+
+
 def attempt_marks(events):
     """Which fights the player abandoned, read off the events (sorted by `q`) alone.
 
-    Returns ({fight ordinal: {"attempt", "turn", "hp"}}, [problems]). The ordinal counts the
-    `fight0` events in log order, so it lines up with derive()'s fights list and with the
-    attempts party_fights() yields. A fight is abandoned only when the log says so: a `restart`
-    event closes the last fight, or a later `fight0` of the same encounter carries a higher
-    attempt number while the earlier one is still unfinished (the `restart` was lost). A last
-    attempt that is merely unclosed, or that ended in the player's death, is never marked.
-    Odd logs never raise: a `restart` with nothing open (none yet, or a duplicate) is ignored
-    and reported; a `restart` with no retry leaves its fight abandoned and promotes nothing;
-    attempt numbers out of order are read as they come, in log order.
+    Returns ({fight ordinal: {"attempt", "turn", "hp", "closed_by", "unsure"}}, [problems]).
+    The ordinal counts the `fight0` events in log order, so it lines up with derive()'s fights
+    list and with the attempts party_fights() yields. Two kinds of evidence, both from the mod:
+
+    * a `restart` event names the attempt it closed by its fight id (`f`) and attempt number.
+      It is matched to the fight0 with that identity, wherever it sits in the log, so a late
+      marker marks the fight it names and never the fight that happens to be open. `closed_by`
+      is the id() of that event: derive() closes the open fight only at its own marker.
+    * a fight0 with `attempt` n > 1 is a replay of the fight0 right before it, finished or not
+      (the mod only counts up on a replay). When that earlier fight0 is not the same encounter
+      at attempt n - 1 the log contradicts itself: the earlier fight is withheld (`unsure`),
+      like a marker that names no fight in the log (it withholds the latest fight0), because
+      guessing could publish an abandoned attempt or hide a final one.
+
+    A last attempt that is merely unclosed, or that ended in the player's death, is never
+    marked on its own. Odd logs never raise: a duplicate `restart`, or one with no fight0
+    before it, is ignored and reported; a `restart` with no retry leaves its fight abandoned
+    and promotes nothing; attempt numbers out of order are read as they come.
     """
     marks, problems = {}, []
-    last = None          # ordinal of the fight the next event belongs to, None once restarted
-    count = 0
-    enc, attempt, ended = {}, {}, set()
+    fights = []          # per ordinal: the fight id, encounter and attempt its fight0 carries
     for e in events:
         kind = e.get("k")
         a = e.get("a") if isinstance(e.get("a"), dict) else {}
         if kind == "fight0":
-            n = _attempt(a)
-            if (n > 1 and last is not None and n > attempt[last] and last not in marks and last not in ended
-                    and enc[last] == a.get("enc", "")):
-                marks[last] = {"attempt": attempt[last], "turn": None, "hp": None}
-            last = count
-            enc[last], attempt[last] = a.get("enc", ""), n
-            count += 1
-        elif kind == "fight1" and last is not None:
-            ended.add(last)
+            info = {"f": e.get("f"), "enc": a.get("enc", ""), "attempt": _attempt(a)}
+            n, prev = info["attempt"], len(fights) - 1
+            if n > 1:
+                if prev >= 0 and fights[prev]["enc"] == info["enc"] and fights[prev]["attempt"] == n - 1:
+                    marks.setdefault(prev, _mark(fights[prev]))
+                else:
+                    problems.append(f"fight at event {e.get('q')} is attempt {n} but the fight before it is not attempt {n - 1} of the same encounter")
+                    if prev >= 0:
+                        marks.setdefault(prev, _mark(fights[prev], unsure=True))
+            fights.append(info)
         elif kind == "restart":
-            if last is None or last in marks:
+            n, target = a.get("attempt"), None
+            for o in range(len(fights) - 1, -1, -1):
+                if fights[o]["f"] == e.get("f") and fights[o]["attempt"] == n:
+                    target = o
+                    break
+            if target is None:
+                if not fights:
+                    problems.append(f"restart at event {e.get('q')} has no open fight to abandon")
+                    continue
+                problems.append(f"restart at event {e.get('q')} names no fight in the log")
+                marks.setdefault(len(fights) - 1, _mark(fights[-1], unsure=True))
+                continue
+            if marks.get(target, {}).get("closed_by") is not None:
                 problems.append(f"restart at event {e.get('q')} has no open fight to abandon")
                 continue
-            hp, turn = a.get("hp"), a.get("turn")
-            marks[last] = {"attempt": attempt[last],
-                           "turn": turn if type(turn) is int else None,
-                           "hp": hp if type(hp) is int else None}
-            last = None
+            marks[target] = _mark(fights[target], a.get("turn"), a.get("hp"), id(e))
     return marks, problems
 
 
@@ -218,18 +239,48 @@ def eligible_fights(fights):
     return [f for f in fights if not f.get("abandoned")]
 
 
-def public_events(events):
-    """The log's events without the abandoned attempts (and the `restart` events that closed
-    them), for a reader that works on raw events instead of derive()'s fights."""
+def drop_unfinished(events):
+    """The events (sorted by `q`) without fights that were quit partway and started again by a mod
+    that did not mark them: each runs from its `fight0` up to the next `fight0`, and goes when
+    no `fight1` and no `restart` naming it came between. This is what the ingest cleaner used to
+    cut from the stored log; the stored log now keeps them for private study, and every public
+    reader applies the same cut here, with the same boundaries."""
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
+    starts = [i for i, e in enumerate(events) if e.get("k") == "fight0"]
+    kept, at = [], 0
+    for start, end in zip(starts, starts[1:]):
+        fid = events[start].get("f")
+        if not any(e.get("k") == "fight1" or (e.get("k") == "restart" and e.get("f") == fid)
+                   for e in events[start:end]):
+            kept.extend(events[at:start])
+            at = end
+    kept.extend(events[at:])
+    return kept
+
+
+def public_events(events):
+    """The log's events as anything public may read them, for a reader that works on raw events
+    instead of derive()'s fights: no unmarked unfinished attempts (drop_unfinished), no abandoned
+    attempts, no `restart` events, and the fight index of every later event lowered by the
+    attempts dropped before it, so the run reads as it would have without the retry."""
+    events = drop_unfinished(events)
     marks, _ = attempt_marks(events)
-    out, current, count = [], None, 0
+    out, current, count, shift = [], None, 0, 0
     for e in events:
+        if e.get("k") == "restart":
+            continue
         if e.get("k") == "fight0":
+            if current is not None and current in marks:
+                shift += 1
             current = count
             count += 1
         if current is not None and current in marks:
             continue
+        if shift and type(e.get("f")) is int:
+            e = {**e, "f": e["f"] - shift}
+        if e.get("k") == "fight0" and isinstance(e.get("a"), dict) and "attempt" in e["a"]:
+            # the attempt counter says the fight was replayed
+            e = {**e, "a": {k: v for k, v in e["a"].items() if k != "attempt"}}
         out.append(e)
     return out
 
@@ -309,18 +360,19 @@ def derive(log, moves=None):
             fight["attempt"] = _attempt(a)
             fight["abandoned"] = False
             fights.append(fight)
+            unreceived = None  # a hit left unanswered by another attempt is not this fight's killing blow
             hand_now.clear()
             eruption.clear()
             fired.clear()
             continue
         if kind == "restart":
             # The player quit this attempt and replayed it: it stays, but nothing that
-            # follows belongs to it.
-            if fight is not None and not fight["abandoned"]:
-                mark = marks.get(len(fights) - 1)
-                if mark is not None:
-                    fight["abandoned"] = True
-                    fight["left_turn"], fight["left_hp"] = mark["turn"], mark["hp"]
+            # follows belongs to it. Only the marker that names this fight closes it.
+            unreceived = None
+            mark = marks.get(len(fights) - 1)
+            if fight is not None and not fight["abandoned"] and mark is not None and mark["closed_by"] == id(e):
+                fight["abandoned"] = True
+                fight["left_turn"], fight["left_hp"] = mark["turn"], mark["hp"]
                 close_turn()
                 fight = None
             continue
@@ -674,6 +726,8 @@ def derive(log, moves=None):
         if not f["abandoned"]:
             f["abandoned"] = True
             f["left_turn"], f["left_hp"] = mark["turn"], mark["hp"]
+        if mark["unsure"]:
+            f["withheld"] = True  # the log cannot say whether this one counts: kept out of public readers
     live = eligible_fights(fights)
 
     for f in fights:

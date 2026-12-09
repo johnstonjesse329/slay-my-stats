@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools")]
+sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools"), str(REPO / "tools" / "power_curve")]
 
 import handler  # noqa: E402
 import run  # noqa: E402
@@ -2496,7 +2496,9 @@ class EventLogTests(Uploads, unittest.TestCase):
         cleaned = handler.clean_event_log({"v": 3, "log": events})
         self.assertEqual([e["k"] for e in cleaned["log"]], ["fight0", "hp", "restart", "fight0", "fight1"])
 
-    def test_a_fight_quit_partway_and_started_again_is_dropped(self):
+    def test_a_fight_quit_partway_and_started_again_stays_in_the_private_copy_and_is_cut_for_the_public(self):
+        import derive_telemetry as dt
+
         def fight(enc, *, ended):
             return ([("fight0", {"enc": enc}), ("hp", {"d": -3})]
                     + ([("fight1", {}), ("pile", {"to": "Deck"})] if ended else []))
@@ -2505,10 +2507,12 @@ class EventLogTests(Uploads, unittest.TestCase):
                   + fight("ENCOUNTER.C", ended=False))
         log = [{"q": q, "k": k, "a": a} for q, (k, a) in enumerate(events, 1)]
         cleaned = handler.clean_event_log({"v": 3, "log": log})
-        starts = [(e["q"], e["a"]["enc"]) for e in cleaned["log"] if e["k"] == "fight0"]
+        self.assertEqual([e["q"] for e in cleaned["log"]], list(range(1, 15)))  # nothing dropped
+        public = dt.public_events(cleaned["log"])
+        starts = [(e["q"], e["a"]["enc"]) for e in public if e["k"] == "fight0"]
         # Both cut-off boss attempts go; the death that ends the run keeps its place.
         self.assertEqual(starts, [(1, "ENCOUNTER.A"), (9, "ENCOUNTER.BOSS"), (13, "ENCOUNTER.C")])
-        self.assertEqual([e["q"] for e in cleaned["log"]], [1, 2, 3, 4, 9, 10, 11, 12, 13, 14])
+        self.assertEqual([e["q"] for e in public], [1, 2, 3, 4, 9, 10, 11, 12, 13, 14])
         self.assertFalse(cleaned["truncated"])
 
     def test_debug_health_findings_are_kept_bounded_and_absent_otherwise(self):
@@ -3018,6 +3022,204 @@ class DigestListingTests(unittest.TestCase):
         handler.build_digest(store, NOW + 3600)
         self.assertEqual([k for k in store.gets if k.startswith("users/_uploads/")],
                          [handler.result_key("new" * 6)])
+
+
+class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
+    """The owner's rule, through the entry point the mod's upload takes: fight attempts the player
+    quit and replayed are kept in the private log and change nothing public. Each case uploads a
+    run whose log has the retry and the same run with a log that never had one, into two stores,
+    and the public month, the records and the showcase's peaks must be the same."""
+
+    TS = 1700000001
+    KEYS = ("restart", "attempt", "withheld", "left_turn", "left_hp")  # "abandoned" is also the game's own end.abandoned
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(REPO / "tools" / "power_curve"))
+        import test_derive_telemetry
+        self.t = test_derive_telemetry
+
+    def death(self, q, f):
+        t = self.t
+        return [{**t.ev(q, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), "f": f},
+                {**t.ev(q + 1, "hp", c="P", d=-80, hp=0), "f": f}, {**t.ev(q + 2, "die", c="P", stop=False), "f": f}]
+
+    def run_doc(self, floors, *, win=True, multiplayer=False):
+        nodes = [{"map_point_type": "monster", "rooms": [{"model_id": "ENCOUNTER.X", "turns_taken": 1}]}
+                 for _ in range(floors)] + [{}, {}]
+        extra = {"win": win, "map_point_history": [nodes]}
+        if multiplayer:
+            base = multiplayer_run(self.TS)
+            extra["players"] = base["players"]
+            for node in nodes[:floors]:
+                node["player_stats"] = [{"player_id": p["id"], "current_hp": 70, "max_hp": 80, "damage_taken": 10}
+                                        for p in base["players"]]
+        return minimal_run(self.TS, **extra)
+
+    def upload(self, events, **kw):
+        """A fresh store with this run ingested: (store, month json, private log)."""
+        self.store = MemStore()
+        floors = kw.pop("floors", 1)
+        self.ingest(body_of({**self.run_doc(floors, **kw), "telemetry": {"v": 3, "log": events}}))
+        month = self.store.json(handler.month_key("mrbean", handler.month_of(self.TS)))
+        return self.store, month, self.store.json(handler.telemetry_key(STEAM_ID, self.TS))
+
+    def assertSamePublic(self, retried, clean, **kw):
+        a_store, a_month, a_private = self.upload(retried, **kw)
+        b_store, b_month, b_private = self.upload(clean, **kw)
+        self.assertEqual(a_month, b_month)
+        self.assertTrue(a_month["runs"][0].get("measured"), "the fixture must publish a row to compare")
+        for key in self.KEYS:
+            self.assertNotIn(f'"{key}"', json.dumps(a_month))
+        import showcase
+        slot = 1 if kw.get("multiplayer") else None
+        self.assertEqual(showcase.turn_peaks(a_private, slot), showcase.turn_peaks(b_private, slot))
+        # The private log keeps every attempt, restarts included; the clean one has none to keep.
+        self.assertEqual(len(a_private["log"]), len(retried))
+        self.assertGreater(len(a_private["log"]), len(b_private["log"]))
+        return a_month
+
+    def test_a_retried_fight_makes_the_month_of_a_run_that_never_retried(self):
+        t = self.t
+        retried = (t.attempt(0, 0, finish=False) + [t.restart(100, 0, 1)]
+                   + t.attempt(101, 1, number=2, finish=False) + [t.restart(200, 1, 2)] + t.attempt(201, 2, number=3))
+        month = self.assertSamePublic(retried, t.attempt(201, 0))
+        self.assertEqual(month["runs"][0]["records"]["events"], len(t.attempt(201, 0)))
+
+    def test_the_published_records_name_the_fight_as_if_no_retry_happened(self):
+        t = self.t
+        first = t.attempt(0, 0, hp1=70)
+        retried = first + t.attempt(100, 1, finish=False) + [t.restart(200, 1, 1)] + t.attempt(201, 2, number=2)
+        clean = first + t.attempt(201, 1)
+        month = self.assertSamePublic(retried, clean, floors=2)
+        rec = month["runs"][0]["records"]
+        fights = {rec[k]["fight"] for k in ("damageInTurn", "blockInTurn") if rec.get(k)}
+        self.assertTrue(fights <= {0, 1}, fights)
+
+    def test_a_completed_attempt_replayed_to_a_death_without_a_marker(self):
+        t = self.t
+        retried = t.attempt(0, 0, hp1=50) + t.attempt(100, 1, number=2, finish=False) + self.death(150, 1)
+        clean = t.attempt(100, 0, finish=False) + self.death(150, 0)
+        self.assertSamePublic(retried, clean, win=False)
+
+    def test_a_late_marker_for_the_first_attempt_never_marks_the_final_death(self):
+        t = self.t
+        retried = (t.attempt(0, 0, hp1=50) + t.attempt(100, 1, number=2, finish=False) + self.death(150, 1)
+                   + [t.restart(300, 0, 1)])
+        clean = t.attempt(100, 0, finish=False) + self.death(150, 0)
+        self.assertSamePublic(retried, clean, win=False)
+
+    def test_a_fight_the_mod_never_marked_is_cut_from_the_public_and_kept_in_the_private_log(self):
+        t = self.t
+        retried = t.attempt(0, 0, finish=False) + t.attempt(100, 1)
+        clean = t.attempt(100, 1)  # what gamma published for it: the raw fight index is not changed here
+        _, a_month, a_private = self.upload(retried)
+        _, b_month, _ = self.upload(clean)
+        self.assertEqual(a_month, b_month)
+        self.assertEqual(len(a_private["log"]), len(retried))  # nothing is dropped from the private copy
+
+    def test_multiplayer_and_support_flags_of_an_abandoned_attempt_add_nothing(self):
+        t = self.t
+        abandoned = t.attempt(0, 0, finish=False)
+        abandoned[0]["a"]["support"] = 1
+        abandoned.append({"q": 90, "f": 0, "t": 1, "k": "action0", "a": {"sourceSlot": 1}})
+        abandoned.append({"q": 91, "f": 0, "t": 1, "k": "energy+", "a": {"sourceSlot": 0, "targetSlot": 1, "n": 4}})
+        retried = abandoned + [t.restart(100, 0, 1)] + t.attempt(101, 1, number=2)
+        self.assertSamePublic(retried, t.attempt(101, 0), multiplayer=True)
+
+    def test_a_retry_after_an_interrupted_upload_still_writes_the_private_log(self):
+        t = self.t
+        events = t.attempt(0, 0, finish=False) + [t.restart(100, 0, 1)] + t.attempt(101, 1, number=2)
+        store = MemStore()
+        body = body_of({**self.run_doc(1), "telemetry": {"v": 3, "log": events}})
+        key = handler.telemetry_key(STEAM_ID, self.TS)
+        real_put = store.put
+
+        def failing_put(k, data, metadata, if_match):
+            if k == key and not getattr(store, "failed", False):
+                store.failed = True
+                raise handler.IngestError(503, "busy", "interrupted")
+            return real_put(k, data, metadata, if_match)
+
+        self.store = store
+        with patch.object(store, "put", side_effect=failing_put):
+            auth = self.authorize()
+            store.put(auth["fields"]["key"], body, {}, None)
+            with self.assertRaises(handler.IngestError):
+                self.process(auth["fields"]["key"])
+        self.assertIsNone(store.get(key))
+        self.assertIsNotNone(store.get(handler.month_key("mrbean", handler.month_of(self.TS))))
+        # The month is in; the retried delivery finds nothing to change publicly and still writes the log.
+        self.process(auth["fields"]["key"])
+        self.assertEqual(len(store.json(key)["log"]), len(events))
+
+    def test_a_partial_reupload_never_shortens_the_private_log(self):
+        t = self.t
+        events = t.attempt(0, 0, finish=False) + [t.restart(100, 0, 1)] + t.attempt(101, 1, number=2)
+        self.store = MemStore()
+        run = self.run_doc(1)
+        self.ingest(body_of({**run, "telemetry": {"v": 3, "log": events}}))
+        self.ingest(body_of({**run, "telemetry": {"v": 3, "log": events[:20]}}), now=NOW + 120)
+        self.assertEqual(len(self.store.json(handler.telemetry_key(STEAM_ID, self.TS))["log"]), len(events))
+        self.ingest(body_of({**run, "telemetry": {"v": 3, "log": events + t.attempt(300, 2, number=3)}}), now=NOW + 240)
+        self.assertGreater(len(self.store.json(handler.telemetry_key(STEAM_ID, self.TS))["log"]), len(events))
+
+    def stale_month(self, mutate):
+        """Rewrite the stored month the way an older reading left it."""
+        key = handler.month_key("mrbean", handler.month_of(self.TS))
+        got = self.store.get(key)
+        doc = handler._unpack(got[0])
+        for r in doc["runs"]:
+            mutate(r)
+        self.store.put(key, handler._pack(doc), {}, got[2])
+
+    def stored_run(self):
+        return self.store.runs()[0]
+
+    def test_the_backfill_replaces_numbers_and_records_an_older_reading_published(self):
+        import rebuild_profiles
+        t = self.t
+        retried = t.attempt(0, 0, finish=False) + [t.restart(100, 0, 1)] + t.attempt(101, 1, number=2)
+        _, clean_month, _ = self.upload(t.attempt(101, 0))
+        want = clean_month["runs"][0]
+        self.upload(retried)
+
+        def contaminate(r):
+            r["measured"] = [{"floor": 1, "draw": 99, "taken": 999}]
+            r["records"] = {"damageInTurn": {"n": 999, "fight": 0, "turn": 1, "enc": "X"}}
+        self.stale_month(contaminate)
+        done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual(done["added"], 1)
+        got = self.stored_run()
+        self.assertEqual((got["measured"], got["records"]), (want["measured"], want["records"]))
+
+    def test_the_backfill_clears_what_the_corrected_reading_no_longer_finds(self):
+        import rebuild_profiles
+        t = self.t
+        # Only an abandoned attempt, then a quit with no retry: nothing in it may be public.
+        self.upload(t.attempt(0, 0, finish=False) + [t.restart(100, 0, 1)])
+        self.assertNotIn("measured", self.stored_run())
+        self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9, "taken": 5}],
+                                            records={"damageInTurn": {"n": 50, "fight": 0, "turn": 1, "enc": "X"}}))
+        dry = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", dry_run=True, redo=True)
+        self.assertEqual((dry["added"], dry["cleared"]), (1, 1))
+        self.assertIn("measured", self.stored_run())  # a dry run writes nothing
+        done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual((done["added"], done["cleared"], done["unreadable"]), (1, 1, 1))
+        got = self.stored_run()
+        self.assertNotIn("measured", got)
+        self.assertNotIn("records", got)
+        again = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual(again["added"], 0)
+
+    def test_the_backfill_leaves_a_run_with_an_older_summary_log_alone(self):
+        import rebuild_profiles
+        self.store = MemStore()
+        self.ingest(body_of({**self.run_doc(1), "telemetry": TelemetryTests.TELEMETRY}))
+        self.stale_month(lambda r: r.update(measured=[{"floor": 1}]))
+        done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual((done["runs"], done["added"]), (0, 0))
+        self.assertEqual(self.stored_run()["measured"], [{"floor": 1}])
 
 
 if __name__ == "__main__":

@@ -85,12 +85,13 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    but not damage-all, Basic excluded), block (block or damage-reduction, Basic
                    excluded), draw, energy, scaling, powers. Counts only what card_jobs knows, so
                    poison to all, Shiv spread and orbs are not damage_all.
-  tel_*            the telemetry tables copied unchanged (tel_runs, tel_fights, tel_turns,
-                   tel_plays, tel_draws, tel_deck_at_fight, tel_card_play_rate);
-                   tel_fights carries attempt and abandoned (a fight the player quit and replayed:
-                   kept with its turns, plays and draws for private study). Anything that adds tel
-                   rows up (tel_card_play_rate, rebuilt here) goes through the fights that are not
-                   abandoned;
+  tel_*            the telemetry tables as the telemetry builder wrote them (tel_runs, tel_fights,
+                   tel_turns, tel_plays, tel_draws, tel_deck_at_fight, tel_card_play_rate), with
+                   two changes made here: tel_fights gains attempt (default 1) and abandoned
+                   (default false) when the source lacks them, and tel_card_play_rate is rebuilt
+                   from tel_draws through the fights that are not abandoned. A fight the player
+                   quit and replayed stays in every other tel_* table, with its turns, plays and
+                   draws, for private study: sum tel rows over `NOT abandoned` fights;
                    runs.tel_run_key = tel_runs.run_key. Linked like the telemetry builder:
                    ids/<steam id> gives the profile for a 'steam_id' match, and a 'ts_unique'
                    match is the one non-multiplayer run at that ts with that character.
@@ -720,8 +721,12 @@ def build(args):
     con.execute(VIEW)
     shutil.rmtree(scratch, ignore_errors=True)
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
+    if tel_note and tel and tel.exists():
+        telemetry_meta = f"{tel}; {tel_note}"  # used, with a warning about what it lacks
+    else:
+        telemetry_meta = tel_note or str(tel)
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
-            ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", (str(tel) + "; " + tel_note) if tel_note and tel and tel.exists() else tel_note or str(tel)),
+            ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", telemetry_meta),
             ("patch_notes", notes_note), ("jobs", jobs_note)]
     meta += [(f"skipped:{k}", str(v)) for k, v in sorted(skips.items())] or [("skipped", "0")]
     if link:

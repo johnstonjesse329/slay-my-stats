@@ -1080,14 +1080,6 @@ class Restarts(unittest.TestCase):
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertIsNone(d["fights"][0]["left_hp"])
 
-    def test_a_finished_fight_is_not_abandoned_by_a_later_higher_attempt_of_the_same_encounter(self):
-        log = attempt(0, 0) + attempt(100, 1, number=2)
-        self.assertEqual([f["abandoned"] for f in dt.derive({"v": 3, "log": log})["fights"]], [False, False])
-
-    def test_a_different_encounter_is_not_abandoned_by_a_higher_attempt(self):
-        log = attempt(0, 0, finish=False) + attempt(100, 1, enc="ENCOUNTER.Y", number=2)
-        self.assertEqual([f["abandoned"] for f in dt.derive({"v": 3, "log": log})["fights"]], [False, False])
-
     def test_the_last_attempt_is_never_abandoned_for_being_unclosed(self):
         for log in (attempt(0, 0, finish=False), attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(51, 1, number=2, finish=False)):
             fights = dt.derive({"v": 3, "log": log})["fights"]
@@ -1118,18 +1110,102 @@ class Restarts(unittest.TestCase):
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual(len(d["restart_problems"]), 1)
 
-    def test_attempt_numbers_out_of_order_do_not_crash_and_keep_log_order(self):
+    def test_a_completed_attempt_is_abandoned_by_a_later_higher_attempt_with_no_marker(self):
+        # The mod only counts attempts up on a replay, so attempt 2 says attempt 1 was thrown away,
+        # finished or not.
+        log = attempt(0, 0) + attempt(100, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(len(dt.eligible_fights(d["fights"])), 1)
+
+    def test_a_completed_attempt_then_a_death_on_attempt_2_keeps_the_death(self):
+        death = [ev(30, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(31, "hp", c="P", d=-80, hp=0),
+                 ev(32, "die", c="P", stop=False)]
+        log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + death
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual([f["attempt"] for f in dt.eligible_fights(d["fights"])], [2])
+
+    def test_a_late_marker_marks_the_fight_it_names_and_never_the_final_death(self):
+        death = [ev(300, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(301, "hp", c="P", d=-80, hp=0),
+                 ev(302, "die", c="P", stop=False)]
+        log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + death + [restart(400, 0, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual([f["attempt"] for f in dt.eligible_fights(d["fights"])], [2])
+        self.assertEqual(d["restart_problems"], [])
+
+    def test_a_late_marker_with_no_retry_evidence_still_marks_the_fight_it_names(self):
+        log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y") + [restart(400, 0, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+
+    def test_a_marker_that_names_no_fight_withholds_the_latest_one(self):
+        log = attempt(0, 0) + attempt(100, 1, finish=False) + [restart(200, 9, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True])
+        self.assertTrue(d["fights"][1]["withheld"])
+        self.assertEqual(len(d["restart_problems"]), 1)
+        self.assertEqual([f["enc"] for f in dt.eligible_fights(d["fights"])], ["ENCOUNTER.X"])
+
+    def test_a_marker_with_the_right_fight_but_the_wrong_attempt_names_nothing(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 4)] + attempt(51, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        # the marker is not trusted, but attempt 2 still says attempt 1 was replayed
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(len(d["restart_problems"]), 1)
+
+    def test_a_replay_of_something_else_withholds_the_fight_before_it(self):
+        for log in (attempt(0, 0, finish=False) + attempt(100, 1, enc="ENCOUNTER.Y", number=2),
+                    attempt(0, 0) + attempt(100, 1, number=3)):
+            d = dt.derive({"v": 3, "log": log})
+            self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+            self.assertTrue(d["fights"][0]["withheld"])
+            self.assertEqual(len(d["restart_problems"]), 1)
+
+    def test_attempt_numbers_out_of_order_do_not_crash_and_withhold_what_they_contradict(self):
         log = (attempt(0, 0, number=3, finish=False) + attempt(100, 1, number=2, finish=False)
                + attempt(200, 2, number=1, finish=False) + attempt(300, 3, number="two"))
         d = dt.derive({"v": 3, "log": log})
         self.assertEqual([f["attempt"] for f in d["fights"]], [3, 2, 1, 1])
-        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, False, False, False])
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False, False, False])
 
-    def test_public_events_drop_abandoned_attempts_and_their_restart(self):
+    def test_public_events_drop_abandoned_attempts_their_restart_and_renumber(self):
         log = self.two_abandoned_then_finished()
         kept = dt.public_events(log)
-        self.assertEqual(kept, attempt(201, 2, number=3))
+        self.assertEqual(kept, attempt(201, 0))  # as if no retry had happened: first try, fight index 0
         self.assertNotIn("restart", {e["k"] for e in kept})
+
+    def test_public_events_equal_a_run_with_no_retry_numbered_the_same(self):
+        retried = attempt(0, 0) + attempt(100, 1, finish=False) + [restart(200, 1, 1)] + attempt(201, 2, number=2)
+        clean = attempt(0, 0) + attempt(201, 1)
+        self.assertEqual(dt.public_events(retried), dt.public_events(clean))
+
+    def test_a_late_restart_event_is_not_public_either(self):
+        log = attempt(0, 0) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
+        self.assertNotIn("restart", {e["k"] for e in dt.public_events(log)})
+
+    def test_an_unmarked_unfinished_attempt_is_cut_for_the_public_only(self):
+        log = attempt(0, 0, finish=False) + attempt(100, 1)
+        self.assertEqual(dt.drop_unfinished(log), attempt(100, 1))
+        self.assertEqual(len([e for e in log if e["k"] == "fight0"]), 2)  # the input is not changed
+
+    def test_the_cut_orders_by_q_like_derive(self):
+        a, b = attempt(0, 0, finish=False), attempt(100, 1)
+        self.assertEqual(dt.drop_unfinished(b + a), dt.drop_unfinished(a + b))
+
+    def test_an_unfinished_attempt_with_its_marker_is_not_cut_by_the_unfinished_rule(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(100, 1, number=2)
+        self.assertEqual(dt.drop_unfinished(log), sorted(log, key=lambda e: e["q"]))
+
+    def test_an_unanswered_hit_of_an_abandoned_attempt_is_not_a_later_fights_killing_blow(self):
+        blow = ev(20, "hit", by="E0", t="P", total=30, blk=0, unb=30, ovk=0)
+        stale = attempt(0, 0, finish=False) + [{**blow, "q": 40, "f": 0}] + [restart(41, 0, 1)]
+        death = [ev(330, "hp", c="P", d=-80, hp=0), ev(331, "die", c="P", stop=False)]
+        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=2, finish=False) + death})["fights"][0]
+        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=2, finish=False) + death})["fights"][1]
+        self.assertEqual((both["taken"], both["overkill"] if "overkill" in both else None),
+                         (alone["taken"], alone["overkill"] if "overkill" in alone else None))
 
 
 if __name__ == "__main__":

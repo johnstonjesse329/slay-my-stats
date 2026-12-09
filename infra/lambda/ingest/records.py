@@ -22,9 +22,12 @@ def _slot(a):
 
 
 def records(log, slot):
-    """Largest-of-the-run numbers for one player's slot, from one run's event log."""
+    """Largest-of-the-run numbers for one player's slot, from one run's event log (None when
+    the log has no event that may be public)."""
     # Attempts the player quit and replayed are for private study: never part of a record.
     ev = dt.public_events(log.get("log") or [])
+    if not ev:
+        return None  # nothing public to read (a log of only abandoned attempts): no records, like no log
     kinds = {e["k"] for e in ev}
     # What this log can say. `action0` and `damageCalc` arrived with the card-attributed hits,
     # `energy+` events and sourceSlot; a log without them cannot name the card or count gained energy.
