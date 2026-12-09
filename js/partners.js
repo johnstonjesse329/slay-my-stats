@@ -530,8 +530,18 @@ function partnersFightOutcomes(m) {
         [e.room_id, e.killed_by_encounter, e.killed_by_event].some(x => x && ids.includes(x)) &&
         (PARTNERS_COMBAT_TYPES.has(e.room_type) || e.room_type === "event");
     });
+    // An end block that names an encounter its own copy's timeline has, but not at that timeline's last node,
+    // does not match its own copy (the game never writes this): that encounter is unknown, never a confirmed win.
+    const mismatched = m.players.some(p => {
+      const e = p.run.end, t = partnersTimeline(p.run);
+      if (!e || typeof e !== "object" || p.run.won === true || e.abandoned !== false || !t.length) return false;
+      const lastNode = t.reduce((a, x) => partnersNodeOrder(x) > partnersNodeOrder(a) ? x : a);
+      const idsOf = x => [x.enc, x.fight].filter(Boolean);
+      return [e.room_id, e.killed_by_encounter, e.killed_by_event].some(x => x && ids.includes(x) && t.some(y => idsOf(y).includes(x)) && !idsOf(lastNode).includes(x));
+    });
     let outcome = "unknown";
-    if (passed && (ended || claimed)) { conflict = true; outcome = "unknown"; }
+    if (mismatched) { conflict = true; outcome = "unknown"; }
+    else if (passed && (ended || claimed)) { conflict = true; outcome = "unknown"; }
     else if (passed) outcome = "passed";
     else if (ended) outcome = "ended";
     else if (other) outcome = "other";

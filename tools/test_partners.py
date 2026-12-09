@@ -518,6 +518,13 @@ class Extras(unittest.TestCase):
         e = duo(wipe(), end_block=end("BOSS.ONE"), bob_end=end("ENC.A", room_type="monster"))
         self.assertEqual(e["combatConflict"], [True])
 
+    def test_an_end_block_that_does_not_match_its_own_timeline_is_unknown_and_listed(self):
+        # the first version of the conflict fixture: one timeline with progress past the boss, an end block naming the boss
+        owner = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
+        r = duo(owner, owner, end_block=end("BOSS.ONE"))
+        self.assertEqual(r["combatConflict"], [True])
+        self.assertEqual(r["bosses"], {"rows": [{"enc": "BOSS.ONE", "fought": 1, "won": 0, "unknown": 1}], "unknown": 1})
+
     def test_conflicting_end_blocks_never_give_a_confirmed_win(self):
         # the owner's copy shows the run going on past the boss and its end names a later room; bob's copy says it ended at the boss
         tl = [node(3, 40, "boss", "BOSS.ONE", 0), node(3, 41, "rest_site", None, 0)]
