@@ -3908,6 +3908,10 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
   .opb-name { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 .opb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); gap: 14px; }
+/* The Overview's own board (player pages and the standalone dashboard): wider tiles so the six cards read at
+   about 91-96px on desktop (owner, 2026-12-08: "OP runs is way too damn tiny on the player pages"). 21rem gave 5 columns
+   at 1920 and 7 at 2560, with ~50px cards. /op-runs and the home showcase set their own columns. */
+#op-board .opb-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 36rem), 1fr)); }
 /* A run tile: the panel surface with the character's colour as a 3px top edge. Large and
    clickable, so it lifts on hover. */
 .opb-tile {
