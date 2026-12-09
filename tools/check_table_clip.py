@@ -7,15 +7,16 @@ Browser check for clipped table cells and sideways page scroll (local only: it s
 Needs a built dist/ (python build_site.py; exit 2 without one) and Playwright (infra/.venv). At 393x852
 (phone) and 1920x1080 it fails when, on a page:
   a. a table cell or header (td / th that takes space) is clipped: its scrollWidth is over its clientWidth
-     while its overflow is hidden or clip;
-  b. a cell lies outside its panel's box (--panel, default .chart-box, the nearest match) or outside the
-     nearest ancestor that clips or scrolls sideways (so a column pushed out of a scrolling wrapper fails);
+     while its overflow is hidden or clip (the same for a clipping element inside the cell);
+  b. a cell lies outside its panel's box (--panel, default .chart-box, the nearest match) with no
+     sideways-scrolling (overflow-x auto or scroll) wrapper between: content in such a wrapper is reached by
+     scrolling, so a wide table is fine. Rotated headers (a transform) are skipped, their box is not their layout;
   c. the page scrolls horizontally (the document is wider than the window).
 --url is a path on the preview, repeatable, with the hash the page opens on; --wait is the selector that
 shows the page has drawn (default: #partners-box .partners-figs for the Partners pages). Without --url the
 Partners pages come from tools/partners_pages.py.
 
-Output: one line per failure,
+Output: a NOTE line for each table that scrolls sideways in its wrapper (not a failure), then one line per failure,
   FAIL <WxH> <page>: <what, naming the table, column and numbers>
 then `check_table_clip: ...`; exit 1 on a failure, 2 when it cannot run.
 """
@@ -27,48 +28,47 @@ import partners_pages as pp
 
 SIZES = [(393, 852), (1920, 1080)]
 
-CLIP_JS = """([scope, panelSel]) => {
+CLIP_JS = r"""([scope, panelSel]) => {
   const root = document.querySelector(scope) || document.body;
   const out = [];
-  const where = t => {
-    const p = t.closest(panelSel);
-    return (p?.querySelector('h2')?.textContent.trim()) || t.className || 'table';
-  };
-  const rects = r => `${Math.round(r.left)}..${Math.round(r.right)}`;
-  const sideways = cs => cs.overflowX !== 'visible';
+  const R = r => `${Math.round(r.left)}..${Math.round(r.right)} x ${Math.round(r.top)}..${Math.round(r.bottom)}`;
+  const desc = e => `${e.tagName.toLowerCase()}${e.className && typeof e.className === 'string' ? '.' + e.className.trim().split(/\s+/).join('.') : ''}`;
+  const scrolls = cs => cs.overflowX === 'auto' || cs.overflowX === 'scroll';
+  const clips = cs => cs.overflowX === 'hidden' || cs.overflowX === 'clip';
   for (const t of root.querySelectorAll('table')) {
     if (!t.getClientRects().length) continue;
     const panel = t.closest(panelSel);
-    let clip = null;
-    for (let a = t.parentElement; a && a !== document.body; a = a.parentElement) {
-      if (sideways(getComputedStyle(a))) { clip = a; break; }
-    }
+    const title = panel?.querySelector('h2')?.textContent.trim() || desc(t);
+    let scroller = null;   // a wrapper between the table and its panel that scrolls sideways: its content is reachable
+    for (let a = t.parentElement; a && a !== panel && a !== document.body; a = a.parentElement)
+      if (scrolls(getComputedStyle(a))) { scroller = a; break; }
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 1)
+      out.push({ rule: 'note-scrolls', what: `table "${title}"`, detail: `scrolls sideways inside ${desc(scroller)}: scrollWidth ${scroller.scrollWidth} > clientWidth ${scroller.clientWidth} (reachable by scrolling, not a failure)`, rect: R(scroller.getBoundingClientRect()) });
     const heads = [...t.querySelectorAll('thead th, thead td')];
     for (const c of t.querySelectorAll('td, th')) {
-      if (!c.getClientRects().length) continue;
-      const r = c.getBoundingClientRect();
-      if (!r.width) continue;
-      const label = (c.textContent || '').trim().slice(0, 24) || '(empty)';
-      const col = c.cellIndex;
-      const head = (heads[col]?.textContent || '').trim().slice(0, 24);
-      const name = `table "${where(t)}" ${c.tagName.toLowerCase()} col ${col}${head ? ` "${head}"` : ''} "${label}"`;
+      if (!c.getClientRects().length || !c.offsetWidth) continue;
       const cs = getComputedStyle(c);
-      if (c.scrollWidth > c.clientWidth + 1 && ['hidden', 'clip'].includes(cs.overflowX))
-        out.push(`${name}: clipped, scrollWidth ${c.scrollWidth} > clientWidth ${c.clientWidth} with overflow ${cs.overflowX}`);
-      if (panel) {
-        const p = panel.getBoundingClientRect();
-        if (r.right > p.right + 1 || r.left < p.left - 1)
-          out.push(`${name}: outside its panel (cell ${rects(r)}, panel ${rects(p)})`);
+      const label = (c.textContent || '').trim().slice(0, 24) || '(empty)';
+      const col = c.cellIndex, head = (heads[col]?.textContent || '').trim().slice(0, 24);
+      const who = `table "${title}" ${desc(c)} col ${col}${head ? ` "${head}"` : ''} "${label}"`;
+      // a. truncated: more content than the box, on an element that clips instead of scrolling
+      if (c.scrollWidth > c.clientWidth + 1 && clips(cs))
+        out.push({ rule: 'clipped', what: who, detail: `scrollWidth ${c.scrollWidth} > clientWidth ${c.clientWidth}, overflow-x ${cs.overflowX}`, rect: R(c.getBoundingClientRect()) });
+      for (const e of c.querySelectorAll('*')) {   // content inside the cell that overflows a clipping child (a bar, a name)
+        const es = getComputedStyle(e);
+        if (clips(es) && e.clientWidth && e.scrollWidth > e.clientWidth + 1 && es.textOverflow !== 'clip' || (clips(es) && es.textOverflow === 'ellipsis' && e.scrollWidth > e.clientWidth + 1))
+          out.push({ rule: 'truncated', what: `${who} > ${desc(e)}`, detail: `scrollWidth ${e.scrollWidth} > clientWidth ${e.clientWidth}, overflow-x ${es.overflowX}, text-overflow ${es.textOverflow}`, rect: R(e.getBoundingClientRect()) });
       }
-      if (clip) {
-        const b = clip.getBoundingClientRect();
-        if (r.right > b.right + 1 || r.left < b.left - 1)
-          out.push(`${name}: outside its ${clip.className || clip.tagName.toLowerCase()} wrapper (cell ${rects(r)}, wrapper ${rects(b)})`);
+      // b. outside the panel with no scrolling wrapper between (a rotated cell's box is not its layout box: skipped)
+      if (panel && !scroller && cs.transform === 'none') {
+        const r = c.getBoundingClientRect(), p = panel.getBoundingClientRect();
+        if (r.right > p.right + 1 || r.left < p.left - 1)
+          out.push({ rule: 'outside-panel', what: who, detail: `no scroll wrapper in between`, rect: R(r), panel: R(p) });
       }
     }
   }
   const de = document.documentElement;
-  if (de.scrollWidth > de.clientWidth + 1) out.push(`page scrolls sideways: scrollWidth ${de.scrollWidth} > clientWidth ${de.clientWidth}`);
+  if (de.scrollWidth > de.clientWidth + 1) out.push({ rule: 'page-scroll', what: 'document', detail: `scrollWidth ${de.scrollWidth} > clientWidth ${de.clientWidth}`, rect: '' });
   return out;
 }"""
 
@@ -92,7 +92,7 @@ def main():
     pages = [{"name": u, "url": u} for u in args.url] if args.url else \
         [{"name": f"{t['size']}-player {t['owner']}+{t['key']}", "url": t["url"]} for t in pp.team_pages()]
     started = time.time()
-    fails, cases = [], 0
+    fails, cases, notes = [], 0, []
     proc = None
     try:
         proc, base = pp.start_server()
@@ -112,7 +112,9 @@ def main():
                             fails.append(f"FAIL {w}x{h} {pg['name']}: the page did not draw ({args.wait} not found within 30 s)")
                             continue
                         found = page.evaluate(CLIP_JS, [args.scope, args.panel])
-                        fails += [f"FAIL {w}x{h} {pg['name']}: {f}" for f in found]
+                        notes += [f"NOTE {w}x{h} {pg['name']}: {f['what']} {f['detail']}" for f in found if f["rule"].startswith("note-")]
+                        found = [f for f in found if not f["rule"].startswith("note-")]
+                        fails += [f"FAIL {w}x{h} {pg['name']}: [{f['rule']}] {f['what']}: {f['detail']}; rect {f['rect']}" + (f"; panel {f['panel']}" if f.get('panel') else "") for f in found]
                         if args.verbose and not found:
                             print(f"ok {w}x{h} {pg['name']}")
                     page.context.close()
@@ -120,6 +122,7 @@ def main():
                 browser.close()
     finally:
         pp.stop_server(proc)
+    print(chr(10).join(notes))
     print("\n".join(fails))
     print(f"check_table_clip: {cases} pages, {len(fails)} failed, {time.time() - started:.0f} s")
     return 1 if fails else 0
