@@ -3,6 +3,7 @@
 All paths are temp dirs; junctions only ever point at the temp "main" checkout.
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,8 +79,70 @@ class WorktreeRemoveTests(unittest.TestCase):
     def test_guard_catches_drop(self):
         def bad(path, cwd):
             (self.art / "0.png").unlink()
-        with mock.patch.object(wr, "do_git_remove", bad):
+        with mock.patch.object(wr, "remove_tree_step", bad):
             self.assertEqual(self.run_rm(self.wt), wr.EXIT_LOSS)
+
+
+    def _patched(self, fn):
+        return mock.patch.object(wr, "remove_tree_step", fn)
+
+    def test_swap_to_junction_mid_walk(self):
+        (self.wt / "sub").mkdir()
+        (self.wt / "sub" / "f.txt").write_text("x")
+        orig = wr._hook
+
+        def swap(path):
+            if path.endswith("sub"):
+                shutil.rmtree(path)
+                junction(path, self.art)
+        with mock.patch.object(wr, "_hook", swap):
+            rc = self.run_rm(self.wt, "--force-dirty")
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(list(self.art.iterdir())), 5)
+        self.assertFalse(self.wt.exists())
+
+    def test_local_data_deep_loss_detected(self):
+        f = self.main / "local_data" / "users" / "valuable.txt"
+        f.parent.mkdir(parents=True)
+        f.write_text("v")
+
+        def bad(path, cwd):
+            f.unlink()
+        with self._patched(bad):
+            self.assertEqual(self.run_rm(self.wt), wr.EXIT_LOSS)
+
+    def test_loss_reported_even_when_removal_raises(self):
+        def bad(path, cwd):
+            (self.art / "1.png").unlink()
+            raise RuntimeError("boom")
+        with self._patched(bad):
+            self.assertEqual(self.run_rm(self.wt), wr.EXIT_LOSS)
+
+    def test_truncated_file_detected(self):
+        def bad(path, cwd):
+            (self.art / "2.png").write_text("")
+        with self._patched(bad):
+            self.assertEqual(self.run_rm(self.wt), wr.EXIT_LOSS)
+
+    def test_tracked_file_replaced_by_junction_is_dirty(self):
+        os.remove(self.wt / "a.txt")
+        junction(self.wt / "a.txt", self.art)
+        self.assertEqual(self.run_rm(self.wt), wr.EXIT_REFUSED)
+        self.assertTrue(self.wt.exists())
+        self.assertEqual(len(list(self.art.iterdir())), 5)
+
+    def test_inspection_error_refuses(self):
+        (self.wt / "bad.txt").write_text("x")
+        real = os.lstat
+
+        def lstat(path, *a, **k):
+            if str(path).endswith("bad.txt"):
+                raise PermissionError("denied")
+            return real(path, *a, **k)
+        with mock.patch.object(wr.os, "lstat", lstat):
+            rc = self.run_rm(self.wt, "--force-dirty")
+        self.assertEqual(rc, wr.EXIT_REFUSED)
+        self.assertTrue(self.wt.exists())
 
 
 if __name__ == "__main__":
