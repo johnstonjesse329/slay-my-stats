@@ -42,6 +42,7 @@ const PARTNERS_TEXT = {
   elitesLabel: "Elites killed",
   unknownChar: "Unknown",
   favorites: "Favorite multiplayer cards",
+  noFavorites: "No multiplayer card in more than one run yet",
   noSynergies: "No synergies in these runs",
   pick: "Pick",
   win: "Win",
@@ -65,6 +66,7 @@ const PARTNERS_TEXT = {
   notCounted: n => `Not counted: ${n} ${n === 1 ? "fight" : "fights"} where the result isn't recorded.`,
   lethal: "Most lethal fights",
   lethalLine: "Fights that ended the group's runs.",
+  noFightEnded: "No fight ended a run yet",
   fight: "Fight",
   endedRun: "Ended the run",
   notKnown: "Not known",
@@ -85,6 +87,11 @@ const PARTNERS_TEXT = {
     flawless: "Flawless boss kills",
   },
 };
+
+// The panels every team page shows, as keys of PARTNERS_TEXT, in the order they are drawn. A panel is
+// never left out for lack of data (it shows a one-line reason). tools/check_partners_sections.py reads
+// this list and fails when a team page lacks one of them, or draws a panel that is not listed.
+const PARTNERS_PANELS = ["playerRecords", "lineups", "finalBosses", "lethal", "favorites", "synergies"];
 
 const PARTNERS_MAX_FETCHES = 4;
 const PARTNERS_TOP_LINEUPS = 8;
@@ -572,6 +579,9 @@ function partnersBosses(matched) {
   return { rows: [...rows.values()].sort((a, b) => b.fought - a.fought || (a.enc < b.enc ? -1 : 1)), unknown };
 }
 
+// Every run of the group finished as a win (at least one run): then no fight ended a run.
+function partnersAllWon(matched) { return matched.length > 0 && matched.every(m => m.owner.run.won === true); }
+
 // Most lethal fights: each fight counted once per game, the final bosses (Final bosses table) left out. {enc, type, fought, ended, unknown, rate} with
 // rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then highest rate, then most not known, then most fought.
 function partnersLethal(matched) {
@@ -718,10 +728,11 @@ const PARTNERS_STYLE = `
   .partners-lineups .osyn-bar { display: none; }
   .partners-lineups .partners-lu-pct { display: table-cell; }
   .partners-lineups.partners-table { width: 100%; min-width: 0; }
-  .partners-lineups th, .partners-lineups td { padding: 0.3rem 0.15rem; }
-  .partners-lineups thead th { white-space: nowrap; vertical-align: bottom; }
+  .partners-lineups th, .partners-lineups td { padding: 0.3rem 0.1rem; }
+  .partners-lineups thead th { white-space: normal; vertical-align: bottom; }
+  .partners-lineups thead .partners-lu-wl, .partners-lineups thead .partners-lu-pct { white-space: nowrap; }
   .partners-lineups thead .partners-lu-name { writing-mode: vertical-rl; transform: rotate(180deg); text-align: left; }
-  .partners-lineups .char-icon { width: 1.4rem; height: 1.4rem; }
+  .partners-lineups .char-icon { width: 1.25rem; height: 1.25rem; }
   .partners-lineups td b { font-size: var(--fs-md); }
   .partners-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5rem), 1fr)); }
   .partners-lblrow { display: table-row; }
@@ -731,10 +742,13 @@ const PARTNERS_STYLE = `
   .partners-table th, .partners-table td { padding: 0.3rem; min-width: 0; }
   .partners-table thead th { font-size: var(--fs-xs); }
   .partners-table td b { font-size: var(--fs-lg); }
+  .partners-records td small { overflow-wrap: anywhere; }
+  .partners-records.partners-4 th, .partners-records.partners-4 td { padding: 0.3rem 0.2rem; }
+  .partners-records.partners-4 td b { font-size: var(--fs-md); }
   .partners-table .partners-group th { position: static; }
   .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
   .partners-table { width: max-content; min-width: 100%; }
-  .partners-table.partners-fit { width: 100%; min-width: 0; }
+  .partners-table.partners-fit, .partners-table.partners-records { width: 100%; min-width: 0; }
   .partners-fit th, .partners-fit td { overflow-wrap: anywhere; }
   .partners-fit thead th { white-space: normal; }
 }
@@ -951,7 +965,7 @@ async function renderPartnersTeam(box, slugs, token) {
       if (row.totals) totals += html; else body += html;
     });
     const modLine = modShown ? `<p class="chart-caption">${PARTNERS_TEXT.modCaption}</p>` : "";
-    const records = partnersPanel(PARTNERS_TEXT.playerRecords, `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table"><thead><tr><td class="partners-corner"></td>${th}</tr></thead><tbody>${body}` +
+    const records = partnersPanel(PARTNERS_TEXT.playerRecords, `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-records partners-${size}"><thead><tr><td class="partners-corner"></td>${th}</tr></thead><tbody>${body}` +
       `<tr class="partners-group"><th scope="rowgroup" colspan="${size + 1}">${PARTNERS_TEXT.totals}</th></tr>${totals}</tbody></table></div>${modLine}`, true);
 
     // Lineups
@@ -966,10 +980,11 @@ async function renderPartnersTeam(box, slugs, token) {
       return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: "boss" }))}</th><td>${r.fought}</td><td>${r.won}</td>` +
         `<td class="osyn-pct">${pct === null ? PARTNERS_NONE : `<span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%`}</td></tr>`;
     }).join("");
-    const bossHtml = bosses.rows.length || bosses.unknown ? partnersPanel(PARTNERS_TEXT.finalBosses,
+    // A panel is never left out for lack of data: it shows a one-line reason (tools/check_partners_sections.py).
+    const bossHtml = partnersPanel(PARTNERS_TEXT.finalBosses, !(bosses.rows.length || bosses.unknown) ? `<p class="chart-caption">${PARTNERS_TEXT.notRecorded}</p>` :
       (bosses.rows.length ? `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-fit"><thead><tr><th scope="col">${PARTNERS_TEXT.boss}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
         `<th scope="col">${PARTNERS_TEXT.wonCol}</th><th scope="col">${PARTNERS_TEXT.winRate}</th></tr></thead><tbody>${bossBody}</tbody></table></div>` : "") +
-      (bosses.unknown ? `<p class="chart-caption">${PARTNERS_TEXT.notCounted(bosses.unknown)}</p>` : ""), true) : "";
+      (bosses.unknown ? `<p class="chart-caption">${PARTNERS_TEXT.notCounted(bosses.unknown)}</p>` : ""), true);
     const lethal = partnersLethal(matched);
     const lethalShown = partnersAllFights ? lethal : lethal.slice(0, PARTNERS_TOP_FIGHTS);
     const lethalBody = lethalShown.map(r => {
@@ -979,9 +994,9 @@ async function renderPartnersTeam(box, slugs, token) {
     }).join("");
     const lethalMore = lethal.length > PARTNERS_TOP_FIGHTS
       ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-fights>${partnersAllFights ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAllFights(lethal.length)}</button></div>` : "";
-    const lethalHtml = lethal.length ? partnersPanel(PARTNERS_TEXT.lethal, `<p class="chart-caption">${PARTNERS_TEXT.lethalLine}</p>` +
+    const lethalHtml = partnersPanel(PARTNERS_TEXT.lethal, partnersAllWon(matched) && !lethal.some(r => r.ended) ? `<p class="chart-caption">${PARTNERS_TEXT.noFightEnded}</p>` : !lethal.length ? `<p class="chart-caption">${PARTNERS_TEXT.notRecorded}</p>` : `<p class="chart-caption">${PARTNERS_TEXT.lethalLine}</p>` +
       `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-fit"><thead><tr><th scope="col">${PARTNERS_TEXT.fight}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
-      `<th scope="col">${PARTNERS_TEXT.endedRun}</th><th scope="col">${PARTNERS_TEXT.notKnown}</th><th scope="col">${PARTNERS_TEXT.rate}</th></tr></thead><tbody>${lethalBody}</tbody></table></div>${lethalMore}`, true) : "";
+      `<th scope="col">${PARTNERS_TEXT.endedRun}</th><th scope="col">${PARTNERS_TEXT.notKnown}</th><th scope="col">${PARTNERS_TEXT.rate}</th></tr></thead><tbody>${lethalBody}</tbody></table></div>${lethalMore}`, true);
     const rightCol = lineupHtml + bossHtml + lethalHtml;
 
     // Cards and synergies, one block per player
@@ -995,9 +1010,9 @@ async function renderPartnersTeam(box, slugs, token) {
     const fav = i => favs[i].length ? partnersCardsHtml(favs[i], matched.length) : "";
     const syn = i => { const l = partnersSynergies(matched, i, runSynergies); return l.length ? partnersSynergyHtml(l) : ""; };
 
-    // The favourites panel is left out when nobody has a card in favMin or more runs.
+    // The favourites panel always shows; with no qualifying card it says so.
     box.innerHTML = head + header + `<div class="partners-cols"><div>${records}</div><div>${rightCol}</div></div>` +
-      (favs.some(l => l.length) ? partnersPanel(PARTNERS_TEXT.favorites, perPlayer(fav, PARTNERS_TEXT.notEnoughRuns)) : "") +
+      partnersPanel(PARTNERS_TEXT.favorites, favs.some(l => l.length) ? perPlayer(fav, PARTNERS_TEXT.notEnoughRuns) : `<p class="chart-caption">${PARTNERS_TEXT.noFavorites}</p>`) +
       partnersPanel(PARTNERS_TEXT.synergies, perPlayer(syn, PARTNERS_TEXT.noSynergies));
     box.querySelector("[data-partners-lineups]")?.addEventListener("click", () => { partnersAllLineups = !partnersAllLineups; paint(); });
     box.querySelector("[data-partners-fights]")?.addEventListener("click", () => { partnersAllFights = !partnersAllFights; paint(); });

@@ -425,7 +425,10 @@ def guard_status(home: Path | None = None, src: Path | None = None) -> str:
     copy = home / ".claude" / "hooks" / "claude_push_guard.py"
     if not copy.exists():
         return "missing"
-    return "ok" if copy.read_bytes() == (src / "tools" / "claude_push_guard.py").read_bytes() else "stale"
+    # Line endings differ by checkout (core.autocrlf), so compare the text, not the bytes.
+    def text(p):
+        return p.read_bytes().replace(b"\r\n", b"\n")
+    return "ok" if text(copy) == text(src / "tools" / "claude_push_guard.py") else "stale"
 
 
 def check_guard(out, home: Path | None = None, src: Path | None = None) -> bool:
@@ -439,6 +442,18 @@ def check_guard(out, home: Path | None = None, src: Path | None = None) -> bool:
         print("ship: warning: no push guard installed at ~/.claude/hooks/claude_push_guard.py "
               "(run: python tools/ship.py --install-guard).", file=out)
     return True
+
+
+DEPLOY_PROFILE = "sms-claude"
+
+
+def default_aws_profile(env) -> str | None:
+    """Set AWS_PROFILE to the deploy profile when no credentials are named, so cdk can resolve the
+    account (2026-12-09: a ship run without it failed 54 s into cdk diff). Returns what it set."""
+    if env.get("AWS_PROFILE") or env.get("AWS_ACCESS_KEY_ID"):
+        return None
+    env["AWS_PROFILE"] = DEPLOY_PROFILE
+    return DEPLOY_PROFILE
 
 
 def main(argv=None) -> int:
@@ -460,6 +475,8 @@ def main(argv=None) -> int:
         sys.stdout.reconfigure(errors="replace")
     if not check_guard(sys.stdout):
         return 1
+    if default_aws_profile(os.environ):
+        print(f"ship: AWS_PROFILE not set; using {DEPLOY_PROFILE}.")
     return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, rollback=a.rollback, dry_run=a.dry_run)
 
 
