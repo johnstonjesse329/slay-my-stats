@@ -2274,7 +2274,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div><!-- end #page-events -->
 
 <div id="page-partners" style="display:none">
-<div class="chart-box" id="partners-box"></div>
+<div id="partners-box"></div>
 </div><!-- end #page-partners -->
 
 <!-- ================================================================
