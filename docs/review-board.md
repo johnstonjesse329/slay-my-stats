@@ -55,6 +55,8 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-look: the most-played character heads beside names are removed. Nothing on the page explained them, and they read as each player's own character.
 
+- 2026-12-08, partners-extras: "Show all N fights" is approved for the Most lethal fights button.
+
 ## Changes
 
 ### partners-teams: Partners page, teams of 2 to 4 players
