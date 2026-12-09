@@ -18,7 +18,7 @@ const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(
   DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}` };
 const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
-vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
+vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersFavMinRuns, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);
 const a = box.api;
 const slugs = input.slugs;
 const links = a.partnersTeamLinks(input.owner, slugs);
@@ -33,7 +33,8 @@ console.log(JSON.stringify({
   exact: a.partnersExact(m.matched).map(x => x.owner.run.ts),
   summary: a.partnersSummary(m.matched), fastest: a.partnersFastest(m.matched),
   records: a.partnersRecords(m.matched, input.players), elites: a.partnersElites(m.matched), unmatchedExact: a.partnersUnmatched(links, slugs, a.partnersExact(m.matched)), lineups: a.partnersLineups(m.matched),
-  fav: Array.from({ length: n }, (_, i) => a.partnersFavoriteCards(m.matched, i, coopIds)),
+  fav: Array.from({ length: n }, (_, i) => a.partnersFavoriteCards(m.matched, i, coopIds, 5, a.partnersFavMinRuns(m.matched.length))),
+  favMin: [1, 9, 10, 40].map(a.partnersFavMinRuns),
   synOwner: a.partnersSynergies(m.matched, 0, run => new Set(run.syn || [])),
   keys: (input.keys || []).map(k => a.partnersTeamKey("amy", k)),
   groups: input.profile ? a.partnersGroupSets() : null,
@@ -142,6 +143,10 @@ class Partners(unittest.TestCase):
 
     def test_favorite_multiplayer_cards_count_shared_runs(self):
         self.assertEqual(self.r["fav"][0], [{"id": "CARD.M", "n": 2, "wins": 1, "offered": 0, "picked": 0}])
+
+    def test_small_teams_count_a_card_held_in_one_run(self):
+        # Under 10 runs together a card held once counts; from 10 runs on it needs 2 (owner, 2026-12-08: 4 players had none).
+        self.assertEqual(self.r["favMin"], [1, 1, 2, 2])
 
     def test_pick_rate_comes_from_each_players_own_offers_and_win_rate_from_the_team_result(self):
         # Bob was offered the card twice and took it once; both shared runs had it in his deck, the team won one.
@@ -333,13 +338,13 @@ class Round2(unittest.TestCase):
         self.assertEqual([c["n"] for c in rec["debuffs"]], [3, 9])  # bob's own seat is 0, not 1
         self.assertEqual(r["lineups"][0]["chars"], ["A", "B"])  # the lineup still reads the owner's party order
 
-    def test_favourites_need_two_runs_and_sort_by_count_then_wins(self):
+    def test_favourites_sort_by_count_then_wins(self):
         def run(ts, won, cards):
             return {"ts": ts, "won": won, "party": ["A", "B"], "finalDeck": [{"id": c} for c in cards], "coop": {"i": 0, "with": [link("bob", ts + 100, 1)]}}
         owner = [run(1, True, ["X", "Y"]), run(2, False, ["X", "Z"]), run(3, True, ["Y", "Z"]), run(4, True, ["Z", "W"])]
         bob = [{"ts": o["ts"] + 100, "won": o["won"], "party": ["A", "B"]} for o in owner]
         r = run_node({**pair(owner, bob, {str(o["ts"] + 100): {"i": 1, "with": [link("amy", o["ts"], 0)]} for o in owner}), "coop": ["X", "Y", "Z", "W"]})
-        self.assertEqual([c["id"] for c in r["fav"][0]], ["Z", "Y", "X"])  # Z 3 runs; Y and X 2 each, Y won more; W (1 run) is out
+        self.assertEqual([c["id"] for c in r["fav"][0]], ["Z", "Y", "X", "W"])  # Z 3 runs; Y and X 2 each, Y won more; W (1 run) counts in a small team, last
 
     def test_the_pick_line_is_left_out_when_a_card_was_never_offered(self):
         never, offered = call(self.NONE, "api.partnersCardsHtml([{id: 'X', n: 2, wins: 1, offered: 0, picked: 0}])",

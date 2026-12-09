@@ -87,8 +87,10 @@ branches. Assume they are, even when nothing shows it.
   `--break-lock` unless `tools/deploy.py --lock-status` shows it is over an
   hour old and nothing is deploying.
 - Clean up the completed worktree and topic branch after verifying the merge
-  on its upstream branch. Follow the cleanup rule in `AGENTS.md`,
-  including checking and unlinking junctions before removing a worktree.
+  on its upstream branch. Follow the cleanup rule in `AGENTS.md`: remove
+  worktrees ONLY with `python tools/worktree_remove.py <worktree>` (it unlinks
+  junctions first and guards the main checkout's art), never with
+  `git worktree remove` or `rm -r` directly.
 
 ## Run data questions go to the DuckDB
 
@@ -153,6 +155,7 @@ Codex second opinions.
 `docs/review-board.md` is the shared charter and changelog for every change:
 - **What it holds:** the members (requester, Codex Sol, the Opus reviewer, and Terra for plans), the steps, the owner's settled calls, the approved copy, and the loop rules.
 - **Read it** before planning, reviewing or signing off a change, and add each change's entries there.
+- **Tier first:** small page changes (UI tweak, copy, layout, one feedback item) get one Sol review plus a browser check, about 15 minutes, then gamma. The full board is only for data, parser, infra and deploy changes. Reviewer extras the owner didn't ask for never hold up a ship.
 - **Loop rules:**
   - Caps: Terra 2 rounds, code reviews 3 rounds.
   - Later rounds review only the new diff.
