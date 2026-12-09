@@ -202,7 +202,10 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 /* A profile page: its tabs (boot.js joinPageTabs) join the bar after the browse links, past a
    divider, drawn as bar links; the bar sticks so they stay in reach, as the tab strip did. */
-.site-nav.has-tabs { position: sticky; top: 0; }
+/* A profile's bar is the widest (about 1310px): below that the right-hand links drop to a second row
+   instead of running past the window (the two-row layout below 1000px takes over from there). */
+.site-nav.has-tabs { position: sticky; top: 0; flex-wrap: wrap; }
+@media (min-width: 1001px) and (not ((orientation: landscape) and (max-height: 500px))) { .site-nav.has-tabs { row-gap: 0.4rem; } }
 .site-nav .page-tabs {
   position: static; display: flex; align-items: center; gap: 0.25rem;
   margin: 0 0 0 0.5rem; padding: 0 0 0 1rem; background: none;

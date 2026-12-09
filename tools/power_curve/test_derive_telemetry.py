@@ -1029,5 +1029,289 @@ class Joining(unittest.TestCase):
                          ["ENCOUNTER.A", "ENCOUNTER.C"])
 
 
+def attempt(q0, f, enc="ENCOUNTER.X", number=1, finish=True, hp1=71):
+    """One attempt of a fight, as the mod logs it: `fight` renumbered to start at q0, on fight
+    index f. An unfinished one stops mid player-turn (what a quit leaves)."""
+    events = [{**e, "q": q0 + i, "f": f, "a": dict(e["a"])} for i, e in enumerate(fight(hp1=hp1))]
+    events[0]["a"]["enc"] = enc
+    if number != 1:
+        events[0]["a"]["attempt"] = number
+    return events if finish else events[:14]
+
+
+def restart(q, f, number, turn=1, hp=80):
+    return {"q": q, "f": f, "t": turn, "k": "restart",
+            "a": {"attempt": number, "next": number + 1, "turn": turn, "hp": hp, "ended": False,
+                  "abandoned": True}}
+
+
+class Restarts(unittest.TestCase):
+    """A fight the player quit and replayed: every attempt stays in derive()'s output, the
+    abandoned ones marked, and only eligible_fights() may reach anything public."""
+
+    def two_abandoned_then_finished(self):
+        return (attempt(0, 0, finish=False) + [restart(100, 0, 1, turn=1, hp=80)]
+                + attempt(101, 1, number=2, finish=False) + [restart(200, 1, 2, turn=1, hp=75)]
+                + attempt(201, 2, number=3))
+
+    def test_every_fight_carries_attempt_and_abandoned(self):
+        (f,) = dt.derive({"v": 3, "log": fight()})["fights"]
+        self.assertEqual((f["attempt"], f["abandoned"]), (1, False))
+
+    def test_restart_marks_the_open_fight_and_closes_it(self):
+        d = dt.derive({"v": 3, "log": self.two_abandoned_then_finished()})
+        self.assertEqual([(f["attempt"], f["abandoned"]) for f in d["fights"]],
+                         [(1, True), (2, True), (3, False)])
+        first = d["fights"][0]
+        self.assertEqual((first["left_turn"], first["left_hp"]), (1, 80))
+        self.assertEqual(dt.eligible_fights(d["fights"]), [d["fights"][2]])
+        self.assertEqual(d["restart_problems"], [])
+        self.assertEqual(dt.check(d), [])
+
+    def test_events_after_a_restart_never_attach_to_the_abandoned_fight(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + [ev(51, "hit", by="P", t="E0", total=99, blk=0, unb=99, ovk=0)]
+        (f,) = dt.derive({"v": 3, "log": log})["fights"]
+        self.assertTrue(f["abandoned"])
+        self.assertEqual(f["dmg"], 9)  # its own hit; not the 99 logged after the restart
+
+    def test_a_lost_restart_is_recovered_from_the_attempt_number(self):
+        log = attempt(0, 0, finish=False) + attempt(100, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertIsNone(d["fights"][0]["left_hp"])
+
+    def test_the_last_attempt_is_never_abandoned_for_being_unclosed(self):
+        for log in (attempt(0, 0, finish=False), attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(51, 1, number=2, finish=False)):
+            fights = dt.derive({"v": 3, "log": log})["fights"]
+            self.assertFalse(fights[-1]["abandoned"])
+
+    def test_the_last_attempt_ending_in_death_is_not_abandoned(self):
+        death = [ev(30, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(31, "hp", c="P", d=-80, hp=0),
+                 ev(32, "die", c="P", stop=False)]
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(51, 1, number=2, finish=False) + death
+        fights = dt.derive({"v": 3, "log": log})["fights"]
+        self.assertEqual([f["abandoned"] for f in fights], [True, False])
+
+    def test_restart_with_no_open_fight_is_ignored_and_reported(self):
+        d = dt.derive({"v": 3, "log": [restart(1, 0, 1)] + attempt(2, 1)})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False])
+        self.assertEqual(len(d["restart_problems"]), 1)
+        self.assertEqual(dt.check(d), d["restart_problems"])
+
+    def test_restart_with_no_retry_leaves_the_fight_abandoned_and_promotes_nothing(self):
+        log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y", finish=False) + [restart(150, 1, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True])
+        self.assertEqual([f["enc"] for f in dt.eligible_fights(d["fights"])], ["ENCOUNTER.X"])
+
+    def test_a_duplicate_restart_is_ignored_and_reported(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1), restart(51, 0, 1)] + attempt(52, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(len(d["restart_problems"]), 1)
+
+    def test_a_completed_attempt_is_abandoned_by_a_later_higher_attempt_with_no_marker(self):
+        # The mod only counts attempts up on a replay, so attempt 2 says attempt 1 was thrown away,
+        # finished or not.
+        log = attempt(0, 0) + attempt(100, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(len(dt.eligible_fights(d["fights"])), 1)
+
+    def test_a_completed_attempt_then_a_death_on_attempt_2_keeps_the_death(self):
+        death = [ev(30, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(31, "hp", c="P", d=-80, hp=0),
+                 ev(32, "die", c="P", stop=False)]
+        log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + death
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual([f["attempt"] for f in dt.eligible_fights(d["fights"])], [2])
+
+    def test_a_late_marker_marks_the_fight_it_names_and_never_the_final_death(self):
+        death = [ev(300, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(301, "hp", c="P", d=-80, hp=0),
+                 ev(302, "die", c="P", stop=False)]
+        log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + [{**e, "f": 1} for e in death] + [restart(400, 0, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual([f["attempt"] for f in dt.eligible_fights(d["fights"])], [2])
+        self.assertEqual(d["restart_problems"], [])
+
+    def test_a_late_marker_with_no_retry_evidence_still_marks_the_fight_it_names(self):
+        log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y") + [restart(400, 0, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+
+    def test_a_marker_that_names_no_fight_withholds_the_latest_one(self):
+        log = attempt(0, 0) + attempt(100, 1, finish=False) + [restart(200, 9, 1)]
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True])
+        self.assertTrue(d["fights"][1]["withheld"])
+        self.assertEqual(len(d["restart_problems"]), 1)
+        self.assertEqual([f["enc"] for f in dt.eligible_fights(d["fights"])], ["ENCOUNTER.X"])
+
+    def test_a_marker_with_the_right_fight_but_the_wrong_attempt_names_nothing(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 4)] + attempt(51, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        # the marker is not trusted, but attempt 2 still says attempt 1 was replayed
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(len(d["restart_problems"]), 1)
+
+    def test_a_replay_of_something_else_withholds_the_fight_before_it(self):
+        for log in (attempt(0, 0, finish=False) + attempt(100, 1, enc="ENCOUNTER.Y", number=2),
+                    attempt(0, 0) + attempt(100, 1, number=3)):
+            d = dt.derive({"v": 3, "log": log})
+            self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+            self.assertTrue(d["fights"][0]["withheld"])
+            self.assertEqual(len(d["restart_problems"]), 1)
+
+    def test_attempt_numbers_out_of_order_do_not_crash_and_withhold_what_they_contradict(self):
+        log = (attempt(0, 0, number=3, finish=False) + attempt(100, 1, number=2, finish=False)
+               + attempt(200, 2, number=1, finish=False) + attempt(300, 3, number="two"))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["attempt"] for f in d["fights"]], [3, 2, 1, 1])
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, True, True, False])
+
+    def test_public_events_drop_abandoned_attempts_their_restart_and_renumber(self):
+        log = self.two_abandoned_then_finished()
+        kept = dt.public_events(log)
+        self.assertEqual(kept, attempt(201, 0))  # as if no retry had happened: first try, fight index 0
+        self.assertNotIn("restart", {e["k"] for e in kept})
+
+    def test_public_events_equal_a_run_with_no_retry_numbered_the_same(self):
+        retried = attempt(0, 0) + attempt(100, 1, finish=False) + [restart(200, 1, 1)] + attempt(201, 2, number=2)
+        clean = attempt(0, 0) + attempt(201, 1)
+        self.assertEqual(dt.public_events(retried), dt.public_events(clean))
+
+    def test_a_restart_before_the_first_fight_is_still_reported_through_the_projection(self):
+        log = {"v": 3, "log": [restart(0, 0, 1)] + attempt(1, 0)}
+        self.assertEqual(len(dt.check(dt.derive(dt.public_log(log)))), 1)
+
+    def test_a_late_restart_event_is_not_public_either(self):
+        log = attempt(0, 0) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
+        self.assertNotIn("restart", {e["k"] for e in dt.public_events(log)})
+
+    def test_an_unmarked_unfinished_attempt_is_cut_for_the_public_only(self):
+        log = attempt(0, 0, finish=False) + attempt(100, 1)
+        self.assertEqual(dt.public_events(log), attempt(100, 1))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])  # private study keeps it
+        self.assertEqual(len([e for e in log if e["k"] == "fight0"]), 2)  # the input is not changed
+
+    def test_the_cut_orders_by_q_like_derive(self):
+        a, b = attempt(0, 0, finish=False), attempt(100, 1)
+        self.assertEqual(dt.public_events(b + a), dt.public_events(a + b))
+
+    def test_an_unfinished_attempt_with_its_marker_is_not_cut_by_the_unfinished_rule(self):
+        log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(100, 1, number=2)
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+        self.assertEqual(d["fights"][0]["left_turn"], 1)
+
+    def test_a_cut_attempt_that_carries_the_only_marker_still_hides_the_earlier_one(self):
+        # unfinished X attempt 1 (a 1000 hit), unfinished X attempt 2 with a late marker for
+        # attempt 1, then a finished Z: classification is read off the whole log once
+        big = {**ev(50, "hit", by="P", t="E0", total=1000, ovk=0, card="STRIKE"), "q": 50}
+        log = (attempt(0, 0, enc="ENCOUNTER.X", finish=False) + [big]
+               + attempt(100, 1, enc="ENCOUNTER.X", number=2, finish=False) + [restart(150, 0, 1)]
+               + attempt(200, 2, enc="ENCOUNTER.Z"))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, True, False])
+        public = dt.public_events(log)
+        self.assertNotIn(1000, [(e.get("a") or {}).get("total") for e in public])
+        self.assertEqual([e["a"].get("enc") for e in public if e["k"] == "fight0"], ["ENCOUNTER.Z"])
+
+    def test_an_unanswered_hit_of_an_abandoned_attempt_is_not_a_later_fights_killing_blow(self):
+        blow = ev(20, "hit", by="E0", t="P", total=30, blk=0, unb=30, ovk=0)
+        stale = attempt(0, 0, finish=False) + [{**blow, "q": 40, "f": 0}] + [restart(41, 0, 1)]
+        death = [ev(330, "hp", c="P", d=-80, hp=0), ev(331, "die", c="P", stop=False)]
+        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=2, finish=False) + death})["fights"][0]
+        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=2, finish=False) + death})["fights"][1]
+        self.assertEqual((both["taken"], both["overkill"] if "overkill" in both else None),
+                         (alone["taken"], alone["overkill"] if "overkill" in alone else None))
+
+    def test_an_unanswered_hit_with_no_marker_is_not_the_next_attempts_killing_blow(self):
+        # only the fight0 reset stands between the pending hit and the next attempt's death
+        blow = ev(20, "hit", by="E0", t="P", total=30, blk=0, unb=30, ovk=0)
+        stale = attempt(0, 0, finish=False) + [{**blow, "q": 40, "f": 0}]
+        death = [ev(330, "hp", c="P", d=-80, hp=0), ev(331, "die", c="P", stop=False)]
+        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=1, finish=False) + death})["fights"][0]
+        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=1, finish=False) + death})["fights"][1]
+        self.assertEqual(both["taken"], alone["taken"])
+        self.assertEqual(both.get("overkill"), alone.get("overkill"))
+
+    def test_a_missing_marker_keeps_the_fight_before_the_retried_one(self):
+        # a finished fight, then an unfinished attempt and its retry (attempt 2) with no marker
+        log = attempt(0, 0, enc="ENCOUNTER.A") + attempt(100, 1, finish=False) + attempt(200, 2, number=2)
+        public = dt.public_events(log)
+        self.assertEqual(public, attempt(0, 0, enc="ENCOUNTER.A") + attempt(200, 1))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True, False])
+
+    def test_a_late_marker_keeps_the_final_attempt(self):
+        log = attempt(0, 0, finish=False) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
+        public = dt.public_events(log)
+        self.assertEqual(public, attempt(100, 0))
+        d = dt.derive({"v": 3, "log": log})
+        self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
+
+    def test_an_unmarked_legacy_retry_keeps_the_index_gamma_gave_it(self):
+        # no attempt field, no marker: the old cleaner cut the attempt and left the indexes alone
+        log = attempt(0, 0, finish=False) + attempt(100, 1)
+        self.assertEqual(dt.public_events(log), attempt(100, 1))
+
+    def test_a_late_marker_for_an_older_attempt_keeps_the_pending_final_hit(self):
+        blow = {**ev(20, "hit", by="E0", t="P", total=37, blk=0, unb=37, ovk=0), "q": 340, "f": 1}
+        death = [ev(341, "hp", c="P", d=-37, hp=0), ev(342, "die", c="P", stop=False)]
+        base = attempt(0, 0, finish=False) + attempt(100, 1, number=2, finish=False) + [blow] + death
+        alone = dt.derive({"v": 3, "log": base})["fights"][1]
+        late = dt.derive({"v": 3, "log": base[:-2] + [restart(341, 0, 1)] + base[-2:]})["fights"][1]
+        self.assertEqual(late["taken"], alone["taken"])
+        self.assertEqual(late.get("overkill"), alone.get("overkill"))
+
+
+def moved(events, q0, f):
+    """The same events, renumbered to start at q0 on fight index f."""
+    base = events[0]["q"]
+    return [{**e, "q": q0 + e["q"] - base, "f": f, "a": dict(e["a"])} for e in events]
+
+
+class PublicLogProjection(unittest.TestCase):
+    """Public numbers derive from public_log(): an abandoned attempt is never read, because
+    derive() carries state across fights (pets, debuffs, snapshots). Each case compares the log
+    with the attempt in it to the same log with the attempt removed by hand."""
+
+    def same_as_removed(self, with_attempt, by_hand):
+        got = dt.derive(dt.public_log({"v": 3, "log": with_attempt}), {})
+        want = dt.derive({"v": 3, "log": by_hand}, {})
+        self.assertEqual(got["fights"], want["fights"])
+        self.assertEqual(dt.check(got), dt.check(want))
+        return got
+
+    def test_a_9999_hp_enemy_in_an_unfinished_attempt_does_not_make_the_next_E0_a_pet(self):
+        quit_early = moved(killing_fight(enemies=(("E0", 9999, 9999),))[:-2], 0, 0)  # no fight1
+        later = moved(killing_fight(enemies=(("E0", 10, 10),)), 100, 1)
+        got = self.same_as_removed(quit_early + later, moved(later, 100, 1))  # an unmarked attempt leaves the raw index, as Gamma did
+        self.assertEqual((got["fights"][0]["pool"], got["fights"][0]["dmg"]), (10, 10))
+        raw = dt.derive({"v": 3, "log": quit_early + later}, {})["fights"][1]  # what the leak did
+        self.assertEqual((raw["pool"], raw["dmg"]), (0, 0))
+
+    def test_a_malformed_snapshot_in_an_unfinished_attempt_changes_nothing_and_never_raises(self):
+        bad = {**ev(8, "snap", why="turn0", round=1, creatures=[5, None], you=[]), "q": 8}
+        quit_early = moved(killing_fight()[:-2], 0, 0)
+        quit_early.insert(8, bad)
+        later = moved(killing_fight(), 100, 1)
+        self.same_as_removed(quit_early + later, moved(later, 100, 1))  # an unmarked attempt leaves the raw index, as Gamma did
+
+    def test_a_vulnerable_debuff_in_an_abandoned_restart_marked_attempt_does_not_change_the_replay(self):
+        poisoned = attempt(0, 0, finish=False) + [
+            {**ev(14, "pow", c="E0", p="POWER.VULNERABLE_POWER", n=2, d=2), "q": 14}]
+        log = poisoned + [restart(50, 0, 1)] + attempt(51, 1, number=2)
+        got = self.same_as_removed(log, attempt(51, 0))
+        self.assertEqual(got["fights"][0]["turns"][0]["vuln_dmg"], 0)
+
+    def test_a_log_with_no_attempt_to_remove_is_derived_as_it_is(self):
+        log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y")
+        self.same_as_removed(log, log)
+
+
 if __name__ == "__main__":
     unittest.main()
