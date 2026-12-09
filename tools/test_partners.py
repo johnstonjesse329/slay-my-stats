@@ -295,6 +295,17 @@ class Round2(unittest.TestCase):
         self.assertEqual(pair_with(False, [fight("elite", False), fight("boss", False)]), 1)  # the run went on to a boss
         self.assertEqual(pair_with(False, died), 0)  # lost, and it ended there
 
+    def test_an_elite_counts_when_the_timeline_has_a_later_floor_of_any_kind(self):
+        def count(timeline):
+            fights = [fight("elite", False)]  # both selected players died on it; an outsider finished it
+            owner = [{"ts": 1, "won": False, "party": ["A", "B", "C"], "fights": fights, "timeline": timeline, "coop": {"i": 0, "with": [link("bob", 101, 1)]}}]
+            bob = [{"ts": 101, "won": False, "party": ["A", "B", "C"], "fights": fights, "timeline": timeline}]
+            return run_node(pair(owner, bob, {"101": {"i": 1, "with": [link("amy", 1, 0)]}}))["elites"]
+        node = lambda floor, kind: {"act": 1, "floor": floor, "type": kind}
+        self.assertEqual(count([node(0, "elite"), node(1, "monster")]), 1)  # the party then died in a normal fight
+        self.assertEqual(count([node(0, "elite"), node(1, "rest_site")]), 1)
+        self.assertEqual(count([node(0, "elite")]), 0)  # nothing after it
+
     def test_copies_that_list_the_party_in_another_order_do_not_disagree_but_different_characters_do(self):
         owner = [{"ts": 1, "won": True, "party": ["A", "B"], "coop": {"i": 0, "with": [link("bob", 101, 1)]}}]
         back = {"101": {"i": 0, "with": [link("amy", 1, 1)]}}

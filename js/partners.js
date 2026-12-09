@@ -192,21 +192,27 @@ function partnersFastest(matched) {
 
 // Elite fights the party killed, each elite counted once. fights[].won is "that player survived"
 // (run.py), so it can't be read from the selected players alone: an elite counts as killed when any
-// copy marks it won, OR the run goes on past it (a later elite or boss fight is listed in any copy),
-// OR the run was won (the owner's copy decides). That covers an elite only a player outside the
-// group finished. Copies are lined up by position in their own elite-and-boss list (the same map for
-// everyone). null when no copy lists fights, so it is never shown as a 0 it can't back.
+// copy marks it won, OR the run goes on past it (any copy's timeline has a later floor of any kind,
+// or a later elite or boss fight is listed), OR the run was won (the owner's copy decides). That
+// covers an elite only a player outside the group finished, even when the party died in a normal
+// fight afterwards. Copies are lined up by position in their own elite-and-boss list (the same map
+// for everyone). null when no copy lists fights, so it is never shown as a 0 it can't back.
 function partnersElites(matched) {
   let n = 0, seen = false;
   matched.forEach(m => {
-    const lists = m.players.filter(p => Array.isArray(p.run.fights))
-      .map(p => p.run.fights.filter(f => f.type === "elite" || f.type === "boss"));
-    if (!lists.length) return;
+    const copies = m.players.filter(p => Array.isArray(p.run.fights));
+    if (!copies.length) return;
     seen = true;
+    const lists = copies.map(p => p.run.fights.filter(f => f.type === "elite" || f.type === "boss"));
+    // The floors of each copy's elite/boss nodes (the same order as its fights) and the last floor any copy reached.
+    const floors = m.players.map(p => (Array.isArray(p.run.timeline) ? p.run.timeline : []).filter(x => x.type === "elite" || x.type === "boss").map(x => x.floor));
+    const lastFloor = Math.max(-1, ...m.players.flatMap(p => (Array.isArray(p.run.timeline) ? p.run.timeline : []).map(x => x.floor)).filter(Number.isFinite));
     const longest = Math.max(...lists.map(l => l.length));
     for (let k = 0; k < longest; k++) {
       if (!lists.some(l => l[k]?.type === "elite")) continue;
-      if (m.owner.run.won === true || k < longest - 1 || lists.some(l => l[k]?.type === "elite" && l[k].won)) n++;
+      const floor = floors.map(f => f[k]).find(Number.isFinite);
+      const later = k < longest - 1 || (floor !== undefined && floor < lastFloor);
+      if (m.owner.run.won === true || later || lists.some(l => l[k]?.type === "elite" && l[k].won)) n++;
     }
   });
   return seen ? n : null;
