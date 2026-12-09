@@ -337,6 +337,14 @@ def player_stats_at(node: dict, idx: int) -> dict:
     return clean
 
 
+def _hp_known(node: dict, idx: int) -> bool:
+    """True when the save records this seat's current HP at a node as a real number."""
+    stats = node.get("player_stats") or [{}]
+    ps = stats[idx] if 0 <= idx < len(stats) else stats[0]
+    hp = ps.get("current_hp") if isinstance(ps, dict) else None
+    return isinstance(hp, (int, float)) and not isinstance(hp, bool) and hp == hp and abs(hp) != float("inf")
+
+
 def _plain_number(value):
     """value if it is a real int or float (not bool, nan or inf), else 0."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -488,11 +496,13 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             stats = node.get("player_stats") or []
             if strict_seat and (len(stats) <= local_idx or not isinstance(stats[local_idx], dict)):
                 nodes.append({"act": act_num, "floor": floor_idx, "type": ntype,
-                              "enc": enc_id, "turns": turns, **({"fight": fight["model_id"]}
+                              "enc": enc_id, "turns": turns, "hpKnown": False,
+                              **({"fight": fight["model_id"]}
                               if fight.get("model_id", enc_id) != enc_id else {})})
                 floor_idx += 1
                 continue
             ps = player_stats_at(node, local_idx)
+            hp_known = _hp_known(node, local_idx)
 
             hp_after = ps.get("current_hp",   0)
             dmg      = ps.get("damage_taken", 0)
@@ -583,6 +593,9 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                 "enc":            enc_id,
                 "hpBefore":       hp_before,
                 "hpAfter":        hp_after,
+                # False when the save has no HP for this seat here: hpAfter above is then
+                # a 0 filled in by the parser, not a recorded 0 (records before v17 lack this key).
+                "hpKnown":        hp_known,
                 "maxHp":          max_hp,
                 "dmg":            dmg,
                 "healed":         healed,
@@ -677,7 +690,7 @@ def parse_run(path: Path) -> dict:
     Key fields in the JSON:
         players         — list of players; length > 1 means a multiplayer run
         start_time      — Unix timestamp (also encoded in the filename)
-        ascension       — ascension level (0 = no ascension)
+        ascension       — ascension level (0 = no ascension); required, an int
         win             — true/false
         game_mode       — "standard", "daily", "blitz", "dread" or "custom" (a custom run lists
                           its rule changes under "modifiers")
@@ -734,7 +747,11 @@ def parse_run(path: Path) -> dict:
 # v15: retain cards handed out directly by events for seed searches.
 # v16: a fight's `measured` row gains turnPeakBySlot and cardsGivenBySlot
 # (infra/lambda/ingest/measured.py), so older profiles are rebuilt to carry them.
-PARSER_VERSION = 16
+# v17: each run carries `end` ({abandoned, room_type, room_id, killed_by_encounter,
+# killed_by_event}, null where the save lacks a value) and each timeline node `hpKnown`
+# (false when the seat's HP is missing, not a recorded 0). A history without an integer
+# `ascension` is rejected (RunRejected) instead of read as ascension 0.
+PARSER_VERSION = 17
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1319,6 +1336,44 @@ def party_seats(data: dict, players: list, local_idx: int) -> list:
     return seats
 
 
+class RunRejected(ValueError):
+    """A history the parser refuses to publish; `reason` is a short code safe to log."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+_NO_MODEL = ("", "NONE.NONE", "NONE.none")
+
+
+def _model_or_none(value):
+    """A model id from the save, or None when it is missing, not a string or the game's "none"."""
+    return value if isinstance(value, str) and value not in _NO_MODEL else None
+
+
+def run_end(data: dict) -> dict:
+    """How the run ended, from the raw history (RunHistoryUtilities.CreateRunHistoryEntry).
+
+    room_type / room_id are the last room of the last map point; killed_by_* are what the
+    game recorded (a combat room or an event). A value the save lacks stays None: never
+    False or "".
+    """
+    abandoned = data.get("was_abandoned")
+    acts = data.get("map_point_history")
+    last_act = acts[-1] if isinstance(acts, list) and acts else None
+    last_node = last_act[-1] if isinstance(last_act, list) and last_act else None
+    rooms = last_node.get("rooms") if isinstance(last_node, dict) else None
+    room = rooms[-1] if isinstance(rooms, list) and rooms and isinstance(rooms[-1], dict) else {}
+    return {
+        "abandoned":           abandoned if isinstance(abandoned, bool) else None,
+        "room_type":           room.get("room_type") if isinstance(room.get("room_type"), str) else None,
+        "room_id":             _model_or_none(room.get("model_id")),
+        "killed_by_encounter": _model_or_none(data.get("killed_by_encounter")),
+        "killed_by_event":     _model_or_none(data.get("killed_by_event")),
+    }
+
+
 def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | None = None) -> dict:
     """
     parse_run() minus the file: takes an already-loaded .run JSON object, the
@@ -1361,7 +1416,11 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     defends = len([c for c in player.get("deck", []) if c.get("id", "").startswith("CARD.DEFEND_")])
 
     char = character or "UNKNOWN"
-    asc  = data.get("ascension", 0)
+    asc  = data.get("ascension")
+    if not isinstance(asc, int) or isinstance(asc, bool):
+        # The game always writes an int (RunHistory.Ascension); a silent 0 would put the run
+        # in the wrong ascension, so a history without one is refused.
+        raise RunRejected("ascension_missing" if asc is None else "ascension_not_int")
     run_won = bool(data.get("win", False))
 
     # Tally every card and relic offered to the local player, recording where each appeared.
@@ -1512,6 +1571,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         "char":          char,
         "asc":           asc,
         "won":           run_won,
+        "end":           run_end(data),
         "floor":         floor_reached,
         "mins":          run_time_min,
         "cards":         cards,
