@@ -297,6 +297,17 @@ class Redeploy(Base):
         plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=line.split("--redeploy ")[1])
         self.assertEqual(plan.target, seen["moved"])
 
+    def test_the_redeploy_command_quotes_paths_with_spaces(self):
+        r = self.repos()
+        text = ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a).text()
+        line = [x for x in text.splitlines() if x.strip().startswith("command")][0]
+        self.assertEqual(subprocess.list2cmdline(ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a).command()),
+                         line.split("command      ", 1)[1])
+        with mock.patch.object(ship, "REPO", Path("E:/a b/repo")), mock.patch.object(ship, "venv_python", return_value="E:/a b/py.exe"):
+            cmd = subprocess.list2cmdline(ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a).command())
+        self.assertIn('"E:/a b/py.exe"', cmd)
+        self.assertIn("deploy.py\"", cmd)
+
     def test_the_plan_text_has_no_doubled_push(self):
         r = self.repos()
         git(r.work, "checkout", "gamma")
@@ -352,6 +363,39 @@ class InstallGuard(Base):
         ship.install_guard(home=home, settings_dir=parent)  # again: updated in place, not duplicated
         s2 = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(len([h for e in s2["hooks"]["PreToolUse"] for h in e["hooks"]]), 2)
+
+    def test_updating_an_entry_also_sets_the_template_matcher(self):
+        home, parent = self.root / "h5", self.root / "p5" / ".claude"
+        parent.mkdir(parents=True)
+        (parent / "settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": 'python "old/claude_push_guard.py"'}]}]}}), encoding="utf-8")
+        ship.install_guard(home=home, settings_dir=parent)
+        s = json.loads((parent / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(s["hooks"]["PreToolUse"]), 1)
+        self.assertEqual(s["hooks"]["PreToolUse"][0]["matcher"], "Bash|PowerShell")
+
+    def test_guard_copy_status_ok_stale_missing(self):
+        home = self.root / "h6"
+        self.assertEqual(ship.guard_status(home), "missing")
+        out = io.StringIO()
+        self.assertTrue(ship.check_guard(out, home))
+        self.assertIn("warning", out.getvalue())
+        self.assertEqual(len(out.getvalue().strip().splitlines()), 1)
+        ship.install_guard(home=home, settings_dir=self.root / "p6")
+        self.assertEqual(ship.guard_status(home), "ok")
+        self.assertTrue(ship.check_guard(io.StringIO(), home))
+        copy = home / ".claude" / "hooks" / "claude_push_guard.py"
+        copy.write_text(copy.read_text(encoding="utf-8") + "# old" + chr(10), encoding="utf-8")
+        self.assertEqual(ship.guard_status(home), "stale")
+        out = io.StringIO()
+        self.assertFalse(ship.check_guard(out, home))
+        self.assertIn("run: python tools/ship.py --install-guard", out.getvalue())
+
+    def test_main_fails_loudly_on_a_stale_guard_and_not_on_install(self):
+        out = io.StringIO()
+        with mock.patch.object(ship, "guard_status", return_value="stale"), mock.patch("sys.stdout", new=out):
+            self.assertEqual(ship.main(["gamma", "--dry-run"]), 1)
+        self.assertIn("--install-guard", out.getvalue())
 
     def test_installs_fresh_when_no_settings_exist(self):
         home, parent = self.root / "h2", self.root / "p2" / ".claude"

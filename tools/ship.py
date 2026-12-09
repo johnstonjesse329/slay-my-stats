@@ -141,7 +141,7 @@ class Plan:
                f"  commit       {self.target} ({self.sha7})",
                f"  origin/{self.branch:<5} {self.tip}" + ("" if self.redeploy else " (the push is leased to this)"),
                f"  origin/gamma {self.gamma_tip[:7]}   origin/main {self.main_tip[:7]}",
-               f"  command      {' '.join(self.command())}",
+               f"  command      {subprocess.list2cmdline(self.command())}",
                f"  {self.commits} commit(s) go up, {len(self.merges)} merge(s) riding along"]
         if self.rewrites:
             out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it (allowed on gamma).")
@@ -406,6 +406,7 @@ def install_guard(home: Path | None = None, settings_dir: Path | None = None, sr
         for h in e.get("hooks", []):
             if "claude_push_guard.py" in h.get("command", ""):
                 h["command"] = command
+                e["matcher"] = entry["matcher"]  # an older Bash-only entry must not stay blind to PowerShell
                 break
         else:
             continue
@@ -415,6 +416,29 @@ def install_guard(home: Path | None = None, settings_dir: Path | None = None, sr
     settings_dir.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
     return f"installed the guard at {dest} and its hook and env into {target}"
+
+
+def guard_status(home: Path | None = None, src: Path | None = None) -> str:
+    """'ok', 'stale' (the installed copy differs from tools/claude_push_guard.py) or 'missing'."""
+    home = Path(home) if home else Path.home()
+    src = Path(src) if src else REPO
+    copy = home / ".claude" / "hooks" / "claude_push_guard.py"
+    if not copy.exists():
+        return "missing"
+    return "ok" if copy.read_bytes() == (src / "tools" / "claude_push_guard.py").read_bytes() else "stale"
+
+
+def check_guard(out, home: Path | None = None, src: Path | None = None) -> bool:
+    """False (after saying so) when the installed guard copy is stale; a missing copy only warns."""
+    st = guard_status(home, src)
+    if st == "stale":
+        print("ship: refused. The installed push guard (~/.claude/hooks/claude_push_guard.py) differs from "
+              "tools/claude_push_guard.py, so sessions use an old guard. run: python tools/ship.py --install-guard", file=out)
+        return False
+    if st == "missing":
+        print("ship: warning: no push guard installed at ~/.claude/hooks/claude_push_guard.py "
+              "(run: python tools/ship.py --install-guard).", file=out)
+    return True
 
 
 def main(argv=None) -> int:
@@ -434,6 +458,8 @@ def main(argv=None) -> int:
         ap.error("a stage (gamma or prod) is required")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
+    if not check_guard(sys.stdout):
+        return 1
     return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, rollback=a.rollback, dry_run=a.dry_run)
 
 
