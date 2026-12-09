@@ -3,6 +3,8 @@ Keeps the site on its type scale: fails (exit 1) when
   - a font-size outside a phone/narrow block is not one of the tokens
     var(--fs-xs|sm|md|lg|xl) (dashboard.css :root), or
   - any font-size, phone blocks included, is below --fs-xs (14px), the floor, or
+  - text in a character colour, the loss colour or a card-type colour is under 4.5:1 on the surfaces
+    it sits on (see check_contrast below), or
   - a pop-up box (POPUP_ROOTS) sets its own size limit (max-height, height,
     max-width, overflow) outside a popup-sizing block, see below.
 
@@ -239,8 +241,68 @@ def scan_inline(path):
     return problems
 
 
-def main():
+# ---- Contrast: character / loss / card-type colours used as text ----
+MIN_CONTRAST = 4.5
+
+
+def _lum(hexcolor):
+    h = hexcolor.lstrip("#")
+    ch = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    ch = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+
+
+def _ratio(a, b):
+    hi, lo = sorted((_lum(a), _lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _mix(top, bottom, pct):
+    t, b = top.lstrip("#"), bottom.lstrip("#")
+    return "#" + "".join("%02x" % round(int(t[i:i + 2], 16) * pct + int(b[i:i + 2], 16) * (1 - pct)) for i in (0, 2, 4))
+
+
+def check_contrast():
+    """Every colour the site draws text in for a character, a loss or a card type must read at 4.5:1
+    on the panels it sits on. A raw colour that falls short needs a lighter text tint: CHAR_TEXT_TINT
+    (js/data.js), CARD_TYPE_TEXT (js/run-detail.js) or --loss-text (dashboard.css :root)."""
+    css = (ROOT / "dashboard.css").read_text(encoding="utf-8")
+    token = lambda name: re.search(r"--%s:\s*(#[0-9a-fA-F]{6})" % name, css).group(1)
+    surfaces = {n: token(n) for n in ("panel", "panel-2", "raise")}
     problems = []
+    run_py = (ROOT / "run.py").read_text(encoding="utf-8")
+    char_colors = re.findall(r'"[A-Z]+":\s*"(#[0-9a-fA-F]{6})",\s*#', run_py.split("CHAR_COLORS = {", 1)[1].split("}", 1)[0])
+    data_js = (ROOT / "js" / "data.js").read_text(encoding="utf-8")
+    tints = dict(re.findall(r'"(#[0-9a-fA-F]{6})":\s*"(#[0-9a-fA-F]{6})"', re.search(r"CHAR_TEXT_TINT = \{(.*?)\}", data_js, re.S).group(1)))
+    # The tracker tile header fades the character colour (20% at its top edge, about 10% where the name sits) into panel-2.
+    for raw in char_colors:
+        text = tints.get(raw.lower(), raw)
+        for name, surf in {**surfaces, "tracker tile header": _mix(raw, surfaces["panel-2"], 0.10)}.items():
+            r = _ratio(text, surf)
+            if r < MIN_CONTRAST:
+                problems.append(f"character colour {raw} as text{' (tint ' + text + ')' if text != raw else ''} is {r:.2f}:1 on {name} {surf}"
+                                " -- add or lighten its entry in CHAR_TEXT_TINT (js/data.js)")
+    loss = token("loss-text")
+    for name, surf in surfaces.items():
+        r = _ratio(loss, surf)
+        if r < MIN_CONTRAST:
+            problems.append(f"--loss-text {loss} is {r:.2f}:1 on {name}")
+    if re.search(r"(?<![-\w])color:\s*var\(--loss\)", css):
+        problems.append("dashboard.css: text uses color: var(--loss); use var(--loss-text) (--loss is for fills)")
+    rd = (ROOT / "js" / "run-detail.js").read_text(encoding="utf-8")
+    type_text = re.search(r"CARD_TYPE_TEXT = \{(.*?)\}", rd, re.S).group(1)
+    for typ, col in re.findall(r"(\w+):\s*\"(#[0-9a-fA-F]{6})\"", type_text):
+        for name, surf in surfaces.items():
+            r = _ratio(col, surf)
+            if r < MIN_CONTRAST:
+                problems.append(f"card-type text {typ} {col} is {r:.2f}:1 on {name}")
+    if "var(--char-text, var(--char-color" not in css:
+        problems.append(".char-label must read --char-text before --char-color")
+    return problems
+
+
+def main():
+    problems = check_contrast()
     for path in CSS_FILES:
         problems += scan_css(path)
     for path in INLINE_FILES:

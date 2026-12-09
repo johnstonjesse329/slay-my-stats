@@ -285,7 +285,7 @@ function renderCardGroupsHtml(cardList) {
       const tiles = groups[t].map(renderCardTile).join("");
       const total = groups[t].reduce((sum, c) => sum + c.count, 0);
       return `<div class="deck-group">
-        <div class="deck-group-label" style="color:${color}">${t} <span class="deck-group-count">${total}</span></div>
+        <div class="deck-group-label" style="color:${CARD_TYPE_TEXT[t] || color}">${t} <span class="deck-group-count">${total}</span></div>
         <div class="deck-tile-row">${tiles}</div>
       </div>`;
     }).join("");
@@ -697,7 +697,7 @@ function renderOverviewSynergies(runs) {
     const records = [...byChar.get(char)].sort(([nameA, [winsA, lossesA]], [nameB, [winsB, lossesB]]) =>
       winsB + lossesB - winsA - lossesA || nameA.localeCompare(nameB));
     return `<table class="pivot overview-synergy-table">
-      <caption>${charIconHtml(char)} <span class="char-label" style="--char-color:${charColor(char)}">${escapeHtml(fmtCharName(char))}</span></caption>
+      <caption>${charIconHtml(char)} <span class="char-label" style="--char-color:${charColor(char)};--char-text:${charTextColor(char)}">${escapeHtml(fmtCharName(char))}</span></caption>
       <thead><tr><th scope="col">Synergy</th><th scope="col">W–L</th><th scope="col">Win %</th></tr></thead>
       <tbody>${records.map(([name, [wins, losses]]) => {
         const pct = Math.round(wins / (wins + losses) * 100);
