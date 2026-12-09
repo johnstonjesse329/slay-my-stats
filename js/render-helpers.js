@@ -133,7 +133,7 @@ function renderPersonalBests() {
   const shown = chars;
   // A column per character, then the total when there's more than one. The
   // header is the character's head and name; a phone keeps the head.
-  const cols = shown.map(char => ({ name: fmtCharName(char), color: charColor(char), b: bests[char], icon: charIconUrl(char) }));
+  const cols = shown.map(char => ({ name: fmtCharName(char), color: charColor(char), text: charTextColor(char), b: bests[char], icon: charIconUrl(char) }));
   if (shown.length > 1) cols.push({ name: "Total", color: "var(--text)", bar: "#c8c4dc", b: total, total: true });
 
   // A value that links to the specific run that produced it (best is
@@ -167,9 +167,9 @@ function renderPersonalBests() {
       : pct(t.wins, t.runs);
     const bars = bothKinds || t.multi.runs
       ? bar(t.solo, c) + bar(t.multi, c, " pb-bar-multi") : bar(t.solo, c);
-    return `<div class="pb-win-desktop"><div class="pb-win-line"><strong style="color:${c.color}">${rate}</strong><span>${record(t)}</span></div>
+    return `<div class="pb-win-desktop"><div class="pb-win-line"><strong style="color:${c.text || c.color}">${rate}</strong><span>${record(t)}</span></div>
       <div class="pb-win-modes"><span>Solo ${record(t.solo)}</span><span>Multi ${record(t.multi)}</span></div>${bars}</div>
-      <button type="button" class="pb-win-tap pb-pop-trigger" style="color:${c.color}" aria-haspopup="dialog" aria-expanded="false"
+      <button type="button" class="pb-win-tap pb-pop-trigger" style="color:${c.text || c.color}" aria-haspopup="dialog" aria-expanded="false"
         data-record="${record(t)}" data-solo="${record(t.solo)}" data-multi="${record(t.multi)}">
         <strong>${fmtWinPct(t.wins, t.runs)}</strong>${bars}</button>`;
   };
@@ -202,7 +202,7 @@ function renderPersonalBests() {
   document.getElementById("personal-bests-cards").innerHTML = !shown.length ? "" :
     `<table class="pb-table">
       <thead><tr><th></th>${cols.map(c =>
-        `<th${c.total ? ` class="pb-total"` : ""} style="color:${c.color};--c:${c.color}">${c.icon
+        `<th${c.total ? ` class="pb-total"` : ""} style="color:${c.text || c.color};--c:${c.color}">${c.icon
           ? `<img class="pb-char-icon" src="${c.icon}" alt="${c.name}" data-tip="${c.name}"><span class="pb-char-name char-label">${c.name}</span>`
           : c.name}</th>`).join("")}</tr></thead>
       <tbody>${rows.map(r => typeof r === "string"
@@ -325,6 +325,7 @@ function renderAscTracker() {
     standard.some(run => run.char === char && run.won && run.asc >= maxAsc)));
 
   const block = (char, color, mode) => {
+    const textColor = charTextColor(char);
     const t = aggregateAscTracker(standard.filter(run => run.char === char && mode.test(run)));
     const won = t && t.highestWin ? t.highestWin.value : -1;
     // Past A10 sits Dread: the game's top-bar gem, lit by a Dread win and carrying the
@@ -363,7 +364,7 @@ function renderAscTracker() {
     const now = `<span class="asc-current">A${t.top}:</span> ${record}`;
     return `<div class="asc-mode">
       <div class="asc-mode-label">${mode.label}</div>
-      <div class="asc-big${t.highestWin ? "" : " asc-none"}" style="color:${color}">${big}</div>
+      <div class="asc-big${t.highestWin ? "" : " asc-none"}" style="color:${textColor}">${big}</div>
       <div class="asc-sub">${t.highestWin ? `Highest ascension won · ${fmtDate(t.highestWin.ts)}` : "No wins yet"}</div>
       <div class="asc-pips">${pips}</div>
       <div class="asc-now" tabindex="0" data-tip="${topDates}">${now}</div>
@@ -427,7 +428,7 @@ function renderAscTracker() {
     const char = DATA.characters[+button.dataset.charIndex];
     const dialog = document.createElement("dialog");
     dialog.className = "asc-milestone-dialog";
-    dialog.style.setProperty("--milestone-color", charColor(char));
+    dialog.style.setProperty("--milestone-color", charTextColor(char));
     dialog.setAttribute("aria-labelledby", "asc-milestone-title");
     dialog.innerHTML = `<div class="asc-dialog-head"><h2 id="asc-milestone-title"></h2><button type="button" class="toggle-btn asc-dialog-close">Close</button></div>${milestones(char, mode)}`;
     dialog.querySelector("h2").textContent = `${fmtCharName(char)} · ${mode.label} milestones`;

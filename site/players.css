@@ -192,9 +192,9 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
 .site-link {
   font-size: var(--fs-sm); font-weight: 600; color: var(--text-dim); text-decoration: none;
   padding: 0.4rem 0.75rem; border-radius: var(--r-ctl);
-  transition: background .15s, color .15s;
+  transition: background .15s, color .15s, transform 100ms;
 }
-.site-link:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+@media (hover: hover) { .site-link:hover { background: rgba(255, 255, 255, 0.06); color: #fff; } }
 .site-link[aria-current="page"] { background: var(--raise); color: #fff; }
 .site-github { display: flex; color: var(--text-dim); margin-left: 0.5rem; }
 .site-github:hover { color: #fff; }
@@ -217,7 +217,7 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
   margin: 0; padding: 0.4rem 0.75rem; min-height: 0; flex: none; white-space: nowrap;
   transition: background .15s, color .15s;
 }
-.site-nav .page-tab:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+@media (hover: hover) { .site-nav .page-tab:hover { background: rgba(255, 255, 255, 0.06); color: #fff; } }
 .site-nav .page-tab.active { background: var(--raise); color: #fff; }
 /* Narrow: two rows. The name and the right-hand links (More, Upload runs, GitHub) on the first; the
    browse links on the second. About, Feedback and What's new fold into the More menu. */
@@ -489,11 +489,12 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
 .roster-seg-btn {
   box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 100%; padding: 0 14px;
   background: transparent; color: var(--text-dim); border: 0; font: inherit; font-size: var(--fs-md); white-space: nowrap; cursor: pointer;
-  transition: background .15s, color .15s;
+  transition: background .15s, color .15s, transform 100ms;
 }
-.roster-seg-btn:hover { background: rgba(255, 255, 255, 0.06); color: #fff; }
+@media (hover: hover) { .roster-seg-btn:hover { background: rgba(255, 255, 255, 0.06); color: #fff; } }
 .roster-seg-btn[aria-pressed="true"] { background: var(--raise); color: #fff; font-weight: 600; }
 .roster-seg-btn:focus-visible { outline-offset: -2px; }
+@media (max-width: 700px), (orientation: landscape) and (max-height: 500px) { .roster-seg { height: 46px; } }
 .roster-chars .roster-seg-btn img { width: 24px; height: 24px; display: block; object-fit: contain; }
 .roster-none { color: var(--text-dim); margin-top: 0.5rem; }
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 14px; }

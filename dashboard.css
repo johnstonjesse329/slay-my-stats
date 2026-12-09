@@ -54,6 +54,8 @@ html {
      --warn is the caution tone (the accent gold today). */
   --win:          #5cba7d;
   --loss:         #e05c5c;
+  /* Loss as TEXT: --loss is 4.5:1 on the panel and less on lighter surfaces, this is 5.4+ on all of them. */
+  --loss-text:    #e28b8b;
   --warn:         var(--gold);
   /* OP (and Dread) blue: fills and text, apart from Hype's win green. */
   --op:           #69b9d4;
@@ -114,6 +116,22 @@ h1 {
   color: var(--gold-bright);
 }
 .subtitle { color: var(--text-dim); margin-bottom: 2rem; font-size: var(--fs-md); }
+
+/* Pressed state, one rule for the whole control system (pill, tab, segment, button): the control
+   gives a little under the finger, a list row darkens. The big tiles keep their hover lift only. */
+html { -webkit-tap-highlight-color: transparent; }
+:is(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
+    .showcase-pager button, .party-tab, .party-toggle button, .page-tab, .toggle-btn, .char-btn,
+    .roster-seg-btn, .site-link, .site-more-btn, .upload-btn, .filter-summary, .asc-milestone-open):active {
+  transform: scale(.97);
+  transition: transform 100ms cubic-bezier(.23, 1, .32, 1);
+}
+:is(.detail-run-item, .seed-row, .detail-run-sort):not(.active):active { background: rgba(255, 255, 255, 0.10); transition: background 100ms; }
+@media (prefers-reduced-motion: reduce) {
+  :is(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
+      .showcase-pager button, .party-tab, .party-toggle button, .page-tab, .toggle-btn, .char-btn,
+      .roster-seg-btn, .site-link, .site-more-btn, .upload-btn, .filter-summary, .asc-milestone-open):active { transform: none; }
+}
 
 /* ---- Summary stat cards ---- */
 /* Was flex-wrap with flex:0 0 auto cards, so each card sized to its own
@@ -560,7 +578,7 @@ h1 {
 .asc-mode-label { font-size: var(--fs-sm); font-weight: 600; color: var(--text); margin-bottom: 0.2rem; }
 .asc-big { font-size: var(--fs-asc); font-weight: 700; line-height: 1; }
 .asc-mode + .asc-mode .asc-big { font-size: var(--fs-xl); }
-.asc-big .pb-stat-link { text-decoration: none; border-bottom: 0; }
+.asc-big .pb-stat-link { text-decoration: none; border-bottom: 0; display: inline-block; line-height: 1; }
 .asc-big.asc-none { color: var(--text-dim) !important; opacity: 0.6; }
 .asc-sub { font-size: var(--fs-xs); color: var(--text-dim); margin-bottom: 8px; }
 /* The page's one bold element: A1 to A10 as a staircase, won rungs in the
@@ -1067,7 +1085,11 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   transition: color .15s, border-color .15s, background .15s;
 }
 :where(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
-       .showcase-pager button, .party-tab, .party-toggle button):where(:hover, :focus-visible) { color: #fff; background: rgba(255, 255, 255, 0.06); }
+       .showcase-pager button, .party-tab, .party-toggle button):where(:focus-visible) { color: #fff; background: rgba(255, 255, 255, 0.06); }
+@media (hover: hover) {
+  :where(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
+         .showcase-pager button, .party-tab, .party-toggle button):where(:hover) { color: #fff; background: rgba(255, 255, 255, 0.06); }
+}
 :where(.pill, .chart-more, .table-more-btn, .opb-tab, .opb-pager button, .showcase-tabs button,
        .showcase-pager button, .party-tab, .party-toggle button):where([aria-selected="true"], [aria-pressed="true"]) {
   color: #fff; border-color: transparent; background: var(--raise); font-weight: 600;
@@ -1089,7 +1111,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   cursor: pointer;
   transition: color .15s, border-color .15s, background .15s;
 }
-.toggle-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+@media (hover: hover) { .toggle-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.06); } }
 .toggle-btn.active, .toggle-btn.active:hover { color: #fff; background: var(--raise); border-color: transparent; font-weight: 600; }
 
 /* "Save as default" is the one action here worth reaching for, unlike the
@@ -1107,10 +1129,10 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 }
 @keyframes toggle-btn-pop {
   0%   { transform: scale(1); }
-  40%  { transform: scale(1.12); box-shadow: 0 0 12px var(--gold-glow); }
+  40%  { transform: scale(1.04); box-shadow: 0 0 12px var(--gold-glow); }
   100% { transform: scale(1); }
 }
-.filter-bar .toggle-btn-primary.pop { animation: toggle-btn-pop 0.32s ease; }
+.filter-bar .toggle-btn-primary.pop { animation: toggle-btn-pop 200ms ease; }
 .filter-bar input[type=date] {
   box-sizing: border-box;
   height: 40px;
@@ -1151,7 +1173,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   cursor: pointer;
   transition: color .15s, background .15s;
 }
-.page-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+@media (hover: hover) { .page-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.06); } }
 .page-tab.active { color: #fff; background: var(--raise); }
 
 /* ---- Character selector buttons ---- */
@@ -1169,7 +1191,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   cursor: pointer;
   transition: color .15s, background .15s;
 }
-.char-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.06); }
+@media (hover: hover) { .char-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.06); } }
 /* Selected: raised and white like every selection; the character's colour is a 3px top edge. */
 .char-btn.active {
   color: #fff;
@@ -1182,7 +1204,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 /* A character's head, before its name wherever the name is shown. */
 /* A character's name, wherever the site shows one: one size, one weight, the character's color.
    Only a character's own pane or heading is larger. Build it with charLabelHtml (js/tooltip.js). */
-.char-label { font-size: var(--fs-sm); font-weight: 600; color: var(--char-color, inherit); white-space: nowrap; }
+.char-label { font-size: var(--fs-sm); font-weight: 600; color: var(--char-text, var(--char-color, inherit)); white-space: nowrap; }
 .char-label-lg { font-size: var(--fs-md); }
 .char-icon { width: 1.15em; height: 1.15em; vertical-align: -0.22em; margin-right: 0.3em; }
 .char-btn:disabled .char-icon { opacity: 0.45; }
@@ -1381,7 +1403,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   padding: 0 0.1rem;
   transition: color .1s;
 }
-.seeds-chip-remove:hover { color: var(--loss); }
+.seeds-chip-remove:hover { color: var(--loss-text); }
 
 .seed-row:hover { background: rgba(255,255,255,0.04); }
 
@@ -1744,7 +1766,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .rh-result { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .rh-outcome { margin-right: 8px; font-family: var(--font-head); font-size: var(--fs-out); font-weight: 700; line-height: 1.05; }
 .rh-outcome.won { color: var(--gold); }
-.rh-outcome.lost { color: var(--loss); }
+.rh-outcome.lost { color: var(--loss-text); }
 /* The entrance: a win's banner gets one 400ms sheen when it is picked, and the identity (the
    portrait and the name line) fades in over 120ms. Off for reduced motion. */
 @media (prefers-reduced-motion: no-preference) {
@@ -1784,7 +1806,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .party-tab[aria-pressed="true"] .party-name { color: #fff; }
 .party-profile-link { display: inline-flex; color: var(--text-dim); margin-left: -0.2rem; padding: 0.2rem; }
 .party-profile-link:hover, .party-profile-link:focus-visible { color: var(--gold-bright); }
-.party-note { color: var(--loss); }
+.party-note { color: var(--loss-text); }
 #detail-content.party-loading > :not(#detail-run-header) { opacity: 0.45; transition: opacity 0.2s; }
 .floor-tip .fl-swatch, .floor-legend .fl-swatch[style*="border-top"] { display: inline-block; width: 18px; }
 .range-player { margin-top: 0.6rem; }
@@ -1972,7 +1994,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   cursor: default;
   font-size: var(--fs-sm);
   user-select: none;
-  transition: border-color .12s, box-shadow .12s;
+  transition: border-color 100ms, box-shadow 100ms;
 }
 .node-card:hover { border-color: var(--gold); box-shadow: 0 0 10px var(--gold-glow); z-index: 10; }
 
@@ -2238,7 +2260,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 /* What this fight cost, in a line, then the lanes it is read against, then the key to their marks. */
 .floor-tip .ft-lost { border-left: 1px solid var(--hairline); padding-left: 12px; margin: 8px 0 2px; }
 .floor-tip .ft-lost-big { font-size: var(--fs-md); font-weight: 600; white-space: nowrap; }
-.floor-tip .ft-worse { color: var(--loss); }
+.floor-tip .ft-worse { color: var(--loss-text); }
 .floor-tip .ft-lanelabel { color: var(--text-dim); font-size: var(--fs-xs); margin-top: 8px; }
 .floor-tip .ft-lanelabel + .ft-lane { margin-top: 4px; }
 .floor-tip .ft-key { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 8px 0 4px; padding-top: 7px; border-top: 1px solid var(--hairline); color: var(--text-dim); font-size: var(--fs-xs); }
@@ -2305,7 +2327,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   text-align: center;
   white-space: nowrap;
 }
-.node-hp.damaged { color: var(--loss); }
+.node-hp.damaged { color: var(--loss-text); }
 .node-hp.healed { color: var(--win); } /* .nt-heal's green */
 
 .node-indicators {
@@ -2370,7 +2392,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 }
 .encounter-tip .encounter-art { object-position: center; }
 [data-encounter-tip] { cursor: help; }
-.nt-dmg     { color: var(--loss); font-size: var(--fs-sm); }
+.nt-dmg     { color: var(--loss-text); font-size: var(--fs-sm); }
 .nt-avg-dmg { color: color-mix(in srgb, var(--loss) 53%, transparent); font-size: var(--fs-sm); }
 .nt-heal   { color: var(--win); font-size: var(--fs-sm); }
 .nt-turns       { color: var(--text-dim); font-size: var(--fs-sm); }
@@ -2379,7 +2401,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .nt-reward-card  { color: #9ecfff; font-size: var(--fs-sm); }
 .nt-reward-relic { color: #c49fe8; font-size: var(--fs-sm); }
 .nt-skipped  { color: var(--text-dim); font-size: var(--fs-sm); }
-.nt-removed  { color: var(--loss); font-size: var(--fs-sm); }
+.nt-removed  { color: var(--loss-text); font-size: var(--fs-sm); }
 .nt-bought-tag { color: var(--win); font-size: var(--fs-sm); font-style: italic; }
 
 /* ---- Shared floating tooltip (charts + table cells) ---- */
@@ -2606,7 +2628,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .overview-synergy-table thead th { height: 36px; font-size: var(--fs-xs); color: var(--text-dim); }
 .overview-synergy-table caption .char-label { font-size: var(--fs-md); font-weight: 700; }
 .osyn-w { color: var(--win); }
-.osyn-l { color: var(--loss); }
+.osyn-l { color: var(--loss-text); }
 .overview-synergy-table .osyn-pct { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 700; color: var(--text); }
 .osyn-bar { display: inline-block; width: 2.2rem; height: 6px; margin-right: 0.4rem; border-radius: 3px; background: var(--loss); vertical-align: middle; overflow: hidden; }
 .osyn-bar i { display: block; height: 100%; background: var(--win); }
@@ -2639,7 +2661,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   line-height: 1.2;
   text-align: center;
 }
-.deck-shop-price-over { color: var(--loss); }
+.deck-shop-price-over { color: var(--loss-text); }
 /* Which relic took the discount off the prices above. */
 .deck-shop-discount {
   margin-bottom: 4px;
@@ -3620,7 +3642,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .ram-run { order: -1; display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-fig); }
 .ram-run .keep-bars { height: 18px; }
 .ram-word { font-weight: 700; }
-.ram-word.behind { color: var(--loss); }
+.ram-word.behind { color: var(--loss-text); }
 .ram-word.meeting { color: var(--gold); }
 .ram-word.ahead { color: var(--win); }
 .ram-word.op { color: var(--op-text); }
@@ -3676,6 +3698,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .act-map { cursor: zoom-in; background: var(--panel-2, #211e36); border: 1px solid var(--border, #3a3560); border-radius: 10px; flex: 0 1 auto; max-width: 100%; }
 .act-map-head, .act-map-large-head { display: flex; align-items: center; justify-content: flex-start; gap: 12px; width: 100%; padding: 10px 14px; font: inherit; font-weight: 600; color: inherit; background: none; border: 0; text-align: left; }
 .act-map-head { cursor: inherit; }
+.act-map-head small { font-size: var(--fs-xs); }
 .act-map:hover .act-map-head { color: var(--gold, #e8c46a); }
 .act-map-head .act-map-zoom { flex: none; width: 1.1em; height: 1.1em; margin-left: auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 .act-map-head small { margin-left: 0; }
@@ -4018,4 +4041,17 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
   #relics-table th:first-child, #relics-table td:first-child { width: 12rem; min-width: 12rem; }
   /* The Seeds list flows with the page here, so its column headings stick below the filter bar, not under it. */
   #seeds-table thead { top: var(--filter-bar-h, 0px); }
+}
+
+/* Phone polish: inputs at 16px (iOS zooms the page in on focus below that), and hit areas of 44px
+   built from padding and invisible boxes, so nothing looks different. */
+@media (max-width: 700px), (orientation: landscape) and (max-height: 500px) {
+  input, select, textarea { font-size: 16px !important; }
+  .seeds-input, .roster-sort, .opb-sort, #events-search { min-height: 44px; }
+  #seeds-table tr.seed-row { min-height: 44px; }
+  .event-share { height: 44px; padding-block: 17px; background-clip: content-box; margin-block: calc(0.25rem - 17px) calc(0.15rem - 17px); }
+  .keep-bars[data-tip], .osyn-link, .pb-med { position: relative; }
+  .keep-bars[data-tip]::before, .osyn-link::before, .pb-med::before { content: ""; position: absolute; inset: -14px -9px; }
+  /* A party chip whose name wraps keeps its icon at the first line. */
+  .party-toggle button, .party-tab { align-items: flex-start; padding-block: 0.4rem; text-align: left; }
 }
