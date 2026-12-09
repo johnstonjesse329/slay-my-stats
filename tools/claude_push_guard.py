@@ -51,6 +51,9 @@ def split_segments(command: str) -> list[str]:
             buf.append(c)
             if c == quote:
                 quote = ""
+        elif c == "\\" and i + 1 < len(command) and command[i + 1] in "&;|":
+            buf.append(command[i:i + 2])  # an escaped operator is an ordinary character
+            i += 1
         elif c in "'\"":
             quote = c
             buf.append(c)
@@ -235,7 +238,7 @@ def push_target(args: list[str], cwd) -> str | None:
 PY_NAME = re.compile(r"^(python(\d+(\.\d+)?)?|pythonw|py)$")
 PY_LAUNCHER_OPT = re.compile(r"^-(\d+(\.\d+)?(-\d+)?|V:\S+)$")
 PY_FLAGS_WITH_VALUE = ("-X", "-W")
-READ_ONLY_CMDS = ("grep", "rg", "cat", "head", "tail", "less", "wc", "ls", "get-content", "gc",
+READ_ONLY_CMDS = ("grep", "rg", "cat", "head", "tail", "wc", "ls", "get-content", "gc",
                   "select-string", "sls", "type", "findstr", "test-path")
 READ_ONLY_GIT = ("diff", "log", "show", "grep", "blame", "status")
 
@@ -323,13 +326,16 @@ def read_only_command(toks: list[str], seg: str) -> bool:
         return False
     name = base(toks[0])
     rest = [unquote(t) for t in toks[1:]]
-    if name == "sed":
-        return "-n" in rest and not any(re.match(r"^-[a-z]*i", a) or a == "--in-place" or a.startswith("--in-place=")
-                                        for a in rest)
+    if name == "rg":  # --pre / --pre-glob / --hostname-bin run a program
+        return not any(a.startswith(("--pre", "--hostname-bin")) for a in rest)
     if name == "git":
+        # -c can set a pager or other program; --output writes a file; -O / --open-files-in-pager runs one
+        if any(a in ("-c", "--paginate") or a.startswith(("--output", "--ext-diff", "--open-files-in-pager", "--exec-path"))
+               or re.match(r"^-[A-Za-z]*O", a) for a in rest):
+            return False
         parsed = parse_git(toks, ".")
         return bool(parsed and parsed[0] in READ_ONLY_GIT)
-    return name in READ_ONLY_CMDS
+    return name in READ_ONLY_CMDS  # sed is not here: GNU sed can run commands even with -n
 
 
 def deploy_call(toks: list[str], seg: str = "") -> bool:
