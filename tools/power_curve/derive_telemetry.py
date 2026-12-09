@@ -169,9 +169,10 @@ def _attempt(a):
     return n if type(n) is int and n >= 1 else 1
 
 
-def _mark(info, turn=None, hp=None, closed_by=None, unsure=False):
+def _mark(info, turn=None, hp=None, closed_by=None, unsure=False, unfinished=False):
     return {"attempt": info["attempt"], "turn": turn if type(turn) is int else None,
-            "hp": hp if type(hp) is int else None, "closed_by": closed_by, "unsure": unsure}
+            "hp": hp if type(hp) is int else None, "closed_by": closed_by, "unsure": unsure,
+            "unfinished": unfinished}
 
 
 def attempt_marks(events):
@@ -198,9 +199,12 @@ def attempt_marks(events):
     """
     marks, problems = {}, []
     fights = []          # per ordinal: the fight id, encounter and attempt its fight0 carries
+    finished = set()     # ordinals that logged a `fight1`
     for e in events:
         kind = e.get("k")
         a = e.get("a") if isinstance(e.get("a"), dict) else {}
+        if kind == "fight1" and fights:
+            finished.add(len(fights) - 1)
         if kind == "fight0":
             info = {"f": e.get("f"), "enc": a.get("enc", ""), "attempt": _attempt(a)}
             n, prev = info["attempt"], len(fights) - 1
@@ -229,6 +233,13 @@ def attempt_marks(events):
                 problems.append(f"restart at event {e.get('q')} has no open fight to abandon")
                 continue
             marks[target] = _mark(fights[target], a.get("turn"), a.get("hp"), id(e))
+    # A fight that was quit partway and started again by a mod that left no trace (it has a
+    # successor, no `fight1`, and nothing above marked it) is abandoned too. It is classified
+    # here, on the whole log, and never cut out of it: a cut attempt can carry the only signal
+    # (a late marker, an attempt number) that marks an earlier one.
+    for ordinal in range(len(fights) - 1):
+        if ordinal not in marks and ordinal not in finished:
+            marks[ordinal] = _mark(fights[ordinal], unfinished=True)
     return marks, problems
 
 
@@ -239,41 +250,21 @@ def eligible_fights(fights):
     return [f for f in fights if not f.get("abandoned")]
 
 
-def drop_unfinished(events):
-    """The events (sorted by `q`) without fights that were quit partway and started again by a mod
-    that left no trace of it: each runs from its `fight0` up to the next `fight0`, and goes when
-    no `fight1` came between and attempt_marks() has nothing on it. That is read off the whole
-    ordered log, so a marker that turns up late, or a retry that says it is attempt n + 1, keeps
-    the fight for attempt_marks() to withhold (and number) with the rest, instead of this cut
-    removing it first and leaving the evidence pointing at an innocent fight. This is what the
-    ingest cleaner used to cut from the stored log; the stored log now keeps them for private
-    study, and every public reader applies the same cut here, with the same boundaries."""
-    events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
-    marks, _ = attempt_marks(events)
-    starts = [i for i, e in enumerate(events) if e.get("k") == "fight0"]
-    kept, at = [], 0
-    for ordinal, (start, end) in enumerate(zip(starts, starts[1:])):
-        if ordinal not in marks and not any(e.get("k") == "fight1" for e in events[start:end]):
-            kept.extend(events[at:start])
-            at = end
-    kept.extend(events[at:])
-    return kept
-
-
 def public_events(events):
     """The log's events as anything public may read them, for a reader that works on raw events
-    instead of derive()'s fights: no unmarked unfinished attempts (drop_unfinished), no abandoned
-    attempts, no `restart` events, and the fight index of every later event lowered by the
+    instead of derive()'s fights: no abandoned attempt (marked, or quit unfinished and replayed:
+    attempt_marks() classifies them all on the whole ordered log, once, and derive() reads the
+    same marks), no `restart` events, and the fight index of every later event lowered by the
     attempts dropped before it, so the run reads as it would have without the retry."""
-    events = drop_unfinished(events)
+    events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
     marks, _ = attempt_marks(events)
     out, current, count, shift = [], None, 0, 0
     for e in events:
         if e.get("k") == "restart":
             continue
         if e.get("k") == "fight0":
-            if current is not None and current in marks:
-                shift += 1
+            if current is not None and current in marks and not marks[current]["unfinished"]:
+                shift += 1  # an unmarked legacy retry keeps the raw index Gamma gave its successors
             current = count
             count += 1
         if current is not None and current in marks:
@@ -369,10 +360,10 @@ def derive(log, moves=None):
             continue
         if kind == "restart":
             # The player quit this attempt and replayed it: it stays, but nothing that
-            # follows belongs to it. Only the marker that names this fight closes it.
+            # follows belongs to it (fight is None until the next fight0, which clears any pending
+            # hit). Only the marker that names this fight closes it.
             mark = marks.get(len(fights) - 1)
             if fight is not None and not fight["abandoned"] and mark is not None and mark["closed_by"] == id(e):
-                unreceived = None  # only the marker that closes this fight ends its pending hit
                 fight["abandoned"] = True
                 fight["left_turn"], fight["left_hp"] = mark["turn"], mark["hp"]
                 close_turn()

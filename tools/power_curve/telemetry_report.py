@@ -130,9 +130,8 @@ def load_logs(runs=None, *, keep_abandoned=False):
         try:
             key = (f.parent.name, int(f.name.split(".")[0]))
             asc = runs.get(key, {}).get("ascension") or 0
-            # the same cut every public reader makes: no unmarked unfinished attempts either
-            events = dt.drop_unfinished(log["log"]) if not keep_abandoned and isinstance(log["log"], list) else log["log"]
-            out[key] = derived = dt.derive({**log, "log": events}, deadly if asc >= DEADLY else base)
+            # derive() classifies unfinished retries with the marked ones; eligible_fights drops them
+            out[key] = derived = dt.derive(log, deadly if asc >= DEADLY else base)
             if not keep_abandoned:
                 derived["abandoned"] = [f for f in derived["fights"] if f.get("abandoned")]
                 derived["fights"] = dt.eligible_fights(derived["fights"])

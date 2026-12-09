@@ -439,6 +439,19 @@ class Deadly(unittest.TestCase):
                 public, _ = tr.load_logs({})
         self.assertEqual(len(public[("sid", 1)]["fights"]), 1)
 
+    def test_a_cut_attempt_carrying_the_only_marker_is_not_counted_either(self):
+        import test_derive_telemetry as t
+        log = (t.attempt(0, 0, finish=False) + t.attempt(100, 1, number=2, finish=False)
+               + [t.restart(150, 0, 1)] + t.attempt(200, 2, enc="ENCOUNTER.Z"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sid" / "1.json.gz"
+            path.parent.mkdir()
+            with gzip.open(path, "wt", encoding="utf-8") as fh:
+                json.dump({"v": 3, "log": log}, fh)
+            with mock.patch.object(tr, "TELEMETRY", Path(folder)):
+                public, _ = tr.load_logs({})
+        self.assertEqual([f["enc"] for f in public[("sid", 1)]["fights"]], ["ENCOUNTER.Z"])
+
 
 DEMAND = {
     "ENCOUNTER.X": {"pool": [100, 120], "tiers": every_tier({"turns": 3, "n": 9})},
