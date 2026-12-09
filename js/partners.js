@@ -426,30 +426,6 @@ function partnersAscHtml(range) {
   return parts.join(" ");
 }
 
-// ---- Heads ----------------------------------------------------------------
-
-// The character each player played most in the given runs (the owner's copy names who sat where):
-// an array per player column, null for no runs or an unknown character. A tie goes to the character
-// played most recently, then by name so the order never depends on anything else.
-function partnersHeads(matched, size) {
-  const count = size ?? (matched.length ? matched[0].players.length : 0);
-  return Array.from({ length: count }, (_, i) => {
-    const seen = new Map();
-    matched.forEach(m => {
-      const party = Array.isArray(m.owner.run.party) ? m.owner.run.party : [];
-      const seat = partnersOwnerSeats(m)[i];
-      const ch = seat !== null && seat !== undefined ? party[seat] : null;
-      if (!ch) return;
-      const e = seen.get(ch) || { ch, n: 0, ts: -Infinity };
-      e.n++;
-      e.ts = Math.max(e.ts, m.owner.run.ts ?? -Infinity);
-      seen.set(ch, e);
-    });
-    const best = [...seen.values()].sort((a, b) => b.n - a.n || b.ts - a.ts || (a.ch < b.ch ? -1 : 1))[0];
-    return best ? best.ch : null;
-  });
-}
-
 // ---- Combat outcomes -------------------------------------------------------
 
 const PARTNERS_COMBAT_TYPES = new Set(["monster", "elite", "boss"]);
@@ -573,7 +549,7 @@ function partnersBosses(matched) {
 }
 
 // Most lethal fights: each fight counted once per game. {enc, type, fought, ended, unknown, rate} with
-// rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then highest rate.
+// rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then most not known, then most fought.
 function partnersLethal(matched) {
   const rows = new Map();
   matched.forEach(m => partnersCombat(m).fights.forEach(f => {
@@ -585,7 +561,7 @@ function partnersLethal(matched) {
     rows.set(f.enc, r);
   }));
   return [...rows.values()].map(r => ({ ...r, rate: r.fought - r.unknown > 0 ? r.ended / (r.fought - r.unknown) : null }))
-    .sort((a, b) => b.ended - a.ended || (b.rate ?? -1) - (a.rate ?? -1) || b.fought - a.fought || (a.enc < b.enc ? -1 : 1));
+    .sort((a, b) => b.ended - a.ended || b.unknown - a.unknown || b.fought - a.fought || (a.enc < b.enc ? -1 : 1));
 }
 
 // ---- Loading -------------------------------------------------------------
@@ -661,9 +637,7 @@ const PARTNERS_STYLE = `
 .partners-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
 .partners-grid .roster-card { background: var(--panel-2); }
 .partners-names { display: flex; flex-direction: column; min-width: 0; }
-.partners-names .rs-name { display: inline-flex; align-items: center; gap: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
-.partners-names .char-icon, .partners-chips .char-icon { width: 1.6rem; height: 1.6rem; flex: none; }
-.partners-chips .pill { display: inline-flex; align-items: center; gap: 0.4rem; }
+.partners-names .rs-name { min-width: 0; overflow-wrap: anywhere; }
 .partners-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; }
 /* The summary figures use the Overview summary card's scale: the name at --fs-md, the figure at --fs-lg, a bar of label and value on wide screens. */
 .partners-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 1rem; margin: 0 0 1rem; }
@@ -788,8 +762,7 @@ async function renderPartnersList(box, token) {
   const singles = [...partnersLinked().values()].map(e => ({ key: e.slug, slugs: [e.slug], names: [e.name], solo: true }));
   const found = [];
   // A tile is the Players page's card (.roster-card) with its figures (.rs-tiles): runs first, then W-L.
-  // Each name has the head of the character that player played most in the group's runs (none when unknown).
-  const tile = e => `<a class="roster-card" href="#partners/${e.slugs.map(encodeURIComponent).join("+")}"><span class="partners-names">${e.names.map((n, i) => `<span class="rs-name">${e.heads?.[i] ? charIconHtml(e.heads[i]) : ""}${escapeHtml(n)}</span>`).join("")}</span>` +
+  const tile = e => `<a class="roster-card" href="#partners/${e.slugs.map(encodeURIComponent).join("+")}"><span class="partners-names">${e.names.map(n => `<span class="rs-name">${escapeHtml(n)}</span>`).join("")}</span>` +
     `<span class="rs-tiles"><span class="rs-tile"><span class="rs-big"><b>${e.runs}</b></span><span class="rs-label">${PARTNERS_TEXT.runsShort(e.runs)}</span></span>` +
     `<span class="rs-tile"><span class="rs-big">${partnersWL(e.wins, e.losses)}</span><span class="rs-label">${PARTNERS_TEXT.record_}</span></span></span></a>`;
   const section = (title, rows) => rows.length ? `<section class="chart-box grid-1"><h2>${title}</h2><div class="roster-grid partners-grid">${rows.map(tile).join("")}</div></section>` : "";
@@ -803,7 +776,7 @@ async function renderPartnersList(box, token) {
     if (token !== partnersRenderToken) return;
     // A tile counts only the games with exactly this group (what the team page opens on).
     const exact = team ? partnersExact(team.matched) : [];
-    if (exact.length) { found.push({ ...e, runs: exact.length, heads: partnersHeads(exact, e.slugs.length + 1).slice(1), ...partnersSummary(exact) }); paint(); }
+    if (exact.length) { found.push({ ...e, runs: exact.length, ...partnersSummary(exact) }); paint(); }
   }
   if (!found.length) box.innerHTML = head;
 }
@@ -898,10 +871,9 @@ async function renderPartnersTeam(box, slugs, token) {
     const fast = partnersFastest(matched);
     const elites = partnersElites(matched);
     const disagree = matched.filter(m => m.disagree || partnersCombat(m).conflict).length;
-    const heads = partnersHeads(matched, size);
     const asc = partnersAscHtml(partnersAscRange(matched.map(m => m.owner.run)));
     const unmatched = partnersUnmatched(team.links, slugs, matched, partnersExactOnly);
-    const chips = order.map((s, i) => `<a class="pill pill-sm" href="${partnersHref(s)}">${heads[i] ? charIconHtml(heads[i]) : ""}${escapeHtml(nameOf.get(s))}</a>`).join("");
+    const chips = order.map(s => `<a class="pill pill-sm" href="${partnersHref(s)}">${escapeHtml(nameOf.get(s))}</a>`).join("");
     const figure = (big, label) => `<div class="card"><div class="label">${label}</div><div class="value">${big}</div></div>`;
     const figures = [figure(sum.runs, PARTNERS_TEXT.runsLabel(sum.runs)), figure(partnersWL(sum.wins, sum.losses), PARTNERS_TEXT.record_),
       figure(`${sum.runs ? Math.round(sum.wins / sum.runs * 100) : 0}%`, PARTNERS_TEXT.wonLabel)];
@@ -962,7 +934,7 @@ async function renderPartnersTeam(box, slugs, token) {
     const lethalBody = lethalShown.map(r => {
       const pct = r.rate === null ? null : Math.round(r.rate * 100);
       return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: r.type }))}</th><td>${r.fought}</td><td>${r.ended}</td><td>${r.unknown}</td>` +
-        `<td class="osyn-pct">${pct === null ? "-" : `<span class="osyn-bar" role="img" aria-label="${pct}%"><i style="width:${pct}%"></i></span>${pct}%`}</td></tr>`;
+        `<td>${pct === null ? "-" : `${pct}%`}</td></tr>`;
     }).join("");
     const lethalMore = lethal.length > PARTNERS_TOP_FIGHTS
       ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-fights>${partnersAllFights ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAllFights(lethal.length)}</button></div>` : "";
