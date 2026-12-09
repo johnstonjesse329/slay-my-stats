@@ -82,6 +82,11 @@ tooltips, the floor box and the other floating boxes) hovers the build's pop-ups
 before uploading (tools/check_popups.py, two window sizes, about a minute) and stops on one that is
 cut off, scrolls with room to spare or covers what it describes. `DEPLOY_SKIP_POPUPS=1` skips it.
 
+A gamma deploy that changes a Partners file (PARTNERS_FILES) runs the Partners checks the same way, about
+20 s: tools/check_partners_sections.py (every panel on a 2-, 3- and 4-player team page, every control does
+something) and tools/check_table_clip.py (no clipped table cell, no sideways page scroll, phone and desktop).
+`DEPLOY_SKIP_PARTNERS=1` skips them.
+
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
@@ -936,13 +941,18 @@ POPUP_FILES = ("dashboard.css", "js/popup-place.js", "js/tooltip.js", "js/item-t
 POPUP_SIZES = "1600x790,1920x1080"
 
 
-def popup_files_changed(commit: str | None) -> list[str] | None:
-    """The pop-up files that differ between the commit gamma last passed and this one; None when that can't be told."""
+# The files the Partners page checks (tools/check_partners_sections.py, tools/check_table_clip.py) cover.
+PARTNERS_FILES = ("js/partners.js", "dashboard.css", "js/card-face.js", "js/page-nav.js",
+                  "tools/check_partners_sections.py", "tools/check_table_clip.py", "tools/partners_pages.py")
+
+
+def popup_files_changed(commit: str | None, files: tuple[str, ...] = POPUP_FILES) -> list[str] | None:
+    """The `files` that differ between the commit gamma last passed and this one; None when that can't be told."""
     f = _gamma_ok_file()
     ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
     if not commit or not ok:
         return None
-    diff = subprocess.run(["git", "diff", "--name-only", ok, commit, "--", *POPUP_FILES], cwd=_HERE,
+    diff = subprocess.run(["git", "diff", "--name-only", ok, commit, "--", *files], cwd=_HERE,
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
 
@@ -984,6 +994,49 @@ def check_popups(stage: str, commit: str | None, st: Step | None = None) -> None
     if result.returncode:
         st.warn("could not run")
         print("Note: the pop-up check could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+
+
+def check_partners(stage: str, commit: str | None, st: Step | None = None) -> None:
+    """
+    Gamma only, after the build and gated like check_popups: when this deploy changes a Partners file, open a
+    2-, 3- and 4-player team page of the build in a local browser. Stops on a missing panel, a control that
+    changes nothing, a clipped table cell or a page that scrolls sideways. A check that can't run is noted and
+    doesn't stop the deploy. DEPLOY_SKIP_PARTNERS=1 skips it.
+    """
+    st = st or Step({})
+    if stage != "gamma":
+        st.skip("gamma only")
+        return
+    if os.environ.get("DEPLOY_SKIP_PARTNERS") == "1":
+        print("Check: skipping the Partners checks (DEPLOY_SKIP_PARTNERS=1).")
+        st.skip("DEPLOY_SKIP_PARTNERS=1")
+        return
+    changed = popup_files_changed(commit, PARTNERS_FILES)
+    if changed == []:
+        print("Check: no Partners files changed since gamma's last pass, skipping the Partners checks.")
+        st.skip("no Partners file changed")
+        return
+    users = LOCAL / "local_data" / "users"
+    if not (users / "_index.json.gz").exists():
+        print(f"Check: no local profiles in {users}, skipping the Partners checks.")
+        st.skip("no local profiles")
+        return
+    print("Check: Partners pages in a local browser (" + (", ".join(changed) if changed else "changed files unknown") + ")...", flush=True)
+    failed = False
+    for script in ("check_partners_sections.py", "check_table_clip.py"):
+        result = subprocess.run([sys.executable, str(SRC / "tools" / script)],
+                                cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+        lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", "check_"))]
+        print(chr(10).join(lines[-40:]), flush=True)
+        if result.returncode == 1:
+            failed = True
+        elif result.returncode:
+            st.warn("could not run")
+            print(f"Note: {script} could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+    if failed:
+        raise DeployError("a Partners page lacks a panel, has a control that does nothing, or clips a table (lines above). "
+                          "Fix it, or DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
 
 
 def _feedback_ok_file() -> Path:
@@ -1051,6 +1104,8 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
         run([sys.executable, str(SRC / "build_site.py")])
     with TIMINGS.step("popup check") as st:
         check_popups(stage, commit, st)
+    with TIMINGS.step("partners check") as st:
+        check_partners(stage, commit, st)
     s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:
