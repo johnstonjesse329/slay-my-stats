@@ -2151,7 +2151,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <p id="overview-history-summary"></p>
 <div class="cards" id="summary-cards"></div>
 <div class="grid-1">
-  <div class="chart-box">
+  <div class="chart-box" id="asc-tracker-box">
     <div class="asc-head">
       <div>
         <h2>Ascension tracker</h2>
