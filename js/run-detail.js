@@ -1851,6 +1851,28 @@ document.addEventListener("focusin", e => {
   const nodeCard = e.target.closest?.(".node-card");
   if (nodeCard) fitNodeTooltipOf(nodeCard);
 });
+// A node's box is hoverable (it holds cards) and sits over the neighbouring nodes, so the pointer sliding
+// along the row stayed inside it and never reached the next node. By geometry (the box covers those nodes,
+// so elementFromPoint can't tell): a pointer inside the open box and inside another node's own rect
+// closes this box and lets that node open its own. Unless the pointer had already entered the box
+// somewhere no node lies (heading for its cards): then the box is kept until it leaves it.
+const NT_ROW_SLACK = 12;   // px around a node that still counts as its row (covers the gaps between nodes)
+let _ntCommitted = null;
+document.addEventListener("pointermove", e => {
+  if (e.pointerType === "touch") return;
+  const inRect = r => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  const nodes = [...document.querySelectorAll(".node-card")].filter(n => n.getClientRects().length);
+  const open = document.querySelector(".node-card:hover");
+  for (const n of document.querySelectorAll(".node-card.nt-yield")) {
+    if (!open || inRect(n.getBoundingClientRect())) n.classList.remove("nt-yield");
+  }
+  const tip = open?.querySelector(".node-tooltip");
+  if (!tip || !tip.getClientRects().length || !inRect(tip.getBoundingClientRect())) { _ntCommitted = null; return; }
+  const near = r => inRect({ left: r.left - NT_ROW_SLACK, right: r.right + NT_ROW_SLACK, top: r.top - NT_ROW_SLACK, bottom: r.bottom + NT_ROW_SLACK });
+  // Over the box with no node near (the gaps between nodes count as the row): it is heading for the box.
+  if (!nodes.some(n => near(n.getBoundingClientRect()))) { _ntCommitted = open; return; }
+  if (_ntCommitted !== open && nodes.some(n => n !== open && inRect(n.getBoundingClientRect()))) open.classList.add("nt-yield");
+}, { capture: true, passive: true });
 // Anchored tooltips are placed from where the node sat; scrolling moves it.
 window.addEventListener("scroll", () => { _fittedNode = null; }, { passive: true });
 // The text-only ones are fixed to the window too: after a scroll (of the page or of a map that scrolls
@@ -3123,6 +3145,7 @@ function floorBands(bands) {
 let floorTip = null;
 let floorTipTimer = 0;
 let floorTipOver = false;
+let floorTipSide = null;   // the side the open box took (below, above, clear-left ...), kept while the hover lasts
 let floorTipTouch = false;
 const floorTipPointer = { x: 0, y: 0 };
 // Where the pointer was when the box opened, and which side of it the box is on.
@@ -3168,6 +3191,7 @@ function floorTipApproached() {
 function closeFloorTip() {
   clearTimeout(floorTipTimer);
   floorTipOver = false;
+  floorTipSide = null;
   if (!floorTip) return;
   floorTip.style.display = "none";
   unwatchPopup(floorTip);
@@ -3234,6 +3258,7 @@ function showFloorTip(context, html) {
   // Placed once per floor, not on every pointer move, so the box doesn't slide away from a
   // pointer that is heading for it.
   if (floorTip.style.display === "block" && floorTip.dataset.key === key) return;
+  const keepSide = floorTip.style.display === "block" ? floorTipSide : null;
   floorTip.innerHTML = html(t.dataPoints[0].dataIndex);
   floorTip.dataset.key = key;
   floorTip.style.display = "block";
@@ -3285,11 +3310,17 @@ function showFloorTip(context, html) {
   const avoid = [plot];
   if (legendRow?.matches(".floor-legend")) avoid.push(legendRow.getBoundingClientRect());
   const leftFirst = px < r.left + r.width / 2;
-  const sides = ["below", "above", ...(leftFirst ? ["clear-left", "clear-right"] : ["clear-right", "clear-left"]), "right", "left"];
+  const defaultSides = ["below", "above", ...(leftFirst ? ["clear-left", "clear-right"] : ["clear-right", "clear-left"]), "right", "left"];
+  // The side the box took at the first floor of this hover is tried first on every floor after it, so
+  // scrubbing doesn't hop it between places; another side only when this one would clip.
+  const sides = keepSide ? [keepSide, ...defaultSides.filter(s => s !== keepSide)] : defaultSides;
+  // clear-* stays inside the chart's own panel, never over the run list beside it.
+  const panel = context.chart.canvas.closest(".chart-box")?.getBoundingClientRect() || r;
   const placeBox = first => {
     const res = placePopup(floorTip, { left: px - 3, right: px + 3, top: plot.top, bottom: plot.bottom }, {
       center: { y: py },
-      sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: r, scrollable: true });
+      sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: panel, within: panel, scrollable: true });
+    floorTipSide = res.side;
     floorTip.classList.toggle("above", res.side === "above");
     floorTip.classList.toggle("beside-r", res.side === "right");
     floorTip.classList.toggle("beside-l", res.side === "left");
