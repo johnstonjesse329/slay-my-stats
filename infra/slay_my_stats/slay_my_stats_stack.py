@@ -192,31 +192,38 @@ def _cache_entry_ok(entry: Path, key: str) -> bool:
 
 
 @contextlib.contextmanager
-def _key_lock(lock: Path, timeout: float = 1200.0, stale: float = 1800.0):
-    """An exclusive lock file (O_CREAT|O_EXCL) held across verify, evict, build, publish and copy for
-    one cache key. A lock older than `stale` seconds is taken to be a dead holder's and removed."""
+def _key_lock(lock: Path, timeout: float = 1200.0):
+    """An exclusive OS lock on <key>.lock, held across verify, evict, build, publish and copy for one
+    cache key. The kernel drops it when the holder dies, so there is no stale-lock handling; the file
+    itself is created once and never deleted."""
     import os
     import time
-    deadline = time.monotonic() + timeout
-    while True:
-        try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.close(fd)
-            break
-        except FileExistsError:
-            try:
-                if time.time() - lock.stat().st_mtime > stale:
-                    lock.unlink(missing_ok=True)
-                    continue
-            except OSError:
-                pass
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"pick layer cache lock {lock.name} not released in {timeout:.0f}s")
-            time.sleep(0.5)
+    fd = os.open(lock, os.O_CREAT | os.O_RDWR)
     try:
-        yield
+        if os.name == "nt":
+            import msvcrt
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError(f"pick layer cache lock {lock.name} not released in {timeout:.0f}s")
+                    time.sleep(0.5)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
-        lock.unlink(missing_ok=True)
+        os.close(fd)
 
 
 def _install_pick_layer(output_dir: Path) -> None:

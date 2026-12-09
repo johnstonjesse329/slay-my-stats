@@ -45,7 +45,7 @@ class PickLayerCacheTest(unittest.TestCase):
         self.assertFalse((self.out / "python" / "sklearn" / "tests").exists())
         entry = self.cache / stack.pick_layer_key()
         self.assertTrue((entry / "MANIFEST.json").exists())
-        self.assertEqual([p.name for p in self.cache.iterdir()], [entry.name])  # no temp dir left
+        self.assertEqual([p.name for p in self.cache.iterdir() if p.suffix != ".lock"], [entry.name])  # no temp dir left
 
     def test_hit_copies_without_pip(self):
         self.build()
@@ -114,7 +114,7 @@ class PickLayerCacheTest(unittest.TestCase):
                 stack.build_pick_layer(str(out2))
         self.assertTrue((out2 / "python" / "winner.txt").exists())
         self.assertFalse((out2 / "python" / "sklearn").exists())
-        self.assertEqual([p.name for p in self.cache.iterdir()], [entry.name])  # our temp dir is gone
+        self.assertEqual([p.name for p in self.cache.iterdir() if p.suffix != ".lock"], [entry.name])  # our temp dir is gone
 
     def test_nested_manifest_file_is_part_of_the_digest(self):
         self.build()
@@ -141,26 +141,40 @@ class PickLayerCacheTest(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertTrue(stack._cache_entry_ok(entry, stack.pick_layer_key()))
 
-    def test_lock_serializes_and_is_released(self):
+    def test_lock_file_is_kept(self):
         lock = self.cache / f"{stack.pick_layer_key()}.lock"
-        self.cache.mkdir()
-        with stack._key_lock(lock):
-            self.assertTrue(lock.exists())
-            with self.assertRaises(TimeoutError):
-                with stack._key_lock(lock, timeout=0.6):
-                    pass
-        self.assertFalse(lock.exists())
         self.build()
-        self.assertFalse(lock.exists())
+        self.assertTrue(lock.exists())  # created once, never deleted
 
-    def test_stale_lock_is_taken_over(self):
+    def test_second_process_blocks_until_first_releases(self):
+        import subprocess
+        import textwrap
+        import time
         lock = self.cache / f"{stack.pick_layer_key()}.lock"
         self.cache.mkdir()
-        lock.write_text("")
-        old = lock.stat().st_mtime - 4000
-        os.utime(lock, (old, old))
-        run = self.build()
-        self.assertEqual(run.call_count, 1)
+        marker = self.root / "got-lock"
+        code = textwrap.dedent("""
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
+            import test_benchmark
+            from slay_my_stats import slay_my_stats_stack as stack
+            with stack._key_lock(Path(sys.argv[3])):
+                Path(sys.argv[4]).write_text("x")
+        """)
+        with stack._key_lock(lock):
+            proc = subprocess.Popen([sys.executable, "-c", code, str(HERE), str(HERE / "tests"),
+                                     str(lock), str(marker)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(3)
+            self.assertIsNone(proc.poll())  # still waiting
+            self.assertFalse(marker.exists())
+        try:
+            self.assertEqual(proc.wait(timeout=60), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertTrue(marker.exists())
 
 
 if __name__ == "__main__":
