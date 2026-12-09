@@ -542,6 +542,18 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         self.assertEqual([r["floor"] for r in rows], [2])
         self.assertEqual(rows, measured.measured(clean, tl))
 
+    def test_a_9999_hp_enemy_and_a_bad_snapshot_in_an_unfinished_attempt_leave_the_next_fights_row_alone(self):
+        t = _events()
+        quit_early = t.moved(t.killing_fight(enemies=(("E0", 9999, 9999),))[:-2], 0, 0)
+        bad = {**t.ev(8, "snap", why="turn0", round=1, creatures=[5, None], you=[]), "q": 8}
+        quit_early.insert(8, bad)
+        later = t.moved(t.killing_fight(), 100, 1)
+        tl = self.timeline("ENCOUNTER.X")
+        rows = measured.measured(self.log(quit_early, later), tl)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows, measured.measured(self.log(later), tl))
+        self.assertEqual(rows[0]["removed"], 10)
+
     def test_the_same_encounter_on_two_floors_with_a_restart_on_the_second(self):
         t = _events()
         full = self.log(t.attempt(0, 0, hp1=70), t.attempt(100, 1, finish=False), [t.restart(200, 1, 1)],
@@ -698,7 +710,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (1, "48ed38e6f914bb291c85582421b9ce5bb8d40b5a23a781f285029f2e7911b2ed")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (1, "bdc67dd1f3a0c12eac1ad039645e13c4668b1e71c0b73b27ee962cfd8e77dddd")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

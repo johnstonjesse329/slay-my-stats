@@ -1264,5 +1264,50 @@ class Restarts(unittest.TestCase):
         self.assertEqual(late.get("overkill"), alone.get("overkill"))
 
 
+def moved(events, q0, f):
+    """The same events, renumbered to start at q0 on fight index f."""
+    base = events[0]["q"]
+    return [{**e, "q": q0 + e["q"] - base, "f": f, "a": dict(e["a"])} for e in events]
+
+
+class PublicLogProjection(unittest.TestCase):
+    """Public numbers derive from public_log(): an abandoned attempt is never read, because
+    derive() carries state across fights (pets, debuffs, snapshots). Each case compares the log
+    with the attempt in it to the same log with the attempt removed by hand."""
+
+    def same_as_removed(self, with_attempt, by_hand):
+        got = dt.derive(dt.public_log({"v": 3, "log": with_attempt}), {})
+        want = dt.derive({"v": 3, "log": by_hand}, {})
+        self.assertEqual(got["fights"], want["fights"])
+        self.assertEqual(dt.check(got), dt.check(want))
+        return got
+
+    def test_a_9999_hp_enemy_in_an_unfinished_attempt_does_not_make_the_next_E0_a_pet(self):
+        quit_early = moved(killing_fight(enemies=(("E0", 9999, 9999),))[:-2], 0, 0)  # no fight1
+        later = moved(killing_fight(enemies=(("E0", 10, 10),)), 100, 1)
+        got = self.same_as_removed(quit_early + later, moved(later, 100, 1))  # an unmarked attempt leaves the raw index, as Gamma did
+        self.assertEqual((got["fights"][0]["pool"], got["fights"][0]["dmg"]), (10, 10))
+        raw = dt.derive({"v": 3, "log": quit_early + later}, {})["fights"][1]  # what the leak did
+        self.assertEqual((raw["pool"], raw["dmg"]), (0, 0))
+
+    def test_a_malformed_snapshot_in_an_unfinished_attempt_changes_nothing_and_never_raises(self):
+        bad = {**ev(8, "snap", why="turn0", round=1, creatures=[5, None], you=[]), "q": 8}
+        quit_early = moved(killing_fight()[:-2], 0, 0)
+        quit_early.insert(8, bad)
+        later = moved(killing_fight(), 100, 1)
+        self.same_as_removed(quit_early + later, moved(later, 100, 1))  # an unmarked attempt leaves the raw index, as Gamma did
+
+    def test_a_vulnerable_debuff_in_an_abandoned_restart_marked_attempt_does_not_change_the_replay(self):
+        poisoned = attempt(0, 0, finish=False) + [
+            {**ev(14, "pow", c="E0", p="POWER.VULNERABLE_POWER", n=2, d=2), "q": 14}]
+        log = poisoned + [restart(50, 0, 1)] + attempt(51, 1, number=2)
+        got = self.same_as_removed(log, attempt(51, 0))
+        self.assertEqual(got["fights"][0]["turns"][0]["vuln_dmg"], 0)
+
+    def test_a_log_with_no_attempt_to_remove_is_derived_as_it_is(self):
+        log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y")
+        self.same_as_removed(log, log)
+
+
 if __name__ == "__main__":
     unittest.main()

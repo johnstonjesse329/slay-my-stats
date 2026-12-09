@@ -423,8 +423,11 @@ class Deadly(unittest.TestCase):
             with mock.patch.object(tr, "TELEMETRY", Path(folder)):
                 public, _ = tr.load_logs({})
                 private, _ = tr.load_logs({}, keep_abandoned=True)
-        self.assertEqual([f["attempt"] for f in public[("sid", 1)]["fights"]], [2])
-        self.assertEqual([f["attempt"] for f in public[("sid", 1)]["abandoned"]], [1])
+        # the public load derives the projected log: the abandoned attempt is never read (so none
+        # is set aside), and the replay reads as the run's first and only try
+        self.assertEqual([f["attempt"] for f in public[("sid", 1)]["fights"]], [1])
+        self.assertEqual(public[("sid", 1)]["abandoned"], [])
+        self.assertEqual([f["attempt"] for f in private[("sid", 1)]["fights"]], [1, 2])
         self.assertEqual([f["abandoned"] for f in private[("sid", 1)]["fights"]], [True, False])
 
     def test_an_unmarked_unfinished_attempt_is_not_eligible_in_the_loader_either(self):

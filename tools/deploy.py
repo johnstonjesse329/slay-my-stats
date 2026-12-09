@@ -723,6 +723,10 @@ def rebuild_held_runs(stage: str) -> None:
     carried = (BotoCoreError, ClientError, DeployError, OSError, ValueError)
     bucket = DATA_BUCKETS[stage]
     python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
+    # Whether the log-reading (privacy) backfill is pending: None until the marker says so. A stage
+    # is only certified when this function can prove a pending backfill completed.
+    backfill_pending = None
+    backfill_done = False
     try:
         with TIMINGS.step("rebuild gate", warn_on=carried) as gate:
             inputs = profile_rebuild_inputs()
@@ -743,6 +747,7 @@ def rebuild_held_runs(stage: str) -> None:
                       "derivation": "log reading", "known_ids_sha256": "known IDs"}
             changed_keys = [key for key in inputs if not isinstance(previous, dict) or previous.get(key) != inputs[key]]
             changed = ", ".join(labels[key] for key in changed_keys)
+            backfill_pending = "derivation" in changed_keys
             gate.note("rebuild needed: " + changed if previous != inputs else "inputs match the last rebuild")
         if previous == inputs:
             print(f"Runs: {stage} parser version, log reading and known IDs match the last successful rebuild. Skipping.")
@@ -772,6 +777,10 @@ def rebuild_held_runs(stage: str) -> None:
             except carried as exc:
                 raise BackfillFailed(f"{stage} log-reading backfill did not complete ({exc}); "
                                   "the deploy is not certified. Fix it and deploy again.") from exc
+            backfill_done = True
+        if backfill_pending and not backfill_done:  # guard: a pending backfill that never ran
+            raise BackfillFailed(f"{stage} log-reading backfill was required but did not run; "
+                                 "the deploy is not certified. Fix it and deploy again.")
         with TIMINGS.step("rebuild_stats", warn_on=carried):
             run([str(python), str(SRC / "tools" / "rebuild_stats.py"), "--bucket", bucket], stream=True)
         condition = {"IfMatch": marker["ETag"]} if marker else {"IfNoneMatch": "*"}
@@ -780,6 +789,11 @@ def rebuild_held_runs(stage: str) -> None:
     except BackfillFailed:
         raise
     except carried as exc:
+        if backfill_pending is not False and not backfill_done:
+            # Could not read the marker, or the raw reparse failed ahead of the log pass: the
+            # backfill is pending or unknowable, so nothing is certified.
+            raise BackfillFailed(f"{stage} log-reading backfill could not be shown to complete ({exc}); "
+                                 "the deploy is not certified. Fix it and deploy again.") from exc
         print(f"Warning: {stage} profile rebuild did not complete ({exc}). The next deploy will retry.",
               file=sys.stderr)
 

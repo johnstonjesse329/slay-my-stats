@@ -130,11 +130,14 @@ def load_logs(runs=None, *, keep_abandoned=False):
         try:
             key = (f.parent.name, int(f.name.split(".")[0]))
             asc = runs.get(key, {}).get("ascension") or 0
-            # derive() classifies unfinished retries with the marked ones; eligible_fights drops them
-            out[key] = derived = dt.derive(log, deadly if asc >= DEADLY else base)
-            if not keep_abandoned:
-                derived["abandoned"] = [f for f in derived["fights"] if f.get("abandoned")]
-                derived["fights"] = dt.eligible_fights(derived["fights"])
+            moves = deadly if asc >= DEADLY else base
+            if keep_abandoned:
+                out[key] = dt.derive(log, moves)  # private study: the raw log, every attempt kept
+            else:
+                # public numbers derive from the projected log: no abandoned attempt is ever read
+                out[key] = derived = dt.derive(dt.public_log(log), moves)
+                derived["abandoned"] = []
+                derived["fights"] = dt.eligible_fights(derived["fights"])  # guard: the projection leaves them all
         except (ValueError, TypeError, KeyError):
             continue
     return out, older

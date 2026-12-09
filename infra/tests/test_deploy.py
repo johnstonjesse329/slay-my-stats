@@ -327,6 +327,50 @@ class ProfileRebuildGuard(unittest.TestCase):
             self.assertEqual(deploy.main(), 1)
         stamped.assert_not_called()
 
+    def main_with_rebuild(self):
+        """deploy.main() with everything but the rebuild mocked: (exit code, the Gamma OK stamp)."""
+        stamped = mock.Mock()
+        patches = [mock.patch.object(deploy, name) for name in (
+            "check_site_pages", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(deploy, "record_gamma_ok", stamped),                 mock.patch.object(deploy, "use_stage", return_value="gamma"),                 mock.patch.object(deploy, "use_ref", return_value="a" * 40),                 mock.patch.object(deploy, "deploy_lock"),                 mock.patch.object(sys, "argv", ["deploy.py"]):
+            return deploy.main(), stamped
+
+    def test_an_unreadable_marker_fails_the_deploy_and_stamps_nothing(self):
+        self.s3.get_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+        code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 1)
+        stamped.assert_not_called()
+        self.s3.put_object.assert_not_called()
+
+    def test_a_failed_raw_reparse_with_a_log_pass_pending_fails_the_deploy_and_stamps_nothing(self):
+        self.marker({**self.inputs, "derivation": 2, "parser_version": 6})
+        deploy.run.side_effect = deploy.DeployError("strict reparse failed")
+        code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 1)
+        self.assertEqual(deploy.run.call_count, 1)  # the log pass never started
+        stamped.assert_not_called()
+        self.s3.put_object.assert_not_called()
+
+    def test_a_failed_raw_reparse_with_no_log_pass_pending_still_only_warns(self):
+        self.marker({**self.inputs, "parser_version": 6})
+        deploy.run.side_effect = deploy.DeployError("strict reparse failed")
+        code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 0)
+        self.s3.put_object.assert_not_called()
+
+    def test_a_backfill_that_was_required_but_could_not_be_worked_out_fails_the_deploy(self):
+        # the inputs cannot be read, so whether the log pass is owed is unknown: not certified
+        with mock.patch.object(deploy, "profile_rebuild_inputs", side_effect=deploy.DeployError("no PARSER_VERSION")):
+            code, stamped = self.main_with_rebuild()
+        self.assertEqual(code, 1)
+        deploy.run.assert_not_called()
+        stamped.assert_not_called()
+        self.s3.put_object.assert_not_called()
+
     def test_missing_marker_initializes_after_success(self):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         deploy.rebuild_held_runs("gamma")

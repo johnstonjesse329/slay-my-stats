@@ -459,16 +459,18 @@ def measured(log, timeline, *, run=None) -> list[dict]:
     # The log as public readers see it: attempts the player quit and replayed are for private
     # study. They are derived (so the fights line up) but never read for a number, and what the
     # log can say (support, energy gain) is decided from the events that may be public only.
-    events = log["log"]
-    derived = dt.derive(log, {})  # the move table only feeds what an enemy was about to do
-    public = dt.public_events(events)
+    # derive() reads the projected log only: an attempt left in its input could change a later
+    # fight (pets, debuffs, snapshots), so none is ever derived and filtered after.
+    projected = dt.public_log(log)
+    public = events = projected["log"]
+    derived = dt.derive(projected, {})  # the move table only feeds what an enemy was about to do
     support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:
         # `action0` and `energy+` shipped together. It also distinguishes a
         # measured zero from an older log with no Energy gain events.
         energy_recorded = any(e.get("k") in ("action0", "energy+") for e in public)
         for fight, fight_events in zip(derived["fights"], party_fights(events)):
-            if fight["abandoned"]:
+            if fight["abandoned"]:  # guard: the projection leaves none
                 continue
             if support_recorded:
                 fight["partyNumbers"] = party_numbers(fight_events, costs)
