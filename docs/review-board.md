@@ -208,3 +208,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 - 2026-12-09, Requester, restart-private round 2 at 2812873: all 11 findings fixed, none declined (Sol 1-7, Opus 8-11; the Opus nits are inside them). infra 689 OK (4 skipped), power_curve 304 OK, run_db and deploy 23 OK, check_docs 0 problems; no-restart logs identical to e6924a0 across 928 local logs. No real deploy or backfill run. See [restart-private-r2-fixes.md](review/restart-private-r2-fixes.md). Sign-offs still open.
 
 - 2026-12-09, Requester, restart-private round 3: Sol 1-5 fixed, none declined (marker matching over the whole log, pending-hit reset, loader eligibility, conditional private telemetry write, derivation-only backfill that fails loudly). See [restart-private-r3-fixes.md](review/restart-private-r3-fixes.md). Sign-offs still open.
+
+- 2026-12-09, Codex Sol, restart-private round 3 at 157b85a: don't sign off. Critical: abandoned attempt leaks via a late marker in a cut attempt (#1); telemetry 503 after month write leaves the summary short on retry (#4). High: deploy reports success after a failed backfill (#5); reparse can overwrite a concurrent upload (#6, pre-existing, to followups). Medium #7, Low #8. See restart-private-r3-sol.md.
+- 2026-12-09, Opus reviewer, round 3 at 157b85a: sign off; 9/12 guards bite, 2 Medium test gaps. See restart-private-r3-opus.md.
+- 2026-12-09, Owner: "Ok" to one bounded extra round for Sol #1, #4, #5 plus Opus's two Medium test gaps; #6, #7 to docs/followups.md.
