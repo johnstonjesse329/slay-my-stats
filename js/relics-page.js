@@ -220,8 +220,7 @@ function bindRelicTips(root, selector, idOf, picOnly = false) {
     const target = (picOnly && el.querySelector(".fav-pic")) || el;
     target.addEventListener("mouseenter", show);
     target.addEventListener("mouseleave", hideFloatingHtmlTooltip);
-    el.addEventListener("focus", show);
-    el.addEventListener("blur", hideFloatingHtmlTooltip);
+    bindFocusTip(el, show);
   });
 }
 

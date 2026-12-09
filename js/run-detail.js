@@ -925,10 +925,10 @@ function showRunCopy(run, owner, note = "", players = null) {
   document.querySelectorAll("#detail-run-header .run-boon-wrap").forEach(wrap => {
     const tipEl = wrap.querySelector(".relic-tooltip-wrap");
     if (!tipEl) return;
-    // A new tap or focus may reopen just this tooltip after scroll or Escape.
+    // Keyboard focus may reopen just this tooltip after scroll or Escape (a tap does the same through
+    // .tip-open, js/tooltip.js); a mouse click does not, the pointer being over it is what opens it.
     // Other hover tooltips stay suppressed until the mouse moves.
-    const reveal = () => wrap.classList.add("boon-reopened");
-    wrap.addEventListener("pointerdown", reveal);
+    const reveal = e => { if (keyboardFocus(e.target)) wrap.classList.add("boon-reopened"); };
     wrap.addEventListener("focusin", reveal);
     wrap.addEventListener("focusout", () => wrap.classList.remove("boon-reopened"));
   });
@@ -3595,7 +3595,8 @@ function makeRangePanel() {
   const closeTip = e => { if (e.target.closest?.("[data-range-tip]") && e.pointerType !== "touch") hideFloatingHtmlTooltip(); };
   panel.addEventListener("pointerover", openTip);
   panel.addEventListener("pointerout", closeTip);
-  panel.addEventListener("focusin", openTip);
+  panel.addEventListener("focusin", e => { if (keyboardFocus(e.target)) openTip(e); });
+  panel.addEventListener("pointerdown", e => { if (e.pointerType !== "mouse") openTip(e); });
   panel.addEventListener("focusout", closeTip);
   return panel;
 }
