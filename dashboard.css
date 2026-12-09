@@ -634,9 +634,14 @@ html { -webkit-tap-highlight-color: transparent; }
 .asc-readings-pool { color: var(--text-dim); }
 .asc-readings-pool .asc-readings-bar { height: 0.8rem; opacity: 0.8; }
 .asc-readings-who { overflow-wrap: anywhere; }
-.asc-readings-bar { display: flex; height: 15px; overflow: hidden; border-radius: 6px; background: var(--inset); }
+.asc-readings-bar { display: flex; gap: 2px; height: 15px; overflow: hidden; border-radius: 6px; background: var(--inset); }
 /* The bars' rating colours a quarter less saturated than the legend's glyphs, so a full-width bar is not a block of colour. */
-.asc-readings-bar > span { min-width: 2px; filter: saturate(0.75); }
+.asc-readings-bar > span { min-width: 2px; filter: saturate(0.75); display: flex; align-items: center; justify-content: center; container-type: inline-size; }
+/* The rating's own bar glyph inside a segment wide enough to hold it (about 26px of bars plus a margin), drawn dark like the glyphs in a meter zone. */
+.asc-readings-bar .keep-bars { height: calc(100% - 4px); filter: none; flex: none; }
+.asc-readings-bar .keep-bars i { background: rgba(0, 0, 0, 0.22); }
+.asc-readings-bar .keep-bars i.lit { background: var(--bg-deep); }
+@container (max-width: 33px) { .asc-readings-bar .keep-bars { display: none; } }
 .asc-reading-bar-rough { background: #c45d68; } .asc-reading-bar-mid { background: #c79c4b; }
 .asc-reading-bar-hype { background: var(--win); } .asc-reading-bar-op { background: var(--op); }
 .asc-reading-bar-unrated { background: #747382; }
@@ -2093,7 +2098,7 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
   grid-template-columns: auto 1fr;
   gap: 0.4rem 0.9rem;
   align-items: center;
-  margin-top: 0.75rem;
+  margin-bottom: 0.75rem;
   font-size: var(--fs-sm);
 }
 .fl-head { color: var(--text-dim); font-weight: 600; white-space: nowrap; }
@@ -2631,7 +2636,8 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .osyn-l { color: var(--loss-text); }
 .overview-synergy-table .osyn-pct { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 700; color: var(--text); }
 .osyn-bar { display: inline-block; width: 2.2rem; height: 6px; margin-right: 0.4rem; border-radius: 3px; background: var(--loss); vertical-align: middle; overflow: hidden; }
-.osyn-bar i { display: block; height: 100%; background: var(--win); }
+/* A 2px panel-coloured notch at the split, so the two sides stay apart when green and red look alike. */
+.osyn-bar i { display: block; height: 100%; background: var(--win); border-right: 2px solid var(--panel); box-sizing: border-box; }
 
 /* Synergy rows link to Run Detail filtered to their runs (openSynergyRuns). */
 .osyn-link { all: unset; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
@@ -3760,8 +3766,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .party-floor-grid, .party-play-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .party-floor-player { border: 1px solid var(--hairline); min-width: 0; padding: 8px 10px; border-radius: 8px; }
 .party-floor-player h4 { display: flex; gap: 5px; align-items: center; border-inline-start: 3px solid var(--player-color); margin: 0 0 4px; padding-inline-start: 7px; }
-.party-floor-player .chart-wrap { height: 218px; min-height: 0; }
-.party-floor-player .floor-legend { margin: 2px 0 0; padding: 0; font-size: var(--fs-xs); }
+.party-floor-player .chart-wrap { height: 250px; min-height: 0; }
+.party-floor-player .floor-legend { margin: 0 0 4px; padding: 0; font-size: var(--fs-xs); }
 .party-floor-player .floor-legend .fl-items { gap: 3px 10px; }
 .party-floor-focus { display: none; }
 @media (min-width: 761px) {
@@ -3769,14 +3775,14 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 }
 @media (max-width: 760px) {
   .party-floor-grid, .party-play-charts { grid-template-columns: minmax(0, 1fr); }
-  .party-floor-player .chart-wrap { height: 210px; }
+  .party-floor-player .chart-wrap { height: 250px; }
   .party-floor-focus { display: flex; flex-wrap: wrap; align-items: center; margin-bottom: 6px; }
   .party-floor-focus button { min-height: 2.75rem; max-width: 100%; overflow-wrap: anywhere; }
   .party-floor-player[data-inactive] { display: none; }
 }
 @media (max-height: 430px) and (orientation: landscape) {
   .detail-floor-controls { padding-block: 4px; }
-  .party-floor-player .chart-wrap { height: 153px; }
+  .party-floor-player .chart-wrap { height: 185px; }
 }
 
 
