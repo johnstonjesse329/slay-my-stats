@@ -1,0 +1,299 @@
+{
+ "names": {
+  "MONSTER.AXEBOT": "Axebot",
+  "MONSTER.BOWLBUG_ROCK": "Bowlbug (Rock)",
+  "MONSTER.BOWLBUG_SILK": "Bowlbug (Silk)",
+  "MONSTER.CRUSHER": "Crusher",
+  "MONSTER.DECIMILLIPEDE_SEGMENT_BACK": "Decimillipede",
+  "MONSTER.DECIMILLIPEDE_SEGMENT_FRONT": "Decimillipede",
+  "MONSTER.DECIMILLIPEDE_SEGMENT_MIDDLE": "Decimillipede",
+  "MONSTER.EXOSKELETON": "Exoskeleton",
+  "MONSTER.EYE_WITH_TEETH": "Eye with Teeth",
+  "MONSTER.FABRICATOR": "Fabricator",
+  "MONSTER.FAKE_MERCHANT_MONSTER": "The Merchant???",
+  "MONSTER.FLAIL_KNIGHT": "Flail Knight",
+  "MONSTER.FOGMOG": "Fogmog",
+  "MONSTER.GAS_BOMB": "Gas Bomb",
+  "MONSTER.GREMLIN_MERC": "Gremlin Merc",
+  "MONSTER.KIN_FOLLOWER": "Kin Follower",
+  "MONSTER.KIN_PRIEST": "Kin Priest",
+  "MONSTER.LIVING_FOG": "Living Fog",
+  "MONSTER.MAGI_KNIGHT": "Magi Knight",
+  "MONSTER.MYTE": "Myte",
+  "MONSTER.NIBBIT": "Nibbit",
+  "MONSTER.OVICOPTER": "Ovicopter",
+  "MONSTER.PARAFRIGHT": "Parafright",
+  "MONSTER.PHANTASMAL_GARDENER": "Phantasmal Gardener",
+  "MONSTER.PHROG_PARASITE": "Phrog Parasite",
+  "MONSTER.QUEEN": "Queen",
+  "MONSTER.ROCKET": "Rocket",
+  "MONSTER.SLUMBERING_BEETLE": "Slumbering Beetle",
+  "MONSTER.SPECTRAL_KNIGHT": "Spectral Knight",
+  "MONSTER.THE_OBSCURA": "The Obscura",
+  "MONSTER.TORCH_HEAD_AMALGAM": "Torch Head Amalgam",
+  "MONSTER.TOUGH_EGG": "Tough Egg",
+  "MONSTER.TWO_TAILED_RAT": "Two-Tailed Rat",
+  "MONSTER.WRIGGLER": "Wriggler"
+ },
+ "slots": {
+  "AXEBOTS_NORMAL": {
+   "front": [
+    "MONSTER.AXEBOT"
+   ]
+  },
+  "BOWLBUGS_NORMAL": {
+   "first": [
+    "MONSTER.BOWLBUG_ROCK"
+   ],
+   "last": [],
+   "middle": []
+  },
+  "BOWLBUGS_WEAK": {
+   "even": [],
+   "odd": [
+    "MONSTER.BOWLBUG_ROCK"
+   ]
+  },
+  "DECIMILLIPEDE_ELITE": {
+   "segment1": [
+    "MONSTER.DECIMILLIPEDE_SEGMENT_FRONT"
+   ],
+   "segment2": [
+    "MONSTER.DECIMILLIPEDE_SEGMENT_MIDDLE"
+   ],
+   "segment3": [
+    "MONSTER.DECIMILLIPEDE_SEGMENT_BACK"
+   ]
+  },
+  "DENSE_VEGETATION_EVENT_ENCOUNTER": {
+   "wriggler1": [
+    "MONSTER.WRIGGLER"
+   ],
+   "wriggler2": [
+    "MONSTER.WRIGGLER"
+   ],
+   "wriggler3": [
+    "MONSTER.WRIGGLER"
+   ],
+   "wriggler4": [
+    "MONSTER.WRIGGLER"
+   ]
+  },
+  "EXOSKELETONS_NORMAL": {
+   "first": [
+    "MONSTER.EXOSKELETON"
+   ],
+   "fourth": [
+    "MONSTER.EXOSKELETON"
+   ],
+   "second": [
+    "MONSTER.EXOSKELETON"
+   ],
+   "third": [
+    "MONSTER.EXOSKELETON"
+   ]
+  },
+  "EXOSKELETONS_WEAK": {
+   "first": [
+    "MONSTER.EXOSKELETON"
+   ],
+   "second": [
+    "MONSTER.EXOSKELETON"
+   ],
+   "third": [
+    "MONSTER.EXOSKELETON"
+   ]
+  },
+  "FABRICATOR_NORMAL": {
+   "bot1": [],
+   "bot2": [],
+   "bot3": [],
+   "bot4": [],
+   "fabricator": [
+    "MONSTER.FABRICATOR"
+   ]
+  },
+  "FAKE_MERCHANT_EVENT_ENCOUNTER": {
+   "merchant": [
+    "MONSTER.FAKE_MERCHANT_MONSTER"
+   ]
+  },
+  "FOGMOG_NORMAL": {
+   "fogmog": [
+    "MONSTER.FOGMOG"
+   ],
+   "illusion": [
+    "MONSTER.EYE_WITH_TEETH"
+   ]
+  },
+  "GREMLIN_MERC_NORMAL": {
+   "merc": [
+    "MONSTER.GREMLIN_MERC"
+   ]
+  },
+  "KAISER_CRAB_BOSS": {
+   "crusher": [
+    "MONSTER.CRUSHER"
+   ],
+   "rocket": [
+    "MONSTER.ROCKET"
+   ]
+  },
+  "KNIGHTS_ELITE": {
+   "first": [
+    "MONSTER.FLAIL_KNIGHT"
+   ],
+   "second": [
+    "MONSTER.SPECTRAL_KNIGHT"
+   ],
+   "third": [
+    "MONSTER.MAGI_KNIGHT"
+   ]
+  },
+  "LIVING_FOG_NORMAL": {
+   "bomb1": [
+    "MONSTER.GAS_BOMB"
+   ],
+   "bomb2": [
+    "MONSTER.GAS_BOMB"
+   ],
+   "bomb3": [
+    "MONSTER.GAS_BOMB"
+   ],
+   "bomb4": [
+    "MONSTER.GAS_BOMB"
+   ],
+   "bomb5": [
+    "MONSTER.GAS_BOMB"
+   ],
+   "livingFog": [
+    "MONSTER.LIVING_FOG"
+   ]
+  },
+  "MYTES_NORMAL": {
+   "first": [
+    "MONSTER.MYTE"
+   ],
+   "second": [
+    "MONSTER.MYTE"
+   ]
+  },
+  "NIBBITS_NORMAL": {
+   "back": [
+    "MONSTER.NIBBIT"
+   ],
+   "front": [
+    "MONSTER.NIBBIT"
+   ]
+  },
+  "OVICOPTER_NORMAL": {
+   "egg1": [
+    "MONSTER.TOUGH_EGG"
+   ],
+   "egg2": [
+    "MONSTER.TOUGH_EGG"
+   ],
+   "egg3": [
+    "MONSTER.TOUGH_EGG"
+   ],
+   "egg4": [
+    "MONSTER.TOUGH_EGG"
+   ],
+   "egg5": [
+    "MONSTER.TOUGH_EGG"
+   ],
+   "ovicopter": [
+    "MONSTER.OVICOPTER"
+   ]
+  },
+  "PHANTASMAL_GARDENERS_ELITE": {
+   "first": [
+    "MONSTER.PHANTASMAL_GARDENER"
+   ],
+   "fourth": [
+    "MONSTER.PHANTASMAL_GARDENER"
+   ],
+   "second": [
+    "MONSTER.PHANTASMAL_GARDENER"
+   ],
+   "third": [
+    "MONSTER.PHANTASMAL_GARDENER"
+   ]
+  },
+  "PHROG_PARASITE_ELITE": {
+   "phrog": [
+    "MONSTER.PHROG_PARASITE"
+   ],
+   "wriggler1": [
+    "MONSTER.WRIGGLER"
+   ],
+   "wriggler2": [
+    "MONSTER.WRIGGLER"
+   ],
+   "wriggler3": [
+    "MONSTER.WRIGGLER"
+   ],
+   "wriggler4": [
+    "MONSTER.WRIGGLER"
+   ]
+  },
+  "QUEEN_BOSS": {
+   "amalgam": [
+    "MONSTER.TORCH_HEAD_AMALGAM"
+   ],
+   "queen": [
+    "MONSTER.QUEEN"
+   ]
+  },
+  "SLUMBERING_BEETLE_NORMAL": {
+   "first": [
+    "MONSTER.BOWLBUG_ROCK"
+   ],
+   "second": [
+    "MONSTER.BOWLBUG_SILK"
+   ],
+   "third": [
+    "MONSTER.SLUMBERING_BEETLE"
+   ]
+  },
+  "THE_KIN_BOSS": {
+   "leaderSlot": [
+    "MONSTER.KIN_PRIEST"
+   ],
+   "slot1": [
+    "MONSTER.KIN_FOLLOWER"
+   ],
+   "slot2": [
+    "MONSTER.KIN_FOLLOWER"
+   ],
+   "slot3": [
+    "MONSTER.KIN_FOLLOWER"
+   ]
+  },
+  "THE_OBSCURA_NORMAL": {
+   "illusion": [
+    "MONSTER.PARAFRIGHT"
+   ],
+   "obscura": [
+    "MONSTER.THE_OBSCURA"
+   ]
+  },
+  "TWO_TAILED_RATS_NORMAL": {
+   "fifth": [
+    "MONSTER.TWO_TAILED_RAT"
+   ],
+   "first": [
+    "MONSTER.TWO_TAILED_RAT"
+   ],
+   "fourth": [
+    "MONSTER.TWO_TAILED_RAT"
+   ],
+   "second": [
+    "MONSTER.TWO_TAILED_RAT"
+   ],
+   "third": [
+    "MONSTER.TWO_TAILED_RAT"
+   ]
+  }
+ }
+}

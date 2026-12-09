@@ -18,7 +18,7 @@ Output: one line per run, "EMPTY-CHAR <slug> <file> ts <start time> char=<value>
 "check_run_data: N runs scanned, M without a character". Exit 1 when M > 0, 2 when a path cannot be read.
 
 It also counts run-record enemy ids the site cannot turn into a monster name (js/run-records.js,
-recordsEnemyName: a raw slot id like "first" in a fight with several kinds of monster). One line per
+recordsEnemyName: a raw slot id missing from encounter_slots.json, the game's slot table). One line per
 id, "UNMAPPED-ENEMY <id> <encounter> x<count>", then a total. Those only print the encounter's name
 on the run page; they never change the exit code or block a build or deploy.
 """
@@ -37,10 +37,20 @@ def _power_data():
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def enemy_is_mapped(enemy, enc, power):
+def _slot_table():
+    path = ROOT / "encounter_slots.json"
+    return json.loads(path.read_text(encoding="utf-8")).get("slots", {}) if path.exists() else {}
+
+
+def enemy_is_mapped(enemy, enc, power, slots=None):
     """Mirror of recordsEnemyName in js/run-records.js: True when the record's enemy reads as a
-    name: not a raw lowercase slot id, or an id that is a monster, or the only monster of the fight, or the one monster of the fight whose id starts with it."""
+    name: not a raw lowercase slot id, or a slot in the game's slot table (encounter_slots.json,
+    tools/derive_encounter_slots.py; one that can hold several kinds of monster counts as known but
+    the page names only the fight), or an id that is a monster, or the only monster of the fight, or the
+    one monster of the fight whose id starts with it."""
     if not isinstance(enemy, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", enemy):
+        return True
+    if enemy in (slots or {}).get(str(enc), {}):
         return True
     monsters = power.get("monsters", {})
     if "MONSTER." + re.sub(r"\d+$", "", enemy).upper() in monsters:
@@ -52,14 +62,14 @@ def enemy_is_mapped(enemy, enc, power):
     return len([m for m in kinds if m in monsters and m.startswith("MONSTER." + word)]) == 1
 
 
-def unmapped_enemies(runs, power):
+def unmapped_enemies(runs, power, slots=None):
     """{(enemy, encounter): count} over the largestHit and mostOverkill records of `runs`."""
     found = {}
     for run in runs:
         records = run.get("records") if isinstance(run, dict) else None
         for key in ("largestHit", "mostOverkill"):
             hit = (records or {}).get(key)
-            if isinstance(hit, dict) and not enemy_is_mapped(hit.get("enemy"), hit.get("enc"), power):
+            if isinstance(hit, dict) and not enemy_is_mapped(hit.get("enemy"), hit.get("enc"), power, slots):
                 k = (hit.get("enemy"), hit.get("enc"))
                 found[k] = found.get(k, 0) + 1
     return found
@@ -101,10 +111,10 @@ def files_for(path):
 def scan(paths):
     """Returns (runs scanned, [(slug, file name, ts, char value)], {(enemy, encounter): count})."""
     scanned, bad, unmapped = 0, [], {}
-    power = _power_data()
+    power, slots = _power_data(), _slot_table()
     for slug, f in [pair for p in paths for pair in files_for(p)]:
         runs = read(f).get("runs") or []
-        for k, n in unmapped_enemies(runs, power).items():
+        for k, n in unmapped_enemies(runs, power, slots).items():
             unmapped[k] = unmapped.get(k, 0) + n
         for run in runs:
             scanned += 1
