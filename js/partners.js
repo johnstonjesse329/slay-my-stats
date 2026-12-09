@@ -91,6 +91,7 @@ const PARTNERS_TEXT = {
 const PARTNERS_MAX_FETCHES = 4;
 const PARTNERS_TOP_LINEUPS = 8;
 const PARTNERS_TOP_FIGHTS = 5;
+const PARTNERS_NONE = "—";  // the one mark for a value that is not there
 let partnersOther = null;        // the team key the team view shows ("a+b+c"), null for the list
 let partnersExactOnly = true;    // team view: only games with exactly this group (the default)
 let partnersShownTeam = null;    // the team key the state below belongs to; a different team resets it
@@ -452,7 +453,8 @@ function partnersSeatHp(sources, seat, key) {
   sources.forEach(s => {
     if (s.seat !== seat) return;
     const n = s.nodes.find(x => partnersNodeKey(x) === key);
-    if (n && typeof n.hpAfter === "number" && Number.isFinite(n.hpAfter)) vals.push(n.hpAfter);
+    // hpKnown:false is a 0 the parser filled in, not a recorded one: it is never evidence of a death.
+    if (n && n.hpKnown !== false && typeof n.hpAfter === "number" && Number.isFinite(n.hpAfter)) vals.push(n.hpAfter);
   });
   if (!vals.length) return "unknown";
   if (vals.every(v => v <= 0)) return "zero";
@@ -471,8 +473,8 @@ function partnersEnd(m) {
 // The fights of one run, once each, aligned across the copies by act and floor:
 // {fights: [{key, act, floor, type, enc, outcome}], conflict}.
 // outcome: "passed" (the run went on past it, or was won), "ended" (it ended the run: the run's last room is this
-// combat, not abandoned, every seat explicitly at 0), "other" (known not to have ended the run: abandoned, ended
-// in another room, or a seat still alive) or "unknown". A fight where the copies name different encounters, or
+// combat, not abandoned, every seat explicitly at 0), "abandoned" (the run was abandoned there), "other" (known not
+// to have ended the run: ended in another room, or a seat still alive) or "unknown". A fight where the copies name different encounters, or
 // show both progress and an ending there, is a conflict (listed in the disagreement note; shown as unknown, or
 // left out when the encounter itself is in dispute).
 function partnersFightOutcomes(m) {
@@ -501,7 +503,7 @@ function partnersFightOutcomes(m) {
     const ids = [...n.encs, ...n.fights];
     const passed = won || partnersNodeOrder(n) < last;
     const terminal = partnersNodeOrder(n) === last;
-    let ended = false, other = false;
+    let ended = false, other = false, abandoned = false;
     if (end && end !== "conflict") {
       // The end block names this fight and every seat is explicitly at 0 there. A copy that shows the run
       // going on past it (passed) makes that a conflict below.
@@ -512,15 +514,24 @@ function partnersFightOutcomes(m) {
         if (seatsHp.every(x => x === "zero")) ended = true;
         else if (terminal && seatsHp.includes("alive")) other = true;
       } else if (terminal) {
-        if (end.abandoned === true) other = true;
+        if (end.abandoned === true) abandoned = true;
         else if (end.abandoned === false && end.room_id && !here) other = true;  // the run ended in another room
       }
     }
+    // Per-copy terminal evidence: a copy whose own run was lost and whose end block names this fight as the
+    // room it ended in. Kept per copy so differing end blocks never hide it; against later progress it is a conflict.
+    const claimed = m.players.some(p => {
+      const e = p.run.end;
+      return e && typeof e === "object" && p.run.won !== true && e.abandoned === false &&
+        [e.room_id, e.killed_by_encounter, e.killed_by_event].some(x => x && ids.includes(x)) &&
+        (PARTNERS_COMBAT_TYPES.has(e.room_type) || e.room_type === "event");
+    });
     let outcome = "unknown";
-    if (passed && ended) { conflict = true; outcome = "unknown"; }
+    if (passed && (ended || claimed)) { conflict = true; outcome = "unknown"; }
     else if (passed) outcome = "passed";
     else if (ended) outcome = "ended";
     else if (other) outcome = "other";
+    else if (abandoned) outcome = "abandoned";
     if (end === "conflict" && terminal && !passed) outcome = "unknown";
     fights.push({ key: n.key, act: n.act, floor: n.floor, type, enc, outcome });
   });
@@ -531,25 +542,25 @@ const partnersCombatCache = new WeakMap();
 const partnersCombat = m => { if (!partnersCombatCache.has(m)) partnersCombatCache.set(m, partnersFightOutcomes(m)); return partnersCombatCache.get(m); };
 
 // Final bosses: every act 3 boss encounter the group reached (A10's two stages are separate rows).
-// {rows: [{enc, fought, won}], unknown}; fought = won + lost, an unknown result is left out of the rate
-// and counted in `unknown`. Most fought first, then by encounter id.
+// {rows: [{enc, fought, won, unknown}], unknown}. fought = every time the group reached it (a run abandoned
+// there is left out), won = confirmed wins, unknown = results not recorded (also in the `unknown` total).
+// The win rate is won / (fought - unknown). Most fought first, then by encounter id.
 function partnersBosses(matched) {
   const rows = new Map();
   let unknown = 0;
   matched.forEach(m => partnersCombat(m).fights.forEach(f => {
-    if (f.type !== "boss" || f.act !== 3 || !f.enc) return;
-    if (f.outcome === "passed" || f.outcome === "ended") {
-      const r = rows.get(f.enc) || { enc: f.enc, fought: 0, won: 0 };
-      r.fought++;
-      if (f.outcome === "passed") r.won++;
-      rows.set(f.enc, r);
-    } else unknown++;
+    if (f.type !== "boss" || f.act !== 3 || !f.enc || f.outcome === "abandoned") return;
+    const r = rows.get(f.enc) || { enc: f.enc, fought: 0, won: 0, unknown: 0 };
+    r.fought++;
+    if (f.outcome === "passed") r.won++;
+    else if (f.outcome !== "ended") { r.unknown++; unknown++; }
+    rows.set(f.enc, r);
   }));
   return { rows: [...rows.values()].sort((a, b) => b.fought - a.fought || (a.enc < b.enc ? -1 : 1)), unknown };
 }
 
 // Most lethal fights: each fight counted once per game. {enc, type, fought, ended, unknown, rate} with
-// rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then most not known, then most fought.
+// rate = ended / (fought - unknown), null when nothing is known. Most run-ending first, then highest rate, then most not known, then most fought.
 function partnersLethal(matched) {
   const rows = new Map();
   matched.forEach(m => partnersCombat(m).fights.forEach(f => {
@@ -561,7 +572,7 @@ function partnersLethal(matched) {
     rows.set(f.enc, r);
   }));
   return [...rows.values()].map(r => ({ ...r, rate: r.fought - r.unknown > 0 ? r.ended / (r.fought - r.unknown) : null }))
-    .sort((a, b) => b.ended - a.ended || b.unknown - a.unknown || b.fought - a.fought || (a.enc < b.enc ? -1 : 1));
+    .sort((a, b) => b.ended - a.ended || (b.rate ?? -1) - (a.rate ?? -1) || b.unknown - a.unknown || b.fought - a.fought || (a.enc < b.enc ? -1 : 1));
 }
 
 // ---- Loading -------------------------------------------------------------
@@ -634,6 +645,7 @@ const PARTNERS_STYLE = `
    .pivot tables, .chart-caption. The rules here only place them. */
 #partners-box h2 a { color: inherit; text-decoration: none; }
 #partners-box .partners-head { margin: 0 0 0.75rem; }
+.partners-fights { align-items: start; }
 .partners-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
 .partners-grid .roster-card { background: var(--panel-2); }
 .partners-names { display: flex; flex-direction: column; min-width: 0; }
@@ -692,6 +704,9 @@ const PARTNERS_STYLE = `
   .partners-table .char-icon { width: 1.6rem; height: 1.6rem; }
   .partners-lineups .partners-lu-pct { display: none; }
   .partners-table { width: max-content; min-width: 100%; }
+  .partners-table.partners-fit { width: 100%; min-width: 0; }
+  .partners-fit th, .partners-fit td { overflow-wrap: anywhere; }
+  .partners-fit thead th { white-space: normal; }
 }
 `;
 
@@ -790,7 +805,7 @@ function partnersReading(run) {
   } catch { return null; }
 }
 
-const partnersPct = (a, b) => b ? `${Math.round(a / b * 100)}%` : "-";
+const partnersPct = (a, b) => b ? `${Math.round(a / b * 100)}%` : PARTNERS_NONE;
 
 function partnersCardsHtml(list, of) {
   return `<div class="partners-cards">${list.map(c => `<figure>${opBoardCardHtml({ id: c.id, upgrade: 0 }) || `<span class="opb-card" ${cardPopAttrs(c.id, 0)} tabindex="0">${escapeHtml(cardInfo(c.id)?.title || fmtCardLabel(c.id))}</span>`}` +
@@ -812,7 +827,7 @@ function partnersSynergyHtml(rows) {
 // shows one "Not recorded".
 function partnersRowHtml(label, note, cells, title = "") {
   const have = cells.filter(c => c);
-  const tds = !have.length ? `<td colspan="${cells.length}">${partnersNone}</td>` : cells.map(c => `<td>${c ? c.html : "—"}</td>`).join("");
+  const tds = !have.length ? `<td colspan="${cells.length}">${partnersNone}</td>` : cells.map(c => `<td>${c ? c.html : PARTNERS_NONE}</td>`).join("");
   const lbl = `${label}${note ? `<small>${note}</small>` : ""}`;
   return `<tr class="partners-lblrow" aria-hidden="true"><th colspan="${cells.length}">${lbl}</th></tr>` +
     `<tr><th scope="row"${title ? ` title="${escapeHtml(title)}"` : ""}>${lbl}</th>${tds}</tr>`;
@@ -839,7 +854,7 @@ function partnersLineupsHtml(lineups, names) {
     const pct = Math.round(l.wins / (l.wins + l.losses) * 100);
     return `<tr>${l.chars.map(ch => `<td>${icon(ch)}</td>`).join("")}` +
       (showExtras ? `<td><span class="partners-chars">${l.extras.map((ch, i) => extra(ch, l.extraWho?.[i])).join("")}</span></td>` : "") +
-      (showAsc ? `<td class="partners-lu-asc">${partnersAscHtml(l.asc) || "—"}</td>` : "") +
+      (showAsc ? `<td class="partners-lu-asc">${partnersAscHtml(l.asc) || PARTNERS_NONE}</td>` : "") +
       `<td class="partners-lu-wl">${partnersWL(l.wins, l.losses)}</td>` +
       `<td class="osyn-pct partners-lu-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
   }).join("");
@@ -921,12 +936,13 @@ async function renderPartnersTeam(box, slugs, token) {
     // Final bosses and the most lethal fights, group-level (an encounter, never a player)
     const bosses = partnersBosses(matched);
     const bossBody = bosses.rows.map(r => {
-      const pct = Math.round(r.won / r.fought * 100);
+      const known = r.fought - r.unknown;
+      const pct = known > 0 ? Math.round(r.won / known * 100) : null;
       return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: "boss" }))}</th><td>${r.fought}</td><td>${r.won}</td>` +
-        `<td class="osyn-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
+        `<td class="osyn-pct">${pct === null ? PARTNERS_NONE : `<span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%`}</td></tr>`;
     }).join("");
     const bossHtml = bosses.rows.length || bosses.unknown ? partnersPanel(PARTNERS_TEXT.finalBosses,
-      (bosses.rows.length ? `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table"><thead><tr><th scope="col">${PARTNERS_TEXT.boss}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
+      (bosses.rows.length ? `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-fit"><thead><tr><th scope="col">${PARTNERS_TEXT.boss}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
         `<th scope="col">${PARTNERS_TEXT.wonCol}</th><th scope="col">${PARTNERS_TEXT.winRate}</th></tr></thead><tbody>${bossBody}</tbody></table></div>` : "") +
       (bosses.unknown ? `<p class="chart-caption">${PARTNERS_TEXT.notCounted(bosses.unknown)}</p>` : ""), true) : "";
     const lethal = partnersLethal(matched);
@@ -934,14 +950,14 @@ async function renderPartnersTeam(box, slugs, token) {
     const lethalBody = lethalShown.map(r => {
       const pct = r.rate === null ? null : Math.round(r.rate * 100);
       return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: r.type }))}</th><td>${r.fought}</td><td>${r.ended}</td><td>${r.unknown}</td>` +
-        `<td>${pct === null ? "-" : `${pct}%`}</td></tr>`;
+        `<td>${pct === null ? PARTNERS_NONE : `${pct}%`}</td></tr>`;
     }).join("");
     const lethalMore = lethal.length > PARTNERS_TOP_FIGHTS
       ? `<div class="partners-lineups-more"><button type="button" class="pill" data-partners-fights>${partnersAllFights ? PARTNERS_TEXT.showFewer : PARTNERS_TEXT.showAllFights(lethal.length)}</button></div>` : "";
     const lethalHtml = lethal.length ? partnersPanel(PARTNERS_TEXT.lethal, `<p class="chart-caption">${PARTNERS_TEXT.lethalLine}</p>` +
-      `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table"><thead><tr><th scope="col">${PARTNERS_TEXT.fight}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
+      `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-fit"><thead><tr><th scope="col">${PARTNERS_TEXT.fight}</th><th scope="col">${PARTNERS_TEXT.fought}</th>` +
       `<th scope="col">${PARTNERS_TEXT.endedRun}</th><th scope="col">${PARTNERS_TEXT.notKnown}</th><th scope="col">${PARTNERS_TEXT.rate}</th></tr></thead><tbody>${lethalBody}</tbody></table></div>${lethalMore}`, true) : "";
-    const fightsRow = bossHtml || lethalHtml ? `<div class="grid-2">${bossHtml}${lethalHtml}</div>` : "";
+    const fightsRow = bossHtml || lethalHtml ? `<div class="grid-2 partners-fights">${bossHtml}${lethalHtml}</div>` : "";
 
     // Cards and synergies, one block per player
     const coopIds = new Set(DATA.cardCoop || []);

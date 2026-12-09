@@ -1521,6 +1521,13 @@ class RunEndAndGuardTests(Uploads, unittest.TestCase):
         self.assertTrue(all("hpKnown" in t for t in seat["timeline"]))
         self.assertFalse(any(t["hpKnown"] for t in seat["timeline"]))
 
+    def test_a_seat_with_no_stats_does_not_borrow_seat_zeros_hp(self):
+        raw = multiplayer_run(1700000001)   # the uploader is seat 1
+        node = raw["map_point_history"][0][0]
+        node["player_stats"] = [node["player_stats"][0]]  # only seat 0 has stats
+        parsed = handler.run.parse_run_data(raw, steam_id=STEAM_ID)
+        self.assertIs(parsed["timeline"][0]["hpKnown"], False)
+
     def test_a_history_without_an_integer_ascension_is_refused(self):
         for bad in (None, "3", 3.5, True):
             raw = minimal_run(1700000001)
