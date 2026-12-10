@@ -22,14 +22,37 @@ function pageHash(page) {
   return runDetailHash(detailSelectedTs);
 }
 
+// A tab's section carries data-ready once its render, charts included, has finished, and loses it when a
+// new render starts (tools/check_bundle_smoke.py waits for it). beginDraw returns the function that marks
+// the page finished: a render that ends later (a promise) calls it then, and a newer render of the same
+// page makes an older one's call do nothing.
+const drawGeneration = {}, drawInFlight = {};
+function beginDraw(page) {
+  const section = document.getElementById("page-" + page), mine = (drawGeneration[page] = (drawGeneration[page] || 0) + 1);
+  section.removeAttribute("data-ready");
+  drawInFlight[page] = true;
+  return () => {
+    if (drawGeneration[page] !== mine) return;
+    drawInFlight[page] = false;
+    section.setAttribute("data-ready", "");
+  };
+}
+function drawing(page, render) {
+  return (...args) => {
+    const drawn = beginDraw(page), out = render(...args);
+    if (out && typeof out.then === "function") out.then(drawn, drawn); else drawn();
+    return out;
+  };
+}
+
 const PAGE_RENDERERS = {
-  overview:  updateAll,
-  detail:    renderDetailRunList,
-  cards:     renderCardsPage,
-  relics:    renderRelicsPage,
-  events:    renderEventsPage,
-  seeds:     renderSeeds,
-  partners:  renderPartnersPage,
+  overview:  drawing("overview", updateAll),
+  detail:    drawing("detail", renderDetailRunList),
+  cards:     drawing("cards", renderCardsPage),
+  relics:    drawing("relics", renderRelicsPage),
+  events:    drawing("events", renderEventsPage),
+  seeds:     drawing("seeds", renderSeeds),
+  partners:  drawing("partners", renderPartnersPage),
 };
 
 // Whether each page's DOM already reflects the current shared filter state.
@@ -191,6 +214,8 @@ function showPage(page) {
   if (pageDirty[page]) {
     (PAGE_RENDERERS[page] || updateAll)();
     pageDirty[page] = false;
+  } else if (!drawInFlight[page]) {
+    document.getElementById("page-" + page).setAttribute("data-ready", "");   // drawn earlier and still current
   }
   location.hash = pageHash(page);
   updateFilterSummary();

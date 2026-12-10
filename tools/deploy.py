@@ -85,7 +85,7 @@ stillness, the Partners pages, a script smoke check) with the pages it visits, i
 FILE_PAGES, the pages each script can change. The files changed since gamma's last pass pick the pages: a shared
 file (the stylesheets, the build, the scripts every page loads) runs every check on every page, a file no list
 names (or an unknown diff) does too and says "unmapped: <file>", and a changed js/ or site/ script also runs
-the ~20 s smoke check. A check that takes --pages and --sizes is cut into jobs (by window size, then page) when
+the ~10 s smoke check. A check that takes --pages and --sizes is cut into jobs (by window size, then page) when
 it would run over ~40 s. The jobs run side by side under a slot cap (the pop-up check takes three slots), each
 with a timeout that kills its processes (counted as could not run); all finish, then their output prints in
 table order and any failure stops the deploy. The printout names the checks and pages selected, the file that

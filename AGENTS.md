@@ -119,7 +119,7 @@ from the type scale in `dashboard.css` `:root`:
   side with a timeout on each. A stylesheet, the build or a script every page loads (`SHARED`) runs every
   check on every page; a file no list names runs everything and prints
   `unmapped: <file> (add it to tools/ui_checks.py)`; any changed `js/` or `site/` script also runs
-  `check_bundle_smoke` (every page, no script error, ~20 s). A new stylesheet, page, script or check goes in
+  `check_bundle_smoke` (every page, no script error, ~10 s; it waits for each tab's `data-ready` mark from `js/page-nav.js`, no sleeps). A new stylesheet, page, script or check goes in
   that table (a test fails until it does), a new page-renderer call across files goes in `FILE_PAGES`.
   `DEPLOY_SKIP_OVERFLOW=1`, `DEPLOY_SKIP_POPUPS=1` and `DEPLOY_SKIP_PARTNERS=1` skip their groups. By hand,
   after `python build_site.py`: `python tools/ui_checks.py --changed origin/gamma` runs the same selection
