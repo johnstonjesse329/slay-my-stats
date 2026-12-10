@@ -33,7 +33,8 @@ through tools/power_curve/derive_telemetry.py into tel_runs, tel_fights, tel_tur
 tel_deck_at_fight; new or changed logs only (`tel_files` keeps size and mtime). fight_idx is the fight's position
 in the log. Card flow rules (hand model, draw fates, play source, damage/block attribution) are in run_db_tel.py.
 Match to runs: by the player's Steam id (ids/) at the log's start time ('steam_id'), else exactly one solo run
-at that time ('ts_unique'); otherwise 'ambiguous', 'mp_unmatched' (only a multiplayer run then) or 'unmatched'.
+at that time ('ts_unique'); otherwise 'ambiguous', 'mp_unmatched' (only other players' multiplayer records then) or 'unmatched'. Multiplayer logs match the run of
+the log player's own profile (each player uploads their own record of a party run), solo_multi says 'multi'.
 No log is dropped; the counts are in meta telemetry_matches. Fights are aligned to the run's timeline
 (derive_telemetry.align_fights) for floor/act/room_type; tel_deck_at_fight is the run's deck going into that
 floor (upgrade level is the final one, NULL for a card lost later: the record keeps no level over time).
@@ -900,7 +901,7 @@ def link_telemetry(con, data):
             slug_of[pseudonym(f.name[:-len(".json.gz")])] = slug
     by_ts = collections.defaultdict(list)
     for run_id, profile, ts, char in con.execute(
-            "SELECT run_id, profile, ts, character FROM runs WHERE NOT multiplayer").fetchall():
+            "SELECT run_id, profile, ts, character FROM runs").fetchall():
         by_ts[ts].append((run_id, profile, char))
     links, stat = {}, collections.defaultdict(lambda: [0, 0])
     for key, player, ts, method, char in con.execute(
@@ -1426,7 +1427,9 @@ def log_matches(con, data):
         cands = by_ts.get(ts, [])
         solo = [c for c in cands if not c[2]]
         if player in slug_of:
-            hit = [c for c in solo if c[1] == slug_of[player]]
+            # every player uploads their own record of a multiplayer run, so the log belongs to the run of the
+            # player's own profile at that time (their seat), solo or multiplayer
+            hit = [c for c in cands if c[1] == slug_of[player]]
             if len(hit) == 1:
                 out[key] = ("steam_id", hit[0][0], None)
                 continue
@@ -1435,7 +1438,8 @@ def log_matches(con, data):
         elif len(solo) > 1:
             out[key] = ("ambiguous", None, f"{len(solo)} solo runs started at this time")
         elif cands:
-            out[key] = ("mp_unmatched", None, "only multiplayer runs started at this time")
+            out[key] = ("mp_unmatched", None, "only other players' multiplayer records exist at this time "
+                                              "(the player's own profile has no run then)")
         else:
             out[key] = ("unmatched", None, "no run started at this time")
     return out
@@ -1448,18 +1452,18 @@ def match_log_runs(con, keys, data, scratch):
     want = set(keys)
     for key in want:
         con.execute("DELETE FROM tel_deck_at_fight WHERE run_key = ?", [key])  # realigned below
-    runs = {rid: (char, asc, tier, won, build) for rid, char, asc, tier, won, build in con.execute(
-        "SELECT run_id, character, ascension, tier, won, build FROM runs").fetchall()}
+    runs = {rid: (char, asc, tier, won, build, mp) for rid, char, asc, tier, won, build, mp in con.execute(
+        "SELECT run_id, character, ascension, tier, won, build, multiplayer FROM runs").fetchall()}
     for key in want:
         method, rid, note = matches[key]
         if rid is not None:
-            char, asc, tier, won, build = runs[rid]
+            char, asc, tier, won, build, mp = runs[rid]
             con.execute("""UPDATE tel_runs SET matched = true, match_method = ?, character = ?, char_log = ?, ascension = ?,
-                tier = ?, win = ?, solo_multi = 'solo', build = ? WHERE run_key = ?""",
-                        [method, char, char, asc, tier, won, build, key])
+                tier = ?, win = ?, solo_multi = ?, build = ? WHERE run_key = ?""",
+                        [method, char, char, asc, tier, won, "multi" if mp else "solo", build, key])
         else:
             con.execute("UPDATE tel_runs SET matched = false, match_method = ?, match_note = ?, solo_multi = ? WHERE run_key = ?",
-                        [method, note, "multi" if method == "mp_unmatched" else None, key])
+                        [method, note, None, key])
     align_tel(con, {k: matches[k][1] for k in want if matches[k][1]}, scratch)
     return dict(collections.Counter(m for m, _, _ in matches.values()))
 
@@ -1802,7 +1806,8 @@ def _build(args, holder):
     con.execute("DROP TABLE IF EXISTS meta")
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
-            ("source_files", str(len(files))), ("runs_seen", "0"), ("telemetry", tel_note), ("telemetry_logs", tel_logs_note), ("telemetry_matches", state_get(con, "tel_matches") or "none"), ("ratings", rating_note),
+            ("source_files", str(len(files))), ("runs_seen", "0"), ("telemetry", tel_note), ("telemetry_logs", tel_logs_note), ("telemetry_matches", state_get(con, "tel_matches") or "none"),
+            ("telemetry_unmatched", "none" if "tel_files" not in set(table_counts(con)) else "; ".join(f"{k} ({m}): {n}" for k, m, n in con.execute("SELECT run_key, match_method, match_note FROM tel_runs WHERE run_key IN (SELECT run_key FROM tel_files) AND NOT coalesce(matched, false) ORDER BY run_key").fetchall()) or "none"), ("ratings", rating_note),
             ("build_mode", mode + (f" ({reason})" if reason else "")),
             ("files", f"unchanged {unchanged}, added {len(added)}, changed {len(changed)}, removed {len(removed)}"),
             ("patch_notes", notes_note), ("jobs", jobs_note), ("shop", shop_note),
