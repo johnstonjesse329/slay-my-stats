@@ -459,18 +459,18 @@
       const keep = new Set([0, pages - 1, page - 1, page, page + 1]);
       const nums = [];
       for (let i = 0; i < pages; i++) {
-        if (keep.has(i)) nums.push(`<button type="button" class="opb-num" data-page="${i}"${i === page ? ` aria-current="page"` : ""}>${i + 1}</button>`);
+        if (keep.has(i)) nums.push(`<button type="button" class="opb-num" data-goto-page="${i}"${i === page ? ` aria-current="page"` : ""}>${i + 1}</button>`);
         else if (nums[nums.length - 1] !== "gap") nums.push("gap");
       }
-      const step = (text, to) => `<button type="button" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
+      const step = (text, to) => `<button type="button" data-goto-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
       const from = page * ROSTER_PAGE + 1, to = Math.min(total, (page + 1) * ROSTER_PAGE);
       return `${step("Prev", page - 1)}<span class="opb-nums">${nums.map(n => n === "gap" ? `<span class="opb-gap">…</span>` : n).join("")}</span>`
         + `${step("Next", page + 1)}<span class="opb-range">${from}–${to} of ${total}</span>`;
     };
     pager.addEventListener("click", e => {
-      const go = e.target.closest("[data-page]");
-      if (!go || go.disabled) return;
-      page = +go.dataset.page;
+      const go = e.target.closest("[data-goto-page]");
+      if (!go || !pager.contains(go) || go.disabled) return;
+      page = +go.dataset.gotoPage;
       render();
       if (grid.getBoundingClientRect().top < 0) host.scrollIntoView({ block: "start" });
     });
@@ -634,9 +634,9 @@
     const sortHost = el("span", { innerHTML: opBoardSortHtml(state.sort, "roster-sort") });
     sortHost.addEventListener("change", () => { state.sort = sortHost.firstElementChild.value; state.page = 0; render(); });
     board.addEventListener("click", e => {
-      const go = e.target.closest("[data-page]");
-      if (go && !go.disabled) {
-        state.page = +go.dataset.page; render();
+      const go = e.target.closest("[data-goto-page]");
+      if (go && board.contains(go) && !go.disabled) {
+        state.page = +go.dataset.gotoPage; render();
         if (board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: "start" });
       }
     });
