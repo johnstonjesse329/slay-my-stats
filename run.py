@@ -355,6 +355,19 @@ def _plain_number(value):
     return value if value == value and value not in (float("inf"), float("-inf")) else 0
 
 
+def _node_type(node: dict, default: str = "") -> str:
+    """
+    The node's type, with a "?" node whose room turned out to be a shop read as a
+    shop: the file keeps map_point_type "unknown" there and puts the real room in
+    rooms[].room_type == "shop", with the buys in the same cards_gained /
+    relic_choices / potion_choices a shop node has.
+    """
+    ntype = node.get("map_point_type", default)
+    if ntype != "shop" and any(isinstance(r, dict) and r.get("room_type") == "shop" for r in node.get("rooms") or []):
+        return "shop"
+    return ntype
+
+
 def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 0) -> list[dict]:
     """
     Walk map_point_history and emit one record per elite or boss node.
@@ -489,7 +502,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
             continue
         act_num = act_idx + 1
         for node in act:
-            ntype = node.get("map_point_type", "unknown")
+            ntype = _node_type(node, "unknown")
             rooms = node.get("rooms", [])
             enc_id = rooms[0].get("model_id", "") if rooms else ""
             # An event's fight is a second room behind the event's own. `enc` stays the
@@ -754,7 +767,10 @@ def parse_run(path: Path) -> dict:
 # killed_by_event}, null where the save lacks a value) and each timeline node `hpKnown`
 # (false when the seat's HP is missing, not a recorded 0). A history without an integer
 # `ascension` is rejected (RunRejected) instead of read as ascension 0.
-PARSER_VERSION = 17
+# v18: a "?" node whose room is a shop (rooms[].room_type "shop", map_point_type "unknown")
+# is read as a shop: its type is "shop" and its buys count (cardsBought, relicsBought,
+# potionsBought, the cardsOffered tally) like any shop's.
+PARSER_VERSION = 18
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1183,6 +1199,8 @@ def help_violations(help_used):
         # a shop visit that bought nothing records taken [] on purpose; anything else needs a pick
         if "followed" in e and not e.get("taken") and not (e["kind"] == "shop" and e.get("taken") == []):
             bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: followed={e['followed']} but nothing taken")
+        if e.get("takenFrom") == "run" and e.get("modTaken") and not e.get("taken"):
+            bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: the mod saw {e['modTaken']} taken, the run file shows nothing")
         if n:
             p = help_used[n - 1]
             if (p["kind"], p["floor"]) == (e["kind"], e["floor"]) and e["kind"] != "map":
@@ -1511,7 +1529,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
             continue
         act_num = act_idx + 1
         for node in act:
-            ntype = node.get("map_point_type", "")
+            ntype = _node_type(node, "")
             rooms = node.get("rooms", [])
             enc   = rooms[0].get("model_id", "") if rooms else ""
             loc   = {"floor": floor_idx, "type": ntype, "enc": enc}
