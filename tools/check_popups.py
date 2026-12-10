@@ -562,7 +562,14 @@ NODE_PAIR_JS = r"""
     const ra = nodes[i].getBoundingClientRect();
     const j = nodes.findIndex((n, k) => { if (k === i) return false; const r = n.getBoundingClientRect();
       return Math.abs(r.top - ra.top) < 6 && r.left >= ra.right && r.left - ra.right < 30; });
-    if (j >= 0) { nodes[i].dataset.pcA = "1"; nodes[j].dataset.pcB = "1"; return true; }
+    if (j >= 0) {
+      nodes[i].dataset.pcA = "1"; nodes[j].dataset.pcB = "1";
+      // The neighbour on the other side, if the row has one (the box may open over either).
+      const k = nodes.findIndex((n, m) => { if (m === i) return false; const r = n.getBoundingClientRect();
+        return Math.abs(r.top - ra.top) < 6 && r.right <= ra.left && ra.left - r.right < 30; });
+      if (k >= 0) nodes[k].dataset.pcC = "1";
+      return true;
+    }
   }
   return false;
 }
@@ -584,14 +591,17 @@ NODE_STATE_JS = r"""
       for (let x = t.left + 12; x < t.right - 12; x += 12)
         if (y >= 8 && y <= innerHeight - 8 && !wide.some(w => x >= w.left && x <= w.right && y >= w.top && y <= w.bottom)) { free = [x, y]; break; }
   }
-  return { a: shown("[data-pc-a]"), b: shown("[data-pc-b]"), ra: r("[data-pc-a]"), rb: r("[data-pc-b]"), tip: t && [t.left, t.top, t.right, t.bottom], free };
+  const c = document.querySelector("[data-pc-c]");
+  return { a: shown("[data-pc-a]"), b: shown("[data-pc-b]"), c: c ? shown("[data-pc-c]") : false,
+    ra: r("[data-pc-a]"), rb: r("[data-pc-b]"), rc: c ? r("[data-pc-c]") : null, tip: t && [t.left, t.top, t.right, t.bottom], free };
 }
 """
 
 
 def check_node_hover(page, rep, size, who):
-    """Timeline nodes: sliding along the row opens the neighbour's box (the box covers the neighbour);
-    a pointer that enters the open box elsewhere can still travel inside it, over the neighbour too."""
+    """Timeline nodes: a node's box opens beside it and covers the neighbours on its side. The pointer
+    moving straight on along the row, slow or fast, must stay in the box (it is what it is on), and the
+    neighbour on the other side opens its own box as the pointer slides onto it."""
     groups = ("map-node-slide", "map-node-box")
     if not rep.wants_any(groups):
         return
@@ -604,49 +614,68 @@ def check_node_hover(page, rep, size, who):
 
     def centre(r):
         return (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+
+    def covers(tip, r):
+        x, y = centre(r)
+        return tip[0] <= x <= tip[2] and tip[1] <= y <= tip[3]
+
+    def reset():
+        park(page)
+        page.wait_for_timeout(200)
     st = page.evaluate(NODE_STATE_JS)
     ax, ay = centre(st["ra"])
-    bx, by = centre(st["rb"])
     page.mouse.move(ax, ay - 1)
     page.mouse.move(ax, ay)
     page.wait_for_timeout(250)
     st = page.evaluate(NODE_STATE_JS)
-    if not st["a"] or not st["tip"] or not (st["tip"][0] <= bx <= st["tip"][2] and st["tip"][1] <= by <= st["tip"][3]):
+    # The neighbour the box covers (the pointer enters the box on the way to it) and the free one.
+    covered = free = None
+    if st["a"] and st["tip"]:
+        if covers(st["tip"], st["rb"]):
+            covered, free = "b", ("c" if st["rc"] else None)
+        elif st["rc"] and covers(st["tip"], st["rc"]):
+            covered, free = "c", "b"
+    if not covered:
         for g in groups:
             rep.skip(g, "the node's box does not open over its neighbour here")
         park(page)
         return
-    # 1. Slide along the row onto the neighbour.
+    # 1. Slide along the row onto the neighbour the box does not cover.
     if rep.wants("map-node-slide"):
-        page.mouse.move(bx, by, steps=8)
-        page.wait_for_timeout(300)
-        st = page.evaluate(NODE_STATE_JS)
-        probs = []
-        if st["a"]:
-            probs.append("the first node's box is still open after the pointer slid onto the next node")
-        if not st["b"]:
-            probs.append("the next node's box did not open")
-        rep.case(page, size, who, "map-node-slide", "node -> neighbour in the same row", [("node-tooltip", "", probs)])
-    # 2. Back onto the first node, into its box beside the row, then along the box over the neighbour.
-    if rep.wants("map-node-box"):
-        page.mouse.move(ax, ay, steps=4)
-        page.wait_for_timeout(300)
-        st = page.evaluate(NODE_STATE_JS)
-        probs = []
-        if not st["a"] or not st["free"]:
-            probs.append("the first node's box did not reopen, or has no spot clear of the nodes")
+        if not free:
+            rep.skip("map-node-slide", "the node has no neighbour on the side its box leaves free")
         else:
-            gx = st["ra"][2] + 2
-            fx, fy = st["free"]
-            for x, y in ((gx, ay), (gx, fy), (fx, fy), (fx, fy)):
-                page.mouse.move(x, y, steps=4)
-            page.mouse.move(bx, by, steps=6)   # now over the neighbour, inside the box it was heading for
+            fx, fy = centre(st["r" + free])
+            page.mouse.move(fx, fy, steps=8)
+            page.wait_for_timeout(300)
+            st = page.evaluate(NODE_STATE_JS)
+            probs = []
+            if st["a"]:
+                probs.append("the first node's box is still open after the pointer slid onto the next node")
+            if not st[free]:
+                probs.append("the next node's box did not open")
+            rep.case(page, size, who, "map-node-slide", "node -> neighbour in the same row", [("node-tooltip", "", probs)])
+    # 2. Back onto the node, then straight on along its row into the box over the neighbour: slow and fast.
+    if rep.wants("map-node-box"):
+        probs = []
+        for label, steps in (("slowly", 60), ("fast", 3)):
+            reset()
+            st = page.evaluate(NODE_STATE_JS)
+            page.mouse.move(ax, ay - 1)
+            page.mouse.move(ax, ay)
+            page.wait_for_timeout(300)
+            st = page.evaluate(NODE_STATE_JS)
+            if not st["a"] or not st["tip"]:
+                probs.append(f"the first node's box did not reopen ({label})")
+                continue
+            tx, ty = centre(st["r" + covered])
+            page.mouse.move(tx, ty, steps=steps)
             page.wait_for_timeout(300)
             st = page.evaluate(NODE_STATE_JS)
             if not st["a"]:
-                probs.append("the pointer entered the open box away from the row, and the box closed when it passed over the next node")
+                probs.append(f"the pointer moved {label} from the node into its box along the row and the box closed")
         rep.case(page, size, who, "map-node-box", "pointer travels into the open box", [("node-tooltip", "", probs)])
-    page.evaluate("() => document.querySelectorAll('[data-pc-a],[data-pc-b]').forEach(n => { delete n.dataset.pcA; delete n.dataset.pcB; })")
+    page.evaluate("() => document.querySelectorAll('[data-pc-a],[data-pc-b],[data-pc-c]').forEach(n => { delete n.dataset.pcA; delete n.dataset.pcB; delete n.dataset.pcC; })")
     park(page)
 
 

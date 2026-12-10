@@ -285,7 +285,7 @@ function renderCardGroupsHtml(cardList) {
       const tiles = groups[t].map(renderCardTile).join("");
       const total = groups[t].reduce((sum, c) => sum + c.count, 0);
       return `<div class="deck-group">
-        <div class="deck-group-label" style="color:${CARD_TYPE_TEXT[t] || color}">${t} <span class="deck-group-count">${total}</span></div>
+        <div class="deck-group-label" style="color:${CARD_TYPE_TEXT[t] || color}">${t} <span class="deck-group-count">${fmtInt(total)}</span></div>
         <div class="deck-tile-row">${tiles}</div>
       </div>`;
     }).join("");
@@ -556,7 +556,7 @@ function renderDetailDeckRelics(run) {
     ${tabs}
     <div data-deck-panel="type"${view === "type" ? "" : " hidden"}>${groupsHtml}</div>
     ${hasFloors ? `<div data-deck-panel="floor"${view === "floor" ? "" : " hidden"}>${renderCardsByFloorHtml(deck, run.deckAdded, run.timeline, run.finalRelics)}</div>` : ""}
-    <div class="detail-section-heading" style="margin-top:16px">Relics <span class="deck-group-count">${relics.length}</span></div>
+    <div class="detail-section-heading" style="margin-top:16px">Relics <span class="deck-group-count">${fmtInt(relics.length)}</span></div>
     <div class="deck-relic-list">${relicHtml}</div>`;
   // The explorer's relic panels carry their art as deferred data-src.
   loadDeferredImages(document.getElementById("detail-deck-relics"));
@@ -701,7 +701,7 @@ function renderOverviewSynergies(runs) {
       <thead><tr><th scope="col">Synergy</th><th scope="col">W–L</th><th scope="col">Win %</th></tr></thead>
       <tbody>${records.map(([name, [wins, losses]]) => {
         const pct = Math.round(wins / (wins + losses) * 100);
-        return `<tr><th scope="row"><button type="button" class="osyn-link" data-synergy-char="${escapeHtml(char)}" data-synergy-name="${escapeHtml(name)}" data-tip="Show these runs">${escapeHtml(name)}</button></th><td class="osyn-record"><b class="osyn-w">${wins}</b>–<b class="osyn-l">${losses}</b></td>` +
+        return `<tr><th scope="row"><button type="button" class="osyn-link" data-synergy-char="${escapeHtml(char)}" data-synergy-name="${escapeHtml(name)}" data-tip="Show these runs">${escapeHtml(name)}</button></th><td class="osyn-record"><b class="osyn-w">${fmtInt(wins)}</b>–<b class="osyn-l">${fmtInt(losses)}</b></td>` +
           `<td class="osyn-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
       }).join("")}</tbody>
     </table>`;

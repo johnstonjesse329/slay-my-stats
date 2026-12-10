@@ -58,13 +58,13 @@ function opBoardRecordsHtml(run) {
     ["energyInTurn", OP_BOARD_TEXT.recordEnergy, energyUrl ? `<span class="opb-energy" aria-hidden="true" style="background-image:url(${energyUrl})"></span>` : keepIcon("energy", "var(--gold)")],
   ];
   const deck = run.finalDeck?.length
-    ? `<span class="opb-rec" tabindex="0" data-tip="${OP_BOARD_TEXT.deckSize}">${statIcon("deck")}<b>${run.finalDeck.length}</b></span>` : "";
+    ? `<span class="opb-rec" tabindex="0" data-tip="${OP_BOARD_TEXT.deckSize}">${statIcon("deck")}<b>${fmtInt(run.finalDeck.length)}</b></span>` : "";
   const html = deck + items.filter(([key]) => r[key]?.n != null).map(([key, label, icon]) => {
     const row = r[key];
     const name = row.enc ? encLabel({ enc: `ENCOUNTER.${row.enc}` }) : "";
     const place = row.turn != null ? `${name ? name + ", " : ""}turn ${row.turn}` : "";
     const tip = [label, place].filter(Boolean).join(String.fromCharCode(10));
-    return `<span class="opb-rec" tabindex="0" data-tip="${opBoardAttr(tip)}">${icon}<b>${row.n}</b></span>`;
+    return `<span class="opb-rec" tabindex="0" data-tip="${opBoardAttr(tip)}">${icon}<b>${fmtInt(row.n)}</b></span>`;
   }).join("");
   return html ? `<div class="opb-records">${html}</div>` : "";
 }
@@ -174,7 +174,7 @@ function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = o
   const pages = Math.ceil(shown.length / size);
   state.page = Math.max(0, Math.min(state.page, pages - 1));
   const page = state.page;
-  const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === state.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${n}</span></button>`;
+  const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === state.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${fmtInt(n)}</span></button>`;
   const step = (text, to) => `<button type="button" class="opb-step" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
   const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">…</span>`
     : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
