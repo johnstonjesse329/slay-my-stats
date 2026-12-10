@@ -38,6 +38,31 @@ function recordsPlace(row) {
   return `<span ${encounterTipAttrs(id, name)}>${escapeHtml(name)}</span>, turn ${row.turn}`;
 }
 
+// The log names an enemy by its slot id when the game gave it no title ("wriggler3", "first", "queen").
+// A Title Case or non-Latin name is already the game's; a raw id becomes the monster's name from the encounter's slot table
+// (DATA.encSlots, tools/derive_encounter_slots.py; a slot that can hold several kinds names none), else when the id
+// (digits dropped) is a monster, when the fight has only one kind of monster, or when exactly one of its monsters starts with the id. Else "" (the place line
+// already names the encounter). tools/check_run_data.py mirrors this to count the ids it cannot map.
+function recordsEnemyName(hit) {
+  const raw = String(hit.enemy || "");
+  if (!/^[a-z][a-z0-9_]*$/.test(raw)) return raw;
+  const labels = DATA.monsterLabels || {};
+  const slot = ((DATA.encSlots || {})[`ENCOUNTER.${hit.enc}`] || {})[raw];   // the game's own slot table comes first
+  if (slot) return slot.length === 1 && labels[slot[0]] ? labels[slot[0]] : "";
+  const own = `MONSTER.${raw.replace(/\d+$/, "").toUpperCase()}`;
+  if (labels[own]) return labels[own];
+  const kinds = (DATA.encMonsters || {})[`ENCOUNTER.${hit.enc}`] || [];
+  if (kinds.length === 1 && labels[kinds[0]]) return labels[kinds[0]];
+  const word = raw.replace(/\d+$/, "").toUpperCase();      // "phrog" -> the one monster of the fight that starts with it
+  const named = kinds.filter(m => labels[m] && m.startsWith(`MONSTER.${word}`));
+  return named.length === 1 ? labels[named[0]] : "";
+}
+
+function recordsOn(hit) {
+  const name = recordsEnemyName(hit);
+  return `${name ? `on ${escapeHtml(name)}, ` : ""}${recordsPlace(hit)}`;
+}
+
 const recordsNone = text => `<span class="run-records-none">${text || "Not recorded"}</span>`;
 
 function recordsBadgeText(text) {
@@ -49,9 +74,9 @@ function recordsPanelHtml(entry) {
   const r = entry.records;
   const peaks = !r ? "" : `
     <div class="run-records-peaks">
-      <div class="run-records-peak"><span>Peak damage in a turn</span><b>${r.damageInTurn ? r.damageInTurn.n : "-"}</b>
+      <div class="run-records-peak"><span>Peak damage in a turn</span><b>${r.damageInTurn ? fmtInt(r.damageInTurn.n) : "-"}</b>
         <div class="run-records-where">${r.damageInTurn ? recordsPlace(r.damageInTurn) : recordsNone()}</div></div>
-      <div class="run-records-peak"><span>Peak Block in a turn</span><b>${r.blockInTurn ? r.blockInTurn.n : "-"}</b>
+      <div class="run-records-peak"><span>Peak Block in a turn</span><b>${r.blockInTurn ? fmtInt(r.blockInTurn.n) : "-"}</b>
         <div class="run-records-where">${r.blockInTurn ? recordsPlace(r.blockInTurn) : recordsNone()}</div></div>
     </div>`;
   const row = (label, value, where) =>
@@ -64,17 +89,17 @@ function recordsPanelHtml(entry) {
     const en = r.energyInTurn;
     const over = r.mostOverkill;
     table = `<table class="run-records-table"><tbody>
-      ${row("Most cards played in a turn", r.cardsInTurn ? `<b>${r.cardsInTurn.n}</b>` : recordsNone(), recordsPlace(r.cardsInTurn))}
-      ${row("Peak damage in a turn", r.damageInTurn ? `<b>${r.damageInTurn.n}</b>` : recordsNone(), recordsPlace(r.damageInTurn))}
-      ${row("Largest single card hit, overkill included", hit ? `<b>${hit.n}</b> ${escapeHtml(fmtCardLabel(hit.card))}` : recordsNone(),
-            hit ? `${hit.overkill ? `${hit.dealt} dealt + ${hit.overkill} overkill, ` : ""}on ${escapeHtml(hit.enemy)}, ${recordsPlace(hit)}` : "")}
-      ${row("Most overkill on a single hit", over ? `<b>${over.n}</b> ${escapeHtml(fmtCardLabel(over.card))}`
+      ${row("Most cards played in a turn", r.cardsInTurn ? `<b>${fmtInt(r.cardsInTurn.n)}</b>` : recordsNone(), recordsPlace(r.cardsInTurn))}
+      ${row("Peak damage in a turn", r.damageInTurn ? `<b>${fmtInt(r.damageInTurn.n)}</b>` : recordsNone(), recordsPlace(r.damageInTurn))}
+      ${row("Largest single card hit, overkill included", hit ? `<b>${fmtInt(hit.n)}</b> ${escapeHtml(fmtCardLabel(hit.card))}` : recordsNone(),
+            hit ? `${hit.overkill ? `${fmtInt(hit.dealt)} dealt + ${fmtInt(hit.overkill)} overkill, ` : ""}${recordsOn(hit)}` : "")}
+      ${row("Most overkill on a single hit", over ? `<b>${fmtInt(over.n)}</b> ${escapeHtml(fmtCardLabel(over.card))}`
               : r.overkillTotal != null ? `<b>0</b>` : recordsNone(),
-            over ? `on ${escapeHtml(over.enemy)}, ${recordsPlace(over)}` : "")}
-      ${row("Overkill, whole run", r.overkillTotal != null ? `<b>${r.overkillTotal}</b>` : recordsNone())}
-      ${row("Peak Block in a turn", r.blockInTurn ? `<b>${r.blockInTurn.n}</b>` : recordsNone(), recordsPlace(r.blockInTurn))}
-      ${row("Block gained, whole run", r.blockTotal != null ? `<b>${r.blockTotal}</b>` : recordsNone())}
-      ${row("Highest energy in a single turn", en ? `<b>${en.n}</b>` : recordsNone(),
+            over ? recordsOn(over) : "")}
+      ${row("Overkill, whole run", r.overkillTotal != null ? `<b>${fmtInt(r.overkillTotal)}</b>` : recordsNone())}
+      ${row("Peak Block in a turn", r.blockInTurn ? `<b>${fmtInt(r.blockInTurn.n)}</b>` : recordsNone(), recordsPlace(r.blockInTurn))}
+      ${row("Block gained, whole run", r.blockTotal != null ? `<b>${fmtInt(r.blockTotal)}</b>` : recordsNone())}
+      ${row("Highest energy in a single turn", en ? `<b>${fmtInt(en.n)}</b>` : recordsNone(),
             en ? `${en.start} opened the turn + ${en.fromCards} gained from cards, ${recordsPlace(en)}` : "")}
     </tbody></table>`;
   }

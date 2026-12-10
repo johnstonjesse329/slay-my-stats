@@ -147,6 +147,13 @@ function loadTooltipArtNear(target) {
 document.addEventListener("pointerover", e => loadTooltipArtNear(e.target), { passive: true });
 document.addEventListener("focusin", e => loadTooltipArtNear(e.target));
 
+// A card face whose art fails to load keeps its box (.cardface aspect-ratio) and is marked
+// so the stylesheet paints it as a flat panel instead of an alt-text strip. "error" does not
+// bubble, hence the capture listener.
+document.addEventListener("error", e => {
+  if (e.target && e.target.classList && e.target.classList.contains("cardface")) e.target.classList.add("is-missing");
+}, true);
+
 // opts.thumb: icon-size, use the thumbnail ("lg": the larger one). opts.deferred:
 // tooltip art, see imgSrcAttr().
 function renderCardFace(id, upgrade = 0, width = 200, opts = {}) {

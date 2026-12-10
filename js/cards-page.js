@@ -192,7 +192,7 @@ function renderCardsPage() {
     : fmtCharName(sharedActiveChar);
   const cardsCaption = document.getElementById("cards-caption");
   if (cardsCaption) cardsCaption.textContent =
-    `${rows.length} card${rows.length !== 1 ? "s" : ""} offered under the current filters (${scopeLabel}).`;
+    `${fmtInt(rows.length)} card${rows.length !== 1 ? "s" : ""} offered under the current filters (${scopeLabel}).`;
 
   // Header
   // Widths are shares of the table; the figure columns are even, the name column leads.
@@ -286,11 +286,11 @@ function renderCardsPage() {
     <td class="cards-pool">${r.pool === "colorless" ? `${charIconHtml(r.pool)}${r.owner}` : charLabelHtml(r.pool)}</td>
     <td style="color:${TYPE_COLOR[r.type] || "var(--text-dim)"}">${r.type}</td>
     <td style="color:${RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}${isCoopCard(r.id) ? `<span class="cards-coop-tag">Multi</span>` : ""}</td>
-    <td class="relics-num cards-count">${r.offered}</td>
+    <td class="relics-num cards-count">${fmtInt(r.offered)}</td>
     <td class="relics-num cards-key">${pct(r.pickRate)}</td>
     <td class="relics-num cards-key">${pct(r.winPicked)}</td>
     <td class="relics-num cards-count">${pct(r.winSkipped)}</td>${global ? `
-    <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered ?? wait}</td>
+    <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered == null ? wait : fmtInt(r.gOffered)}</td>
     <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
     <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
     <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, wait)}</td>` : ""}
@@ -510,14 +510,14 @@ function favItemHtml(kind, item, winPct, detail, { cohort = "", comparison = nul
 }
 
 function favPanelHtml(title, tallies, chars) {
-  const picks = n => `${n} pick${n !== 1 ? "s" : ""}`;
+  const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
   const rows = favSlots().map(slot => {
     const f = favPicksFor(tallies, slot, chars);
     const p = f.picked, w = f.win, b = f.bought;
     return `<tr><th>${slot.label}</th>
       ${favCellHtml(slot.kind, p, p && p.wins / p.picks * 100, p && picks(p.picks))}
-      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${w.wins} of ${w.picks}`)}
-      ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${b.buys} bought`)}
+      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${fmtInt(w.wins)} of ${fmtInt(w.picks)}`)}
+      ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${fmtInt(b.buys)} bought`)}
     </tr>`;
   }).join("");
   return `<div class="fav-panel ${title === "You" ? "fav-panel-you" : "fav-panel-all"}">
@@ -544,18 +544,19 @@ const FAV_METRICS = [
 // behind it, as in the panels.
 function favMetricFigures(metric, it) {
   if (!it) return [null, null];
-  const picks = n => `${n} pick${n !== 1 ? "s" : ""}`;
-  if (metric === "win")    return [it.winPct, `${it.wins} of ${it.picks}`];
-  if (metric === "bought") return [it.buyWins / it.buys * 100, `${it.buys} bought`];
+  const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
+  if (metric === "win")    return [it.winPct, `${fmtInt(it.wins)} of ${fmtInt(it.picks)}`];
+  if (metric === "bought") return [it.buyWins / it.buys * 100, `${fmtInt(it.buys)} bought`];
   return [it.wins / it.picks * 100, picks(it.picks)];
 }
 
 // One character's row of the favorites grid (Cards and Relics): the character, then per column a
 // cell with You above All players. cellsFor("you" | "all") gives each column's item markup ("" for none).
 function favCharRowHtml(char, n, hasAll, cellsFor) {
-  const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${n} run${n !== 1 ? "s" : ""}</span></th>`;
+  const head = `<th scope="row" class="fav-char">${charLabelHtml(char)}<span class="fav-runs">${fmtInt(n)} run${n !== 1 ? "s" : ""}</span></th>`;
   const label = hasAll ? `<th scope="row" class="fav-who-label"><span class="fav-who-you">You</span><span class="fav-who-all">All players</span></th>` : "";
-  const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item}</div>`;
+  // A character with no runs of yours keeps its You row, showing a dash rather than a blank band.
+  const half = (who, item) => `<div class="fav-half fav-half-${who}${item ? "" : " fav-empty"}">${item || (who === "you" && !n ? "—" : "")}</div>`;
   const you = cellsFor("you"), all = hasAll ? cellsFor("all") : null;
   const cells = you.map((item, i) => `<td class="fav-cell">${half("you", item)}${all ? half("all", all[i]) : ""}</td>`).join("");
   return `<tr class="fav-row">${head}${label}${cells}</tr>`;

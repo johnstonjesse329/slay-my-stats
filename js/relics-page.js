@@ -139,7 +139,7 @@ function renderRelicsTable() {
 
   const scope = sharedActiveChar === "ALL" ? "all characters" : fmtCharName(sharedActiveChar);
   document.getElementById("relics-caption").textContent =
-    `${rows.length} relic${rows.length !== 1 ? "s" : ""} recorded under the current filters (${scope}).`;
+    `${fmtInt(rows.length)} relic${rows.length !== 1 ? "s" : ""} recorded under the current filters (${scope}).`;
 
   const cols = [
     { key: "title",      label: "Relic",         align: "left" },
@@ -196,12 +196,12 @@ function renderRelicsTable() {
       <td><span class="fav-item relics-name" data-relic-id="${r.id}" tabindex="0">${pic}${r.title}</span></td>
       <td style="color:${RELIC_RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}</td>
       <td class="relics-num cards-count">${r.offered ?? "—"}</td>
-      <td class="relics-num cards-count">${r.picked}</td>
+      <td class="relics-num cards-count">${fmtInt(r.picked)}</td>
       <td class="relics-num cards-key">${pct(r.pickRate)}</td>
       <td class="relics-num cards-key">${pct(r.winPicked)}</td>
       <td class="relics-num cards-count">${pct(r.winSkipped, r.offered ? "never" : "—")}</td>${global ? `
-      <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered ?? wait}</td>
-      <td class="relics-num cards-count cards-all">${r.gPicked ?? wait}</td>
+      <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered == null ? wait : fmtInt(r.gOffered)}</td>
+      <td class="relics-num cards-count cards-all">${r.gPicked == null ? wait : fmtInt(r.gPicked)}</td>
       <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
       <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
       <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, r.gOffered ? "never" : wait)}</td>` : ""}
