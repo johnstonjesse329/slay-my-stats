@@ -13,7 +13,7 @@ fails (exit 1, one "FAIL <page> <what>" line each) on:
   not ready        the page never showed its ready signal (a profile: DATA and the tab's section; a site page:
                    the site bar and some text), which is what a script that stops half way looks like
 It is the safety net under the narrower checks: a change to any js/*.js or site/*.js file runs it, so a
-file no other check is mapped to still gets looked at. About 15 s.
+file no other check is mapped to still gets looked at. About 20 s.
 Exit 2 when it cannot run (no dist/, no Playwright, no local profile), 0 when clean.
 """
 import argparse
@@ -26,6 +26,7 @@ from check_popups import start_server, stop_server   # noqa: E402
 import check_overflow as co                            # noqa: E402
 
 SIZE = (1920, 1080, 1, False)
+SETTLE_MS = 1200   # per profile tab: at 300 ms the quick tab hops (not what a visitor does) tripped a Chart.js error 53 times
 # (name, hash, section that must show text). The same tabs check_numbers.py reads.
 PROFILE_TABS = [("overview", "#overview", "#page-overview"), ("runs", "#detail", "#page-detail"),
                 ("solo run", "#detail/{solo}", "#page-detail"), ("multi run", "#detail/{multi}", "#page-detail"),
@@ -60,7 +61,7 @@ def run(base, profile):
                     page.wait_for_function(SECTION_JS, arg=section, timeout=20000)
                 except Exception:
                     fails.append((name, "not ready", f"{section} shows no text after 20 s"))
-                page.wait_for_timeout(300)
+                page.wait_for_timeout(SETTLE_MS)   # a chart still drawing when the next tab replaces it throws inside Chart.js
                 seen += 1
                 fails += [(name, what, detail) for what, detail in bag]
                 bag.clear()
