@@ -204,6 +204,9 @@
       eventCatalog: catalog.eventCatalog || {},
       nodeIcons: catalog.nodeIcons,
       encounterArt: catalog.encounterArt,
+      monsterLabels: catalog.monsterLabels || {},
+      encMonsters: catalog.encMonsters || {},
+      encSlots: catalog.encSlots || {},
       cardFinal: catalog.cardFinal,
       energyIcons: catalog.energyIcons,
       statIcons: catalog.statIcons,
@@ -222,6 +225,7 @@
   // get hidden along with swapping in a short explanation. textContent
   // only: nothing here is ever built from interpolated HTML.
   function showFallback(message) {
+    releaseProfileLayout();
     const main = document.getElementById("main-content");
     if (main) {
       main.textContent = "";
@@ -411,7 +415,7 @@
       const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}`, target: "_blank", rel: "noopener" });
       op.innerHTML = `<span class="rs-big">${opBars()}<b>${e.op === null ? "–" : e.op}</b></span><span class="rs-label">OP runs</span>`;
       const wins = el("div", { className: "rs-tile" });
-      wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">All wins</span>`;
+      wins.innerHTML = `<span class="rs-big"><b>${fmtInt(e.wins)}</b></span><span class="rs-label">All wins</span>`;
       const a10 = el("div", { className: "rs-tile" });
       a10.innerHTML = `<span class="rs-big"><b>${e.a10}</b></span><span class="rs-label">A10 wins</span>`;
       const dw = el("div", { className: "rs-tile" });
@@ -738,7 +742,7 @@
         el("a", { href: `/u/${p.slug}` }, [
           el("span", { className: "site-row-name", textContent: p.name }),
           el("span", { className: "recent-meta", textContent:
-            `${p.runs} run${p.runs === 1 ? "" : "s"} · updated ${whenLabel(p.updated, true)}` }),
+            `${fmtInt(p.runs)} run${p.runs === 1 ? "" : "s"} · updated ${whenLabel(p.updated, true)}` }),
         ]),
       ]))),
     ]));
@@ -759,7 +763,7 @@
     ["boss_no_damage", "Flawless final boss", null, "The player shown took 0 damage in the final boss fight."],
     ["held", "Peak Block in a turn", n => `${n} Block`],
     ["hit", "Biggest hit in a turn", n => `${n} damage`],
-    ["deck", "Most cards in a deck", n => `${n} cards`],
+    ["deck", "Most cards in a deck", n => `${fmtInt(n)} cards`],
   ];
 
   async function showShowcase(main, dashboard) {
@@ -934,7 +938,7 @@
     // (js/item-tips.js), which read a global DATA: here, a profile's with no runs.
     window.DATA = buildData(catalog, []);
 
-    const num = n => (n || 0).toLocaleString();
+    const num = n => fmtInt(n || 0);
     const pct = (w, n) => n ? (100 * w / n).toFixed(1) + "%" : "—";
     const charName = c => titleCaseId(stripPrefix(c || "", "CHARACTER."));
     const cardMeta = id => catalog.cardData[id] || {};
@@ -1088,15 +1092,45 @@
               lane(killShare(m, enc), killMax, "var(--loss)", pct((m.killers || {})[enc] || 0, lossesOf(m)), cls)]),
             catalog.encounterArt?.[enc] ? () => buildEncounterTooltip(enc, fmtEncounter(enc)) : null]), killMax),
         list("Cards in winning decks",
-          `Highest win rate when in the final deck, solo and multiplayer apart. Uncommon and rarer cards in at least ${MIN_RUNS} runs, ranked by the two modes together.`,
+          `Highest win rate when in the final deck, solo and multiplayer apart. Uncommon and rarer cards in at least ${fmtInt(MIN_RUNS)} runs, ranked by the two modes together.`,
           modeRows(ranked(pooled(solo.cards, multi.cards), id => !DULL_RARITIES.has(cardMeta(id).rarity)),
             cardName, cardIcon, cardTip, { solo: solo.cards || {}, multi: multi.cards || {} }), 100),
         list("Relics in winning runs",
-          `Highest win rate when held at the end, solo and multiplayer apart. Relics in at least ${MIN_RUNS} runs, ranked by the two modes together.`,
+          `Highest win rate when held at the end, solo and multiplayer apart. Relics in at least ${fmtInt(MIN_RUNS)} runs, ranked by the two modes together.`,
           modeRows(ranked(pooled(solo.relics, multi.relics)), relicName, relicIcon, buildRelicTooltip,
             { solo: solo.relics || {}, multi: multi.relics || {} }), 100),
       ]),
     ]);
+  }
+
+  // A profile's band takes its final place before any data arrives, the tab row joins the bar once the
+  // partners are known, and the Overview's sections stay undrawn until the data is in (html.profile-loading,
+  // dashboard.css), so nothing that is on screen moves when the data lands. updateAll() drops the class
+  // once the Overview is drawn.
+  function reserveProfileLayout() {
+    const head = document.getElementById("player-head");
+    if (!head) return;
+    // The class is already on <html> (build_site.py's early script); a link to another tab never shows the
+    // Overview, so it is taken out of the page until that tab is left.
+    const root = document.documentElement.classList;
+    root.add("profile-loading");
+    if (root.contains("profile-elsewhere")) document.getElementById("page-overview").style.display = "none";
+    head.classList.add("band-profile");
+    head.hidden = false;
+    // The upload summary and total tiles belong in the band from the first paint: moved in later they would
+    // leave the gap they held in the page, and everything below would jump up.
+    joinBandTotals(head);
+  }
+
+  // The profile has nothing to show after all: the band and tab row go back, the frames stop holding space.
+  function releaseProfileLayout() {
+    document.documentElement.classList.remove("profile-loading", "profile-elsewhere", "tabs-joined");
+    const head = document.getElementById("player-head");
+    if (head && head.classList.contains("band-profile")) {
+      head.hidden = true;
+      head.classList.remove("band-profile");
+    }
+    document.querySelector(".site-nav")?.classList.remove("has-tabs");
   }
 
   function showNoProfile() {
@@ -1107,6 +1141,8 @@
 
   function showNoRuns() {
     showFallback("No runs have been uploaded for this profile yet.");
+    const main = document.getElementById("main-content");
+    if (main) main.append(el("p", {}, [el("a", { href: "/upload", textContent: "Upload runs" })]));
   }
 
   // The tab title says whose runs these are, and so does the page heading: the
@@ -1126,13 +1162,12 @@
     document.getElementById("player-name").textContent = name;
     const bits = [];
     if (entry && entry.runs) {
-      bits.push(`${entry.runs} run${entry.runs === 1 ? "" : "s"}`);
+      bits.push(`${fmtInt(entry.runs)} run${entry.runs === 1 ? "" : "s"}`);
     }
     if (entry && entry.updated) bits.push(`updated ${whenLabel(entry.updated, true)}`);
     document.getElementById("player-meta").textContent = bits.join(" · ");
     head.classList.add("band-profile");
     head.hidden = false;
-    joinPageTabs();
     joinBandTotals(head);
   }
 
@@ -1153,6 +1188,7 @@
     if (!nav || !tabs || nav.contains(tabs)) return;
     nav.querySelector(".site-browse").after(tabs);
     nav.classList.add("has-tabs");
+    document.documentElement.classList.add("tabs-joined");
     if (typeof syncFilterBarOffset === "function") syncFilterBarOffset();
     if (typeof syncPageTabsCue === "function") syncPageTabsCue();
   }
@@ -1276,6 +1312,17 @@
     }
     const slug = match[1].toLowerCase();
     if (match[1] !== slug) history.replaceState(null, "", `/u/${slug}` + location.search + location.hash);
+    reserveProfileLayout();
+    // Whether the profile has linked multiplayer runs decides if the Partners tab is in the bar, so the tabs
+    // join it once that is known (the bar is already laid out for them, site/players.css), and no tab
+    // arrives late and pushes the others sideways.
+    const coopPromise = loadCoopLinks(slug);
+    coopPromise.then(links => {
+      if (!document.documentElement.classList.contains("profile-loading")) return;
+      const tab = document.getElementById("tab-partners");
+      if (tab && Object.values(links).some(link => link && Array.isArray(link.with) && link.with.length)) tab.style.display = "";
+      joinPageTabs();
+    });
 
     let catalogResp, userResp;
     try {
@@ -1322,7 +1369,7 @@
     let runs, links, index;
     try {
       const [history, partners, players, benchmark] = await Promise.all([
-        loadRuns(slug, userDoc), loadCoopLinks(slug), profileIndex, loadFightBenchmark(),
+        loadRuns(slug, userDoc), coopPromise, profileIndex, loadFightBenchmark(),
       ]);
       [runs, links, index] = [history, partners, players];
       if (benchmark) catalog.fightDemand = benchmark;

@@ -102,7 +102,7 @@ function updateFilterSummary() {
     control.disabled = (locked && !control.closest("[data-overview='unlocked']")) || (control.id === "shared-filter-preset-delete"
       && !document.getElementById("shared-filter-presets").value.startsWith("preset:"));
   });
-  const summary = `${visible} of ${DATA.runsData.length} runs · ${parts.join(" · ")}`;
+  const summary = `${visible === DATA.runsData.length ? runCount(visible) : `${fmtInt(visible)} of ${fmtInt(DATA.runsData.length)} runs`} · ${parts.join(" · ")}`;
   const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
   summaryText.textContent = summary;
   summaryText.title = summary;
@@ -154,13 +154,16 @@ function syncOverviewFilters(page) {
 function showPage(page) {
   if (!PAGES.includes(page)) page = "overview";
   currentPage = page;
+  document.documentElement.removeAttribute("data-tab");   // the first-paint mark from the link (build_site.py) is replaced by the tabs' own
   // The profile's band shows the Overview's totals on that tab only (players.css).
   document.body.dataset.page = page;
   syncOverviewFilters(page);
   showModeGroup(page);
   PAGES.forEach(p => {
     document.getElementById("page-" + p).style.display = p === page ? "" : "none";
-    document.getElementById("tab-"  + p).classList.toggle("active", p === page);
+    const tab = document.getElementById("tab-"  + p);
+    tab.classList.toggle("active", p === page);
+    if (p === page) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current");
   });
   // Overview's charts and tables compare characters side by side, so a
   // single-character selection is disabled there. Landing on it with one
@@ -435,7 +438,20 @@ document.addEventListener("keydown", e => {
     sharedBuildPanel.style.display = "none";
     sharedBuildToggle.setAttribute("aria-expanded", "false");
     sharedBuildToggle.focus();
+    e.preventDefault(); // the innermost open control took this Escape; the Filters panel stays
   }
+});
+// The same for the Filters panel and the run list's folding filters (archetypes, played with, act
+// reached): Escape folds the one holding focus and puts focus back on its button.
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  const box = document.activeElement?.closest("#shared-filter-bar.expanded, #detail-side .expanded");
+  const trigger = box?.querySelector("#shared-filter-summary, .tag-filter-summary");
+  if (!trigger) return;
+  box.classList.remove("expanded");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.focus();
+  e.preventDefault();
 });
 
 DATA.builds.forEach(build => {

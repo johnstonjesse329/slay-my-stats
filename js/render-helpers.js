@@ -19,10 +19,10 @@ function renderCards(grand) {
   const items = [
     { label: "Time played", detail: grand.runs ? `Median ${grand.median_min}m` : "",
       value: grand.runs ? fmtHrsMin(grand.total_min) : "—" },
-    { label: "Gold gained", detail: grand.runs ? `Median ${grand.median_gold.toLocaleString()}` : "",
-      value: grand.runs ? grand.total_gold.toLocaleString() : "—" },
-    { label: "Elites defeated", value: grand.runs ? grand.total_elites_defeated.toLocaleString() : "—" },
-    { label: "Bosses defeated", value: grand.runs ? grand.total_bosses_defeated.toLocaleString() : "—" },
+    { label: "Gold gained", detail: grand.runs ? `Median ${fmtInt(grand.median_gold)}` : "",
+      value: grand.runs ? fmtInt(grand.total_gold) : "—" },
+    { label: "Elites defeated", value: grand.runs ? fmtInt(grand.total_elites_defeated) : "—" },
+    { label: "Bosses defeated", value: grand.runs ? fmtInt(grand.total_bosses_defeated) : "—" },
   ];
   // `label` is what the stat is, then the value. `detail`, the figure behind
   // the value, is its tooltip, so nothing sits between a stat's name and its
@@ -133,7 +133,7 @@ function renderPersonalBests() {
   const shown = chars;
   // A column per character, then the total when there's more than one. The
   // header is the character's head and name; a phone keeps the head.
-  const cols = shown.map(char => ({ name: fmtCharName(char), color: charColor(char), b: bests[char], icon: charIconUrl(char) }));
+  const cols = shown.map(char => ({ name: fmtCharName(char), color: charColor(char), text: charTextColor(char), b: bests[char], icon: charIconUrl(char) }));
   if (shown.length > 1) cols.push({ name: "Total", color: "var(--text)", bar: "#c8c4dc", b: total, total: true });
 
   // A value that links to the specific run that produced it (best is
@@ -151,15 +151,15 @@ function renderPersonalBests() {
     : `<span class="pb-rng">${range(lo, hi)}</span><button type="button" class="pb-med pb-pop-trigger" aria-haspopup="dialog" aria-expanded="false">${Math.round(median(vals))}</button>`;
   // One figure per cell: a share of runs, the counts behind it on hover.
   const pct = (n, d) => !d ? "—"
-    : `<span data-tip="${n} of ${d} run${d !== 1 ? "s" : ""}">${fmtWinPct(n, d)}</span>`;
+    : `<span data-tip="${fmtInt(n)} of ${fmtInt(d)} run${d !== 1 ? "s" : ""}">${fmtWinPct(n, d)}</span>`;
   // A tier's win rate over a thin bar in the character's colour. When the filters take in both
   // solo and multiplayer runs (All), every tier draws both bars, Multi striped as on the home
   // page, so the two read apart without a second set of figures, and a tier with no runs of
   // one kind shows that empty bar rather than dropping it.
   const bothKinds = total.tiers.all?.solo.runs && total.tiers.all?.multi.runs;
   const bar = (t, c, cls = "") => `<span class="pb-bar${cls}"><i style="width:${t.runs ? Math.round(t.wins / t.runs * 100) : 0}%;background-color:${c.bar || c.color}"></i></span>`;
-  const runsOf = t => !t.runs ? "no runs" : `${t.wins} of ${t.runs} run${t.runs !== 1 ? "s" : ""} (${fmtWinPct(t.wins, t.runs)})`;
-  const record = t => fmtRecord(t.wins.toLocaleString(), (t.runs - t.wins).toLocaleString());
+  const runsOf = t => !t.runs ? "no runs" : `${fmtInt(t.wins)} of ${fmtInt(t.runs)} run${t.runs !== 1 ? "s" : ""} (${fmtWinPct(t.wins, t.runs)})`;
+  const record = t => fmtRecord(fmtInt(t.wins), fmtInt(t.runs - t.wins));
   const tierBar = (t, c) => {
     if (!t) return "—";
     const rate = bothKinds
@@ -167,9 +167,9 @@ function renderPersonalBests() {
       : pct(t.wins, t.runs);
     const bars = bothKinds || t.multi.runs
       ? bar(t.solo, c) + bar(t.multi, c, " pb-bar-multi") : bar(t.solo, c);
-    return `<div class="pb-win-desktop"><div class="pb-win-line"><strong style="color:${c.color}">${rate}</strong><span>${record(t)}</span></div>
+    return `<div class="pb-win-desktop"><div class="pb-win-line"><strong style="color:${c.text || c.color}">${rate}</strong><span>${record(t)}</span></div>
       <div class="pb-win-modes"><span>Solo ${record(t.solo)}</span><span>Multi ${record(t.multi)}</span></div>${bars}</div>
-      <button type="button" class="pb-win-tap pb-pop-trigger" style="color:${c.color}" aria-haspopup="dialog" aria-expanded="false"
+      <button type="button" class="pb-win-tap pb-pop-trigger" style="color:${c.text || c.color}" aria-haspopup="dialog" aria-expanded="false"
         data-record="${record(t)}" data-solo="${record(t.solo)}" data-multi="${record(t.multi)}">
         <strong>${fmtWinPct(t.wins, t.runs)}</strong>${bars}</button>`;
   };
@@ -202,7 +202,7 @@ function renderPersonalBests() {
   document.getElementById("personal-bests-cards").innerHTML = !shown.length ? "" :
     `<table class="pb-table">
       <thead><tr><th></th>${cols.map(c =>
-        `<th${c.total ? ` class="pb-total"` : ""} style="color:${c.color};--c:${c.color}">${c.icon
+        `<th${c.total ? ` class="pb-total"` : ""} style="color:${c.text || c.color};--c:${c.color}">${c.icon
           ? `<img class="pb-char-icon" src="${c.icon}" alt="${c.name}" data-tip="${c.name}"><span class="pb-char-name char-label">${c.name}</span>`
           : c.name}</th>`).join("")}</tr></thead>
       <tbody>${rows.map(r => typeof r === "string"
@@ -325,6 +325,7 @@ function renderAscTracker() {
     standard.some(run => run.char === char && run.won && run.asc >= maxAsc)));
 
   const block = (char, color, mode) => {
+    const textColor = charTextColor(char);
     const t = aggregateAscTracker(standard.filter(run => run.char === char && mode.test(run)));
     const won = t && t.highestWin ? t.highestWin.value : -1;
     // Past A10 sits Dread: the game's top-bar gem, lit by a Dread win and carrying the
@@ -334,7 +335,7 @@ function renderAscTracker() {
     const gemTip = !d.runs ? "Dread · no runs yet"
       : `Dread · ${fmtRecord(d.wins, d.runs - d.wins)}\nBest win streak ${d.best} · current ${d.current}`;
     const gem = `<span class="asc-dread${d.wins ? " asc-dread-won" : ""}" data-tip="${gemTip}">${d.best ? `<b>${d.best}</b>` : ""}</span>`;
-    const recordHtml = (wins, losses) => `<span class="asc-record-win">${wins}W</span><span class="asc-record-separator"> / </span><span class="asc-record-loss">${losses}L</span>`;
+    const recordHtml = (wins, losses) => `<span class="asc-record-win">${fmtInt(wins)}W</span><span class="asc-record-separator"> / </span><span class="asc-record-loss">${fmtInt(losses)}L</span>`;
     const dreadStatus = d.runs ? recordHtml(d.wins, d.runs - d.wins)
       : dreadReached ? "not attempted" : "not yet reached";
     const firstDreadWin = dreadRuns.find(run => run.won);
@@ -363,7 +364,7 @@ function renderAscTracker() {
     const now = `<span class="asc-current">A${t.top}:</span> ${record}`;
     return `<div class="asc-mode">
       <div class="asc-mode-label">${mode.label}</div>
-      <div class="asc-big${t.highestWin ? "" : " asc-none"}" style="color:${color}">${big}</div>
+      <div class="asc-big${t.highestWin ? "" : " asc-none"}" style="color:${textColor}">${big}</div>
       <div class="asc-sub">${t.highestWin ? `Highest ascension won · ${fmtDate(t.highestWin.ts)}` : "No wins yet"}</div>
       <div class="asc-pips">${pips}</div>
       <div class="asc-now" tabindex="0" data-tip="${topDates}">${now}</div>
@@ -427,7 +428,7 @@ function renderAscTracker() {
     const char = DATA.characters[+button.dataset.charIndex];
     const dialog = document.createElement("dialog");
     dialog.className = "asc-milestone-dialog";
-    dialog.style.setProperty("--milestone-color", charColor(char));
+    dialog.style.setProperty("--milestone-color", charTextColor(char));
     dialog.setAttribute("aria-labelledby", "asc-milestone-title");
     dialog.innerHTML = `<div class="asc-dialog-head"><h2 id="asc-milestone-title"></h2><button type="button" class="toggle-btn asc-dialog-close">Close</button></div>${milestones(char, mode)}`;
     dialog.querySelector("h2").textContent = `${fmtCharName(char)} · ${mode.label} milestones`;
@@ -461,7 +462,7 @@ function renderAscTracker() {
       const counts = { Rough: 0, Mid: 0, Hype: 0, OP: 0, Unrated: 0 };
       runs.forEach(run => { const reading = run.mode === "dread" ? null : runReadingOf(run); counts[!reading ? "Unrated" : reading.op ? "OP" : KEEP_WORDS[reading.verdict]]++; });
       const desc = Object.entries(counts).map(([name, n]) => `${name}: ${n}`).join(", ");
-      const bars = Object.entries(counts).map(([name, n]) => n ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${n / runs.length * 100}%" data-tip="${keepTipBars(readingTones[name], 4, name)} ${name}: ${n} of ${runs.length}"></span>` : "").join("");
+      const bars = Object.entries(counts).map(([name, n]) => n ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${n / runs.length * 100}%" data-tip="${keepTipBars(readingTones[name], 4, name)} ${name}: ${n} of ${runs.length}">${keepBarsHtml(readingTones[name], 4, name, ` aria-hidden="true"`)}</span>` : "").join("");
       const own = `<div class="asc-readings-row"><div class="asc-readings-char"></div><div class="asc-readings-bar" role="img" aria-label="${desc}">${bars}</div><span>${runCount(runs.length)}</span></div>`;
       // Every player's solo runs of this character, in the tuning tiers the selected runs were played in.
       const pool = [0, 0, 0, 0];
@@ -470,7 +471,7 @@ function renderAscTracker() {
       if (!runs.length || !poolTotal) return own;
       const poolNames = ["Rough", "Mid", "Hype", "OP"];
       const poolDesc = poolNames.map((name, i) => `${name}: ${pool[i]}`).join(", ");
-      const poolBars = poolNames.map((name, i) => pool[i] ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${pool[i] / poolTotal * 100}%" data-tip="${keepTipBars(readingTones[name], 4, name)} ${name}: ${pool[i]} of ${poolTotal}"></span>` : "").join("");
+      const poolBars = poolNames.map((name, i) => pool[i] ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${pool[i] / poolTotal * 100}%" data-tip="${keepTipBars(readingTones[name], 4, name)} ${name}: ${pool[i]} of ${poolTotal}">${keepBarsHtml(readingTones[name], 4, name, ` aria-hidden="true"`)}</span>` : "").join("");
       return `<div class="asc-readings-group">${own}<div class="asc-readings-row asc-readings-pool"><div class="asc-readings-who">All players</div><div class="asc-readings-bar" role="img" aria-label="All players, ${poolDesc}">${poolBars}</div><span>${runCount(poolTotal)}</span></div></div>`;
     }).join("");
     chart.querySelectorAll(".asc-readings-char").forEach((node, i) => { node.innerHTML = charLabelHtml(DATA.characters[i]); });
@@ -526,7 +527,7 @@ function finalBossWinCell(bucket, isAll) {
   // are already shown inline below, so no hover is needed to see them.
   return `<td class="${cls}" style="background:${bg}">
     <div class="pct" style="color:${color}">${pct}%</div>
-    <div class="meta">${bucket.won}W / ${bucket.reached} run${bucket.reached !== 1 ? "s" : ""}</div>
+    <div class="meta">${fmtInt(bucket.won)}W / ${fmtInt(bucket.reached)} run${bucket.reached !== 1 ? "s" : ""}</div>
   </td>`;
 }
 
@@ -647,7 +648,7 @@ function valCell(bucket, valueKey, color, isAll) {
 // A row per character in its colour, two lanes side by side, each with its
 // own scale rounded up to a multiple of 20 so the quarter ticks are whole.
 
-const runCount = n => `${n} run${n !== 1 ? "s" : ""}`;
+const runCount = n => `${fmtInt(n)} run${n !== 1 ? "s" : ""}`;
 const laneMax = vals => Math.max(20, Math.ceil(Math.max(0, ...vals.filter(v => v != null)) / 20) * 20);
 const charLaneAxis = (max, fmt = v => v) => `<div class="fl-lane fl-axis">${
   [0, 0.25, 0.5, 0.75, 1].map(f => `<span style="left:${f * 100}%">${fmt(max * f)}</span>`).join("")}</div>`;

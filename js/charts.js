@@ -113,6 +113,31 @@ const actSeriesStyle = (act, color) => ({
 //    others fade to CHART_DIM (back to normal when the pointer leaves);
 //  - for a dataset with `areaRuns` (a color), the area under it, drawn only across runs of adjacent
 //    points, so a stretch that skips months stays unfilled.
+// Every chart canvas gets an accessible name, from the headings around it: the panel's title and the
+// nearest heading above the chart (a character's name on a small multiple, "HP by floor" in a run's
+// panel). A canvas that already has a label keeps it. tools/check_charts.py fails on an unnamed one.
+const headingText = el => (el?.textContent || "").replace(/\s+/g, " ").trim();
+function chartAccessibleName(canvas) {
+  const wrap = canvas.closest(".chart-wrap, .multiple-plot") || canvas;
+  let near = null;
+  for (let el = wrap; el && !near; el = el.previousElementSibling)
+    if (/^H[2-4]$/.test(el.tagName) || el.classList?.contains("party-member")) near = el;
+  if (!near) near = wrap.parentElement?.querySelector(":scope > h2, :scope > h3, :scope > h4");
+  const box = canvas.closest(".chart-box");
+  const title = box ? box.querySelector(":scope > h2") : null;
+  const parts = [headingText(title), headingText(near)].filter((t, i, all) => t && all.indexOf(t) === i);
+  return parts.join(", ") || canvas.id || "Chart";
+}
+Chart.register({
+  id: "smstChartName",
+  beforeInit(chart) {
+    const canvas = chart.canvas;
+    if (canvas.getAttribute("aria-label")) return;
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", chartAccessibleName(canvas));
+  },
+});
+
 Chart.register({
   id: "smstChart",
   afterEvent(chart, args) {
@@ -434,26 +459,52 @@ const buildChangeVlinePlugin = {
     ctx.fillStyle = CHART_UI.faint;
     ctx.textBaseline = "bottom";
     ctx.textAlign = "center";
-    const rightEdge = [];
-    monthlyPatch.builds.forEach(({ index, builds }) => {
-      const px = x.getPixelForValue(index);
-      builds.forEach((b, i) => {
-        // Labels are centered on the vline; a version first seen in the very
-        // first or last month sits near a chart edge, where centering would
-        // push half the label off it. Clamp horizontally so it can't clip.
-        const half = ctx.measureText(b.build).width / 2;
-        const cx = Math.min(Math.max(px, 4 + half), chart.width - 4 - half);
-        // Neighbouring months on a narrow chart would print over each other:
-        // a label that would touch the last one drawn in its row is left out
-        // (its dashed line still marks the build).
-        if (cx - half < (rightEdge[i] ?? -Infinity) + 6) return;
-        rightEdge[i] = cx + half;
-        ctx.fillText(b.build, cx, top - 9 - i * PATCH_ROW);
-      });
-    });
+    const { labels, rows } = patchLabelLayout(chart);
+    labels.forEach(({ build, cx, row }) => ctx.fillText(build, cx, top - 9 - row * PATCH_ROW));
+    chart.$patchDrawn = { labels: labels.length, rows, boxes: labels.map(l => { const w = ctx.measureText(l.build).width; return { row: l.row, x0: l.cx - w / 2, x1: l.cx + w / 2 }; }) };   // read by tools/check_charts.py
     ctx.restore();
+    // The chart's real width is known only once it has been sized, so the strip is fitted to the rows this
+    // layout needs (both ways: grown or shrunk) after the draw; widths don't change with the strip, so it settles.
+    if (chart === monthlyWinCharts[0] && patchStripFor(rows) !== patchStrip) requestAnimationFrame(() => fitPatchStrip(rows));
   },
 };
+
+// Where every build label goes: centred on its dashed line, in the lowest row where it clears the
+// labels already there. A month's own builds share one line, so they stack; on a narrow chart the
+// neighbouring months' labels would touch, so they stagger into higher rows instead of being left
+// out. Used for drawing and for sizing the strip, so the two can't disagree. Needs ctx.font set.
+function patchLabelLayout(chart) {
+  const { ctx, scales: { x } } = chart;
+  const rightEdge = [], labels = [];
+  monthlyPatch.builds.forEach(({ index, builds }) => {
+    const px = x.getPixelForValue(index);
+    builds.forEach(b => {
+      // A version first seen in the very first or last month sits near a chart edge, where centring
+      // would push half the label off it. Clamp horizontally so it can't clip.
+      const half = ctx.measureText(b.build).width / 2;
+      const cx = Math.min(Math.max(px, 4 + half), chart.width - 4 - half);
+      let row = 0;
+      while (cx - half < (rightEdge[row] ?? -Infinity) + 6) row++;
+      rightEdge[row] = cx + half;
+      labels.push({ build: b.build, cx, row });
+    });
+  });
+  return { labels, rows: rightEdge.length };
+}
+
+// The strip above the plot holds exactly the rows the build labels use.
+const patchStripFor = rows => rows ? rows * PATCH_ROW + 10 : 8;
+let patchStrip = 0;
+function setPatchStrip(strip) {
+  patchStrip = strip;
+  document.getElementById("monthlyWinGrid").style.setProperty("--strip", `${strip}px`);
+  monthlyWinCharts.forEach(chart => { chart.options.layout.padding.top = strip; });
+}
+function fitPatchStrip(rows) {
+  if (patchStripFor(rows) === patchStrip) return;
+  setPatchStrip(patchStripFor(rows));
+  monthlyWinCharts.forEach(chart => chart.update());
+}
 
 const monthlyWinCharts = makeMultiples(document.getElementById("monthlyWinGrid"), "monthlyWinChart").map(({ char, canvas }) => {
   const color = charColor(char);
@@ -505,11 +556,10 @@ function updateMonthlyWinChart(filteredRuns) {
   const first = clipped ? full.months.length - PHONE_MONTHS : 0;
   const months = full.months.slice(first);
   const byMonth = full.byMonth;
-  // A build first seen before the visible window has no line in it. On a phone
-  // each month keeps only its newest build label, so labels never stack.
+  // A build first seen before the visible window has no line in it.
   monthlyPatch.builds = full.buildChangeMonths
     .filter(g => g.index >= first)
-    .map(g => ({ index: g.index - first, builds: phone ? g.builds.slice(-1) : g.builds }));
+    .map(g => ({ index: g.index - first, builds: g.builds }));
 
   const host = document.getElementById("monthlyWinGrid");
   let more = document.getElementById("monthlyWinMore");
@@ -524,12 +574,12 @@ function updateMonthlyWinChart(filteredRuns) {
   lastMonthlyRuns = filteredRuns;
   more.hidden = !(phone && full.months.length > PHONE_MONTHS);
   more.textContent = monthlyShowAll ? `Show latest ${PHONE_MONTHS} months` : `Show all ${full.months.length} months`;
-  // The version labels are stacked upward one per build above the plot, so a
-  // month that introduced many builds needs that much headroom or the stack
-  // clips off the top of the chart. Every chart reserves the same strip, for the tallest stack.
-  const maxBuildStack = monthlyPatch.builds.reduce((m, g) => Math.max(m, g.builds.length), 0);
-  const strip = maxBuildStack ? maxBuildStack * PATCH_ROW + 10 : 8;
-  host.style.setProperty("--strip", `${strip}px`);
+  // The version labels are stacked upward above the plot (see patchLabelLayout), so the strip needs
+  // that many rows or the stack clips off the top of the chart. Every chart reserves the same strip.
+  // The rows a chart needs depend on where its months fall at its real width, which is known only once it
+  // has been laid out: the strip starts from the tallest stack and the draw fits it to the rows used
+  // (fitPatchStrip), so one row on a wide chart takes one row of space.
+  setPatchStrip(patchStripFor(monthlyPatch.builds.reduce((m, g) => Math.max(m, g.builds.length), 0)));
 
   DATA.characters.forEach((char, i) => {
     const chart = monthlyWinCharts[i], ds = chart.data.datasets[0];
@@ -537,7 +587,6 @@ function updateMonthlyWinChart(filteredRuns) {
     ds.data   = months.map(m => { const b = (byMonth[m] || {})[char]; return b ? winPctNum(b.wins, b.total) : null; });
     ds.counts = months.map(m => (byMonth[m] || {})[char]?.total ?? 0);
     ds.wins   = months.map(m => (byMonth[m] || {})[char]?.wins ?? 0);
-    chart.options.layout.padding.top = strip;
     chart.options.scales.x.ticks.maxTicksLimit = phone ? 6 : 24;
     chart.update();
   });
@@ -559,7 +608,9 @@ PHONE_MQ.addEventListener("change", () => updateMonthlyWinChart(lastMonthlyRuns)
 
 const REST_ACTS = [1, 2, 3];
 const REST_CHOICES = ["HEAL", "SMITH"];
-const ACT_COLORS = { 1: "#9ecfff", 2: "#e8a930", 3: "#e05c5c" };
+// Acts get their own palette, not a character's colour: the page's three text tints (--text, --text-dim,
+// --text-faint), told apart by lightness and by the point shapes above.
+const ACT_COLORS = { 1: "#f7f5ff", 2: "#c9c4e2", 3: "#a39dc6" };
 
 // Sized from the data, like ELITE_TOTAL_X below and for the same reason.
 const REST_ACT_X = Array.from(
@@ -785,7 +836,7 @@ function updateEliteActCharts(filteredRuns) {
   // A run that never got to a boss is on none of the lines; say how many.
   const missing = filteredRuns.filter(run => !(run.timeline || []).some(n => n.type === "boss")).length;
   document.getElementById("elite-checkpoint-missing").textContent = missing
-    ? `${missing} run${missing !== 1 ? "s" : ""} ended before the Act 1 boss and ${missing !== 1 ? "aren't" : "isn't"} shown.` : "";
+    ? `${fmtInt(missing)} run${missing !== 1 ? "s" : ""} ended before the Act 1 boss and ${missing !== 1 ? "aren't" : "isn't"} shown.` : "";
 }
 
 

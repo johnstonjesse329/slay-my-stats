@@ -40,6 +40,12 @@ def norm(p) -> str:
     return os.path.normcase(os.path.realpath(str(p)))
 
 
+def inside(path, root) -> bool:
+    """True when path is root or anywhere under it."""
+    p, r = norm(path), norm(root)
+    return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
+
+
 def list_worktrees(cwd=None) -> list[Path]:
     out = git(["worktree", "list", "--porcelain"], cwd=cwd).stdout
     return [Path(l[len("worktree "):]) for l in out.splitlines() if l.startswith("worktree ")]
@@ -257,15 +263,15 @@ def remove_one(wt: str, args, main: Path, here: Path, roots: tuple[str, ...]) ->
     if norm(p) == norm(main):
         print(f"REFUSED {p}: it is the main checkout")
         return EXIT_REFUSED
-    cwd_n, p_n = norm(Path.cwd()), norm(p)
-    try:
-        inside = os.path.commonpath([cwd_n, p_n]) == p_n
-    except ValueError:  # different drives
-        inside = False
-    if inside:
-        print(f"REFUSED {p}: the current directory ({Path.cwd()}) is the target or inside it; "
-              "run this from outside the worktree")
-        return EXIT_REFUSED
+    # The after-check runs from this script and this folder: if either lives in
+    # the worktree being deleted, the check cannot run and reports a false loss.
+    # Path.cwd() is checked as well as `here` (the same folder in normal use).
+    for what, own in (("this script", Path(__file__)), ("the current folder", Path.cwd()),
+                      ("the current folder", here)):
+        if inside(own, p):
+            print(f"REFUSED {p}: {what} is inside it; run the copy in the repo folder "
+                  f"or another worktree, from outside {p}")
+            return EXIT_REFUSED
     links = find_links(p)
     # git follows junctions and lists their targets as untracked. Ignore only
     # those "??" entries; the link itself and tracked/index changes still count.

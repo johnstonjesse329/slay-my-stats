@@ -96,6 +96,23 @@ class WorktreeRemoveTests(unittest.TestCase):
     def test_main_refused(self):
         self.assertEqual(self.run_rm(self.main), wr.EXIT_REFUSED)
 
+    def test_script_inside_target_refused(self):
+        own = str(self.wt / "tools" / "worktree_remove.py")
+        with mock.patch.object(wr, "__file__", own):
+            self.assertEqual(self.run_rm(self.wt), wr.EXIT_REFUSED)
+        self.assertTrue(self.wt.exists())
+
+    def test_cwd_inside_target_refused(self):
+        (self.wt / "sub").mkdir()
+        os.chdir(self.wt / "sub")
+        self.assertEqual(self.run_rm(self.wt), wr.EXIT_REFUSED)
+        os.chdir(self.main)
+        self.assertTrue(self.wt.exists())
+
+    def test_sibling_with_shared_prefix_not_inside(self):
+        self.assertFalse(wr.inside(str(self.wt) + "-other", self.wt))
+        self.assertTrue(wr.inside(self.wt / "tools" / "x.py", self.wt))
+
     def test_guard_catches_drop(self):
         def bad(path, cwd):
             (self.art / "0.png").unlink()
@@ -180,9 +197,20 @@ class WorktreeRemoveTests(unittest.TestCase):
 
     # --- script-inside-target regression, art dir list, verification, cwd guard
 
-    def test_subprocess_script_inside_target_removes_cleanly(self):
+    def test_subprocess_script_inside_target_refused(self):
         script = self.wt / "tools" / "worktree_remove.py"
         self.assertTrue(script.exists())
+        r = subprocess.run([sys.executable, str(script), str(self.wt)], cwd=self.main,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, wr.EXIT_REFUSED, r.stdout + r.stderr)
+        self.assertIn("REFUSED", r.stdout)
+        self.assertIn("this script is inside it", r.stdout)
+        self.assertNotIn("!!!!!!", r.stdout + r.stderr)
+        self.assertTrue(script.exists())
+        self.assertEqual(len(list(self.art.iterdir())), 5)
+
+    def test_subprocess_script_from_main_copy_removes_cleanly(self):
+        script = self.main / "tools" / "worktree_remove.py"
         r = subprocess.run([sys.executable, str(script), str(self.wt)], cwd=self.main,
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -192,10 +220,21 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.assertEqual(len(list(self.art.iterdir())), 5)
         self.assertTrue((self.main / "a.txt").exists())
 
-    def test_multiple_targets_script_in_first(self):
+    def test_subprocess_script_from_other_worktree_removes_cleanly(self):
+        other = self.tmp / "wt-other"
+        sh("git", "worktree", "add", "-b", "topic4", str(other), "origin/gamma", cwd=self.main)
+        script = other / "tools" / "worktree_remove.py"
+        r = subprocess.run([sys.executable, str(script), str(self.wt)], cwd=self.main,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("!!!!!!", r.stdout + r.stderr)
+        self.assertFalse(self.wt.exists())
+        self.assertTrue(other.exists())
+
+    def test_multiple_targets_script_outside_both(self):
         wt2 = self.tmp / "wt2"
         sh("git", "worktree", "add", "-b", "topic2", str(wt2), "origin/gamma", cwd=self.main)
-        script = self.wt / "tools" / "worktree_remove.py"
+        script = self.main / "tools" / "worktree_remove.py"
         r = subprocess.run([sys.executable, str(script), str(self.wt), str(wt2)],
                            cwd=self.main, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -281,7 +320,7 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.assertEqual(rc, wr.EXIT_REFUSED)
         self.assertIn("partially removed", out)
 
-    def test_cwd_inside_target_refused(self):
+    def test_cwd_inside_target_refused_incl_dry_run(self):
         (self.wt / "sub").mkdir()
         for cwd in (self.wt, self.wt / "sub"):
             for flags in ((), ("--dry-run",)):
@@ -289,7 +328,7 @@ class WorktreeRemoveTests(unittest.TestCase):
                     os.chdir(cwd)
                     rc, out, err = self.run_capture(self.wt, "--force-dirty", *flags)
                     self.assertEqual(rc, wr.EXIT_REFUSED, out + err)
-                    self.assertIn("current directory", out)
+                    self.assertIn("current folder", out)
                     self.assertTrue((self.wt / "a.txt").exists())
         os.chdir(self.main)
 

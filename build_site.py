@@ -686,6 +686,9 @@ def build_catalog() -> dict:
         # Every event's options, for the Events page (tools/build_event_catalog.py).
         "eventCatalog":       event_catalog,
         "nodeIcons":          run.build_node_icons(url_for=repo_url),
+        "monsterLabels":      run.build_monster_names()[0],
+        "encMonsters":        run.build_monster_names()[1],
+        "encSlots":           run.build_encounter_slots(),
         "encounterArt":       run.build_encounter_art(url_for=versioned_art_url),
         "cardFinal":          run.build_card_final_images(url_for=repo_url),
         "energyIcons":        run.build_energy_icons(url_for=repo_url),
@@ -744,11 +747,29 @@ def build_index_html() -> str:
     # bundle on a profile, the one page that always runs it (boot.js loads it elsewhere only for OP tiles).
     # A script, not static links, because one file serves every URL. as=fetch needs crossorigin to match
     # boot.js's fetch(), or the preload goes unused.
+    # What's new's dot (site/whats-new.js) is switched on from the head too, so the bar's links are not
+    # pushed sideways when that script runs.
+    newest = posts()[:1]
+    dot = (
+        'try{if(!/^[/]whats-new([/]|$)/.test(p)&&localStorage.getItem("smst-whats-new-seen")!=='
+        f'"{newest[0]["date"]}-{newest[0]["id"]}")document.documentElement.classList.add("new-unseen")}}catch(e){{}}'
+        if newest else ""
+    )
     early = (
         '(function(){var p=location.pathname,h=document.head,'
         'l=function(u,as,c){var e=document.createElement("link");e.rel="preload";e.href=u;e.as=as;if(c)e.crossOrigin="";h.appendChild(e)};'
         'if(p.length>1&&p.slice(-1)==="/")p=p.slice(0,-1);'
         'var u=p.indexOf("/u/")===0;'
+        # A profile holds its band, tab row and Overview frames at their loaded sizes from the first paint
+        # (dashboard.css, .profile-loading); a link to another tab leaves the Overview frames out of it.
+        # tabs-joined (boot.js) shows the page once the top bar is final; if boot.js never gets there, a few
+        # seconds later the page shows anyway.
+        'if(u){var c=document.documentElement.classList;c.add("profile-loading");setTimeout(function(){c.add("tabs-joined")},8000);'
+        # The tab the link names is marked from the first paint (data-tab, dashboard.css), not Overview first;
+        # showPage (js/page-nav.js) takes the attribute off once it marks the tabs itself.
+        'var t=/^#(detail|partners|cards|relics|events|seeds)([/]|$)/.exec(location.hash);'
+        'if(t){c.add("profile-elsewhere");document.documentElement.setAttribute("data-tab",t[1])}}'
+        + dot +
         f'if(u||p==="/"||p==="/players"||p==="/op-runs")l("{asset("catalog.json")}","fetch",1);'
         f'if(u)l("{asset("app.js")}","script")}})()'
     )

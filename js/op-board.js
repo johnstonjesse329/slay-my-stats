@@ -58,13 +58,13 @@ function opBoardRecordsHtml(run) {
     ["energyInTurn", OP_BOARD_TEXT.recordEnergy, energyUrl ? `<span class="opb-energy" aria-hidden="true" style="background-image:url(${energyUrl})"></span>` : keepIcon("energy", "var(--gold)")],
   ];
   const deck = run.finalDeck?.length
-    ? `<span class="opb-rec" tabindex="0" data-tip="${OP_BOARD_TEXT.deckSize}">${statIcon("deck")}<b>${run.finalDeck.length}</b></span>` : "";
+    ? `<span class="opb-rec" tabindex="0" data-tip="${OP_BOARD_TEXT.deckSize}">${statIcon("deck")}<b>${fmtInt(run.finalDeck.length)}</b></span>` : "";
   const html = deck + items.filter(([key]) => r[key]?.n != null).map(([key, label, icon]) => {
     const row = r[key];
     const name = row.enc ? encLabel({ enc: `ENCOUNTER.${row.enc}` }) : "";
     const place = row.turn != null ? `${name ? name + ", " : ""}turn ${row.turn}` : "";
     const tip = [label, place].filter(Boolean).join(String.fromCharCode(10));
-    return `<span class="opb-rec" tabindex="0" data-tip="${opBoardAttr(tip)}">${icon}<b>${row.n}</b></span>`;
+    return `<span class="opb-rec" tabindex="0" data-tip="${opBoardAttr(tip)}">${icon}<b>${fmtInt(row.n)}</b></span>`;
   }).join("");
   return html ? `<div class="opb-records">${html}</div>` : "";
 }
@@ -160,6 +160,9 @@ function opBoardSortHtml(sort, cls = "opb-sort") {
   return `<select class="${cls}" aria-label="${OP_BOARD_TEXT.sortLabel}">${Object.entries({ newest: OP_BOARD_TEXT.sortNewest, oldest: OP_BOARD_TEXT.sortOldest, ascension: OP_BOARD_TEXT.sortAscension, peakDamage: OP_BOARD_TEXT.sortPeakDamage, peakBlock: OP_BOARD_TEXT.sortPeakBlock }).map(([k, l]) => `<option value="${k}"${k === sort ? " selected" : ""}>${l}</option>`).join("")}</select>`;
 }
 
+// The tiles a first screen shows (a few rows of the grid) load their images at once; the rest wait to be scrolled to.
+const OP_BOARD_EAGER_TILES = 6;
+
 function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = opBoardPageSize() } = {}) {
   const byChar = new Map();
   state.runs.forEach(run => { if (!byChar.has(run.char)) byChar.set(run.char, []); byChar.get(run.char).push(run); });
@@ -171,14 +174,14 @@ function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = o
   const pages = Math.ceil(shown.length / size);
   state.page = Math.max(0, Math.min(state.page, pages - 1));
   const page = state.page;
-  const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === state.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${n}</span></button>`;
+  const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === state.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${fmtInt(n)}</span></button>`;
   const step = (text, to) => `<button type="button" class="opb-step" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
   const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">…</span>`
     : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
   return `${heading ? `<h3>${OP_BOARD_TEXT.heading}</h3>` : ""}
-    ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, `<span class="char-label" style="--char-color:${charColor(char)}">${charIconHtml(char)}<span class="opb-name">${fmtCharName(char)}</span></span>`, byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
+    ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, `<span class="char-label" style="--char-color:${charColor(char)};--char-text:${charTextColor(char)}">${charIconHtml(char)}<span class="opb-name">${fmtCharName(char)}</span></span>`, byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
     ${sort ? opBoardSortHtml(state.sort) : ""}</div>` : ""}
-    <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map(opBoardTileHtml).join("")}</div>
+    <div class="opb-grid">${shown.slice(page * size, (page + 1) * size).map((run, i) => i < OP_BOARD_EAGER_TILES ? opBoardTileHtml(run).replaceAll('loading="lazy"', 'loading="eager"') : opBoardTileHtml(run)).join("")}</div>
     ${pages > 1 ? `<div class="opb-pager">${step(OP_BOARD_TEXT.prev, page - 1)}<span class="opb-nums">${numbers}</span>${step(OP_BOARD_TEXT.next, page + 1)}<span class="opb-range">${OP_BOARD_TEXT.range(page * size + 1, Math.min(shown.length, (page + 1) * size), shown.length)}</span></div>` : ""}`;
 }
 

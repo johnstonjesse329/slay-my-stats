@@ -228,7 +228,7 @@ function whatIfDeckDiffHtml(planDeck, playedDeck, pathName) {
     : "";
 }
 
-function whatIfCards(n) { return `${n} card${n === 1 ? "" : "s"}`; }
+function whatIfCards(n) { return `${fmtInt(n)} card${n === 1 ? "" : "s"}`; }
 function whatIfConns(n) { return `${n} connection${n === 1 ? "" : "s"}`; }
 
 // A path's body: the deck it ends with first, then how it got there. Built on
@@ -249,7 +249,7 @@ function whatIfPathBodyHtml(run, branch) {
     ${renderDeckLinksHtml(branch.deck, (run.finalRelics || []).map(r => ({ id: r.id })), run.char, branch.name)}
     <details class="whatif-how"><summary>How <span class="deck-group-count">${branch.log.length} floor${branch.log.length === 1 ? "" : "s"}</span></summary>
       <ol class="whatif-lines"><li class="whatif-line whatif-line-head"><span class="whatif-head-floor">Floor</span><span>What you took</span><span></span><span>What you could have taken</span></li>${branch.log.map(whatIfLineHtml).join("")}</ol></details>
-    <details class="whatif-fulldeck"><summary>Full deck <span class="deck-group-count">${branch.deck.length}</span></summary>${renderCardGroupsHtml(dedupeCardCounts(branch.deck))}</details>`;
+    <details class="whatif-fulldeck"><summary>Full deck <span class="deck-group-count">${fmtInt(branch.deck.length)}</span></summary>${renderCardGroupsHtml(dedupeCardCounts(branch.deck))}</details>`;
 }
 
 // run copy -> names of the paths left open, so a re-render (party toggle) keeps them.
