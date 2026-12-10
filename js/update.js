@@ -4,7 +4,7 @@
 
 function updateAll() {
   try { updateAllSections(); }
-  // The profile page holds the Overview's loaded heights until this has drawn it (site/boot.js).
+  // The profile page does not draw the Overview until this has (site/boot.js, dashboard.css).
   finally { document.documentElement.classList.remove("profile-loading", "profile-elsewhere"); }
 }
 

@@ -4065,59 +4065,21 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 }
 
 /* ---- A profile while its data loads (site/boot.js reserveProfileLayout; js/update.js drops the class) ----
-   The band and the Overview's frames hold the heights they have once drawn, so the page stays still
-   when the data lands. The heights were measured on a full profile (six characters) at each width
-   where the layout changes; they follow the tracker's column count, the stats strip's wrapping and the
-   phone layout, so they are tiers of the window width, not one guess. */
-/* Before boot.js has run the band is a blank spacer, the tab row is not drawn (it moves into the bar and
-   would shift everything), and the bar already has the height it ends up with. */
+   The page stays still: what is painted while the data loads is already final, and the rest is not drawn
+   yet. Nothing is drawn until the top bar is final: the tab row joins it once the profile's partners are
+   known (the Partners tab is in it or not, and that can re-flow the bar's rows and so move everything
+   under it; boot.js joinPageTabs sets .tabs-joined). The Overview's sections are not drawn until the data
+   is in, so there is no frame whose height would have to be guessed for this profile: fewer characters,
+   or text that wraps differently on a phone, would otherwise leave a gap or a jump. The band holds its
+   final height. tools/check_cls.py --still fails on any move after the first paint. The scrollbar track is
+   there from the start so the page does not widen sideways. */
+html.profile-loading { overflow-y: scroll; }
+html.profile-loading:not(.tabs-joined) body { visibility: hidden; }
 html.profile-loading #player-head { min-height: 117px; }
 html.profile-loading #player-head[hidden] { display: grid; visibility: hidden; }
 @media (max-width: 900px) { html.profile-loading #player-head { min-height: 97px; } }
 html.profile-loading :not(.site-nav) > .page-tabs { display: none; }
-html.profile-loading .site-nav { min-height: 52px; }
-@media (max-width: 1359px) { html.profile-loading .site-nav { min-height: 91px; } }
-@media (max-width: 1019px) { html.profile-loading .site-nav { min-height: 149px; } }
-@media (max-width: 719px) { html.profile-loading .site-nav { min-height: 180px; } }
-html.profile-loading:not(.profile-elsewhere) #asc-tracker-box { min-height: var(--hold-asc); }
-html.profile-loading:not(.profile-elsewhere) #personal-bests-cards { min-height: var(--hold-pb); }
-html.profile-loading:not(.profile-elsewhere) #overview-synergies { min-height: var(--hold-syn); }
-/* Ascension tracker box */
-html.profile-loading { --hold-asc: 4250px; }
-@media (min-width: 390px) { html.profile-loading { --hold-asc: 2600px; } }
-@media (min-width: 450px) { html.profile-loading { --hold-asc: 2444px; } }
-@media (min-width: 530px) { html.profile-loading { --hold-asc: 1890px; } }
-@media (min-width: 590px) { html.profile-loading { --hold-asc: 1830px; } }
-@media (min-width: 710px) { html.profile-loading { --hold-asc: 1540px; } }
-@media (min-width: 750px) { html.profile-loading { --hold-asc: 1675px; } }
-@media (min-width: 810px) { html.profile-loading { --hold-asc: 1600px; } }
-@media (min-width: 910px) { html.profile-loading { --hold-asc: 1684px; } }
-@media (min-width: 930px) { html.profile-loading { --hold-asc: 1610px; } }
-@media (min-width: 1070px) { html.profile-loading { --hold-asc: 1006px; } }
-@media (min-width: 1090px) { html.profile-loading { --hold-asc: 980px; } }
-@media (min-width: 1220px) { html.profile-loading { --hold-asc: 850px; } }
-@media (min-width: 1340px) { html.profile-loading { --hold-asc: 829px; } }
-@media (min-width: 1780px) { html.profile-loading { --hold-asc: 810px; } }
-@media (min-width: 1820px) { html.profile-loading { --hold-asc: 725px; } }
-@media (min-width: 1860px) { html.profile-loading { --hold-asc: 706px; } }
-/* Run statistics box */
-html.profile-loading { --hold-pb: 1070px; }
-@media (min-width: 810px) { html.profile-loading { --hold-pb: 1530px; } }
-@media (min-width: 870px) { html.profile-loading { --hold-pb: 1445px; } }
-@media (min-width: 950px) { html.profile-loading { --hold-pb: 1400px; } }
-@media (min-width: 1010px) { html.profile-loading { --hold-pb: 1334px; } }
-@media (min-width: 1130px) { html.profile-loading { --hold-pb: 1290px; } }
-@media (min-width: 1180px) { html.profile-loading { --hold-pb: 1233px; } }
-@media (min-width: 1500px) { html.profile-loading { --hold-pb: 1157px; } }
-/* Win % by synergy box */
-html.profile-loading { --hold-syn: 3080px; }
-@media (min-width: 590px) { html.profile-loading { --hold-syn: 1820px; } }
-@media (min-width: 770px) { html.profile-loading { --hold-syn: 1804px; } }
-@media (min-width: 910px) { html.profile-loading { --hold-syn: 1330px; } }
-@media (min-width: 1180px) { html.profile-loading { --hold-syn: 1280px; } }
-@media (min-width: 1340px) { html.profile-loading { --hold-syn: 1266px; } }
-@media (min-width: 1460px) { html.profile-loading { --hold-syn: 1234px; } }
-@media (min-width: 1740px) { html.profile-loading { --hold-syn: 792px; } }
+html.profile-loading:not(.profile-elsewhere) #page-overview > * { display: none; }
 /* A run opened before its sections are drawn (a multiplayer run waits for its partners' copies): the
    floor charts are static markup, so they would paint alone at the top and be pushed down. */
 #detail-run-header:empty ~ #detail-floor-charts { display: none; }
