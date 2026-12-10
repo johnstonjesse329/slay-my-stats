@@ -105,6 +105,12 @@ from the type scale in `dashboard.css` `:root`:
   A gamma deploy that changes one of `POPUP_FILES` in `tools/deploy.py` runs it by itself at
   1600x790 and 1920x1080 before uploading (about a minute) and stops on a failure;
   `DEPLOY_SKIP_POPUPS=1` skips that. A new script that places a pop-up goes in `POPUP_FILES`.
+- Card faces (`img.cardface`) come in four sizes, the `--card-s|m|l|xl` tokens in `dashboard.css` `:root`
+  (64 / 104 / 144 / 216px, phone 48 / 64 / 80 / 216): s synergy chips, m Cards table thumbs and What-if
+  lanes, l Cards favorites, OP boards and the map node box, xl run deck tiles, the Seeds deck and the floor
+  box (a cap, a phone's deck fills its columns). JS calls `renderCardFace(id, up, "s"|"m"|"l"|"xl")`; CSS
+  never sets another width on a face. The hover card pop-up and the phone lightbox are reading views and
+  size themselves (`READING_VIEWS` in `tools/check_styles.py`, which fails on anything else).
 - Nothing may scroll the page sideways or be cut off. `python tools/check_overflow.py` (starts its
   own local preview from `dist/`, so build first) opens a profile's Overview, Runs, a solo and a
   multiplayer run, Seeds and Relics, plus Players and OP runs, at 1280x720, 1600x790 at 1.25 scale,

@@ -276,7 +276,7 @@ function renderCardsPage() {
     // relic rows for it. A checkout without the bake falls back to the portrait.
     const src = cardImgSrc(r.id);
     const art = (cardFaceAvailable()
-      ? renderCardFace(r.id, 0, "var(--cards-thumb-w)", { thumb: "lg" })
+      ? renderCardFace(r.id, 0, "m", { thumb: "lg" })
       : "") || (src ? `<img loading="lazy" src="${thumbSrc(src)}" alt="" class="cards-thumb">` : "");
     // The thumbnail and the name are one trigger, so hovering, tapping or
     // tabbing to either opens the card.
@@ -489,7 +489,7 @@ function favItemHtml(kind, item, winPct, detail, { cohort = "", comparison = nul
   const label = isCard ? fmtCardLabel(item.id) : fmtRelicLabel(item.id);
   const src = isCard ? cardImgSrc(item.id) : relicImgSrc(item.id);
   const face = isCard && cardFaceAvailable()
-    ? renderCardFace(item.id, 0, "var(--fav-face-w)") : "";
+    ? renderCardFace(item.id, 0, "l") : "";
   const pic = face
     ? `<span class="fav-item-face" ${cardPopAttrs(item.id)}>${face}</span>`
     : src ? `<img loading="lazy" src="${thumbSrc(src)}" alt="" class="fav-pic">` : "";
