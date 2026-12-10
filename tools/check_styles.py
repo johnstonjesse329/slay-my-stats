@@ -105,7 +105,10 @@ READING_VIEWS = [
     ("site/boot.js", "cardFaceWidth(150, 210)", "a card tooltip on the home page"),
     ("js/card-face.js", "min(86vw, 340px)", "the phone lightbox (openCardLightbox)"),
 ]
-CARD_SELECTOR_RE = re.compile(r"\.(?:cardface|cardface-(?:s|m|l|xl)|opb-card)(?![\w-])")
+CARD_SELECTOR_RE = re.compile(r"\.(?:cardface|cardface-(?:s|m|l|xl)|opb-card|ft-card)(?![\w-])")
+# A hover box (the floor box's big card) may also cap its token to the window: min(var(--card-xl), 24vh).
+HOVER_BOX_RE = re.compile(r"\.ft-card(?![\w-])")
+HOVER_CAP_RE = re.compile(r"^min\(var\(--card-(?:s|m|l|xl)\),\s*[\d.]+d?v[hw]\)$")
 CARD_WIDTH_OK_RE = re.compile(r"^(?:100%%|var\(--card-(?:s|m|l|xl)\)|var\((?:%s)\))$" % "|".join(re.escape(v) for v in sorted(CARD_VARS)))
 CARD_VAR_OK_RE = re.compile(r"^var\(--(?:card-(?:s|m|l|xl)|(?:%s))\)$" % "|".join(re.escape(v[2:]) for v in sorted(CARD_VARS)))
 
@@ -266,7 +269,8 @@ def scan_card_css(path):
             line = text.count("\n", 0, body_at + dm.start()) + 1
             branches = [_split_top(b, " >+~\t\n")[-1] for b in _split_top(selector, ",")]
             if prop == "width" and any(CARD_SELECTOR_RE.search(re.sub(r"\([^()]*\)", "", b)) for b in branches):
-                if not CARD_WIDTH_OK_RE.match(value):
+                capped = HOVER_CAP_RE.match(value) and all(HOVER_BOX_RE.search(b) for b in branches)
+                if not CARD_WIDTH_OK_RE.match(value) and not capped:
                     problems.append(f"{rel}:{line}: {selector} {{ width: {value} }} -- a card face is --card-s|m|l|xl or 100% of a token-sized wrapper")
             elif prop in CARD_VARS and not CARD_VAR_OK_RE.match(value):
                 problems.append(f"{rel}:{line}: {selector} {{ {prop}: {value} }} -- a card-face variable may only alias var(--card-s|m|l|xl)")
