@@ -7,6 +7,7 @@ for the end-to-end build), so the floor convention is what is under test.
 import gzip
 import json
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,29 @@ def run_two():
 
 
 class DeckAtFight(unittest.TestCase):
+    def test_advice_asked_rows(self):
+        r = run_one()
+        r["mods"] = [{"id": "SlayMyStats", "version": "v0.0.9"}]
+        r["help"] = [
+            {"kind": "card", "floor": 2, "options": ["CARD.A", {"id": "CARD.B", "upgrade": 1}, "CARD.C"], "skip": True,
+             "call": {"model": 1700000000, "pick": 1, "bars": 3, "conf": 0.9, "take": [0.1, 0.8, 0.1], "skip": 0.2},
+             "rules": "built-in.1", "taken": ["CARD.B"], "takenFrom": "run", "tookMarks": ["green"],
+             "tookRed": False, "followed": True, "followedCall": True, "modTaken": ["CARD.B"]},
+            {"kind": "card", "floor": 2, "options": ["CARD.A", "CARD.C"],
+             "call": {"pick": -1, "bars": 1, "conf": 0.5, "take": [0.1, 0.1], "skip": 0.3, "margin": 0.05},
+             "rules": "built-in.1"},
+            {"kind": "map", "floor": 3, "act": 1, "options": [[1, 2]], "elites": [1, 2], "warned": [[1, 2, 0]],
+             "taken": [1, 2], "rules": "built-in.1"}]
+        a, b, m = run_db.parse_run("p", r)["advice_asked"]
+        self.assertEqual((a[1], a[2], a[4], a[6], a[7], a[15], a[17], a[18]),
+                         (0, "card", 1, "CARD.B", True, "v0.0.9", "chosen", True))
+        self.assertEqual((a[16], a[13]), ('["CARD.B"]', 1700000000))
+        self.assertEqual(a[19:24], ("run", '["green"]', False, True, '["CARD.B"]'))
+        self.assertEqual((b[18], b[19], b[22]), (None, None, None))
+        self.assertEqual((b[6], b[16], b[17], b[18], b[12]), ("SKIP", None, "unknown", None, 0.05))
+        self.assertEqual((m[2], m[4], m[6], m[18], m[24], m[27], m[28]),
+                         ("map", 1, None, None, "[1,2]", "[[1,2,0]]", "[1,2]"))
+
     def test_deck_going_into_each_fight(self):
         r = run_one()
         # Elite in room 5: final deck cards added by 5 (Strike 1, A 3) + cards lost after 5 (Defend lost 6)
@@ -127,7 +151,7 @@ class Removed(unittest.TestCase):
         self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 0, True, True, None, 0))
         r["mods"].append({"id": "Other", "version": "1", "gameplay": True})
         run = run_db.parse_run("p", r)["runs"][0]
-        self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 1, False, True, "Other", 1))
+        self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 1, True, True, "Other", 1))
 
 
 NEWS = [
@@ -249,6 +273,527 @@ class AbandonedFights(unittest.TestCase):
         self.assertFalse(run_db.prepare_telemetry(con))
         self.assertEqual(con.execute("SELECT attempt, abandoned FROM tel_fights").fetchall(), [(1, False), (1, False)])
         self.assertIn("abandoned", run_db.TEL_ABANDONED_MISSING)
+
+
+# ---------------------------------------------------------------- shop prices (branch run-db-shop-prices)
+def run_shop():
+    """Ascension 6 run holding Membership Card from room 1 (obtained_floor 2), two shop visits. Shop 1 (room 2)
+    arrives with 300 gold, leaves with 100: two cards seen (one bought), a Shop relic for sale, an Event relic
+    bought, a Rare potion for sale, a removal. Shop 2 (room 4) removes again."""
+    tl = [node(0, "ancient", "EVENT.NEOW", gold=100), node(1, "monster", "ENCOUNTER.X", gold=300),
+          node(2, "shop", "", gold=100, cardsSkipped=["CARD.A"], cardsBought=["CARD.B"], relicsForSale=["RELIC.R"],
+               relicsBought=["RELIC.EV"], potionsForSale=["POTION.P"], cardsRemoved=[S]),
+          node(3, "monster", "ENCOUNTER.Y", gold=250),
+          node(4, "shop", "", gold=100, cardsSkipped=["CARD.COLOR"], cardsRemoved=[D]),
+          node(5, "monster", "ENCOUNTER.Z", gold=500),
+          # one card and the third removal (200, halved): the card cost 500 - 265 - 100
+          node(6, "shop", "", gold=265, cardsBought=["CARD.A"], cardsRemoved=[S]),
+          node(7, "monster", "ENCOUNTER.W", gold=265),
+          # one card, nothing else: it cost exactly the 75 the gold fell by
+          node(8, "shop", "", gold=190, cardsBought=["CARD.B"])]
+    return {"char": "IRONCLAD", "asc": 6, "won": True, "ts": 3000, "mp": False, "mode": "standard", "seed": "S3",
+            "floor": 9, "fights": [], "timeline": tl, "finalDeck": [], "deckAdded": [], "cardsLost": [],
+            "finalRelics": [{"id": "RELIC.MEMBERSHIP_CARD"}], "relicsAdded": [2]}
+
+
+SHOP_CARDS = {"CARD.A": {"title": "A", "type": "Attack", "rarity": "Common", "pool": "IRONCLAD"},
+              "CARD.B": {"title": "B", "type": "Attack", "rarity": "Rare", "pool": "IRONCLAD"},
+              "CARD.COLOR": {"title": "C", "type": "Skill", "rarity": "Uncommon", "pool": "colorless"}}
+
+
+class Shop(unittest.TestCase):
+    def build_shop(self, tmp):
+        tmp = Path(tmp)
+        (tmp / "users" / "alice").mkdir(parents=True)
+        with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+            json.dump({"runs": [run_shop()]}, fh)
+        (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+        (tmp / "relics.json").write_text(json.dumps({"RELIC.R": {"rarity": "Shop"}, "RELIC.EV": {"rarity": "Event"},
+                                                     "RELIC.FAKE_X": {"rarity": "Event"}}))
+        (tmp / "potions.json").write_text(json.dumps({"POTION.P": {"rarity": "Rare"}}))
+        (tmp / "shop.json").write_text(json.dumps({"cards": {"CARD.A": {"price": 52, "n": 3}},
+                                                   "discountRelics": {"RELIC.MEMBERSHIP_CARD": 50, "RELIC.THE_COURIER": 20}}))
+        db = tmp / "out" / "runs.duckdb"
+        run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                    "notes": "none", "db": str(db), "relics": str(tmp / "relics.json"),
+                                    "potions": str(tmp / "potions.json"), "shop": str(tmp / "shop.json")}))
+        import duckdb
+        return duckdb.connect(str(db), read_only=True)
+
+    def test_rules_and_helpers(self):
+        self.assertEqual(run_db.shop_base("card", "Rare"), 150)
+        self.assertEqual(run_db.shop_base("card", "Basic"), 50)
+        self.assertEqual(run_db.shop_base("card", "Uncommon", colorless=True), 86)
+        self.assertEqual(run_db.shop_base("potion", "Event"), 50)
+        self.assertEqual(run_db.shop_base("relic", "Event"), None)
+        self.assertEqual(run_db.shop_base("relic", "Event", "RELIC.FAKE_MANGO"), 50)
+        self.assertEqual([run_db.removal_price(5, 0), run_db.removal_price(5, 2), run_db.removal_price(6, 0),
+                          run_db.removal_price(10, 2)], [75, 125, 100, 200])
+
+    def test_tables(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            con = self.build_shop(tmp)
+            self.assertEqual(con.execute("select count(*) from shop_price_rules").fetchone()[0], len(run_db.SHOP_RULES))
+            self.assertEqual(con.execute("select relic, percent from shop_discounts order by 1").fetchall(),
+                             [("RELIC.MEMBERSHIP_CARD", 50), ("RELIC.THE_COURIER", 20)])
+            self.assertEqual(con.execute("select card, price, n, rarity from shop_card_prices").fetchall(),
+                             [("CARD.A", 52, 3, "Common")])
+            items = {(f, i): rest for f, i, *rest in con.execute(
+                "select floor, item, kind, base_price, discount_percent, est_price, max_price, paid_price, entry_gold, "
+                "affordable, bought from shop_items").fetchall()}
+            # 50 % off from Membership Card, obtained in room 1, arrives with 300 gold; max = top of the roll, rounded up
+            self.assertEqual(items[(2, "CARD.A")], ["card", 50, 50.0, 25, 27, None, 300, True, False])
+            self.assertEqual(items[(2, "CARD.B")], ["card", 150, 50.0, 75, 79, None, 300, True, True])
+            self.assertEqual(items[(2, "RELIC.R")], ["relic", 200, 50.0, 100, 115, None, 300, True, False])
+            self.assertEqual(items[(2, "POTION.P")], ["potion", 100, 50.0, 50, 53, None, 300, True, False])
+            # no merchant price for an Event relic: price unknown, not guessed (two things bought: no paid price)
+            self.assertEqual(items[(2, "RELIC.EV")], ["relic", None, 50.0, None, None, None, 300, None, True])
+            # previous room's gold is the entry gold; colorless Uncommon is 86
+            self.assertEqual(items[(4, "CARD.COLOR")], ["card", 86, 50.0, 43, 46, None, 250, True, False])
+            # exact prices: one card plus a removal, and one card alone
+            self.assertEqual(items[(6, "CARD.A")], ["card", 50, 50.0, 25, 27, 135, 500, True, True])
+            self.assertEqual(items[(8, "CARD.B")], ["card", 150, 50.0, 75, 79, 75, 265, True, True])
+            v = con.execute("select floor, act, entry_gold, gold_after, spent, gold_gained, relics_seen, relics_bought, "
+                            "potions_seen, potions_bought, cards_bought, removed, removal_price from shop_visits "
+                            "order by floor").fetchall()
+            # asc 6: removals 100, 150, 200, all halved
+            self.assertEqual([x[:5] + x[11:] for x in v], [(2, 1, 300, 100, 200, True, 50), (4, 1, 250, 100, 150, True, 75),
+                                                         (6, 1, 500, 265, 235, True, 100), (8, 1, 265, 190, 75, False, None)])
+            self.assertEqual(v[0][5:11], (0, 2, 1, 1, 0, 1))
+            con.close()
+
+    def test_unaffordable_at_the_top_of_the_roll(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            r = run_shop()
+            r["timeline"][1]["gold"] = 78  # 79 at the top of the roll, 75 at the middle: not affordable
+            r["timeline"][2]["gold"] = 0
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [r]}, fh)
+            (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+            (tmp / "shop.json").write_text(json.dumps({"discountRelics": {"RELIC.MEMBERSHIP_CARD": 50}}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select est_price, max_price, affordable from shop_items where floor = 2 "
+                                         "and item = 'CARD.B'").fetchone(), (75, 79, False))
+            con.close()
+
+    def test_no_discount_before_the_relic(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            r = run_shop()
+            r["relicsAdded"] = [3]  # obtained in room 2, the shop's own room: not held on arrival
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [r]}, fh)
+            (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+            (tmp / "shop.json").write_text(json.dumps({"discountRelics": {"RELIC.MEMBERSHIP_CARD": 50}}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select discount_percent, est_price from shop_items where floor = 2 and "
+                                         "item = 'CARD.B'").fetchone(), (0.0, 150))
+            # shop 4 comes after room 3: the relic is held by then
+            self.assertEqual(con.execute("select discount_percent from shop_items where floor = 4").fetchone()[0], 50.0)
+            self.assertEqual(con.execute("select count(*) from shop_items where kind <> 'card' and est_price is not null").fetchone()[0], 0)
+            con.close()
+
+
+# ---------------------------------------------------------------- incremental builds
+import os  # noqa: E402
+import shutil  # noqa: E402
+
+
+def write_month(folder, profile, month, runs):
+    path = Path(folder) / "users" / profile / f"{month}.json.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        json.dump({"v": 17, "runs": runs}, fh)
+    return path
+
+
+def touch_later(path, seconds=5):
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + seconds * 10**9))
+
+
+def args_for(tmp, db, **extra):
+    base = {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none", "notes": "none", "db": str(db)}
+    return type("A", (), {**base, **extra})
+
+
+def dump(db):
+    """Every table of a built database, rows sorted, without the bookkeeping that differs between builds."""
+    import duckdb
+    con = duckdb.connect(str(db), read_only=True)
+    out = {}
+    for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' "
+                            "AND table_type = 'BASE TABLE' ORDER BY 1").fetchall():
+        if t in ("meta",):
+            continue
+        cols = [r[0] for r in con.execute(f"DESCRIBE {t}").fetchall() if r[0] != "built_at"]
+        out[t] = sorted(con.execute(f"SELECT {', '.join(cols)} FROM {t}").fetchall(), key=repr)
+    con.close()
+    return out
+
+
+def meta_of(db):
+    import duckdb
+    con = duckdb.connect(str(db), read_only=True)
+    out = dict(con.execute("SELECT key, value FROM meta").fetchall())
+    con.close()
+    return out
+
+
+def make_telemetry(path, keys):
+    """A minimal telemetry.duckdb: one fight, one turn per run key, n_fights / n_turns as given."""
+    import duckdb
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE runs (run_key VARCHAR, player VARCHAR, ts BIGINT, matched BOOLEAN, match_method VARCHAR, "
+                "character VARCHAR, tier VARCHAR, solo_multi VARCHAR, n_fights INTEGER, n_turns INTEGER)")
+    con.execute("CREATE TABLE fights (run_key VARCHAR, fight_idx INTEGER)")
+    con.execute("CREATE TABLE turns (run_key VARCHAR, fight_idx INTEGER, turn_idx INTEGER)")
+    con.execute("CREATE TABLE plays (run_key VARCHAR, fight_idx INTEGER, card VARCHAR)")
+    con.execute("CREATE TABLE draws (run_key VARCHAR, fight_idx INTEGER, card VARCHAR, generated BOOLEAN, "
+                "played BOOLEAN, played_in_fight BOOLEAN)")
+    con.execute("CREATE TABLE deck_at_fight (run_key VARCHAR, fight_idx INTEGER, card VARCHAR)")
+    con.execute("CREATE TABLE card_play_rate (card VARCHAR)")
+    for key, ts, n in keys:
+        con.execute("INSERT INTO runs VALUES (?, 'someone', ?, true, 'ts_unique', 'IRONCLAD', 'A0-7', 'solo', ?, ?)",
+                    [key, ts, n, n])
+        for i in range(n):
+            con.execute("INSERT INTO fights VALUES (?, ?)", [key, i])
+            con.execute("INSERT INTO turns VALUES (?, ?, 0)", [key, i])
+            con.execute("INSERT INTO draws VALUES (?, ?, 'CARD.A', false, true, true)", [key, i])
+    con.close()
+
+
+def ev(q, kind, **a):
+    return {"q": q, "k": kind, "a": a}
+
+
+class CardFlow(unittest.TestCase):
+    """tel_draws / tel_plays rules, on hand-made turns (the rules are in run_db_tel's docstring)."""
+
+    def test_fates_and_play_columns(self):
+        import run_db_tel
+        turn1 = {"flow": [
+            ev(1, "pile", card="A", **{"from": "Draw", "to": "Hand"}), ev(2, "draw1", card="A", hand=True),
+            ev(3, "pile", card="B", **{"from": "Draw", "to": "Hand"}), ev(4, "draw1", card="B", hand=True),
+            ev(5, "pile", card="C", **{"from": "Draw", "to": "Hand"}), ev(6, "draw1", card="C", hand=True),
+            ev(7, "eps", n=1, card="A"), ev(8, "pile", card="A", **{"from": "Hand", "to": "Play"}),
+            ev(9, "atk", by="P", src="A", side="Enemy", done=False, hits=0),
+            ev(10, "hit", by="P", t="E0", total=9, blk=0, unb=9, ovk=2), ev(11, "play1", card="A", up=1, auto=False),
+            ev(12, "pile", card="A", **{"from": "Play", "to": "Discard"}),
+            ev(13, "pile", card="C", **{"from": "Hand", "to": "Exhaust"}),
+            ev(14, "pile", card="Z", **{"from": "Hand", "to": "Discard"}),  # never drawn: unmatched, no draw row
+            ev(15, "side1", side="Player", energy=0, round=1)]}
+        turn2 = {"flow": [
+            ev(20, "pile", card="D", **{"from": "None", "to": "Hand"}),
+            ev(21, "blk", c="P", n=5, action=7), ev(22, "pile", card="B", **{"from": "Hand", "to": "Play"}),
+            ev(23, "play1", card="B", up=0, auto=True, action=7, energySpent=0)]}
+        draws, plays = run_db_tel.card_flow("k", 0, [turn1, turn2])
+        by = {d[4]: d for d in draws}
+        # (run_key, fight, turn, order, card, opening, generated, fate, played, played_in_fight)
+        self.assertEqual(by["A"][5:], (True, False, "played_same_turn", True, True))
+        self.assertEqual(by["B"][7:], ("played_later_turn", False, True))  # kept in hand over the turn
+        self.assertEqual(by["C"][7], "exhausted")
+        self.assertEqual((by["D"][5], by["D"][6], by["D"][7]), (False, True, "fight_ended"))
+        self.assertEqual(len(draws), 4)
+        # (run_key, fight, turn, order, card, upgrade, energy_paid, source, auto, dmg, block, ovk, dmg_blocked, attrib)
+        a, b = plays
+        self.assertEqual(a[2:], (1, 1, "A", 1, None, "drawn", False, 9, 0, 2, 0, "window"))
+        self.assertEqual(b[2:], (2, 1, "B", 0, 0, "carried", True, 0, 5, 0, 0, "action_id"))
+
+
+class Incremental(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.tmp = Path(self.tmpdir.name)
+        (self.tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"}}))
+        self.addCleanup(self.tmpdir.cleanup)
+
+    def three_files(self):
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        self.b = write_month(self.tmp, "bob", "2026-01", [run_two()])
+
+    def test_incremental_equals_full_after_add_and_change(self):
+        self.three_files()
+        inc = self.tmp / "out" / "inc.duckdb"
+        run_db.build(args_for(self.tmp, inc))
+        # a new file, and a changed one (a run added; the old run's record edited too)
+        write_month(self.tmp, "alice", "2026-02", [dict(run_one(), ts=3000)])
+        changed = dict(run_two(), won=True)
+        write_month(self.tmp, "bob", "2026-01", [changed, dict(run_one(), ts=4000, seed="S4")])
+        touch_later(self.b)
+        run_db.build(args_for(self.tmp, inc))
+        self.assertEqual(meta_of(inc)["files"], "unchanged 1, added 1, changed 1, removed 0")
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, full=True))
+        self.assertEqual(dump(inc), dump(full))
+        self.assertEqual(len(dump(inc)["runs"]), 4)
+
+    def test_unchanged_rerun_loads_nothing(self):
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        before = dump(db)
+        run_db.build(args_for(self.tmp, db))
+        self.assertEqual(meta_of(db)["files"], "unchanged 2, added 0, changed 0, removed 0")
+        self.assertEqual(meta_of(db)["build_mode"], "incremental")
+        self.assertEqual(dump(db), before)
+
+    def test_removed_file_drops_its_rows(self):
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        self.b.unlink()
+        run_db.build(args_for(self.tmp, db))
+        self.assertEqual(meta_of(db)["files"], "unchanged 1, added 0, changed 0, removed 1")
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, full=True))
+        self.assertEqual(dump(db), dump(full))
+        self.assertEqual([r[0] for r in dump(db)["runs"]], ["alice-1000"])
+
+    def test_schema_or_tool_change_rebuilds_in_full_and_says_why(self):
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        old = run_db.TOOL_VERSION
+        run_db.TOOL_VERSION = old + 1
+        self.addCleanup(setattr, run_db, "TOOL_VERSION", old)
+        run_db.build(args_for(self.tmp, db))
+        self.assertIn("schema or tool version changed", meta_of(db)["build_mode"])
+        self.assertTrue(meta_of(db)["build_mode"].startswith("full"))
+
+    def test_row_count_guard_fails_loudly(self):
+        import duckdb
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        con = duckdb.connect(str(db))
+        con.execute("DELETE FROM timeline WHERE idx = 0")  # a table now disagrees with its files
+        con.close()
+        with self.assertRaisesRegex(RuntimeError, "timeline: table has"):
+            run_db.build(args_for(self.tmp, db))
+
+    def test_a_build_that_would_lose_a_table_or_rows_fails_and_writes_nothing(self):
+        import duckdb
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        con = duckdb.connect(str(db))
+        con.execute("CREATE TABLE extra_study AS SELECT 1 AS x")
+        con.execute("CREATE TABLE card_jobs_hold AS SELECT 1 AS x")
+        con.execute("INSERT INTO card_jobs VALUES ('CARD.A', 'damage', 'damage', NULL, NULL)")
+        con.close()
+        touch_later(self.tmp / "cards.json")  # an input changed, so the reference tables rebuild (and card_jobs empties)
+        before = dump(db)
+        with self.assertRaises(RuntimeError) as cm:
+            run_db.build(args_for(self.tmp, db))
+        self.assertIn("table card_jobs has 0 rows, was 1", str(cm.exception))
+        self.assertEqual(dump(db), before)  # rolled back whole
+        run_db.build(args_for(self.tmp, db, full=True))  # --full accepts the loss
+        self.assertNotIn("extra_study", dump(db))
+
+    def test_telemetry_is_incremental_and_kept_when_the_file_goes(self):
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        tel = self.tmp / "telemetry" / "telemetry.duckdb"
+        make_telemetry(tel, [("k1", 1000, 2), ("k2", 2000, 1)])
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertEqual(len(dump(db)["tel_runs"]), 2)
+        make_telemetry(tel, [("k1", 1000, 2), ("k2", 2000, 3), ("k3", 3000, 1)])  # k2 changed, k3 new
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertIn("2 runs new or changed", meta_of(db)["telemetry"])
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, telemetry=str(tel), full=True))
+        got, want = dump(db), dump(full)
+        self.assertEqual({k: v for k, v in got.items() if k.startswith("tel_")},
+                         {k: v for k, v in want.items() if k.startswith("tel_")})
+        self.assertEqual(len(got["tel_fights"]), 2 + 3 + 1)
+        # the file goes away: the tables stay, and say so
+        tel.unlink()
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertEqual(len(dump(db)["tel_runs"]), 3)
+        self.assertIn("kept the tel_* tables", meta_of(db)["telemetry"])
+        # a telemetry file with a run missing does not shrink the database either
+        make_telemetry(tel, [("k1", 1000, 2)])
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertEqual(len(dump(db)["tel_runs"]), 3)
+
+    def test_raw_telemetry_logs_are_loaded_incrementally(self):
+        import duckdb
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
+        import test_derive_telemetry as tdt
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        logs = self.tmp / "tel"
+        path = logs / "76561198000000001" / "1000.json.gz"
+        path.parent.mkdir(parents=True)
+
+        def write(hp1):
+            with gzip.open(path, "wt", encoding="utf-8") as fh:
+                json.dump({"v": 3, "log": tdt.fight(hp1=hp1), "truncated": False}, fh)
+
+        write(71)
+        snap = logs / "76561198000000002" / "5000.json.gz"
+        snap.parent.mkdir()
+        snap.write_bytes(path.read_bytes())  # a log with no run at its start time
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db, telemetry_logs=str(logs)))
+        got = dump(db)
+        self.assertEqual(len(got["tel_runs"]), 2)
+        self.assertEqual(len(got["tel_fights"]), 2)
+        self.assertIn("2 logs loaded", meta_of(db)["telemetry_logs"])
+        import duckdb
+        con = duckdb.connect(str(db), read_only=True)
+        self.assertEqual(con.execute("SELECT hp_start, hp_end, hp_lost FROM tel_fights LIMIT 1").fetchone(), (80, 71, 9))
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_draws").fetchone()[0], 4)  # two cards drawn in each log
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_plays").fetchone()[0], 2)
+        self.assertEqual(json.loads(meta_of(db)["telemetry_matches"]), {"ts_unique": 1, "unmatched": 1})
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_runs WHERE matched").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT count(*) FROM runs WHERE tel_run_key IS NOT NULL").fetchone()[0], 1)
+        con.close()
+        run_db.build(args_for(self.tmp, db, telemetry_logs=str(logs)))
+        self.assertIn("0 logs loaded, 2 unchanged", meta_of(db)["telemetry_logs"])
+        write(60)
+        touch_later(path)
+        run_db.build(args_for(self.tmp, db, telemetry_logs=str(logs)))
+        self.assertIn("1 logs loaded, 1 unchanged", meta_of(db)["telemetry_logs"])
+        con = duckdb.connect(str(db), read_only=True)
+        self.assertEqual(con.execute("SELECT count(*), min(hp_end) FROM tel_fights").fetchone(), (2, 60))
+        con.close()
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, telemetry_logs=str(logs), full=True))
+        self.assertEqual({k: v for k, v in dump(db).items() if k.startswith("tel_") and k != "tel_files"},
+                         {k: v for k, v in dump(full).items() if k.startswith("tel_") and k != "tel_files"})
+
+    def test_save_telemetry_round_trips(self):
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        tel = self.tmp / "telemetry" / "telemetry.duckdb"
+        make_telemetry(tel, [("k1", 1000, 2)])
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        saved = self.tmp / "saved" / "telemetry.duckdb"
+        run_db.save_telemetry(db, saved)
+        db2 = self.tmp / "out" / "runs2.duckdb"
+        run_db.build(args_for(self.tmp, db2, telemetry=str(saved)))
+        self.assertEqual(dump(db)["tel_runs"], dump(db2)["tel_runs"])
+
+
+# ---------------------------------------------------------------- run ratings against the site
+JS = Path(__file__).resolve().parent.parent / "js" / "run-detail.js"
+HARNESS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8").split("\n").filter(l => !/^\s*\/\//.test(l)).join("\n");
+function grab(name) {
+  let i = src.search(new RegExp(`^(async )?function ${name}\\(|^const ${name} =`, "m"));
+  if (i < 0) throw new Error("missing " + name);
+  let depth = 0, j = i, seenBody = false, isFn = src.startsWith("function", i);
+  for (; j < src.length; j++) {
+    const c = src[j];
+    if ("({[".includes(c)) { depth++; if (c === "{") seenBody = true; }
+    else if (")}]".includes(c)) { depth--; if (isFn && seenBody && depth === 0) { j++; break; } }
+    else if (c === ";" && !isFn && depth === 0) { j++; break; }
+  }
+  return src.slice(i, j);
+}
+const names = ["KEEP_ACT_MIN", "KEEP_OP_ACTS", "KEEP_WORDS", "keepTier", "keepTaken", "keepWinners", "keepFight",
+  "furCoatPickupFloor", "furCoatFight", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
+  "actReadings", "runReading"];
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const code = `
+const DATA = { fightDemand: input.demand, measuredRuns: input.measuredRuns };
+const keepIconKey = () => "x", KEEP_RESOURCE_LINES = {}, resourceRate = () => null;
+${names.map(grab).join("\n")}
+return input.runs.map(run => {
+  if (run.mode === "dread") return null;
+  const r = runReading(actReadings(run, run.timeline || [], null));
+  return !r ? null : r.op ? "OP" : KEEP_WORDS[r.verdict];
+});`;
+console.log(JSON.stringify(new Function("input", code)(input)));
+"""
+
+
+def rating_demand():
+    line = {"turns": 4.0, "taken": 5.0}
+    enc = {f"ENCOUNTER.F{k}": {"count": 2, "tiers": [dict(line, coop={"turns": 5.0, "taken": 6.0}), dict(line)]}
+           for k in range(9)}
+    cut = {"guard": [0.8, 1.3], "pace": [0.9, 1.1]}
+    return {"encounters": enc, "cuts": {"acts": [cut, cut, dict(cut, guard=[0.7, 1.5])], "run": cut}}
+
+
+def rating_run(ts, turns, dmg, **extra):
+    """Three acts of three fights; `turns` / `dmg` give each act's fight (turns, damage) as lists of 3."""
+    tl, floor = [node(0, "ancient", "EVENT.NEOW")], 1
+    for act in (1, 2, 3):
+        for k in range(3):
+            t, d = turns[act - 1], dmg[act - 1]
+            tl.append(node(floor, "monster", f"ENCOUNTER.F{(act - 1) * 3 + k}", act=act, turns=t, dmg=d, healed=0))
+            floor += 1
+    return dict(run_one(), ts=ts, timeline=tl, fights=[], won=extra.pop("won", True), **extra)
+
+
+class RatingsMatchTheSite(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is needed to run the site's own rating code")
+    def test_every_rating_matches_the_sites_functions(self):
+        import duckdb
+        demand = rating_demand()
+        runs, ts = [], 1
+        for turns in ([4, 4, 4], [2, 2, 2], [8, 8, 8], [3, 4, 2]):
+            for dmg in ([5, 5, 5], [0, 0, 0], [30, 30, 30], [0, 2, 3], [0, 40, 1], [5, 30, 0]):
+                runs.append(rating_run(ts, turns, dmg, asc=ts % 12))
+                ts += 1
+        runs.append(rating_run(ts, [4, 4, 4], [30, 30, 30], won=False))  # a loss: its last fight is left out
+        runs.append(rating_run(ts + 1, [4, 4, 4], [0, 0, 0], mp=True))  # party line
+        runs.append(rating_run(ts + 2, [4, 4, 4], [0, 0, 0], mode="dread"))
+        coat = rating_run(ts + 3, [1, 1, 1], [0, 0, 0])
+        coat["timeline"][1]["relicPicked"] = "RELIC.FUR_COAT"
+        coat["measured"] = [{"floor": f + 1, "removed": 1} for f in range(1, 10)]  # one-turn fights Fur Coat marked
+        runs.append(coat)
+        runs.append(rating_run(ts + 4, [1, 1, 1], [0, 0, 0]))  # the same fights with no Fur Coat: rated
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike"}}))
+            write_month(tmp, "alice", "2026-01", [dict(r) for r in runs])
+            (tmp / "demand.json").write_text(json.dumps(demand))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(args_for(tmp, db, demand=str(tmp / "demand.json"), measured="none"))
+            con = duckdb.connect(str(db), read_only=True)
+            got = dict(con.execute("SELECT ts, rating FROM runs").fetchall())
+            con.close()
+            site_runs = [{"asc": r.get("asc"), "mp": r.get("mp", False), "won": r["won"], "ts": r["ts"],
+                          "mode": r.get("mode"), "timeline": r["timeline"], "measured": r.get("measured")} for r in runs]
+            harness = tmp / "harness.js"
+            harness.write_text(HARNESS)
+            out = subprocess.run(["node", str(harness), str(JS)], input=json.dumps({"demand": demand, "runs": site_runs,
+                                 "measuredRuns": {}}), capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            site = json.loads(out.stdout)
+        want = {r["ts"]: w for r, w in zip(runs, site)}
+        self.assertEqual(got, want)
+        self.assertEqual({"OP", "Hype", "Mid", "Rough", None} - set(want.values()), set())  # the sample spans every rating
+
+    def test_missing_fight_demand_leaves_ratings_null_and_says_so(self):
+        import duckdb
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike"}}))
+            write_month(tmp, "alice", "2026-01", [run_one()])
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(args_for(tmp, db, demand=str(tmp / "none-here.json")))
+            self.assertIn("ratings skipped", meta_of(db)["ratings"])
 
 
 if __name__ == "__main__":
