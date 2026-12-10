@@ -365,7 +365,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         deploy.run.side_effect = deploy.DeployError("a run could not be read")
         stamped = mock.Mock()
         patches = [mock.patch.object(deploy, name) for name in (
-            "check_site_pages", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
+            "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
             "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
         for p in patches:
             p.start()
@@ -378,7 +378,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         """deploy.main() with everything but the rebuild mocked: (exit code, the Gamma OK stamp)."""
         stamped = mock.Mock()
         patches = [mock.patch.object(deploy, name) for name in (
-            "check_site_pages", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
+            "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
             "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
         for p in patches:
             p.start()
@@ -510,6 +510,62 @@ class ArtDeploy(unittest.TestCase):
     def test_hashed_files_are_not_invalidated(self):
         invalidate = self._deploy_site("prod", ["app.3fa91c20ab.js", "dashboard.0123456789.css", "index.html"])
         invalidate.assert_called_once_with(["/" + self.key, "/index.html"])
+
+
+class IngestTestGate(unittest.TestCase):
+    """A push that changes run.py, the Lambda or the tests runs the ingest suite first; a failure aborts it."""
+    OK = "Ran 41 tests in 3.2s\n\nOK\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for target, new in (("LOCAL", self.root), ("SRC", self.root)):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(deploy, "_tests_ok_file", return_value=self.root / "tests-ok")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def gate(self, changed, code=0, out=OK):
+        with mock.patch.object(deploy, "test_files_changed", return_value=changed), \
+             mock.patch.object(deploy.shutil, "which", side_effect=lambda x: x), \
+             mock.patch.object(deploy.subprocess, "Popen") as popen, \
+             mock.patch("sys.stdout", io.StringIO()) as printed:
+            popen.return_value.stdout = iter(out.splitlines(True))
+            popen.return_value.wait.return_value = code
+            popen.return_value.args = []
+            deploy.check_tests("a" * 40)
+        return popen, printed.getvalue()
+
+    def test_runs_when_run_py_changed(self):
+        popen, printed = self.gate(["run.py"])
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(popen.call_args.args[0][1:], ["-m", "unittest", "infra.tests.test_ingest"])
+        self.assertIn("Tests: 41 passed", printed)
+        self.assertEqual((self.root / "tests-ok").read_text(), "a" * 40)
+
+    def test_runs_when_the_change_is_unknown(self):
+        self.assertEqual(self.gate(None)[0].call_count, 1)
+
+    def test_skipped_for_a_site_only_push(self):
+        popen, _ = self.gate([])
+        self.assertEqual(popen.call_count, 0)
+        self.assertFalse((self.root / "tests-ok").exists())
+
+    def test_a_failing_test_aborts_and_records_nothing(self):
+        with self.assertRaises(deploy.DeployError) as cm:
+            self.gate(["run.py"], code=1, out="FAIL: test_x\nRan 41 tests in 3.2s\n\nFAILED (failures=1)\n")
+        self.assertIn("Tests failed", str(cm.exception))
+        self.assertFalse((self.root / "tests-ok").exists())
+
+    def test_a_suite_that_runs_nothing_aborts(self):
+        with self.assertRaises(deploy.DeployError):
+            self.gate(["run.py"], out="Ran 0 tests in 0.0s\n\nOK\n")
+
+    def test_the_change_list_watches_run_py_lambda_and_tests(self):
+        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests"})
 
 
 if __name__ == "__main__":
