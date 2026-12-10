@@ -765,7 +765,10 @@ def build_index_html() -> str:
         # tabs-joined (boot.js) shows the page once the top bar is final; if boot.js never gets there, a few
         # seconds later the page shows anyway.
         'if(u){var c=document.documentElement.classList;c.add("profile-loading");setTimeout(function(){c.add("tabs-joined")},8000);'
-        'if(/^#(detail|partners|cards|relics|events|seeds)([/]|$)/.test(location.hash))c.add("profile-elsewhere")}'
+        # The tab the link names is marked from the first paint (data-tab, dashboard.css), not Overview first;
+        # showPage (js/page-nav.js) takes the attribute off once it marks the tabs itself.
+        'var t=/^#(detail|partners|cards|relics|events|seeds)([/]|$)/.exec(location.hash);'
+        'if(t){c.add("profile-elsewhere");document.documentElement.setAttribute("data-tab",t[1])}}'
         + dot +
         f'if(u||p==="/"||p==="/players"||p==="/op-runs")l("{asset("catalog.json")}","fetch",1);'
         f'if(u)l("{asset("app.js")}","script")}})()'

@@ -335,7 +335,7 @@ function renderAscTracker() {
     const gemTip = !d.runs ? "Dread · no runs yet"
       : `Dread · ${fmtRecord(d.wins, d.runs - d.wins)}\nBest win streak ${d.best} · current ${d.current}`;
     const gem = `<span class="asc-dread${d.wins ? " asc-dread-won" : ""}" data-tip="${gemTip}">${d.best ? `<b>${d.best}</b>` : ""}</span>`;
-    const recordHtml = (wins, losses) => `<span class="asc-record-win">${wins}W</span><span class="asc-record-separator"> / </span><span class="asc-record-loss">${losses}L</span>`;
+    const recordHtml = (wins, losses) => `<span class="asc-record-win">${fmtInt(wins)}W</span><span class="asc-record-separator"> / </span><span class="asc-record-loss">${fmtInt(losses)}L</span>`;
     const dreadStatus = d.runs ? recordHtml(d.wins, d.runs - d.wins)
       : dreadReached ? "not attempted" : "not yet reached";
     const firstDreadWin = dreadRuns.find(run => run.won);
