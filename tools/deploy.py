@@ -83,6 +83,14 @@ tooltips, the floor box and the other floating boxes) hovers the build's pop-ups
 before uploading (tools/check_popups.py, two window sizes, about a minute) and stops on one that is
 cut off, scrolls with room to spare or covers what it describes. `DEPLOY_SKIP_POPUPS=1` skips it.
 
+Before anything is deployed, a push that changes run.py, `infra/lambda/` or `infra/tests/` (measured
+from the commit the tests last passed on, kept in `slay-my-stats-tests-ok` in the git directory; unknown
+means run) runs `python -m unittest infra.tests.test_ingest` with the infra venv's python on the build:
+the run.py help checks, the local-runs scan and the Lambda tests. It streams to the deploy log, prints
+`Tests: N passed`, and any failure, error or test that cannot load (a missing boto3 included) aborts
+the push. There is no skip switch; a site-only push skips it, and prod skips it for the commit gamma
+already passed.
+
 A gamma deploy that changes a Partners file (PARTNERS_FILES) runs the Partners checks the same way, about
 20 s: tools/check_partners_sections.py (every panel on a 2-, 3- and 4-player team page, every control does
 something) and tools/check_table_clip.py (no clipped table cell, no sideways page scroll, phone and desktop).
@@ -1255,6 +1263,59 @@ def require_feedback_table(commit: str | None) -> None:
                           f"({done[:7]}). Run tools/deploy.py --feedback-table first.")
 
 
+# What the ingest test gate watches: run.py (the parser and its help text), the Lambda code and the tests.
+# A push that changes none of these (a site-only nit) skips the gate.
+TEST_FILES = ("run.py", "infra/lambda", "infra/tests")
+TEST_MODULE = "infra.tests.test_ingest"
+
+
+def _tests_ok_file() -> Path:
+    return _git_common() / "slay-my-stats-tests-ok"
+
+
+def test_files_changed(commit: str | None) -> list[str] | None:
+    """The TEST_FILES that differ between the commit the tests last passed on and this one; None when that can't be told."""
+    f = _tests_ok_file()
+    ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
+    if not commit or not ok:
+        return None
+    diff = subprocess.run(["git", "diff", "--name-only", ok, commit, "--", *TEST_FILES], cwd=_HERE,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
+
+
+def check_tests(commit: str | None, st: Step | None = None) -> None:
+    """
+    Before anything is deployed, when this deploy changes run.py, the Lambda or the tests (TEST_FILES, as
+    seen from the commit the tests last passed on; unknown means run them): run the ingest test suite
+    (infra.tests.test_ingest, which holds the run.py help checks and the local-runs scan) with the infra venv's
+    python on the build. Any failure, error or unloadable test (a missing boto3 included) stops the deploy.
+    Unlike the browser checks it has no skip switch and "could not run" is a failure, not a note.
+    """
+    st = st or Step({})
+    changed = test_files_changed(commit)
+    if changed == []:
+        print("Tests: no run.py, Lambda or test files changed since the tests last passed, skipping.")
+        st.skip("no run.py, Lambda or test file changed")
+        return
+    python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
+    print("Tests: ingest suite (" + (", ".join(changed[:6]) + (" ..." if len(changed) > 6 else "")
+          if changed else "changed files unknown") + ")...", flush=True)
+    try:
+        result = run([str(python), "-m", "unittest", TEST_MODULE], stream=True)
+    except DeployError as e:
+        raise DeployError(f"Tests failed: {e} (output above). Fix them; there is no skip switch.")
+    m = re.search(r"^Ran (\d+) tests? in", result.stdout, re.M)
+    n = int(m[1]) if m else 0
+    if n == 0:
+        raise DeployError("Tests failed: the suite ran no tests.")
+    skipped = re.search(r"OK \(.*skipped=(\d+)", result.stdout)
+    print(f"Tests: {n} passed" + (f" ({skipped[1]} skipped)" if skipped else "") + ".", flush=True)
+    st.note(f"{n} passed")
+    if commit:
+        _tests_ok_file().write_text(commit, encoding="utf-8")
+
+
 def deploy_site(stage: str, commit: str | None = None) -> None:
     import boto3
 
@@ -1400,6 +1461,8 @@ def main() -> int:
                         SRC = export = export_commit(commit)
                 with TIMINGS.step("page check"):
                     check_site_pages()
+                with TIMINGS.step("ingest tests") as st:
+                    check_tests(commit, st)
                 require_feedback_table(commit)
                 if stage == "prod":
                     require_gamma_ok(commit)
