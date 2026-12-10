@@ -461,8 +461,11 @@ const buildChangeVlinePlugin = {
     ctx.textAlign = "center";
     const { labels, rows } = patchLabelLayout(chart);
     labels.forEach(({ build, cx, row }) => ctx.fillText(build, cx, top - 9 - row * PATCH_ROW));
-    chart.$patchDrawn = { labels: labels.length, rows };   // read by tools/check_charts.py
+    chart.$patchDrawn = { labels: labels.length, rows, boxes: labels.map(l => { const w = ctx.measureText(l.build).width; return { row: l.row, x0: l.cx - w / 2, x1: l.cx + w / 2 }; }) };   // read by tools/check_charts.py
     ctx.restore();
+    // The chart's real width is known only once it has been sized, so the strip is fitted to the rows this
+    // layout needs (both ways: grown or shrunk) after the draw; widths don't change with the strip, so it settles.
+    if (chart === monthlyWinCharts[0] && patchStripFor(rows) !== patchStrip) requestAnimationFrame(() => fitPatchStrip(rows));
   },
 };
 
@@ -487,6 +490,20 @@ function patchLabelLayout(chart) {
     });
   });
   return { labels, rows: rightEdge.length };
+}
+
+// The strip above the plot holds exactly the rows the build labels use.
+const patchStripFor = rows => rows ? rows * PATCH_ROW + 10 : 8;
+let patchStrip = 0;
+function setPatchStrip(strip) {
+  patchStrip = strip;
+  document.getElementById("monthlyWinGrid").style.setProperty("--strip", `${strip}px`);
+  monthlyWinCharts.forEach(chart => { chart.options.layout.padding.top = strip; });
+}
+function fitPatchStrip(rows) {
+  if (patchStripFor(rows) === patchStrip) return;
+  setPatchStrip(patchStripFor(rows));
+  monthlyWinCharts.forEach(chart => chart.update());
 }
 
 const monthlyWinCharts = makeMultiples(document.getElementById("monthlyWinGrid"), "monthlyWinChart").map(({ char, canvas }) => {
@@ -559,12 +576,10 @@ function updateMonthlyWinChart(filteredRuns) {
   more.textContent = monthlyShowAll ? `Show latest ${PHONE_MONTHS} months` : `Show all ${full.months.length} months`;
   // The version labels are stacked upward above the plot (see patchLabelLayout), so the strip needs
   // that many rows or the stack clips off the top of the chart. Every chart reserves the same strip.
-  // The rows a narrow chart needs depend on where its months fall, which is known only once it has
-  // been laid out, so the strip is sized from the tallest stack first and grown if the layout needs more.
-  const stripFor = rows => rows ? rows * PATCH_ROW + 10 : 8;
-  let strip = stripFor(monthlyPatch.builds.reduce((m, g) => Math.max(m, g.builds.length), 0));
-  const setStrip = () => host.style.setProperty("--strip", `${strip}px`);
-  setStrip();
+  // The rows a chart needs depend on where its months fall at its real width, which is known only once it
+  // has been laid out: the strip starts from the tallest stack and the draw fits it to the rows used
+  // (fitPatchStrip), so one row on a wide chart takes one row of space.
+  setPatchStrip(patchStripFor(monthlyPatch.builds.reduce((m, g) => Math.max(m, g.builds.length), 0)));
 
   DATA.characters.forEach((char, i) => {
     const chart = monthlyWinCharts[i], ds = chart.data.datasets[0];
@@ -572,20 +587,9 @@ function updateMonthlyWinChart(filteredRuns) {
     ds.data   = months.map(m => { const b = (byMonth[m] || {})[char]; return b ? winPctNum(b.wins, b.total) : null; });
     ds.counts = months.map(m => (byMonth[m] || {})[char]?.total ?? 0);
     ds.wins   = months.map(m => (byMonth[m] || {})[char]?.wins ?? 0);
-    chart.options.layout.padding.top = strip;
     chart.options.scales.x.ticks.maxTicksLimit = phone ? 6 : 24;
     chart.update();
   });
-  const probe = monthlyWinCharts[0];
-  probe.ctx.save();
-  probe.ctx.font = `600 14px ${Chart.defaults.font.family}`;
-  const needed = stripFor(patchLabelLayout(probe).rows);
-  probe.ctx.restore();
-  if (needed > strip) {
-    strip = needed;
-    setStrip();
-    monthlyWinCharts.forEach(chart => { chart.options.layout.padding.top = strip; chart.update(); });
-  }
 }
 // Crossing the phone breakpoint changes how many months and labels show.
 PHONE_MQ.addEventListener("change", () => updateMonthlyWinChart(lastMonthlyRuns));

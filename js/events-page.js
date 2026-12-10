@@ -189,7 +189,7 @@ function eventShareBarHtml(o, total) {
   if (!o.taken || !total) return "";
   const share = o.taken / total * 100;
   const pct = share < 0.1 ? "<0.1" : Math.round(share * 10) / 10;
-  const label = escapeHtml(`${o.label}: ${o.taken} of ${total} choices (${pct}%)`);
+  const label = escapeHtml(`${o.label}: ${fmtInt(o.taken)} of ${fmtInt(total)} choices (${pct}%)`);
   // data-tip takes HTML, so encode the already escaped text for its attribute.
   return `<span class="event-share" role="img" aria-label="${label}" data-tip="${escapeHtml(label)}" tabindex="0"><i style="width:${share.toFixed(1)}%;background:${o.color}"></i></span>`;
 }
@@ -202,7 +202,7 @@ function eventOptionsHtml(ch) {
       <span class="event-opt-name"><i class="event-dot" style="background:${o.color}"></i>${escapeHtml(o.label)}</span>
       <span class="event-opt-n">${fmtInt(o.taken)}</span>
       <span class="event-opt-win${win >= 50 ? " event-opt-hi" : ""}">${win}%</span>
-      <span class="event-opt-wl">${o.wins}W / ${o.taken - o.wins}L</span>
+      <span class="event-opt-wl">${fmtInt(o.wins)}W / ${fmtInt(o.taken - o.wins)}L</span>
       ${eventShareBarHtml(o, total)}
       <span class="event-opt-grant${o.grant === "not recorded" ? " event-opt-none" : ""}">${escapeHtml(o.grant)}</span>
     </div>`;
@@ -218,11 +218,11 @@ function eventColumnHtml(who, ch, staged, forcedIntro, openStages) {
     .filter(Boolean);
   let body = "";
   if (staged && ch.historyVisits < ch.visits) {
-    notes.unshift(`Dialogue history recorded for ${ch.historyVisits} of ${ch.visits} visits`);
+    notes.unshift(`Dialogue history recorded for ${fmtInt(ch.historyVisits)} of ${fmtInt(ch.visits)} visits`);
   }
   if (staged && ch.stages.length) {
     body = ch.stages.map(stage => {
-      const title = `${escapeHtml(stage.label)} <span class="event-visits">${stage.visits} recorded</span>`;
+      const title = `${escapeHtml(stage.label)} <span class="event-visits">${fmtInt(stage.visits)} recorded</span>`;
       return `<details class="event-stage" data-stage="${escapeHtml(stage.stage)}"${openStages.has(stage.stage) ? " open" : ""}><summary>${title}</summary>${eventOptionsHtml(stage)}</details>`;
     }).join("");
   } else if (!staged || (!forcedIntro && !ch.historyVisits)) {
@@ -230,7 +230,7 @@ function eventColumnHtml(who, ch, staged, forcedIntro, openStages) {
   } else {
     body = '<p class="event-none">No decisions recorded.</p>';
   }
-  return `<div class="event-col event-col-${who}"><h4>${head} <span class="event-visits">${ch.visits} visit${ch.visits !== 1 ? "s" : ""}</span></h4>
+  return `<div class="event-col event-col-${who}"><h4>${head} <span class="event-visits">${fmtInt(ch.visits)} visit${ch.visits !== 1 ? "s" : ""}</span></h4>
     ${body}${notes.length ? `<p class="event-note">${notes.join(". ")}</p>` : ""}</div>`;
 }
 

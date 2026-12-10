@@ -4,6 +4,8 @@ profile's Overview, a solo run and a multiplayer run, and fails when:
 
   unnamed chart            a chart canvas has no role="img" + aria-label (every chart needs a name)
   per-player chart short   a multiplayer per-player chart's plot is under MIN_PLOT px tall (spec: 160)
+  patch strip too tall     the strip above a monthly chart's plot is taller than the rows its labels use
+  patch labels overlap     two build labels in the same row overlap
   patch labels dropped     a monthly chart draws fewer build labels than the builds it has dashed lines for
                            (the spec shows every version; narrow charts stagger them into more rows)
   act picker ignored       on a phone, choosing another act does not move the Deck, Gold and Relics charts
@@ -37,7 +39,7 @@ PATCH_JS = """() => {
   const total = monthlyPatch.builds.reduce((n, g) => n + g.builds.length, 0);
   return [...document.querySelectorAll('#monthlyWinGrid canvas')].map(c => {
     const ch = Chart.getChart(c), d = ch.$patchDrawn || { labels: -1, rows: 0 };
-    return { id: c.id, total, drawn: d.labels, strip: ch.options.layout.padding.top, rows: d.rows };
+    return { id: c.id, total, drawn: d.labels, strip: ch.options.layout.padding.top, rows: d.rows, boxes: d.boxes || [] };
   });
 }"""
 
@@ -78,6 +80,13 @@ def run_size(base, slug, runs, size, verbose):
                                 fails.append((name, "patch labels dropped", f"{c['id']} draws {c['drawn']} of {c['total']} version labels"))
                             elif c["rows"] * 15 + 10 > c["strip"]:
                                 fails.append((name, "patch labels clipped", f"{c['id']} needs {c['rows']} rows, strip is {c['strip']}px"))
+                            elif c["strip"] > (c["rows"] * 15 + 10 if c["rows"] else 8):
+                                fails.append((name, "patch strip too tall", f"{c['id']} uses {c['rows']} row(s) (needs {c['rows'] * 15 + 10}px), strip is {c['strip']}px"))
+                            bx = c["boxes"]
+                            hits = sum(1 for i in range(len(bx)) for j in range(i + 1, len(bx))
+                                       if bx[i]["row"] == bx[j]["row"] and bx[i]["x0"] < bx[j]["x1"] and bx[j]["x0"] < bx[i]["x1"])
+                            if hits:
+                                fails.append((name, "patch labels overlap", f"{c['id']} has {hits} overlapping label pair(s)"))
                         notes.append(f"overview: patch labels {page.evaluate(PATCH_JS)[0]['drawn']} of {page.evaluate(PATCH_JS)[0]['total']}")
                     if name == "multi":
                         plots = page.evaluate(PLAYER_JS)

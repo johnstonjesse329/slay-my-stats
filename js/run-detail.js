@@ -825,7 +825,7 @@ function showRunCopy(run, owner, note = "", players = null) {
   const headlineStats = [
     { label: "Elites", value: elitesKilled },
     { label: "Cards",  value: finalDeck.length,   title: cardsTitle },
-    { label: "Gold", value: totalGold },
+    { label: "Gold", value: fmtInt(totalGold) },
     { label: "Relics", value: finalRelics.length,  title: relicsTitle },
   ];
   const headlineHtml = headlineStats.map(i =>
@@ -1928,7 +1928,7 @@ function buildNodeTooltip(node) {
   lines.push(`<div class="nt-floor">Floor ${node.floor + 1}</div>`);
 
   const hpStr  = `${node.hpAfter}/${node.maxHp} HP`;
-  const goldStr = node.gold != null ? `  ·  ${node.gold} Gold` : "";
+  const goldStr = node.gold != null ? `  ·  ${fmtInt(node.gold)} Gold` : "";
   lines.push(`<div class="nt-hp-gold">${hpStr}${goldStr}</div>`);
 
   if (node.enc) {
@@ -2759,7 +2759,7 @@ function hpTip(run, n, s, heading = true, color = "var(--gold)") {
     `<div class="ft-cap">Wins usually lose ${s.avg_dmg} · the worst quarter lose ${s.heavy_wins_dmg}</div></div>` +
     `<div class="ft-lanelabel">HP lost</div>${lost}${tipKey(color)}` +
     `<table>${row("Entered with", n.hpBefore)}${healed}${left}</table>` +
-    `<div class="ft-cap">Won ${s.wins} of ${s.runs} (${s.win_pct}%) at ${KEEP_TIER_NAMES[keepTier(run.asc)]}</div>`;
+    `<div class="ft-cap">Won ${fmtInt(s.wins)} of ${fmtInt(s.runs)} (${s.win_pct}%) at ${KEEP_TIER_NAMES[keepTier(run.asc)]}</div>`;
 }
 
 function renderDetailHpChart(run) {
