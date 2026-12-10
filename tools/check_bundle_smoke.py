@@ -26,7 +26,7 @@ from check_popups import start_server, stop_server   # noqa: E402
 import check_overflow as co                            # noqa: E402
 
 SIZE = (1920, 1080, 1, False)
-SETTLE_MS = 1200   # per profile tab: at 300 ms the quick tab hops (not what a visitor does) tripped a Chart.js error 53 times
+SETTLE_MS = 700    # how long a tab's markup must stay unchanged before the next tab (see settle)
 # (name, hash, section that must show text). The same tabs check_numbers.py reads.
 PROFILE_TABS = [("overview", "#overview", "#page-overview"), ("runs", "#detail", "#page-detail"),
                 ("solo run", "#detail/{solo}", "#page-detail"), ("multi run", "#detail/{multi}", "#page-detail"),
@@ -36,6 +36,22 @@ PROFILE_TABS = [("overview", "#overview", "#page-overview"), ("runs", "#detail",
 SITE_PAGES = ["/", "/players", "/op-runs", "/about", "/upload", "/whats-new", "/feedback"]
 SECTION_JS = "sel => { const e = document.querySelector(sel); return !!e && e.innerText.trim().length > 20; }"
 SITE_READY_JS = "() => !!document.querySelector('.site-links .site-link') && document.body.innerText.trim().length > 40"
+
+
+STABLE_JS = """sel => { const e = document.querySelector(sel); return e ? e.innerHTML.length + ":" + document.querySelectorAll("canvas").length : ""; }"""
+
+
+def settle(page, section, limit_ms=10000):
+    """Wait until the tab's markup has stopped changing for SETTLE_MS before leaving it. Leaving a tab while its charts
+    still draw makes Chart.js throw (it updates a chart whose canvas was just replaced): a race of this check's fast
+    tab hops, which shows up under load, not of a visitor's click."""
+    last, still, waited = None, 0, 0
+    while waited < limit_ms and still < SETTLE_MS:
+        page.wait_for_timeout(150)
+        waited += 150
+        now = page.evaluate(STABLE_JS, section)
+        still = still + 150 if now == last else 0
+        last = now
 
 
 def watch(page, bag):
@@ -61,7 +77,7 @@ def run(base, profile):
                     page.wait_for_function(SECTION_JS, arg=section, timeout=20000)
                 except Exception:
                     fails.append((name, "not ready", f"{section} shows no text after 20 s"))
-                page.wait_for_timeout(SETTLE_MS)   # a chart still drawing when the next tab replaces it throws inside Chart.js
+                settle(page, section)
                 seen += 1
                 fails += [(name, what, detail) for what, detail in bag]
                 bag.clear()
