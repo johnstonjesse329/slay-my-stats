@@ -89,9 +89,9 @@ something) and tools/check_table_clip.py (no clipped table cell, no sideways pag
 `DEPLOY_SKIP_PARTNERS=1` skips them.
 
 A gamma deploy that changes a layout file (OVERFLOW_FILES: stylesheets, pages and page scripts) also
-runs tools/check_overflow.py on the build (five window sizes incl. a phone, about two and a half
-minutes) and stops on a page that scrolls sideways, cut-off text, a squeezed icon or a script error.
-`DEPLOY_SKIP_OVERFLOW=1` skips it.
+runs the UI_GUARDS browser checks on the build (overflow, keyboard, phone polish, image/load shifts,
+charts, mode fallback, thousands separators, Overview stillness; about seven minutes) and stops on any
+failure. `DEPLOY_SKIP_OVERFLOW=1` skips them.
 
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
@@ -1139,44 +1139,66 @@ def check_partners(stage: str, commit: str | None, st: Step | None = None) -> No
                           "Fix it, or DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
 
 
+# The browser checks a gamma deploy runs on the build when a layout file changes (each starts its own local
+# preview; exit 1 = a failure, 2 = could not run). check_cls runs only its Overview stillness pass here (the full
+# run takes ~6 minutes); run it in full by hand after load-path changes.
+UI_GUARDS = (
+    ("check_overflow.py",),       # sideways scroll, cut-off text, squeezed icons, script errors (5 sizes)
+    ("check_keyboard.py",),       # tab state, run list keyboard, Esc
+    ("check_polish.py",),         # phone input size, pressed state, touch targets
+    ("check_layout_shift.py",),   # card slots, Dread mark, hero font keep their size while art loads
+    ("check_charts.py",),         # chart names, heights, patch labels, phone act picker
+    ("check_daily_only.py",),     # a profile without Standard/Dread runs opens on its own modes
+    ("check_numbers.py",),        # no count of 1000+ without a thousands separator
+    ("check_cls.py", "--still"),  # the Overview does not jump while it loads
+)
+
+
 def check_overflow(stage: str, commit: str | None, st: Step | None = None) -> None:
     """
-    Gamma only, after the build and before the upload: when this deploy changes a layout file, open the
-    built site's pages in a local browser at five window sizes (tools/check_overflow.py) and stop on a page
-    that scrolls sideways, cut-off or spilling text, a squeezed icon, a missing element or a script error.
-    A check that can't run is noted and doesn't stop the deploy. DEPLOY_SKIP_OVERFLOW=1 skips it.
+    Gamma only, after the build and before the upload: when this deploy changes a layout file, run the
+    UI_GUARDS browser checks on the built site and stop on any failure (sideways scroll, cut-off text, a page
+    that jumps, a bare 4-digit count, a broken keyboard path ...). A check that can't run is noted and doesn't
+    stop the deploy. DEPLOY_SKIP_OVERFLOW=1 skips them all.
     """
     st = st or Step({})
     if stage != "gamma":
         st.skip("gamma only")
         return
     if os.environ.get("DEPLOY_SKIP_OVERFLOW") == "1":
-        print("Check: skipping the overflow check (DEPLOY_SKIP_OVERFLOW=1).")
+        print("Check: skipping the UI checks (DEPLOY_SKIP_OVERFLOW=1).")
         st.skip("DEPLOY_SKIP_OVERFLOW=1")
         return
     changed = popup_files_changed(commit, OVERFLOW_FILES)
     if changed == []:
-        print("Check: no layout files changed since gamma's last pass, skipping the overflow check.")
+        print("Check: no layout files changed since gamma's last pass, skipping the UI checks.")
         st.skip("no layout file changed")
         return
     users = LOCAL / "local_data" / "users"
     if not (users / "_index.json.gz").exists():
-        print(f"Check: no local profiles in {users}, skipping the overflow check.")
+        print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
         return
-    print("Check: overflow in a local browser (" + (", ".join(changed[:8]) + (" ..." if len(changed) > 8 else "")
+    print("Check: UI checks in a local browser (" + (", ".join(changed[:8]) + (" ..." if len(changed) > 8 else "")
           if changed else "changed files unknown") + ")...", flush=True)
-    result = subprocess.run([sys.executable, str(SRC / "tools" / "check_overflow.py")],
-                            cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace")
-    lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", "check_overflow:"))]
-    print("\n".join(lines[-40:]), flush=True)
-    if result.returncode == 1:
-        raise DeployError("a page scrolls sideways, cuts text off or errors (lines above). "
+    failed, unrun = [], []
+    for guard in UI_GUARDS:
+        name = guard[0].removesuffix(".py")
+        result = subprocess.run([sys.executable, str(SRC / "tools" / guard[0]), *guard[1:]],
+                                cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace")
+        lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", name + ":"))]
+        print(chr(10).join(lines[-20:]) or f"{name}: exit {result.returncode}", flush=True)
+        if result.returncode == 1:
+            failed.append(name)
+        elif result.returncode:
+            unrun.append(name)
+            print(f"Note: {name} could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+    if unrun:
+        st.warn("could not run: " + ", ".join(unrun))
+    if failed:
+        raise DeployError(f"UI check failed: {', '.join(failed)} (lines above). "
                           "Fix it, or DEPLOY_SKIP_OVERFLOW=1 to deploy anyway.")
-    if result.returncode:
-        st.warn("could not run")
-        print("Note: the overflow check could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
 
 def _feedback_ok_file() -> Path:
     return _gamma_ok_file().with_name("slay-my-stats-feedback-ok")

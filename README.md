@@ -167,6 +167,7 @@ slay-my-stats/
 │   ├── extract_card_data.py, downscale_*.py, bake_*.py   its steps
 │   ├── diff_game_data.py    what changed in the cards, relics and potions between two game versions
 │   ├── extract_power_data.py  power_data.json, from the game DLL
+│   ├── derive_encounter_slots.py  encounter_slots.json: which monster stands in each encounter slot, from the game code
 │   ├── synergy_precision.py   trims the broad card-text synergy matches to the ones a deck's play justifies
 │   ├── check_styles.py      fails on a font size off the type scale (run by the pre-commit hook)
 │   ├── power_curve/         offline deck-strength tools: the sim, the formula and its fit (see its README)
@@ -191,6 +192,7 @@ paths:
 ├── enchantments_data.json   enchantment titles and per-amount text
 ├── mod_advice.json          the mod's card-suggestion data, published by mod_pack.py as `mod/v1/advice.<hash>.json` (checked by infra/tests/test_mod_pack.py)
 ├── power_data.json          what each power does, for the offline deck-strength formula (also feeds the run page's "Synergies" via build_site.py's build_synergy)
+├── encounter_slots.json     the game's slot ids per encounter ("first", "segment2") and monster names, so run records name the enemy; committed
 ├── deck_strength.json       every card's and relic's numbers, for the offline tools; the site doesn't read it
 ├── fight_demand.json        each encounter's HP and what winning runs did on it (averages, and the best tenth), per ascension tier, and the quarters of winning acts, for the Runs page's Keeping Up section
 ├── measured_runs.json       what the owner's local logs did, for the same charts (uploaded runs carry theirs as `measured`)

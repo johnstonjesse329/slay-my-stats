@@ -420,6 +420,10 @@ function fmtCharName(char) {
 // "LIGHT_ATTACK" -> "Light Attack": an id's words, title-cased. The one copy, so a card, relic,
 // potion, node or character with no label in the catalog reads the same everywhere. Strip any
 // "CARD."-style prefix first.
+// Every count shown to a player goes through this, so 10000 reads "10,000" everywhere.
+// tools/check_styles.py fails on a `${n} runs`-style count that skips it.
+const fmtInt = n => Number(n).toLocaleString();
+
 function titleCaseId(id) {
   return String(id).replace(/_/g, " ").toLowerCase().replace(/\b\w/g, c => c.toUpperCase());
 }
@@ -445,6 +449,6 @@ function charIconHtml(char) {
 // where the character is already shown larger beside it (the Ascension tracker's portrait).
 function charLabelHtml(char, large = false, icon = true) {
   const color = charColor(char);
-  return `<span class="char-label${large ? " char-label-lg" : ""}" style="--char-color:${color}">${icon ? charIconHtml(char) : ""}${fmtCharName(char)}</span>`;
+  return `<span class="char-label${large ? " char-label-lg" : ""}" style="--char-color:${color};--char-text:${charTextColor(char)}">${icon ? charIconHtml(char) : ""}${fmtCharName(char)}</span>`;
 }
 
