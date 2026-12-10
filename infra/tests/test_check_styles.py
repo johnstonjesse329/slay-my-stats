@@ -132,12 +132,15 @@ class T(unittest.TestCase):
 .cards-thumb-wrap { --cards-thumb-w: var(--card-m); }
 .opb-card { width: var(--card-l); }
 .other img { width: 120px; }
+.floor-tip .ft-card { width: min(var(--card-xl), 24vh); max-width: 100%; }
 """
         self.assertEqual(self._scan_cards("x.css", good, "scan_card_css"), [])
         for bad in (".deck .cardface { width: 232px; }",
                     ".deck .cardface { width: clamp(166px, 38vw, 232px); }",
                     "@media (max-width: 560px) { .deck .cardface { width: 100% !important; } }",
                     ".opb-card { width: 142px; }",
+                    ".opb-card { width: min(var(--card-l), 20vh); }",   # a viewport cap is for hover boxes only
+                    ".floor-tip .ft-card { width: 190px; }",
                     ".whatif-box { --whatif-card-w: 96px; }",
                     ".x { --card-m: 90px; }"):
             self.assertEqual(len(self._scan_cards("x.css", bad, "scan_card_css")), 1, bad)

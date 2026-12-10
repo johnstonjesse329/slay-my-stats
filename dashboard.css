@@ -2304,7 +2304,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   padding-left: 14px;
 }
 .floor-tip .ft-col { flex-direction: column; }
-.floor-tip .ft-card { width: var(--card-xl); max-width: 100%; }
+.floor-tip .ft-card { width: min(var(--card-xl), 24vh); max-width: 100%; }
 .floor-tip .ft-card .cardface { display: block; width: 100%; }
 .floor-tip .ft-cap { color: var(--text-dim); margin-top: 2px; }
 .floor-tip .ft-relic {
