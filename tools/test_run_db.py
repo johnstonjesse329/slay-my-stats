@@ -151,7 +151,7 @@ class Removed(unittest.TestCase):
         self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 0, True, True, None, 0))
         r["mods"].append({"id": "Other", "version": "1", "gameplay": True})
         run = run_db.parse_run("p", r)["runs"][0]
-        self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 1, False, True, "Other", 1))
+        self.assertEqual((run[10], run[11], run[14], run[27], run[28], run[29]), (True, 1, True, True, "Other", 1))
 
 
 NEWS = [
@@ -273,6 +273,138 @@ class AbandonedFights(unittest.TestCase):
         self.assertFalse(run_db.prepare_telemetry(con))
         self.assertEqual(con.execute("SELECT attempt, abandoned FROM tel_fights").fetchall(), [(1, False), (1, False)])
         self.assertIn("abandoned", run_db.TEL_ABANDONED_MISSING)
+
+
+# ---------------------------------------------------------------- shop prices (branch run-db-shop-prices)
+def run_shop():
+    """Ascension 6 run holding Membership Card from room 1 (obtained_floor 2), two shop visits. Shop 1 (room 2)
+    arrives with 300 gold, leaves with 100: two cards seen (one bought), a Shop relic for sale, an Event relic
+    bought, a Rare potion for sale, a removal. Shop 2 (room 4) removes again."""
+    tl = [node(0, "ancient", "EVENT.NEOW", gold=100), node(1, "monster", "ENCOUNTER.X", gold=300),
+          node(2, "shop", "", gold=100, cardsSkipped=["CARD.A"], cardsBought=["CARD.B"], relicsForSale=["RELIC.R"],
+               relicsBought=["RELIC.EV"], potionsForSale=["POTION.P"], cardsRemoved=[S]),
+          node(3, "monster", "ENCOUNTER.Y", gold=250),
+          node(4, "shop", "", gold=100, cardsSkipped=["CARD.COLOR"], cardsRemoved=[D]),
+          node(5, "monster", "ENCOUNTER.Z", gold=500),
+          # one card and the third removal (200, halved): the card cost 500 - 265 - 100
+          node(6, "shop", "", gold=265, cardsBought=["CARD.A"], cardsRemoved=[S]),
+          node(7, "monster", "ENCOUNTER.W", gold=265),
+          # one card, nothing else: it cost exactly the 75 the gold fell by
+          node(8, "shop", "", gold=190, cardsBought=["CARD.B"])]
+    return {"char": "IRONCLAD", "asc": 6, "won": True, "ts": 3000, "mp": False, "mode": "standard", "seed": "S3",
+            "floor": 9, "fights": [], "timeline": tl, "finalDeck": [], "deckAdded": [], "cardsLost": [],
+            "finalRelics": [{"id": "RELIC.MEMBERSHIP_CARD"}], "relicsAdded": [2]}
+
+
+SHOP_CARDS = {"CARD.A": {"title": "A", "type": "Attack", "rarity": "Common", "pool": "IRONCLAD"},
+              "CARD.B": {"title": "B", "type": "Attack", "rarity": "Rare", "pool": "IRONCLAD"},
+              "CARD.COLOR": {"title": "C", "type": "Skill", "rarity": "Uncommon", "pool": "colorless"}}
+
+
+class Shop(unittest.TestCase):
+    def build_shop(self, tmp):
+        tmp = Path(tmp)
+        (tmp / "users" / "alice").mkdir(parents=True)
+        with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+            json.dump({"runs": [run_shop()]}, fh)
+        (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+        (tmp / "relics.json").write_text(json.dumps({"RELIC.R": {"rarity": "Shop"}, "RELIC.EV": {"rarity": "Event"},
+                                                     "RELIC.FAKE_X": {"rarity": "Event"}}))
+        (tmp / "potions.json").write_text(json.dumps({"POTION.P": {"rarity": "Rare"}}))
+        (tmp / "shop.json").write_text(json.dumps({"cards": {"CARD.A": {"price": 52, "n": 3}},
+                                                   "discountRelics": {"RELIC.MEMBERSHIP_CARD": 50, "RELIC.THE_COURIER": 20}}))
+        db = tmp / "out" / "runs.duckdb"
+        run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                    "notes": "none", "db": str(db), "relics": str(tmp / "relics.json"),
+                                    "potions": str(tmp / "potions.json"), "shop": str(tmp / "shop.json")}))
+        import duckdb
+        return duckdb.connect(str(db), read_only=True)
+
+    def test_rules_and_helpers(self):
+        self.assertEqual(run_db.shop_base("card", "Rare"), 150)
+        self.assertEqual(run_db.shop_base("card", "Basic"), 50)
+        self.assertEqual(run_db.shop_base("card", "Uncommon", colorless=True), 86)
+        self.assertEqual(run_db.shop_base("potion", "Event"), 50)
+        self.assertEqual(run_db.shop_base("relic", "Event"), None)
+        self.assertEqual(run_db.shop_base("relic", "Event", "RELIC.FAKE_MANGO"), 50)
+        self.assertEqual([run_db.removal_price(5, 0), run_db.removal_price(5, 2), run_db.removal_price(6, 0),
+                          run_db.removal_price(10, 2)], [75, 125, 100, 200])
+
+    def test_tables(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            con = self.build_shop(tmp)
+            self.assertEqual(con.execute("select count(*) from shop_price_rules").fetchone()[0], len(run_db.SHOP_RULES))
+            self.assertEqual(con.execute("select relic, percent from shop_discounts order by 1").fetchall(),
+                             [("RELIC.MEMBERSHIP_CARD", 50), ("RELIC.THE_COURIER", 20)])
+            self.assertEqual(con.execute("select card, price, n, rarity from shop_card_prices").fetchall(),
+                             [("CARD.A", 52, 3, "Common")])
+            items = {(f, i): rest for f, i, *rest in con.execute(
+                "select floor, item, kind, base_price, discount_percent, est_price, max_price, paid_price, entry_gold, "
+                "affordable, bought from shop_items").fetchall()}
+            # 50 % off from Membership Card, obtained in room 1, arrives with 300 gold; max = top of the roll, rounded up
+            self.assertEqual(items[(2, "CARD.A")], ["card", 50, 50.0, 25, 27, None, 300, True, False])
+            self.assertEqual(items[(2, "CARD.B")], ["card", 150, 50.0, 75, 79, None, 300, True, True])
+            self.assertEqual(items[(2, "RELIC.R")], ["relic", 200, 50.0, 100, 115, None, 300, True, False])
+            self.assertEqual(items[(2, "POTION.P")], ["potion", 100, 50.0, 50, 53, None, 300, True, False])
+            # no merchant price for an Event relic: price unknown, not guessed (two things bought: no paid price)
+            self.assertEqual(items[(2, "RELIC.EV")], ["relic", None, 50.0, None, None, None, 300, None, True])
+            # previous room's gold is the entry gold; colorless Uncommon is 86
+            self.assertEqual(items[(4, "CARD.COLOR")], ["card", 86, 50.0, 43, 46, None, 250, True, False])
+            # exact prices: one card plus a removal, and one card alone
+            self.assertEqual(items[(6, "CARD.A")], ["card", 50, 50.0, 25, 27, 135, 500, True, True])
+            self.assertEqual(items[(8, "CARD.B")], ["card", 150, 50.0, 75, 79, 75, 265, True, True])
+            v = con.execute("select floor, act, entry_gold, gold_after, spent, gold_gained, relics_seen, relics_bought, "
+                            "potions_seen, potions_bought, cards_bought, removed, removal_price from shop_visits "
+                            "order by floor").fetchall()
+            # asc 6: removals 100, 150, 200, all halved
+            self.assertEqual([x[:5] + x[11:] for x in v], [(2, 1, 300, 100, 200, True, 50), (4, 1, 250, 100, 150, True, 75),
+                                                         (6, 1, 500, 265, 235, True, 100), (8, 1, 265, 190, 75, False, None)])
+            self.assertEqual(v[0][5:11], (0, 2, 1, 1, 0, 1))
+            con.close()
+
+    def test_unaffordable_at_the_top_of_the_roll(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            r = run_shop()
+            r["timeline"][1]["gold"] = 78  # 79 at the top of the roll, 75 at the middle: not affordable
+            r["timeline"][2]["gold"] = 0
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [r]}, fh)
+            (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+            (tmp / "shop.json").write_text(json.dumps({"discountRelics": {"RELIC.MEMBERSHIP_CARD": 50}}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select est_price, max_price, affordable from shop_items where floor = 2 "
+                                         "and item = 'CARD.B'").fetchone(), (75, 79, False))
+            con.close()
+
+    def test_no_discount_before_the_relic(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            r = run_shop()
+            r["relicsAdded"] = [3]  # obtained in room 2, the shop's own room: not held on arrival
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [r]}, fh)
+            (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+            (tmp / "shop.json").write_text(json.dumps({"discountRelics": {"RELIC.MEMBERSHIP_CARD": 50}}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select discount_percent, est_price from shop_items where floor = 2 and "
+                                         "item = 'CARD.B'").fetchone(), (0.0, 150))
+            # shop 4 comes after room 3: the relic is held by then
+            self.assertEqual(con.execute("select discount_percent from shop_items where floor = 4").fetchone()[0], 50.0)
+            self.assertEqual(con.execute("select count(*) from shop_items where kind <> 'card' and est_price is not null").fetchone()[0], 0)
+            con.close()
 
 
 # ---------------------------------------------------------------- incremental builds
@@ -461,6 +593,49 @@ class Incremental(unittest.TestCase):
         make_telemetry(tel, [("k1", 1000, 2)])
         run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
         self.assertEqual(len(dump(db)["tel_runs"]), 3)
+
+    def test_raw_telemetry_logs_are_loaded_incrementally(self):
+        import duckdb
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
+        import test_derive_telemetry as tdt
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        logs = self.tmp / "tel"
+        path = logs / "76561198000000001" / "1000.json.gz"
+        path.parent.mkdir(parents=True)
+
+        def write(hp1):
+            with gzip.open(path, "wt", encoding="utf-8") as fh:
+                json.dump({"v": 3, "log": tdt.fight(hp1=hp1), "truncated": False}, fh)
+
+        write(71)
+        snap = logs / "76561198000000002" / "5000.json.gz"
+        snap.parent.mkdir()
+        snap.write_bytes(path.read_bytes())  # a log with no run at its start time
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db, telemetry_logs=str(logs)))
+        got = dump(db)
+        self.assertEqual(len(got["tel_runs"]), 2)
+        self.assertEqual(len(got["tel_fights"]), 2)
+        self.assertIn("2 logs loaded", meta_of(db)["telemetry_logs"])
+        import duckdb
+        con = duckdb.connect(str(db), read_only=True)
+        self.assertEqual(con.execute("SELECT hp_start, hp_end, hp_lost FROM tel_fights LIMIT 1").fetchone(), (80, 71, 9))
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_runs WHERE matched").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT count(*) FROM runs WHERE tel_run_key IS NOT NULL").fetchone()[0], 1)
+        con.close()
+        run_db.build(args_for(self.tmp, db, telemetry_logs=str(logs)))
+        self.assertIn("0 logs loaded, 2 unchanged", meta_of(db)["telemetry_logs"])
+        write(60)
+        touch_later(path)
+        run_db.build(args_for(self.tmp, db, telemetry_logs=str(logs)))
+        self.assertIn("1 logs loaded, 1 unchanged", meta_of(db)["telemetry_logs"])
+        con = duckdb.connect(str(db), read_only=True)
+        self.assertEqual(con.execute("SELECT count(*), min(hp_end) FROM tel_fights").fetchone(), (2, 60))
+        con.close()
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, telemetry_logs=str(logs), full=True))
+        self.assertEqual({k: v for k, v in dump(db).items() if k.startswith("tel_") and k != "tel_files"},
+                         {k: v for k, v in dump(full).items() if k.startswith("tel_") and k != "tel_files"})
 
     def test_save_telemetry_round_trips(self):
         write_month(self.tmp, "alice", "2026-01", [run_one()])
