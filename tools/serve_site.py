@@ -48,6 +48,7 @@ replaces an earlier one -- see "One dev server per port" below.
 Usage:
     python tools/serve_site.py
     python tools/serve_site.py --port 8080
+    python tools/serve_site.py --port 0 --port-file p.txt   # a free port, written to p.txt (browser checks)
 """
 
 import email.parser
@@ -443,13 +444,17 @@ def _bind(port: int, retry_seconds: float):
 def main():
     args = sys.argv[1:]
     port = int(args[args.index("--port") + 1]) if "--port" in args else 8000
+    # --port 0 lets the OS pick a free port: the server binds it itself (no gap for another process to take it,
+    # which a "find a free port, release it, start on it" caller has) and reports it, on stdout and, with
+    # --port-file PATH, in that file (what the browser checks read). Nothing is taken over for port 0.
+    port_file = Path(args[args.index("--port-file") + 1]) if "--port-file" in args else None
     # The preview shows what a deploy of this checkout would: refuse art that isn't the
     # set tools/art_manifest.json pins (a stale or partial bake, or no art copied in).
     sys.path.insert(0, str(_REPO_ROOT / "tools"))
     import art_manifest
     art_manifest.require_match(_REPO_ROOT, what="the preview")
 
-    killed = _take_port_over(port)
+    killed = _take_port_over(port) if port else False
     try:
         server = _bind(port, 3.0 if killed else 0.0)
     except OSError as exc:
@@ -457,7 +462,12 @@ def main():
               f"Something else is holding it. Check with:\n"
               f"  netstat -ano | findstr :{port}", file=sys.stderr)
         raise SystemExit(1)
-    print(f"Serving dist/ at http://127.0.0.1:{port}/  (Ctrl+C to stop)")
+    port = server.server_address[1]
+    if port_file:
+        tmp = port_file.with_name(port_file.name + ".tmp")
+        tmp.write_text(str(port), encoding="utf-8")
+        tmp.replace(port_file)   # whole or absent: a reader never sees half a number
+    print(f"Serving dist/ at http://127.0.0.1:{port}/  (Ctrl+C to stop)", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

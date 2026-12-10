@@ -653,6 +653,7 @@ function renderDetailRun(run) {
   if (who === "all" ? !defaultView : who && !partners.some(p => p.slug === who)) detailView.who = "";
   syncRunHash();
   const token = ++detailRenderToken;
+  const drawn = beginDraw("detail");   // the tab is ready once the party copies below have drawn too
   detailDamageRuns = [];
   content.classList.remove("party-loading");
   if (!detailView.who) {
@@ -663,8 +664,8 @@ function renderDetailRun(run) {
         detailDamageRuns = copies;
         renderDetailKeepCharts(run);
         renderPartySupport(run, copies);
-      });
-    }
+      }).then(drawn, drawn);
+    } else drawn();
     return;
   }
 
@@ -685,7 +686,7 @@ function renderDetailRun(run) {
       syncRunHash();
       showRunCopy(run, run, `Couldn't load ${wanted[0].name}'s copy of this run.`);
     }
-  });
+  }).then(drawn, drawn);
 }
 
 // Touch of Orobas swaps the starter relic for its Ancient version. The game's own
@@ -2410,7 +2411,8 @@ function nodePoints(nodes, getChart, highlight, size = nodePointSize(), keyOf = 
         img.src = src;
         nodePointImages.set(sized, img);
       }
-      if (!img.complete) img.addEventListener("load", () => getChart()?.update("none"), { once: true });
+      // A chart a newer render has destroyed has no canvas; updating it throws inside Chart.js.
+      if (!img.complete) img.addEventListener("load", () => { const chart = getChart(); if (chart?.canvas) chart.update("none"); }, { once: true });
       return img;
     }),
     // A floor without an icon still gets the charts' small dot, so every floor reads as a point.

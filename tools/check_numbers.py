@@ -32,6 +32,11 @@ import check_overflow as co                            # noqa: E402
 
 DEFAULT_SIZES = "1920x1080,390x844m"
 PROFILE_TABS = ["overview", "runs", "run", "richest run", "partners", "cards", "relics", "events", "seeds"]
+# The pages --pages names (the same names tools/ui_checks.py uses) and the scenarios each one reads; the two
+# run tabs belong to solo-run, the Players and OP runs pages are their own.
+PAGES = {"overview": ["overview"], "runs": ["runs"], "solo-run": ["run", "richest run"], "partners": ["partners"],
+         "cards": ["cards"], "relics": ["relics"], "events": ["events"], "seeds": ["seeds"],
+         "players": ["players"], "op-runs": ["op-runs"]}
 
 READ_JS = r"""() => {
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'CANVAS']);
@@ -72,7 +77,7 @@ def settle(page, ms=1200):
     page.wait_for_timeout(ms)
 
 
-def run_size(base, slug, runs, size):
+def run_size(base, slug, runs, size, wanted=None):
     from playwright.sync_api import sync_playwright
     label = co.size_label(size)
     fails, seen = [], 0
@@ -86,6 +91,8 @@ def run_size(base, slug, runs, size):
             rich = page.evaluate("() => DATA.runsData.reduce((a, r) => (r.goldGained || 0) > (a.goldGained || 0) ? r : a).ts")
             hashes["richest run"] = f"#detail/{rich}"
             for name in PROFILE_TABS:
+                if wanted is not None and name not in wanted:
+                    continue
                 page.evaluate("h => { location.hash = h; window.scrollTo(0, 0); }", hashes[name])
                 settle(page, 1800)
                 for h in read(page):
@@ -93,6 +100,8 @@ def run_size(base, slug, runs, size):
                 seen += 1
             ctx.close()
             for name, url in (("players", "/players"), ("op-runs", "/op-runs")):
+                if wanted is not None and name not in wanted:
+                    continue
                 ctx, page, errors = co.open_profile(browser, base, slug, size, "", False)
                 page.goto(f"{base}{url}", wait_until="domcontentloaded")
                 page.wait_for_timeout(2500)
@@ -110,8 +119,15 @@ def main():
     ap.add_argument("--base")
     ap.add_argument("--profile", default="splitswigs")
     ap.add_argument("--sizes", default=DEFAULT_SIZES)
+    ap.add_argument("--pages", help="comma list of " + ",".join(PAGES) + " (default all)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
+    wanted = None
+    if args.pages:
+        bad = [p for p in args.pages.split(",") if p not in PAGES]
+        if bad:
+            sys.exit(f"check_numbers: unknown page {bad[0]!r}; choose from {', '.join(PAGES)}")
+        wanted = {s for p in args.pages.split(",") for s in PAGES[p]}
     if not (co.ROOT / "dist").exists() and not args.base:
         print("check_numbers: no dist/ (run python build_site.py)", file=sys.stderr)
         return 2
@@ -133,7 +149,7 @@ def main():
             finally:
                 b.close()
         for size in co.parse_sizes(args.sizes):
-            label, fails, seen = run_size(base, slug, runs, size)
+            label, fails, seen = run_size(base, slug, runs, size, wanted)
             total += seen
             for name, h in fails:
                 print(f"FAIL {label} {name} bare number: {h['tok']} in \"{h['ctx']}\" ({h['cls']})")
