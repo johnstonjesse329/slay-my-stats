@@ -175,9 +175,9 @@ function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = o
   state.page = Math.max(0, Math.min(state.page, pages - 1));
   const page = state.page;
   const tab = (key, label, n, style) => `<button type="button" role="tab" class="opb-tab" aria-selected="${key === state.char}" data-char="${escapeHtml(key)}"${style}>${label}<span class="opb-count">${fmtInt(n)}</span></button>`;
-  const step = (text, to) => `<button type="button" class="opb-step" data-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
+  const step = (text, to) => `<button type="button" class="opb-step" data-goto-page="${to}"${to < 0 || to >= pages ? " disabled" : ""}>${text}</button>`;
   const numbers = opBoardPages(page, pages).map(n => n === null ? `<span class="opb-gap">…</span>`
-    : `<button type="button" class="opb-num" data-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
+    : `<button type="button" class="opb-num" data-goto-page="${n}"${n === page ? ` aria-current="page"` : ""}>${n + 1}</button>`).join("");
   return `${heading ? `<h3>${OP_BOARD_TEXT.heading}</h3>` : ""}
     ${tabs || sort ? `<div class="opb-bar">${tabs ? `<div class="opb-tabs" role="tablist">${tab("all", OP_BOARD_TEXT.all, state.runs.length, "")}${chars.map(char => tab(char, `<span class="char-label" style="--char-color:${charColor(char)};--char-text:${charTextColor(char)}">${charIconHtml(char)}<span class="opb-name">${fmtCharName(char)}</span></span>`, byChar.get(char).length, ` style="--char-color:${charColor(char)}"`)).join("")}</div>` : ""}
     ${sort ? opBoardSortHtml(state.sort) : ""}</div>` : ""}
@@ -188,9 +188,9 @@ function opBoardHtml(state, { tabs = true, heading = true, sort = true, size = o
 document.getElementById("op-board")?.addEventListener("click", e => {
   const tab = e.target.closest(".opb-tab");
   if (tab) { opBoardState.char = tab.dataset.char; opBoardState.page = 0; paintOpBoard(); return; }
-  const go = e.target.closest("[data-page]");
-  if (go && !go.disabled) {
-    opBoardState.page = +go.dataset.page; paintOpBoard();
+  const go = e.target.closest("[data-goto-page]");
+  if (go && e.currentTarget.contains(go) && !go.disabled) {
+    opBoardState.page = +go.dataset.gotoPage; paintOpBoard();
     const box = document.getElementById("op-board");
     if (box.getBoundingClientRect().top < 0) box.scrollIntoView({ block: "start" });
     return;

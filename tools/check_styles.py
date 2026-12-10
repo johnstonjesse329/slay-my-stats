@@ -7,6 +7,7 @@ Keeps the site on its type scale: fails (exit 1) when
     it sits on (see check_contrast below), or
   - a pop-up box (POPUP_ROOTS) sets its own size limit (max-height, height,
     max-width, overflow) outside a popup-sizing block, see below, or
+  - a click handler uses closest("[data-X]") where <body>/<html> also sets data-X, without a .contains() check, or
   - a card face (img.cardface) gets a width that is not one of the four sizes, see below.
 
     python tools/check_styles.py
@@ -423,8 +424,43 @@ def check_contrast():
     return problems
 
 
+def root_data_names(files):
+    """data-* names set on <body>/<html>: dataset.X =, setAttribute("data-x"), or a tag in an .html file."""
+    names = set()
+    for path in files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"(?:body|documentElement)\.dataset\.(\w+)\s*=", text):
+            names.add(re.sub(r"([A-Z])", lambda c: "-" + c.group(1).lower(), m.group(1)))
+        for m in re.finditer(r"""(?:body|documentElement)\.setAttribute\(\s*["'](data-[\w-]+)""", text):
+            names.add(m.group(1)[5:])
+        if path.suffix == ".html":
+            for tag in re.finditer(r"<(?:body|html)\b[^>]*>", text):
+                names.update(a[5:] for a in re.findall(r"\bdata-[\w-]+", tag.group(0)))
+    return names
+
+
+def scan_root_closest(path, names):
+    """closest("[data-NAME]") where NAME is also set on <body>/<html> can match the page root itself, so the
+    handler must check .contains(match) on the next 2 lines."""
+    problems = []
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    for i, line in enumerate(lines):
+        for m in re.finditer(r"""closest\(\s*(["'])\[data-([\w-]+)[^\]]*\]\1""", line):
+            if m.group(2) not in names:
+                continue
+            var = re.search(r"(?:const|let|var)\s+(\w+)\s*=[^;]*$", line[:m.start()])
+            nxt = "\n".join(lines[i + 1:i + 3])
+            if var and re.search(r"\.contains\([^)]*\b" + var.group(1) + r"\b", nxt):
+                continue
+            rel = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+            problems.append(f'{rel}:{i + 1}: closest("[data-{m.group(2)}]") also matches <body>/<html>, which sets '
+                            "that attribute; rename it or check .contains(match) within 2 lines")
+    return problems
+
+
 def main():
     problems = check_contrast()
+    root_names = root_data_names([*INLINE_FILES, *ROOT.glob("*.html"), *(ROOT / "site").glob("*.html")])
     for path in CSS_FILES:
         problems += scan_css(path)
         problems += scan_card_css(path)
@@ -433,6 +469,7 @@ def main():
             problems += scan_inline(path)
             problems += scan_counts(path)
             problems += scan_card_inline(path)
+            problems += scan_root_closest(path, root_names)
     if problems:
         print("check_styles: style rule broken (see AGENTS.md, Styling):", file=sys.stderr)
         for p in problems:
