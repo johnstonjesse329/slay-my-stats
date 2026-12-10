@@ -9,7 +9,8 @@ delete the targets' files. This tool finds every link at any depth, unlinks
 each one first (removing only the link), rescans, inventories the main checkout
 before and after, then deletes the tree itself with a link-safe walk.
 
-Exit codes: 0 ok, 2 refused, 3 main-checkout file count dropped.
+Exit codes: 0 ok, 2 refused, 3 loss detected or verification failed (main-checkout
+files changed, or the after-removal check could not run).
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 BASE_REF = "origin/gamma"
 REPARSE = 0x400
@@ -85,13 +86,46 @@ def unlink(path: str) -> None:
         os.unlink(path)
 
 
-def baked_art_dirs() -> tuple[str, ...]:
-    tree = ast.parse((Path(__file__).parent / "deploy.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "BAKED_ART_DIRS" for t in node.targets):
-            return tuple(ast.literal_eval(node.value))
-    raise RuntimeError("BAKED_ART_DIRS not found in tools/deploy.py")
+def _safe_rel_name(name) -> bool:
+    if not isinstance(name, str) or not name.strip():
+        return False
+    w = PureWindowsPath(name)
+    if w.is_absolute() or w.drive or w.root or PurePosixPath(name).is_absolute():
+        return False
+    return ".." not in w.parts and "." not in w.parts
+
+
+def load_art_dirs(main: Path) -> tuple[str, ...]:
+    """BAKED_ART_DIRS as committed at BASE_REF (read with git, never from this
+    script's own worktree, which may be stale, modified or about to be deleted).
+    Raises RuntimeError on any problem."""
+    where = f"{BASE_REF}:tools/deploy.py"
+    try:
+        src = git(["show", where], cwd=main).stdout
+        tree = ast.parse(src)
+        value = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "BAKED_ART_DIRS" for t in node.targets):
+                value = ast.literal_eval(node.value)
+                break
+    except (OSError, SyntaxError, ValueError) as e:
+        raise RuntimeError(f"cannot read BAKED_ART_DIRS from {where}: {e}")
+    if value is None:
+        raise RuntimeError(f"BAKED_ART_DIRS not found in {where}")
+    if not isinstance(value, tuple) or not value or not all(_safe_rel_name(v) for v in value):
+        raise RuntimeError("BAKED_ART_DIRS is not a non-empty tuple of safe relative "
+                           f"directory names: {value!r}")
+    return value
+
+
+def plan_roots(main: Path, art_dirs: tuple[str, ...]) -> tuple[str, ...]:
+    """Roots to monitor. Every baked art dir must exist (fail closed);
+    encounter_art and local_data are included only when present."""
+    missing = [d for d in art_dirs if not (main / d).is_dir()]
+    if missing:
+        raise RuntimeError(f"baked art dir(s) missing from the main checkout: {missing}")
+    return (*art_dirs, *(n for n in ("encounter_art", "local_data") if (main / n).is_dir()))
 
 
 EXCLUDED = ("local_data/deploy-build", "local_data/worktrees", "local_data/feedback/worktrees")
@@ -122,7 +156,8 @@ def inventory(root: Path, skip: tuple[str, ...] = ()) -> dict[str, tuple]:
     return out
 
 
-def snapshot(main: Path, skip_abs: tuple[Path, ...] = ()) -> dict[str, tuple]:
+def snapshot(main: Path, roots: tuple[str, ...],
+             skip_abs: tuple[Path, ...] = ()) -> dict[str, tuple]:
     skip = list(EXCLUDED)
     for sp in skip_abs:
         try:
@@ -130,10 +165,11 @@ def snapshot(main: Path, skip_abs: tuple[Path, ...] = ()) -> dict[str, tuple]:
         except ValueError:
             pass
     snap: dict[str, tuple] = {}
-    for name in (*baked_art_dirs(), "encounter_art", "local_data"):
+    for name in roots:
         p = main / name
-        if p.is_dir():
-            snap.update(inventory(p, tuple(skip)))
+        if not p.is_dir():
+            raise RuntimeError(f"monitored root {p} is missing or not a directory")
+        snap.update(inventory(p, tuple(skip)))
     return snap
 
 
@@ -212,7 +248,7 @@ def remove_tree_step(path: Path, cwd: Path) -> None:
     git(["worktree", "prune"], cwd=cwd)
 
 
-def remove_one(wt: str, args, main: Path, here: Path) -> int:
+def remove_one(wt: str, args, main: Path, here: Path, roots: tuple[str, ...]) -> int:
     p = Path(wt).resolve()
     registered = {norm(w): w for w in list_worktrees(here)}
     if norm(p) not in registered:
@@ -220,6 +256,15 @@ def remove_one(wt: str, args, main: Path, here: Path) -> int:
         return EXIT_REFUSED
     if norm(p) == norm(main):
         print(f"REFUSED {p}: it is the main checkout")
+        return EXIT_REFUSED
+    cwd_n, p_n = norm(Path.cwd()), norm(p)
+    try:
+        inside = os.path.commonpath([cwd_n, p_n]) == p_n
+    except ValueError:  # different drives
+        inside = False
+    if inside:
+        print(f"REFUSED {p}: the current directory ({Path.cwd()}) is the target or inside it; "
+              "run this from outside the worktree")
         return EXIT_REFUSED
     links = find_links(p)
     # git follows junctions and lists their targets as untracked. Ignore only
@@ -245,7 +290,11 @@ def remove_one(wt: str, args, main: Path, here: Path) -> int:
     print(f"{p}: {len(links)} link(s)")
     for l in links:
         print(f"  link: {l}")
-    before = snapshot(main, (p,))
+    try:
+        before = snapshot(main, roots, (p,))
+    except Exception as e:
+        print(f"REFUSED {p}: cannot take the baseline snapshot of the main checkout: {e}")
+        return EXIT_REFUSED
     print(f"main checkout snapshot before: {len(before)} entries")
     if args.dry_run:
         print("dry run: nothing changed")
@@ -261,27 +310,35 @@ def remove_one(wt: str, args, main: Path, here: Path) -> int:
         remove_tree_step(p, here)
     except Exception as e:  # verification below still runs
         err = e
-    finally:
-        try:
-            lost = diff_loss(before, snapshot(main, (p,)))
-        except Exception as e:
-            lost = [f"after-snapshot failed, cannot verify: {e}"]
-    if lost:
-        print("!!!!!! FILE LOSS IN MAIN CHECKOUT !!!!!!", file=sys.stderr)
-        for l in lost[:50]:
-            print(f"  {l}", file=sys.stderr)
+    lost, verify_err = [], None
+    try:
+        lost = diff_loss(before, snapshot(main, roots, (p,)))
+    except Exception as e:
+        verify_err = e
+    if lost or verify_err:
+        if lost:
+            print("!!!!!! FILE LOSS IN MAIN CHECKOUT !!!!!!", file=sys.stderr)
+            for l in lost[:50]:
+                print(f"  {l}", file=sys.stderr)
+        else:
+            print("!!!!!! CANNOT VERIFY MAIN CHECKOUT AFTER REMOVAL !!!!!!", file=sys.stderr)
+            print(f"  after-snapshot failed: {verify_err}", file=sys.stderr)
         if err:
             print(f"  (removal also failed: {err})", file=sys.stderr)
+            print(f"  {p} may be partially removed", file=sys.stderr)
         return EXIT_LOSS
     if err:
         print(f"REFUSED {p}: {err}")
+        print(f"{p} may be partially removed (something else may hold it open)")
         return EXIT_REFUSED
     print(f"removed {p}")
     return 0
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0],
+        epilog="exit codes: 0 ok, 2 refused, 3 loss detected or verification failed")
     ap.add_argument("worktrees", nargs="+")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force-dirty", action="store_true")
@@ -290,9 +347,10 @@ def main(argv=None) -> int:
     here = Path.cwd()
     try:
         main_co = list_worktrees(here)[0]
+        roots = plan_roots(main_co, load_art_dirs(main_co))
         rc = 0
         for wt in args.worktrees:
-            r = remove_one(wt, args, main_co, here)
+            r = remove_one(wt, args, main_co, here, roots)
             rc = max(rc, r)
             if r == EXIT_LOSS:
                 return r
