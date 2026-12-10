@@ -2471,6 +2471,8 @@ class RealHistoryTests(unittest.TestCase):
         here = Path(__file__).resolve().parents[2]
         folders = [here.parent / "slay-my-stats" / "local_data" / "advice_review" / "srcgate" / "runs",
                    here / "local_data" / "advice_review" / "srcgate" / "runs"]
+        if os.environ.get("SMS_REPO_FOLDER"):  # the deploy gate runs from an export that has no local_data
+            folders.append(Path(os.environ["SMS_REPO_FOLDER"]) / "local_data" / "advice_review" / "srcgate" / "runs")
         folders += [d.parents[2] for d in run.find_history_dirs()]  # steam/<id>: profileN and modded/profileN
         runs = []  # (label, steam id, parsed json)
         for d in folders:

@@ -514,7 +514,7 @@ class ArtDeploy(unittest.TestCase):
 
 class IngestTestGate(unittest.TestCase):
     """A push that changes run.py, the Lambda or the tests runs the ingest suite first; a failure aborts it."""
-    OK = "Ran 41 tests in 3.2s\n\nOK\n"
+    OK = "help invariants: scanned 12 local runs with help data, 0 violations\nRan 41 tests in 3.2s\n\nOK\n"
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -542,8 +542,8 @@ class IngestTestGate(unittest.TestCase):
     def test_runs_when_run_py_changed(self):
         popen, printed = self.gate(["run.py"])
         self.assertEqual(popen.call_count, 1)
-        self.assertEqual(popen.call_args.args[0][1:], ["-m", "unittest", "infra.tests.test_ingest"])
-        self.assertIn("Tests: 41 passed", printed)
+        self.assertEqual(popen.call_args.args[0][1:], ["-m", "unittest", "-v", "infra.tests.test_ingest"])
+        self.assertIn("Tests: 41 passed, 0 skipped; help invariants scanned 12 runs", printed)
         self.assertEqual((self.root / "tests-ok").read_text(), "a" * 40)
 
     def test_runs_when_the_change_is_unknown(self):
@@ -559,6 +559,30 @@ class IngestTestGate(unittest.TestCase):
             self.gate(["run.py"], code=1, out="FAIL: test_x\nRan 41 tests in 3.2s\n\nFAILED (failures=1)\n")
         self.assertIn("Tests failed", str(cm.exception))
         self.assertFalse((self.root / "tests-ok").exists())
+
+    def test_a_skipped_test_not_on_the_allowlist_aborts(self):
+        out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'no local run copies'\nRan 41")
+        with self.assertRaises(deploy.DeployError) as cm:
+            self.gate(["run.py"], out=out)
+        self.assertIn("test_a", str(cm.exception))
+        self.assertFalse((self.root / "tests-ok").exists())
+
+    def test_an_allowlisted_skip_passes(self):
+        out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'x'\nRan 41")
+        with mock.patch.dict(deploy.ALLOWED_SKIPS, {"test_a": "reason"}):
+            self.assertIn("1 skipped", self.gate(["run.py"], out=out)[1])
+
+    def test_a_zero_or_missing_scan_aborts(self):
+        for out in (self.OK.replace("scanned 12", "scanned 0"), "Ran 41 tests in 3.2s\n\nOK\n"):
+            with self.assertRaises(deploy.DeployError):
+                self.gate(["run.py"], out=out)
+
+    def test_the_gate_points_the_tests_at_the_repo_folders_runs(self):
+        popen, _ = self.gate(["run.py"])
+        self.assertEqual(popen.call_args.kwargs["env"]["SMS_REPO_FOLDER"], str(self.root))
+
+    def test_the_real_runs_scan_is_not_allowlisted(self):
+        self.assertNotIn("test_help_invariants_hold_on_every_local_run_with_help", deploy.ALLOWED_SKIPS)
 
     def test_a_suite_that_runs_nothing_aborts(self):
         with self.assertRaises(deploy.DeployError):
