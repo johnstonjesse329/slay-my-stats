@@ -21,7 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 
 BASE_REF = "origin/gamma"
 REPARSE = 0x400
@@ -93,12 +93,10 @@ def unlink(path: str) -> None:
 
 
 def _safe_rel_name(name) -> bool:
-    if not isinstance(name, str) or not name.strip():
+    """A single top-level folder name: no separators, drive, '.' or '..'."""
+    if not isinstance(name, str) or not name.strip() or name in (".", ".."):
         return False
-    w = PureWindowsPath(name)
-    if w.is_absolute() or w.drive or w.root or PurePosixPath(name).is_absolute():
-        return False
-    return ".." not in w.parts and "." not in w.parts
+    return not any(c in name for c in "/\\:")
 
 
 def load_art_dirs(main: Path) -> tuple[str, ...]:
@@ -128,10 +126,36 @@ def load_art_dirs(main: Path) -> tuple[str, ...]:
 def plan_roots(main: Path, art_dirs: tuple[str, ...]) -> tuple[str, ...]:
     """Roots to monitor. Every baked art dir must exist (fail closed);
     encounter_art and local_data are included only when present."""
-    missing = [d for d in art_dirs if not (main / d).is_dir()]
+    def state(name: str) -> str:
+        try:
+            st = os.stat(main / name)
+        except FileNotFoundError:
+            return "absent"
+        except OSError as e:
+            raise RuntimeError(f"cannot inspect monitored root {main / name}: {e}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise RuntimeError(f"monitored root {main / name} exists but is not a directory")
+        return "dir"
+
+    missing = [d for d in art_dirs if state(d) == "absent"]
     if missing:
         raise RuntimeError(f"baked art dir(s) missing from the main checkout: {missing}")
-    return (*art_dirs, *(n for n in ("encounter_art", "local_data") if (main / n).is_dir()))
+    return (*art_dirs, *(n for n in ("encounter_art", "local_data") if state(n) == "dir"))
+
+
+def protected_conflict(p: Path, main: Path, roots: tuple[str, ...]) -> str | None:
+    """Why target p must not be removed because of the monitored roots, or None.
+    Refuses a target inside, equal to or containing a root; targets under the
+    EXCLUDED worktree folders are the normal place for worktrees and are fine."""
+    names = dict.fromkeys((*roots, "encounter_art", "local_data"))
+    excluded = [main / x for x in EXCLUDED]
+    for name in names:
+        r = main / name
+        if inside(r, p):
+            return f"it contains the protected folder {r}"
+        if inside(p, r) and not any(inside(p, x) for x in excluded):
+            return f"it is inside the protected folder {r}"
+    return None
 
 
 EXCLUDED = ("local_data/deploy-build", "local_data/worktrees", "local_data/feedback/worktrees")
@@ -156,9 +180,13 @@ def inventory(root: Path, skip: tuple[str, ...] = ()) -> dict[str, tuple]:
             if any(rel == x or rel.startswith(x + "/") for x in skip_n):
                 continue
             st = os.lstat(e.path)
-            out[rel] = (st.st_size, st.st_mtime_ns)
             if e.is_dir(follow_symlinks=False) and not is_link(e.path, e):
+                # presence only: a directory's size/mtime changes whenever a
+                # child (such as a nested worktree) is added or removed
+                out[rel] = ("dir",)
                 stack.append(Path(e.path))
+            else:
+                out[rel] = (st.st_size, st.st_mtime_ns)
     return out
 
 
@@ -263,6 +291,15 @@ def remove_one(wt: str, args, main: Path, here: Path, roots: tuple[str, ...]) ->
     if norm(p) == norm(main):
         print(f"REFUSED {p}: it is the main checkout")
         return EXIT_REFUSED
+    conflict = protected_conflict(p, main, roots)
+    if conflict:
+        print(f"REFUSED {p}: {conflict}")
+        return EXIT_REFUSED
+    top = git(["rev-parse", "--show-toplevel"], cwd=p, check=False)
+    if top.returncode != 0 or norm(top.stdout.strip()) != norm(p):
+        print(f"REFUSED {p}: git does not report it as its own top-level folder "
+              f"({top.stdout.strip() or top.stderr.strip()})")
+        return EXIT_REFUSED
     # The after-check runs from this script and this folder: if either lives in
     # the worktree being deleted, the check cannot run and reports a false loss.
     # Path.cwd() is checked as well as `here` (the same folder in normal use).
@@ -306,7 +343,7 @@ def remove_one(wt: str, args, main: Path, here: Path, roots: tuple[str, ...]) ->
         print("dry run: nothing changed")
         return 0
 
-    err = None
+    err = interrupt = None
     try:
         for l in links:
             _drop_link(l)
@@ -314,8 +351,10 @@ def remove_one(wt: str, args, main: Path, here: Path, roots: tuple[str, ...]) ->
         if left:
             raise RuntimeError(f"links remain after unlinking: {left}")
         remove_tree_step(p, here)
-    except Exception as e:  # verification below still runs
+    except BaseException as e:  # verification below still runs, even on Ctrl+C
         err = e
+        if not isinstance(e, Exception):
+            interrupt = e
     lost, verify_err = [], None
     try:
         lost = diff_loss(before, snapshot(main, roots, (p,)))
@@ -333,6 +372,9 @@ def remove_one(wt: str, args, main: Path, here: Path, roots: tuple[str, ...]) ->
             print(f"  (removal also failed: {err})", file=sys.stderr)
             print(f"  {p} may be partially removed", file=sys.stderr)
         return EXIT_LOSS
+    if interrupt is not None:
+        print(f"interrupted; {p} may be partially removed. Main checkout verified intact.")
+        raise interrupt
     if err:
         print(f"REFUSED {p}: {err}")
         print(f"{p} may be partially removed (something else may hold it open)")
