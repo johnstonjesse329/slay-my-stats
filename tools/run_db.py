@@ -1,14 +1,35 @@
 """A local DuckDB of every published run record, so questions about winning runs become SQL.
 
 Reads the repo folder's local_data/users/<profile>/<YYYY-MM>.json.gz (`{"runs": [...]}`),
-local_data/ids/, card_data.json and, when present, the per-turn telemetry DuckDB, and writes
-one file. Analysis only: nothing here ships to the site and nothing in the sources is changed.
+local_data/ids/, card_data.json, fight_demand.json (run ratings) and, when present, the per-turn
+telemetry DuckDB, and writes one file. Analysis only: nothing here ships to the site and nothing in the sources is changed.
 
-Rebuild (drops and recreates the file, so it is idempotent; a couple of minutes):
+Build (incremental by default; a full build takes a couple of minutes, a no-change rerun seconds):
 
     infra/.venv/Scripts/python.exe tools/run_db.py
+    infra/.venv/Scripts/python.exe tools/run_db.py --full           (drop the file, rebuild everything)
     infra/.venv/Scripts/python.exe tools/run_db.py --db other.duckdb --telemetry none
     infra/.venv/Scripts/python.exe tools/run_db.py --fetch-notes    (download the patch notes first)
+
+Incremental: the `files` table keeps, per profile-month file, its size, mtime, the file's parser version
+(`v`), the derivation key (TOOL_VERSION + a hash of SCHEMA), built_at, runs seen, skips and rows per
+table; `run_files` maps run_id to its file. A build loads only files that are new or whose size / mtime
+changed, deleting a changed or vanished file's rows from every table first (via run_files). A missing
+`files` table, a schema / TOOL_VERSION change, or --full rebuilds everything, and says why. After every
+build a guard checks each table's row count against the sum of the per-file counts and raises on a
+mismatch (then run --full). The cards, notes, jobs, telemetry tables, views and meta are always rebuilt
+(they depend on the whole database or on other inputs). The result equals a full build, row for row.
+
+Telemetry: tel_* come from a stable DuckDB, local_data/telemetry/telemetry.duckdb (tables runs, fights,
+turns, plays, draws, deck_at_fight, card_play_rate; override with --telemetry). Its builder is not in
+this repo, so the file is made from a good build: `run_db.py --db <good>.duckdb --save-telemetry FILE`.
+Each build adds the file's run_keys that are new, replaces those whose n_fights / n_turns changed, and
+keeps the rest; if the file is missing the tel_* tables of the previous build stay, with a warning.
+
+Guard: an incremental build runs in one transaction and, before it commits, compares with the table
+list and row counts it started from. A table gone, or any table with fewer rows (file-derived tables
+excepted when a file was removed or changed; meta and tel_card_play_rate are rebuilt), raises
+RuntimeError naming it and rolls everything back. `--full` accepts a loss on purpose.
 
 Patch notes are the game's public Steam announcements, kept in local_data/patch_notes/steam_news.json.
 `--fetch-notes` replaces that file before building; without it the build reads the copy on disk, and
@@ -47,6 +68,12 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    encounter. `end` also fills abandoned, end_room_type, end_room_id,
                    killed_by_encounter and killed_by_event (NULL where the save lacks them).
                    deck_aligned = len(finalDeck) == len(deckAdded) (deck rebuilds need it).
+                   rating = the site's run rating: 'OP', 'Hype', 'Mid' or 'Rough' (what the page draws as
+                   bars), NULL when the site leaves the run unrated (mode dread, or no act with 3 fights
+                   that winners have a line for). The site computes it in the browser (js/run-detail.js
+                   actReadings / runReading over fight_demand.json); rate_run here is that code, and
+                   test_run_db runs the site's functions under node to check they agree. It is recomputed
+                   each build from fight_demand.json (--demand), since a new baseline moves every run.
   timeline         one row per floor entered (act, floor, type, encounter, hp, damage, healed,
                    turns, gold, picks, rest choice, `fight` for an event that started a fight,
                    hp_known = the save recorded the seat's HP there; NULL on records before v17)
@@ -109,12 +136,24 @@ Tables (all keyed by run_id; idx is list order, 0-based):
   card_last_change view: for each card, its newest change that is not a Fixed line (card, build,
                    build_key, released, verb, text). Runs older than that build played a
                    different card.
+  measured_removed run_id, floor, removed: the record's `measured` rows that say HP removed in a fight
+                   (the evidence the site uses to spot Fur Coat-marked fights; only that field).
+  advice_asked     one row per click of the mod's question mark (the record's "help" list): run_id,
+                   event_order, kind (card, shop, grid, map), floor, act, options (JSON as logged),
+                   suggested (card id, 'SKIP', NULL without a call), skip_flag, bars, conf, take
+                   (JSON), skip_chance, margin, model_built, rules, mod_version (the SlayMyStats
+                   entry in the run's mods, NULL if absent), taken (JSON), resolution ('chosen' when
+                   taken is logged, else 'unknown': never read unknown as Skip), followed (the ingest's
+                   followedCall: took the call's pick), taken_from ('run' or 'mod'), took_marks
+                   (JSON), took_red, followed_marks (the ingest's "followed": took a marked
+                   recommendation), mod_taken (JSON), and for map rows map_tip_elites / map_tip_safe /
+                   map_tip_shop / map_warned / map_taken (JSON).
   meta             key / value: build time, rows per table, skipped runs by reason, files
   act3_boss_runs   view: solo_standard runs with one act 3 boss entry (Aeonglass, Doormaker,
                    Queen, Test Subject), a deck that rebuilds, and one fight with that
                    encounter: boss, beat, strict removals before act 3 and in act 3 before it.
 
-Not loaded: partySeats, maps, measured, records, mods / modifiers detail (only the flags and
+Not loaded: partySeats, maps, measured (beyond measured_removed), records, mods / modifiers detail (only the flags and
 counts), eventCardsGained (already in card_choices via cardsOffered), per-floor timeline
 fields `cardPicked` / `relicPicked` beyond the card / relic id kept in timeline.
 
@@ -148,6 +187,7 @@ import datetime
 import gzip
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 import re
@@ -160,7 +200,9 @@ from pathlib import Path
 REPO = Path(r"E:\GitHub repos\slay-my-stats")
 DEFAULT_DATA = REPO / "local_data"
 DEFAULT_CARDS = REPO / "card_data.json"
-DEFAULT_TEL = Path(r"E:\GitHub repos\smst-wt-deck-diagnostics\local_data\deck_diagnostics\telemetry.duckdb")
+DEFAULT_TEL = REPO / "local_data" / "telemetry" / "telemetry.duckdb"
+DEFAULT_DEMAND = REPO / "fight_demand.json"
+DEFAULT_MEASURED = REPO / "measured_runs.json"
 DEFAULT_DB = REPO / "local_data" / "run_db" / "runs.duckdb"
 DEFAULT_NOTES = REPO / "local_data" / "patch_notes" / "steam_news.json"
 DEFAULT_JOBS = REPO / "local_data" / "sim_learn"
@@ -177,6 +219,10 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
                ("relicsBought", "relic_bought"), ("relicsRewarded", "relic_rewarded"),
                ("potionsForSale", "potion_for_sale"), ("potionsBought", "potion_bought"),
                ("potionsRewarded", "potion_rewarded"))
+
+# Bump when parse_run / the tables change what a given input file produces: every database built before is
+# then rebuilt in full (the schema is hashed in as well, so a column change needs no bump).
+TOOL_VERSION = 1
 
 # Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"
@@ -209,6 +255,13 @@ SCHEMA = {
     "events": "run_id VARCHAR, idx INTEGER, event VARCHAR, option VARCHAR, outcomes VARCHAR, text_keys VARCHAR",
     "rest_choices": "run_id VARCHAR, act INTEGER, choice VARCHAR, n INTEGER",
     "badges": "run_id VARCHAR, badge VARCHAR, rarity VARCHAR",
+    "advice_asked": """run_id VARCHAR, event_order INTEGER, kind VARCHAR, floor INTEGER, act INTEGER, options VARCHAR,
+        suggested VARCHAR, skip_flag BOOLEAN, bars INTEGER, conf DOUBLE, take VARCHAR, skip_chance DOUBLE,
+        margin DOUBLE, model_built BIGINT, rules VARCHAR, mod_version VARCHAR, taken VARCHAR, resolution VARCHAR,
+        followed BOOLEAN, taken_from VARCHAR, took_marks VARCHAR, took_red BOOLEAN,
+        followed_marks BOOLEAN, mod_taken VARCHAR, map_tip_elites VARCHAR, map_tip_safe VARCHAR, map_tip_shop VARCHAR, map_warned VARCHAR,
+        map_taken VARCHAR""",
+    "measured_removed": "run_id VARCHAR, floor INTEGER, removed DOUBLE",
 }
 CARDS_SCHEMA = """card VARCHAR PRIMARY KEY, name VARCHAR, pool VARCHAR, type VARCHAR, rarity VARCHAR,
     energy INTEGER, energy_upgraded INTEGER, costs_x BOOLEAN, stars INTEGER, max_upgrade_level INTEGER,
@@ -337,6 +390,49 @@ def _j(x):
     return json.dumps(x, separators=(",", ":"), ensure_ascii=False) if x is not None else None
 
 
+def _opt_id(o):
+    return o.get("id") if isinstance(o, dict) else o
+
+
+def advice_rows(run_id, r, tl, all_mods):
+    """advice_asked rows: one per entry of the record's "help" list (the mod's question-mark clicks)."""
+    acts = {}
+    for t in tl:
+        acts.setdefault(t.get("floor"), t.get("act"))
+    ver = next((m.get("version") for m in all_mods
+                if isinstance(m, dict) and m.get("id") == OWN_MOD and m.get("version") is not None), None)
+    rows = []
+    for i, e in enumerate(r.get("help") or []):
+        if not isinstance(e, dict):
+            continue
+        is_map = e.get("kind") == "map"
+        opts, call, taken = e.get("options"), e.get("call"), e.get("taken")
+        call = call if isinstance(call, dict) else None
+        suggested = None
+        if call is not None and _int(call.get("pick")) is not None:
+            pick = _int(call["pick"])
+            if pick < 0:
+                suggested = "SKIP"
+            elif isinstance(opts, list) and pick < len(opts):
+                suggested = str(_opt_id(opts[pick]))
+        floor = _int(e.get("floor"))
+        act = _int(e.get("act")) if e.get("act") is not None else acts.get(floor)
+        c = call or {}
+        rows.append((
+            run_id, i, e.get("kind"), floor, act, _j(opts), suggested, "skip" in e, _int(c.get("bars")),
+            c.get("conf"), _j(c.get("take")), c.get("skip"), c.get("margin"), _int(c.get("model")),
+            e.get("rules"), str(ver) if ver is not None else None, None if is_map else _j(taken),
+            "chosen" if taken is not None else "unknown",
+            e.get("followedCall") if isinstance(e.get("followedCall"), bool) else None,
+            e.get("takenFrom"), _j(e.get("tookMarks")),
+            e.get("tookRed") if isinstance(e.get("tookRed"), bool) else None,
+            e.get("followed") if isinstance(e.get("followed"), bool) else None, _j(e.get("modTaken")),
+            _j(e.get("elites")) if is_map else None, _j(e.get("safe")) if is_map else None,
+            _j(e.get("shop")) if is_map else None, _j(e.get("warned")) if is_map else None,
+            _j(taken) if is_map else None))
+    return rows
+
+
 def parse_run(profile, r):
     """One run record -> {table: [row tuples]} in SCHEMA column order. Raises on a bad run."""
     ts = int(r["ts"])
@@ -434,6 +530,10 @@ def parse_run(profile, r):
             out["rest_choices"].append((run_id, _int(act), choice, n))
     for b in r.get("badges") or []:
         out["badges"].append((run_id, b.get("id"), b.get("rarity")))
+    out["advice_asked"].extend(advice_rows(run_id, r, tl, all_mods))
+    for m in r.get("measured") or []:
+        if isinstance(m, dict) and m.get("removed") is not None:
+            out["measured_removed"].append((run_id, _int(m.get("floor")), m.get("removed")))
     return out
 
 
@@ -637,43 +737,371 @@ def note_rows(news, card_ids):
     return list(builds.values()), changes
 
 
+# ---------------------------------------------------------------- run ratings
+# The site draws a run's rating (OP / Hype / Mid / Rough) in the browser: js/run-detail.js actReadings and
+# runReading, over fight_demand.json (what winners did on each encounter and the quarters of winning acts).
+# This is that code, line for line, for runs.rating; tools/test_run_db.py runs the site's own functions under
+# node and compares. Keep them together. A run the site leaves unrated (mode dread, or no act with
+# KEEP_ACT_MIN fights that winners have a line for) has rating NULL.
+KEEP_ACT_MIN = 3
+KEEP_OP_ACTS = (2, 3)
+KEEP_WORDS = {"ahead": "Hype", "meeting": "Mid", "behind": "Rough"}
+FUR_COAT_ID = "RELIC.FUR_COAT"
+
+
+def keep_mark(value, edges):
+    return "behind" if value < edges[0] else "ahead" if value > edges[1] else "meeting"
+
+
+def keep_verdict(pace, guard, cut):
+    held = keep_mark(guard, cut["guard"])
+    return "ahead" if held == "meeting" and pace > cut["pace"][1] and guard >= 1 else held
+
+
+def fur_coat_pickup(added, lost, picked_floor):
+    """js furCoatPickupFloor: relicsAdded entry, else relicsLost's, else the pick's floor + 1, else infinity."""
+    for v in (added, lost, None if picked_floor is None else picked_floor + 1):
+        if v is not None:
+            return v
+    return float("inf")
+
+
+def rate_run(run, nodes, demand, cuts, pickup=float("inf"), removed_by_floor=None):
+    """The site's rating word for one run, or None. run = {won, mp, asc}; nodes = timeline dicts with act,
+    floor, turns, dmg, healed, enc, fight (act counted from 1)."""
+    removed_by_floor = removed_by_floor or {}
+    keep_fight = lambda n: (n.get("fight") or n.get("enc")) if n.get("turns") else ""
+    fights = [i for i, n in enumerate(nodes) if keep_fight(n)]
+    last = fights[-1] if fights else -1
+    acts = {}
+    for i, n in enumerate(nodes):
+        d = demand.get(keep_fight(n))
+        how = None
+        if d:
+            line = d["tiers"][int(run["asc"] >= 8)]
+            how = (run["mp"] and line.get("coop")) or line
+            how = how if how.get("turns") else None
+        if not how or (not run["won"] and i == last):
+            continue
+        rem = removed_by_floor.get(n["floor"] + 1) if math.isfinite(pickup) else None
+        if (n["floor"] + 1 > pickup and n.get("turns") == 1 and (d.get("count") or 0) > 0
+                and rem is not None and rem > 0 and rem <= d["count"]):
+            continue
+        a = acts.setdefault(n["act"], {"act": n["act"], "fights": 0, "turns": 0, "winTurns": 0, "taken": 0, "winTaken": 0})
+        a["fights"] += 1
+        a["turns"] += n["turns"]
+        a["winTurns"] += how["turns"]
+        a["taken"] += max(0, (n.get("dmg") or 0) - (n.get("healed") or 0))
+        a["winTaken"] += how["taken"]
+    rated = []
+    for a in acts.values():
+        if a["fights"] < KEEP_ACT_MIN:
+            continue
+        pace, guard = a["winTurns"] / a["turns"], (a["winTaken"] + 1) / (a["taken"] + 1)
+        cut = cuts["acts"][a["act"] - 1] if 0 <= a["act"] - 1 < len(cuts["acts"]) else cuts["run"]
+        rated.append({**a, "verdict": keep_verdict(pace, guard, cut)})
+    if not rated:
+        return None
+    turns, win_turns = sum(a["turns"] for a in rated), sum(a["winTurns"] for a in rated)
+    taken, win_taken = sum(a["taken"] for a in rated), sum(a["winTaken"] for a in rated)
+    pace, guard = win_turns / turns, (win_taken + 1) / (taken + 1)
+    if all(any(a["act"] == act and a["verdict"] == "ahead" for a in rated) for act in KEEP_OP_ACTS):
+        return "OP"
+    return KEEP_WORDS[keep_verdict(pace, guard, cuts["run"])]
+
+
+def rate_runs(con, demand_path, measured_path):
+    """Fills runs.rating from the whole database; returns a note for meta. NULL everywhere (and a warning)
+    when fight_demand.json is missing: never a guessed rating."""
+    cols = {r[0] for r in con.execute("DESCRIBE runs").fetchall()}
+    if "rating" not in cols:
+        con.execute("ALTER TABLE runs ADD COLUMN rating VARCHAR")
+    con.execute("UPDATE runs SET rating = NULL")
+    demand_path = Path(demand_path) if demand_path and str(demand_path).lower() != "none" else None
+    if not demand_path or not demand_path.exists():
+        note = f"ratings skipped: {demand_path} not found"
+        print("WARNING:", note, file=sys.stderr)
+        return note
+    fd = json.load(open(demand_path, encoding="utf-8"))
+    demand, cuts = fd["encounters"], fd["cuts"]
+    side = {}
+    if measured_path and Path(measured_path).exists():
+        side = json.load(open(measured_path, encoding="utf-8"))
+    removed = collections.defaultdict(dict)
+    for rid, fl, rem in con.execute("SELECT run_id, floor, removed FROM measured_removed").fetchall():
+        removed[rid][fl] = rem
+    coat = collections.defaultdict(lambda: [None, None])  # kept row's obtained, lost row's obtained
+    for rid, kept, got in con.execute(
+            "SELECT run_id, kept, obtained_floor FROM relics WHERE relic = ?", [FUR_COAT_ID]).fetchall():
+        coat[rid][0 if kept else 1] = got
+    runs = {rid: (ts, bool(won), bool(mp), asc or 0, mode) for rid, ts, won, mp, asc, mode in con.execute(
+        "SELECT run_id, ts, won, multiplayer, ascension, mode FROM runs").fetchall()}
+    nodes_of = collections.defaultdict(list)
+    for rid, act, floor, enc, fight, dmg, healed, turns, picked in con.execute(
+            "SELECT run_id, act, floor, encounter, fight, damage_taken, healed, turns, relic_picked "
+            "FROM timeline ORDER BY run_id, idx").fetchall():
+        nodes_of[rid].append({"act": act, "floor": floor, "enc": enc, "fight": fight, "dmg": dmg, "healed": healed,
+                              "turns": turns, "relic_picked": picked})
+    out = []
+    for rid, (ts, won, mp, asc, mode) in runs.items():
+        if mode == "dread" or not nodes_of.get(rid):
+            continue
+        nodes = nodes_of[rid]
+        picked = next((n["floor"] for n in nodes if n["relic_picked"] == FUR_COAT_ID), None)
+        pickup = fur_coat_pickup(coat[rid][0] if rid in coat else None, coat[rid][1] if rid in coat else None, picked)
+        rem = removed.get(rid)
+        if rem is None and math.isfinite(pickup):  # the site's DATA.measuredRuns, keyed by ts
+            rem = {m["floor"]: m.get("removed") for m in side.get(str(ts), []) if m.get("removed") is not None}
+        word = rate_run({"won": won, "mp": mp, "asc": asc}, nodes, demand, cuts, pickup, rem)
+        if word:
+            out.append((word, rid))
+    con.executemany("UPDATE runs SET rating = ? WHERE run_id = ?", out)
+    mix = collections.Counter(w for w, _ in out)
+    return f"{demand_path.name}: rated {len(out)} of {len(runs)} runs ({', '.join(f'{k} {v}' for k, v in sorted(mix.items()))})"
+
+
+def load_file(path):
+    """do_file plus what the incremental bookkeeping needs: (path, rows, skips, runs seen, parser version)."""
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as fh:
+            parser = str(json.load(fh).get("v"))
+    except Exception:
+        parser = None
+    rows, skips, n = do_file(path)
+    return path, rows, skips, n, parser
+
+
+def derivation_key():
+    """Changes whenever this tool's output for the same input file could change (schema or TOOL_VERSION)."""
+    return hashlib.sha256(json.dumps([TOOL_VERSION, SCHEMA], sort_keys=True).encode()).hexdigest()[:16]
+
+
+FILES_DDL = """CREATE TABLE files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_ns BIGINT, parser VARCHAR,
+    derivation VARCHAR, built_at TIMESTAMP, runs_seen INTEGER, skips VARCHAR, counts VARCHAR)"""
+DERIVED_COLUMNS = ("build_key", "rating")
+DERIVED_VIEWS = ("act3_boss_runs", "deck_jobs_at_fight", "card_last_change")
+DERIVED_TABLES = ("cards", "builds", "changes", "card_jobs", "relic_jobs", "meta", "tel_card_play_rate")
+# Not file-derived and not rebuilt from nothing: kept across incremental builds, topped up from the telemetry file.
+KEPT_TEL = tuple(f"tel_{t}" for t in TEL_TABLES if t != "card_play_rate")
+SHRINK_EXEMPT = ("meta", "tel_card_play_rate")  # rebuilt from other tables each build
+
+
+def plan_files(data, files, db, full):
+    """-> (mode, reason, con or None, existing {path: (size, mtime_ns, parser)}). Opens the DB when incremental."""
+    import duckdb
+    if full:
+        return "full", "--full", None, {}
+    if not db.exists():
+        return "full", "no database yet", None, {}
+    con = duckdb.connect(str(db))
+    try:
+        tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+        if not ({"files", "run_files"} <= tables and set(SCHEMA) <= tables):
+            raise ValueError("the file has no files / run_files bookkeeping (built by an older run_db)")
+        keys = {r[0] for r in con.execute("SELECT DISTINCT derivation FROM files").fetchall()}
+        if keys - {derivation_key()}:
+            raise ValueError(f"schema or tool version changed (was {sorted(keys)}, now {derivation_key()})")
+        existing = {r[0]: tuple(r[1:]) for r in con.execute("SELECT path, size, mtime_ns, parser FROM files").fetchall()}
+        return "incremental", None, con, existing
+    except Exception as exc:
+        con.close()
+        return "full", f"{type(exc).__name__}: {exc}", None, {}
+
+
+def check_counts(con):
+    """Guard: each table's rows must equal the sum of the per-file counts in `files`. Raises on a mismatch."""
+    want = collections.Counter()
+    for (c,) in con.execute("SELECT counts FROM files").fetchall():
+        want.update(json.loads(c))
+    bad = []
+    for k in list(SCHEMA) + ["run_files"]:
+        have = con.execute(f"SELECT count(*) FROM {k}").fetchone()[0]
+        if have != want.get(k, 0):
+            bad.append(f"{k}: table has {have}, files say {want.get(k, 0)}")
+    if bad:
+        raise RuntimeError("run_db: incremental guard failed, rebuild with --full. " + "; ".join(bad))
+
+
+def table_counts(con):
+    """{table: rows} for every base table of the main schema."""
+    names = [r[0] for r in con.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'BASE TABLE'"
+    ).fetchall()]
+    return {n: con.execute(f"SELECT count(*) FROM {n}").fetchone()[0] for n in names}
+
+
+def check_not_smaller(before, after, explained):
+    """Guard: a build that ends with fewer tables, or a table with fewer rows than the last build, fails.
+    `explained` names tables allowed to shrink (file-derived ones, when a file was removed or changed).
+    Run with --full to accept a loss on purpose."""
+    bad = [f"table {t} is gone" for t in sorted(before) if t not in after]
+    bad += [f"table {t} has {after[t]} rows, was {n}" for t, n in sorted(before.items())
+            if t in after and after[t] < n and t not in explained and t not in SHRINK_EXEMPT]
+    if bad:
+        raise RuntimeError("run_db: the build would lose data, nothing was written (--full accepts it): " + "; ".join(bad))
+
+
+def load_telemetry(con, tel, data, have):
+    """tel_* tables: topped up from the telemetry file, kept from the last build when it is missing.
+
+    The file is a DuckDB with runs / fights / turns / plays / draws / deck_at_fight tables keyed by run_key,
+    by default local_data/telemetry/telemetry.duckdb (write one from a good build with --save-telemetry).
+    A run_key already in tel_runs is left alone unless its n_fights / n_turns differ from the file's, in
+    which case its rows are replaced everywhere; new keys are added; keys gone from the file are kept.
+    Returns (note, link)."""
+    if tel and tel.exists():
+        con.execute(f"ATTACH '{tel.as_posix()}' AS tel (READ_ONLY)")
+        try:
+            if not set(KEPT_TEL) <= have:
+                for t in KEPT_TEL:
+                    con.execute(f"DROP TABLE IF EXISTS {t}")
+                    con.execute(f"CREATE TABLE {t} AS SELECT * FROM tel.{t[4:]}")
+                added = con.execute("SELECT count(*) FROM tel_runs").fetchone()[0]
+                note = f"{tel}: loaded {added} runs"
+            else:
+                con.execute("""CREATE TEMP TABLE _stale AS SELECT s.run_key FROM tel.runs s
+                    LEFT JOIN tel_runs d USING (run_key)
+                    WHERE d.run_key IS NULL OR d.n_fights IS DISTINCT FROM s.n_fights OR d.n_turns IS DISTINCT FROM s.n_turns""")
+                n = con.execute("SELECT count(*) FROM _stale").fetchone()[0]
+                for t in KEPT_TEL:
+                    con.execute(f"DELETE FROM {t} WHERE run_key IN (SELECT run_key FROM _stale)")
+                    con.execute(f"INSERT INTO {t} BY NAME SELECT * FROM tel.{t[4:]} WHERE run_key IN (SELECT run_key FROM _stale)")
+                con.execute("DROP TABLE _stale")
+                note = f"{tel}: {n} runs new or changed"
+        finally:
+            con.execute("DETACH tel")
+    elif set(KEPT_TEL) <= have:
+        note = f"telemetry file {tel} not found: kept the tel_* tables of the previous build"
+        print("WARNING:", note, file=sys.stderr)
+    else:
+        note = f"telemetry skipped: {tel} not found" if tel else "telemetry skipped"
+        print("WARNING:", note, file=sys.stderr)
+        return note, None
+    if not prepare_telemetry(con):
+        note += "; " + TEL_ABANDONED_MISSING
+        print("WARNING:", TEL_ABANDONED_MISSING, file=sys.stderr)
+    return note, link_telemetry(con, data)
+
+
+def save_telemetry(db, out):
+    """Writes the tel_* tables of a built database to `out`, the stable telemetry file load_telemetry reads."""
+    import duckdb
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists():
+        raise SystemExit(f"{out} exists; not overwriting it")
+    con = duckdb.connect(str(out))
+    con.execute(f"ATTACH '{Path(db).as_posix()}' AS src (READ_ONLY)")
+    for t in TEL_TABLES:
+        con.execute(f"CREATE TABLE {t} AS SELECT * FROM src.tel_{t}")
+    con.execute("DETACH src")
+    con.close()
+    print(f"run_db: telemetry tables written to {out}")
+
+
 def build(args):
+    """Builds or updates the database; on any failure an incremental update is rolled back whole."""
+    holder = {}
+    try:
+        return _build(args, holder)
+    except BaseException:
+        con = holder.get("con")
+        if con is not None:
+            try:
+                con.rollback()
+            except Exception:
+                pass
+            con.close()
+        raise
+
+
+def _build(args, holder):
     import duckdb
     t0 = time.time()
     data = Path(args.data)
     files = sorted(data.glob("users/*/20[0-9][0-9]-[0-9][0-9].json.gz"))
     db = Path(args.db)
     db.parent.mkdir(parents=True, exist_ok=True)
-    for p in (db, Path(str(db) + ".wal")):
-        if p.exists():
-            p.unlink()
+    stat = {}
+    for f in files:
+        st = f.stat()
+        stat[f.relative_to(data).as_posix()] = (f, st.st_size, st.st_mtime_ns)
+    mode, reason, con, existing = plan_files(data, files, db, getattr(args, "full", False))
+    if mode == "full":
+        print(f"run_db: FULL REBUILD ({reason})", file=sys.stderr if reason not in ("--full", "no database yet") else sys.stdout)
+        if con is None:
+            for p in (db, Path(str(db) + ".wal")):
+                if p.exists():
+                    p.unlink()
+        existing = {}
+    added = [k for k in stat if k not in existing]
+    changed = [k for k in stat if k in existing and existing[k][:2] != stat[k][1:]]
+    removed = [k for k in existing if k not in stat]
+    unchanged = len(stat) - len(added) - len(changed)
+    to_load = sorted(added + changed)
     scratch = db.parent / "_build_tmp"
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir()
-    sinks = {k: Sink(scratch, k) for k in SCHEMA}
-    skips, n_runs = collections.Counter(), 0
+    sinks = {k: Sink(scratch, k) for k in list(SCHEMA) + ["run_files"]}
+    loaded = []  # (key, size, mtime_ns, parser, runs seen, skips, counts)
     try:
         with multiprocessing.Pool() as pool:
-            for rows, sk, n in pool.imap_unordered(do_file, [str(f) for f in files], chunksize=2):
-                skips.update(sk)
-                n_runs += n
+            for path, rows, sk, n, parser in pool.imap_unordered(load_file, [str(stat[k][0]) for k in to_load], chunksize=2):
+                key = Path(path).relative_to(data).as_posix()
+                rows["run_files"] = [(r[0], key) for r in rows["runs"]]
                 for k, v in rows.items():
                     sinks[k].add(v)
+                loaded.append((key, stat[key][1], stat[key][2], parser, n, dict(sk), {k: len(v) for k, v in rows.items()}))
     finally:
         for s in sinks.values():
             s.close()
-    con = duckdb.connect(str(db))
-    for k, ddl in SCHEMA.items():
-        con.execute(f"CREATE TABLE {k} ({ddl})")
-        con.execute(f"COPY {k} FROM '{(scratch / (k + '.csv')).as_posix()}' (FORMAT csv, DELIMITER ',', QUOTE '\"', ESCAPE '\"', "
-                    f"NULL '\\N', HEADER false, AUTO_DETECT false)")
-    con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
-    con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
-    con.execute("ALTER TABLE runs ADD COLUMN build_key INTEGER")
+    before = table_counts(con) if con is not None else None
+    if con is None:
+        con = duckdb.connect(str(db))
+        for k, ddl in SCHEMA.items():
+            con.execute(f"CREATE TABLE {k} ({ddl})")
+        con.execute("CREATE TABLE run_files (run_id VARCHAR, src VARCHAR)")
+        con.execute(FILES_DDL)
+    holder["con"] = con
+    have = set(table_counts(con))
+    tel = Path(args.telemetry) if args.telemetry and args.telemetry.lower() != "none" else None
+    if before is not None:
+        con.begin()
+    cols = {k: [r[0] for r in con.execute(f"DESCRIBE {k}").fetchall() if r[0] not in DERIVED_COLUMNS]
+            for k in list(SCHEMA) + ["run_files"]}
+    # Changed or vanished files: drop every row their runs left behind, in its own transaction.
+    gone = changed + removed
+    if gone:
+        ph = ", ".join("?" * len(gone))
+        for k in SCHEMA:
+            con.execute(f"DELETE FROM {k} WHERE run_id IN (SELECT run_id FROM run_files WHERE src IN ({ph}))", gone)
+        con.execute(f"DELETE FROM run_files WHERE src IN ({ph})", gone)
+        con.execute(f"DELETE FROM files WHERE path IN ({ph})", gone)
+    for k in list(SCHEMA) + ["run_files"]:
+        if loaded:
+            con.execute(f"COPY {k} ({', '.join(cols[k])}) FROM '{(scratch / (k + '.csv')).as_posix()}' (FORMAT csv, "
+                        f"DELIMITER ',', QUOTE '\"', ESCAPE '\"', NULL '\\N', HEADER false, AUTO_DETECT false)")
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    if loaded:
+        con.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        [(key, size, mt, parser, derivation_key(), now, n, json.dumps(sk), json.dumps(counts))
+                         for key, size, mt, parser, n, sk, counts in loaded])
+    if "build_key" not in {r[0] for r in con.execute("DESCRIBE runs").fetchall()}:
+        con.execute("ALTER TABLE runs ADD COLUMN build_key INTEGER")
     keys = [(build_key(b), b) for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall()]
     keys = [k for k in keys if k[0] is not None]
     if keys:
         con.executemany("UPDATE runs SET build_key = ? WHERE build = ?", keys)
+    con.execute("UPDATE runs SET tel_run_key = NULL")
+    check_counts(con)
+    rating_note = rate_runs(con, getattr(args, "demand", None), getattr(args, "measured", None))
+    # Everything below is derived from the whole database or from other inputs: dropped and rebuilt each time.
+    for v in DERIVED_VIEWS:
+        con.execute(f"DROP VIEW IF EXISTS {v}")
+    for t in DERIVED_TABLES:
+        con.execute(f"DROP TABLE IF EXISTS {t}")
+    con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
+    con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
     con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
                 "title VARCHAR, url VARCHAR)")
     con.execute("CREATE TABLE changes (build VARCHAR, build_key INTEGER, released DATE, channel VARCHAR, "
@@ -702,32 +1130,22 @@ def build(args):
         SELECT card, build, build_key, released, verb, text FROM changes
         WHERE card IS NOT NULL AND coalesce(verb, '') <> 'Fixed'
         QUALIFY row_number() OVER (PARTITION BY card ORDER BY build_key DESC) = 1""")
-    tel_note = None
-    tel = Path(args.telemetry) if args.telemetry and args.telemetry.lower() != "none" else None
-    link = None
-    if tel and tel.exists():
-        con.execute(f"ATTACH '{tel.as_posix()}' AS tel (READ_ONLY)")
-        for t in TEL_TABLES:
-            con.execute(f"CREATE TABLE tel_{t} AS SELECT * FROM tel.{t}")
-        con.execute("DETACH tel")
-        if not prepare_telemetry(con):
-            tel_note = TEL_ABANDONED_MISSING
-            print("WARNING:", tel_note, file=sys.stderr)
-        link = link_telemetry(con, data)
-    else:
-        tel_note = f"telemetry skipped: {tel} not found" if tel else "telemetry skipped"
-        print("WARNING:", tel_note, file=sys.stderr)
+    tel_note, link = load_telemetry(con, tel, data, have)
     jobs_note = load_jobs(con, getattr(args, "jobs", None))
     con.execute(VIEW)
     shutil.rmtree(scratch, ignore_errors=True)
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
-    if tel_note and tel and tel.exists():
-        telemetry_meta = f"{tel}; {tel_note}"  # used, with a warning about what it lacks
-    else:
-        telemetry_meta = tel_note or str(tel)
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
-            ("source_files", str(len(files))), ("runs_seen", str(n_runs)), ("telemetry", telemetry_meta),
+            ("source_files", str(len(files))), ("runs_seen", "0"), ("telemetry", tel_note), ("ratings", rating_note),
+            ("build_mode", mode + (f" ({reason})" if reason else "")),
+            ("files", f"unchanged {unchanged}, added {len(added)}, changed {len(changed)}, removed {len(removed)}"),
             ("patch_notes", notes_note), ("jobs", jobs_note)]
+    skips = collections.Counter()
+    n_runs = 0
+    for sk, n in con.execute("SELECT skips, runs_seen FROM files").fetchall():
+        skips.update(json.loads(sk))
+        n_runs += n
+    meta[2] = ("runs_seen", str(n_runs))
     meta += [(f"skipped:{k}", str(v)) for k, v in sorted(skips.items())] or [("skipped", "0")]
     if link:
         meta.append(("tel_linked", f"{link[0]} of {link[1]} matched; by method {link[2]}"))
@@ -738,7 +1156,13 @@ def build(args):
         meta.append((f"rows:{n}", str(con.execute(f"SELECT count(*) FROM {n}").fetchone()[0])))
     meta.append(("build_seconds", f"{time.time() - t0:.1f}"))
     con.executemany("INSERT INTO meta VALUES (?, ?)", meta)
+    if before is not None:
+        file_tables = set(SCHEMA) | {"run_files", "files"} if (changed or removed) else set()
+        check_not_smaller(before, table_counts(con), file_tables)
+        con.commit()
     con.close()
+    print(f"run_db: {mode}: files unchanged {unchanged}, added {len(added)}, changed {len(changed)}, "
+          f"removed {len(removed)}; {time.time() - t0:.1f} s")
     return meta, link
 
 
@@ -750,8 +1174,17 @@ def main(argv=None):
     ap.add_argument("--notes", default=str(DEFAULT_NOTES), help="Steam news JSON with the patch notes, or 'none'")
     ap.add_argument("--jobs", default=str(DEFAULT_JOBS), help="folder holding card_jobs.json / relic_jobs.json, or 'none'")
     ap.add_argument("--fetch-notes", action="store_true", help="download the patch notes before building")
-    ap.add_argument("--db", default=str(DEFAULT_DB), help="output DuckDB (recreated)")
-    meta, _ = build(ap.parse_args(argv))
+    ap.add_argument("--demand", default=str(DEFAULT_DEMAND), help="fight_demand.json the site rates runs from, or 'none'")
+    ap.add_argument("--measured", default=str(DEFAULT_MEASURED), help="measured_runs.json (Fur Coat evidence), or 'none'")
+    ap.add_argument("--save-telemetry", metavar="FILE", help="write the tel_* tables of --db to FILE (the stable "
+                    "telemetry source) and exit")
+    ap.add_argument("--full", action="store_true", help="drop the database and rebuild every file")
+    ap.add_argument("--db", default=str(DEFAULT_DB), help="output DuckDB (updated in place)")
+    args = ap.parse_args(argv)
+    if args.save_telemetry:
+        save_telemetry(args.db, args.save_telemetry)
+        return
+    meta, _ = build(args)
     for k, v in meta:
         print(f"{k}: {v}")
 

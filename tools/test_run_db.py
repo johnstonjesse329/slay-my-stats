@@ -7,6 +7,7 @@ for the end-to-end build), so the floor convention is what is under test.
 import gzip
 import json
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,29 @@ def run_two():
 
 
 class DeckAtFight(unittest.TestCase):
+    def test_advice_asked_rows(self):
+        r = run_one()
+        r["mods"] = [{"id": "SlayMyStats", "version": "v0.0.9"}]
+        r["help"] = [
+            {"kind": "card", "floor": 2, "options": ["CARD.A", {"id": "CARD.B", "upgrade": 1}, "CARD.C"], "skip": True,
+             "call": {"model": 1700000000, "pick": 1, "bars": 3, "conf": 0.9, "take": [0.1, 0.8, 0.1], "skip": 0.2},
+             "rules": "built-in.1", "taken": ["CARD.B"], "takenFrom": "run", "tookMarks": ["green"],
+             "tookRed": False, "followed": True, "followedCall": True, "modTaken": ["CARD.B"]},
+            {"kind": "card", "floor": 2, "options": ["CARD.A", "CARD.C"],
+             "call": {"pick": -1, "bars": 1, "conf": 0.5, "take": [0.1, 0.1], "skip": 0.3, "margin": 0.05},
+             "rules": "built-in.1"},
+            {"kind": "map", "floor": 3, "act": 1, "options": [[1, 2]], "elites": [1, 2], "warned": [[1, 2, 0]],
+             "taken": [1, 2], "rules": "built-in.1"}]
+        a, b, m = run_db.parse_run("p", r)["advice_asked"]
+        self.assertEqual((a[1], a[2], a[4], a[6], a[7], a[15], a[17], a[18]),
+                         (0, "card", 1, "CARD.B", True, "v0.0.9", "chosen", True))
+        self.assertEqual((a[16], a[13]), ('["CARD.B"]', 1700000000))
+        self.assertEqual(a[19:24], ("run", '["green"]', False, True, '["CARD.B"]'))
+        self.assertEqual((b[18], b[19], b[22]), (None, None, None))
+        self.assertEqual((b[6], b[16], b[17], b[18], b[12]), ("SKIP", None, "unknown", None, 0.05))
+        self.assertEqual((m[2], m[4], m[6], m[18], m[24], m[27], m[28]),
+                         ("map", 1, None, None, "[1,2]", "[[1,2,0]]", "[1,2]"))
+
     def test_deck_going_into_each_fight(self):
         r = run_one()
         # Elite in room 5: final deck cards added by 5 (Strike 1, A 3) + cards lost after 5 (Defend lost 6)
@@ -249,6 +273,310 @@ class AbandonedFights(unittest.TestCase):
         self.assertFalse(run_db.prepare_telemetry(con))
         self.assertEqual(con.execute("SELECT attempt, abandoned FROM tel_fights").fetchall(), [(1, False), (1, False)])
         self.assertIn("abandoned", run_db.TEL_ABANDONED_MISSING)
+
+
+# ---------------------------------------------------------------- incremental builds
+import os  # noqa: E402
+import shutil  # noqa: E402
+
+
+def write_month(folder, profile, month, runs):
+    path = Path(folder) / "users" / profile / f"{month}.json.gz"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as fh:
+        json.dump({"v": 17, "runs": runs}, fh)
+    return path
+
+
+def touch_later(path, seconds=5):
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + seconds * 10**9))
+
+
+def args_for(tmp, db, **extra):
+    base = {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none", "notes": "none", "db": str(db)}
+    return type("A", (), {**base, **extra})
+
+
+def dump(db):
+    """Every table of a built database, rows sorted, without the bookkeeping that differs between builds."""
+    import duckdb
+    con = duckdb.connect(str(db), read_only=True)
+    out = {}
+    for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' "
+                            "AND table_type = 'BASE TABLE' ORDER BY 1").fetchall():
+        if t in ("meta",):
+            continue
+        cols = [r[0] for r in con.execute(f"DESCRIBE {t}").fetchall() if r[0] != "built_at"]
+        out[t] = sorted(con.execute(f"SELECT {', '.join(cols)} FROM {t}").fetchall(), key=repr)
+    con.close()
+    return out
+
+
+def meta_of(db):
+    import duckdb
+    con = duckdb.connect(str(db), read_only=True)
+    out = dict(con.execute("SELECT key, value FROM meta").fetchall())
+    con.close()
+    return out
+
+
+def make_telemetry(path, keys):
+    """A minimal telemetry.duckdb: one fight, one turn per run key, n_fights / n_turns as given."""
+    import duckdb
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE runs (run_key VARCHAR, player VARCHAR, ts BIGINT, matched BOOLEAN, match_method VARCHAR, "
+                "character VARCHAR, tier VARCHAR, solo_multi VARCHAR, n_fights INTEGER, n_turns INTEGER)")
+    con.execute("CREATE TABLE fights (run_key VARCHAR, fight_idx INTEGER)")
+    con.execute("CREATE TABLE turns (run_key VARCHAR, fight_idx INTEGER, turn_idx INTEGER)")
+    con.execute("CREATE TABLE plays (run_key VARCHAR, fight_idx INTEGER, card VARCHAR)")
+    con.execute("CREATE TABLE draws (run_key VARCHAR, fight_idx INTEGER, card VARCHAR, generated BOOLEAN, "
+                "played BOOLEAN, played_in_fight BOOLEAN)")
+    con.execute("CREATE TABLE deck_at_fight (run_key VARCHAR, fight_idx INTEGER, card VARCHAR)")
+    con.execute("CREATE TABLE card_play_rate (card VARCHAR)")
+    for key, ts, n in keys:
+        con.execute("INSERT INTO runs VALUES (?, 'someone', ?, true, 'ts_unique', 'IRONCLAD', 'A0-7', 'solo', ?, ?)",
+                    [key, ts, n, n])
+        for i in range(n):
+            con.execute("INSERT INTO fights VALUES (?, ?)", [key, i])
+            con.execute("INSERT INTO turns VALUES (?, ?, 0)", [key, i])
+            con.execute("INSERT INTO draws VALUES (?, ?, 'CARD.A', false, true, true)", [key, i])
+    con.close()
+
+
+class Incremental(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.tmp = Path(self.tmpdir.name)
+        (self.tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"}}))
+        self.addCleanup(self.tmpdir.cleanup)
+
+    def three_files(self):
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        self.b = write_month(self.tmp, "bob", "2026-01", [run_two()])
+
+    def test_incremental_equals_full_after_add_and_change(self):
+        self.three_files()
+        inc = self.tmp / "out" / "inc.duckdb"
+        run_db.build(args_for(self.tmp, inc))
+        # a new file, and a changed one (a run added; the old run's record edited too)
+        write_month(self.tmp, "alice", "2026-02", [dict(run_one(), ts=3000)])
+        changed = dict(run_two(), won=True)
+        write_month(self.tmp, "bob", "2026-01", [changed, dict(run_one(), ts=4000, seed="S4")])
+        touch_later(self.b)
+        run_db.build(args_for(self.tmp, inc))
+        self.assertEqual(meta_of(inc)["files"], "unchanged 1, added 1, changed 1, removed 0")
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, full=True))
+        self.assertEqual(dump(inc), dump(full))
+        self.assertEqual(len(dump(inc)["runs"]), 4)
+
+    def test_unchanged_rerun_loads_nothing(self):
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        before = dump(db)
+        run_db.build(args_for(self.tmp, db))
+        self.assertEqual(meta_of(db)["files"], "unchanged 2, added 0, changed 0, removed 0")
+        self.assertEqual(meta_of(db)["build_mode"], "incremental")
+        self.assertEqual(dump(db), before)
+
+    def test_removed_file_drops_its_rows(self):
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        self.b.unlink()
+        run_db.build(args_for(self.tmp, db))
+        self.assertEqual(meta_of(db)["files"], "unchanged 1, added 0, changed 0, removed 1")
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, full=True))
+        self.assertEqual(dump(db), dump(full))
+        self.assertEqual([r[0] for r in dump(db)["runs"]], ["alice-1000"])
+
+    def test_schema_or_tool_change_rebuilds_in_full_and_says_why(self):
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        old = run_db.TOOL_VERSION
+        run_db.TOOL_VERSION = old + 1
+        self.addCleanup(setattr, run_db, "TOOL_VERSION", old)
+        run_db.build(args_for(self.tmp, db))
+        self.assertIn("schema or tool version changed", meta_of(db)["build_mode"])
+        self.assertTrue(meta_of(db)["build_mode"].startswith("full"))
+
+    def test_row_count_guard_fails_loudly(self):
+        import duckdb
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        con = duckdb.connect(str(db))
+        con.execute("DELETE FROM timeline WHERE idx = 0")  # a table now disagrees with its files
+        con.close()
+        with self.assertRaisesRegex(RuntimeError, "timeline: table has"):
+            run_db.build(args_for(self.tmp, db))
+
+    def test_a_build_that_would_lose_a_table_or_rows_fails_and_writes_nothing(self):
+        import duckdb
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db))
+        con = duckdb.connect(str(db))
+        con.execute("CREATE TABLE extra_study AS SELECT 1 AS x")
+        con.execute("CREATE TABLE card_jobs_hold AS SELECT 1 AS x")
+        con.execute("INSERT INTO card_jobs VALUES ('CARD.A', 'damage', 'damage', NULL, NULL)")
+        con.close()
+        before = dump(db)
+        with self.assertRaises(RuntimeError) as cm:
+            run_db.build(args_for(self.tmp, db))
+        self.assertIn("table card_jobs has 0 rows, was 1", str(cm.exception))
+        self.assertEqual(dump(db), before)  # rolled back whole
+        run_db.build(args_for(self.tmp, db, full=True))  # --full accepts the loss
+        self.assertNotIn("extra_study", dump(db))
+
+    def test_telemetry_is_incremental_and_kept_when_the_file_goes(self):
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        tel = self.tmp / "telemetry" / "telemetry.duckdb"
+        make_telemetry(tel, [("k1", 1000, 2), ("k2", 2000, 1)])
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertEqual(len(dump(db)["tel_runs"]), 2)
+        make_telemetry(tel, [("k1", 1000, 2), ("k2", 2000, 3), ("k3", 3000, 1)])  # k2 changed, k3 new
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertIn("2 runs new or changed", meta_of(db)["telemetry"])
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, telemetry=str(tel), full=True))
+        got, want = dump(db), dump(full)
+        self.assertEqual({k: v for k, v in got.items() if k.startswith("tel_")},
+                         {k: v for k, v in want.items() if k.startswith("tel_")})
+        self.assertEqual(len(got["tel_fights"]), 2 + 3 + 1)
+        # the file goes away: the tables stay, and say so
+        tel.unlink()
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertEqual(len(dump(db)["tel_runs"]), 3)
+        self.assertIn("kept the tel_* tables", meta_of(db)["telemetry"])
+        # a telemetry file with a run missing does not shrink the database either
+        make_telemetry(tel, [("k1", 1000, 2)])
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        self.assertEqual(len(dump(db)["tel_runs"]), 3)
+
+    def test_save_telemetry_round_trips(self):
+        write_month(self.tmp, "alice", "2026-01", [run_one()])
+        tel = self.tmp / "telemetry" / "telemetry.duckdb"
+        make_telemetry(tel, [("k1", 1000, 2)])
+        db = self.tmp / "out" / "runs.duckdb"
+        run_db.build(args_for(self.tmp, db, telemetry=str(tel)))
+        saved = self.tmp / "saved" / "telemetry.duckdb"
+        run_db.save_telemetry(db, saved)
+        db2 = self.tmp / "out" / "runs2.duckdb"
+        run_db.build(args_for(self.tmp, db2, telemetry=str(saved)))
+        self.assertEqual(dump(db)["tel_runs"], dump(db2)["tel_runs"])
+
+
+# ---------------------------------------------------------------- run ratings against the site
+JS = Path(__file__).resolve().parent.parent / "js" / "run-detail.js"
+HARNESS = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[2], "utf8").split("\n").filter(l => !/^\s*\/\//.test(l)).join("\n");
+function grab(name) {
+  let i = src.search(new RegExp(`^(async )?function ${name}\\(|^const ${name} =`, "m"));
+  if (i < 0) throw new Error("missing " + name);
+  let depth = 0, j = i, seenBody = false, isFn = src.startsWith("function", i);
+  for (; j < src.length; j++) {
+    const c = src[j];
+    if ("({[".includes(c)) { depth++; if (c === "{") seenBody = true; }
+    else if (")}]".includes(c)) { depth--; if (isFn && seenBody && depth === 0) { j++; break; } }
+    else if (c === ";" && !isFn && depth === 0) { j++; break; }
+  }
+  return src.slice(i, j);
+}
+const names = ["KEEP_ACT_MIN", "KEEP_OP_ACTS", "KEEP_WORDS", "keepTier", "keepTaken", "keepWinners", "keepFight",
+  "furCoatPickupFloor", "furCoatFight", "keepMark", "keepVerdict", "keepActCut", "measuredStrengthByNode",
+  "actReadings", "runReading"];
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const code = `
+const DATA = { fightDemand: input.demand, measuredRuns: input.measuredRuns };
+const keepIconKey = () => "x", KEEP_RESOURCE_LINES = {}, resourceRate = () => null;
+${names.map(grab).join("\n")}
+return input.runs.map(run => {
+  if (run.mode === "dread") return null;
+  const r = runReading(actReadings(run, run.timeline || [], null));
+  return !r ? null : r.op ? "OP" : KEEP_WORDS[r.verdict];
+});`;
+console.log(JSON.stringify(new Function("input", code)(input)));
+"""
+
+
+def rating_demand():
+    line = {"turns": 4.0, "taken": 5.0}
+    enc = {f"ENCOUNTER.F{k}": {"count": 2, "tiers": [dict(line, coop={"turns": 5.0, "taken": 6.0}), dict(line)]}
+           for k in range(9)}
+    cut = {"guard": [0.8, 1.3], "pace": [0.9, 1.1]}
+    return {"encounters": enc, "cuts": {"acts": [cut, cut, dict(cut, guard=[0.7, 1.5])], "run": cut}}
+
+
+def rating_run(ts, turns, dmg, **extra):
+    """Three acts of three fights; `turns` / `dmg` give each act's fight (turns, damage) as lists of 3."""
+    tl, floor = [node(0, "ancient", "EVENT.NEOW")], 1
+    for act in (1, 2, 3):
+        for k in range(3):
+            t, d = turns[act - 1], dmg[act - 1]
+            tl.append(node(floor, "monster", f"ENCOUNTER.F{(act - 1) * 3 + k}", act=act, turns=t, dmg=d, healed=0))
+            floor += 1
+    return dict(run_one(), ts=ts, timeline=tl, fights=[], won=extra.pop("won", True), **extra)
+
+
+class RatingsMatchTheSite(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "node is needed to run the site's own rating code")
+    def test_every_rating_matches_the_sites_functions(self):
+        import duckdb
+        demand = rating_demand()
+        runs, ts = [], 1
+        for turns in ([4, 4, 4], [2, 2, 2], [8, 8, 8], [3, 4, 2]):
+            for dmg in ([5, 5, 5], [0, 0, 0], [30, 30, 30], [0, 2, 3], [0, 40, 1], [5, 30, 0]):
+                runs.append(rating_run(ts, turns, dmg, asc=ts % 12))
+                ts += 1
+        runs.append(rating_run(ts, [4, 4, 4], [30, 30, 30], won=False))  # a loss: its last fight is left out
+        runs.append(rating_run(ts + 1, [4, 4, 4], [0, 0, 0], mp=True))  # party line
+        runs.append(rating_run(ts + 2, [4, 4, 4], [0, 0, 0], mode="dread"))
+        coat = rating_run(ts + 3, [1, 1, 1], [0, 0, 0])
+        coat["timeline"][1]["relicPicked"] = "RELIC.FUR_COAT"
+        coat["measured"] = [{"floor": f + 1, "removed": 1} for f in range(1, 10)]  # one-turn fights Fur Coat marked
+        runs.append(coat)
+        runs.append(rating_run(ts + 4, [1, 1, 1], [0, 0, 0]))  # the same fights with no Fur Coat: rated
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike"}}))
+            write_month(tmp, "alice", "2026-01", [dict(r) for r in runs])
+            (tmp / "demand.json").write_text(json.dumps(demand))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(args_for(tmp, db, demand=str(tmp / "demand.json"), measured="none"))
+            con = duckdb.connect(str(db), read_only=True)
+            got = dict(con.execute("SELECT ts, rating FROM runs").fetchall())
+            con.close()
+            site_runs = [{"asc": r.get("asc"), "mp": r.get("mp", False), "won": r["won"], "ts": r["ts"],
+                          "mode": r.get("mode"), "timeline": r["timeline"], "measured": r.get("measured")} for r in runs]
+            harness = tmp / "harness.js"
+            harness.write_text(HARNESS)
+            out = subprocess.run(["node", str(harness), str(JS)], input=json.dumps({"demand": demand, "runs": site_runs,
+                                 "measuredRuns": {}}), capture_output=True, text=True, timeout=120)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            site = json.loads(out.stdout)
+        want = {r["ts"]: w for r, w in zip(runs, site)}
+        self.assertEqual(got, want)
+        self.assertEqual({"OP", "Hype", "Mid", "Rough", None} - set(want.values()), set())  # the sample spans every rating
+
+    def test_missing_fight_demand_leaves_ratings_null_and_says_so(self):
+        import duckdb
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike"}}))
+            write_month(tmp, "alice", "2026-01", [run_one()])
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(args_for(tmp, db, demand=str(tmp / "none-here.json")))
+            self.assertIn("ratings skipped", meta_of(db)["ratings"])
 
 
 if __name__ == "__main__":
