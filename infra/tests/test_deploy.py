@@ -258,6 +258,11 @@ class UiSelection(unittest.TestCase):
             for g in c.globs:
                 self.assertTrue(any(uc.matches(f, (g,)) for f in tracked) or (REPO / g).exists(), f"{c.name}: {g} matches nothing")
 
+    def test_the_smoke_check_watches_the_profile_before_its_first_load(self):
+        """A listener added after open_profile's goto misses errors thrown while the page loads."""
+        src = (REPO / "tools" / "check_bundle_smoke.py").read_text(encoding="utf-8")
+        self.assertIn("on_page=lambda pg: watch(pg, bag)", src)
+        self.assertIn("on_page(page)", (REPO / "tools" / "check_overflow.py").read_text(encoding="utf-8").split("page.goto")[0].split("def open_profile")[1])
     def test_check_names_and_weights(self):
         names = [c.name for c in deploy.ui_checks.CHECKS]
         self.assertEqual(len(names), len(set(names)))
