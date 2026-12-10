@@ -307,14 +307,27 @@ class UiRunner(unittest.TestCase):
         self.assertIn("no browser", text)
 
     def test_the_slot_cap_limits_how_many_run_at_once(self):
-        self.run_checks([(f"ok{i}", "ok.py", 1) for i in range(4)], cap=2)
-        events = sorted((float(l.split()[2]), 1 if l.startswith("start") else -1) for l in self.log.read_text().splitlines())
-        live = peak = 0
-        for _, d in events:
-            live += d
-            peak = max(peak, live)
-        self.assertEqual(peak, 2)
-
+        """Each fake check marks itself running, then waits (up to 20 s) until two are running at once, so the peak
+        is reached however loaded the machine is; a third check starting while two still run would show as 3."""
+        running = self.root / "running"
+        running.mkdir()
+        gate = ("import os, sys, time\n"
+                f"d = {str(running)!r}\n"
+                "mine = os.path.join(d, str(os.getpid()))\n"
+                "open(mine, 'w').close()\n"
+                "peak = len(os.listdir(d))\n"
+                "end = time.time() + 20\n"
+                "while len(os.listdir(d)) < 2 and time.time() < end:\n"
+                "    time.sleep(0.02)\n"
+                "peak = max(peak, len(os.listdir(d)))\n"
+                "time.sleep(0.3)\n"          # hold the slot, so an over-cap start would see 3
+                f"open(os.path.join({str(self.root)!r}, 'peaks.txt'), 'a').write(str(peak) + '\\n')\n"
+                "os.remove(mine)\n")
+        (self.root / "tools" / "gate.py").write_text(gate, encoding="utf-8")
+        res = self.run_checks([(f"gate{i}", "gate.py", 1) for i in range(4)], cap=2)
+        self.assertEqual([r.code for r in res], [0, 0, 0, 0])
+        peaks = [int(x) for x in (self.root / "peaks.txt").read_text().split()]
+        self.assertEqual(max(peaks), 2)      # two ran together (each waited for the other)
     def test_a_heavy_check_takes_its_slots(self):
         self.run_checks([("heavy", "ok.py", 3), ("light", "ok.py", 2)], cap=4)   # 3 + 2 > 4: one after the other
         lines = self.log.read_text().splitlines()
