@@ -1267,6 +1267,9 @@ def require_feedback_table(commit: str | None) -> None:
 # A push that changes none of these (a site-only nit) skips the gate.
 TEST_FILES = ("run.py", "infra/lambda", "infra/tests")
 TEST_MODULE = "infra.tests.test_ingest"
+# Tests the gate lets skip, by test name, each with the reason. Empty on purpose: a skipped test did not
+# check anything, so any other skip fails the deploy. The local-runs help scan must never be listed here.
+ALLOWED_SKIPS: dict[str, str] = {}
 
 
 def _tests_ok_file() -> Path:
@@ -1291,6 +1294,9 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
     (infra.tests.test_ingest, which holds the run.py help checks and the local-runs scan) with the infra venv's
     python on the build. Any failure, error or unloadable test (a missing boto3 included) stops the deploy.
     Unlike the browser checks it has no skip switch and "could not run" is a failure, not a note.
+    The export has no local runs of its own, so the tests are pointed at the repo folder's (SMS_REPO_FOLDER).
+    A skipped test fails the gate unless ALLOWED_SKIPS names it, and the "help invariants: scanned N" line
+    must show N > 0.
     """
     st = st or Step({})
     changed = test_files_changed(commit)
@@ -1302,15 +1308,24 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
     print("Tests: ingest suite (" + (", ".join(changed[:6]) + (" ..." if len(changed) > 6 else "")
           if changed else "changed files unknown") + ")...", flush=True)
     try:
-        result = run([str(python), "-m", "unittest", TEST_MODULE], stream=True)
+        result = run([str(python), "-m", "unittest", "-v", TEST_MODULE], stream=True,
+                     env={**os.environ, "SMS_REPO_FOLDER": str(LOCAL)})
     except DeployError as e:
         raise DeployError(f"Tests failed: {e} (output above). Fix them; there is no skip switch.")
     m = re.search(r"^Ran (\d+) tests? in", result.stdout, re.M)
     n = int(m[1]) if m else 0
     if n == 0:
         raise DeployError("Tests failed: the suite ran no tests.")
-    skipped = re.search(r"OK \(.*skipped=(\d+)", result.stdout)
-    print(f"Tests: {n} passed" + (f" ({skipped[1]} skipped)" if skipped else "") + ".", flush=True)
+    skips = re.findall(r"^(test\w+) \(\S+\) \.\.\. skipped", result.stdout, re.M)
+    unlisted = [t for t in skips if t not in ALLOWED_SKIPS]
+    if unlisted:
+        raise DeployError("Tests failed: skipped, so they checked nothing: " + ", ".join(unlisted)
+                          + " (see the lines above; a skip needs a named reason in ALLOWED_SKIPS).")
+    scan = re.search(r"help invariants: scanned (\d+) local runs", result.stdout)
+    if not scan or int(scan[1]) == 0:
+        raise DeployError("Tests failed: the help-invariants scan saw no local runs "
+                          + ("(scanned 0)." if scan else "(its line is missing)."))
+    print(f"Tests: {n} passed, {len(skips)} skipped; help invariants scanned {scan[1]} runs.", flush=True)
     st.note(f"{n} passed")
     if commit:
         _tests_ok_file().write_text(commit, encoding="utf-8")
