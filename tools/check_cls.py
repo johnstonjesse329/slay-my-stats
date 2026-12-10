@@ -52,6 +52,15 @@ new PerformanceObserver(list => {
       n: (e.sources || []).slice(0, 2).map(s => { const n = s.node; return n ? (n.id ? '#' + n.id : (n.className && n.className.baseVal === undefined ? n.tagName.toLowerCase() + '.' + String(n.className).split(' ')[0] : (n.tagName || '?').toLowerCase())) : '?'; }) });
   }
 }).observe({ type: 'layout-shift', buffered: true });
+// Tab bar guard: on a link to another tab (#detail/..., #cards, ...) the Overview tab is never drawn as the marked
+// one (it has a background fill only when marked), sampled on every frame from the first one.
+window.__overviewTabSeen = 0; const __loadHash = location.hash;
+(function sample() {
+  const t = document.getElementById('tab-overview');
+  if (t && /^#(detail|partners|cards|relics|events|seeds)([/]|$)/.test(__loadHash) &&
+      getComputedStyle(t).backgroundColor !== 'rgba(0, 0, 0, 0)') window.__overviewTabSeen++;   // drawn as the marked tab
+  requestAnimationFrame(sample);
+})();
 """
 
 # The stillness guard (check_still): every layout-shift source with where it was and where it went,
@@ -105,6 +114,9 @@ def report(name, label, page, fails, counts, shots, shotname, ready_sel):
     seen = page.evaluate("(s) => [...document.querySelectorAll(s)].some(e => e.getClientRects().length > 0)", ready_sel)
     if not seen:
         fails.append((label, name, "nothing measured", f"{ready_sel} never showed"))
+    wrong = page.evaluate("() => window.__overviewTabSeen")
+    if wrong:
+        fails.append((label, name, "wrong tab marked", f"Overview was marked active on {wrong} frame(s) of a link to another tab"))
     if got["total"] > MAX_CLS:
         big = sorted(got["shifts"], key=lambda s: -s["v"])[:3]
         detail = f"{got['total']:.3f} (limit {MAX_CLS}); biggest " + ", ".join(f"{s['v']:.3f}@{s['t']}ms {'/'.join(s['n'])}" for s in big)

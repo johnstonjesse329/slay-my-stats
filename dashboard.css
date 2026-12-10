@@ -1180,6 +1180,10 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 }
 @media (hover: hover) { .page-tab:hover { color: #fff; background: rgba(255, 255, 255, 0.06); } }
 .page-tab.active { color: #fff; background: var(--raise); }
+/* A link to another tab (data-tab, set before the first paint) marks that tab, never Overview, until showPage takes over. */
+html[data-tab] .page-tab.active, html[data-tab] .site-nav .page-tab.active { color: var(--text-dim); background: none; }
+html[data-tab="detail"] #tab-detail, html[data-tab="partners"] #tab-partners, html[data-tab="cards"] #tab-cards,
+html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[data-tab="seeds"] #tab-seeds { color: #fff; background: var(--raise); }
 
 /* ---- Character selector buttons ---- */
 .char-btn {

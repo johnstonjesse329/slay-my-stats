@@ -200,8 +200,8 @@ function renderRelicsTable() {
       <td class="relics-num cards-key">${pct(r.pickRate)}</td>
       <td class="relics-num cards-key">${pct(r.winPicked)}</td>
       <td class="relics-num cards-count">${pct(r.winSkipped, r.offered ? "never" : "—")}</td>${global ? `
-      <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered ?? wait}</td>
-      <td class="relics-num cards-count cards-all">${r.gPicked ?? wait}</td>
+      <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered == null ? wait : fmtInt(r.gOffered)}</td>
+      <td class="relics-num cards-count cards-all">${r.gPicked == null ? wait : fmtInt(r.gPicked)}</td>
       <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
       <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
       <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, r.gOffered ? "never" : wait)}</td>` : ""}

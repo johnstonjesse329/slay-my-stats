@@ -290,7 +290,7 @@ function renderCardsPage() {
     <td class="relics-num cards-key">${pct(r.pickRate)}</td>
     <td class="relics-num cards-key">${pct(r.winPicked)}</td>
     <td class="relics-num cards-count">${pct(r.winSkipped)}</td>${global ? `
-    <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered ?? wait}</td>
+    <td class="relics-num cards-count cards-all cards-all-start">${r.gOffered == null ? wait : fmtInt(r.gOffered)}</td>
     <td class="relics-num cards-key cards-all">${pct(r.gPickRate, wait)}</td>
     <td class="relics-num cards-key cards-all">${pct(r.gWinPicked, wait)}</td>
     <td class="relics-num cards-count cards-all">${pct(r.gWinSkipped, wait)}</td>` : ""}
@@ -510,14 +510,14 @@ function favItemHtml(kind, item, winPct, detail, { cohort = "", comparison = nul
 }
 
 function favPanelHtml(title, tallies, chars) {
-  const picks = n => `${n} pick${n !== 1 ? "s" : ""}`;
+  const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
   const rows = favSlots().map(slot => {
     const f = favPicksFor(tallies, slot, chars);
     const p = f.picked, w = f.win, b = f.bought;
     return `<tr><th>${slot.label}</th>
       ${favCellHtml(slot.kind, p, p && p.wins / p.picks * 100, p && picks(p.picks))}
-      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${w.wins} of ${w.picks}`)}
-      ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${b.buys} bought`)}
+      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${fmtInt(w.wins)} of ${fmtInt(w.picks)}`)}
+      ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${fmtInt(b.buys)} bought`)}
     </tr>`;
   }).join("");
   return `<div class="fav-panel ${title === "You" ? "fav-panel-you" : "fav-panel-all"}">
@@ -544,9 +544,9 @@ const FAV_METRICS = [
 // behind it, as in the panels.
 function favMetricFigures(metric, it) {
   if (!it) return [null, null];
-  const picks = n => `${n} pick${n !== 1 ? "s" : ""}`;
-  if (metric === "win")    return [it.winPct, `${it.wins} of ${it.picks}`];
-  if (metric === "bought") return [it.buyWins / it.buys * 100, `${it.buys} bought`];
+  const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
+  if (metric === "win")    return [it.winPct, `${fmtInt(it.wins)} of ${fmtInt(it.picks)}`];
+  if (metric === "bought") return [it.buyWins / it.buys * 100, `${fmtInt(it.buys)} bought`];
   return [it.wins / it.picks * 100, picks(it.picks)];
 }
 

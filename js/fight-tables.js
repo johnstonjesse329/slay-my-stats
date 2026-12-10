@@ -285,7 +285,7 @@ function hpLane(s, max) {
 function winLane(s) {
   // Fights/turns/HP are three distinct stats, not fragments of one — each
   // gets its own line (via showTableTooltip's "\n" handling).
-  const tipLines = [`Fights: ${s.runs} (${fmtRecord(s.wins, s.runs - s.wins)})`];
+  const tipLines = [`Fights: ${fmtInt(s.runs)} (${fmtRecord(s.wins, s.runs - s.wins)})`];
   if (s.avg_turns != null) {
     tipLines.push(`Turns: ${Math.round(s.avg_turns)}W${s.loss_avg_turns != null ? ` / ${Math.round(s.loss_avg_turns)}L` : ""}`);
   }
