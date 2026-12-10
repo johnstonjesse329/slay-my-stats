@@ -430,6 +430,25 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.assertIsNone(wr.protected_conflict(
             self.main / "local_data" / "worktrees" / "x", self.main, ("card_final",)))
 
+    def test_excluded_folder_junction_into_art_does_not_exempt(self):
+        ld = self.main / "local_data"
+        ld.mkdir(exist_ok=True)
+        link = ld / "worktrees"
+        if link.exists():
+            self.skipTest("fixture already has local_data/worktrees")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(self.main / "card_final")],
+                       check=True, capture_output=True)
+        try:
+            target = (link / "x").resolve()  # lands in card_final
+            self.assertIn("protected", wr.protected_conflict(target, self.main, ("card_final",)))
+        finally:
+            os.rmdir(link)
+
+    def test_validator_rejects_dot_space_names(self):
+        for bad in (". ", ".. ", "...", " card_final", "card_final ", "a/b", ".", ".."):
+            self.assertFalse(wr._safe_rel_name(bad), repr(bad))
+        self.assertTrue(wr._safe_rel_name("card_final"))
+
     def test_toplevel_mismatch_refused(self):
         real = wr.git
 
