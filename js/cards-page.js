@@ -286,7 +286,7 @@ function renderCardsPage() {
     <td class="cards-pool">${r.pool === "colorless" ? `${charIconHtml(r.pool)}${r.owner}` : charLabelHtml(r.pool)}</td>
     <td style="color:${TYPE_COLOR[r.type] || "var(--text-dim)"}">${r.type}</td>
     <td style="color:${RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}${isCoopCard(r.id) ? `<span class="cards-coop-tag">Multi</span>` : ""}</td>
-    <td class="relics-num cards-count">${r.offered}</td>
+    <td class="relics-num cards-count">${fmtInt(r.offered)}</td>
     <td class="relics-num cards-key">${pct(r.pickRate)}</td>
     <td class="relics-num cards-key">${pct(r.winPicked)}</td>
     <td class="relics-num cards-count">${pct(r.winSkipped)}</td>${global ? `

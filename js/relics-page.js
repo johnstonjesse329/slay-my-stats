@@ -196,7 +196,7 @@ function renderRelicsTable() {
       <td><span class="fav-item relics-name" data-relic-id="${r.id}" tabindex="0">${pic}${r.title}</span></td>
       <td style="color:${RELIC_RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}</td>
       <td class="relics-num cards-count">${r.offered ?? "—"}</td>
-      <td class="relics-num cards-count">${r.picked}</td>
+      <td class="relics-num cards-count">${fmtInt(r.picked)}</td>
       <td class="relics-num cards-key">${pct(r.pickRate)}</td>
       <td class="relics-num cards-key">${pct(r.winPicked)}</td>
       <td class="relics-num cards-count">${pct(r.winSkipped, r.offered ? "never" : "—")}</td>${global ? `

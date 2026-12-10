@@ -822,7 +822,7 @@ async function renderPartnersList(box, token) {
   const found = [];
   // A tile is the Players page's card (.roster-card) with its figures (.rs-tiles): runs first, then W-L.
   const tile = e => `<a class="roster-card" href="#partners/${e.slugs.map(encodeURIComponent).join("+")}"><span class="partners-names">${e.names.map(n => `<span class="rs-name">${escapeHtml(n)}</span>`).join("")}</span>` +
-    `<span class="rs-tiles"><span class="rs-tile"><span class="rs-big"><b>${e.runs}</b></span><span class="rs-label">${PARTNERS_TEXT.runsShort(e.runs)}</span></span>` +
+    `<span class="rs-tiles"><span class="rs-tile"><span class="rs-big"><b>${fmtInt(e.runs)}</b></span><span class="rs-label">${PARTNERS_TEXT.runsShort(e.runs)}</span></span>` +
     `<span class="rs-tile"><span class="rs-big">${partnersWL(e.wins, e.losses)}</span><span class="rs-label">${PARTNERS_TEXT.record_}</span></span></span></a>`;
   const section = (title, rows) => rows.length ? `<section class="chart-box grid-1"><h2>${title}</h2><div class="roster-grid partners-grid">${rows.map(tile).join("")}</div></section>` : "";
   const paint = () => {
@@ -840,7 +840,7 @@ async function renderPartnersList(box, token) {
   if (!found.length) box.innerHTML = head;
 }
 
-const partnersBarsHtml = (key, n) => `<span class="partners-side">${keepBarsHtml(key === "op" ? "op" : "ahead", 4, key === "op" ? "OP" : "Hype")}<b>${n}</b></span>`;
+const partnersBarsHtml = (key, n) => `<span class="partners-side">${keepBarsHtml(key === "op" ? "op" : "ahead", 4, key === "op" ? "OP" : "Hype")}<b>${fmtInt(n)}</b></span>`;
 
 function partnersReading(run) {
   try {
@@ -860,7 +860,7 @@ function partnersCardsHtml(list, of) {
 function partnersSynergyHtml(rows) {
   return `<table class="pivot overview-synergy-table"><thead><tr><th scope="col">${PARTNERS_TEXT.synergy}</th><th scope="col">${PARTNERS_TEXT.record_}</th><th scope="col">${PARTNERS_TEXT.winPct}</th></tr></thead><tbody>${rows.map(({ name, wins, losses }) => {
     const pct = Math.round(wins / (wins + losses) * 100);
-    return `<tr><th scope="row">${escapeHtml(name)}</th><td class="osyn-record"><b class="osyn-w">${wins}</b>–<b class="osyn-l">${losses}</b></td>` +
+    return `<tr><th scope="row">${escapeHtml(name)}</th><td class="osyn-record"><b class="osyn-w">${fmtInt(wins)}</b>–<b class="osyn-l">${fmtInt(losses)}</b></td>` +
       `<td class="osyn-pct"><span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%</td></tr>`;
   }).join("")}</tbody></table>`;
 }
@@ -880,7 +880,7 @@ function partnersRowHtml(label, note, cells, title = "") {
 // A record cell: the number linking to that player's run, a muted card name, "in k of N" when short.
 function partnersRecordCell(c, of) {
   if (!c) return null;  // null is "no data"; a recorded 0 is shown as 0
-  const big = c.ts != null ? `<a href="${partnersHref(c.slug)}#detail/${c.ts}"><b>${c.n}</b></a>` : `<b>${c.n}</b>`;
+  const big = c.ts != null ? `<a href="${partnersHref(c.slug)}#detail/${c.ts}"><b>${fmtInt(c.n)}</b></a>` : `<b>${fmtInt(c.n)}</b>`;
   const card = c.id ? `<small>${escapeHtml(fmtCardLabel(c.id))}</small>` : "";
   const part = c.k < of ? `<small>${PARTNERS_TEXT.inOf(c.k, of)}</small>` : "";
   return { n: c.n, html: big + card + part };
@@ -977,7 +977,7 @@ async function renderPartnersTeam(box, slugs, token) {
     const bossBody = bosses.rows.map(r => {
       const known = r.fought - r.unknown;
       const pct = known > 0 ? Math.round(r.won / known * 100) : null;
-      return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: "boss" }))}</th><td>${r.fought}</td><td>${r.won}</td>` +
+      return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: "boss" }))}</th><td>${fmtInt(r.fought)}</td><td>${fmtInt(r.won)}</td>` +
         `<td class="osyn-pct">${pct === null ? PARTNERS_NONE : `<span class="osyn-bar" role="img" aria-label="${pct}% won"><i style="width:${pct}%"></i></span>${pct}%`}</td></tr>`;
     }).join("");
     // A panel is never left out for lack of data: it shows a one-line reason (tools/check_partners_sections.py).
@@ -989,7 +989,7 @@ async function renderPartnersTeam(box, slugs, token) {
     const lethalShown = partnersAllFights ? lethal : lethal.slice(0, PARTNERS_TOP_FIGHTS);
     const lethalBody = lethalShown.map(r => {
       const pct = r.rate === null ? null : Math.round(r.rate * 100);
-      return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: r.type }))}</th><td>${r.fought}</td><td>${r.ended}</td><td>${r.unknown}</td>` +
+      return `<tr><th scope="row">${escapeHtml(encLabel({ enc: r.enc, type: r.type }))}</th><td>${fmtInt(r.fought)}</td><td>${fmtInt(r.ended)}</td><td>${fmtInt(r.unknown)}</td>` +
         `<td class="osyn-pct">${pct === null ? PARTNERS_NONE : `<span class="osyn-bar osyn-bar-loss" role="img" aria-label="${pct}% ended the run"><i style="width:${pct}%"></i></span>${pct}%`}</td></tr>`;
     }).join("");
     const lethalMore = lethal.length > PARTNERS_TOP_FIGHTS
