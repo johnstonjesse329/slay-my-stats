@@ -153,7 +153,9 @@ def still_profiles():
     import gzip, json
     names = list(STILL_PROFILES)
     try:
-        index = json.load(gzip.open(ROOT / "local_data" / "users" / "_index.json.gz"))["players"]
+        import os
+        users = Path(os.environ.get("SMS_LOCAL_USERS") or ROOT / "local_data" / "users")
+        index = json.load(gzip.open(users / "_index.json.gz"))["players"]
     except Exception:
         return names
     names += [p["slug"] for p in index if len(p.get("chars") or {}) == 1 and p["slug"] not in names][:1]

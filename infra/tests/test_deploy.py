@@ -192,8 +192,9 @@ class OverflowCheck(unittest.TestCase):
 
     def test_runs_when_a_layout_file_changed(self):
         ran, _ = self.run_check(["site/players.css"])
-        self.assertEqual(ran.call_count, 1)
-        self.assertTrue(ran.call_args.args[0][-1].endswith("check_overflow.py"))
+        self.assertEqual(ran.call_count, len(deploy.UI_GUARDS))
+        self.assertTrue(ran.call_args_list[0].args[0][1].endswith("check_overflow.py"))
+        self.assertIn("--still", ran.call_args_list[-1].args[0])
 
     def test_skips_when_nothing_changed_on_prod_and_on_the_override(self):
         self.assertEqual(self.run_check([])[0].call_count, 0)
