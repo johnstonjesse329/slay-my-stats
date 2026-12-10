@@ -617,6 +617,31 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         with self.assertLogs("run", "ERROR"):
             self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 2)
 
+    def test_help_shop_inside_a_question_mark_room_counts_its_buys(self):
+        """The shape of a real file: map_point_type "unknown", rooms[0].room_type "shop", the buys in cards_gained."""
+        shelf = ["CARD.A", "CARD.B", "CARD.C"]
+        node = {"map_point_type": "unknown", "rooms": [{"room_type": "shop", "turns_taken": 0}],
+                "player_stats": [{"card_choices": [{"card": {"id": c}, "was_picked": False} for c in shelf],
+                                  "cards_gained": [{"id": "CARD.A"}, {"id": "CARD.C"}],
+                                  "relic_choices": [{"choice": "RELIC.X", "was_picked": True}],
+                                  "potion_choices": [{"choice": "POTION.Y", "was_picked": True}],
+                                  "current_gold": 53, "gold_spent": 332}]}
+        shop = lambda ids: {"kind": "shop", "floor": 1, "asked": True, "taken": [],
+                            "options": [{"id": i, "mark": "yellow"} if i != "CARD.B" else i for i in ids]}
+        mod = {"help": [shop(shelf), shop(["CARD.B", "CARD.C"]), shop(["CARD.B"])]}
+        parsed = handler.run.parse_run_data(
+            minimal_run(1700000002, map_point_history=[[node]], slay_my_stats_mod=mod), steam_id=STEAM_ID)
+        t = parsed["timeline"][0]
+        self.assertEqual((t["type"], t["cardsBought"], t["relicsBought"], t["potionsBought"]),
+                         ("shop", ["CARD.A", "CARD.C"], ["RELIC.X"], ["POTION.Y"]))
+        entry, = parsed["help"]
+        self.assertEqual((entry["taken"], entry["takenFrom"], entry["followed"]), (["CARD.A", "CARD.C"], "run", True))
+        self.assertEqual(handler.run.help_violations(parsed["help"]), [])
+
+    def test_help_violation_when_run_shows_nothing_the_mod_saw_taken(self):
+        self.assertEqual(len(handler.run.help_violations([{"kind": "shop", "floor": 1, "options": [{"id": "A"}],
+            "taken": [], "takenFrom": "run", "modTaken": ["A"]}])), 1)
+
     def test_help_options_as_strings_or_objects_with_marks(self):
         entry, = self.helped([{"kind": "card", "floor": 1, "options": [
             "CARD.A", {"id": "CARD.B", "upgrade": 2, "mark": "yellow"}, {"id": "CARD.C", "mark": "purple"},
