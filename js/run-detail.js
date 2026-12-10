@@ -1851,28 +1851,11 @@ document.addEventListener("focusin", e => {
   const nodeCard = e.target.closest?.(".node-card");
   if (nodeCard) fitNodeTooltipOf(nodeCard);
 });
-// A node's box is hoverable (it holds cards) and sits over the neighbouring nodes, so the pointer sliding
-// along the row stayed inside it and never reached the next node. By geometry (the box covers those nodes,
-// so elementFromPoint can't tell): a pointer inside the open box and inside another node's own rect
-// closes this box and lets that node open its own. Unless the pointer had already entered the box
-// somewhere no node lies (heading for its cards): then the box is kept until it leaves it.
-const NT_ROW_SLACK = 12;   // px around a node that still counts as its row (covers the gaps between nodes)
-let _ntCommitted = null;
-document.addEventListener("pointermove", e => {
-  if (e.pointerType === "touch") return;
-  const inRect = r => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-  const nodes = [...document.querySelectorAll(".node-card")].filter(n => n.getClientRects().length);
-  const open = document.querySelector(".node-card:hover");
-  for (const n of document.querySelectorAll(".node-card.nt-yield")) {
-    if (!open || inRect(n.getBoundingClientRect())) n.classList.remove("nt-yield");
-  }
-  const tip = open?.querySelector(".node-tooltip");
-  if (!tip || !tip.getClientRects().length || !inRect(tip.getBoundingClientRect())) { _ntCommitted = null; return; }
-  const near = r => inRect({ left: r.left - NT_ROW_SLACK, right: r.right + NT_ROW_SLACK, top: r.top - NT_ROW_SLACK, bottom: r.bottom + NT_ROW_SLACK });
-  // Over the box with no node near (the gaps between nodes count as the row): it is heading for the box.
-  if (!nodes.some(n => near(n.getBoundingClientRect()))) { _ntCommitted = open; return; }
-  if (_ntCommitted !== open && nodes.some(n => n !== open && inRect(n.getBoundingClientRect()))) open.classList.add("nt-yield");
-}, { capture: true, passive: true });
+// A node's box is hoverable (it holds cards) and sits over the neighbouring nodes on its side. Once the
+// pointer is inside the box the box is what it is on: it can travel straight on into the box along the
+// node row, at any speed, however many nodes lie under it. Nothing is needed for that (the box is part of
+// its node's hover), and nothing may take it away: the neighbour on the box's side is reached only from
+// outside the box; the one on the other side opens its own box as the pointer slides onto it.
 // Anchored tooltips are placed from where the node sat; scrolling moves it.
 window.addEventListener("scroll", () => { _fittedNode = null; }, { passive: true });
 // The text-only ones are fixed to the window too: after a scroll (of the page or of a map that scrolls
@@ -3905,7 +3888,7 @@ function renderActCounts(boxId, players, run, noun, held) {
       const floor = floors.get(act);
       if (!floor || !items) return `<span class="act-count" aria-label="Unavailable">${who(label, color)}<b>—</b></span>`;
       const n = items.filter(item => item.added <= floor && item.removed > floor).length;
-      return `<span class="act-count" title="Floor ${floor}">${who(label, color)}<span><b>${n}</b> ${noun}</span></span>`;
+      return `<span class="act-count" title="Floor ${floor}">${who(label, color)}<span><b>${fmtInt(n)}</b> ${noun}</span></span>`;
     }).join("");
     return `<span class="act-counts-act"><span class="act-counts-label">${ACT_LABELS[act] || `Act ${act}`}</span><span class="act-counts-list">${counts}</span></span>`;
   }).join("")}</div>`;

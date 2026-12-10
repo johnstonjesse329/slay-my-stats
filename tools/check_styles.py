@@ -244,18 +244,30 @@ def scan_inline(path):
 COUNT_RE = re.compile(r"\$\{(?!fmtInt\()(?![^}]*toLowerCase)[^}]*\}\s+(?:runs?|fights?|cards?|relics?)\b")
 
 
+# A number that is the whole content of a tile, badge or cell: `<b>${row.n}</b>`, `<td>${r.offered}</td>`.
+# Only placeholders that read as a count (a field or variable named n, total, wins, ... or a .length).
+COUNT_CELL_RE = re.compile(
+    r"<(b|strong|span|em|i|td|div|p)\b[^>]*>\$\{(?!fmtInt\()"
+    r"([\w.?]*?(?:\.n|\.length|\.count|\.total|\.runs|\.wins|\.losses|\.offered|\.picked|\.taken|\.fought|\.won|\.ended|\.unknown"
+    r"|\bn|\bwins|\blosses|\btotal|\bcount|\bruns|\boffered|\bpicked))\}</\1>")
+# Pages that do not load js/tooltip.js (owner-only tools), so fmtInt does not exist there.
+NO_FMTINT = {"site/feedback.js"}
+
+
 def scan_counts(path):
-    """A count shown to players (`${n} runs`, `${n} fights`...) must go through fmtInt() (js/tooltip.js),
-    so 10000 prints "10,000" like the rest of the site. Narrow on purpose: a template placeholder
-    followed by one of those nouns. Comment lines are skipped."""
+    """A count shown to players must go through fmtInt() (js/tooltip.js), so 10000 prints "10,000" like
+    the rest of the site. Two shapes: a placeholder followed by a noun (`${n} runs`, `${n} fights`...) and a
+    count that is the whole content of a tile, badge or cell (`<b>${row.n}</b>`). Comment lines are skipped."""
     problems = []
     rel = path.relative_to(ROOT).as_posix()
-    if path.suffix != ".js":
+    if path.suffix != ".js" or rel in NO_FMTINT:
         return problems
     for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if line.lstrip().startswith("//"):
             continue
         for m in COUNT_RE.finditer(line):
+            problems.append(f"{rel}:{n}: count without fmtInt: {m.group(0)} -- wrap the number in fmtInt()")
+        for m in COUNT_CELL_RE.finditer(line):
             problems.append(f"{rel}:{n}: count without fmtInt: {m.group(0)} -- wrap the number in fmtInt()")
     return problems
 

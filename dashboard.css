@@ -2378,8 +2378,6 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .node-card:hover .node-tooltip,
 .node-card.tip-open .node-tooltip,
 :root.kbd-nav .node-card:focus-visible .node-tooltip { display: block; }
-/* The pointer slid from this node's box onto a neighbour it covers: the neighbour opens its own. */
-.node-card.nt-yield .node-tooltip { display: none !important; }
 
 .nt-floor  { font-weight: 700; color: var(--gold); font-size: var(--fs-sm); margin-bottom: 2px; }
 .nt-hp-gold { color: var(--text); font-size: var(--fs-sm); margin-bottom: 4px; }
