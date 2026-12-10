@@ -2,6 +2,8 @@
 
 All paths are temp dirs; junctions only ever point at the temp "main" checkout.
 """
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -36,6 +38,10 @@ class WorktreeRemoveTests(unittest.TestCase):
         for k, v in (("user.email", "t@t"), ("user.name", "t")):
             sh("git", "config", k, v, cwd=self.main)
         (self.main / "a.txt").write_text("a")
+        (self.main / "tools").mkdir()
+        (self.main / "tools" / "deploy.py").write_text(
+            'BAKED_ART_DIRS = ("card_final",)\n', encoding="utf-8")
+        shutil.copy(Path(wr.__file__), self.main / "tools" / "worktree_remove.py")
         sh("git", "add", ".", cwd=self.main)
         sh("git", "commit", "-m", "init", cwd=self.main)
         sh("git", "remote", "add", "origin", str(origin), cwd=self.main)
@@ -49,6 +55,20 @@ class WorktreeRemoveTests(unittest.TestCase):
         old = os.getcwd()
         os.chdir(self.main)
         self.addCleanup(os.chdir, old)
+        self.tmp = tmp
+
+    def set_base_deploy(self, text):
+        """Commit a new tools/deploy.py to origin/gamma (the base ref)."""
+        (self.main / "tools" / "deploy.py").write_text(text, encoding="utf-8")
+        sh("git", "commit", "-am", "deploy", cwd=self.main)
+        sh("git", "push", "origin", "gamma", cwd=self.main)
+        sh("git", "fetch", "origin", cwd=self.main)
+
+    def run_capture(self, *a):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = wr.main([str(x) for x in a])
+        return rc, out.getvalue(), err.getvalue()
 
     def run_rm(self, path, *flags):
         return wr.main([str(path), *flags])
@@ -157,6 +177,129 @@ class WorktreeRemoveTests(unittest.TestCase):
             rc = self.run_rm(self.wt, "--force-dirty")
         self.assertEqual(rc, wr.EXIT_REFUSED)
         self.assertTrue(self.wt.exists())
+
+    # --- script-inside-target regression, art dir list, verification, cwd guard
+
+    def test_subprocess_script_inside_target_removes_cleanly(self):
+        script = self.wt / "tools" / "worktree_remove.py"
+        self.assertTrue(script.exists())
+        r = subprocess.run([sys.executable, str(script), str(self.wt)], cwd=self.main,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("removed", r.stdout)
+        self.assertNotIn("!!!!!!", r.stdout + r.stderr)
+        self.assertFalse(self.wt.exists())
+        self.assertEqual(len(list(self.art.iterdir())), 5)
+        self.assertTrue((self.main / "a.txt").exists())
+
+    def test_multiple_targets_script_in_first(self):
+        wt2 = self.tmp / "wt2"
+        sh("git", "worktree", "add", "-b", "topic2", str(wt2), "origin/gamma", cwd=self.main)
+        script = self.wt / "tools" / "worktree_remove.py"
+        r = subprocess.run([sys.executable, str(script), str(self.wt), str(wt2)],
+                           cwd=self.main, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("!!!!!!", r.stdout + r.stderr)
+        self.assertFalse(self.wt.exists())
+        self.assertFalse(wt2.exists())
+        self.assertEqual(len(list(self.art.iterdir())), 5)
+
+    def test_malformed_art_dirs_refuse(self):
+        for text in ("BAKED_ART_DIRS = (\n", "X = 1\n", "BAKED_ART_DIRS = ()\n",
+                     'BAKED_ART_DIRS = ("../x",)\n', 'BAKED_ART_DIRS = ("C:/x",)\n',
+                     'BAKED_ART_DIRS = ("/x",)\n', "BAKED_ART_DIRS = (1,)\n",
+                     "BAKED_ART_DIRS = foo()\n"):
+            with self.subTest(text=text):
+                self.set_base_deploy(text)
+                rc, out, err = self.run_capture(self.wt)
+                self.assertEqual(rc, wr.EXIT_REFUSED, out + err)
+                self.assertTrue(self.wt.exists())
+                self.assertEqual(len(list(self.art.iterdir())), 5)
+
+    def test_missing_deploy_file_at_base_refuses(self):
+        sh("git", "rm", "-q", "tools/deploy.py", cwd=self.main)
+        sh("git", "commit", "-m", "rm", cwd=self.main)
+        sh("git", "push", "origin", "gamma", cwd=self.main)
+        sh("git", "fetch", "origin", cwd=self.main)
+        rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_REFUSED)
+        self.assertTrue(self.wt.exists())
+
+    def test_missing_baked_dir_refuses(self):
+        shutil.rmtree(self.art)
+        rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_REFUSED, out + err)
+        self.assertIn("missing", out)
+        self.assertTrue(self.wt.exists())
+
+    def _failing_after(self):
+        real = wr.snapshot
+        calls = []
+
+        def snap(*a, **k):
+            calls.append(1)
+            if len(calls) > 1:
+                raise RuntimeError("snap broke")
+            return real(*a, **k)
+        return mock.patch.object(wr, "snapshot", snap)
+
+    def test_after_snapshot_failure_is_not_reported_as_loss(self):
+        with self._failing_after():
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_LOSS)
+        self.assertIn("CANNOT VERIFY MAIN CHECKOUT AFTER REMOVAL", err)
+        self.assertIn("snap broke", err)
+        self.assertNotIn("FILE LOSS", err + out)
+
+    def test_after_snapshot_failure_with_removal_error(self):
+        def bad(path, cwd):
+            raise RuntimeError("sharing violation")
+        with self._failing_after(), self._patched(bad):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_LOSS)
+        self.assertIn("CANNOT VERIFY", err)
+        self.assertIn("sharing violation", err)
+        self.assertIn("partially removed", err)
+        self.assertNotIn("FILE LOSS", err + out)
+
+    def test_loss_banner_with_removal_error_mentions_partial(self):
+        def bad(path, cwd):
+            (self.art / "1.png").unlink()
+            raise RuntimeError("boom")
+        with self._patched(bad):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_LOSS)
+        self.assertIn("FILE LOSS IN MAIN CHECKOUT", err)
+        self.assertNotIn("CANNOT VERIFY", err)
+        self.assertIn("partially removed", err)
+
+    def test_removal_error_only_says_partial(self):
+        def bad(path, cwd):
+            raise RuntimeError("sharing violation")
+        with self._patched(bad):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_REFUSED)
+        self.assertIn("partially removed", out)
+
+    def test_cwd_inside_target_refused(self):
+        (self.wt / "sub").mkdir()
+        for cwd in (self.wt, self.wt / "sub"):
+            for flags in ((), ("--dry-run",)):
+                with self.subTest(cwd=cwd.name, flags=flags):
+                    os.chdir(cwd)
+                    rc, out, err = self.run_capture(self.wt, "--force-dirty", *flags)
+                    self.assertEqual(rc, wr.EXIT_REFUSED, out + err)
+                    self.assertIn("current directory", out)
+                    self.assertTrue((self.wt / "a.txt").exists())
+        os.chdir(self.main)
+
+    def test_cwd_in_other_worktree_with_shared_prefix_is_not_refused(self):
+        other = self.tmp / "wt-other"
+        sh("git", "worktree", "add", "-b", "topic3", str(other), "origin/gamma", cwd=self.main)
+        os.chdir(other)
+        rc, out, err = self.run_capture(self.wt, "--dry-run")
+        self.assertEqual(rc, 0, out + err)
+        os.chdir(self.main)
 
 
 if __name__ == "__main__":
