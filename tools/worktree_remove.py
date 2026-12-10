@@ -94,8 +94,8 @@ def unlink(path: str) -> None:
 
 def _safe_rel_name(name) -> bool:
     """A single top-level folder name: no separators, drive, '.' or '..'."""
-    if not isinstance(name, str) or not name.strip() or name in (".", ".."):
-        return False
+    if not isinstance(name, str) or not name.strip() or name != name.strip() or not name.strip("."):
+        return False  # Windows trims trailing spaces and dots, so ". " or ".. " would mean the checkout
     return not any(c in name for c in "/\\:")
 
 
@@ -148,7 +148,10 @@ def protected_conflict(p: Path, main: Path, roots: tuple[str, ...]) -> str | Non
     Refuses a target inside, equal to or containing a root; targets under the
     EXCLUDED worktree folders are the normal place for worktrees and are fine."""
     names = dict.fromkeys((*roots, "encounter_art", "local_data"))
-    excluded = [main / x for x in EXCLUDED]
+    # An excluded folder only counts if it really resolves inside local_data: a junction
+    # planted at local_data/worktrees pointing into art must not exempt anything.
+    ld = (main / "local_data").resolve()
+    excluded = [x for x in ((main / e).resolve() for e in EXCLUDED) if inside(x, ld) and x != ld]
     for name in names:
         r = main / name
         if inside(r, p):
