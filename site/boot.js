@@ -1103,9 +1103,10 @@
     ]);
   }
 
-  // A profile's band and tab row take their final places before any data arrives, and the Overview's
-  // frames hold their loaded heights (body.profile-loading, dashboard.css), so nothing below them
-  // jumps when the data lands. updateAll() drops the class once the Overview is drawn.
+  // A profile's band takes its final place before any data arrives, the tab row joins the bar once the
+  // partners are known, and the Overview's sections stay undrawn until the data is in (html.profile-loading,
+  // dashboard.css), so nothing that is on screen moves when the data lands. updateAll() drops the class
+  // once the Overview is drawn.
   function reserveProfileLayout() {
     const head = document.getElementById("player-head");
     if (!head) return;
@@ -1116,12 +1117,14 @@
     if (root.contains("profile-elsewhere")) document.getElementById("page-overview").style.display = "none";
     head.classList.add("band-profile");
     head.hidden = false;
-    joinPageTabs();
+    // The upload summary and total tiles belong in the band from the first paint: moved in later they would
+    // leave the gap they held in the page, and everything below would jump up.
+    joinBandTotals(head);
   }
 
   // The profile has nothing to show after all: the band and tab row go back, the frames stop holding space.
   function releaseProfileLayout() {
-    document.documentElement.classList.remove("profile-loading", "profile-elsewhere");
+    document.documentElement.classList.remove("profile-loading", "profile-elsewhere", "tabs-joined");
     const head = document.getElementById("player-head");
     if (head && head.classList.contains("band-profile")) {
       head.hidden = true;
@@ -1165,7 +1168,6 @@
     document.getElementById("player-meta").textContent = bits.join(" · ");
     head.classList.add("band-profile");
     head.hidden = false;
-    joinPageTabs();
     joinBandTotals(head);
   }
 
@@ -1186,6 +1188,7 @@
     if (!nav || !tabs || nav.contains(tabs)) return;
     nav.querySelector(".site-browse").after(tabs);
     nav.classList.add("has-tabs");
+    document.documentElement.classList.add("tabs-joined");
     if (typeof syncFilterBarOffset === "function") syncFilterBarOffset();
     if (typeof syncPageTabsCue === "function") syncPageTabsCue();
   }
@@ -1310,6 +1313,16 @@
     const slug = match[1].toLowerCase();
     if (match[1] !== slug) history.replaceState(null, "", `/u/${slug}` + location.search + location.hash);
     reserveProfileLayout();
+    // Whether the profile has linked multiplayer runs decides if the Partners tab is in the bar, so the tabs
+    // join it once that is known (the bar is already laid out for them, site/players.css), and no tab
+    // arrives late and pushes the others sideways.
+    const coopPromise = loadCoopLinks(slug);
+    coopPromise.then(links => {
+      if (!document.documentElement.classList.contains("profile-loading")) return;
+      const tab = document.getElementById("tab-partners");
+      if (tab && Object.values(links).some(link => link && Array.isArray(link.with) && link.with.length)) tab.style.display = "";
+      joinPageTabs();
+    });
 
     let catalogResp, userResp;
     try {
@@ -1356,7 +1369,7 @@
     let runs, links, index;
     try {
       const [history, partners, players, benchmark] = await Promise.all([
-        loadRuns(slug, userDoc), loadCoopLinks(slug), profileIndex, loadFightBenchmark(),
+        loadRuns(slug, userDoc), coopPromise, profileIndex, loadFightBenchmark(),
       ]);
       [runs, links, index] = [history, partners, players];
       if (benchmark) catalog.fightDemand = benchmark;
