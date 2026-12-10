@@ -70,6 +70,9 @@ JUNK = _junk_ids()
 TURN_SCOPED = {"hit", "recv", "blk", "eps", "play1", "draw1", "pow", "orb", "evoke", "star",
                "atk", "potion", "blkc", "pile"}
 
+# Events kept on each turn for the card-flow tables (see run_db.py's telemetry section).
+FLOW_KINDS = {"pile", "draw1", "play1", "eps", "disc", "exh", "gen", "atk", "hit", "blk", "side1"}
+
 # Openers. A repeat of one of these within a turn means a new turn began -- which
 # is also how an extra turn shows up, since it reuses the turn number.
 OPENERS = {"draw0", "erese", "turn0", "side0"}
@@ -88,6 +91,9 @@ def _new_turn(number, reason):
         "enemy_powers": [], "vuln": 0, "weak": 0, "vuln_dmg": 0,
         "intent": 0, "expected": 0, "alive": 0, "enemy_lost": 0,
         "self_taken": 0, "self_blocked": 0, "enemy_side": False,
+        # The card-flow events that landed in this turn, as logged (references, not copies): run_db's
+        # tel_draws / tel_plays walk them in order.
+        "flow": [],
     }
 
 
@@ -599,6 +605,8 @@ def derive(log, moves=None):
             else:
                 continue
         turn["events"] += 1
+        if kind in FLOW_KINDS:
+            turn["flow"].append(e)
 
         if kind == "hit" and turn["enemy_side"]:
             for enemy in aiming:
