@@ -24,7 +24,7 @@ for the files that are not in FILE_PAGES:
 Any other file that looks like site UI (a stylesheet, a page, a js/ or site/ script) and is in none of the
 lists is a gap: it runs everything and prints "unmapped: <file> (add it to tools/ui_checks.py)". A test
 (infra/tests/test_deploy.py) fails while any tracked such file is in no list. A changed js/ or site/ script
-also runs the bundle smoke check (tools/check_bundle_smoke.py: every page, no script error), a 15 second
+also runs the bundle smoke check (tools/check_bundle_smoke.py: every page, no script error), a 20 second
 safety net under the narrower checks. A check script's own change runs that check whole.
 
 The unit of work is a job: a check plus the pages and window sizes it is told to do. A check that can take
@@ -137,7 +137,7 @@ CHECKS = (
           own_files=("tools/partners_pages.py",), usual_s=15),
     Check("table_clip", "check_table_clip.py", pages=("partners",), group="partners",
           own_files=("tools/partners_pages.py",), usual_s=10),
-    Check("bundle_smoke", "check_bundle_smoke.py", pages=PAGES, usual_s=12),
+    Check("bundle_smoke", "check_bundle_smoke.py", pages=PAGES, usual_s=19),
 )
 # The full Overview-to-runs layout-shift run; only the nightly sweep (--all --full-cls) takes it.
 CLS_FULL = Check("cls_full", "check_cls.py", usual_s=400)
