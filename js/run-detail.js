@@ -4626,8 +4626,9 @@ function runReadingHtml(run, { short = false } = {}) {
 // Mid, Hype) and a run 4, OP the fourth. Lit rungs take the rating's colour; no tone is
 // an act with too few fights to rate.
 const KEEP_BAR_LEVEL = { behind: 1, meeting: 2, ahead: 3, op: 4 };
-function keepBarsHtml(tone, rungs, label, attrs = ` title="${label}"`) {
-  const lit = KEEP_BAR_LEVEL[tone] || 0;
+// `litOverride` lights that many rungs instead of the tone's own count (the suggestion's confidence).
+function keepBarsHtml(tone, rungs, label, attrs = ` title="${label}"`, litOverride) {
+  const lit = litOverride ?? (KEEP_BAR_LEVEL[tone] || 0);
   const bars = Array.from({ length: rungs }, (_, i) =>
     `<i style="--rung:${(i + 1) / rungs}"${i < lit ? ` class="lit"` : ""}></i>`).join("");
   return `<span class="keep-bars ${tone || "unrated"}" role="img" aria-label="${label}"${attrs}>${bars}</span>`;
