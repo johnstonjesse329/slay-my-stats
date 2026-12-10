@@ -24,7 +24,7 @@ const ascLabel = asc => asc === DREAD_ASC ? "Dread" : `A${asc}`;
 // or caption shows. Both read an empty bucket as "no data" (null, "—"), never 0%.
 const winPctNum = (wins, runs) => runs ? +(wins / runs * 100).toFixed(1) : null;
 const fmtWinPct = (wins, runs) => runs ? `${Math.round(wins / runs * 100)}%` : "—";
-const fmtRecord = (wins, losses) => `${wins}W / ${losses}L`;
+const fmtRecord = (wins, losses) => `${fmtInt(wins)}W / ${fmtInt(losses)}L`;
 
 // The ascension as a label's html: "A7", or Dread's own icon and name. Takes a runAsc(), never
 // run.asc, so a Dread run never reads as A10. `cls` is the icon's class, since each place sizes it.
