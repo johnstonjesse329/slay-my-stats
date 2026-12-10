@@ -154,15 +154,22 @@ document.addEventListener("error", e => {
   if (e.target && e.target.classList && e.target.classList.contains("cardface")) e.target.classList.add("is-missing");
 }, true);
 
+// size: one of the four card-face sizes, "s" "m" "l" "xl" (--card-s|m|l|xl in
+// dashboard.css; AGENTS.md "Styling"). The width comes from the .cardface-<size>
+// class, never inline. Only the reading views (the hover card pop-up, the phone
+// lightbox, the older tooltip) pass a CSS width instead, listed in
+// tools/check_styles.py READING_VIEWS, which fails on any other caller.
 // opts.thumb: icon-size, use the thumbnail ("lg": the larger one). opts.deferred:
 // tooltip art, see imgSrcAttr().
-function renderCardFace(id, upgrade = 0, width = 200, opts = {}) {
+function renderCardFace(id, upgrade = 0, size = "l", opts = {}) {
   let src = DATA.cardFinal && DATA.cardFinal[cardFaceKey(id, upgrade, opts.props)];
   if (!src) return "";
   if (opts.thumb) src = thumbSrc(src, opts.thumb === "lg" ? "lg" : undefined);
-  const w = typeof width === "number" ? `${width}px` : width;
+  const sized = size === "s" || size === "m" || size === "l" || size === "xl";
   const name = (cardInfo(id) || {}).title || fmtCardLabel(id);
-  return `<img loading="lazy" class="cardface" style="width:${w}" ${imgSrcAttr(src, opts.deferred)} alt="${name}">`;
+  const cls = sized ? `cardface cardface-${size}` : "cardface";
+  const style = sized ? "" : ` style="width:${typeof size === "number" ? `${size}px` : size}"`;
+  return `<img loading="lazy" class="${cls}"${style} ${imgSrcAttr(src, opts.deferred)} alt="${name}">`;
 }
 
 // =========================================================================

@@ -475,8 +475,6 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 560px) {
   :is(#op-runs, .showcase-op) .opb-top { flex-direction: column; align-items: stretch; }
   :is(#op-runs, .showcase-op) .opb-relics { max-width: none; justify-content: flex-start; }
-  /* Six faces in a phone-wide row would be too small to tap: three a row, as the run page's deck. */
-  :is(#op-runs, .showcase-op) .opb-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 }
 /* The search, filters and sort follow the scroll on Players and OP runs, as the filter bar does on
    a profile. On a phone the row wraps to three lines, so there it scrolls away with the page. */

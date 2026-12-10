@@ -180,7 +180,7 @@ function whatIfCardName(id) { return cardInfo(id)?.title || fmtCardLabel(id); }
 
 function whatIfFaceHtml(id, opts = {}) {
   const name = whatIfCardName(id);
-  const face = renderCardFace(id, opts.upgrade || 0, "var(--whatif-card-w)");
+  const face = renderCardFace(id, opts.upgrade || 0, "m");
   const price = opts.price == null ? "" :
     `<div class="deck-shop-price${opts.over ? " deck-shop-price-over" : ""}"${opts.why ? ` title="${escapeHtml(opts.why)}"` : ""}>${opts.price}</div>`;
   return `<div class="whatif-face${opts.chosen ? " whatif-face-chosen" : ""}${opts.planned ? " whatif-face-plan" : ""}${opts.dim ? " whatif-face-dim" : ""}" ${cardPopAttrs(id, opts.upgrade || 0)}>`
