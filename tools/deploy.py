@@ -78,21 +78,19 @@ diff and a y/N, when that file changes:
 
     infra\\.venv\\Scripts\\python.exe tools/deploy.py --edge-alarms
 
-A gamma deploy that changes a pop-up file (POPUP_FILES: the stylesheet and the scripts that place
-tooltips, the floor box and the other floating boxes) hovers the build's pop-ups in a local browser
-before uploading (tools/check_popups.py, two window sizes, about a minute) and stops on one that is
-cut off, scrolls with room to spare or covers what it describes. `DEPLOY_SKIP_POPUPS=1` skips it.
-
-A gamma deploy that changes a Partners file (PARTNERS_FILES) runs the Partners checks the same way, about
-20 s: tools/check_partners_sections.py (every panel on a 2-, 3- and 4-player team page, every control does
-something) and tools/check_table_clip.py (no clipped table cell, no sideways page scroll, phone and desktop).
-`DEPLOY_SKIP_PARTNERS=1` skips them.
-
-A gamma deploy that changes a layout file (OVERFLOW_FILES: stylesheets, pages and page scripts) also
-runs the UI_GUARDS browser checks on the build (overflow, keyboard, phone polish, image/load shifts,
-charts, mode fallback, thousands separators, Overview stillness; about seven minutes) and stops on any
-failure. `DEPLOY_SKIP_OVERFLOW=1` skips them.
-
+A gamma deploy runs the browser checks (tools/ui_checks.py) its changes can reach, on the build, before
+uploading. tools/ui_checks.py holds one table: each check (pop-ups, overflow, keyboard, phone polish, image
+and load shifts, charts, mode fallback, thousands separators, Overview stillness, the Partners pages, a
+script smoke check), the files it covers, its weight and its argv. The files changed since gamma's last
+pass pick the checks: a shared file (the stylesheets, the build, the scripts every page loads) runs all of
+them, a covered file runs the checks that list it, a file no list names (or an unknown diff) runs all of
+them and says "unmapped: <file>", and a changed js/ or site/ script also runs the ~15 s smoke check. The
+chosen checks run side by side under a slot cap (the pop-up check takes three slots), each with a timeout
+that kills its processes (counted as could not run); all finish, then their output prints in table order and
+any failure stops the deploy. The printout names the checks selected, the file that picked each, and the
+ones skipped. The same selection runs by hand: `python tools/ui_checks.py --changed origin/gamma`, or
+`--all` (`--full-cls` adds the 6-minute layout-shift run) for a nightly sweep. `DEPLOY_SKIP_POPUPS=1`,
+`DEPLOY_SKIP_PARTNERS=1` and `DEPLOY_SKIP_OVERFLOW=1` skip the pop-up, Partners and all other checks.
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
@@ -123,6 +121,9 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # tools/: ui_checks lives next to this file
+import ui_checks  # noqa: E402
 
 _HERE = Path(__file__).resolve().parent.parent
 # SRC is where the code being deployed is built from; LOCAL holds the ignored inputs every build
@@ -1029,176 +1030,59 @@ def require_gamma_ok(commit: str | None) -> None:
                           "For a hotfix, DEPLOY_SKIP_GAMMA=1.")
 
 
-# The files that place or size a pop-up. A gamma deploy that changes one runs tools/check_popups.py on
-# the build before uploading it; any other deploy skips the check.
-POPUP_FILES = ("dashboard.css", "js/popup-place.js", "js/tooltip.js", "js/item-tips.js", "js/run-detail.js",
-               "js/events-page.js", "js/render-helpers.js", "js/page-nav.js", "tools/check_popups.py")
-# The two desktop windows the site is designed and used at; the by-hand run covers more.
-POPUP_SIZES = "1600x790,1920x1080"
+# The browser checks of a gamma deploy, which files each covers and how they run side by side are in
+# tools/ui_checks.py. POPUP_SIZES is the two desktop windows check_popups opens (the by-hand run covers more).
+POPUP_SIZES = ui_checks.POPUP_SIZES
 
 
-# The files the Partners page checks (tools/check_partners_sections.py, tools/check_table_clip.py) cover.
-PARTNERS_FILES = ("js/partners.js", "dashboard.css", "js/card-face.js", "js/page-nav.js",
-                  "tools/check_partners_sections.py", "tools/check_table_clip.py", "tools/partners_pages.py")
-
-
-# The files that lay out a page. A gamma deploy that changes one runs tools/check_overflow.py on the
-# build (sideways scroll, cut-off text, squeezed icons, script errors) at its default five sizes.
-OVERFLOW_FILES = ("*.css", "*.html", "js/*.js", "site/*.js", "tools/check_overflow.py")
-
-def popup_files_changed(commit: str | None, files: tuple[str, ...] = POPUP_FILES) -> list[str] | None:
-    """The `files` that differ between the commit gamma last passed and this one; None when that can't be told."""
+def popup_files_changed(commit: str | None, files: tuple[str, ...] = ()) -> list[str] | None:
+    """The files (all of them, or those matching the `files` pathspecs) that differ between the commit gamma
+    last passed and this one, a rename counting under both names; None when that can't be told."""
     f = _gamma_ok_file()
     ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
     if not commit or not ok:
         return None
-    diff = subprocess.run(["git", "diff", "--name-only", ok, commit, "--", *files], cwd=_HERE,
+    diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", ok, commit, "--", *files], cwd=_HERE,
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
     return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
 
 
-def check_popups(stage: str, commit: str | None, st: Step | None = None) -> None:
+def check_ui(stage: str, commit: str | None, st: Step | None = None) -> None:
     """
-    Gamma only, after the build and before the upload: when this deploy changes a pop-up file, hover the
-    built site's pop-ups in a local browser (tools/check_popups.py) and stop on one that is cut off, scrolls
-    with room to spare or covers what it describes. A check that can't run (no local profiles, no
-    Playwright, a browser that won't start) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1 skips it.
-    """
-    st = st or Step({})
-    if stage != "gamma":
-        st.skip("gamma only")
-        return
-    if os.environ.get("DEPLOY_SKIP_POPUPS") == "1":
-        print("Check: skipping the pop-up check (DEPLOY_SKIP_POPUPS=1).")
-        st.skip("DEPLOY_SKIP_POPUPS=1")
-        return
-    changed = popup_files_changed(commit)
-    if changed == []:
-        print("Check: no pop-up files changed since gamma's last pass, skipping the pop-up check.")
-        st.skip("no pop-up file changed")
-        return
-    users = LOCAL / "local_data" / "users"
-    if not (users / "_index.json.gz").exists():
-        print(f"Check: no local profiles in {users}, skipping the pop-up check.")
-        st.skip("no local profiles")
-        return
-    print("Check: pop-ups in a local browser (" + (", ".join(changed) if changed else "changed files unknown") + ")...", flush=True)
-    result = subprocess.run([sys.executable, str(SRC / "tools" / "check_popups.py"), "--sizes", POPUP_SIZES],
-                            cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace")
-    lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", "check_popups:"))]
-    print("\n".join(lines[-40:]), flush=True)
-    if result.returncode == 1:
-        raise DeployError("a pop-up is cut off, scrolls or covers what it describes (lines above). "
-                          "Fix it, or DEPLOY_SKIP_POPUPS=1 to deploy anyway.")
-    if result.returncode:
-        st.warn("could not run")
-        print("Note: the pop-up check could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
-
-
-def check_partners(stage: str, commit: str | None, st: Step | None = None) -> None:
-    """
-    Gamma only, after the build and gated like check_popups: when this deploy changes a Partners file, open a
-    2-, 3- and 4-player team page of the build in a local browser. Stops on a missing panel, a control that
-    changes nothing, a clipped table cell or a page that scrolls sideways. A check that can't run is noted and
-    doesn't stop the deploy. DEPLOY_SKIP_PARTNERS=1 skips it.
+    Gamma only, after the build and before the upload: run the browser checks (tools/ui_checks.py) the files
+    changed since gamma's last pass can reach, side by side, on the built site, and stop on any failure
+    (a cut-off pop-up, sideways scroll, a page that jumps, a bare 4-digit count, a script error ...). A file
+    no list names runs every check, and says so. A check that can't run (no local profiles, no Playwright, a
+    browser that won't start, a timeout) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1,
+    DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
     """
     st = st or Step({})
     if stage != "gamma":
         st.skip("gamma only")
         return
-    if os.environ.get("DEPLOY_SKIP_PARTNERS") == "1":
-        print("Check: skipping the Partners checks (DEPLOY_SKIP_PARTNERS=1).")
-        st.skip("DEPLOY_SKIP_PARTNERS=1")
-        return
-    changed = popup_files_changed(commit, PARTNERS_FILES)
-    if changed == []:
-        print("Check: no Partners files changed since gamma's last pass, skipping the Partners checks.")
-        st.skip("no Partners file changed")
-        return
-    users = LOCAL / "local_data" / "users"
-    if not (users / "_index.json.gz").exists():
-        print(f"Check: no local profiles in {users}, skipping the Partners checks.")
-        st.skip("no local profiles")
-        return
-    print("Check: Partners pages in a local browser (" + (", ".join(changed) if changed else "changed files unknown") + ")...", flush=True)
-    failed = False
-    for script in ("check_partners_sections.py", "check_table_clip.py"):
-        result = subprocess.run([sys.executable, str(SRC / "tools" / script)],
-                                cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace")
-        lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", "check_"))]
-        print(chr(10).join(lines[-40:]), flush=True)
-        if result.returncode == 1:
-            failed = True
-        elif result.returncode:
-            st.warn("could not run")
-            print(f"Note: {script} could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
-    if failed:
-        raise DeployError("a Partners page lacks a panel, has a control that does nothing, or clips a table (lines above). "
-                          "Fix it, or DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
-
-
-# The browser checks a gamma deploy runs on the build when a layout file changes (each starts its own local
-# preview; exit 1 = a failure, 2 = could not run). check_cls runs only its Overview stillness pass here (the full
-# run takes ~6 minutes); run it in full by hand after load-path changes.
-UI_GUARDS = (
-    ("check_overflow.py",),       # sideways scroll, cut-off text, squeezed icons, script errors (5 sizes)
-    ("check_keyboard.py",),       # tab state, run list keyboard, Esc
-    ("check_polish.py",),         # phone input size, pressed state, touch targets
-    ("check_layout_shift.py",),   # card slots, Dread mark, hero font keep their size while art loads
-    ("check_charts.py",),         # chart names, heights, patch labels, phone act picker
-    ("check_daily_only.py",),     # a profile without Standard/Dread runs opens on its own modes
-    ("check_numbers.py",),        # no count of 1000+ without a thousands separator
-    ("check_cls.py", "--still"),  # the Overview does not jump while it loads
-)
-
-
-def check_overflow(stage: str, commit: str | None, st: Step | None = None) -> None:
-    """
-    Gamma only, after the build and before the upload: when this deploy changes a layout file, run the
-    UI_GUARDS browser checks on the built site and stop on any failure (sideways scroll, cut-off text, a page
-    that jumps, a bare 4-digit count, a broken keyboard path ...). A check that can't run is noted and doesn't
-    stop the deploy. DEPLOY_SKIP_OVERFLOW=1 skips them all.
-    """
-    st = st or Step({})
-    if stage != "gamma":
-        st.skip("gamma only")
-        return
-    if os.environ.get("DEPLOY_SKIP_OVERFLOW") == "1":
-        print("Check: skipping the UI checks (DEPLOY_SKIP_OVERFLOW=1).")
-        st.skip("DEPLOY_SKIP_OVERFLOW=1")
-        return
-    changed = popup_files_changed(commit, OVERFLOW_FILES)
-    if changed == []:
-        print("Check: no layout files changed since gamma's last pass, skipping the UI checks.")
-        st.skip("no layout file changed")
+    skipped_groups = tuple(g for g, var in ui_checks.SKIP_VARS.items() if os.environ.get(f"DEPLOY_SKIP_{var}") == "1")
+    for g in skipped_groups:
+        print(f"Check: skipping the {g} checks (DEPLOY_SKIP_{ui_checks.SKIP_VARS[g]}=1).")
+    sel = ui_checks.select(popup_files_changed(commit))
+    todo = [c for c in sel.checks() if c.group not in skipped_groups]
+    print("Check: " + ui_checks.describe(sel, skipped_groups=skipped_groups).replace("\n", "\nCheck: "), flush=True)
+    if not todo:
+        st.skip("nothing to run: " + (", ".join(skipped_groups) + " skipped" if skipped_groups else "no covered file changed"))
         return
     users = LOCAL / "local_data" / "users"
     if not (users / "_index.json.gz").exists():
         print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
         return
-    print("Check: UI checks in a local browser (" + (", ".join(changed[:8]) + (" ..." if len(changed) > 8 else "")
-          if changed else "changed files unknown") + ")...", flush=True)
-    failed, unrun = [], []
-    for guard in UI_GUARDS:
-        name = guard[0].removesuffix(".py")
-        result = subprocess.run([sys.executable, str(SRC / "tools" / guard[0]), *guard[1:]],
-                                cwd=SRC, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace")
-        lines = [line for line in result.stdout.splitlines() if line.startswith(("FAIL", name + ":"))]
-        print(chr(10).join(lines[-20:]) or f"{name}: exit {result.returncode}", flush=True)
-        if result.returncode == 1:
-            failed.append(name)
-        elif result.returncode:
-            unrun.append(name)
-            print(f"Note: {name} could not run: " + (result.stderr.strip().splitlines() or ["no reason given"])[-1][:300])
+    print(f"Check: running {len(todo)} UI check(s) in a local browser, {ui_checks.DEFAULT_CAP} slots...", flush=True)
+    results = ui_checks.run_checks(todo, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, cwd=SRC, python=sys.executable)
+    failed, unrun = ui_checks.report(results)
     if unrun:
         st.warn("could not run: " + ", ".join(unrun))
+        print("Note: could not run (no verdict): " + ", ".join(unrun))
     if failed:
         raise DeployError(f"UI check failed: {', '.join(failed)} (lines above). "
-                          "Fix it, or DEPLOY_SKIP_OVERFLOW=1 to deploy anyway.")
+                          "Fix it, or DEPLOY_SKIP_OVERFLOW=1 / DEPLOY_SKIP_POPUPS=1 / DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
 
 def _feedback_ok_file() -> Path:
     return _gamma_ok_file().with_name("slay-my-stats-feedback-ok")
@@ -1263,12 +1147,8 @@ def deploy_site(stage: str, commit: str | None = None) -> None:
     print("Site: building dist/...", flush=True)
     with TIMINGS.step("site build"):
         run([sys.executable, str(SRC / "build_site.py")])
-    with TIMINGS.step("popup check") as st:
-        check_popups(stage, commit, st)
-    with TIMINGS.step("partners check") as st:
-        check_partners(stage, commit, st)
-    with TIMINGS.step("overflow check") as st:
-        check_overflow(stage, commit, st)
+    with TIMINGS.step("ui checks") as st:
+        check_ui(stage, commit, st)
     s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:

@@ -102,19 +102,28 @@ from the type scale in `dashboard.css` `:root`:
   the window is too small, stay off what it describes and not be clipped. Run it
   after touching a pop-up, its placement code or its CSS; `-v` lists passes,
   `--shots DIR` saves a picture of each failure.
-  A gamma deploy that changes one of `POPUP_FILES` in `tools/deploy.py` runs it by itself at
-  1600x790 and 1920x1080 before uploading (about a minute) and stops on a failure;
-  `DEPLOY_SKIP_POPUPS=1` skips that. A new script that places a pop-up goes in `POPUP_FILES`.
+  A gamma deploy runs it at 1600x790 and 1920x1080 before uploading (about a minute) when a file
+  in its row of `tools/ui_checks.py` changes, and stops on a failure; `DEPLOY_SKIP_POPUPS=1` skips
+  that. A new script that places a pop-up goes in the `popups` row (or `SHARED` if every page loads it).
 - Nothing may scroll the page sideways or be cut off. `python tools/check_overflow.py` (starts its
   own local preview from `dist/`, so build first) opens a profile's Overview, Runs, a solo and a
   multiplayer run, Seeds and Relics, plus Players and OP runs, at 1280x720, 1600x790 at 1.25 scale,
   1920x1080 and a 390x844 phone, with a 64-character player name and runs with an empty or missing
   character injected. It fails on a page wider than the window and on a clipped or spilling run
   banner stat, seed, name, relic tile name or site bar link; `--shots DIR` saves a picture of each
-  failure. A gamma deploy runs it by itself when a layout file changes (`OVERFLOW_FILES` in
-  `tools/deploy.py`: CSS, HTML, `js/`, `site/` scripts), together with the other `UI_GUARDS` (check_keyboard,
-  check_polish, check_layout_shift, check_charts, check_daily_only, check_numbers, `check_cls --still`), and stops
-  on a failure; `DEPLOY_SKIP_OVERFLOW=1` skips them. A new UI guard goes in `UI_GUARDS`. It also covers 1100x800. A long name wraps (`overflow-wrap: anywhere`, `min-width:
+  failure. A gamma deploy runs only the browser checks its changed files can reach: `tools/ui_checks.py`
+  is one table (each check, the files it covers, its weight), run side by side with a timeout on each
+  (check_overflow, check_keyboard, check_polish, check_layout_shift, check_charts, check_daily_only,
+  check_numbers, `check_cls --still`, check_popups, the Partners checks, and `check_bundle_smoke`, a 15 s
+  look at every page for script errors that any changed `js/` or `site/` script adds). A stylesheet, the
+  build or a script every page loads runs them all; a file no list names runs them all and prints
+  `unmapped: <file> (add it to tools/ui_checks.py)`. A new stylesheet, page, script or check goes in that
+  table (a test fails until it does). `DEPLOY_SKIP_OVERFLOW=1`, `DEPLOY_SKIP_POPUPS=1` and
+  `DEPLOY_SKIP_PARTNERS=1` skip their groups. By hand, after `python build_site.py`:
+  `python tools/ui_checks.py --changed origin/gamma` runs the same selection on what your checkout changed
+  (commits and uncommitted work; `--dry-run` only lists it), `python tools/ui_checks.py --all` runs
+  everything for a nightly sweep (`--full-cls` adds the 6-minute `check_cls`). Use `infra\.venv`'s python.
+  The overflow check also covers 1100x800. A long name wraps (`overflow-wrap: anywhere`, `min-width:
   0`) and the number or tag beside it keeps its size (`flex-shrink: 0`); ellipsis only where a tap shows
   the full text.
 - `python tools/check_run_data.py` lists local runs whose character is empty or missing (the site

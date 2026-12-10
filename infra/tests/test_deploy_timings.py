@@ -155,10 +155,10 @@ class TimingsTests(unittest.TestCase):
         self.assertEqual(self.t.rows[0]["seconds"], 8.25)
         self.assertIn("  - cdk synth", self.t.table())
 
-    def test_skipped_popup_check_says_why(self):
+    def test_skipped_ui_check_says_why(self):
         with mock.patch.object(deploy, "TIMINGS", self.t):
-            with self.t.step("popup check") as st:
-                deploy.check_popups("prod", None, st)
+            with self.t.step("ui checks") as st:
+                deploy.check_ui("prod", None, st)
         self.assertEqual((self.t.rows[0]["status"], self.t.rows[0]["note"]), ("skipped", "gamma only"))
 
 
