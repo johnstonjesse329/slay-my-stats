@@ -8,7 +8,8 @@ work. Remove worktrees ONLY with `python tools/worktree_remove.py <worktree>`,
 never with `git worktree remove` or `rm -r` directly: it finds every junction
 and symlink at any depth, unlinks them without touching their targets, and
 checks the main checkout's art folders before and after (exit 3 on any loss).
-Use `--dry-run` first. A hand-listed link check once missed junctions and a
+Use `--dry-run` first. Run it from outside the worktree being removed (it
+refuses otherwise). A hand-listed link check once missed junctions and a
 plain removal emptied the main checkout's art folders.
 
 # The C: drive is not scratch space

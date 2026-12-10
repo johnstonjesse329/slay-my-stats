@@ -76,6 +76,23 @@ class WorktreeRemoveTests(unittest.TestCase):
     def test_main_refused(self):
         self.assertEqual(self.run_rm(self.main), wr.EXIT_REFUSED)
 
+    def test_script_inside_target_refused(self):
+        own = str(self.wt / "tools" / "worktree_remove.py")
+        with mock.patch.object(wr, "__file__", own):
+            self.assertEqual(self.run_rm(self.wt), wr.EXIT_REFUSED)
+        self.assertTrue(self.wt.exists())
+
+    def test_cwd_inside_target_refused(self):
+        (self.wt / "sub").mkdir()
+        os.chdir(self.wt / "sub")
+        self.assertEqual(self.run_rm(self.wt), wr.EXIT_REFUSED)
+        os.chdir(self.main)
+        self.assertTrue(self.wt.exists())
+
+    def test_sibling_with_shared_prefix_not_inside(self):
+        self.assertFalse(wr.inside(str(self.wt) + "-other", self.wt))
+        self.assertTrue(wr.inside(self.wt / "tools" / "x.py", self.wt))
+
     def test_guard_catches_drop(self):
         def bad(path, cwd):
             (self.art / "0.png").unlink()
