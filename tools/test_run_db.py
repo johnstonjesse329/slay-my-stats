@@ -479,6 +479,44 @@ def make_telemetry(path, keys):
     con.close()
 
 
+def ev(q, kind, **a):
+    return {"q": q, "k": kind, "a": a}
+
+
+class CardFlow(unittest.TestCase):
+    """tel_draws / tel_plays rules, on hand-made turns (the rules are in run_db_tel's docstring)."""
+
+    def test_fates_and_play_columns(self):
+        import run_db_tel
+        turn1 = {"flow": [
+            ev(1, "pile", card="A", **{"from": "Draw", "to": "Hand"}), ev(2, "draw1", card="A", hand=True),
+            ev(3, "pile", card="B", **{"from": "Draw", "to": "Hand"}), ev(4, "draw1", card="B", hand=True),
+            ev(5, "pile", card="C", **{"from": "Draw", "to": "Hand"}), ev(6, "draw1", card="C", hand=True),
+            ev(7, "eps", n=1, card="A"), ev(8, "pile", card="A", **{"from": "Hand", "to": "Play"}),
+            ev(9, "atk", by="P", src="A", side="Enemy", done=False, hits=0),
+            ev(10, "hit", by="P", t="E0", total=9, blk=0, unb=9, ovk=2), ev(11, "play1", card="A", up=1, auto=False),
+            ev(12, "pile", card="A", **{"from": "Play", "to": "Discard"}),
+            ev(13, "pile", card="C", **{"from": "Hand", "to": "Exhaust"}),
+            ev(14, "pile", card="Z", **{"from": "Hand", "to": "Discard"}),  # never drawn: unmatched, no draw row
+            ev(15, "side1", side="Player", energy=0, round=1)]}
+        turn2 = {"flow": [
+            ev(20, "pile", card="D", **{"from": "None", "to": "Hand"}),
+            ev(21, "blk", c="P", n=5, action=7), ev(22, "pile", card="B", **{"from": "Hand", "to": "Play"}),
+            ev(23, "play1", card="B", up=0, auto=True, action=7, energySpent=0)]}
+        draws, plays = run_db_tel.card_flow("k", 0, [turn1, turn2])
+        by = {d[4]: d for d in draws}
+        # (run_key, fight, turn, order, card, opening, generated, fate, played, played_in_fight)
+        self.assertEqual(by["A"][5:], (True, False, "played_same_turn", True, True))
+        self.assertEqual(by["B"][7:], ("played_later_turn", False, True))  # kept in hand over the turn
+        self.assertEqual(by["C"][7], "exhausted")
+        self.assertEqual((by["D"][5], by["D"][6], by["D"][7]), (False, True, "fight_ended"))
+        self.assertEqual(len(draws), 4)
+        # (run_key, fight, turn, order, card, upgrade, energy_paid, source, auto, dmg, block, ovk, dmg_blocked, attrib)
+        a, b = plays
+        self.assertEqual(a[2:], (1, 1, "A", 1, None, "drawn", False, 9, 0, 2, 0, "window"))
+        self.assertEqual(b[2:], (2, 1, "B", 0, 0, "carried", True, 0, 5, 0, 0, "action_id"))
+
+
 class Incremental(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
@@ -560,6 +598,7 @@ class Incremental(unittest.TestCase):
         con.execute("CREATE TABLE card_jobs_hold AS SELECT 1 AS x")
         con.execute("INSERT INTO card_jobs VALUES ('CARD.A', 'damage', 'damage', NULL, NULL)")
         con.close()
+        touch_later(self.tmp / "cards.json")  # an input changed, so the reference tables rebuild (and card_jobs empties)
         before = dump(db)
         with self.assertRaises(RuntimeError) as cm:
             run_db.build(args_for(self.tmp, db))
@@ -620,6 +659,9 @@ class Incremental(unittest.TestCase):
         import duckdb
         con = duckdb.connect(str(db), read_only=True)
         self.assertEqual(con.execute("SELECT hp_start, hp_end, hp_lost FROM tel_fights LIMIT 1").fetchone(), (80, 71, 9))
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_draws").fetchone()[0], 4)  # two cards drawn in each log
+        self.assertEqual(con.execute("SELECT count(*) FROM tel_plays").fetchone()[0], 2)
+        self.assertEqual(json.loads(meta_of(db)["telemetry_matches"]), {"ts_unique": 1, "unmatched": 1})
         self.assertEqual(con.execute("SELECT count(*) FROM tel_runs WHERE matched").fetchone()[0], 1)
         self.assertEqual(con.execute("SELECT count(*) FROM runs WHERE tel_run_key IS NOT NULL").fetchone()[0], 1)
         con.close()

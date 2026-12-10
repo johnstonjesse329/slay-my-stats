@@ -29,16 +29,17 @@ keeps the rest; if the file is missing the tel_* tables of the previous build st
 Telemetry logs: the mod's raw event logs (prod's telemetry/ prefix) are synced with
 `aws s3 sync s3://slay-my-stats-data/telemetry/ local_data/telemetry/` (AWS_PROFILE=sms-claude; only changed
 files copy) and read from local_data/telemetry/<steam id>/<start ts>.json.gz (--telemetry-logs). Each log goes
-through tools/power_curve/derive_telemetry.py into tel_runs, tel_fights and tel_turns; new or changed logs
-only (`tel_files` keeps size and mtime). A raw-log row has NULL where derive cannot say what the old builder
-said: tel_runs p_* / clean_turns, tel_fights floor / act / room_type / enemy_count / fight_kind /
-deck_size_record / aligned, tel_turns hand_end / drawn / opening_draws / dmg_attributed / dmg_unattributed /
-block_attributed / block_unattributed. matched means exactly one solo run starts at the log's time
-('ts_unique'); others are 'unmatched'. tel_plays, tel_draws and tel_deck_at_fight are NOT built from raw
-logs: their attribution and fate rules were in the old builder, which is not in git, so those tables hold
-only the runs of the earlier telemetry file (the snapshot), and meta says so. A log whose run is in the
-snapshot is left to the snapshot. Checked against the snapshot on its 748 runs: fights and turns agree on
-95-99 % of rows column by column (the old builder predates derive's restart handling).
+through tools/power_curve/derive_telemetry.py into tel_runs, tel_fights, tel_turns, tel_plays, tel_draws and
+tel_deck_at_fight; new or changed logs only (`tel_files` keeps size and mtime). fight_idx is the fight's position
+in the log. Card flow rules (hand model, draw fates, play source, damage/block attribution) are in run_db_tel.py.
+Match to runs: by the player's Steam id (ids/) at the log's start time ('steam_id'), else exactly one solo run
+at that time ('ts_unique'); otherwise 'ambiguous', 'mp_unmatched' (only a multiplayer run then) or 'unmatched'.
+No log is dropped; the counts are in meta telemetry_matches. Fights are aligned to the run's timeline
+(derive_telemetry.align_fights) for floor/act/room_type; tel_deck_at_fight is the run's deck going into that
+floor (upgrade level is the final one, NULL for a card lost later: the record keeps no level over time).
+NULL stays where a log cannot say: tel_runs p_* / clean_turns. Checked against the old snapshot on its 748 runs:
+most columns 95-100 % equal; the differences are in the build's own rules (restart handling, matching, alignment).
+`--telemetry` (an old telemetry.duckdb) is optional now and only seeds runs without a log.
 
 Guard: an incremental build runs in one transaction and, before it commits, compares with the table
 list and row counts it started from. A table gone, or any table with fewer rows (file-derived tables
@@ -751,9 +752,17 @@ def removal_price(asc, used):
     return (100 if inflated else 75) + (50 if inflated else 25) * used
 
 
-def load_shop(con, args):
+def load_shop(con, args, only=None):
     """shop_price_rules, shop_discounts, shop_card_prices, shop_items, shop_visits (see the module docstring).
     Returns a note for meta. Rarity files or shop_prices.json missing -> those parts stay empty."""
+    for t in ("shop_price_rules", "shop_discounts", "shop_card_prices", "_only"):
+        con.execute(f"DROP TABLE IF EXISTS {t}")
+    # `only`: the run_ids to (re)compute (new or changed files); None = every run. Other runs' rows stay.
+    con.execute("CREATE TEMP TABLE _only (run_id VARCHAR)")
+    if only is None:
+        con.execute("INSERT INTO _only SELECT run_id FROM runs")
+    elif only:
+        con.executemany("INSERT INTO _only VALUES (?)", [(r,) for r in only])
     con.execute("CREATE TABLE shop_price_rules (kind VARCHAR, rarity VARCHAR, base_price INTEGER, roll_low DOUBLE, "
                 "roll_high DOUBLE, note VARCHAR)")
     con.executemany("INSERT INTO shop_price_rules VALUES (?, ?, ?, ?, ?, ?)", [list(r) for r in SHOP_RULES])
@@ -788,7 +797,7 @@ def load_shop(con, args):
     con.executemany("INSERT INTO _base VALUES (?, ?, ?, ?, ?)", rows)
     con.execute("""CREATE TEMP TABLE _shop AS
         SELECT t.run_id, t.floor, t.act, t.gold AS gold_after, r.ascension, t.entry_gold, coalesce(t.gold_gained, 0) AS gg
-        FROM (SELECT *, lag(gold) OVER (PARTITION BY run_id ORDER BY idx) AS entry_gold FROM timeline) t
+        FROM (SELECT *, lag(gold) OVER (PARTITION BY run_id ORDER BY idx) AS entry_gold FROM timeline WHERE run_id IN (SELECT run_id FROM _only)) t
         JOIN runs r USING (run_id) WHERE t.type = 'shop'""")
     # What the discount relics held on entering the shop leave of a price: the cuts multiply (the game runs
     # every Hook.ModifyMerchantPrice listener in turn). A relic bought in this very shop has obtained_floor =
@@ -801,9 +810,10 @@ def load_shop(con, args):
              AND (x.lost_floor IS NULL OR x.lost_floor > s.floor)
         LEFT JOIN shop_discounts d ON d.relic = x.relic
         GROUP BY s.run_id, s.floor""")
-    con.execute("""CREATE TABLE shop_items (run_id VARCHAR, floor INTEGER, kind VARCHAR, item VARCHAR, rarity VARCHAR,
+    con.execute("""CREATE TABLE IF NOT EXISTS shop_items (run_id VARCHAR, floor INTEGER, kind VARCHAR, item VARCHAR, rarity VARCHAR,
         base_price INTEGER, discount_percent DOUBLE, est_price INTEGER, max_price INTEGER, paid_price INTEGER,
         entry_gold INTEGER, affordable BOOLEAN, bought BOOLEAN)""")
+    con.execute("DELETE FROM shop_items WHERE run_id IN (SELECT run_id FROM _only)")
     con.execute("""INSERT INTO shop_items
         WITH seen AS (
           SELECT f.run_id, f.floor, CASE split_part(f.kind, '_', 1) WHEN 'card' THEN 'card' WHEN 'relic' THEN 'relic'
@@ -824,12 +834,13 @@ def load_shop(con, args):
     # It is the exact price when one item was bought and nothing else paid for: no removal (or one removal
     # whose price the rules fix), and no gold gained on the floor.
     rem = {(r, f): n for r, f, n in con.execute(
-        "SELECT run_id, floor, count(*) FROM floor_items WHERE kind = 'card_removed' GROUP BY 1, 2").fetchall()}
+        "SELECT run_id, floor, count(*) FROM floor_items WHERE kind = 'card_removed' "
+        "AND run_id IN (SELECT run_id FROM _only) GROUP BY 1, 2").fetchall()}
     fac = {(r, f): (x, n) for r, f, x, n in con.execute("SELECT run_id, floor, factor, n_relics FROM _disc").fetchall()}
     seen = {(r, f): (rs, rb, ps, pb, cb) for r, f, rs, rb, ps, pb, cb in con.execute(
         """SELECT run_id, floor, count(*) FILTER (WHERE kind = 'relic'), count(*) FILTER (WHERE kind = 'relic' AND bought),
                   count(*) FILTER (WHERE kind = 'potion'), count(*) FILTER (WHERE kind = 'potion' AND bought),
-                  count(*) FILTER (WHERE kind = 'card' AND bought) FROM shop_items GROUP BY 1, 2""").fetchall()}
+                  count(*) FILTER (WHERE kind = 'card' AND bought) FROM shop_items WHERE run_id IN (SELECT run_id FROM _only) GROUP BY 1, 2""").fetchall()}
     visits, paid = [], []
     used = collections.Counter()
     for run_id, floor, act, after, asc, entry, gg in con.execute(
@@ -854,13 +865,15 @@ def load_shop(con, args):
         WHERE shop_items.run_id = _paid.run_id AND shop_items.floor = _paid.floor AND shop_items.bought""")
     # affordable: the exact price when known, else the top of the roll, against the gold on arriving
     con.execute("""UPDATE shop_items SET affordable = coalesce(paid_price, max_price) <= entry_gold
-        WHERE entry_gold IS NOT NULL AND coalesce(paid_price, max_price) IS NOT NULL""")
-    con.execute("""CREATE TABLE shop_visits (run_id VARCHAR, floor INTEGER, act INTEGER, entry_gold INTEGER,
+        WHERE entry_gold IS NOT NULL AND coalesce(paid_price, max_price) IS NOT NULL
+        AND run_id IN (SELECT run_id FROM _only)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS shop_visits (run_id VARCHAR, floor INTEGER, act INTEGER, entry_gold INTEGER,
         gold_after INTEGER, spent INTEGER, gold_gained INTEGER, relics_seen INTEGER, relics_bought INTEGER,
         potions_seen INTEGER, potions_bought INTEGER, cards_bought INTEGER, removed BOOLEAN, removal_price INTEGER)""")
+    con.execute("DELETE FROM shop_visits WHERE run_id IN (SELECT run_id FROM _only)")
     if visits:
         con.executemany("INSERT INTO shop_visits VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", visits)
-    for t in ("_base", "_shop", "_disc", "_paid"):
+    for t in ("_base", "_shop", "_disc", "_paid", "_only"):
         con.execute(f"DROP TABLE {t}")
     return "shop prices: " + ("; ".join(notes) if notes else f"{shop.name}, {DEFAULT_RELICS.name}, {DEFAULT_POTIONS.name}")
 
@@ -901,6 +914,7 @@ def link_telemetry(con, data):
         if len(hit) == 1:
             links[hit[0][0]] = key
             stat[method][0] += 1
+    con.execute("UPDATE runs SET tel_run_key = NULL WHERE tel_run_key IS NOT NULL")
     con.execute("CREATE TEMP TABLE _link(run_id VARCHAR, tel_run_key VARCHAR)")
     if links:
         con.executemany("INSERT INTO _link VALUES (?, ?)", list(links.items()))
@@ -1029,13 +1043,21 @@ def rate_run(run, nodes, demand, cuts, pickup=float("inf"), removed_by_floor=Non
     return KEEP_WORDS[keep_verdict(pace, guard, cuts["run"])]
 
 
-def rate_runs(con, demand_path, measured_path):
+def rate_runs(con, demand_path, measured_path, only=None):
     """Fills runs.rating from the whole database; returns a note for meta. NULL everywhere (and a warning)
     when fight_demand.json is missing: never a guessed rating."""
     cols = {r[0] for r in con.execute("DESCRIBE runs").fetchall()}
     if "rating" not in cols:
         con.execute("ALTER TABLE runs ADD COLUMN rating VARCHAR")
-    con.execute("UPDATE runs SET rating = NULL")
+    # `only`: run_ids to rate (new or changed files, when the baseline is unchanged); None = every run.
+    con.execute("DROP TABLE IF EXISTS _rate_only")
+    con.execute("CREATE TEMP TABLE _rate_only (run_id VARCHAR)")
+    if only is None:
+        con.execute("INSERT INTO _rate_only SELECT run_id FROM runs")
+    elif only:
+        con.executemany("INSERT INTO _rate_only VALUES (?)", [(r,) for r in only])
+    mine = "run_id IN (SELECT run_id FROM _rate_only)"
+    con.execute(f"UPDATE runs SET rating = NULL WHERE {mine} AND rating IS NOT NULL")
     demand_path = Path(demand_path) if demand_path and str(demand_path).lower() != "none" else None
     if not demand_path or not demand_path.exists():
         note = f"ratings skipped: {demand_path} not found"
@@ -1047,18 +1069,18 @@ def rate_runs(con, demand_path, measured_path):
     if measured_path and Path(measured_path).exists():
         side = json.load(open(measured_path, encoding="utf-8"))
     removed = collections.defaultdict(dict)
-    for rid, fl, rem in con.execute("SELECT run_id, floor, removed FROM measured_removed").fetchall():
+    for rid, fl, rem in con.execute("SELECT run_id, floor, removed FROM measured_removed WHERE " + mine).fetchall():
         removed[rid][fl] = rem
     coat = collections.defaultdict(lambda: [None, None])  # kept row's obtained, lost row's obtained
     for rid, kept, got in con.execute(
-            "SELECT run_id, kept, obtained_floor FROM relics WHERE relic = ?", [FUR_COAT_ID]).fetchall():
+            f"SELECT run_id, kept, obtained_floor FROM relics WHERE relic = ? AND {mine}", [FUR_COAT_ID]).fetchall():
         coat[rid][0 if kept else 1] = got
     runs = {rid: (ts, bool(won), bool(mp), asc or 0, mode) for rid, ts, won, mp, asc, mode in con.execute(
-        "SELECT run_id, ts, won, multiplayer, ascension, mode FROM runs").fetchall()}
+        f"SELECT run_id, ts, won, multiplayer, ascension, mode FROM runs WHERE {mine}").fetchall()}
     nodes_of = collections.defaultdict(list)
     for rid, act, floor, enc, fight, dmg, healed, turns, picked in con.execute(
             "SELECT run_id, act, floor, encounter, fight, damage_taken, healed, turns, relic_picked "
-            "FROM timeline ORDER BY run_id, idx").fetchall():
+            f"FROM timeline WHERE {mine} ORDER BY run_id, idx").fetchall():
         nodes_of[rid].append({"act": act, "floor": floor, "enc": enc, "fight": fight, "dmg": dmg, "healed": healed,
                               "turns": turns, "relic_picked": picked})
     out = []
@@ -1074,9 +1096,17 @@ def rate_runs(con, demand_path, measured_path):
         word = rate_run({"won": won, "mp": mp, "asc": asc}, nodes, demand, cuts, pickup, rem)
         if word:
             out.append((word, rid))
-    con.executemany("UPDATE runs SET rating = ? WHERE run_id = ?", out)
-    mix = collections.Counter(w for w, _ in out)
-    return f"{demand_path.name}: rated {len(out)} of {len(runs)} runs ({', '.join(f'{k} {v}' for k, v in sorted(mix.items()))})"
+    if out:
+        con.executemany("UPDATE runs SET rating = ? WHERE run_id = ?", out)
+    con.execute("DROP TABLE _rate_only")
+    return ratings_note(con, demand_path)
+
+
+def ratings_note(con, demand_path):
+    mix = dict(con.execute("SELECT rating, count(*) FROM runs WHERE rating IS NOT NULL GROUP BY 1").fetchall())
+    total = con.execute("SELECT count(*) FROM runs").fetchone()[0]
+    return (f"{Path(demand_path).name}: rated {sum(mix.values())} of {total} runs "
+            f"({', '.join(f'{k} {v}' for k, v in sorted(mix.items()))})")
 
 
 def load_file(path):
@@ -1099,9 +1129,10 @@ FILES_DDL = """CREATE TABLE files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_
     derivation VARCHAR, built_at TIMESTAMP, runs_seen INTEGER, skips VARCHAR, counts VARCHAR)"""
 DERIVED_COLUMNS = ("build_key", "rating")
 DERIVED_VIEWS = ("act3_boss_runs", "deck_jobs_at_fight", "card_last_change")
-DERIVED_TABLES = ("shop_price_rules", "shop_discounts", "shop_card_prices", "shop_items", "shop_visits", "cards", "builds", "changes", "card_jobs", "relic_jobs", "meta", "tel_card_play_rate")
+DERIVED_TABLES = ("meta",)
+INPUT_TABLES = ("cards", "builds", "changes", "card_jobs", "relic_jobs")  # rebuilt when their input files change
 # Not file-derived and not rebuilt from nothing: kept across incremental builds, topped up from the telemetry file.
-KEPT_TEL = tuple(f"tel_{t}" for t in TEL_TABLES if t != "card_play_rate")
+KEPT_TEL = tuple(f"tel_{t}" for t in TEL_TABLES if t != "card_play_rate")  # all rebuilt from logs or kept
 SHRINK_EXEMPT = ("meta", "tel_card_play_rate")  # rebuilt from other tables each build
 
 
@@ -1199,7 +1230,7 @@ def load_telemetry(con, tel, data, have):
     if not prepare_telemetry(con):
         note += "; " + TEL_ABANDONED_MISSING
         print("WARNING:", TEL_ABANDONED_MISSING, file=sys.stderr)
-    return note, link_telemetry(con, data)
+    return note, None
 
 
 # ---------------------------------------------------------------- telemetry logs
@@ -1209,7 +1240,7 @@ def load_telemetry(con, tel, data, have):
 # the site's ingest reads logs with. Raw-log rows carry what derive() gives; columns it cannot give are NULL (see
 # the module docstring), never guessed. A log whose run_key is already in tel_runs without a tel_files
 # row belongs to the earlier telemetry file (the snapshot) and is left alone, so the two sources never mix on one run.
-TEL_LOG_VERSION = 1  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt
+TEL_LOG_VERSION = 2  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt
 TEL_FILES_DDL = """CREATE TABLE tel_files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_ns BIGINT, run_key VARCHAR,
     derivation VARCHAR, built_at TIMESTAMP)"""
 
@@ -1260,33 +1291,47 @@ def tel_log_rows(path):
         problems = len(dt.check(x))
     except Exception as exc:
         return key, {"error": f"{type(exc).__name__}: {exc}"}
-    fights, turns = [], []
-    for f in x["fights"]:
+    fights, turns, draws, plays = [], [], [], []
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import run_db_tel
+    for fi, f in enumerate(x["fights"]):  # fight_idx = position in the log's fight list (the log's own counter has gaps)
         enc = f.get("enc") or ""
-        fights.append((key, f["i"], None, None, None, enc, None, enc.endswith("_ELITE"), enc.endswith("_BOSS"), None,
+        snaps = f.get("snaps") or []
+        enemies = [c for c in ((snaps[0].get("creatures") or []) if snaps else []) if not c.get("you") and c.get("c") not in dt.PETS]
+        fights.append((key, fi, None, None, None, enc, len(enemies) if snaps else None, enc.endswith("_ELITE"), enc.endswith("_BOSS"),
+                       "elite" if enc.endswith("_ELITE") else "boss" if enc.endswith("_BOSS") else "normal",
                        f["hp0"], f["hp1"], f["hp_in"], f["hp_out"], f["taken"], f["blocked"], f["dmg"], f["bgn"],
                        f["won"], bool(f.get("closed")), f["turns_n"], f["deck0"], None, None, f.get("attempt", 1),
                        bool(f.get("abandoned"))))
+        d_rows, p_rows = run_db_tel.card_flow(key, fi, f["turns"])
+        draws += d_rows
+        plays += p_rows
+        got = collections.defaultdict(lambda: [0, 0])  # turn_idx -> damage, block the plays account for
+        for pr in p_rows:
+            got[pr[2]][0] += pr[9]
+            got[pr[2]][1] += pr[10]
         for ti, t in enumerate(f["turns"]):
             n = lambda k: len(t.get(k) or [])
-            turns.append((key, f["i"], ti + 1, t["n"], t["e0"], t["e1"], t["spent"], t["gained"], t["dmg"], t["dmg_other"],
-                          t["taken"], t["blocked"], t["bgn"], n("hand_at_open"), None, None, None,
-                          n("played"), n("exhausted"), n("discarded"), n("generated"), t["intent"], t["alive"],
-                          None, None, None, None))
+            hand_end = None if t.get("hand_at_end") is None else len(t["hand_at_end"])
+            att = got[ti + 1]
+            turns.append((key, fi, ti + 1, t["n"], t["e0"], t["e1"], t["spent"], t["gained"], t["dmg"], t["dmg_other"],
+                          t["taken"], t["blocked"], t["bgn"], n("hand_at_open"), hand_end, n("hand") + n("drawn"),
+                          n("hand"), n("played"), n("exhausted"), n("discarded"), n("generated"), t["intent"], t["alive"],
+                          att[0], t["dmg"] + t["dmg_other"] - att[0], att[1], t["bgn"] - att[1]))
     run = (key, pseudonym(path.parent.name), int(path.name.split(".")[0]), x["v"], bool(x["truncated"]), None, None, None,
            None, None, None, None, None, None, None, len(x["fights"]), sum(f["turns_n"] for f in x["fights"]), problems,
            None, None, None, None, None)
-    return key, {"runs": [run], "fights": fights, "turns": turns}
+    return key, {"runs": [run], "fights": fights, "turns": turns, "draws": draws, "plays": plays}
 
 
-def load_telemetry_logs(con, folder, runs_by_ts_hint=None):
-    """Adds the raw logs under `folder` to tel_runs / tel_fights / tel_turns, incrementally (tel_files keeps size and
-    mtime like `files`). Returns a note for meta; the three tables must already exist."""
+def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
+    """Adds the raw logs under `folder` to tel_runs / fights / turns / plays / draws / deck_at_fight, incrementally
+    (tel_files keeps size and mtime like `files`). Returns (note, logs loaded, match counts)."""
     folder = Path(folder) if folder and str(folder).lower() != "none" else None
     if not folder or not folder.is_dir():
         note = f"telemetry logs skipped: {folder} not found"
         print("WARNING:", note, file=sys.stderr)
-        return note
+        return note, 0, None
     con.execute(TEL_FILES_DDL.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
     mine = {r[0]: tuple(r[1:]) for r in con.execute("SELECT path, size, mtime_ns, derivation FROM tel_files").fetchall()}
     have = {r[0] for r in con.execute("SELECT run_key FROM tel_runs").fetchall()}
@@ -1302,71 +1347,171 @@ def load_telemetry_logs(con, folder, runs_by_ts_hint=None):
         if rel in mine and mine[rel] == want[rel]:
             continue
         if key in have and key not in own:
-            snapshot += 1  # the snapshot's run: its rows stay
+            snapshot += 1  # a run the telemetry file (--telemetry) supplied: its rows stay
             continue
         todo.append(f)
         if rel in mine:
             stale.append(rel)
     gone = [r for r in mine if r not in want]  # logs removed from disk keep their rows (like tel_* always do)
-    if stale:
-        for rel in stale:
-            key = con.execute("SELECT run_key FROM tel_files WHERE path = ?", [rel]).fetchone()[0]
-            for t in KEPT_TEL:
-                con.execute(f"DELETE FROM {t} WHERE run_key = ?", [key])
-            con.execute("DELETE FROM tel_files WHERE path = ?", [rel])
+    for rel in stale:
+        key = con.execute("SELECT run_key FROM tel_files WHERE path = ?", [rel]).fetchone()[0]
+        for t in KEPT_TEL:
+            con.execute(f"DELETE FROM {t} WHERE run_key = ?", [key])
+        con.execute("DELETE FROM tel_files WHERE path = ?", [rel])
     loaded, bad, summaries = [], [], 0
-    if todo:
-        with multiprocessing.Pool() as pool:
-            for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [str(f) for f in todo], chunksize=4)):
-                if rows is None:
-                    summaries += 1
-                    continue
-                if "error" in rows:
-                    bad.append(f"{f.parent.name[:4]}../{f.name}: {rows['error']}")
-                    continue
-                loaded.append((f, key, rows))
-    cols = {t: [r[0] for r in con.execute(f"DESCRIBE {t}").fetchall()] for t in KEPT_TEL}
-    for f, key, rows in loaded:
-        for t, tab in (("runs", "tel_runs"), ("fights", "tel_fights"), ("turns", "tel_turns")):
-            names = cols[tab][:len(rows[t][0])] if rows[t] else []
-            if rows[t]:
-                if tab == "tel_fights":
-                    names = cols[tab][:24] + ["attempt", "abandoned"]
-                con.executemany(f"INSERT INTO {tab} ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", rows[t])
-        rel = f.relative_to(folder).as_posix()
-        con.execute("INSERT INTO tel_files VALUES (?, ?, ?, ?, ?, ?)",
-                    [rel, *want[rel][:2], key, str(TEL_LOG_VERSION),
-                     datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)])
-    match_log_runs(con, [k for _, k, _ in loaded])
-    note = (f"{folder}: {len(loaded)} logs loaded, {len(want) - len(todo) - snapshot} unchanged, {snapshot} in the "
-            f"snapshot, {summaries} old-format summaries skipped, {len(gone)} gone from disk (rows kept)")
+    sinks = {t: Sink(scratch, f"tel_{t}") for t in TEL_TABLES if t != "card_play_rate"}
+    try:
+        if todo:
+            with multiprocessing.Pool() as pool:
+                for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [str(f) for f in todo], chunksize=4)):
+                    if rows is None:
+                        summaries += 1
+                        continue
+                    if "error" in rows:
+                        bad.append(f"{f.parent.name[:4]}../{f.name}: {rows['error']}")
+                        continue
+                    for t, sink in sinks.items():
+                        sink.add(rows.get(t, []))
+                    loaded.append((f, key))
+    finally:
+        for sink in sinks.values():
+            sink.close()
+    if loaded:
+        for t in sinks:
+            tab = f"tel_{t}"
+            names = [r[0] for r in con.execute(f"DESCRIBE {tab}").fetchall()]
+            width = {"runs": 23, "fights": 26, "turns": 27, "plays": 14, "draws": 10, "deck_at_fight": 5}[t]
+            con.execute(f"COPY {tab} ({', '.join(names[:width])}) FROM '{(Path(scratch) / (tab + '.csv')).as_posix()}' "
+                        f"(FORMAT csv, DELIMITER ',', QUOTE '\"', ESCAPE '\"', NULL '\\N', HEADER false, AUTO_DETECT false)")
+        now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+        con.executemany("INSERT INTO tel_files VALUES (?, ?, ?, ?, ?, ?)",
+                        [[f.relative_to(folder).as_posix(), *want[f.relative_to(folder).as_posix()][:2], key,
+                          str(TEL_LOG_VERSION), now] for f, key in loaded])
+    keys = [r[0] for r in con.execute("SELECT run_key FROM tel_files").fetchall()] if rematch_all else [k for _, k in loaded]
+    counts = match_log_runs(con, keys, data, scratch) if (loaded or rematch_all) else None
+    note = (f"{folder}: {len(loaded)} logs loaded, {len(want) - len(todo) - snapshot} unchanged, {snapshot} from the "
+            f"telemetry file, {summaries} old-format summaries skipped, {len(gone)} gone from disk (rows kept)")
     if bad:
         note += f"; {len(bad)} could not be derived: " + "; ".join(bad[:5])
         print("WARNING: telemetry logs that could not be derived:", "; ".join(bad[:5]), file=sys.stderr)
-    return note
+    return note, len(loaded), counts
 
 
-def match_log_runs(con, keys):
-    """Fills match columns of the tel_runs rows just loaded from a log: the one non-multiplayer run at the log's start
-    time (what the old builder called 'ts_unique'), else unmatched. character, ascension, tier, win, solo_multi and
-    build come from that run."""
-    if not keys:
-        return
+def log_matches(con, data):
+    """{run_key: (method, run_id or None, note)} for every tel_runs row that came from a raw log, with the counts.
+
+    By the player's Steam id when the id is known (ids/ gives the profile): the run of that profile that
+    started at the log's time. Otherwise by the start time alone: exactly one solo run then ('ts_unique').
+    Nothing is dropped: a log with no run at its time is 'unmatched' (or 'mp_unmatched' when only a
+    multiplayer run started then), one with several candidates is 'ambiguous'; all stay in tel_runs and are
+    counted in meta."""
+    slug_of = {}
+    ids = Path(data) / "ids"
+    for f in ids.glob("*.json.gz") if ids.is_dir() else []:
+        if f.name.startswith("_"):
+            continue
+        try:
+            with gzip.open(f, "rt", encoding="utf-8") as fh:
+                slug = json.load(fh).get("slug")
+        except (OSError, ValueError):
+            continue
+        if slug:
+            slug_of[pseudonym(f.name[:-len(".json.gz")])] = slug
     by_ts = collections.defaultdict(list)
-    for rid, ts, char, asc, tier, won, build in con.execute(
-            "SELECT run_id, ts, character, ascension, tier, won, build FROM runs WHERE NOT multiplayer").fetchall():
-        by_ts[ts].append((char, asc, tier, won, build))
-    for key in keys:
-        ts = con.execute("SELECT ts FROM tel_runs WHERE run_key = ?", [key]).fetchone()[0]
-        hit = by_ts.get(ts, [])
-        if len(hit) == 1:
-            char, asc, tier, won, build = hit[0]
-            con.execute("""UPDATE tel_runs SET matched = true, match_method = 'ts_unique', character = ?, char_log = ?,
-                ascension = ?, tier = ?, win = ?, solo_multi = 'solo', build = ? WHERE run_key = ?""",
-                        [char, char, asc, tier, won, build, key])
+    for rid, profile, ts, mp in con.execute("SELECT run_id, profile, ts, multiplayer FROM runs").fetchall():
+        by_ts[ts].append((rid, profile, bool(mp)))
+    out = {}
+    for key, player, ts in con.execute(
+            "SELECT run_key, player, ts FROM tel_runs WHERE run_key IN (SELECT run_key FROM tel_files)").fetchall():
+        cands = by_ts.get(ts, [])
+        solo = [c for c in cands if not c[2]]
+        if player in slug_of:
+            hit = [c for c in solo if c[1] == slug_of[player]]
+            if len(hit) == 1:
+                out[key] = ("steam_id", hit[0][0], None)
+                continue
+        if len(solo) == 1:
+            out[key] = ("ts_unique", solo[0][0], None)
+        elif len(solo) > 1:
+            out[key] = ("ambiguous", None, f"{len(solo)} solo runs started at this time")
+        elif cands:
+            out[key] = ("mp_unmatched", None, "only multiplayer runs started at this time")
         else:
-            con.execute("UPDATE tel_runs SET matched = false, match_method = 'unmatched', match_note = ? WHERE run_key = ?",
-                        [f"{len(hit)} solo runs at this start time", key])
+            out[key] = ("unmatched", None, "no run started at this time")
+    return out
+
+
+def match_log_runs(con, keys, data, scratch):
+    """Fills the match, character and run-derived columns of the raw-log tel_runs rows named in `keys` and aligns
+    their fights to the run's timeline; returns {method: count} over every raw-log run."""
+    matches = log_matches(con, data)
+    want = set(keys)
+    for key in want:
+        con.execute("DELETE FROM tel_deck_at_fight WHERE run_key = ?", [key])  # realigned below
+    runs = {rid: (char, asc, tier, won, build) for rid, char, asc, tier, won, build in con.execute(
+        "SELECT run_id, character, ascension, tier, won, build FROM runs").fetchall()}
+    for key in want:
+        method, rid, note = matches[key]
+        if rid is not None:
+            char, asc, tier, won, build = runs[rid]
+            con.execute("""UPDATE tel_runs SET matched = true, match_method = ?, character = ?, char_log = ?, ascension = ?,
+                tier = ?, win = ?, solo_multi = 'solo', build = ? WHERE run_key = ?""",
+                        [method, char, char, asc, tier, won, build, key])
+        else:
+            con.execute("UPDATE tel_runs SET matched = false, match_method = ?, match_note = ?, solo_multi = ? WHERE run_key = ?",
+                        [method, note, "multi" if method == "mp_unmatched" else None, key])
+    align_tel(con, {k: matches[k][1] for k in want if matches[k][1]}, scratch)
+    return dict(collections.Counter(m for m, _, _ in matches.values()))
+
+
+def align_tel(con, run_of, scratch):
+    """For raw-log runs matched to a run: aligns each fight to the run's timeline (derive_telemetry.align_fights)
+    and fills tel_fights floor / act / room_type / aligned / deck_size_record, and tel_deck_at_fight with the run's
+    deck going into that floor (cards added by then and not yet lost; upgrade is the card's level in the final
+    deck, NULL for a card lost before the end, since the record keeps no level over time). Fights that align to
+    no combat get aligned = false and no floor."""
+    if not run_of:
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
+    import derive_telemetry as dt
+    deck_rows, fight_rows = [], []
+    for key, rid in run_of.items():
+        nodes = [{"act": a, "floor": f, "type": t, "enc": e, "fight": fi, "turns": tu} for a, f, t, e, fi, tu in con.execute(
+            "SELECT act, floor, type, encounter, fight, turns FROM timeline WHERE run_id = ? ORDER BY idx", [rid]).fetchall()]
+        fights = [{"i": i, "enc": e, "closed": bool(c), "turns": [0] * (n or 0)} for i, e, c, n in con.execute(
+            "SELECT fight_idx, encounter, closed, turn_count FROM tel_fights WHERE run_key = ? ORDER BY fight_idx",
+            [key]).fetchall()]
+        final = con.execute("SELECT card, upgrade, added_floor FROM final_deck WHERE run_id = ?", [rid]).fetchall()
+        lost = con.execute("SELECT card, added_floor, lost_floor FROM cards_lost WHERE run_id = ?", [rid]).fetchall()
+        paired = {f["i"]: n for f, n in dt.align_fights(fights, nodes)}
+        for f in fights:
+            node = paired.get(f["i"])
+            if node is None:
+                fight_rows.append((False, None, None, None, None, key, f["i"]))
+                continue
+            floor = node["floor"]
+            deck = collections.Counter()
+            for card, up, added in final:
+                if added is None or added <= floor:
+                    deck[(card, up)] += 1
+            for card, added, gone in lost:
+                if (added is None or added <= floor) and (gone is None or gone > floor):
+                    deck[(card, None)] += 1
+            fight_rows.append((True, floor, node["act"], node["type"], sum(deck.values()), key, f["i"]))
+            deck_rows += [(key, f["i"], c, u, n) for (c, u), n in sorted(deck.items(), key=lambda kv: (kv[0][0], kv[0][1] or 0))]
+    for name, rows in (("_fa", fight_rows), ("_deck", deck_rows)):
+        sink = Sink(scratch, name)
+        sink.add(rows)
+        sink.close()
+    con.execute("CREATE TEMP TABLE _fa (aligned BOOLEAN, floor INTEGER, act INTEGER, room_type VARCHAR, "
+                "deck_size_record INTEGER, run_key VARCHAR, fight_idx INTEGER)")
+    opts = "(FORMAT csv, DELIMITER ',', QUOTE '\"', ESCAPE '\"', NULL '" + NULL + "', HEADER false, AUTO_DETECT false)"
+    con.execute(f"COPY _fa FROM '{(Path(scratch) / '_fa.csv').as_posix()}' {opts}")
+    con.execute("""UPDATE tel_fights SET aligned = _fa.aligned, floor = _fa.floor, act = _fa.act, room_type = _fa.room_type,
+        deck_size_record = _fa.deck_size_record FROM _fa
+        WHERE tel_fights.run_key = _fa.run_key AND tel_fights.fight_idx = _fa.fight_idx""")
+    con.execute("DROP TABLE _fa")
+    con.execute(f"COPY tel_deck_at_fight FROM '{(Path(scratch) / '_deck.csv').as_posix()}' {opts}")
 
 
 def save_telemetry(db, out):
@@ -1401,9 +1546,52 @@ def build(args):
         raise
 
 
+def state_get(con, key):
+    r = con.execute("SELECT value FROM build_state WHERE key = ?", [key]).fetchone()
+    return r[0] if r else None
+
+
+def state_set(con, key, value):
+    con.execute("DELETE FROM build_state WHERE key = ?", [key])
+    con.execute("INSERT INTO build_state VALUES (?, ?)", [key, value])
+
+
+def stat_fp(*paths):
+    """A string that changes when any of these files (or files directly in a folder) is added, removed or edited."""
+    out = []
+    for p in paths:
+        p = Path(p) if p and str(p).lower() != "none" else None
+        if p is None:
+            out.append("none")
+        elif p.is_dir():
+            out.append(";".join(f"{f.name}:{f.stat().st_size}:{f.stat().st_mtime_ns}" for f in sorted(p.glob("*.json"))))
+        elif p.exists():
+            out.append(f"{p.name}:{p.stat().st_size}:{p.stat().st_mtime_ns}")
+        else:
+            out.append(f"{p.name}:missing")
+    return "|".join(out)
+
+
+class Steps:
+    """Seconds per build step, printed at the end and kept in meta as seconds:<step>."""
+
+    def __init__(self):
+        self.last = self.t0 = time.time()
+        self.rows = []
+
+    def mark(self, name):
+        now = time.time()
+        self.rows.append((name, now - self.last))
+        self.last = now
+
+    def report(self):
+        return "; ".join(f"{n} {s:.1f}" for n, s in self.rows if s >= 0.05)
+
+
 def _build(args, holder):
     import duckdb
     t0 = time.time()
+    steps = Steps()
     data = Path(args.data)
     files = sorted(f for f in data.glob("users/*/20[0-9][0-9]-[0-9][0-9].json.gz")
                    if f.parent.name.lower() not in EXCLUDE_PROFILES)
@@ -1426,6 +1614,7 @@ def _build(args, holder):
     removed = [k for k in existing if k not in stat]
     unchanged = len(stat) - len(added) - len(changed)
     to_load = sorted(added + changed)
+    steps.mark("plan")
     scratch = db.parent / "_build_tmp"
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir()
@@ -1442,7 +1631,9 @@ def _build(args, holder):
     finally:
         for s in sinks.values():
             s.close()
+    steps.mark("parse files")
     before = table_counts(con) if con is not None else None
+    steps.mark("guard snapshot")
     if con is None:
         con = duckdb.connect(str(db))
         for k, ddl in SCHEMA.items():
@@ -1450,6 +1641,8 @@ def _build(args, holder):
         con.execute("CREATE TABLE run_files (run_id VARCHAR, src VARCHAR)")
         con.execute(FILES_DDL)
     holder["con"] = con
+    full_build = mode == "full"
+    con.execute("CREATE TABLE IF NOT EXISTS build_state (key VARCHAR PRIMARY KEY, value VARCHAR)")
     have = set(table_counts(con))
     tel = Path(args.telemetry) if args.telemetry and args.telemetry.lower() != "none" else None
     if before is not None:
@@ -1462,12 +1655,16 @@ def _build(args, holder):
         ph = ", ".join("?" * len(gone))
         for k in SCHEMA:
             con.execute(f"DELETE FROM {k} WHERE run_id IN (SELECT run_id FROM run_files WHERE src IN ({ph}))", gone)
+        for k in ("shop_items", "shop_visits"):
+            if k in have:
+                con.execute(f"DELETE FROM {k} WHERE run_id IN (SELECT run_id FROM run_files WHERE src IN ({ph}))", gone)
         con.execute(f"DELETE FROM run_files WHERE src IN ({ph})", gone)
         con.execute(f"DELETE FROM files WHERE path IN ({ph})", gone)
     for k in list(SCHEMA) + ["run_files"]:
         if loaded:
             con.execute(f"COPY {k} ({', '.join(cols[k])}) FROM '{(scratch / (k + '.csv')).as_posix()}' (FORMAT csv, "
                         f"DELIMITER ',', QUOTE '\"', ESCAPE '\"', NULL '\\N', HEADER false, AUTO_DETECT false)")
+    steps.mark("copy rows")
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     if loaded:
         con.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1475,63 +1672,137 @@ def _build(args, holder):
                          for key, size, mt, parser, n, sk, counts in loaded])
     if "build_key" not in {r[0] for r in con.execute("DESCRIBE runs").fetchall()}:
         con.execute("ALTER TABLE runs ADD COLUMN build_key INTEGER")
-    keys = [(build_key(b), b) for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall()]
-    keys = [k for k in keys if k[0] is not None]
-    if keys:
-        con.executemany("UPDATE runs SET build_key = ? WHERE build = ?", keys)
-    con.execute("UPDATE runs SET tel_run_key = NULL")
+    if loaded or full_build:
+        keys = [(build_key(b), b) for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall()]
+        keys = [k for k in keys if k[0] is not None]
+        if keys:
+            con.executemany("UPDATE runs SET build_key = ? WHERE build = ? AND build_key IS DISTINCT FROM ?",
+                            [(a, b, a) for a, b in keys])
+    # runs of the files loaded now: what the incremental steps below recompute
+    new_runs = set()
+    if loaded and not full_build:
+        ph = ", ".join("?" * len(loaded))
+        new_runs = {r[0] for r in con.execute(f"SELECT run_id FROM run_files WHERE src IN ({ph})",
+                                              [k for k, *_ in loaded]).fetchall()}
+    steps.mark("build_key")
     check_counts(con)
-    rating_note = rate_runs(con, getattr(args, "demand", None), getattr(args, "measured", None))
-    # Everything below is derived from the whole database or from other inputs: dropped and rebuilt each time.
-    for v in DERIVED_VIEWS:
-        con.execute(f"DROP VIEW IF EXISTS {v}")
-    for t in DERIVED_TABLES:
-        con.execute(f"DROP TABLE IF EXISTS {t}")
-    con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
-    con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
-    con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
-                "title VARCHAR, url VARCHAR)")
-    con.execute("CREATE TABLE changes (build VARCHAR, build_key INTEGER, released DATE, channel VARCHAR, "
-                "verb VARCHAR, kind VARCHAR, name VARCHAR, card VARCHAR, text VARCHAR)")
+    steps.mark("file guard")
+    demand_arg, measured_arg = getattr(args, "demand", None), getattr(args, "measured", None)
+    fp = stat_fp(demand_arg, measured_arg) + "|" + derivation_key()
+    if not full_build and "rating" in {r[0] for r in con.execute("DESCRIBE runs").fetchall()} \
+            and state_get(con, "ratings_inputs") == fp:
+        # same baseline: only the runs just loaded need a rating; nothing loaded means nothing to do
+        rating_note = rate_runs(con, demand_arg, measured_arg, only=new_runs) if new_runs else state_get(con, "ratings_note")
+    else:
+        rating_note = rate_runs(con, demand_arg, measured_arg)
+    state_set(con, "ratings_inputs", fp)
+    state_set(con, "ratings_note", rating_note)
+    steps.mark("ratings")
+    epoch = con.execute("SELECT coalesce(md5(string_agg(path || ':' || size || ':' || mtime_ns, ',' ORDER BY path)), '') "
+                        "FROM files").fetchone()[0]
+    runs_changed = full_build or bool(loaded) or bool(removed)
+    # ---- reference tables (cards, patch notes, jobs): rebuilt only when their input files change
     notes = getattr(args, "notes", None)
     notes = Path(notes) if notes and notes.lower() != "none" else None
-    notes_note = "patch notes skipped"
-    if notes and getattr(args, "fetch_notes", False):
-        fetch_notes(notes)
-    if notes and notes.exists():
-        news = json.load(open(notes, encoding="utf-8"))["appnews"]["newsitems"]
-        names = collections.Counter(n.lower() for (n,) in con.execute("SELECT name FROM cards").fetchall() if n)
-        ids = {n.lower(): c for c, n in con.execute("SELECT card, name FROM cards").fetchall()
-               if n and names[n.lower()] == 1}
-        b_rows, c_rows = note_rows(news, ids)
-        if b_rows:
-            con.executemany("INSERT INTO builds VALUES (?, ?, ?, ?, ?, ?)", b_rows)
-        if c_rows:
-            con.executemany("INSERT INTO changes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", c_rows)
-        stamp = datetime.datetime.fromtimestamp(notes.stat().st_mtime, datetime.timezone.utc)
-        notes_note = f"{notes} fetched {stamp:%Y-%m-%d}, newest {max((b[0] for b in b_rows), key=build_key, default=None)}"
-    elif notes:
-        notes_note = f"patch notes skipped: {notes} not found (run with --fetch-notes)"
-        print("WARNING:", notes_note, file=sys.stderr)
-    con.execute("""CREATE VIEW card_last_change AS
-        SELECT card, build, build_key, released, verb, text FROM changes
-        WHERE card IS NOT NULL AND coalesce(verb, '') <> 'Fixed'
-        QUALIFY row_number() OVER (PARTITION BY card ORDER BY build_key DESC) = 1""")
-    tel_note, link = load_telemetry(con, tel, data, have)
-    tel_logs_note = "telemetry logs skipped"
+    jobs_arg = getattr(args, "jobs", None)
+    job_files = [Path(jobs_arg) / n for n in ("card_jobs.json", "relic_jobs.json")] \
+        if jobs_arg and str(jobs_arg).lower() != "none" else []
+    fp_ref = stat_fp(args.cards, notes, *job_files) + f"|fetch={bool(getattr(args, 'fetch_notes', False))}"
+    ref_same = (not full_build and not getattr(args, "fetch_notes", False) and state_get(con, "reference_inputs") == fp_ref
+                and set(INPUT_TABLES) <= have)
+    if ref_same:
+        notes_note, jobs_note = state_get(con, "notes_note"), state_get(con, "jobs_note")
+        steps.mark("reference tables (unchanged)")
+    else:
+        for v in ("card_last_change", "deck_jobs_at_fight"):
+            con.execute(f"DROP VIEW IF EXISTS {v}")
+        for t in INPUT_TABLES:
+            con.execute(f"DROP TABLE IF EXISTS {t}")
+        con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
+        con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
+        con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
+                    "title VARCHAR, url VARCHAR)")
+        con.execute("CREATE TABLE changes (build VARCHAR, build_key INTEGER, released DATE, channel VARCHAR, "
+                    "verb VARCHAR, kind VARCHAR, name VARCHAR, card VARCHAR, text VARCHAR)")
+        notes_note = "patch notes skipped"
+        if notes and getattr(args, "fetch_notes", False):
+            fetch_notes(notes)
+        if notes and notes.exists():
+            news = json.load(open(notes, encoding="utf-8"))["appnews"]["newsitems"]
+            names = collections.Counter(n.lower() for (n,) in con.execute("SELECT name FROM cards").fetchall() if n)
+            ids = {n.lower(): c for c, n in con.execute("SELECT card, name FROM cards").fetchall()
+                   if n and names[n.lower()] == 1}
+            b_rows, c_rows = note_rows(news, ids)
+            if b_rows:
+                con.executemany("INSERT INTO builds VALUES (?, ?, ?, ?, ?, ?)", b_rows)
+            if c_rows:
+                con.executemany("INSERT INTO changes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", c_rows)
+            stamp = datetime.datetime.fromtimestamp(notes.stat().st_mtime, datetime.timezone.utc)
+            notes_note = f"{notes} fetched {stamp:%Y-%m-%d}, newest {max((b[0] for b in b_rows), key=build_key, default=None)}"
+        elif notes:
+            notes_note = f"patch notes skipped: {notes} not found (run with --fetch-notes)"
+            print("WARNING:", notes_note, file=sys.stderr)
+        con.execute("""CREATE VIEW card_last_change AS
+            SELECT card, build, build_key, released, verb, text FROM changes
+            WHERE card IS NOT NULL AND coalesce(verb, '') <> 'Fixed'
+            QUALIFY row_number() OVER (PARTITION BY card ORDER BY build_key DESC) = 1""")
+        jobs_note = load_jobs(con, jobs_arg)
+        state_set(con, "reference_inputs", fp_ref)
+        state_set(con, "notes_note", notes_note)
+        state_set(con, "jobs_note", jobs_note)
+        steps.mark("reference tables")
+    # ---- telemetry: the optional telemetry file, then the raw logs, then the match to runs
+    ensure_tel_tables(con)
+    tel_dirty = False
+    snap_fp = stat_fp(tel)
+    if tel is not None and (full_build or state_get(con, "tel_snapshot") != snap_fp):
+        tel_note, _ = load_telemetry(con, tel, data, have)
+        state_set(con, "tel_snapshot", snap_fp)
+        state_set(con, "tel_note", tel_note)
+        tel_dirty = True
+    else:
+        tel_note = state_get(con, "tel_note") or "no telemetry file (--telemetry); tel_* come from the raw logs"
+    steps.mark("telemetry file")
+    tel_logs_note, n_logs, match_counts = "telemetry logs skipped", 0, None
     if getattr(args, "telemetry_logs", None):
-        if not set(KEPT_TEL) <= set(table_counts(con)):
-            ensure_tel_tables(con)
-        tel_logs_note = load_telemetry_logs(con, args.telemetry_logs)
+        tel_logs_note, n_logs, match_counts = load_telemetry_logs(con, args.telemetry_logs, data, scratch,
+                                                                  rematch_all=bool(removed or loaded) and not full_build)
+        tel_dirty = tel_dirty or bool(n_logs)
+    steps.mark("telemetry logs")
+    if tel_dirty or full_build or "tel_card_play_rate" not in set(table_counts(con)):
         prepare_telemetry(con)
+    steps.mark("play rate")
+    tel_epoch = con.execute("SELECT coalesce(md5(string_agg(run_key || coalesce(match_method, '') || coalesce(character, ''), ',' "
+                            "ORDER BY run_key)), '') FROM tel_runs").fetchone()[0]
+    fp_link = f"{epoch}|{tel_epoch}"
+    if full_build or state_get(con, "link_inputs") != fp_link:
         link = link_telemetry(con, data)
-    jobs_note = load_jobs(con, getattr(args, "jobs", None))
-    shop_note = load_shop(con, args)
+        state_set(con, "link_inputs", fp_link)
+        state_set(con, "link_note", json.dumps(link))
+    else:
+        link = json.loads(state_get(con, "link_note") or "null")
+        link = tuple(link) if link else None
+    if match_counts is not None:
+        state_set(con, "tel_matches", json.dumps(match_counts))
+    steps.mark("tel link")
+    # ---- shop prices: only the runs just loaded, unless an input of the prices changed
+    fp_shop = fp_ref + "|" + stat_fp(getattr(args, "shop", None) or DEFAULT_SHOP, getattr(args, "relics", None) or DEFAULT_RELICS,
+                                     getattr(args, "potions", None) or DEFAULT_POTIONS)
+    shop_ok = not full_build and state_get(con, "shop_inputs") == fp_shop and {"shop_items", "shop_visits"} <= have
+    if shop_ok and not new_runs:
+        shop_note = state_get(con, "shop_note")
+    else:
+        shop_note = load_shop(con, args, only=new_runs if shop_ok else None)
+        state_set(con, "shop_inputs", fp_shop)
+        state_set(con, "shop_note", shop_note)
+    steps.mark("shop")
+    con.execute("DROP VIEW IF EXISTS act3_boss_runs")
     con.execute(VIEW)
     shutil.rmtree(scratch, ignore_errors=True)
+    con.execute("DROP TABLE IF EXISTS meta")
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
-            ("source_files", str(len(files))), ("runs_seen", "0"), ("telemetry", tel_note), ("telemetry_logs", tel_logs_note), ("ratings", rating_note),
+            ("source_files", str(len(files))), ("runs_seen", "0"), ("telemetry", tel_note), ("telemetry_logs", tel_logs_note), ("telemetry_matches", state_get(con, "tel_matches") or "none"), ("ratings", rating_note),
             ("build_mode", mode + (f" ({reason})" if reason else "")),
             ("files", f"unchanged {unchanged}, added {len(added)}, changed {len(changed)}, removed {len(removed)}"),
             ("patch_notes", notes_note), ("jobs", jobs_note), ("shop", shop_note),
@@ -1551,6 +1822,8 @@ def _build(args, holder):
     for n in names:
         meta.append((f"rows:{n}", str(con.execute(f"SELECT count(*) FROM {n}").fetchone()[0])))
     meta.append(("build_seconds", f"{time.time() - t0:.1f}"))
+    steps.mark("meta")
+    meta.append(("step_seconds", steps.report()))
     con.executemany("INSERT INTO meta VALUES (?, ?)", meta)
     if before is not None:
         file_tables = set(SCHEMA) | {"run_files", "files"} if (changed or removed) else set()
@@ -1559,6 +1832,7 @@ def _build(args, holder):
     con.close()
     print(f"run_db: {mode}: files unchanged {unchanged}, added {len(added)}, changed {len(changed)}, "
           f"removed {len(removed)}; {time.time() - t0:.1f} s")
+    print("run_db: seconds per step:", steps.report())
     return meta, link
 
 
@@ -1566,7 +1840,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", default=str(DEFAULT_DATA), help="local_data folder holding users/ and ids/")
     ap.add_argument("--cards", default=str(DEFAULT_CARDS), help="card_data.json")
-    ap.add_argument("--telemetry", default=str(DEFAULT_TEL), help="telemetry.duckdb, or 'none'")
+    ap.add_argument("--telemetry", default="none", help="optional telemetry.duckdb to start tel_* from (the raw logs are the source now), or 'none'")
     ap.add_argument("--notes", default=str(DEFAULT_NOTES), help="Steam news JSON with the patch notes, or 'none'")
     ap.add_argument("--jobs", default=str(DEFAULT_JOBS), help="folder holding card_jobs.json / relic_jobs.json, or 'none'")
     ap.add_argument("--fetch-notes", action="store_true", help="download the patch notes before building")
