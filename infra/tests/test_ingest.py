@@ -573,6 +573,50 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
             minimal_run(1700000002, map_point_history=[nodes], slay_my_stats_mod=mod), steam_id=STEAM_ID)
         return run.get("help", [])
 
+    def test_help_shop_stock_changes_merge_into_one_visit(self):
+        full = ["CARD.KI_WHIP", "CARD.HOBBLING_SHOT", "CARD.CHO_KI", "CARD.CHO_READY", "CARD.SONG_PATH", "CARD.PURITY", "CARD.BOLAS"]
+        marks = {"CARD.KI_WHIP", "CARD.CHO_KI", "CARD.CHO_READY", "CARD.PURITY"}
+
+        def shop(ids, floor=8, **extra):
+            return {"kind": "shop", "floor": floor, "asked": True, "taken": [],
+                    "options": [{"id": i, "mark": "yellow"} if i in marks else i for i in ids], **extra}
+        e2 = [i for i in full if i not in ("CARD.KI_WHIP", "CARD.CHO_KI")]
+        e3 = [i for i in e2 if i != "CARD.PURITY"]
+        e4 = [i for i in e3 if i != "CARD.CHO_READY"]
+        entry, = self.helped([shop(full), shop(e2, followed=False), shop(e3), shop(e4)])
+        self.assertEqual(entry["taken"], ["CARD.KI_WHIP", "CARD.CHO_KI", "CARD.PURITY", "CARD.CHO_READY"])
+        self.assertIs(entry["followed"], True)
+        self.assertEqual([o["id"] for o in entry["options"]], full)
+        self.assertTrue(entry["asked"])
+
+    def test_help_single_shop_entry_is_unchanged(self):
+        entry, = self.helped([{"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.B"], "taken": ["CARD.A"]}])
+        self.assertEqual((entry["taken"], entry["modTaken"], entry["asked"]), (["CARD.A"], ["CARD.A"], True))
+
+    def test_help_shops_on_different_floors_are_not_merged(self):
+        got = self.helped([{"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.B"]},
+                           {"kind": "shop", "floor": 9, "options": ["CARD.A"]}])
+        self.assertEqual([e["floor"] for e in got], [2, 9])
+
+    def test_help_shop_entries_that_are_not_subsets_are_not_merged(self):
+        got = self.helped([{"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.B"]},
+                           {"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.C"]}])
+        self.assertEqual(len(got), 2)
+
+    def test_help_violations_fire_on_a_crafted_repeat_and_a_verdict_without_pick(self):
+        opts = [{"id": "A"}, {"id": "B"}]
+        repeat = [{"kind": "card", "floor": 3, "options": opts, "taken": ["A"]},
+                  {"kind": "card", "floor": 3, "options": opts[:1], "taken": ["A"]}]
+        self.assertEqual(len(handler.run.help_violations(repeat)), 1)
+        self.assertEqual(len(handler.run.help_violations(
+            [{"kind": "card", "floor": 3, "options": opts, "taken": [], "followed": False}])), 1)
+        self.assertEqual(handler.run.help_violations(
+            [{"kind": "shop", "floor": 3, "options": opts, "taken": [], "followed": False}]), [])
+        self.assertEqual(handler.run.help_violations(
+            [{"kind": "shop", "floor": 3, "options": opts, "taken": ["A"], "followed": True}]), [])
+        with self.assertLogs("run", "ERROR"):
+            self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 2)
+
     def test_help_options_as_strings_or_objects_with_marks(self):
         entry, = self.helped([{"kind": "card", "floor": 1, "options": [
             "CARD.A", {"id": "CARD.B", "upgrade": 2, "mark": "yellow"}, {"id": "CARD.C", "mark": "purple"},
@@ -2396,6 +2440,39 @@ class RealHistoryTests(unittest.TestCase):
         stored = [{k: v for k, v in r.items() if k not in added} for r in store.runs(steam_id)]
         self.assertEqual(stored, json.loads(json.dumps(expected)))
 
+    def test_help_invariants_hold_on_every_local_run_with_help(self):
+        """Every run with help data in the local copies (the game's saves, modded profiles included, and the
+        repo folder's local_data/advice_review/srcgate/runs) parses without a broken invariant."""
+        here = Path(__file__).resolve().parents[2]
+        folders = [here.parent / "slay-my-stats" / "local_data" / "advice_review" / "srcgate" / "runs",
+                   here / "local_data" / "advice_review" / "srcgate" / "runs"]
+        folders += [d.parents[2] for d in run.find_history_dirs()]  # steam/<id>: profileN and modded/profileN
+        runs = []  # (label, steam id, parsed json)
+        for d in folders:
+            for f in (d.rglob("*.run") if d.is_dir() else []):
+                try:
+                    text = f.read_text(encoding="utf-8")
+                    if '"help"' in text:
+                        runs.append((f.name, f.name.split("-")[0] if "-" in f.name else d.name, json.loads(text)))
+                except (OSError, ValueError):
+                    pass
+        if not runs:
+            self.skipTest("no local run copies")
+        scanned, bad = 0, []
+        for label, steam_id, data in runs:
+            mod = data.get("slay_my_stats_mod") if isinstance(data, dict) else None
+            if not (isinstance(mod, dict) and mod.get("help")):
+                continue
+            scanned += 1
+            try:
+                parsed = run.parse_run_data(data, steam_id=steam_id)
+            except Exception:  # not a help problem; other tests cover parse failures
+                continue
+            bad += [f"{label}: {p}" for p in run.help_violations(parsed.get("help", []))]
+        print(f"help invariants: scanned {scanned} local runs with help data, {len(bad)} violations")
+        self.assertGreater(scanned, 0, "local copies exist but none carry help data")
+        self.maxDiff = None
+        self.assertEqual(bad, [])
 
 class TelemetryTests(Uploads, unittest.TestCase):
     """The mod's per-turn log: stored on its own, kept out of the profile, and

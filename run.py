@@ -33,6 +33,7 @@ No external Python libraries are needed — only the standard library.
 """
 
 import json        # for reading .run files (they are JSON) and for embedding data in HTML
+import logging
 import platform    # for detecting Windows / Mac / Linux so we know where to look for saves
 import re          # for cleaning up the text a mod reports about itself
 import sys         # for reading command-line arguments and exiting with an error code
@@ -1123,10 +1124,80 @@ def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
     return offered, picked
 
 
+def _help_raw_ids(e):
+    """Option ids of a raw help entry, in order (bare ids or {"id": ...}); non-ids are skipped."""
+    raw = e.get("options") if isinstance(e.get("options"), list) else []
+    ids = [(o.get("id") if isinstance(o, dict) else o) for o in raw[:MAX_HELP_OPTIONS]]
+    return [i for i in ids if isinstance(i, str)]
+
+
+def _merge_shop_repeats(entries):
+    """
+    The mod logs a new "shop" entry each time the stock changes after a purchase,
+    so one visit arrives as several entries on one floor. Collapse a run of
+    adjacent shop entries on the same floor, each one's option ids a subset of
+    the previous one's, into one: options, marks and call from the first; "taken"
+    = the ids that left the stock between snapshots, in order, plus any id in an
+    entry's own "taken" (no repeats); "asked" false only if every entry says false.
+    Other kinds and anything not matching are passed on untouched.
+    """
+    out, i = [], 0
+    while i < len(entries):
+        e = entries[i]
+        group = [e]
+        if isinstance(e, dict) and e.get("kind") == "shop" and _help_int(e.get("floor"), 0, 200):
+            prev = set(_help_raw_ids(e))
+            for nxt in entries[i + 1:]:
+                ids = set(_help_raw_ids(nxt)) if isinstance(nxt, dict) else None
+                if not (ids and nxt.get("kind") == "shop" and nxt.get("floor") == e["floor"] and ids <= prev):
+                    break
+                group.append(nxt)
+                prev = ids
+        i += len(group)
+        if len(group) == 1:
+            out.append(e)
+            continue
+        taken = []
+        for a, b in zip(group, group[1:]):
+            gone = set(_help_raw_ids(a)) - set(_help_raw_ids(b))
+            taken += [x for x in _help_raw_ids(a) if x in gone]
+        for g in group:
+            if isinstance(g.get("taken"), list):
+                taken += [t for t in g["taken"] if isinstance(t, str)]
+        merged = dict(e, taken=list(dict.fromkeys(taken)))
+        if any(g.get("asked") is not False for g in group):
+            merged["asked"] = True
+        out.append(merged)
+    return out
+
+
+def help_violations(help_used):
+    """
+    Invariants run.help must hold; returns a list of problems (empty when fine):
+    (a) two adjacent entries of one kind on one floor whose option ids are a subset
+    of the previous one's (an unmerged repeat), (b) a "followed" verdict on an entry
+    with no recorded pick ("taken" missing or empty; a shop's empty list means nothing was bought, which is fine).
+    """
+    bad = []
+    for n, e in enumerate(help_used):
+        # a shop visit that bought nothing records taken [] on purpose; anything else needs a pick
+        if "followed" in e and not e.get("taken") and not (e["kind"] == "shop" and e.get("taken") == []):
+            bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: followed={e['followed']} but nothing taken")
+        if n:
+            p = help_used[n - 1]
+            if (p["kind"], p["floor"]) == (e["kind"], e["floor"]) and e["kind"] != "map":
+                ids = {o["id"] for o in e["options"]}
+                if ids <= {o["id"] for o in p["options"]}:
+                    bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: repeat of the previous entry's options")
+    return bad
+
+
 def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None) -> list[dict]:
     """
     Each card, shop, grid and map screen the mod logged a suggestion call for,
     from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod sends it.
+    Adjacent shop entries on one floor (the mod logs one per stock change after a
+    purchase, each with fewer options) are merged first, see _merge_shop_repeats.
     A card, shop or grid entry has "asked": true when the player clicked the
     yellow question-mark button on that screen, false when the mod only logged
     what it would have said; a missing "asked" (older mods) means true and comes
@@ -1206,7 +1277,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     offered_at, picked_at = _help_run_picks(cards_offered or {})
     paths = {m["act"]: m["path"] for m in (maps or []) if isinstance(m, dict) and m.get("path")}
     out = []
-    for e in entries[:MAX_HELP]:
+    for e in _merge_shop_repeats(entries)[:MAX_HELP]:
         if not isinstance(e, dict) or e.get("kind") not in ("card", "shop", "grid", "map"):
             continue
         floor = e.get("floor")
@@ -1568,6 +1639,8 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     modifiers = _run_modifiers(data)
     maps = _act_maps(data)
     help_used = _help_used(data, cards_offered, maps)
+    for problem in help_violations(help_used):
+        logging.getLogger("run").error("run.help invariant broken: %s", problem)
 
     return {
         "char":          char,
