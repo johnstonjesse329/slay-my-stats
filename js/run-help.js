@@ -8,7 +8,13 @@
 // false when the mod only logged the call it would have made (a missing "asked" means true: older mods;
 // map entries are always asked). Not-asked screens are listed too, muted with a dashed edge and a dimmed
 // icon, and counted apart; the counts and "followed x of y" are about asked screens only. The section
-// and each floor start closed: a closed floor shows what was taken, an open one everything on offer.
+// starts open on desktop and closed on a phone; each floor starts closed: a closed floor shows what was
+// taken, an open one everything on offer.
+//
+// A card, shop or grid entry may carry "call" (run.py, _help_call): the model's suggestion, with "pick"
+// (an index into the entry's options, -1 for Skip) and "bars" (1-3). Its confidence is drawn as bars
+// right after the suggested option's pill: green at 3 bars (sure), gold at 1-2 (best guess), never worded.
+// Entries without a valid call (older mods, map moves) show none.
 //
 // This is a count of help asked for, not a score. Card (card rewards and choose-a-card events), Shop and Path are tallied apart. A
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
@@ -32,6 +38,7 @@ const HELP_STYLE = `
 .run-help-opt-taken.run-help-opt-red { background: color-mix(in srgb, var(--loss) 22%, transparent); }
 .run-help-opt-taken.run-help-opt-none { background: var(--panel-2); }
 .run-help-opt[data-card-pop] { cursor: help; }
+.run-help .keep-bars { height: 1em; margin: 0 0.4rem 0.2rem 0; vertical-align: baseline; flex: none; }
 .run-help-yes { color: var(--win); }
 .run-help-no { color: var(--text-dim); }
 .run-help-none { color: var(--text-faint); font-style: italic; }
@@ -118,6 +125,7 @@ function helpEntryParts(run, entry) {
     options = entry.options.map(o => ({ key: o.id, mark: o.mark || "none", card: { id: o.id, upgrade: o.upgrade || 0 },
       label: name(o.id) + (o.upgrade ? "+" + (o.upgrade > 1 ? o.upgrade : "") : "") }));
     if (entry.skip) options.push({ key: "SKIP", mark: "green", label: "Skip" });
+    else if (entry.call?.pick === -1) options.push({ key: "SKIP", mark: "none", label: "Skip" });  // a call of Skip carries no mark
     takenList = entry.taken;
   } else {
     const mapName = helpMapNames(run, entry);
@@ -126,14 +134,22 @@ function helpEntryParts(run, entry) {
       mark: (HELP_MAP_MARKS.find(([k]) => entry[k] && same(entry[k], o)) || [0, "none"])[1] }));
     takenList = entry.taken ? [entry.taken] : undefined;
   }
+  // The call's confidence, drawn after the pill of the option it suggested (Skip when pick is -1).
+  const call = card ? entry.call : null;
+  const callKey = call ? (call.pick < 0 ? "SKIP" : entry.options[call.pick]?.id) : null;
+  const barsFor = o => {
+    if (callKey == null || o.key !== callKey) return "";
+    const label = `Confidence ${call.bars} of 3`;
+    return keepBarsHtml(call.bars === 3 ? "ahead" : "meeting", 3, label, ` title="${label}"`, call.bars);
+  };
   const isTaken = o => (takenList || []).some(t => same(t, o.key));
-  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card)).join("");
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card) + barsFor(o)).join("");
   let taken;
   if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
   else taken = takenList.map(t => {
     const o = options.find(x => same(x.key, t));
     return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true,
-      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined));
+      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined)) + (o ? barsFor(o) : "");
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
@@ -177,7 +193,7 @@ function helpPanelHtml(run) {
     else floors.push({ floor: e.floor, entries: [e] });
   }
   const asked = entries.filter(helpAsked).length;
-  return `<details class="run-help chart-box"><summary><h2>${HELP_WORDS.title}
+  return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title}
       <span class="deck-group-count">${asked}${asked < entries.length ? ` · ${HELP_WORDS.notAsked} ${entries.length - asked}` : ""}</span></h2></summary>
     <div class="run-help-counts">${counts}</div>
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
