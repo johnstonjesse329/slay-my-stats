@@ -22,6 +22,8 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_popups import start_server   # noqa: E402  (a server on a port it binds itself)
 
 
 def write(path, doc):
@@ -59,13 +61,8 @@ def make_profile(root, slug, head, month, doc, runs, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=0, help="preview port (default: a free one)")
+    parser.add_argument("--port", type=int, default=0, help="preview port (default: the server picks a free one)")
     args = parser.parse_args()
-    if not args.port:
-        import socket
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            args.port = sock.getsockname()[1]
     head, month, doc, runs = source_month()
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -73,16 +70,19 @@ def main():
         n = make_profile(users, "dailyonly", head, month, doc, runs, "daily")
         make_profile(users, "standardmix", head, month, doc, runs, None)
         env = dict(os.environ, SMS_LOCAL_USERS=str(users))
-        server = subprocess.Popen([sys.executable, str(ROOT / "tools" / "serve_site.py"), "--port", str(args.port)],
-                                  cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        base = f"http://127.0.0.1:{args.port}"
-        try:
+        if args.port:   # a port typed by a person: serve_site takes it over as it always did
+            server = subprocess.Popen([sys.executable, str(ROOT / "tools" / "serve_site.py"), "--port", str(args.port)],
+                                      cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            base = f"http://127.0.0.1:{args.port}"
             for _ in range(60):
                 try:
                     urllib.request.urlopen(base + "/", timeout=2)
                     break
                 except Exception:
                     time.sleep(0.5)
+        else:
+            server, base = start_server(env)
+        try:
             with sync_playwright() as pw:
                 browser = pw.chromium.launch()
                 page = browser.new_page(viewport={"width": 1280, "height": 900})

@@ -7,7 +7,7 @@ Local only: it starts its own preview server and never touches a live site.
     python tools/check_popups.py --sizes 1600x790 --only floor -v --shots output/popups
 
 Needs a built dist/ (python build_site.py; exit 2 without one), Playwright (infra/.venv) and
-synced local profiles (local_data/users). It starts tools/serve_site.py on a free port from this
+synced local profiles (local_data/users). It starts tools/serve_site.py on a port the server picks itself (--port 0) from this
 checkout and always stops it. --base URL uses a server you already run instead; only
 localhost / 127.0.0.1 is accepted.
 
@@ -69,7 +69,7 @@ import gzip
 import json
 import os
 import re
-import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -264,27 +264,30 @@ def parse_sizes(text):
     return out
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def start_server():
-    port = free_port()
+def start_server(env=None):
+    """Start tools/serve_site.py on a port it picks and binds itself (--port 0, read back from a port file), so
+    checks running side by side never share or take over a port. Returns (process, base URL)."""
+    portdir = tempfile.mkdtemp(prefix="smst-port-")
+    portfile = Path(portdir) / "port"
     errlog = tempfile.TemporaryFile()   # a pipe nobody drains would stall the server on its request log
-    proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / "serve_site.py"), "--port", str(port)],
-                            cwd=ROOT, stdout=subprocess.DEVNULL, stderr=errlog)
-    base = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / "serve_site.py"), "--port", "0",
+                             "--port-file", str(portfile)],
+                            cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=errlog)
     deadline = time.time() + 60
+    base = None
     while time.time() < deadline:
         if proc.poll() is not None:
             sys.exit(f"check_popups: the preview server stopped at start: {(errlog.seek(0), errlog.read().decode(errors="replace"))[1][-600:]}")
-        try:
-            urllib.request.urlopen(base + "/", timeout=1).close()
-            return proc, base
-        except Exception:
-            time.sleep(0.25)
+        if base is None and portfile.exists():
+            base = f"http://127.0.0.1:{int(portfile.read_text(encoding='utf-8'))}"
+        if base:
+            try:
+                urllib.request.urlopen(base + "/", timeout=1).close()
+                shutil.rmtree(portdir, ignore_errors=True)
+                return proc, base
+            except Exception:
+                pass
+        time.sleep(0.25)
     proc.terminate()
     sys.exit("check_popups: the preview server did not answer within 60 s")
 

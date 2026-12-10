@@ -115,61 +115,9 @@ class GammaGate(unittest.TestCase):
         deploy.require_gamma_ok(None)
 
 
-class PopupCheck(unittest.TestCase):
-    """The browser check of pop-ups: gamma only, only when a pop-up file changed, never a blocker when it can't run."""
+class UiCheckGate(unittest.TestCase):
+    """A gamma deploy runs the browser checks its changed files reach (tools/ui_checks.py); a failure stops it."""
 
-    def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.addCleanup(self.dir.cleanup)
-        root = Path(self.dir.name)
-        (root / "local_data" / "users").mkdir(parents=True)
-        (root / "local_data" / "users" / "_index.json.gz").write_bytes(b"")
-        for target, new in (("LOCAL", root), ("SRC", root)):
-            p = mock.patch.object(deploy, target, new)
-            p.start()
-            self.addCleanup(p.stop)
-        os.environ.pop("DEPLOY_SKIP_POPUPS", None)
-
-    def run_check(self, changed, code=0, stage="gamma", out="check_popups: 3 cases, 0 failed, 0 skipped (1 s)\n"):
-        done = mock.Mock(returncode=code, stdout=out, stderr="check_popups: could not finish\n")
-        with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
-             mock.patch.object(deploy.subprocess, "run", return_value=done) as ran, \
-             mock.patch("sys.stdout", io.StringIO()) as printed:
-            deploy.check_popups(stage, "a" * 40)
-        return ran, printed.getvalue()
-
-    def test_runs_when_a_popup_file_changed(self):
-        ran, _ = self.run_check(["dashboard.css"])
-        self.assertEqual(ran.call_count, 1)
-        self.assertIn(deploy.POPUP_SIZES, ran.call_args.args[0])
-        self.assertTrue(ran.call_args.kwargs["env"]["SMS_LOCAL_USERS"].endswith("users"))
-
-    def test_runs_when_the_change_cannot_be_told(self):
-        self.assertEqual(self.run_check(None)[0].call_count, 1)
-
-    def test_skips_when_no_popup_file_changed(self):
-        self.assertEqual(self.run_check([])[0].call_count, 0)
-
-    def test_skips_on_prod_and_on_the_override(self):
-        self.assertEqual(self.run_check(["dashboard.css"], stage="prod")[0].call_count, 0)
-        with mock.patch.dict(os.environ, {"DEPLOY_SKIP_POPUPS": "1"}):
-            self.assertEqual(self.run_check(["dashboard.css"])[0].call_count, 0)
-
-    def test_skips_without_local_profiles(self):
-        (deploy.LOCAL / "local_data" / "users" / "_index.json.gz").unlink()
-        self.assertEqual(self.run_check(["dashboard.css"])[0].call_count, 0)
-
-    def test_a_failing_popup_stops_the_deploy(self):
-        with self.assertRaises(deploy.DeployError):
-            self.run_check(["dashboard.css"], code=1, out="FAIL 1600x790 solo floor-tip: cut off\ncheck_popups: 3 cases, 1 failed, 0 skipped (1 s)\n")
-
-    def test_a_check_that_cannot_run_does_not_stop_the_deploy(self):
-        _, printed = self.run_check(["dashboard.css"], code=2, out="")
-        self.assertIn("could not run", printed)
-
-
-class OverflowCheck(unittest.TestCase):
-    """A gamma deploy that changes a layout file runs tools/check_overflow.py; a failure stops it."""
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -180,40 +128,204 @@ class OverflowCheck(unittest.TestCase):
             p = mock.patch.object(deploy, target, new)
             p.start()
             self.addCleanup(p.stop)
-        os.environ.pop("DEPLOY_SKIP_OVERFLOW", None)
+        for var in ("DEPLOY_SKIP_OVERFLOW", "DEPLOY_SKIP_POPUPS", "DEPLOY_SKIP_PARTNERS"):
+            os.environ.pop(var, None)
 
-    def run_check(self, changed, code=0, stage="gamma", out="check_overflow: 5 sizes, 0 failed (150 s)\n"):
-        done = mock.Mock(returncode=code, stdout=out, stderr="check_overflow: could not finish\n")
+    def run_check(self, changed, codes=None, stage="gamma", env=None):
+        """Runs check_ui with fake results; returns (names of the checks run, what it printed)."""
+        codes = codes or {}
+        ran = []
+
+        def fake_run(checks, **kw):
+            ran.extend(c.name for c in checks)
+            return [deploy.ui_checks.Result(c, codes.get(c.name, 0), f"FAIL {c.name} x\n" if codes.get(c.name) == 1 else "",
+                                            "could not finish\n", 1.0) for c in checks]
         with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
-             mock.patch.object(deploy.subprocess, "run", return_value=done) as ran, \
+             mock.patch.object(deploy.ui_checks, "run_checks", side_effect=fake_run), \
+             mock.patch.dict(os.environ, env or {}), \
              mock.patch("sys.stdout", io.StringIO()) as printed:
-            deploy.check_overflow(stage, "a" * 40)
+            deploy.check_ui(stage, "a" * 40)
         return ran, printed.getvalue()
 
-    def test_runs_when_a_layout_file_changed(self):
-        ran, _ = self.run_check(["site/players.css"])
-        self.assertEqual(ran.call_count, len(deploy.UI_GUARDS))
-        self.assertTrue(ran.call_args_list[0].args[0][1].endswith("check_overflow.py"))
-        self.assertIn("--still", ran.call_args_list[-1].args[0])
+    def test_a_popup_script_runs_the_popup_check_and_the_smoke_check_only(self):
+        ran, printed = self.run_check(["js/events-page.js"])
+        self.assertEqual(set(ran), {"popups", "numbers", "bundle_smoke"})
+        self.assertIn("events-page.js", printed)      # which file picked them
+        self.assertIn("skipped:", printed)
 
-    def test_skips_when_nothing_changed_on_prod_and_on_the_override(self):
-        self.assertEqual(self.run_check([])[0].call_count, 0)
-        self.assertEqual(self.run_check(["dashboard.css"], stage="prod")[0].call_count, 0)
-        with mock.patch.dict(os.environ, {"DEPLOY_SKIP_OVERFLOW": "1"}):
-            self.assertEqual(self.run_check(["dashboard.css"])[0].call_count, 0)
+    def test_a_shared_file_runs_every_check(self):
+        self.assertEqual(len(self.run_check(["dashboard.css"])[0]), len(deploy.ui_checks.CHECKS))
 
-    def test_a_failure_stops_the_deploy(self):
-        with self.assertRaises(deploy.DeployError):
-            self.run_check(["dashboard.css"], code=1, out="FAIL 390x844m overview page scrolls sideways: 809 > 390\n")
+    def test_runs_everything_when_the_change_cannot_be_told(self):
+        self.assertEqual(len(self.run_check(None)[0]), len(deploy.ui_checks.CHECKS))
+
+    def test_an_unmapped_file_runs_everything_and_says_so(self):
+        ran, printed = self.run_check(["js/brand-new.js"])
+        self.assertEqual(len(ran), len(deploy.ui_checks.CHECKS))
+        self.assertIn("unmapped: js/brand-new.js (add it to tools/ui_checks.py)", printed)
+
+    def test_skips_when_no_covered_file_changed_on_prod_and_on_the_override(self):
+        self.assertEqual(self.run_check([])[0], [])
+        self.assertEqual(self.run_check(["site/pages/about.html"])[0], [])
+        self.assertEqual(self.run_check(["dashboard.css"], stage="prod")[0], [])
+
+    def test_a_skip_variable_drops_its_group_only(self):
+        ran, _ = self.run_check(["dashboard.css"], env={"DEPLOY_SKIP_POPUPS": "1"})
+        self.assertNotIn("popups", ran)
+        self.assertIn("overflow", ran)
+        ran, _ = self.run_check(["dashboard.css"], env={"DEPLOY_SKIP_PARTNERS": "1"})
+        self.assertFalse({"partners_sections", "table_clip"} & set(ran))
+        ran, _ = self.run_check(["dashboard.css"], env={"DEPLOY_SKIP_OVERFLOW": "1"})
+        self.assertEqual(set(ran), {"popups", "partners_sections", "table_clip"})
+
+    def test_skips_without_local_profiles(self):
+        (deploy.LOCAL / "local_data" / "users" / "_index.json.gz").unlink()
+        self.assertEqual(self.run_check(["dashboard.css"])[0], [])
+
+    def test_a_failure_stops_the_deploy_after_every_check_ran(self):
+        with self.assertRaisesRegex(deploy.DeployError, "numbers"):
+            self.run_check(["dashboard.css"], codes={"numbers": 1})
 
     def test_a_check_that_cannot_run_does_not_stop_the_deploy(self):
-        self.assertIn("could not run", self.run_check(None, code=2, out="")[1])
+        _, printed = self.run_check(["dashboard.css"], codes={"popups": 2})
+        self.assertIn("could not run", printed)
 
-    def test_layout_pathspecs_match_the_layout_files(self):
-        import fnmatch
-        for path in ("dashboard.css", "site/players.css", "js/charts.js", "site/boot.js", "index.html"):
-            self.assertTrue(any(fnmatch.fnmatch(path, spec) for spec in deploy.OVERFLOW_FILES), path)
+    def test_the_diff_lists_both_paths_of_a_rename(self):
+        with mock.patch.object(deploy.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="a.js\n")) as ran, \
+             mock.patch.object(deploy, "_gamma_ok_file", return_value=Path(__file__)):
+            deploy.popup_files_changed("b" * 40)
+        self.assertIn("--no-renames", ran.call_args.args[0])
 
+
+class UiSelection(unittest.TestCase):
+    """tools/ui_checks.py: which checks a set of changed files needs."""
+    select = staticmethod(deploy.ui_checks.select)
+
+    def names(self, *files):
+        return set(self.select(list(files)).picked)
+
+    def test_a_shared_file_picks_every_check(self):
+        every = {c.name for c in deploy.ui_checks.CHECKS}
+        for f in ("dashboard.css", "site/players.css", "site/boot.js", "build_site.py", "js/data.js", "vendor/chart.umd.js",
+                  "tools/serve_site.py", "tools/check_popups.py"):
+            self.assertEqual(self.names(f), every, f)
+
+    def test_a_mapped_file_picks_its_checks_and_a_script_adds_the_smoke_check(self):
+        self.assertEqual(self.names("js/partners.js"), {"overflow", "numbers", "partners_sections", "table_clip", "bundle_smoke"})
+        self.assertEqual(self.names("js/charts.js"), {"charts", "numbers", "cls_still", "bundle_smoke"})
+        self.assertEqual(self.names("site/home-intro.html"), {"overflow", "layout_shift"})   # a page, not a script
+
+    def test_a_check_script_picks_itself_only(self):
+        self.assertEqual(self.names("tools/check_keyboard.py"), {"keyboard"})
+        self.assertEqual(self.names("tools/check_cls.py"), {"cls_still"})
+        self.assertEqual(self.names("tools/partners_pages.py", "tools/check_bundle_smoke.py"),
+                         {"partners_sections", "table_clip", "bundle_smoke"})
+
+    def test_a_file_with_no_browser_check_picks_nothing(self):
+        for f in ("site/pages/about.html", "site/whats-new/2026-12-08-partners.html", "README.md", "infra/x.py", "tools/check_styles.py"):
+            self.assertEqual(self.names(f), set(), f)
+        self.assertEqual(self.names("site/feedback.js"), {"bundle_smoke"})   # a script: only the smoke check
+
+    def test_an_unmapped_file_picks_everything_and_is_reported(self):
+        sel = self.select(["js/not-listed-anywhere.js"])
+        self.assertEqual(set(sel.picked), {c.name for c in deploy.ui_checks.CHECKS})
+        self.assertEqual(sel.unmapped, [("js/not-listed-anywhere.js", False)])
+        self.assertIn("unmapped: js/not-listed-anywhere.js (add it to tools/ui_checks.py)", deploy.ui_checks.describe(sel))
+        self.assertTrue(all(d for _, d in self.select(["js/run-help.js"]).unmapped))   # untraced on purpose
+
+    def test_an_unknown_diff_picks_everything(self):
+        self.assertEqual(set(self.select(None).picked), {c.name for c in deploy.ui_checks.CHECKS})
+
+    def test_every_tracked_ui_file_is_in_a_list(self):
+        """A new stylesheet, page or script must be put in tools/ui_checks.py (a check's row, SHARED, NO_UI or UNMAPPED_ON_PURPOSE)."""
+        out = deploy.subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, encoding="utf-8").stdout
+        uc = deploy.ui_checks
+        gaps = []
+        for f in out.splitlines():
+            if not uc.matches(f, uc.UI_LOOKING) or f.startswith(("infra/", "output/", "docs/", "local_data/")):
+                continue
+            listed = (uc.matches(f, uc.SHARED) or uc.matches(f, uc.NO_UI) or uc.matches(f, uc.UNMAPPED_ON_PURPOSE)
+                      or any(uc.matches(f, c.globs) for c in uc.CHECKS))
+            if not listed:
+                gaps.append(f)
+        self.assertEqual(gaps, [], "add these to tools/ui_checks.py")
+
+    def test_every_check_script_exists_and_every_glob_names_a_real_file(self):
+        uc = deploy.ui_checks
+        tracked = set(deploy.subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, encoding="utf-8").stdout.splitlines())
+        for c in uc.CHECKS + (uc.CLS_FULL,):
+            self.assertTrue((REPO / c.own).is_file(), c.own)
+            for g in c.globs:
+                self.assertTrue(any(uc.matches(f, (g,)) for f in tracked) or (REPO / g).exists(), f"{c.name}: {g} matches nothing")
+
+    def test_check_names_and_weights(self):
+        names = [c.name for c in deploy.ui_checks.CHECKS]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual({c.name: c.weight for c in deploy.ui_checks.CHECKS}["popups"], 3)
+
+
+class UiRunner(unittest.TestCase):
+    """The parallel runner, with fake check scripts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "tools").mkdir()
+        self.log = self.root / "log.txt"
+        body = ("import sys, time, os\n"
+                "log = {log!r}\n"
+                "open(log, 'a').write('start %s %f\\n' % (sys.argv[0][-9:], time.time()))\n"
+                "{code}\n"
+                "open(log, 'a').write('end %s %f\\n' % (sys.argv[0][-9:], time.time()))\n"
+                "sys.exit({exit})\n")
+        scripts = {"ok.py": ("time.sleep(0.5); print('check_ok: clean')", 0),
+                   "bad.py": ("print('FAIL page broke'); print('check_bad: 1 failed')", 1),
+                   "two.py": ("sys.stderr.write('no browser\\n')", 2),
+                   "hang.py": ("import subprocess; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); time.sleep(60)", 0)}
+        for name, (code, exit_) in scripts.items():
+            (self.root / "tools" / name).write_text(body.format(log=str(self.log), code=code, exit=exit_), encoding="utf-8")
+
+    def run_checks(self, specs, cap=4, timeouts=None):
+        checks = [deploy.ui_checks.Check(n, s, weight=w, usual_s=1) for n, s, w in specs]
+        return deploy.ui_checks.run_checks(checks, env=dict(os.environ), cwd=self.root, cap=cap, timeouts=timeouts)
+
+    def test_every_check_finishes_and_a_failure_does_not_cancel_the_rest(self):
+        res = self.run_checks([("bad", "bad.py", 1), ("ok", "ok.py", 1), ("two", "two.py", 1)])
+        self.assertEqual([r.status for r in res], ["FAILED", "ok", "could not run"])
+        buf = io.StringIO()
+        failed, unrun = deploy.ui_checks.report(res, out=buf)
+        self.assertEqual((failed, unrun), (["bad"], ["two"]))
+        text = buf.getvalue()
+        self.assertLess(text.index("-- bad"), text.index("-- ok"))      # table order, not finish order
+        self.assertIn("FAIL page broke", text)
+        self.assertIn("no browser", text)
+
+    def test_the_slot_cap_limits_how_many_run_at_once(self):
+        self.run_checks([(f"ok{i}", "ok.py", 1) for i in range(4)], cap=2)
+        events = sorted((float(l.split()[2]), 1 if l.startswith("start") else -1) for l in self.log.read_text().splitlines())
+        live = peak = 0
+        for _, d in events:
+            live += d
+            peak = max(peak, live)
+        self.assertEqual(peak, 2)
+
+    def test_a_heavy_check_takes_its_slots(self):
+        self.run_checks([("heavy", "ok.py", 3), ("light", "ok.py", 2)], cap=4)   # 3 + 2 > 4: one after the other
+        lines = self.log.read_text().splitlines()
+        self.assertEqual([l.split()[0] for l in lines], ["start", "end", "start", "end"])
+
+    def test_a_timeout_kills_the_whole_process_tree_and_counts_as_could_not_run(self):
+        started = __import__("time").time()
+        res = self.run_checks([("hang", "hang.py", 1), ("ok", "ok.py", 1)], timeouts={"hang": 3})
+        self.assertLess(__import__("time").time() - started, 30)
+        self.assertTrue(res[0].timed_out)
+        self.assertEqual(res[0].status, "could not run")
+        self.assertEqual(res[1].status, "ok")
+        buf = io.StringIO()
+        _, unrun = deploy.ui_checks.report(res, out=buf)
+        self.assertEqual(unrun, ["hang"])
+        self.assertIn("COULD NOT RUN", buf.getvalue())
 
 class FeedbackTableGuard(unittest.TestCase):
     """The table's stack deploys only by --feedback-table; a push stops while its file differs."""
