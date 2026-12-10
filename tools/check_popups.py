@@ -251,7 +251,7 @@ HELPERS = r"""
 
 
 # The groups check_run_view runs (a window that wants none of them skips the run page altogether).
-RUN_VIEW_KINDS = ("floor-tip", "map-node", "deck-card", "relic", "item-tip", "data-tip", "party-tip", "details")
+RUN_VIEW_KINDS = ("floor-tip", "floor-tip-scrub", "map-node", "map-node-slide", "map-node-box","deck-card", "relic", "item-tip", "data-tip", "party-tip", "details")
 
 
 def parse_sizes(text):
@@ -550,12 +550,213 @@ def choose_profile(browser, base, wanted):
     sys.exit("check_popups: no local profile has both a solo and a multiplayer run" + (f" ({wanted})" if wanted else ""))
 
 
+NODE_PAIR_JS = r"""
+() => {
+  // A timeline node whose box has cards (so it is wide and tall) and the node right beside it in its row.
+  const nodes = [...document.querySelectorAll("#page-detail .node-card")].filter(n => n.getClientRects().length);
+  const rects = nodes.map(n => n.getBoundingClientRect());
+  for (let i = 0; i < nodes.length; i++) {
+    if (!nodes[i].querySelector(".node-tooltip .nt-cardrow")) continue;
+    const a = rects[i];
+    if (a.top < 120 || a.bottom > innerHeight - 20) nodes[i].scrollIntoView({ block: "center" });
+    const ra = nodes[i].getBoundingClientRect();
+    const j = nodes.findIndex((n, k) => { if (k === i) return false; const r = n.getBoundingClientRect();
+      return Math.abs(r.top - ra.top) < 6 && r.left >= ra.right && r.left - ra.right < 30; });
+    if (j >= 0) {
+      nodes[i].dataset.pcA = "1"; nodes[j].dataset.pcB = "1";
+      // The neighbour on the other side, if the row has one (the box may open over either).
+      const k = nodes.findIndex((n, m) => { if (m === i) return false; const r = n.getBoundingClientRect();
+        return Math.abs(r.top - ra.top) < 6 && r.right <= ra.left && ra.left - r.right < 30; });
+      if (k >= 0) nodes[k].dataset.pcC = "1";
+      return true;
+    }
+  }
+  return false;
+}
+"""
+
+NODE_STATE_JS = r"""
+() => {
+  const shown = sel => { const n = document.querySelector(sel), t = n && n.querySelector(".node-tooltip");
+    return !!t && getComputedStyle(t).display !== "none"; };
+  const r = sel => { const x = document.querySelector(sel).getBoundingClientRect(); return [x.left, x.top, x.right, x.bottom]; };
+  const nodes = [...document.querySelectorAll("#page-detail .node-card")].filter(n => n.getClientRects().length);
+  const tip = document.querySelector("[data-pc-a] .node-tooltip");
+  const t = tip && tip.getBoundingClientRect();
+  // A spot in A's open box that no node lies under (a node's rect widened by 12 px, so the gaps count as the row).
+  let free = null;
+  if (t && getComputedStyle(tip).display !== "none") {
+    const wide = nodes.map(n => { const x = n.getBoundingClientRect(); return { left: x.left - 12, right: x.right + 12, top: x.top - 12, bottom: x.bottom + 12 }; });
+    for (let y = t.top + 12; y < t.bottom - 12 && !free; y += 12)
+      for (let x = t.left + 12; x < t.right - 12; x += 12)
+        if (y >= 8 && y <= innerHeight - 8 && !wide.some(w => x >= w.left && x <= w.right && y >= w.top && y <= w.bottom)) { free = [x, y]; break; }
+  }
+  const c = document.querySelector("[data-pc-c]");
+  return { a: shown("[data-pc-a]"), b: shown("[data-pc-b]"), c: c ? shown("[data-pc-c]") : false,
+    ra: r("[data-pc-a]"), rb: r("[data-pc-b]"), rc: c ? r("[data-pc-c]") : null, tip: t && [t.left, t.top, t.right, t.bottom], free };
+}
+"""
+
+
+def check_node_hover(page, rep, size, who):
+    """Timeline nodes: a node's box opens beside it and covers the neighbours on its side. The pointer
+    moving straight on along the row, slow or fast, must stay in the box (it is what it is on), and the
+    neighbour on the other side opens its own box as the pointer slides onto it."""
+    groups = ("map-node-slide", "map-node-box")
+    if not rep.wants_any(groups):
+        return
+    park(page)
+    if not page.evaluate(NODE_PAIR_JS):
+        for g in groups:
+            rep.skip(g, "no timeline node with a card box has a neighbour beside it in its row")
+        return
+    page.wait_for_timeout(150)
+
+    def centre(r):
+        return (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+
+    def covers(tip, r):
+        x, y = centre(r)
+        return tip[0] <= x <= tip[2] and tip[1] <= y <= tip[3]
+
+    def reset():
+        park(page)
+        page.wait_for_timeout(200)
+    st = page.evaluate(NODE_STATE_JS)
+    ax, ay = centre(st["ra"])
+    page.mouse.move(ax, ay - 1)
+    page.mouse.move(ax, ay)
+    page.wait_for_timeout(250)
+    st = page.evaluate(NODE_STATE_JS)
+    # The neighbour the box covers (the pointer enters the box on the way to it) and the free one.
+    covered = free = None
+    if st["a"] and st["tip"]:
+        if covers(st["tip"], st["rb"]):
+            covered, free = "b", ("c" if st["rc"] else None)
+        elif st["rc"] and covers(st["tip"], st["rc"]):
+            covered, free = "c", "b"
+    if not covered:
+        for g in groups:
+            rep.skip(g, "the node's box does not open over its neighbour here")
+        park(page)
+        return
+    # 1. Slide along the row onto the neighbour the box does not cover.
+    if rep.wants("map-node-slide"):
+        if not free:
+            rep.skip("map-node-slide", "the node has no neighbour on the side its box leaves free")
+        else:
+            fx, fy = centre(st["r" + free])
+            page.mouse.move(fx, fy, steps=8)
+            page.wait_for_timeout(300)
+            st = page.evaluate(NODE_STATE_JS)
+            probs = []
+            if st["a"]:
+                probs.append("the first node's box is still open after the pointer slid onto the next node")
+            if not st[free]:
+                probs.append("the next node's box did not open")
+            rep.case(page, size, who, "map-node-slide", "node -> neighbour in the same row", [("node-tooltip", "", probs)])
+    # 2. Back onto the node, then straight on along its row into the box over the neighbour: slow and fast.
+    if rep.wants("map-node-box"):
+        probs = []
+        for label, steps in (("slowly", 60), ("fast", 3)):
+            reset()
+            st = page.evaluate(NODE_STATE_JS)
+            page.mouse.move(ax, ay - 1)
+            page.mouse.move(ax, ay)
+            page.wait_for_timeout(300)
+            st = page.evaluate(NODE_STATE_JS)
+            if not st["a"] or not st["tip"]:
+                probs.append(f"the first node's box did not reopen ({label})")
+                continue
+            tx, ty = centre(st["r" + covered])
+            page.mouse.move(tx, ty, steps=steps)
+            page.wait_for_timeout(300)
+            st = page.evaluate(NODE_STATE_JS)
+            if not st["a"]:
+                probs.append(f"the pointer moved {label} from the node into its box along the row and the box closed")
+        rep.case(page, size, who, "map-node-box", "pointer travels into the open box", [("node-tooltip", "", probs)])
+    page.evaluate("() => document.querySelectorAll('[data-pc-a],[data-pc-b],[data-pc-c]').forEach(n => { delete n.dataset.pcA; delete n.dataset.pcB; delete n.dataset.pcC; })")
+    park(page)
+
+
+def check_floor_scrub(page, rep, size, who, scope, floors=10):
+    """Scrub the pointer across `floors` floors of the first floor chart: the box keeps its side (count the
+    changes), stays near the pointer and never leaves the chart's panel to sit over the run list."""
+    group = "floor-tip-scrub"
+    if not rep.wants(group):
+        return
+    charts = page.evaluate(CHART_JS.replace("%SCOPE%", json.dumps(scope)), [0, "x"])
+    if not charts:
+        rep.skip(group, "no chart on this view")
+        return
+    chart = max(charts, key=lambda c: c["n"])
+    floors = min(floors, chart["n"] - 2)
+    if floors < 4:
+        rep.skip(group, "the run is too short to scrub across")
+        return
+    park(page)
+    # The floor box can sit over the next column on its side (it is hoverable when it shows an
+    # encounter), so a pointer cannot scrub toward it: learn the side from the middle floor, then
+    # scrub away from the box.
+    mid = chart["n"] // 2
+    pt = page.evaluate(POINT_JS, [chart["id"], mid, "column", scope, "center"])
+    away = 1
+    if pt:
+        hover_at(page, pt["x"], pt["y"])
+        appear(page, 600)
+        page.wait_for_timeout(250)
+        side = page.evaluate("() => document.querySelector('.floor-tip')?.dataset.placed || ''")
+        away = 1 if side == "left" else -1 if side == "right" else 1
+        park(page)
+    order = [mid + away * k for k in range(floors)]
+    seen = []
+    for k, fl in enumerate(order):
+        pt = page.evaluate(POINT_JS, [chart["id"], fl, "column", scope, "center"])
+        if not pt:
+            continue
+        if not seen:
+            hover_at(page, pt["x"], pt["y"])
+        else:
+            page.mouse.move(pt["x"], pt["y"], steps=3)
+        page.wait_for_timeout(90)
+        info = page.evaluate("""([x, y]) => { const t = document.querySelector('.floor-tip');
+          if (!t || t.style.display !== 'block') return null;
+          const b = t.getBoundingClientRect();
+          const cv = [...document.querySelectorAll('#page-detail canvas')].find(c => c.getBoundingClientRect().width > 50 && c.getBoundingClientRect().top <= y && c.getBoundingClientRect().bottom >= y);
+          const panel = cv && (cv.closest('.chart-box') || cv).getBoundingClientRect();
+          return { side: t.dataset.placed || '', left: b.left, right: b.right, top: b.top, bottom: b.bottom,
+                   dx: Math.max(b.left - x, x - b.right, 0), dy: Math.max(b.top - y, y - b.bottom, 0),
+                   outside: !!panel && (b.right < panel.left || b.left > panel.right) }; }""", [pt["x"], pt["y"]])
+        if info:
+            seen.append(info)
+    park(page)
+    if len(seen) < floors // 2:
+        rep.case(page, size, who, group, f"{len(seen)} of {floors} floors showed the box", [("floor-tip", "", ["the box did not follow a scrub across the floors"])])
+        return
+    probs = []
+    changes = sum(1 for a, b in zip(seen, seen[1:]) if a["side"] != b["side"])
+    # A floor whose box is too wide or tall for the kept side legitimately takes another one for that
+    # floor (and the next goes back), so a single change, or at most half the floors off the first side, passes;
+    # hopping between places every floor does not.
+    off = sum(1 for s in seen if s["side"] != seen[0]["side"])
+    if changes > 1 and off > len(seen) // 2:
+        probs.append(f"the box changed side {changes} times over {len(seen)} floors ({' '.join(s['side'] for s in seen)})")
+    far = max(max(s["dx"], s["dy"]) for s in seen)
+    if far > 420:
+        probs.append(f"the box sat {far:.0f} px from the pointer")
+    if any(s["outside"] for s in seen):
+        probs.append("the box sat beside the chart's panel, over the page next to it")
+    rep.case(page, size, who, group, f"{len(seen)}-floor scrub, {changes} side changes", [("floor-tip", "", probs)])
+
+
 def check_run_view(page, rep, size, who, run, ts):
     goto_hash(page, f"detail/{ts}", 1800)
     page.wait_for_selector("#page-detail .node-card", timeout=15000)
     page.wait_for_timeout(900)
     scope = "#page-detail "
     run_chart_group(page, rep, size, who, "floor-tip", scope, True, extra=run)
+    check_floor_scrub(page, rep, size, who, scope)
+    check_node_hover(page, rep, size, who)
     run_element_group(page, rep, size, who, "map-node", ".node-card", "#page-detail")
     run_element_group(page, rep, size, who, "deck-card", ".card-tile", "#page-detail")
     run_element_group(page, rep, size, who, "relic", ".relic-tile, .run-boon-wrap", "#page-detail")

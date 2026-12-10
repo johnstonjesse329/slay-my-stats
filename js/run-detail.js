@@ -412,7 +412,7 @@ function runDateCellHtml(run, fmtDate) {
 // needs; the date column has no room to spare).
 function seedTryHtml(run) {
   const att = seedAttempt(run);
-  return att ? `<span class="seed-try" data-tip="${ordinal(att.n)} of ${att.of} runs on this seed">#${att.n}</span>` : "";
+  return att ? `<span class="seed-try" data-tip="${ordinal(att.n)} of ${fmtInt(att.of)} runs on this seed">#${att.n}</span>` : "";
 }
 
 
@@ -422,7 +422,7 @@ function attemptLineHtml(run) {
   if (!att) return "";
   const others = att.runs.map((r, i) => r === run
     ? `<span class="rh-attempt-here" aria-current="true">#${i + 1}</span>`
-    : `<a class="rh-attempt-link" href="#detail/${r.ts}" data-tip="${escapeHtml(`${new Date(r.ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}: ${r.won ? "Victory" : "Defeat"}, floor ${r.floor}`)}">#${i + 1}</a>`).join("");
+    : `<a class="rh-attempt-link" href="#detail/${r.ts}" data-tip="${escapeHtml(`${new Date(r.ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}: ${r.won ? "Victory" : "Defeat"}${r.floor != null ? `, floor ${r.floor}` : ""}`)}">#${i + 1}</a>`).join("");
   return `<span class="rh-attempts"><span class="rh-seed-label">Attempt</span>${att.n} of ${att.of}<span class="rh-attempt-links">${others}</span></span>`;
 }
 
@@ -519,7 +519,7 @@ function renderDetailRunList(pageStep = 0) {
     ${sortHead("floor", "Floor")}
     ${sortHead("read", "+/–", `${keepTipBars("ahead", 4, "Hype")} Hype, ${keepTipBars("meeting", 4, "Mid")} Mid or ${keepTipBars("behind", 4, "Rough")} Rough against the average win on this run's fights.\n${keepTipBars("op", 4, "OP")} OP: Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own.`)}
     ${sortHead("date", "Date")}
-  </div>` + runs.slice(firstIndex, firstIndex + DETAIL_RUNS_PER_PAGE).map(run => {
+  </div><div class="detail-run-rows" role="listbox" aria-label="Runs">` + runs.slice(firstIndex, firstIndex + DETAIL_RUNS_PER_PAGE).map(run => {
     const won    = run.won;
     const active = run.ts === detailSelectedTs;
     // A multiplayer run names its party's characters, so show their heads; a solo run is one head.
@@ -527,16 +527,16 @@ function renderDetailRunList(pageStep = 0) {
     const named = coopParty(run);
     const partyLabel = run.mp ? (party.length ? `Party: ${(named || party.map(char => ({ char }))).map(p => (p.label || fmtCharName(p.char)) + (p.name ? ` (${p.name})` : "")).join(", ")}` : "Multiplayer") : `Solo: ${fmtCharName(run.char)}`;
     const partyHtml = party.length ? party.slice(0, 4).map(c => charIconHtml(c)).join("") : (run.mp ? "Multi" : "Solo");
-    return `<div class="detail-run-item${active ? " active" : ""}" data-ts="${run.ts}" tabindex="0">
+    return `<div class="detail-run-item${active ? " active" : ""}" data-ts="${run.ts}" role="option" aria-selected="${active}" tabindex="${active ? 0 : -1}">
       <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}</span>
       <span class="detail-run-asc" style="color:var(--text-dim)">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>
       <span class="detail-run-players" title="${escapeHtml(partyLabel)}" aria-label="${escapeHtml(partyLabel)}">${partyHtml}</span>
-      <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.loss}">${won ? "W" : "L"}</span>
-      <span class="detail-run-floor" style="color:var(--text-dim)">F${run.floor}</span>
+      <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.lossText}">${won ? "W" : "L"}</span>
+      <span class="detail-run-floor" style="color:var(--text-dim)">${run.floor != null ? `F${run.floor}` : "—"}</span>
       <span class="detail-run-read">${runReadingHtml(run, { short: true })}</span>
       <span class="detail-run-date" style="color:var(--text-dim)">${runDateCellHtml(run, fmtDate)}</span>
     </div>`;
-  }).join("");
+  }).join("") + `</div>`;
 
   container.querySelectorAll(".detail-run-sort").forEach(el => {
     el.addEventListener("click", () => {
@@ -555,10 +555,29 @@ function renderDetailRunList(pageStep = 0) {
       document.getElementById("detail-jump-notice").hidden = true;
       detailSelectedTs = ts;
       syncRunHash();
-      container.querySelectorAll(".detail-run-item").forEach(r => r.classList.toggle("active", +r.dataset.ts === ts));
+      container.querySelectorAll(".detail-run-item").forEach(r => {
+        const on = +r.dataset.ts === ts;
+        r.classList.toggle("active", on);
+        r.setAttribute("aria-selected", String(on));
+        r.tabIndex = on ? 0 : -1;
+      });
       renderDetailRun(run);
+      // On a phone the list is a short scroller far above the run: bring the run header up after a tap.
+      if (window.matchMedia("(max-width: 700px)").matches) {
+        document.getElementById("detail-run-header")?.scrollIntoView({ block: "start" });
+      }
     });
     bindEnterSpace(el);
+    // One Tab stop for the list: arrows move between rows (the open run is the stop), Enter or Space opens.
+    el.addEventListener("keydown", e => {
+      const rows = [...container.querySelectorAll(".detail-run-item")];
+      const i = rows.indexOf(el);
+      const to = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? rows.length - 1 : null;
+      if (to === null || !rows[to]) return;
+      e.preventDefault();
+      rows.forEach(r => { r.tabIndex = r === rows[to] ? 0 : -1; });
+      rows[to].focus();
+    });
   });
 
   if (pageStep) {
@@ -745,7 +764,7 @@ function runHeaderBarHtml(run, owner, party = false) {
       ${navigator.clipboard ? `<button type="button" class="run-copy-link-icon" aria-label="Copy link to this run" title="Copy link"><svg class="rci-share" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><path d="M16 6l-4-4-4 4"/><path d="M12 2v13"/></svg><svg class="rci-done" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg></button>` : ""}
       ${party ? "" : charLabelHtml(run.char, true)}
       ${run.mode === "dread" ? "" : `<span style="color:var(--text-dim)">A${run.asc}</span>`}
-      <span style="color:var(--text-dim)">Floor ${run.floor}</span>
+      <span style="color:var(--text-dim)">${run.floor != null ? `Floor ${run.floor}` : "—"}</span>
       <span style="color:var(--text-dim)">${fmtHrsMin(run.mins)}</span>
       ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}
       <span class="rh-meta">
@@ -806,11 +825,11 @@ function showRunCopy(run, owner, note = "", players = null) {
   const headlineStats = [
     { label: "Elites", value: elitesKilled },
     { label: "Cards",  value: finalDeck.length,   title: cardsTitle },
-    { label: "Gold", value: totalGold },
+    { label: "Gold", value: fmtInt(totalGold) },
     { label: "Relics", value: finalRelics.length,  title: relicsTitle },
   ];
   const headlineHtml = headlineStats.map(i =>
-    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
+    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}" tabindex="0"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
   ).join("");
 
   // Three groups, each wrapping as a unit: what you bought, what you removed,
@@ -845,7 +864,7 @@ function showRunCopy(run, owner, note = "", players = null) {
 
   // Same number-over-label pairing as the headline row above, a size down.
   const statHtml = items => items.map(i =>
-    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
+    `<span class="run-headline-stat"${i.title ? ` data-tip="${i.title}" tabindex="0"` : ""}><span class="run-headline-value">${i.value}</span><span class="run-headline-label">${i.label}</span></span>`
   ).join("");
 
   // Same rich hover tooltip (portrait, rarity, description) as the Relics
@@ -1147,7 +1166,7 @@ function renderPartySupport(owner, runs) {
     selector.innerHTML = `<option value="">All fights</option>${scoped.map(({ floor }) =>
       `<option value="${floor}">Floor ${floor}</option>`).join("")}`;
     selector.disabled = !scoped.length;
-    coverage.textContent = `Attributed effects from ${scoped.length} of ${available} fights.`;
+    coverage.textContent = `Attributed effects from ${fmtInt(scoped.length)} of ${fmtInt(available)} fights.`;
     const renderSelection = () => {
       const selected = Number(selector.value);
       const visible = scoped.filter(fight => !selected || fight.floor === selected);
@@ -1471,7 +1490,7 @@ function renderPartyPlayCharts(roster, nodes, sources) {
     panel.className = "party-floor-player";
     panel.style.setProperty("--player-color", player.color);
     panel.innerHTML = `<h4 class="party-member">${partyPlayerName(player)}</h4>` + (recorded
-      ? `<div class="chart-wrap"><canvas role="img" aria-label="Energy and cards per turn for ${escapeHtml(player.label)}"></canvas></div>${legend}`
+      ? `${legend}<div class="chart-wrap"><canvas role="img" aria-label="Energy and cards per turn for ${escapeHtml(player.label)}"></canvas></div>`
       : '<p class="chart-caption">No per-turn log for this player.</p>');
     charts.append(panel);
     if (!recorded) return;
@@ -1572,6 +1591,9 @@ function spreadTiedLines(keys, counts) {
   })]));
 }
 
+// Attack and Skill look alike to a red-green colourblind eye and their lines cross, so Skill is dashed.
+const DECK_DASH = { Skill: [6, 4] };
+
 function renderPartyComposition(run, panel) {
   const nodes = run.timeline || [];
   if (!nodes.length || !run.deckAdded) return;
@@ -1585,7 +1607,7 @@ function renderPartyComposition(run, panel) {
   const changed = floorChangeTip(runFloorChanges(run), synergies);
   const drawn = spreadTiedLines(keys, counts);
   const datasets = keys.map(key => ({
-    label: key, data: drawn[key], borderColor: T.color[key], pointBackgroundColor: T.color[key],
+    label: key, data: drawn[key], borderColor: T.color[key], pointBackgroundColor: T.color[key], borderDash: DECK_DASH[key] || [],
   }));
   const tip = context => showFloorTip(context, i => {
     const table = keys.filter(key => counts[key][i] > 0).map(key =>
@@ -1632,8 +1654,8 @@ function renderPartyFloorPanels(players) {
       panel.dataset.player = i;
       panel.style.setProperty("--player-color", player.color);
       panel.innerHTML = `<h4 class="party-member">${charIconHtml(player.char)}<span class="party-name">${escapeHtml(player.label)}</span></h4>
-        <div class="chart-wrap" data-chart-part="box"><canvas data-chart-part="chart"></canvas></div>
-        <div class="floor-legend" data-chart-part="legend"></div>`;
+        <div class="floor-legend" data-chart-part="legend"></div>
+        <div class="chart-wrap" data-chart-part="box"><canvas data-chart-part="chart"></canvas></div>`;
       grid.append(panel);
       const chart = render(player.run, panel);
       if (chart) {
@@ -1829,6 +1851,11 @@ document.addEventListener("focusin", e => {
   const nodeCard = e.target.closest?.(".node-card");
   if (nodeCard) fitNodeTooltipOf(nodeCard);
 });
+// A node's box is hoverable (it holds cards) and sits over the neighbouring nodes on its side. Once the
+// pointer is inside the box the box is what it is on: it can travel straight on into the box along the
+// node row, at any speed, however many nodes lie under it. Nothing is needed for that (the box is part of
+// its node's hover), and nothing may take it away: the neighbour on the box's side is reached only from
+// outside the box; the one on the other side opens its own box as the pointer slides onto it.
 // Anchored tooltips are placed from where the node sat; scrolling moves it.
 window.addEventListener("scroll", () => { _fittedNode = null; }, { passive: true });
 // The text-only ones are fixed to the window too: after a scroll (of the page or of a map that scrolls
@@ -1901,7 +1928,7 @@ function buildNodeTooltip(node) {
   lines.push(`<div class="nt-floor">Floor ${node.floor + 1}</div>`);
 
   const hpStr  = `${node.hpAfter}/${node.maxHp} HP`;
-  const goldStr = node.gold != null ? `  ·  ${node.gold} Gold` : "";
+  const goldStr = node.gold != null ? `  ·  ${fmtInt(node.gold)} Gold` : "";
   lines.push(`<div class="nt-hp-gold">${hpStr}${goldStr}</div>`);
 
   if (node.enc) {
@@ -2732,7 +2759,7 @@ function hpTip(run, n, s, heading = true, color = "var(--gold)") {
     `<div class="ft-cap">Wins usually lose ${s.avg_dmg} · the worst quarter lose ${s.heavy_wins_dmg}</div></div>` +
     `<div class="ft-lanelabel">HP lost</div>${lost}${tipKey(color)}` +
     `<table>${row("Entered with", n.hpBefore)}${healed}${left}</table>` +
-    `<div class="ft-cap">Won ${s.wins} of ${s.runs} (${s.win_pct}%) at ${KEEP_TIER_NAMES[keepTier(run.asc)]}</div>`;
+    `<div class="ft-cap">Won ${fmtInt(s.wins)} of ${fmtInt(s.runs)} (${s.win_pct}%) at ${KEEP_TIER_NAMES[keepTier(run.asc)]}</div>`;
 }
 
 function renderDetailHpChart(run) {
@@ -2856,7 +2883,7 @@ function renderDetailGoldChart(run) {
         tooltip: { enabled: false, external: context => showFloorTip(context, i => `${floorTipHead(nodes[i])}<div>Gold: ${goldData[i]}</div>`) },
       },
       scales: {
-        x: floorAxis(),
+        x: floorAxis(actWindow(nodes)),
         y: iconAxis({ min: 0 }),
       },
     },
@@ -3101,6 +3128,7 @@ function floorBands(bands) {
 let floorTip = null;
 let floorTipTimer = 0;
 let floorTipOver = false;
+let floorTipSide = null;   // the side the open box took (below, above, clear-left ...), kept while the hover lasts
 let floorTipTouch = false;
 const floorTipPointer = { x: 0, y: 0 };
 // Where the pointer was when the box opened, and which side of it the box is on.
@@ -3146,6 +3174,7 @@ function floorTipApproached() {
 function closeFloorTip() {
   clearTimeout(floorTipTimer);
   floorTipOver = false;
+  floorTipSide = null;
   if (!floorTip) return;
   floorTip.style.display = "none";
   unwatchPopup(floorTip);
@@ -3212,6 +3241,7 @@ function showFloorTip(context, html) {
   // Placed once per floor, not on every pointer move, so the box doesn't slide away from a
   // pointer that is heading for it.
   if (floorTip.style.display === "block" && floorTip.dataset.key === key) return;
+  const keepSide = floorTip.style.display === "block" ? floorTipSide : null;
   floorTip.innerHTML = html(t.dataPoints[0].dataIndex);
   floorTip.dataset.key = key;
   floorTip.style.display = "block";
@@ -3259,15 +3289,23 @@ function showFloorTip(context, html) {
   const area = context.chart.chartArea;
   const plot = { left: r.left + (area?.left ?? 0), right: r.left + (area?.right ?? r.width),
     top: r.top + (area?.top ?? 0), bottom: r.top + (area?.bottom ?? r.height) };
-  const legendRow = context.chart.canvas.closest(".chart-wrap")?.nextElementSibling;
+  const legendRow = context.chart.canvas.closest(".chart-wrap")?.previousElementSibling;
   const avoid = [plot];
   if (legendRow?.matches(".floor-legend")) avoid.push(legendRow.getBoundingClientRect());
   const leftFirst = px < r.left + r.width / 2;
-  const sides = ["below", "above", ...(leftFirst ? ["clear-left", "clear-right"] : ["clear-right", "clear-left"]), "right", "left"];
+  const defaultSides = ["below", "above", ...(leftFirst ? ["clear-left", "clear-right"] : ["clear-right", "clear-left"]), "right", "left"];
+  // The side the box took at the first floor of this hover is tried first on every floor after it, so
+  // scrubbing doesn't hop it between places; another side only when this one would clip.
+  const sides = keepSide ? [keepSide, ...defaultSides.filter(s => s !== keepSide)] : defaultSides;
+  // clear-* stays inside the chart's own panel, never over the run list beside it.
+  const panel = context.chart.canvas.closest(".chart-box")?.getBoundingClientRect() || r;
   const placeBox = first => {
     const res = placePopup(floorTip, { left: px - 3, right: px + 3, top: plot.top, bottom: plot.bottom }, {
       center: { y: py },
-      sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: r, scrollable: true });
+      sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: panel, within: panel, scrollable: true });
+    // The hover's first side is what stays kept: a floor whose box does not fit there takes another side
+    // for that floor only, and the next floor goes back to the kept one instead of hopping on from it.
+    if (!keepSide) floorTipSide = res.side;
     floorTip.classList.toggle("above", res.side === "above");
     floorTip.classList.toggle("beside-r", res.side === "right");
     floorTip.classList.toggle("beside-l", res.side === "left");
@@ -3817,7 +3855,7 @@ function renderDetailDeckChart(run, panel = null) {
     floorChartConfig(nodes, [floorDotDensity, makeMarkPlugin(marks, totals, R.color, panel ? 0.75 : 1), halves], tip, y, floorBands([
       ...tKeys.map(k => ({ key: k, data: byT[k], color: T.color[k], stack: "type" })),
       ...rKeys.map(k => ({ key: k, data: byR[k].map(v => -v), color: R.color[k], stack: "rarity" })),
-    ])));
+    ]), actWindow(nodes)));
   bindRangeSelect(chart, nodes);
   if (!panel) detailDeckChart = chart;
 
@@ -3850,7 +3888,7 @@ function renderActCounts(boxId, players, run, noun, held) {
       const floor = floors.get(act);
       if (!floor || !items) return `<span class="act-count" aria-label="Unavailable">${who(label, color)}<b>—</b></span>`;
       const n = items.filter(item => item.added <= floor && item.removed > floor).length;
-      return `<span class="act-count" title="Floor ${floor}">${who(label, color)}<span><b>${n}</b> ${noun}</span></span>`;
+      return `<span class="act-count" title="Floor ${floor}">${who(label, color)}<span><b>${fmtInt(n)}</b> ${noun}</span></span>`;
     }).join("");
     return `<span class="act-counts-act"><span class="act-counts-label">${ACT_LABELS[act] || `Act ${act}`}</span><span class="act-counts-list">${counts}</span></span>`;
   }).join("")}</div>`;
@@ -3900,7 +3938,7 @@ function renderDetailRelicChart(run, panel = null) {
   const chart = new Chart(get("chart").getContext("2d"),
     floorChartConfig(nodes, [floorDotDensity, makeMarkPlugin(marks, totals, G.color, panel ? 0.75 : 1)], tip,
       { min: 0, max: Math.ceil(peak * 1.3 / 2) * 2, afterDataLimits: markHeadroom(marks, totals, 2, panel ? 0.75 : 1) },
-      floorBands(keys.map(k => ({ key: k, data: counts[k], color: G.color[k], stack: "relics" })))));
+      floorBands(keys.map(k => ({ key: k, data: counts[k], color: G.color[k], stack: "relics" }))), actWindow(nodes)));
   bindRangeSelect(chart, nodes);
   if (!panel) detailRelicChart = chart;
 
@@ -3937,7 +3975,8 @@ const KEEP_ENERGY_SPENT = {
   style: { borderDash: [5, 3], order: -1, pointRadius: 2 },
 };
 const KEEP_RESOURCE_LINES = {
-  gained: { label: "Energy gained", color: "#5aa0e6", icon: "energy" },
+  // Dashed: blue-violet Cards drawn and this blue are close, so one of the pair carries a dash.
+  gained: { label: "Energy gained", color: "#5aa0e6", icon: "energy", dash: [3, 3], style: { borderDash: [3, 3] } },
   stars: { label: "Stars gained", color: "#ec86c8", icon: "stars" },
 };
 const resourceRate = (row, key) => Number.isFinite(row?.[key]) && row.resourceTurns > 0
@@ -4772,7 +4811,7 @@ function renderKeepActPicker() {
   box.innerHTML = spans.map(s => `<button type="button" data-act="${s.act}" aria-pressed="${s.act === on}"${s.act === on ? ` class="on"` : ""}>Act ${s.act}${s.name ? `<small>${s.name}</small>` : ""}</button>`).join("");
 }
 function applyKeepAct() {
-  [detailHpChart, ...detailKeepCharts].filter(Boolean).forEach(c => {
+  [detailHpChart, detailGoldChart, detailDeckChart, detailRelicChart, ...detailKeepCharts].filter(Boolean).forEach(c => {
     const w = actWindow(keepActNodes), x = c.options.scales.x;
     x.min = w.min; x.max = w.max; x.offset = !!w.offset;
     c.data.datasets.forEach(d => { if (d.clip !== undefined) d.clip = iconClip(); });
@@ -5003,7 +5042,7 @@ function renderDetailKeepCharts(run, party = false) {
       borderDash: dash || [],
     });
     const drawn = spreadTiedLines(tKeys, byT);
-    chart("deck", [...tKeys.map(k => deckLine(k, T.color[k], drawn[k])), ...points], deckTip, null, [floorDotDensity]);
+    chart("deck", [...tKeys.map(k => deckLine(k, T.color[k], drawn[k], DECK_DASH[k])), ...points], deckTip, null, [floorDotDensity]);
     if (points.length) document.getElementById("detail-keep-deck-legend").insertAdjacentHTML("beforeend", deckSynergyLegend);
   }
 
@@ -5051,6 +5090,10 @@ function renderDetailKeepCharts(run, party = false) {
 
 // ---- Final deck + relics ----
 
+// Text tints for the group labels (the swatch colours below are too dark to read on the panel).
+const CARD_TYPE_TEXT = {
+  Attack: "#e28b8b", Skill: "#7fb0e0", Power: "#c49fe8", Curse: "#e8789f", Quest: "#d6a840",
+};
 const CARD_TYPE_ORDER  = ["Attack", "Skill", "Power", "Status", "Curse", "Quest", "None"];
 const CARD_TYPE_COLOR  = {
   Attack: "#b84040",

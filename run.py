@@ -1709,8 +1709,31 @@ _CARD_VARIANTS_FILE = _HERE / "card_variants.json"
 _MEASURED_FILE = _HERE / "measured_runs.json"
 # What winning runs did on each encounter (tools/power_curve/fight_demand.py).
 _FIGHT_DEMAND_FILE = _HERE / "fight_demand.json"
-# What the shop asks for a card (tools/derive_shop_prices.py); absent: no prices.
-_SHOP_PRICES_FILE = _HERE / "shop_prices.json"
+
+
+def _encounter_slots():
+    """encounter_slots.json (tools/derive_encounter_slots.py), committed: {} when it is missing."""
+    path = _HERE / "encounter_slots.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def build_monster_names():
+    """(monster id -> name, encounter id -> its monster ids), from power_data.json and the game's own
+    monster names in encounter_slots.json. Run records name an enemy by whatever the game's log called
+    it; js/run-records.js turns a raw slot id ("wriggler3", "first") into a monster name with these
+    tables and build_encounter_slots()."""
+    path = _HERE / "power_data.json"
+    power = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    labels = {m: m.replace("MONSTER.", "").replace("_", " ").title() for m in power.get("monsters", {})}
+    labels.update(_encounter_slots().get("names", {}))
+    return labels, {e: v.get("monsters", []) for e, v in power.get("encounters", {}).items()}
+
+
+def build_encounter_slots():
+    """encounter id (ENCOUNTER.X) -> {slot id -> [monster ids that can stand there]}."""
+    return {f"ENCOUNTER.{e}": t for e, t in _encounter_slots().get("slots", {}).items()}
+
+
 _POWER_DATA_FILE = _HERE / "power_data.json"
 
 
@@ -2128,7 +2151,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <p id="overview-history-summary"></p>
 <div class="cards" id="summary-cards"></div>
 <div class="grid-1">
-  <div class="chart-box">
+  <div class="chart-box" id="asc-tracker-box">
     <div class="asc-head">
       <div>
         <h2>Ascension tracker</h2>
@@ -2480,37 +2503,37 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         <h3 class="strength-label">Keeping up, fight by fight</h3>
         <p class="chart-caption">Damage taken and fight turns compared with an average win. Higher is better. <span id="detail-keep-share-picks">Hover a floor to see card and relic changes.</span></p>
         <p class="keep-data-notice" id="detail-keep-share-note" role="status" hidden><strong>Run data</strong> <span></span></p>
-        <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-share-chart"></canvas></div>
         <div class="floor-legend" id="detail-keep-share-legend"></div>
+        <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-share-chart"></canvas></div>
         </div>
         <div id="detail-hp-box">
           <h3 class="strength-label">HP by floor</h3>
           <p class="chart-caption">Your HP after each floor, against your max HP.</p>
-          <div class="chart-wrap chart-wrap-floor"><canvas id="detail-hp-chart"></canvas></div>
           <div class="floor-legend" id="detail-hp-legend"></div>
+          <div class="chart-wrap chart-wrap-floor"><canvas id="detail-hp-chart"></canvas></div>
         </div>
         <h3 class="strength-label">Damage taken per turn</h3>
         <p class="chart-caption">HP lost per turn relative to an average win (1×). Less damage appears higher. Hover or tap a fight for the HP per turn.</p>
         <p class="keep-data-notice" id="detail-keep-in-note" role="status" hidden><strong>Run data</strong> <span></span></p>
-        <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-in-chart"></canvas></div>
         <div class="floor-legend" id="detail-keep-in-legend"></div>
+        <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-in-chart"></canvas></div>
         <h3 class="strength-label">Damage done per turn</h3>
         <p class="chart-caption" id="detail-keep-damage-caption">Enemy HP lost per fight turn. The white line shows the average win.</p>
         <p class="keep-data-notice" id="detail-keep-damage-note" role="status" hidden><strong>Damage data</strong> <span></span> <span class="keep-mod-link" hidden><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=3838251909" target="_blank" rel="noopener">Slay My Stats mod</a>.</span></p>
-        <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-damage-chart"></canvas></div>
         <div class="floor-legend" id="detail-keep-damage-legend"></div>
+        <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-damage-chart"></canvas></div>
         <div id="detail-keep-deck">
           <h3 class="strength-label">Deck Composition by floor</h3>
           <p class="chart-caption">Cards in your deck after each floor, by type.</p>
-          <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-deck-chart"></canvas></div>
           <div class="floor-legend" id="detail-keep-deck-legend"></div>
+          <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-deck-chart"></canvas></div>
         </div>
         <h3 class="strength-label">Energy and cards per turn</h3>
         <div id="detail-keep-play">
           <div id="detail-keep-play-solo">
             <p class="chart-caption">Each point is a fight average per turn.</p>
-            <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-play-chart"></canvas></div>
             <div class="floor-legend" id="detail-keep-play-legend"></div>
+            <div class="chart-wrap chart-wrap-short"><canvas id="detail-keep-play-chart"></canvas></div>
           </div>
           <div id="detail-keep-play-party" hidden></div>
         </div>
@@ -2519,22 +2542,22 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
       <div class="chart-box" id="detail-gold-box" style="margin-top:16px">
         <h2>Gold by Floor</h2>
         <p class="chart-caption">Your gold after each floor.</p>
-        <div class="chart-wrap chart-wrap-floor"><canvas id="detail-gold-chart"></canvas></div>
         <div class="floor-legend" id="detail-gold-legend"></div>
+        <div class="chart-wrap chart-wrap-floor"><canvas id="detail-gold-chart"></canvas></div>
       </div>
       <div class="chart-box" id="detail-deck-box" style="margin-top:16px">
         <h2>Deck by Floor</h2>
         <div id="detail-deck-act-counts"></div>
         <p class="chart-caption">Both halves add up to the deck size on every floor. Rarity uses the game's colours (grey, blue, gold).</p>
-        <div class="chart-wrap chart-wrap-tall"><canvas id="detail-deck-chart"></canvas></div>
         <div class="floor-legend" id="detail-deck-legend"></div>
+        <div class="chart-wrap chart-wrap-tall"><canvas id="detail-deck-chart"></canvas></div>
       </div>
       <div class="chart-box" id="detail-relic-box" style="margin-top:16px">
         <h2>Relics by Floor</h2>
         <div id="detail-relic-act-counts"></div>
         <p class="chart-caption">Same rarity colours as the deck chart; Shop, Event and Ancient relics get their own.</p>
-        <div class="chart-wrap chart-wrap-floor"><canvas id="detail-relic-chart"></canvas></div>
         <div class="floor-legend" id="detail-relic-legend"></div>
+        <div class="chart-wrap chart-wrap-floor"><canvas id="detail-relic-chart"></canvas></div>
       </div>
       </section>
     </div>
@@ -2631,7 +2654,12 @@ def build_html(runs: list[dict]) -> str:
         if _FIGHT_DEMAND_FILE.exists() else None
     )
 
+    monster_labels, enc_monsters = build_monster_names()
+
     chart_data = json.dumps({
+        "monsterLabels":   monster_labels,
+        "encMonsters":     enc_monsters,
+        "encSlots":        build_encounter_slots(),
         "characters":      characters,
         "charColors":      char_colors,
         "ascensions":      ascensions,

@@ -111,8 +111,9 @@ from the type scale in `dashboard.css` `:root`:
   character injected. It fails on a page wider than the window and on a clipped or spilling run
   banner stat, seed, name, relic tile name or site bar link; `--shots DIR` saves a picture of each
   failure. A gamma deploy runs it by itself when a layout file changes (`OVERFLOW_FILES` in
-  `tools/deploy.py`: CSS, HTML, `js/`, `site/` scripts) and stops on a failure; `DEPLOY_SKIP_OVERFLOW=1`
-  skips that. It also covers 1100x800. A long name wraps (`overflow-wrap: anywhere`, `min-width:
+  `tools/deploy.py`: CSS, HTML, `js/`, `site/` scripts), together with the other `UI_GUARDS` (check_keyboard,
+  check_polish, check_layout_shift, check_charts, check_daily_only, check_numbers, `check_cls --still`), and stops
+  on a failure; `DEPLOY_SKIP_OVERFLOW=1` skips them. A new UI guard goes in `UI_GUARDS`. It also covers 1100x800. A long name wraps (`overflow-wrap: anywhere`, `min-width:
   0`) and the number or tag beside it keeps its size (`flex-shrink: 0`); ellipsis only where a tap shows
   the full text.
 - `python tools/check_run_data.py` lists local runs whose character is empty or missing (the site
