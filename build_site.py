@@ -747,6 +747,14 @@ def build_index_html() -> str:
     # bundle on a profile, the one page that always runs it (boot.js loads it elsewhere only for OP tiles).
     # A script, not static links, because one file serves every URL. as=fetch needs crossorigin to match
     # boot.js's fetch(), or the preload goes unused.
+    # What's new's dot (site/whats-new.js) is switched on from the head too, so the bar's links are not
+    # pushed sideways when that script runs.
+    newest = posts()[:1]
+    dot = (
+        'try{if(!/^[/]whats-new([/]|$)/.test(p)&&localStorage.getItem("smst-whats-new-seen")!=='
+        f'"{newest[0]["date"]}-{newest[0]["id"]}")document.documentElement.classList.add("new-unseen")}}catch(e){{}}'
+        if newest else ""
+    )
     early = (
         '(function(){var p=location.pathname,h=document.head,'
         'l=function(u,as,c){var e=document.createElement("link");e.rel="preload";e.href=u;e.as=as;if(c)e.crossOrigin="";h.appendChild(e)};'
@@ -754,8 +762,11 @@ def build_index_html() -> str:
         'var u=p.indexOf("/u/")===0;'
         # A profile holds its band, tab row and Overview frames at their loaded sizes from the first paint
         # (dashboard.css, .profile-loading); a link to another tab leaves the Overview frames out of it.
-        'if(u){var c=document.documentElement.classList;c.add("profile-loading");'
+        # tabs-joined (boot.js) shows the page once the top bar is final; if boot.js never gets there, a few
+        # seconds later the page shows anyway.
+        'if(u){var c=document.documentElement.classList;c.add("profile-loading");setTimeout(function(){c.add("tabs-joined")},8000);'
         'if(/^#(detail|partners|cards|relics|events|seeds)([/]|$)/.test(location.hash))c.add("profile-elsewhere")}'
+        + dot +
         f'if(u||p==="/"||p==="/players"||p==="/op-runs")l("{asset("catalog.json")}","fetch",1);'
         f'if(u)l("{asset("app.js")}","script")}})()'
     )

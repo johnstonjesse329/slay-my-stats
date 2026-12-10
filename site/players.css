@@ -30,6 +30,10 @@
 /* A profile: the name, its meta, and on Overview the upload summary and the four total tiles. */
 .player-head.band-profile h1 { font-size: var(--fs-asc); }
 .player-head.band-profile p { margin: 0.25rem 0 0; }
+/* The name and its run count are written in after the data arrives: their lines are held from the start,
+   so the band does not re-centre. */
+.player-head.band-profile h1 { min-height: 1.05em; }
+.player-head.band-profile #player-meta { min-height: 1lh; }
 .player-head #summary-cards {
   grid-column: 2; grid-row: 1 / span 3; margin: 0;
   display: grid; grid-template-columns: repeat(4, auto); gap: 14px;
@@ -141,6 +145,8 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
 .new-dot { display: inline-block; width: 7px; height: 7px; margin-left: 0.3rem; border-radius: 50%;
   background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); vertical-align: 0.35em; }
 .new-dot[hidden] { display: none; }
+/* The head script (build_site.py) says an unseen post exists before this page's scripts have run. */
+html.new-unseen .new-dot[data-latest] { display: inline-block; }
 /* The site bar's count by Feedback: notes and replies this player has not read (site/feedback.js fills it). */
 .fb-unread { display: inline-block; min-width: 1.15rem; margin-left: 0.3rem; padding: 0 0.3rem; border-radius: 999px;
   background: var(--gold); color: var(--bg-deep); font-size: 0.7rem; font-weight: 700; line-height: 1.15rem;
@@ -248,7 +254,7 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
   /* The What's new dot, or the Feedback count, waiting inside the menu shows on the button. */
   .more-dot { display: none; width: 7px; height: 7px; margin-left: 0.3rem; border-radius: 50%;
     background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); vertical-align: 0.35em; }
-  .site-more:has(.new-dot:not([hidden]), .fb-unread:not([hidden])) .more-dot { display: inline-block; }
+  .site-more:has(.new-dot:not([hidden]), .fb-unread:not([hidden])) .more-dot, html.new-unseen .site-more .more-dot { display: inline-block; }
   /* Above the profile's tab row: as a grid item of the bar it keeps .page-tabs' z-index (221)
      even though it is static there. Opens rightward from the button so it can't leave the
      screen's left edge on a narrow phone. */
