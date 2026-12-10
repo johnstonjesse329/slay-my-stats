@@ -415,7 +415,7 @@
       const op = el("a", { className: "rs-tile rs-op", href: `/op-runs?player=${encodeURIComponent(e.slug)}`, target: "_blank", rel: "noopener" });
       op.innerHTML = `<span class="rs-big">${opBars()}<b>${e.op === null ? "–" : e.op}</b></span><span class="rs-label">OP runs</span>`;
       const wins = el("div", { className: "rs-tile" });
-      wins.innerHTML = `<span class="rs-big"><b>${e.wins}</b></span><span class="rs-label">All wins</span>`;
+      wins.innerHTML = `<span class="rs-big"><b>${fmtInt(e.wins)}</b></span><span class="rs-label">All wins</span>`;
       const a10 = el("div", { className: "rs-tile" });
       a10.innerHTML = `<span class="rs-big"><b>${e.a10}</b></span><span class="rs-label">A10 wins</span>`;
       const dw = el("div", { className: "rs-tile" });

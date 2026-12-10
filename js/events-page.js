@@ -200,7 +200,7 @@ function eventOptionsHtml(ch) {
     const win = Math.round(o.wins / o.taken * 100);
     return `<div class="event-opt">
       <span class="event-opt-name"><i class="event-dot" style="background:${o.color}"></i>${escapeHtml(o.label)}</span>
-      <span class="event-opt-n">${o.taken}</span>
+      <span class="event-opt-n">${fmtInt(o.taken)}</span>
       <span class="event-opt-win${win >= 50 ? " event-opt-hi" : ""}">${win}%</span>
       <span class="event-opt-wl">${o.wins}W / ${o.taken - o.wins}L</span>
       ${eventShareBarHtml(o, total)}
