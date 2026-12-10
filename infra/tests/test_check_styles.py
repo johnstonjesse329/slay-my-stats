@@ -158,5 +158,40 @@ class T(unittest.TestCase):
         self.assertEqual(cs.main(), 0)
 
 
+class RootClosest(unittest.TestCase):
+    def run_scan(self, js, root_js="document.body.dataset.page = page;"):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "nav.js").write_text(root_js, encoding="utf-8")
+            (root / "x.js").write_text(js, encoding="utf-8")
+            names = cs.root_data_names([root / "nav.js"])
+            old = cs.ROOT
+            cs.ROOT = root
+            try:
+                return cs.scan_root_closest(root / "x.js", names)
+            finally:
+                cs.ROOT = old
+
+    def test_bare_collision_fails(self):
+        out = self.run_scan('const go = e.target.closest("[data-page]");\nif (go) {}\n')
+        self.assertEqual(len(out), 1)
+        self.assertIn("x.js:1", out[0])
+
+    def test_scoped_with_contains_passes(self):
+        self.assertEqual(self.run_scan("const go = e.target.closest('[data-page]');\nif (go && box.contains(go)) {}\n"), [])
+
+    def test_unrelated_name_passes(self):
+        self.assertEqual(self.run_scan('const t = e.target.closest("[data-goto-page]");\n'), [])
+
+    def test_set_attribute_source(self):
+        js = 'const go = e.target.closest("[data-mode]");\n'
+        self.assertEqual(len(self.run_scan(js, 'document.documentElement.setAttribute("data-mode", m);')), 1)
+        self.assertEqual(len(self.run_scan(js, "document.body.dataset.mode = m;")), 1)
+
+    def test_camel_case_is_kebab(self):
+        js = 'const go = e.target.closest("[data-view-mode]");\n'
+        self.assertEqual(len(self.run_scan(js, "document.body.dataset.viewMode = m;")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
