@@ -112,6 +112,48 @@ class T(unittest.TestCase):
         self.assertEqual(lines, ["x.css:1", "x.css:2", "x.css:3", "x.css:3", "x.css:6", "x.css:11"], found)
         self.assertIn("popup-sizing", found[0])
 
+    def _scan_cards(self, name, text, fn):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root / name
+            path.write_text(text, encoding="utf-8")
+            old = cs.ROOT
+            cs.ROOT = root
+            try:
+                return getattr(cs, fn)(path)
+            finally:
+                cs.ROOT = old
+
+    def test_card_css_sizes(self):
+        good = """:root { --card-s: 64px; --card-xl: 216px; }
+.cardface-m { width: var(--card-m); }
+.deck-tile-row .cardface { width: 100%; }
+.cards-thumb-wrap .cardface { width: var(--cards-thumb-w); }
+.cards-thumb-wrap { --cards-thumb-w: var(--card-m); }
+.opb-card { width: var(--card-l); }
+.other img { width: 120px; }
+.floor-tip .ft-card { width: min(var(--card-xl), 24vh); max-width: 100%; }
+"""
+        self.assertEqual(self._scan_cards("x.css", good, "scan_card_css"), [])
+        for bad in (".deck .cardface { width: 232px; }",
+                    ".deck .cardface { width: clamp(166px, 38vw, 232px); }",
+                    "@media (max-width: 560px) { .deck .cardface { width: 100% !important; } }",
+                    ".opb-card { width: 142px; }",
+                    ".opb-card { width: min(var(--card-l), 20vh); }",   # a viewport cap is for hover boxes only
+                    ".floor-tip .ft-card { width: 190px; }",
+                    ".whatif-box { --whatif-card-w: 96px; }",
+                    ".x { --card-m: 90px; }"):
+            self.assertEqual(len(self._scan_cards("x.css", bad, "scan_card_css")), 1, bad)
+
+    def test_card_js_sizes(self):
+        ok = ('a = renderCardFace(c.id, c.upgrade, "xl", { props: c.props });' + chr(10)
+              + 'function renderCardFace(id, upgrade = 0, size = "l", opts = {}) {')
+        self.assertEqual(self._scan_cards("x.js", ok, "scan_card_inline"), [])
+        for bad in ('renderCardFace(id, 0, 190)', 'renderCardFace(id, 0, "var(--nt-card-w)")', 'renderCardFace(id, 0)',
+                    'renderCardFace(id, 0, size)', 'x = `<img class="cardface" style="width:120px">`',
+                    'w = cardFaceWidth(150, 210)'):
+            self.assertEqual(len(self._scan_cards("x.js", bad, "scan_card_inline")), 1, bad)
+
     def test_tree_passes(self):
         self.assertEqual(cs.main(), 0)
 

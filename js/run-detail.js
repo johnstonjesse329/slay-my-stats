@@ -1743,9 +1743,6 @@ const NT_CARD_GAP = 4; // .nt-cardrow's gap, px
 // Most cards a row holds. Past this a floor with a long reward/skip list made
 // a hover panel that covered most of a wide desktop window.
 const NT_MAX_COLS = 5;
-// Widest a card gets, px. The deck's hover-card size (up to 210px) dwarfs the
-// tooltip's 14px text, so a floor's cards stay a glanceable size.
-const NT_MAX_CARD_W = 120;
 // Gap kept to the window's edge, and the least room beside a node (content
 // width, px) that is worth anchoring the tooltip there for.
 const NT_EDGE = 8;
@@ -1753,7 +1750,7 @@ const NT_MIN_ANCHOR_W = 260;
 
 // Sizes a card-bearing node tooltip to the room the window actually has:
 // picks how many cards a row holds (at most NT_MAX_COLS) and how wide each is,
-// so the cards are as big as possible -- up to NT_MAX_CARD_W -- while the whole
+// so the cards are as big as possible -- up to --card-l -- while the whole
 // tooltip fits on screen. It can't be scrolled (hovering is all it takes to
 // show it), so height matters as much as width. Runs each time a tooltip
 // opens and on resize, which is also what browser zoom fires.
@@ -1777,11 +1774,11 @@ function fitNodeTooltip(tip, node = tip.closest(".node-card")) {
   tip.classList.add("nt-measuring");
   const face = tip.querySelector(".nt-cardface");
   const aspect = face && face.offsetWidth ? face.offsetHeight / face.offsetWidth : NT_CARD_ASPECT;
-  // The deck's hover-card width, resolved to px for this window size.
+  // The widest a card gets: the large card-face size (--card-l), resolved to px for this window size.
   const probe = document.createElement("div");
-  probe.style.cssText = `position:absolute;visibility:hidden;width:${cardFaceWidth(150, 210)}`;
+  probe.style.cssText = "position:absolute;visibility:hidden;width:var(--card-l)";
   document.body.appendChild(probe);
-  const deckW = probe.offsetWidth;
+  const maxCardW = probe.offsetWidth;
   probe.remove();
   // Everything but the cards: the text lines, padding and border.
   rows.forEach(r => { r.style.display = "none"; });
@@ -1806,7 +1803,7 @@ function fitNodeTooltip(tip, node = tip.closest(".node-card")) {
   let best = { cols: 1, w: 0 };
   for (let cols = 1; cols <= Math.min(NT_MAX_COLS, Math.max(...counts)); cols++) {
     const lines = counts.reduce((n, c) => n + Math.ceil(c / cols), 0);
-    const w = Math.min(deckW, NT_MAX_CARD_W,
+    const w = Math.min(maxCardW,
       (roomW - (cols - 1) * NT_CARD_GAP) / cols,
       (roomH - (lines - rows.length) * NT_CARD_GAP) / lines / aspect);
     // >=: on a tie, more per row -- fewer, wider rows suit a landscape screen.
@@ -1900,7 +1897,7 @@ document.addEventListener("mouseout", e => {
 function nodeCardRow(ids, dim = false, bought = [], selected = null) {
   const face = (id, dimmed, purchased, card = {}) => {
     const { upgrade = 0, props } = card;
-    const art = renderCardFace(id, upgrade, "var(--nt-card-w)", { props, deferred: !!selected });
+    const art = renderCardFace(id, upgrade, "l", { props, deferred: !!selected });
     if (art) {
       return `<div class="nt-cardface${dimmed ? " nt-cardface-dim" : ""}${purchased ? " nt-cardface-bought" : ""}" data-card="${id}" ${cardPopAttrs(id, upgrade, props)}${selected ? ' tabindex="0"' : ""}>${art}</div>`;
     }
@@ -3814,7 +3811,7 @@ function renderDetailDeckChart(run, panel = null) {
         `</table>`;
     if (floorTipTouch) return `${floorTipHead(nodes[i], totals[i], "cards")}${table}${marks[i].length ? floorTipChips(marks[i], R.color, false) : ""}`;
     const big = marks[i].length ? `<div class="ft-big">${marks[i].map(m =>
-      `<div class="ft-card">${renderCardFace(m.id, 0, 190) || `<b>${m.name}</b>`}${floorTipCaption(m, R.color)}</div>`).join("")}</div>` : "";
+      `<div class="ft-card">${renderCardFace(m.id, 0, "xl") || `<b>${m.name}</b>`}${floorTipCaption(m, R.color)}</div>`).join("")}</div>` : "";
     return `<div class="ft-row"><div>${floorTipHead(nodes[i], totals[i], "cards")}${table}</div>${big}</div>`;
   });
 
