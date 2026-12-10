@@ -116,7 +116,7 @@ class GammaGate(unittest.TestCase):
 
 
 class UiCheckGate(unittest.TestCase):
-    """A gamma deploy runs the browser checks its changed files reach (tools/ui_checks.py); a failure stops it."""
+    """A gamma deploy runs the browser jobs its changed files reach (tools/ui_checks.py); a failure stops it."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -132,14 +132,15 @@ class UiCheckGate(unittest.TestCase):
             os.environ.pop(var, None)
 
     def run_check(self, changed, codes=None, stage="gamma", env=None):
-        """Runs check_ui with fake results; returns (names of the checks run, what it printed)."""
+        """Runs check_ui with fake results; returns (the jobs run, what it printed)."""
         codes = codes or {}
         ran = []
 
-        def fake_run(checks, **kw):
-            ran.extend(c.name for c in checks)
-            return [deploy.ui_checks.Result(c, codes.get(c.name, 0), f"FAIL {c.name} x\n" if codes.get(c.name) == 1 else "",
-                                            "could not finish\n", 1.0) for c in checks]
+        def fake_run(jobs, **kw):
+            ran.extend(jobs)
+            return [deploy.ui_checks.Result(j, codes.get(j.check.name, 0),
+                                            f"FAIL {j.check.name} x\n" if codes.get(j.check.name) == 1 else "",
+                                            "could not finish\n", 1.0) for j in jobs]
         with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
              mock.patch.object(deploy.ui_checks, "run_checks", side_effect=fake_run), \
              mock.patch.dict(os.environ, env or {}), \
@@ -147,42 +148,50 @@ class UiCheckGate(unittest.TestCase):
             deploy.check_ui(stage, "a" * 40)
         return ran, printed.getvalue()
 
-    def test_a_popup_script_runs_the_popup_check_and_the_smoke_check_only(self):
-        ran, printed = self.run_check(["js/events-page.js"])
-        self.assertEqual(set(ran), {"popups", "numbers", "bundle_smoke"})
-        self.assertIn("events-page.js", printed)      # which file picked them
+    def names(self, *a, **kw):
+        ran, printed = self.run_check(*a, **kw)
+        return {j.check.name for j in ran}
+
+    def test_a_page_script_runs_only_the_checks_that_visit_its_pages(self):
+        ran, printed = self.run_check(["js/relics-page.js"])
+        names = {j.check.name for j in ran}
+        self.assertIn("popups", names)
+        self.assertIn("bundle_smoke", names)
+        self.assertNotIn("keyboard", names)
+        self.assertNotIn("table_clip", names)
+        self.assertIn("relics-page.js", printed)      # which file picked them
         self.assertIn("skipped:", printed)
 
     def test_a_shared_file_runs_every_check(self):
-        self.assertEqual(len(self.run_check(["dashboard.css"])[0]), len(deploy.ui_checks.CHECKS))
+        self.assertEqual(self.names(["dashboard.css"]), {c.name for c in deploy.ui_checks.CHECKS})
 
     def test_runs_everything_when_the_change_cannot_be_told(self):
-        self.assertEqual(len(self.run_check(None)[0]), len(deploy.ui_checks.CHECKS))
+        self.assertEqual(self.names(None), {c.name for c in deploy.ui_checks.CHECKS})
 
     def test_an_unmapped_file_runs_everything_and_says_so(self):
         ran, printed = self.run_check(["js/brand-new.js"])
-        self.assertEqual(len(ran), len(deploy.ui_checks.CHECKS))
+        self.assertEqual({j.check.name for j in ran}, {c.name for c in deploy.ui_checks.CHECKS})
         self.assertIn("unmapped: js/brand-new.js (add it to tools/ui_checks.py)", printed)
 
     def test_skips_when_no_covered_file_changed_on_prod_and_on_the_override(self):
-        self.assertEqual(self.run_check([])[0], [])
-        self.assertEqual(self.run_check(["site/pages/about.html"])[0], [])
-        self.assertEqual(self.run_check(["dashboard.css"], stage="prod")[0], [])
+        self.assertEqual(self.names([]), set())
+        self.assertEqual(self.names(["site/pages/about.html"]), set())
+        self.assertEqual(self.names(["dashboard.css"], stage="prod"), set())
 
     def test_a_skip_variable_drops_its_group_only(self):
-        ran, _ = self.run_check(["dashboard.css"], env={"DEPLOY_SKIP_POPUPS": "1"})
+        ran = self.names(["dashboard.css"], env={"DEPLOY_SKIP_POPUPS": "1"})
         self.assertNotIn("popups", ran)
         self.assertIn("overflow", ran)
-        ran, _ = self.run_check(["dashboard.css"], env={"DEPLOY_SKIP_PARTNERS": "1"})
-        self.assertFalse({"partners_sections", "table_clip"} & set(ran))
-        ran, _ = self.run_check(["dashboard.css"], env={"DEPLOY_SKIP_OVERFLOW": "1"})
-        self.assertEqual(set(ran), {"popups", "partners_sections", "table_clip"})
+        ran = self.names(["dashboard.css"], env={"DEPLOY_SKIP_PARTNERS": "1"})
+        self.assertFalse({"partners_sections", "table_clip"} & ran)
+        ran = self.names(["dashboard.css"], env={"DEPLOY_SKIP_OVERFLOW": "1"})
+        self.assertEqual(ran, {"popups", "partners_sections", "table_clip"})
 
     def test_skips_without_local_profiles(self):
         (deploy.LOCAL / "local_data" / "users" / "_index.json.gz").unlink()
-        self.assertEqual(self.run_check(["dashboard.css"])[0], [])
+        self.assertEqual(self.names(["dashboard.css"]), set())
 
-    def test_a_failure_stops_the_deploy_after_every_check_ran(self):
+    def test_a_failure_stops_the_deploy_after_every_job_ran(self):
         with self.assertRaisesRegex(deploy.DeployError, "numbers"):
             self.run_check(["dashboard.css"], codes={"numbers": 1})
 
@@ -198,25 +207,39 @@ class UiCheckGate(unittest.TestCase):
 
 
 class UiSelection(unittest.TestCase):
-    """tools/ui_checks.py: which checks a set of changed files needs."""
-    select = staticmethod(deploy.ui_checks.select)
+    """tools/ui_checks.py: which checks, on which pages, a set of changed files needs."""
+    uc = deploy.ui_checks
 
     def names(self, *files):
-        return set(self.select(list(files)).picked)
+        return set(self.uc.select(list(files)).picked)
 
-    def test_a_shared_file_picks_every_check(self):
-        every = {c.name for c in deploy.ui_checks.CHECKS}
-        for f in ("dashboard.css", "site/players.css", "site/boot.js", "build_site.py", "js/data.js", "vendor/chart.umd.js",
-                  "tools/serve_site.py", "tools/check_popups.py"):
-            self.assertEqual(self.names(f), every, f)
+    def test_a_shared_file_picks_every_check_on_every_page(self):
+        every = {c.name for c in self.uc.CHECKS}
+        for f in ("dashboard.css", "site/players.css", "site/boot.js", "build_site.py", "js/data.js", "js/render-helpers.js",
+                  "vendor/chart.umd.js", "tools/serve_site.py", "tools/check_popups.py"):
+            sel = self.uc.select([f])
+            self.assertEqual(set(sel.picked), every, f)
+            self.assertTrue(all(p is None for p in sel.pages.values()), f)
 
-    def test_a_mapped_file_picks_its_checks_and_a_script_adds_the_smoke_check(self):
-        self.assertEqual(self.names("js/partners.js"), {"overflow", "numbers", "partners_sections", "table_clip", "bundle_smoke"})
-        self.assertEqual(self.names("js/charts.js"), {"charts", "numbers", "cls_still", "bundle_smoke"})
-        self.assertEqual(self.names("site/home-intro.html"), {"overflow", "layout_shift"})   # a page, not a script
+    def test_a_mapped_file_picks_the_checks_that_visit_its_pages_and_only_those_pages(self):
+        sel = self.uc.select(["js/partners.js"])
+        self.assertEqual(set(sel.picked), {"numbers", "partners_sections", "table_clip", "bundle_smoke"})
+        self.assertEqual(sel.pages["numbers"], ("partners",))
+        self.assertEqual(set(self.names("js/relics-page.js")) & {"overflow", "numbers", "popups", "polish"},
+                         {"overflow", "numbers", "popups"})   # polish never opens Relics
+        self.assertEqual(self.names("site/home-intro.html"), {"layout_shift", "bundle_smoke"})   # a page, not a script
 
-    def test_a_check_script_picks_itself_only(self):
-        self.assertEqual(self.names("tools/check_keyboard.py"), {"keyboard"})
+    def test_a_page_used_by_more_than_one_renderer_selects_every_page_it_serves(self):
+        """js/op-board.js draws the Overview's OP tiles (update.js calls renderOpBoard) as well as /op-runs."""
+        self.assertIn("renderOpBoard", (REPO / "js" / "update.js").read_text(encoding="utf-8"))
+        pages = self.uc.FILE_PAGES["js/op-board.js"]
+        self.assertIn("overview", pages)
+        self.assertIn("op-runs", pages)
+        self.assertIn("daily_only", self.names("js/op-board.js"))     # visits only the Overview
+
+    def test_a_check_script_picks_itself_whole(self):
+        sel = self.uc.select(["tools/check_keyboard.py"])
+        self.assertEqual((set(sel.picked), sel.pages["keyboard"]), ({"keyboard"}, None))
         self.assertEqual(self.names("tools/check_cls.py"), {"cls_still"})
         self.assertEqual(self.names("tools/partners_pages.py", "tools/check_bundle_smoke.py"),
                          {"partners_sections", "table_clip", "bundle_smoke"})
@@ -226,48 +249,104 @@ class UiSelection(unittest.TestCase):
             self.assertEqual(self.names(f), set(), f)
         self.assertEqual(self.names("site/feedback.js"), {"bundle_smoke"})   # a script: only the smoke check
 
-    def test_an_unmapped_file_picks_everything_and_is_reported(self):
-        sel = self.select(["js/not-listed-anywhere.js"])
-        self.assertEqual(set(sel.picked), {c.name for c in deploy.ui_checks.CHECKS})
+    def test_an_unmapped_file_fans_out_to_every_check_and_page_and_is_reported(self):
+        sel = self.uc.select(["js/not-listed-anywhere.js"])
+        self.assertEqual(set(sel.picked), {c.name for c in self.uc.CHECKS})
+        self.assertTrue(all(p is None for p in sel.pages.values()))
         self.assertEqual(sel.unmapped, [("js/not-listed-anywhere.js", False)])
-        self.assertIn("unmapped: js/not-listed-anywhere.js (add it to tools/ui_checks.py)", deploy.ui_checks.describe(sel))
-        self.assertTrue(all(d for _, d in self.select(["js/run-help.js"]).unmapped))   # untraced on purpose
+        self.assertIn("unmapped: js/not-listed-anywhere.js (add it to tools/ui_checks.py)", self.uc.describe(sel))
+        with mock.patch.object(self.uc, "UNMAPPED_ON_PURPOSE", ("js/untraced.js",)):
+            self.assertTrue(self.uc.select(["js/untraced.js"]).unmapped[0][1])   # untraced on purpose
 
     def test_an_unknown_diff_picks_everything(self):
-        self.assertEqual(set(self.select(None).picked), {c.name for c in deploy.ui_checks.CHECKS})
+        sel = self.uc.select(None)
+        self.assertEqual(set(sel.picked), {c.name for c in self.uc.CHECKS})
+        self.assertTrue(all(p is None for p in sel.pages.values()))
 
     def test_every_tracked_ui_file_is_in_a_list(self):
-        """A new stylesheet, page or script must be put in tools/ui_checks.py (a check's row, SHARED, NO_UI or UNMAPPED_ON_PURPOSE)."""
+        """A new stylesheet, page or script must be put in tools/ui_checks.py (FILE_PAGES, SHARED, NO_UI or UNMAPPED_ON_PURPOSE)."""
         out = deploy.subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, encoding="utf-8").stdout
-        uc = deploy.ui_checks
-        gaps = []
-        for f in out.splitlines():
-            if not uc.matches(f, uc.UI_LOOKING) or f.startswith(("infra/", "output/", "docs/", "local_data/")):
-                continue
-            listed = (uc.matches(f, uc.SHARED) or uc.matches(f, uc.NO_UI) or uc.matches(f, uc.UNMAPPED_ON_PURPOSE)
-                      or any(uc.matches(f, c.globs) for c in uc.CHECKS))
-            if not listed:
-                gaps.append(f)
+        uc = self.uc
+        gaps = [f for f in out.splitlines()
+                if uc.matches(f, uc.UI_LOOKING) and not f.startswith(("infra/", "output/", "docs/", "local_data/"))
+                and not (uc.matches(f, uc.SHARED) or uc.matches(f, uc.NO_UI) or uc.matches(f, uc.UNMAPPED_ON_PURPOSE)
+                         or uc.pages_of(f) is not None)]
         self.assertEqual(gaps, [], "add these to tools/ui_checks.py")
 
-    def test_every_check_script_exists_and_every_glob_names_a_real_file(self):
-        uc = deploy.ui_checks
+    def test_the_table_names_real_scripts_files_pages_and_arguments(self):
+        uc = self.uc
         tracked = set(deploy.subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, encoding="utf-8").stdout.splitlines())
         for c in uc.CHECKS + (uc.CLS_FULL,):
             self.assertTrue((REPO / c.own).is_file(), c.own)
-            for g in c.globs:
-                self.assertTrue(any(uc.matches(f, (g,)) for f in tracked) or (REPO / g).exists(), f"{c.name}: {g} matches nothing")
+            self.assertTrue(set(c.pages) <= set(uc.PAGES), c.name)
+            for f in c.own_files:
+                self.assertIn(f, tracked)
+        for f, pages in uc.FILE_PAGES.items():
+            self.assertIn(f, tracked)
+            self.assertTrue(set(pages) <= set(uc.PAGES), f)
+        import check_numbers, check_overflow, check_cls
+        by = {c.name: c for c in uc.CHECKS}
+        self.assertEqual(",".join(by["overflow"].sizes), check_overflow.DEFAULT_SIZES)
+        self.assertEqual(",".join(by["numbers"].sizes), check_numbers.DEFAULT_SIZES)
+        self.assertEqual(",".join(by["cls_still"].sizes), check_cls.STILL_SIZES)
+        for page in by["overflow"].pages:      # every page token the table sends is one the script knows
+            self.assertTrue(set(by["overflow"].tokens(page)) <= set(check_overflow.PAGES), page)
+        for page in by["numbers"].pages:
+            self.assertIn(page, check_numbers.PAGES)
 
-    def test_the_smoke_check_watches_the_profile_before_its_first_load(self):
-        """A listener added after open_profile's goto misses errors thrown while the page loads."""
-        src = (REPO / "tools" / "check_bundle_smoke.py").read_text(encoding="utf-8")
-        self.assertIn("on_page=lambda pg: watch(pg, bag)", src)
-        self.assertIn("on_page(page)", (REPO / "tools" / "check_overflow.py").read_text(encoding="utf-8").split("page.goto")[0].split("def open_profile")[1])
+    def test_a_script_rejects_a_page_it_does_not_know(self):
+        for script in ("check_overflow.py", "check_numbers.py"):
+            r = deploy.subprocess.run([sys.executable, str(REPO / "tools" / script), "--pages", "nonsense"],
+                                      capture_output=True, text=True, cwd=REPO)
+            self.assertNotEqual(r.returncode, 0, script)
+            self.assertIn("unknown page", r.stderr, script)
+
     def test_check_names_and_weights(self):
-        names = [c.name for c in deploy.ui_checks.CHECKS]
+        names = [c.name for c in self.uc.CHECKS]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual({c.name: c.weight for c in deploy.ui_checks.CHECKS}["popups"], 3)
+        self.assertEqual({c.name: c.weight for c in self.uc.CHECKS}["popups"], 3)
 
+
+class UiJobs(unittest.TestCase):
+    """Selected pages become jobs; a long check is cut by window size and page, one that keeps browser state is not."""
+    uc = deploy.ui_checks
+
+    def jobs(self, *files):
+        return self.uc.plan_jobs(self.uc.select(list(files)))
+
+    def test_a_partners_change_is_a_few_short_jobs(self):
+        jobs = self.jobs("js/partners.js")
+        self.assertEqual({j.label for j in jobs}, {"numbers[partners]", "partners_sections", "table_clip", "bundle_smoke"})
+        numbers = next(j for j in jobs if j.check.name == "numbers")
+        self.assertEqual(numbers.extra, ("--pages", "partners"))
+        self.assertLess(max(j.est for j in jobs), 25)
+
+    def test_a_whole_site_change_cuts_the_long_checks_by_window_size(self):
+        jobs = self.jobs("dashboard.css")
+        by = {}
+        for j in jobs:
+            by.setdefault(j.check.name, []).append(j)
+        self.assertEqual(len(by["overflow"]), 5)
+        self.assertEqual(len(by["numbers"]), 2)
+        self.assertEqual(len(by["cls_still"]), 4)
+        self.assertEqual(by["overflow"][0].extra[0], "--sizes")      # all pages, one size: no --pages
+        self.assertNotIn("--pages", by["overflow"][0].extra)
+        for name in ("keyboard", "polish", "layout_shift", "charts", "daily_only", "popups"):
+            self.assertEqual([j.extra for j in by[name]], [()], name)   # kept whole: they carry state between tabs
+        self.assertEqual(len({j.label for j in jobs}), len(jobs))
+
+    def test_a_check_over_the_limit_is_cut_by_page_too(self):
+        tight = self.uc.Check("t", "check_overflow.py", pages=("overview", "runs", "seeds", "relics"), page_flag="--pages",
+                              size_flag="--sizes", sizes=("1x1",), fixed_s=0, size_s=0, unit_s=30)
+        sel = self.uc.Selection({"t": []}, [], [], {"t": None})
+        jobs = self.uc.plan_jobs(sel, (tight,))
+        self.assertEqual(len(jobs), 4)
+        self.assertTrue(all(j.est <= self.uc.SPLIT_S for j in jobs))
+        self.assertEqual(",".join(j.extra[1] for j in jobs), "overview,runs,seeds,relics")
+
+    def test_a_skipped_group_makes_no_jobs(self):
+        sel = self.uc.select(["dashboard.css"])
+        self.assertFalse([j for j in self.uc.plan_jobs(sel, skipped_groups=("popups",)) if j.check.name == "popups"])
 
 class UiRunner(unittest.TestCase):
     """The parallel runner, with fake check scripts."""

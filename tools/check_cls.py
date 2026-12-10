@@ -217,6 +217,7 @@ def main():
     ap.add_argument("--base", help="use this already running local server (localhost / 127.0.0.1 only)")
     ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a linked multiplayer run)")
     ap.add_argument("--sizes", default=DEFAULT_SIZES)
+    ap.add_argument("--still-sizes", default=STILL_SIZES, help="window sizes of the stillness check (default: all of STILL_SIZES)")
     ap.add_argument("--still", action="store_true", help="only the stillness check of the Overview (STILL_SIZES, STILL_PROFILES)")
     ap.add_argument("--no-still", action="store_true", help="skip the stillness check")
     ap.add_argument("--shots", type=Path, help="folder for a screenshot of each page once it settled")
@@ -243,7 +244,7 @@ def main():
             try:
                 if not args.no_still:
                     for still_slug in ([args.profile] if args.profile else still_profiles()):
-                        for size in parse_sizes(STILL_SIZES):
+                        for size in parse_sizes(args.still_sizes):
                             check_still(browser, base, still_slug, size, fails, args.shots)
                 if args.still:
                     raise StillOnly

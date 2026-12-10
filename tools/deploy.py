@@ -79,18 +79,20 @@ diff and a y/N, when that file changes:
     infra\\.venv\\Scripts\\python.exe tools/deploy.py --edge-alarms
 
 A gamma deploy runs the browser checks (tools/ui_checks.py) its changes can reach, on the build, before
-uploading. tools/ui_checks.py holds one table: each check (pop-ups, overflow, keyboard, phone polish, image
-and load shifts, charts, mode fallback, thousands separators, Overview stillness, the Partners pages, a
-script smoke check), the files it covers, its weight and its argv. The files changed since gamma's last
-pass pick the checks: a shared file (the stylesheets, the build, the scripts every page loads) runs all of
-them, a covered file runs the checks that list it, a file no list names (or an unknown diff) runs all of
-them and says "unmapped: <file>", and a changed js/ or site/ script also runs the ~15 s smoke check. The
-chosen checks run side by side under a slot cap (the pop-up check takes three slots), each with a timeout
-that kills its processes (counted as could not run); all finish, then their output prints in table order and
-any failure stops the deploy. The printout names the checks selected, the file that picked each, and the
-ones skipped. The same selection runs by hand: `python tools/ui_checks.py --changed origin/gamma`, or
-`--all` (`--full-cls` adds the 6-minute layout-shift run) for a nightly sweep. `DEPLOY_SKIP_POPUPS=1`,
-`DEPLOY_SKIP_PARTNERS=1` and `DEPLOY_SKIP_OVERFLOW=1` skip the pop-up, Partners and all other checks.
+uploading, and only on the pages they can change. tools/ui_checks.py holds the table: each check (pop-ups,
+overflow, keyboard, phone polish, image and load shifts, charts, mode fallback, thousands separators, Overview
+stillness, the Partners pages, a script smoke check) with the pages it visits, its weight and argv, and
+FILE_PAGES, the pages each script can change. The files changed since gamma's last pass pick the pages: a shared
+file (the stylesheets, the build, the scripts every page loads) runs every check on every page, a file no list
+names (or an unknown diff) does too and says "unmapped: <file>", and a changed js/ or site/ script also runs
+the ~12 s smoke check. A check that takes --pages and --sizes is cut into jobs (by window size, then page) when
+it would run over ~40 s. The jobs run side by side under a slot cap (the pop-up check takes three slots), each
+with a timeout that kills its processes (counted as could not run); all finish, then their output prints in
+table order and any failure stops the deploy. The printout names the checks and pages selected, the file that
+picked each, the jobs, and the checks skipped. The same selection runs by hand:
+`python tools/ui_checks.py --changed origin/gamma`, or `--all` (`--full-cls` adds the 6-minute layout-shift run)
+for a nightly sweep. `DEPLOY_SKIP_POPUPS=1`, `DEPLOY_SKIP_PARTNERS=1` and `DEPLOY_SKIP_OVERFLOW=1` skip the
+pop-up, Partners and all other checks.
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
@@ -1064,8 +1066,10 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> None:
     for g in skipped_groups:
         print(f"Check: skipping the {g} checks (DEPLOY_SKIP_{ui_checks.SKIP_VARS[g]}=1).")
     sel = ui_checks.select(popup_files_changed(commit))
-    todo = [c for c in sel.checks() if c.group not in skipped_groups]
+    todo = ui_checks.order_for_report(ui_checks.plan_jobs(sel, skipped_groups=skipped_groups))
     print("Check: " + ui_checks.describe(sel, skipped_groups=skipped_groups).replace("\n", "\nCheck: "), flush=True)
+    if todo:
+        print("Check: " + ui_checks.describe_jobs(todo), flush=True)
     if not todo:
         st.skip("nothing to run: " + (", ".join(skipped_groups) + " skipped" if skipped_groups else "no covered file changed"))
         return
@@ -1074,7 +1078,7 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> None:
         print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
         return
-    print(f"Check: running {len(todo)} UI check(s) in a local browser, {ui_checks.DEFAULT_CAP} slots...", flush=True)
+    print(f"Check: running {len(todo)} UI job(s) in a local browser, {ui_checks.DEFAULT_CAP} slots...", flush=True)
     results = ui_checks.run_checks(todo, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, cwd=SRC, python=sys.executable)
     failed, unrun = ui_checks.report(results)
     if unrun:
