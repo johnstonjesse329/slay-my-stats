@@ -92,6 +92,20 @@ html {
   --fs-hero: 3.5rem;
   /* A relic or map icon shown before any hover (a run's relics, ancient boons and map nodes, an OP run tile): one size everywhere. */
   --relic-icon: 36px;
+  /* Card faces (img.cardface) come in four sizes and no other; a place picks one with
+     renderCardFace(id, up, "s"|"m"|"l"|"xl") and a component variable may only alias one
+     (--fav-card-w: var(--card-l)). tools/check_styles.py fails on any other width.
+     s: synergy chips. m: Cards table thumbs, what-if lanes. l: Cards favorites, OP boards, the map
+     node's hover box. xl: run deck tiles, Seeds deck preview, the floor box's big card (a cap: a phone
+     fills its columns, see .deck-tile-row). The hover card pop-up and the phone lightbox are reading
+     views and size themselves (READING_VIEWS in the checker). */
+  --card-s: 64px;
+  --card-m: 104px;
+  --card-l: 144px;
+  --card-xl: 216px;
+}
+@media (max-width: 700px) {
+  :root { --card-s: 48px; --card-m: 64px; --card-l: 80px; }
 }
 
 body {
@@ -411,9 +425,9 @@ html { -webkit-tap-highlight-color: transparent; }
 .fav-card-table thead th { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; background: var(--panel); box-shadow: inset 0 -2px 0 var(--hairline); }
 /* One shared full-width grid of equal columns. Each cell holds You above All players (dimmed a
    little), a hairline between, and a hairline divides one character from the next. */
-.fav-card-table { --fav-h: 136px; table-layout: fixed; width: 100%; }
+.fav-card-table { --fav-card-w: var(--card-l); --fav-h: calc(var(--fav-card-w) * 454 / 332 + 13px); table-layout: fixed; width: 100%; }
 .fav-card-table.relics-fav-table { --fav-h: 84px; }
-.fav-card-table .fav-item { --fav-face-w: 90px; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.9rem; align-items: center; width: 100%; min-height: 0; padding: 0; border-left: 0; }
+.fav-card-table .fav-item { --fav-face-w: var(--fav-card-w); display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 0.9rem; align-items: center; width: 100%; min-height: 0; padding: 0; border-left: 0; }
 .relics-fav-table .fav-item { --fav-face-w: 60px; }
 .fav-card-table .fav-pic { width: var(--fav-face-w); height: auto; }
 .fav-card-table .fav-icon { align-self: center; }
@@ -457,8 +471,14 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) and (orientation: landscape) {
   .fav-card-table th, .fav-card-table td { padding-inline: 0.2rem; }
+  /* Four 80px faces need the whole width: each character's name sits on a line above its row. */
+  .fav-card-table, .fav-card-table thead, .fav-card-table tbody { display: block; }
+  .fav-card-table thead tr, .fav-card-table tbody tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .fav-card-table .fav-char-head, .fav-card-table .fav-who-head, .fav-card-table .fav-who-label { display: none; }
+  .fav-card-table th.fav-char { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; text-align: left; }
+  .fav-card-table th.fav-char .fav-runs { white-space: nowrap; }
   .fav-card-table thead th:not(:first-child) { text-align: center; }
-  .fav-card-table .fav-item { --fav-face-w: 58px; grid-template-columns: minmax(0, 1fr); justify-items: center; row-gap: 0.25rem; }
+  .fav-card-table .fav-item { grid-template-columns: minmax(0, 1fr); justify-items: center; row-gap: 0.25rem; }
   .fav-card-table .fav-icon:empty { display: none; }
   .fav-card-table .fav-icon:empty + .fav-text .fav-name { display: -webkit-box; }
   .fav-card-table .fav-text { align-items: center; text-align: center; }
@@ -499,7 +519,7 @@ html { -webkit-tap-highlight-color: transparent; }
   #cards-table-main thead, #relics-table thead { top: var(--filter-bar-h, 0px); }
 }
 #cards-table-main thead th, #seeds-table thead th, #relics-table thead th { background: var(--panel); border-bottom: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
-.cards-thumb-wrap { --cards-thumb-w: 76px; display: inline-block; vertical-align: middle; margin-right: 10px; line-height: 0; }
+.cards-thumb-wrap { --cards-thumb-w: var(--card-m); display: inline-block; vertical-align: middle; margin-right: 10px; line-height: 0; }
 .cards-thumb-wrap .cardface { width: var(--cards-thumb-w); display: block; border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,0.45); }
 .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); object-fit: contain; border-radius: 4px; vertical-align: middle; }
 /* The table's two blocks of four figures carry their own heading and tint, so
@@ -2284,8 +2304,8 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   padding-left: 14px;
 }
 .floor-tip .ft-col { flex-direction: column; }
-.floor-tip .ft-card { width: 190px; }
-.floor-tip .ft-card .cardface { display: block; }
+.floor-tip .ft-card { width: min(var(--card-xl), 24vh); max-width: 100%; }
+.floor-tip .ft-card .cardface { display: block; width: 100%; }
 .floor-tip .ft-cap { color: var(--text-dim); margin-top: 2px; }
 .floor-tip .ft-relic {
   display: flex;
@@ -2578,7 +2598,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .synergy-item { display: flex; align-items: center; gap: 5px; text-align: left; max-width: 100%; border: 1px solid var(--panel-border); border-radius: 5px; background: rgba(255,255,255,.04); color: var(--text); padding: 3px 6px 3px 3px; cursor: pointer; font: inherit; font-size: var(--fs-sm); line-height: 1.4; }
 .synergy-item-portrait { display: flex; flex-shrink: 0; }
 .synergy-item-face { display: block; }
-.synergy-item img { width: 28px; height: 30px; object-fit: cover; border-radius: 3px; }
+.synergy-item img:not(.cardface) { width: 28px; height: 30px; object-fit: cover; border-radius: 3px; }
 .synergy-item:hover { background: rgba(255,255,255,.1); }
 .synergy-item:focus-visible, .synergy-explorer summary:focus-visible { outline: 2px solid #e4c279; outline-offset: 2px; }
 .synergy-inspect-close { position: absolute; top: 18px; right: 18px; padding: 10px 14px; border: 1px solid #777; border-radius: 6px; color: white; background: #222432; cursor: pointer; }
@@ -2591,23 +2611,20 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   .synergy-flow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .synergy-flow-arrow { display: none; }
   .synergy-flow > div:last-child { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--hairline); }
-  .synergy-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-  .synergy-item-with-face, .synergy-item-face { width: 100%; }
-  .synergy-items > .synergy-relic { grid-column: auto; width: 100%; }
-  .synergy-item-face .cardface { width: 100% !important; height: auto; }
+  .synergy-items { display: grid; grid-template-columns: repeat(auto-fill, var(--card-s)); justify-content: start; gap: 6px; }
+  .synergy-items > .synergy-relic { width: 100%; }
   .synergy-item-relic { flex-direction: column; justify-content: center; text-align: center; padding: 6px; }
   .synergy-item-relic img { width: 48px; height: 48px; object-fit: contain; }
 }
 @media (max-width: 600px) {
-  .synergy-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .synergy-relic .rt-art { height: 48px; }
 }
 @media (min-width: 601px) and (max-width: 899px) {
   .synergy-relic .rt-art { height: 56px; }
 }
 @media (min-width: 900px) {
-  .synergy-flow { grid-template-columns: minmax(0, 1fr) 24px minmax(0, calc(var(--synergy-card-width) * 3 + 26px)); }
-  .synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(3, minmax(0, var(--synergy-card-width))); }
+  .synergy-flow { grid-template-columns: minmax(0, 1fr) 24px minmax(0, calc(var(--card-s) * 3 + 26px)); }
+  .synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(3, var(--card-s)); }
   .synergy-item-relic { flex-direction: column; width: 110px; text-align: center; padding: 8px; }
   .synergy-item-relic img { width: 64px; height: 64px; object-fit: contain; }
 }
@@ -2682,7 +2699,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 /* What if: the other decks a run's offers could have built (js/whatif.js). One
    closed row per path; open, the deck change and its connections come first,
    and the floors where it diverges sit under How. */
-.whatif-box { --whatif-card-w: 96px; }
+.whatif-box { --whatif-card-w: var(--card-m); }
 .whatif-paths { display: grid; gap: 6px; }
 .whatif-path { border: 1px solid var(--hairline); border-radius: 8px; background: rgba(255, 255, 255, 0.02); }
 .whatif-path > summary { cursor: pointer; padding: 8px 12px; font-size: var(--fs-md); }
@@ -2726,9 +2743,6 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 @media (max-width: 600px) {
   .whatif-lines { grid-template-columns: auto auto minmax(0, 1fr) auto minmax(0, 1fr); column-gap: 6px; row-gap: 4px; }
 }
-@media (max-width: 800px) {
-  .whatif-box { --whatif-card-w: 72px; }
-}
 /* Under the card: the card it was added as, the floor that upgraded it, and
    what the upgrade made. Hovering the words pops the upgraded card. */
 .tile-upgrade-note {
@@ -2746,16 +2760,15 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   color: var(--gold);
   white-space: nowrap;
 }
-/* On a phone the faces' 166px minimum (set inline) leaves one card per row, so
-   the deck is three even columns and each face fills its column. The inline
-   width has to be beaten with !important. */
+/* On a phone the 216px faces leave one card per row, so the deck is even columns the face fills:
+   two, or three when each card still gets 110px (--card-xl is the cap, the row's columns are the width). */
 @media (max-width: 560px) {
   .deck-tile-row {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
     gap: 4px;
   }
-  .deck-tile-row .card-tile-face .cardface { width: 100% !important; height: auto; }
+  .deck-tile-row .card-tile-face .cardface { width: 100%; max-width: var(--card-xl); }
   /* The hover popups are wider than a 103px tile, and centred they poke past the
      page edge from the outer columns -- even while hidden, which is enough to
      make the whole page scroll sideways. Outer columns anchor to their own edge. */
@@ -3233,6 +3246,10 @@ body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic
   aspect-ratio: 332 / 454;   /* the slot keeps its size before the art loads, or when it is missing */
 }
 /* Missing art (js/item-tips.js marks the img): same box, a flat panel, no alt-text strip. */
+.cardface-s  { width: var(--card-s); }
+.cardface-m  { width: var(--card-m); }
+.cardface-l  { width: var(--card-l); }
+.cardface-xl { width: var(--card-xl); }
 .cardface.is-missing { background: var(--panel-2); border-radius: 3px; color: transparent; overflow: hidden; }
 
 /* When the tooltip carries a real card face it needs no chrome of its own. */
@@ -3346,7 +3363,8 @@ body.suppress-hover-tooltips .run-boon-wrap:is(.boon-reopened, .tip-open) .relic
    width cap on the tooltip), so the tooltip hugs its cards: no leftover strip
    beside a full row, and a lone card gets a one-card-wide tooltip. The
    fallbacks only show if the script hasn't sized it. */
-.node-tooltip { --nt-cols: 3; --nt-card-w: 150px; }
+.node-tooltip { --nt-cols: 3; --nt-card-w: var(--card-l); }
+.node-tooltip .cardface { width: var(--nt-card-w); }
 /* Laid out, unseen, while fitNodeTooltip measures -- even while scrolling
    suppresses hover tooltips (mouseover fires before the mousemove that lifts
    it). */
@@ -3613,7 +3631,7 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   #cards-table-main td { padding: 0.18rem 0.15rem !important; font-size: var(--fs-xs) !important; }
   /* The You / All players switch already says which set is showing. */
   #cards-thead .cards-groups { display: none; }
-  .cards-thumb-wrap { --cards-thumb-w: 45px; margin-right: 6px; }
+  .cards-thumb-wrap { margin-right: 6px; }
   .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); }
   #cards-table-main td:first-child { white-space: normal !important; }
 
@@ -3638,10 +3656,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   #seeds-table tr.seed-row > td:last-child { grid-column: 1 / -1; padding-top: 0 !important; }
   #seeds-table tr.seed-row > td:last-child:empty { display: none; }
   #seeds-table tr:not(.seed-row) > td { display: block; }
-  /* The opened run's deck: three cards a row, as on Run History. */
+  /* The opened run's deck: the same columns as on Run History (.deck-tile-row). */
   #seeds-table .seed-detail-panel { padding-left: 0; padding-right: 0; }
-  #seeds-table .seed-detail-cards .deck-tile-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  #seeds-table .seed-detail-cards .cardface { width: 100% !important; }
 }
 
 /* The run's reading under its header: the same two meters as the hover. */
@@ -4000,8 +4016,8 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 .opb-syn { align-items: center; }
 .opb-syn-label { color: var(--text-dim); font-size: var(--fs-xs); letter-spacing: 0.05em; text-transform: uppercase; margin-right: 0.25rem; }
 .opb-syn span:not(.opb-syn-label) { padding: 2px 8px; border: 1px solid var(--line); border-radius: var(--r-ctl); background: transparent; color: var(--text-dim); }
-.opb-cards { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0.3rem; align-items: start; }
-.opb-card { display: block; min-width: 0; }
+.opb-cards { display: grid; grid-template-columns: repeat(auto-fill, var(--card-l)); justify-content: start; gap: 0.3rem; align-items: start; }
+.opb-card { display: block; width: var(--card-l); }
 .opb-card img { display: block; width: 100%; height: auto; border-radius: 4px; }
 /* .opb-top holds the header and the relics: on the profile board it lays nothing out, and the
    relics stay last under the cards; the OP runs page (site/players.css) sets them side by side. */

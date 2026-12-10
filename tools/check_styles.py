@@ -6,7 +6,8 @@ Keeps the site on its type scale: fails (exit 1) when
   - text in a character colour, the loss colour or a card-type colour is under 4.5:1 on the surfaces
     it sits on (see check_contrast below), or
   - a pop-up box (POPUP_ROOTS) sets its own size limit (max-height, height,
-    max-width, overflow) outside a popup-sizing block, see below.
+    max-width, overflow) outside a popup-sizing block, see below, or
+  - a card face (img.cardface) gets a width that is not one of the four sizes, see below.
 
     python tools/check_styles.py
 
@@ -32,6 +33,19 @@ POPUP_ROOTS class -- the root itself or a variant of it (.floor-tip.docked,
 it sits between the comments
     /* popup-sizing:start */ ... /* popup-sizing:end */
 in the stylesheet. Browser check for the result: tools/check_popups.py.
+
+Card face sizes: every card face on the site is one of four sizes, the --card-s|m|l|xl tokens
+in dashboard.css :root (AGENTS.md, "Styling"). The check fails on
+  - a CSS `width` on a .cardface / .cardface-* / .opb-card selector that is not var(--card-s|m|l|xl),
+    100% (a face filling a wrapper that is itself token-sized) or a component variable, and any
+    !important on it;
+  - a card-face component variable (CARD_VARS: --fav-card-w, --cards-thumb-w, ...) set to anything but
+    a token or another component variable (--nt-card-w is also set by fitNodeTooltip in JS, only ever
+    down from --card-l when the window is too small);
+  - a --card-* token defined outside :root;
+  - JS that calls renderCardFace() with a size other than "s", "m", "l" or "xl", or writes
+    class="cardface" / an inline cardface width by hand, unless the line is in READING_VIEWS: the hover
+    card pop-up, the phone lightbox and the older card tooltip are reading views and size themselves.
 
 A real exception goes in ALLOW below with the reason beside it. Keep it short:
 an entry is for something that is not body text (a glyph, a count inside a
@@ -80,6 +94,23 @@ POPUP_ROOTS = {
 }
 POPUP_PROPS = {"max-height", "height", "max-width", "overflow", "overflow-x", "overflow-y"}
 POPUP_BLOCK_RE = re.compile(r"/\*\s*popup-sizing:start\s*\*/.*?/\*\s*popup-sizing:end\s*\*/", re.S)
+
+# Card faces: the sizes, and the one place each reading view (not a card on a page) is allowed to size itself.
+CARD_SIZES = {"s", "m", "l", "xl"}
+CARD_VARS = {"--fav-card-w", "--cards-thumb-w", "--whatif-card-w", "--nt-card-w", "--synergy-card-width"}
+READING_VIEWS = [
+    ("js/item-tips.js", "function cardFaceWidth", "the width helper of the reading views"),
+    ("js/item-tips.js", "cardFaceWidth(210, 300)", "the hover card pop-up (cardPopShow)"),
+    ("js/card-face.js", "cardFaceWidth(150, 210)", "the older card tooltip (buildCardTooltip)"),
+    ("site/boot.js", "cardFaceWidth(150, 210)", "a card tooltip on the home page"),
+    ("js/card-face.js", "min(86vw, 340px)", "the phone lightbox (openCardLightbox)"),
+]
+CARD_SELECTOR_RE = re.compile(r"\.(?:cardface|cardface-(?:s|m|l|xl)|opb-card|ft-card)(?![\w-])")
+# A hover box (the floor box's big card) may also cap its token to the window: min(var(--card-xl), 24vh).
+HOVER_BOX_RE = re.compile(r"\.ft-card(?![\w-])")
+HOVER_CAP_RE = re.compile(r"^min\(var\(--card-(?:s|m|l|xl)\),\s*[\d.]+d?v[hw]\)$")
+CARD_WIDTH_OK_RE = re.compile(r"^(?:100%%|var\(--card-(?:s|m|l|xl)\)|var\((?:%s)\))$" % "|".join(re.escape(v) for v in sorted(CARD_VARS)))
+CARD_VAR_OK_RE = re.compile(r"^var\(--(?:card-(?:s|m|l|xl)|(?:%s))\)$" % "|".join(re.escape(v[2:]) for v in sorted(CARD_VARS)))
 
 TOKEN_RE = re.compile(r"^var\(--fs-([a-z]+)\)$")
 NUM_RE = re.compile(r"^(\d*\.?\d+)(px|rem|em|%)$")
@@ -225,6 +256,66 @@ def scan_css(path):
     return problems
 
 
+def scan_card_css(path):
+    """Card face widths in a stylesheet: only the four tokens (see the module docstring)."""
+    rel = path.relative_to(ROOT).as_posix()
+    text = _blank_comments(path.read_text(encoding="utf-8"))
+    problems = []
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", text):
+        selector = " ".join(m.group(1).split())
+        body_at = m.start(2)
+        for dm in re.finditer(r"([a-z-]+)\s*:\s*([^;]+?)\s*(?:;|$)", m.group(2)):
+            prop, value = dm.group(1), dm.group(2)
+            line = text.count("\n", 0, body_at + dm.start()) + 1
+            branches = [_split_top(b, " >+~\t\n")[-1] for b in _split_top(selector, ",")]
+            if prop == "width" and any(CARD_SELECTOR_RE.search(re.sub(r"\([^()]*\)", "", b)) for b in branches):
+                capped = HOVER_CAP_RE.match(value) and all(HOVER_BOX_RE.search(b) for b in branches)
+                if not CARD_WIDTH_OK_RE.match(value) and not capped:
+                    problems.append(f"{rel}:{line}: {selector} {{ width: {value} }} -- a card face is --card-s|m|l|xl or 100% of a token-sized wrapper")
+            elif prop in CARD_VARS and not CARD_VAR_OK_RE.match(value):
+                problems.append(f"{rel}:{line}: {selector} {{ {prop}: {value} }} -- a card-face variable may only alias var(--card-s|m|l|xl)")
+            elif re.match(r"--card-(?:s|m|l|xl)$", prop) and selector != ":root":
+                problems.append(f"{rel}:{line}: {selector} {{ {prop} }} -- the card sizes are defined once, in :root")
+    return problems
+
+
+def _call_args(line, start):
+    """The top-level arguments of the call whose '(' is at line[start], or None if it is not closed on this line."""
+    depth, cur, args = 0, "", []
+    for ch in line[start:]:
+        if ch in "([{":
+            depth += 1
+            if depth == 1:
+                continue
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                return args + [cur]
+        if depth == 1 and ch == ",":
+            args.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return None
+
+
+def scan_card_inline(path):
+    """Card faces built in JS: renderCardFace takes a size name, never a width."""
+    rel = path.relative_to(ROOT).as_posix()
+    problems = []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if any(f == rel and key in line for f, key, _ in READING_VIEWS):
+            continue
+        for m in re.finditer(r"(?<!function )renderCardFace\(", line):
+            args = _call_args(line, m.end() - 1)
+            size = args[2].strip() if args and len(args) > 2 else None
+            if size is None or size.strip("\"'") not in CARD_SIZES or size[0] not in "\"'":
+                problems.append(f"{rel}:{n}: renderCardFace size {size!r} -- pass \"s\", \"m\", \"l\" or \"xl\"")
+        if re.search(r"class=[\"']cardface[\"' ]|cardFaceWidth\(", line):
+            problems.append(f"{rel}:{n}: a hand-sized card face -- use renderCardFace(id, up, \"s\"|\"m\"|\"l\"|\"xl\")")
+    return problems
+
+
 def scan_inline(path):
     rel = path.relative_to(ROOT).as_posix()
     problems = []
@@ -336,16 +427,19 @@ def main():
     problems = check_contrast()
     for path in CSS_FILES:
         problems += scan_css(path)
+        problems += scan_card_css(path)
     for path in INLINE_FILES:
         if path.exists():
             problems += scan_inline(path)
             problems += scan_counts(path)
+            problems += scan_card_inline(path)
     if problems:
         print("check_styles: style rule broken (see AGENTS.md, Styling):", file=sys.stderr)
         for p in problems:
             print("  " + p, file=sys.stderr)
         print(f"{len(problems)} problem(s). Use var(--fs-*), keep pop-up size limits in a popup-sizing "
-              "block, or add a real exception to ALLOW in tools/check_styles.py with its reason.", file=sys.stderr)
+              "block, size card faces with the --card-* tokens, or add a real exception to ALLOW in tools/check_styles.py "
+              "with its reason.", file=sys.stderr)
         return 1
     print(f"check_styles: OK ({len(CSS_FILES)} stylesheets, {len(INLINE_FILES)} inline sources)")
     return 0

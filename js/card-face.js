@@ -118,12 +118,6 @@ function renderEnchantmentIcon(meta, cls, opts = {}) {
   return `<img class="${cls}" ${imgSrcAttr(src, opts.deferred)} alt="${meta.title}">`;
 }
 
-// Width of a deck tile's card face: the same size the hover preview draws at,
-// so the description reads right on the tile and a face tile needs no preview
-// of its own. Smaller than this and the browser's downscale of the baked image
-// turns the card text soft.
-const TILE_FACE_W = cardFaceWidth(150, 210);
-
 function renderCardTile(c) {
   const info  = cardInfo(c.id);
   const name  = (info && info.title) || fmtCardLabel(c.id);
@@ -170,7 +164,7 @@ function renderCardTile(c) {
     const tileData = encodeURIComponent(JSON.stringify({ id: c.id, upgrade: c.upgrade, props: c.props, enchantment: c.enchantment }));
     return `<div class="card-tile card-tile-face" data-tile-card="${tileData}">
       <div class="tile-face-art">
-        ${renderCardFace(c.id, c.upgrade, TILE_FACE_W, { props: c.props })}
+        ${renderCardFace(c.id, c.upgrade, "xl", { props: c.props })}
         ${(enchLabel || countLabel) ? `<div class="tile-badges">${enchLabel}${countLabel}</div>` : ""}
       </div>
       ${floorLabel}
@@ -432,7 +426,7 @@ function deckShelfRowHtml(ids, gold, discount, boughtHere) {
       : boughtHere ? `The shop also sold ${boughtHere.title}, so this may have cost less`
         : pct ? `${list} before ${discount.title}'s ${pct}% off` : "";
     return `<div class="nt-cardface deck-shop-card" data-card="${id}" ${cardPopAttrs(id)}>`
-      + renderCardFace(id, 0, "var(--nt-card-w)")
+      + renderCardFace(id, 0, "l")
       + (price == null ? ""
         : `<div class="deck-shop-price${over ? " deck-shop-price-over" : ""}"${
           why ? ` title="${why}"` : ""}>${price}</div>`)
@@ -790,7 +784,7 @@ function renderDeckLinksHtml(deck, relics, character, only) {
       if (relic) return `<div class="synergy-relic">${relic}</div>`;
     }
     const data = encodeURIComponent(JSON.stringify(card || { id: item.id }));
-    const face = card ? renderCardFace(card.id, card.upgrade || 0, "var(--synergy-card-width)", { props: card.props }) : "";
+    const face = card ? renderCardFace(card.id, card.upgrade || 0, "s", { props: card.props }) : "";
     return `<button type="button" class="synergy-item${face ? " synergy-item-with-face" : ""}${item.id.startsWith("RELIC.") ? " synergy-item-relic" : ""}" data-synergy-item="${data}" aria-label="Inspect ${escapeHtml(item.name)}"><span class="synergy-item-portrait">${image(item)}</span>${face ? `<span class="synergy-item-face">${face}</span>` : ""}<span class="synergy-item-name">${escapeHtml(item.name)}${card?.upgrade > 0 ? " +" : ""}</span></button>`;
   };
   for (const orb of ["lightning", "frost", "dark", "plasma"]) {
@@ -815,7 +809,7 @@ function renderDeckLinksHtml(deck, relics, character, only) {
     const items = [...new Map(matches.flatMap(l => [...l.feeders, ...l.users]).map(i => [i.id, i])).values()];
     return `<details class="synergy-archetype"><summary><span class="synergy-preview" aria-hidden="true">${items.slice(0, 3).map(image).join("")}</span><span class="synergy-group-title">${escapeHtml(name)}<small>${matches.length} connection${matches.length === 1 ? "" : "s"} · ${fmtInt(items.length)} cards & relics</small></span></summary><div class="synergy-group-body">${matches.map(connection).join("")}</div></details>`;
   }).join("");
-  return `<section class="synergy-explorer" style="--synergy-card-width:${TILE_FACE_W}" aria-label="Explore deck synergies"><div class="deck-group-label">Explore synergies <span class="deck-group-count">${links.length} connections</span></div><div class="synergy-groups">${groupHtml}</div></section>`;
+  return `<section class="synergy-explorer" aria-label="Explore deck synergies"><div class="deck-group-label">Explore synergies <span class="deck-group-count">${links.length} connections</span></div><div class="synergy-groups">${groupHtml}</div></section>`;
 }
 
 let synergyInspectTrigger = null;
