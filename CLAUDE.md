@@ -148,7 +148,7 @@ and ask what else could explain it, what is wrong with each change, and a verdic
 per change. Fold in what holds up, say what was set aside and why, and tell the
 owner what the review changed. The owner's approval of a plan does not replace
 the review. Usage limits and how to call it are in the owner's steering notes on
-Codex second opinions.
+Codex second opinions. Terra gets one round. Scripts under tools/ that only guard our own workflow (push guard, worktree removal) skip Terra and get one Sol round.
 
 ## Every change goes through the review board
 
@@ -157,8 +157,10 @@ Codex second opinions.
 - **Read it** before planning, reviewing or signing off a change, and add each change's entries there.
 - **Tier first:** small page changes (UI tweak, copy, layout, one feedback item) get one Sol review plus a browser check, about 15 minutes, then gamma. The full board is only for data, parser, infra and deploy changes. Reviewer extras the owner didn't ask for never hold up a ship.
 - **Loop rules:**
-  - Caps: Terra 2 rounds, code reviews 3 rounds.
-  - Later rounds review only the new diff.
-  - Nits never block.
+  - Every review request states the threat model: guards and safety tools stop accidents, not a deliberate attacker. Only findings an honest mistake or normal use could hit block a ship.
+  - One review round. The doer fixes what blocks, then it ships. A second round only when that fix itself broke something.
+  - Everything else (deliberate-evasion paths, hardening, nits) goes on a known-gaps list in the report, not into another round.
+  - The main session writes no fixes; review findings go to a doer.
+  - Before starting, fetch gamma and check other sessions' recent commits for the same files.
   - A job not done in 5 minutes gets checked.
   - All new copy goes to the owner in one request.

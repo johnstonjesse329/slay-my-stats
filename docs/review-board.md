@@ -76,9 +76,10 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
      - No Opus reviewer rounds and no Terra.
    - **Full board:** data, parser, infra, deploy, money/privacy, or anything that changes numbers. These follow the rules below.
    - Extras a reviewer finds beyond what the owner asked for never hold up a ship. They go into a later change.
-1. **Caps.**
-   - Terra gets 2 rounds on a plan. Sol and Opus get 3 rounds on code.
-   - The cap is an escalation point: a reviewer still verifies the requester's fixes, and the owner decides any gating finding left open.
+1. **Rounds.**
+   - Every review request states the threat model: guards and safety tools stop accidents, not a deliberate attacker. Only findings an honest mistake or normal use could hit block a ship.
+   - One review round. The doer fixes what blocks, then it ships. A second round only when that fix itself broke something. Terra gets one round.
+   - Everything else (deliberate-evasion paths, hardening, nits) goes on a known-gaps list in the report, not into another round.
 2. **Scope.** After round 1, reviewers check only the new diff and earlier findings.
    - A new finding blocks only if it is material, wherever it is found: a wrong or guessed number, a rule break (fun over competition, styling, copy), data loss, a crash, a broken flow, or an accessibility failure.
    - A minor issue can be deferred, with a note.
