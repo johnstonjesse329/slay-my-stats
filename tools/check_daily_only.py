@@ -31,7 +31,7 @@ def write(path, doc):
 
 
 def source_month():
-    users = ROOT / "local_data" / "users"
+    users = Path(os.environ.get("SMS_LOCAL_USERS") or ROOT / "local_data" / "users")
     for summary in sorted(users.glob("*.json.gz")):
         if summary.name.startswith("_"):
             continue
@@ -44,7 +44,8 @@ def source_month():
                 with gzip.open(summary, "rt", encoding="utf-8") as f:
                     head = json.load(f)
                 return head, month.name[:-len(".json.gz")], doc, runs[:40]
-    raise SystemExit("check_daily_only: no local profile month with 5 standard runs to build a fixture from")
+    print(f"check_daily_only: cannot run: no profile month with 5 standard runs in {users}", file=sys.stderr)
+    sys.exit(2)
 
 
 def make_profile(root, slug, head, month, doc, runs, mode):
@@ -58,8 +59,13 @@ def make_profile(root, slug, head, month, doc, runs, mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8406)
+    parser.add_argument("--port", type=int, default=0, help="preview port (default: a free one)")
     args = parser.parse_args()
+    if not args.port:
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            args.port = sock.getsockname()[1]
     head, month, doc, runs = source_month()
     failures = []
     with tempfile.TemporaryDirectory() as tmp:
