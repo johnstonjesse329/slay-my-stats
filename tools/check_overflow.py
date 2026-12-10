@@ -269,12 +269,14 @@ def new_context(browser, size):
     return ctx
 
 
-def open_profile(browser, base, slug, size, hash_="", empty_char=True):
+def open_profile(browser, base, slug, size, hash_="", empty_char=True, on_page=None):
     ctx = new_context(browser, size)
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e).splitlines()[0][:160]))
     page.set_default_timeout(30000)
+    if on_page:
+        on_page(page)   # before the first navigation, so errors during the load are seen
     install_fixtures(page, slug, newest_month(slug), empty_char)
     page.goto(f"{base}/u/{slug}{hash_}", wait_until="domcontentloaded")
     page.wait_for_function("window.DATA && DATA.runsData && DATA.runsData.length", timeout=60000)
