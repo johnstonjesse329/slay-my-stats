@@ -340,6 +340,118 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         os.chdir(self.main)
 
+    # --- Sol round 1
+
+    def test_interrupt_still_verifies_then_reraises(self):
+        real = wr.snapshot
+        calls = []
+
+        def snap(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+
+        def bad(path, cwd):
+            raise KeyboardInterrupt()
+        with mock.patch.object(wr, "snapshot", snap), self._patched(bad):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_capture(self.wt)
+        self.assertEqual(len(calls), 2)
+
+    def test_interrupt_with_loss_reports_loss(self):
+        def bad(path, cwd):
+            (self.art / "1.png").unlink()
+            raise KeyboardInterrupt()
+        with self._patched(bad):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_LOSS)
+        self.assertIn("FILE LOSS", err)
+
+    def test_optional_root_states(self):
+        dirs = ("card_final",)
+        self.assertEqual(wr.plan_roots(self.main, dirs), ("card_final",))
+        (self.main / "local_data").mkdir()
+        self.assertEqual(wr.plan_roots(self.main, dirs), ("card_final", "local_data"))
+        real = os.stat
+
+        def stat(path, *a, **k):
+            if str(path).endswith("local_data"):
+                raise PermissionError("denied")
+            return real(path, *a, **k)
+        with mock.patch.object(wr.os, "stat", stat):
+            with self.assertRaises(RuntimeError):
+                wr.plan_roots(self.main, dirs)
+        (self.main / "local_data").rmdir()
+        (self.main / "encounter_art").write_text("a file")
+        with self.assertRaises(RuntimeError):
+            wr.plan_roots(self.main, dirs)
+
+    def test_inaccessible_optional_root_refuses_run(self):
+        (self.main / "local_data").mkdir()
+        real = os.stat
+
+        def stat(path, *a, **k):
+            if str(path).endswith("local_data"):
+                raise PermissionError("denied")
+            return real(path, *a, **k)
+        with mock.patch.object(wr.os, "stat", stat):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_REFUSED)
+        self.assertTrue(self.wt.exists())
+
+    def test_directories_recorded_as_presence_only(self):
+        d = self.art / "sub"
+        d.mkdir()
+        (d / "f.png").write_text("x")
+        inv = wr.inventory(self.art)
+        self.assertEqual(inv["card_final/sub"], ("dir",))
+        self.assertEqual(len(inv["card_final/sub/f.png"]), 2)
+
+    def test_nested_target_under_excluded_folder_removes_cleanly(self):
+        nested = self.main / "local_data" / "feedback" / "worktrees" / "wt"
+        nested.parent.mkdir(parents=True)
+        (self.main / "local_data" / "feedback" / "keep.txt").write_text("k")
+        sh("git", "worktree", "add", "-b", "nested", str(nested), "origin/gamma", cwd=self.main)
+        rc, out, err = self.run_capture(nested)
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("!!!!!!", err)
+        self.assertFalse(nested.exists())
+
+    def test_target_inside_protected_root_refused(self):
+        nested = self.main / "card_final" / "wt"
+        sh("git", "worktree", "add", "-b", "nested2", str(nested), "origin/gamma", cwd=self.main)
+        rc, out, err = self.run_capture(nested)
+        self.assertEqual(rc, wr.EXIT_REFUSED, out + err)
+        self.assertIn("protected", out)
+        self.assertTrue(nested.exists())
+
+    def test_protected_conflict_when_target_contains_root(self):
+        self.assertIn("contains", wr.protected_conflict(self.tmp, self.main, ("card_final",)))
+        self.assertIsNone(wr.protected_conflict(self.wt, self.main, ("card_final",)))
+        self.assertIsNone(wr.protected_conflict(
+            self.main / "local_data" / "worktrees" / "x", self.main, ("card_final",)))
+
+    def test_toplevel_mismatch_refused(self):
+        real = wr.git
+
+        def fake(args, cwd=None, check=True):
+            if args[:2] == ["rev-parse", "--show-toplevel"]:
+                return subprocess.CompletedProcess(args, 0, stdout=str(self.main) + "\n", stderr="")
+            return real(args, cwd=cwd, check=check)
+        with mock.patch.object(wr, "git", fake):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_REFUSED)
+        self.assertIn("top-level", out)
+        self.assertTrue(self.wt.exists())
+
+    def test_art_dir_names_must_be_single_top_level(self):
+        for text in ('BAKED_ART_DIRS = ("a/b",)\n', 'BAKED_ART_DIRS = ("a\\\\b",)\n',
+                     'BAKED_ART_DIRS = ("..",)\n', 'BAKED_ART_DIRS = (".",)\n'):
+            with self.subTest(text=text):
+                self.set_base_deploy(text)
+                rc, out, err = self.run_capture(self.wt)
+                self.assertEqual(rc, wr.EXIT_REFUSED, out + err)
+                self.assertTrue(self.wt.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
