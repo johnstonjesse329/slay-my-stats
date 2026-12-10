@@ -52,9 +52,8 @@ def run(base, profile):
         browser = p.chromium.launch()
         try:
             slug, runs = co.choose_runs(browser, base, profile)
-            ctx, page, _ = co.open_profile(browser, base, slug, SIZE, "#overview", False)
             bag = []
-            watch(page, bag)
+            ctx, page, _ = co.open_profile(browser, base, slug, SIZE, "#overview", False, on_page=lambda pg: watch(pg, bag))
             for name, h, section in PROFILE_TABS:
                 page.evaluate("h => { location.hash = h; window.scrollTo(0, 0); }", h.format(**runs))
                 try:
