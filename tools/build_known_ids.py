@@ -13,9 +13,11 @@ Content the game has since removed is listed by hand in tools/retired_ids.json.
     python tools/build_known_ids.py
 """
 import json
+import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 CARDS = _ROOT / "card_data.json"
 RELICS = _ROOT / "relic_data.json"
 EVENTS = _ROOT / "event_catalog.json"
@@ -28,7 +30,8 @@ EVENTS_OUTSIDE_CATALOG = ("EVENT.DARV", "EVENT.NEOW", "EVENT.NONUPEIPE", "EVENT.
 OUT = _ROOT / "infra" / "lambda" / "ingest" / "known_ids.json"
 
 
-def build(cards: dict, relics: dict, retired: dict, events: dict | None = None) -> list[str]:
+def build(cards: dict, relics: dict, retired: dict, events: dict | None = None,
+          builds: list[str] | None = None) -> list[str]:
     """Every known ID, sorted: cards, relics and events as the game names them ("CARD.X",
     "RELIC.X", "EVENT.X"), characters as "CHARACTER.X" (a character is a card pool written in
     capitals: IRONCLAD, not colorless), and the retired IDs. Without events, none are listed
@@ -37,16 +40,30 @@ def build(cards: dict, relics: dict, retired: dict, events: dict | None = None) 
              if isinstance(c, dict) and isinstance(c.get("pool"), str) and c["pool"].isupper()}
     known_events = set(events) | set(EVENTS_OUTSIDE_CATALOG) if events else set()
     return sorted(set(cards) | set(relics) | chars | known_events
-                  | {k for k in retired if not k.startswith("_")})
+                  | {k for k in retired if not k.startswith("_")}
+                  | {f"BUILD.{b}" for b in builds or ()})
 
 
-def load() -> list[str]:
+def known_builds() -> list[str]:
+    """The builds whose runs are not held for their build: those with a game-data snapshot
+    (tools/game_builds.py) and the ones the owner approved a mapping for. A run from a build newer
+    than all of them waits, as do runs naming IDs not listed here."""
+    import game_builds
+    snaps = game_builds.snapshots(_ROOT)
+    policy = game_builds.load_policy()
+    return sorted(set(snaps) | {b for b, target in policy["mappings"].items() if target in snaps})
+
+
+def load(with_builds: bool = False) -> list[str]:
+    """The known IDs. The builds (BUILD.<build>) are listed only for the Lambda bundle (write()): the
+    ingest handler's in-repo fallback, which tests and local runs use, checks no builds."""
     read = lambda p: json.loads(p.read_text(encoding="utf-8"))
-    return build(read(CARDS), read(RELICS), read(RETIRED), read(EVENTS) if EVENTS.is_file() else None)
+    return build(read(CARDS), read(RELICS), read(RETIRED), read(EVENTS) if EVENTS.is_file() else None,
+                 known_builds() if with_builds else None)
 
 
 def write(path: Path = OUT) -> Path:
-    path.write_text(json.dumps(load(), separators=(",", ":")), encoding="utf-8")
+    path.write_text(json.dumps(load(with_builds=True), separators=(",", ":")), encoding="utf-8")
     return path
 
 

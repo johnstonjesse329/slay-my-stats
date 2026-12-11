@@ -164,7 +164,7 @@ FILE_PAGES = {
 }
 SHARED = (
     "dashboard.css", "site/*.css", "site/boot.js", "build_site.py", "run.py", "vendor/*",
-    "js/data.js", "js/page-nav.js", "js/sticky-offsets.js", "js/render-helpers.js", "js/update.js",
+    "js/data.js", "js/game-builds.js", "js/page-nav.js", "js/sticky-offsets.js", "js/render-helpers.js", "js/update.js",
     "js/aggregation.js", "js/popup-place.js", "js/tooltip.js", "js/item-tips.js",
     "tools/serve_site.py", "tools/check_popups.py", "tools/check_overflow.py", "index.html",
 )

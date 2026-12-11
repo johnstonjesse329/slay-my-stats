@@ -185,7 +185,8 @@ EXPORT_DIR = Path("local_data") / "deploy-build"
 NOT_INPUTS = {"dist", "local_data", "output", "__pycache__", ".playwright-mcp", "cdk.out"}
 # Mirrors the root-absolute art paths build_site.py's catalog points at.
 BAKED_ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
-                  "event_images", "enchantment_images", "ui_icons", "thumbs")
+                  "event_images", "enchantment_images", "ui_icons", "thumbs",
+                  "game_art")   # game_art: per-build art named by content hash (tools/game_builds.py)
 COMMITTED_ART_DIRS = ("encounter_art",)
 ART_DIRS = (*BAKED_ART_DIRS, *COMMITTED_ART_DIRS)
 ZERO_SHA = "0" * 40
@@ -861,6 +862,20 @@ def upload_changed_dist() -> list[str]:
     return uploaded
 
 
+def check_game_builds() -> None:
+    """Stop unless every ingested build has its game data and every art file a snapshot names is stored
+    (tools/game_builds.py, run from the main checkout that holds game_art/ and game_builds/)."""
+    sys.path.insert(0, str(SRC / "tools"))
+    import importlib
+    game_builds = importlib.import_module("game_builds")
+    found = game_builds.problems(
+        game_builds.ingested_builds(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"), Path(LOCAL),
+        game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"))
+    if found:
+        raise DeployError("game data per build is incomplete:\n  " + "\n  ".join(found))
+    print("Site: every ingested build has its game data.", flush=True)
+
+
 def check_art() -> None:
     """Stop unless the art on disk (LOCAL) is exactly what the deployed commit's
     tools/art_manifest.json lists, so a stale or partial bake can't become the catalog."""
@@ -893,6 +908,8 @@ def art_digests() -> dict[str, str]:
         source = art_source(folder)
         root = source / folder
         if not root.is_dir():
+            if folder == "game_art":   # none until the first snapshot (tools/game_builds.py)
+                continue
             raise DeployError(f"Missing art folder: {root}")
         for path in sorted(root.rglob("*")):
             if path.is_file():
@@ -1269,6 +1286,7 @@ def validate_site(stage: str, commit: str | None = None, validated: bool = False
     `validated` (the push already passed them for this commit and stage) skips the browser checks."""
     with TIMINGS.step("art check"):
         check_art()
+        check_game_builds()
     print("Site: building dist/...", flush=True)
     with TIMINGS.step("site build"):
         run([sys.executable, str(SRC / "build_site.py")])

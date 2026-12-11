@@ -10,6 +10,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 # The build's worker processes import run_db by name, and they inherit sys.path, not sys.modules: under
@@ -132,7 +133,7 @@ class Removed(unittest.TestCase):
         rows = run_db.parse_run("p", r)
         run = rows["runs"][0]
         self.assertEqual(run[26], "EVENT.Z")  # from end, not the timeline guess
-        self.assertEqual(run[31:], (False, "event", "EVENT.Z", None, "EVENT.Z"))
+        self.assertEqual(run[31:36], (False, "event", "EVENT.Z", None, "EVENT.Z"))
         r["end"] = {"abandoned": True, "room_type": "monster", "room_id": "ENCOUNTER.Y",
                     "killed_by_encounter": None, "killed_by_event": None}
         run = run_db.parse_run("p", r)["runs"][0]
@@ -794,6 +795,30 @@ class RatingsMatchTheSite(unittest.TestCase):
             db = tmp / "out" / "runs.duckdb"
             run_db.build(args_for(tmp, db, demand=str(tmp / "none-here.json")))
             self.assertIn("ratings skipped", meta_of(db)["ratings"])
+
+
+class BetaBuilds(unittest.TestCase):
+    """Runs on a beta build (tools/game_builds_policy.json) are marked and are not solo_standard."""
+
+    def row(self, **extra):
+        out = run_db.parse_run("alice", dict(run_one(), **extra))["runs"][0]
+        cols = [c.split()[0] for c in " ".join(run_db.SCHEMA["runs"].split()).split(", ")]
+        return dict(zip(cols, out))
+
+    def test_a_beta_build_is_not_solo_standard_by_default(self):
+        with unittest.mock.patch.object(run_db, "_beta_builds", return_value=frozenset({"v0.115.0"})),                 unittest.mock.patch.object(run_db, "INCLUDE_BETA", False):
+            beta, normal = self.row(build="v0.115.0"), self.row(build="v0.114.0")
+        self.assertEqual((beta["beta"], beta["solo_standard"]), (True, False))
+        self.assertEqual((normal["beta"], normal["solo_standard"]), (False, True))
+
+    def test_include_beta_keeps_them_in(self):
+        with unittest.mock.patch.object(run_db, "_beta_builds", return_value=frozenset({"v0.115.0"})),                 unittest.mock.patch.object(run_db, "INCLUDE_BETA", True):
+            beta = self.row(build="v0.115.0")
+        self.assertEqual((beta["beta"], beta["solo_standard"]), (True, True))
+
+    def test_the_installed_game_version_is_kept_apart_from_the_build(self):
+        row = self.row(build="v0.114.0", installedGameVersion="v0.115.0")
+        self.assertEqual((row["build"], row["installed_game_version"]), ("v0.114.0", "v0.115.0"))
 
 
 if __name__ == "__main__":

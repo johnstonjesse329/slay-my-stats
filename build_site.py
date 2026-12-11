@@ -813,6 +813,23 @@ def check_data() -> None:
         sys.exit("ERROR: " + worktree_setup.missing_message(missing, _HERE))
 
 
+def write_build_catalogs(write_hashed) -> dict:
+    """One catalog-<build>.<hash>.json per game_builds/<build>.json snapshot (tools/game_builds.py) and
+    builds.json, the index js/game-builds.js reads to draw each run with its own build's data. The
+    catalogs name art files in /game_art/, which tools/deploy.py uploads before any dist/ file."""
+    from tools import game_builds
+    snaps = game_builds.snapshots(_HERE)
+    catalogs = {}
+    for build, path in snaps.items():
+        body = json.dumps(json.loads(path.read_text(encoding="utf-8"))["catalog"], separators=(",", ":"))
+        write_hashed(f"catalog-{build}.json", body)
+        catalogs[build] = HASHED[f"catalog-{build}.json"]
+    index = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"),
+                                   catalogs)
+    write_hashed("builds.json", json.dumps(index, separators=(",", ":")))
+    return index
+
+
 def main():
     if "--fetch-data" in sys.argv[1:]:
         from tools import worktree_setup
@@ -851,10 +868,11 @@ def main():
         write_hashed(name, (_HERE / "js" / name).read_text(encoding="utf-8"))
     write_hashed("dashboard.css", (_HERE / "dashboard.css").read_text(encoding="utf-8"))
     write_hashed("catalog.json", json.dumps(build_catalog(), separators=(",", ":")))
+    write_build_catalogs(write_hashed)
 
     if _SITE_BOOT_JS.exists():
         boot = _SITE_BOOT_JS.read_text(encoding="utf-8")
-        for plain in ("app.js", "catalog.json"):
+        for plain in ("app.js", "catalog.json", "builds.json"):
             assert f'"/{plain}"' in boot, plain
             boot = boot.replace(f'"/{plain}"', f'"/{HASHED[plain]}"')
         write_hashed("boot.js", boot)

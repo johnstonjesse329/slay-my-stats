@@ -24,6 +24,11 @@ A whole patch, from the repo folder (own worktree, then synced back):
 Recovery is skipped automatically when the .pck hash matches what produced the
 current extraction, so a re-run costs seconds rather than minutes.
 
+Every refresh also snapshots its build for the site (tools/game_builds.py): the art by content hash in
+game_art/ and the catalog in game_builds/<version>.json, so a run keeps drawing with the data of the
+build it was played on. The outgoing build is snapshotted first if it has none; the new one replaces
+an earlier snapshot of the same version.
+
 Requires: Pillow, numpy, pythonnet (see the individual tools), plus GDRE Tools
 for the recovery step: https://github.com/GDRETools/gdsdecomp/releases
 """
@@ -40,6 +45,7 @@ from pathlib import Path
 
 import art_manifest
 import diff_game_data
+import game_builds
 from pck_root import find_pck_root
 
 HERE = Path(__file__).parent
@@ -250,7 +256,8 @@ REFRESH_PREFIXES = ["card_final", "card_portraits", "relic_images", "potion_imag
 # Top-level data files the refresh writes; the only ones --sync-to-repo copies back.
 DATA_FILES = ["card_data.json", "relic_data.json", "potion_data.json", "card_variants.json",
               "enchantments_data.json", "card_game_data.json", "data_provenance.json"]
-SYNC_DIRS = [*REFRESH_PREFIXES, "local_data/game_data"]
+# game_art/ and game_builds/ (tools/game_builds.py) only ever grow: a sync adds to them, never removes.
+SYNC_DIRS = [*REFRESH_PREFIXES, "local_data/game_data", game_builds.ART_DIR, game_builds.BUILDS_DIR]
 
 
 def preflight_pythonnet():
@@ -631,6 +638,12 @@ def main():
     if (prev.get("gameVersion") and (ROOT / "card_data.json").exists()
             and not (diff_game_data.SNAPSHOTS / prev["gameVersion"]).exists()):
         diff_game_data.snapshot(prev["gameVersion"])
+    # The same for what the site draws: the outgoing build's data and art, as game_art/ blobs and
+    # game_builds/<version>.json, so runs of that build keep their own costs, text and art.
+    if (prev.get("gameVersion") and (ROOT / "card_data.json").exists()
+            and not (ROOT / game_builds.BUILDS_DIR / f"{prev['gameVersion']}.json").exists()):
+        print(f"snapshot of the outgoing build {prev['gameVersion']}: "
+              f"{game_builds.snapshot_build(prev['gameVersion'])}")
 
     # Assets before data: extract_card_data.py records relic imagePaths and
     # expects the files to already be there.
@@ -710,6 +723,9 @@ def main():
     }, indent=2), encoding="utf-8")
 
     if new_version:
+        # This build's own snapshot (art by content hash + catalog); replaces one from an earlier refresh
+        # of the same version, since a beta can change under its number.
+        print(f"snapshot of {new_version}: {game_builds.snapshot_build(new_version, force=True)}")
         diff_game_data.snapshot(new_version)
         if old_version and old_version != new_version and (diff_game_data.SNAPSHOTS / old_version).exists():
             print(f"\n=== what {new_version} changed ===")

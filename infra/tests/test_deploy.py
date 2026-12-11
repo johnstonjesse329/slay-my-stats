@@ -662,7 +662,7 @@ class PushThenDeploy(unittest.TestCase):
             self.cdk.append(list(args))
             return mock.Mock(stdout="Resources\n[~] something changed")
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
-                 "check_art", "check_ui", "report_timings", "set_stage", "record_validated") + self.WRITERS
+                 "check_art", "check_game_builds", "check_ui", "report_timings", "set_stage", "record_validated") + self.WRITERS
         for name in names:
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
@@ -778,9 +778,11 @@ class ArtDeploy(unittest.TestCase):
         self.key = "card_final/example.webp"
         self.art = {self.key: "abc"}
         self.real_check_art = deploy.check_art
-        patcher = mock.patch.object(deploy, "check_art")  # tested on its own below
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.real_check_game_builds = deploy.check_game_builds
+        for name in ("check_art", "check_game_builds"):  # each tested on its own
+            patcher = mock.patch.object(deploy, name)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_art_differing_from_the_manifest_stops_the_deploy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -791,6 +793,17 @@ class ArtDeploy(unittest.TestCase):
             with mock.patch.object(deploy, "LOCAL", root), mock.patch.object(deploy, "SRC", root):
                 with self.assertRaisesRegex(deploy.DeployError, "missing: ui_icons/map/marked_x.png"):
                     self.real_check_art()
+
+    def test_a_build_without_game_data_stops_the_deploy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir()
+            (root / "data_provenance.json").write_text(json.dumps({"gameVersion": "v0.115.0"}))
+            (root / "game_builds").mkdir()
+            (root / "game_builds" / "v0.114.0.json").write_text(json.dumps({"build": "v0.114.0", "catalog": {}}))
+            with mock.patch.object(deploy, "LOCAL", root), mock.patch.object(deploy, "SRC", root),                     mock.patch("game_builds.ingested_builds", return_value={"v0.115.0"}, create=True):
+                with self.assertRaisesRegex(deploy.DeployError, "v0.115.0"):
+                    self.real_check_game_builds()
 
     def test_first_deploy_seeds_from_existing_s3_objects(self):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")

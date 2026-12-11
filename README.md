@@ -166,6 +166,8 @@ slay-my-stats/
 │   ├── import_game_data.py  folds that export into the site's data files
 │   ├── extract_card_data.py, downscale_*.py, bake_*.py   its steps
 │   ├── diff_game_data.py    what changed in the cards, relics and potions between two game versions
+│   ├── game_builds.py       per-build game data: snapshots (art by content hash + catalog), the index, the guard
+│   ├── game_builds_policy.json  owner-approved build -> build mappings and the beta builds
 │   ├── extract_power_data.py  power_data.json, from the game DLL
 │   ├── derive_encounter_slots.py  encounter_slots.json: which monster stands in each encounter slot, from the game code
 │   ├── synergy_precision.py   trims the broad card-text synergy matches to the ones a deck's play justifies
@@ -1043,11 +1045,46 @@ refuse to run from a checkout behind `origin/gamma`, and `tools/deploy.py` and `
 when the art on disk differs from the manifest (`python tools/art_manifest.py` lists the differences). Card faces
 are 332x454, the size the game's exporter renders.
 
-Each refresh keeps a copy of the card, relic and potion data in `local_data/game_data/<version>/`, and
+Each refresh keeps a copy of the card, relic and potion data in `local_data/game_data/<version>/` (and the
+per-build snapshot below), and
 `tools/diff_game_data.py` writes what changed since the previous version to
 `local_data/game_data/changes_<old>_to_<new>.txt`. If a field vanished from most entries (a tooling
 regression, not a patch) the report opens with that and the command exits non-zero unless
 `--allow-vanished` is passed.
+
+### Game data per build
+
+A run is drawn with the game data of the build it was played on (costs, text, art), not today's.
+Each refresh also snapshots its build (`tools/game_builds.py`, run by `tools/refresh_game_data.py`):
+
+- `game_art/<hash>.<ext>`: every card face, portrait, relic, potion and enchantment image and their
+  thumbnails, named by a hash of the bytes the site serves. Stored once, never changed, never deleted
+  (a catalog of any build may name it). `tools/deploy.py` uploads it with the other art, before any catalog.
+- `game_builds/<build>.json`: that build's card / relic / potion / enchantment data and art maps, art as
+  `/game_art/<hash>` URLs. Both folders are ignored, like the other baked game data; a patch's refresh
+  adds to them, and `--sync-to-repo` copies them back without removing anything.
+
+`build_site.py` publishes each snapshot as `catalog-<build>.<hash>.json` and the index `builds.json`
+(build -> catalog, which builds are beta). `catalog.json` stays the latest data, for the aggregate pages.
+On the Detail tab (`js/game-builds.js`) a run is drawn with, in order: its own build exactly; the
+approximate catalog that `tools/game_builds_policy.json` maps its build to (the owner approves each
+mapping by writing it there); else, for a build older than the first snapshot, the latest catalog. The
+last two show an "Approximate" tag on the run, and an approximate catalog only draws: nothing that
+feeds statistics or advice reads it. The first snapshot is v0.114.0; earlier patches' data was only ever
+kept as JSON (`local_data/game_data/`), without art.
+
+Beta builds (listed in the policy file) are their own build. Their runs start unticked in the build
+filter, so aggregates leave them out until someone ticks them, and `tools/run_db.py` marks them
+`runs.beta` and leaves them out of `solo_standard` unless built with `--include-beta` (a flip needs
+a rebuild). The mod's optional `slay_my_stats_mod.installed_game_version` is stored as
+`installedGameVersion` / `runs.installed_game_version`, apart from the run's own `build`, which it never replaces.
+
+The ingest Lambda holds a run from a build newer than every snapshot in its bundle (`BUILD.<build>` in the
+held IDs, `tools/build_known_ids.py`), like a run with unknown cards; it joins on the rebuild after a
+deploy that carries the build's snapshot. `python tools/game_builds.py --check` (run by every deploy, before
+the build) fails when an ingested build (from the local run database) has neither an exact catalog nor an
+approved mapping, when a snapshot's art file is missing or changed, or when the build the current game data came
+from has no snapshot. Draft wording for the "Approximate" tag and its tooltip is in `js/game-builds.js`.
 
 Production's Keeping Up charts refresh their benchmark daily at 4:30 a.m. Central.
 EventBridge Scheduler invokes the benchmark Lambda in the production stack. It reads the

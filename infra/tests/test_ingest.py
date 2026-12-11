@@ -1815,6 +1815,25 @@ class HoldTests(Uploads, unittest.TestCase):
         self.assertIn("EVENT.TRASH_HEAP", with_events)
         self.assertIn("EVENT.NEOW", with_events)  # an Ancient: not in the Events page's catalog
 
+    def test_known_ids_list_the_builds_that_have_game_data(self):
+        import build_known_ids
+        ids = build_known_ids.build({}, {}, {}, builds=["v0.114.0", "v0.115.0"])
+        self.assertEqual(ids, ["BUILD.v0.114.0", "BUILD.v0.115.0"])
+
+    def test_a_run_from_a_build_without_game_data_is_held_until_it_has_some(self):
+        known = frozenset({"CARD.BASH", "BUILD.v0.114.0"})
+        run = lambda build: {"build_id": build, "players": [{"deck": [{"id": "CARD.BASH"}]}]}
+        self.assertEqual(handler.unknown_ids(run("v0.114.0"), known), set())
+        self.assertEqual(handler.unknown_ids(run("v0.115.0"), known), {"BUILD.v0.115.0"})
+        self.assertEqual(handler.unknown_ids(run("v0.111.1"), known), set())   # older than the first snapshot
+        self.assertEqual(handler.unknown_ids(run("UNKNOWN"), known), set())
+        released = frozenset(known | {"BUILD.v0.115.0"})
+        self.assertEqual(handler.unknown_ids(run("v0.115.0"), released), set())
+
+    def test_no_build_entries_means_no_build_is_checked(self):
+        known = frozenset({"CARD.BASH"})
+        self.assertEqual(handler.unknown_ids({"build_id": "v9.9.9", "players": []}, known), set())
+
     def test_the_digest_names_what_was_held(self):
         self.store.clock = NOW
         self.ingest(body_of(self.run_with(1700000001),

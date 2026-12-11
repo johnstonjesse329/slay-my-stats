@@ -69,7 +69,10 @@ FLOOR CONVENTION (follows the reference extract that was checked against the sit
 
 Tables (all keyed by run_id; idx is list order, 0-based):
   runs             one row per run (profile, ts, character, ascension, tier, won, mode,
-                   multiplayer, modded / has_modifiers / has_party, solo_standard,
+                   multiplayer, modded / has_modifiers / has_party, solo_standard, beta (the build is a
+                   beta patch, tools/game_builds_policy.json: such runs are NOT solo_standard unless built
+                   with --include-beta, so a study never mixes them in by accident), installed_game_version
+                   (what the mod said was installed at upload; never replaces build),
                    deck_aligned, seed, build, floors, last_act, final_deck_size, killed_by,
                    tel_run_key, ...). solo_standard = mode standard, not multiplayer, no
                    modifiers or party; mods do not rule a run out (owner, 2026-12-05). Our own mod (id SlayMyStats) is still a mod, so modded is
@@ -236,6 +239,7 @@ import argparse
 import collections
 import csv
 import datetime
+import functools
 import gzip
 import hashlib
 import json
@@ -283,6 +287,19 @@ TOOL_VERSION = 1
 
 # Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"
+# Beta builds (tools/game_builds_policy.json) are kept out of solo_standard unless this is set; the
+# env var (set by --include-beta) is what the parser's worker processes read.
+INCLUDE_BETA = os.environ.get("SMST_RUN_DB_INCLUDE_BETA") == "1"
+
+
+def is_beta(build) -> bool:
+    return build in _beta_builds()
+
+
+@functools.lru_cache(maxsize=1)
+def _beta_builds() -> frozenset:
+    p = Path(__file__).with_name("game_builds_policy.json")
+    return frozenset(json.loads(p.read_text(encoding="utf-8")).get("beta") or []) if p.exists() else frozenset()
 # Local screenshot copy of the owner's profile "splitswigs": loading it counts every run twice.
 # (from branch run-db-shop-prices: 4148324)
 EXCLUDE_PROFILES = {"rightneow"}
@@ -294,7 +311,7 @@ SCHEMA = {
         seed VARCHAR, build VARCHAR, floors INTEGER, last_act INTEGER, minutes DOUBLE, gold_gained INTEGER,
         final_deck_size INTEGER, final_relics INTEGER, strikes INTEGER, defends INTEGER, killed_by VARCHAR, own_mod BOOLEAN, mods VARCHAR, gameplay_mods INTEGER,
         tel_run_key VARCHAR, abandoned BOOLEAN, end_room_type VARCHAR, end_room_id VARCHAR,
-        killed_by_encounter VARCHAR, killed_by_event VARCHAR""",
+        killed_by_encounter VARCHAR, killed_by_event VARCHAR, beta BOOLEAN, installed_game_version VARCHAR""",
     "timeline": """run_id VARCHAR, idx INTEGER, act INTEGER, floor INTEGER, type VARCHAR, encounter VARCHAR,
         fight VARCHAR, hp_before INTEGER, hp_after INTEGER, max_hp INTEGER, damage_taken INTEGER, healed INTEGER,
         turns INTEGER, gold INTEGER, gold_gained INTEGER, card_picked VARCHAR, relic_picked VARCHAR,
@@ -510,6 +527,11 @@ def parse_run(profile, r):
     # relics or potions, so every run that reaches this data is in scope (owner, 2026-12-05; branch
     # run-db-shop-prices c9d7ffd).
     solo_std = r.get("mode") == "standard" and not mp and not modifiers and not party
+    # A beta build's runs are their own game (tools/game_builds_policy.json): out of every study that
+    # filters on solo_standard, unless the build was asked for with --include-beta.
+    beta = is_beta(r.get("build"))
+    if beta and not INCLUDE_BETA:
+        solo_std = False
     end = r.get("end") if isinstance(r.get("end"), dict) else None
     killed = None
     if end is not None:
@@ -528,7 +550,7 @@ def parse_run(profile, r):
         _int(r.get("defends")), killed, len(mods) < len(all_mods), ",".join(mod_ids) or None,
         sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None,
         end.get("abandoned"), end.get("room_type"), end.get("room_id"),
-        end.get("killed_by_encounter"), end.get("killed_by_event")))
+        end.get("killed_by_encounter"), end.get("killed_by_event"), beta, r.get("installedGameVersion")))
     for i, t in enumerate(tl):
         out["timeline"].append((
             run_id, i, t.get("act"), t.get("floor"), t.get("type"), t.get("enc"), t.get("fight"),
@@ -1123,7 +1145,8 @@ def load_file(path):
 
 def derivation_key():
     """Changes whenever this tool's output for the same input file could change (schema or TOOL_VERSION)."""
-    return hashlib.sha256(json.dumps([TOOL_VERSION, SCHEMA], sort_keys=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([TOOL_VERSION, SCHEMA, sorted(_beta_builds()), INCLUDE_BETA],
+                                     sort_keys=True).encode()).hexdigest()[:16]
 
 
 FILES_DDL = """CREATE TABLE files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_ns BIGINT, parser VARCHAR,
@@ -1858,8 +1881,13 @@ def main(argv=None):
     ap.add_argument("--relics", default=str(DEFAULT_RELICS), help="relic_data.json (shop prices)")
     ap.add_argument("--potions", default=str(DEFAULT_POTIONS), help="potion_data.json (shop prices)")
     ap.add_argument("--full", action="store_true", help="drop the database and rebuild every file")
+    ap.add_argument("--include-beta", action="store_true",
+                    help="count beta builds' runs as solo_standard (default: they are not; see runs.beta)")
     ap.add_argument("--db", default=str(DEFAULT_DB), help="output DuckDB (updated in place)")
     args = ap.parse_args(argv)
+    if args.include_beta:
+        os.environ["SMST_RUN_DB_INCLUDE_BETA"] = "1"
+        globals()["INCLUDE_BETA"] = True
     if args.save_telemetry:
         save_telemetry(args.db, args.save_telemetry)
         return
