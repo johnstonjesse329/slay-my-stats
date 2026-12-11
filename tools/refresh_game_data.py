@@ -226,13 +226,22 @@ def staleness(explicit_game=None):
     return 2
 
 
+STEPS = ["portraits", "relic/potion art + node icons", "card/relic data", "game data export",
+         "game data import", "card chrome", "thumbnails", "character portraits"]
+RESUME_FROM = None   # --resume-from: the steps before this one are skipped (their output is already there)
+
+
 def run_step(name, argv):
-    """Run a sub-tool, echoing its output and returning it.
+    """Run a sub-tool, echoing its output and returning it. With --resume-from, a step that comes
+    before the named one is skipped (returns "") -- for finishing a run that was interrupted.
 
     Forces UTF-8 on the child: the tools print arrows, em-dashes and card
     names, and Windows' default cp1252 console encoding makes that a crash
     (UnicodeEncodeError) rather than a display glitch.
     """
+    if RESUME_FROM and name in STEPS and STEPS.index(name) < STEPS.index(RESUME_FROM):
+        print(f"\n=== {name}: skipped (resuming from {RESUME_FROM}) ===", flush=True)
+        return ""
     print(f"\n=== {name} ===", flush=True)
     t0 = time.time()
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
@@ -556,9 +565,14 @@ def main():
                     help="copy a refreshed worktree's ignored assets/data into the repo folder "
                          "(dry run unless --apply)")
     ap.add_argument("--apply", action="store_true", help="with --sync-to-repo: really write")
+    ap.add_argument("--resume-from", choices=STEPS, metavar="STEP",
+                    help="skip the steps before STEP (one of: " + ", ".join(STEPS) + "); for finishing "
+                         "an interrupted refresh without redoing the unchanged steps")
     ap.add_argument("--allow-vanished", action="store_true",
                     help="continue even if the regression gate finds fields that vanished")
     args = ap.parse_args()
+    global RESUME_FROM
+    RESUME_FROM = args.resume_from
 
     if args.sync_to_repo:
         raise SystemExit(sync_to_repo(args.sync_to_repo, args.apply))
