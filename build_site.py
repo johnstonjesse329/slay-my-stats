@@ -705,7 +705,8 @@ def build_catalog() -> dict:
     # Same fields js/game-builds.js lays over a run's own build.
     from tools import game_builds
     snaps = game_builds.snapshots(_HERE)
-    latest = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"))["latest"]
+    latest = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"),
+                                    data_only=game_builds.data_only_info(_HERE))["latest"]
     if latest:
         snap = json.loads(snaps[latest].read_text(encoding="utf-8"))["catalog"]
         catalog.update({k: snap[k] for k in game_builds.FIELDS if k in snap})
@@ -833,12 +834,18 @@ def write_build_catalogs(write_hashed) -> dict:
     from tools import game_builds
     snaps = game_builds.snapshots(_HERE)
     catalogs = {}
+    data_only = game_builds.data_only_info(_HERE)
     for build, path in snaps.items():
-        body = json.dumps(json.loads(path.read_text(encoding="utf-8"))["catalog"], separators=(",", ":"))
+        snap = json.loads(path.read_text(encoding="utf-8"))
+        cat = snap["catalog"]
+        if build in data_only:   # own data, art of the nearest snapshot that has art
+            src = data_only[build]["artFrom"]
+            cat = game_builds.compose_catalog(snap, json.loads(snaps[src].read_text(encoding="utf-8")))
+        body = json.dumps(cat, separators=(",", ":"))
         write_hashed(f"catalog-{build}.json", body)
         catalogs[build] = HASHED[f"catalog-{build}.json"]
     index = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"),
-                                   catalogs, game_builds.id_changes(_HERE))
+                                   catalogs, game_builds.id_changes(_HERE), data_only)
     write_hashed("builds.json", json.dumps(index, separators=(",", ":")))
     return index
 

@@ -45,6 +45,17 @@ from that snapshot in any file (missing, different, extra), or when the newest s
 rebuild it. Taking a build off the beta list promotes it on the next --materialise, but only if its
 snapshot is complete; otherwise that fails loudly and nothing is touched.
 
+DATA-ONLY snapshots. A build whose art was never saved (only its card / relic / potion JSON) is a
+snapshot marked "art": false, holding "catalog" with cardData, relicData, potionData (no image paths)
+and no "toplevel". Analysis reads it like any other (outcome "exact"); the run page draws it with its own
+data and the art of the nearest snapshot that has art (publish time, compose_catalog), marked
+approximate when that data differs from the art snapshot's so the art could differ. A data-only snapshot is
+never the top level: newest_stable and materialise skip it, and the guard accepts it as long as its data
+is complete (data_only_problems). Write one with:  --data-only VERSION --from-data DIR
+(a game_data/<version>/ folder of card_data.json, relic_data.json, potion_data.json). Its target and
+multiplayerOnly fields, which the JSON lacks, are read from the nearest art snapshot (otherwise identical cards
+would count as another version).
+
 The same card / relic ID can mean something else in another build (cost, type, rarity, text). The index
 (builds.json) carries "id_changes": per such ID, the build range of each meaning. The guard fails on a
 meaning change that no patch-change entry (card_versions.json, run_db `changes`) covers, listing the IDs.
@@ -84,6 +95,50 @@ def build_key(build) -> int | None:
     """'v0.113.1' -> 113001, a number that sorts game versions (same as tools/run_db.py)."""
     m = _BUILD_RX.match(build or "")
     return int(m[1]) * 1_000_000 + int(m[2]) * 1000 + int(m[3]) if m else None
+
+
+def is_data_only(snap: dict) -> bool:
+    """A snapshot of data without art ("art": false): see the module docstring."""
+    return snap.get("art") is False
+
+
+def _read(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def art_snapshots(root: Path = ROOT) -> list[str]:
+    """Builds whose snapshot has art, oldest first."""
+    return [b for b, p in snapshots(root).items() if not is_data_only(_read(p))]
+
+
+def nearest_art(build: str, root: Path = ROOT) -> str | None:
+    """The art-bearing snapshot closest to `build` in version order (the newer one on a tie)."""
+    k = build_key(build) or 0
+    found = [b for b in art_snapshots(root) if b != build]
+    return min(found, key=lambda b: (abs((build_key(b) or 0) - k), -(build_key(b) or 0)), default=None)
+
+
+def data_only_info(root: Path = ROOT) -> dict:
+    """{build: {"artFrom": nearest art build, "artApprox": art could differ}} for every data-only snapshot.
+    artApprox is true when a card / relic / potion differs (or is missing on one side) between the snapshot
+    and the art build: a changed or new item may have changed art, and the art build has none for a removed one."""
+    out = {}
+    snaps = snapshots(root)
+    for b, p in snaps.items():
+        snap = _read(p)
+        if not is_data_only(snap):
+            continue
+        src = nearest_art(b, root)
+        approx = True
+        if src:
+            a = _read(snaps[src])
+            mine, theirs = _meanings(snap), _meanings(a, with_target=False)
+            mine = {i: {f: v for f, v in m.items() if f != "target"} for i, m in mine.items()}
+            theirs = {i: {f: v for f, v in m.items() if f != "target"} for i, m in theirs.items()}
+            titles = lambda c: {i: (r.get("title"), r.get("rarity")) for i, r in (c.get("potionData") or {}).items()}
+            approx = mine != theirs or titles(snap["catalog"]) != titles(a["catalog"])
+        out[b] = {"artFrom": src, "artApprox": approx}
+    return out
 
 
 def load_policy(path: Path = POLICY) -> dict:
@@ -211,6 +266,80 @@ def snapshot_build(version: str, root: Path = ROOT, out: Path = ROOT, force: boo
     return path
 
 
+DATA_ONLY_FILES = (("cardData", "card_data.json"), ("relicData", "relic_data.json"), ("potionData", "potion_data.json"))
+
+
+def snapshot_data_only(version: str, data_dir: Path, out: Path = ROOT, force: bool = False,
+                       source: str | None = None) -> Path:
+    """Write game_builds/<version>.json as a DATA-ONLY snapshot ("art": false) from `data_dir`, a folder of
+    card_data.json / relic_data.json / potion_data.json (local_data/game_data/<version>/). Image paths are
+    dropped: they point at art this build never saved. Nothing is written unless all three files are
+    present and non-empty."""
+    if build_key(version) is None:
+        raise SystemExit(f"{version!r} is not a game version (v0.115.0).")
+    data_dir = Path(data_dir)
+    cat = {}
+    for key, name in DATA_ONLY_FILES:
+        f = data_dir / name
+        if not f.is_file():
+            raise SystemExit(f"{f} is missing: a data-only snapshot needs card, relic and potion data.")
+        cat[key] = _read(f)
+        if not cat[key]:
+            raise SystemExit(f"{f} is empty.")
+    for key in ("relicData", "potionData"):
+        cat[key] = {i: {k: v for k, v in r.items() if k != "imagePath"} for i, r in cat[key].items()}
+    cat["cardChar"] = {i: c["pool"] for i, c in cat["cardData"].items() if "pool" in c}
+    cat["cardCoop"] = sorted(i for i, c in cat["cardData"].items() if c.get("multiplayerOnly"))
+    body = json.dumps({"build": version, "art": False,
+                       "provenance": {"gameVersion": version, "buildCommit": None, "buildDate": None,
+                                      "source": source or f"local_data/game_data/{version} (JSON only, no art)"},
+                       "catalog": cat}, sort_keys=True, separators=(",", ":"))
+    path = out / BUILDS_DIR / f"{version}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text(encoding="utf-8") != body and not force:
+        raise SystemExit(f"{path} already holds different data for {version}; pass --force to replace it.")
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def data_only_problems(build: str, snap: dict, root: Path = ROOT) -> list[str]:
+    """Why a data-only snapshot's data is not complete (empty = it is)."""
+    out = []
+    cat = snap.get("catalog") or {}
+    for key, name in DATA_ONLY_FILES:
+        if not cat.get(key):
+            out.append(f"{build}: data-only snapshot lacks {key} ({name})")
+    if snap.get("build") != build or (snap.get("provenance") or {}).get("gameVersion") != build:
+        out.append(f"{build}: data-only snapshot names another build")
+    if snap.get("toplevel"):
+        out.append(f"{build}: data-only snapshot has a toplevel section (it would look promotable)")
+    if art_urls(snap):
+        out.append(f"{build}: data-only snapshot names art files")
+    if nearest_art(build, root) is None:
+        out.append(f"{build}: data-only snapshot has no snapshot with art to borrow art from")
+    return out
+
+
+ART_CATALOG_FIELDS = ("enchantmentData", "cardVariants", "cardImages", "cardImageOverrides", "cardFinal", "thumbRoots")
+
+
+def compose_catalog(snap: dict, art_snap: dict) -> dict:
+    """The catalog a data-only build is published as: its own data, with the art (and the art-side tables)
+    of the nearest snapshot that has art. Relic / potion images are matched by ID; an ID the art snapshot
+    lacks has none."""
+    cat, art = dict(snap["catalog"]), art_snap.get("catalog") or {}
+    for key in ART_CATALOG_FIELDS:
+        if key in art:
+            cat[key] = art[key]
+    for key in ("relicData", "potionData"):
+        theirs = art.get(key) or {}
+        cat[key] = {i: ({**r, "imagePath": theirs[i]["imagePath"]} if i in theirs and "imagePath" in theirs[i] else dict(r))
+                    for i, r in (cat.get(key) or {}).items()}
+    mp = set(art.get("cardCoop") or ())
+    cat["cardCoop"] = sorted(set(cat.get("cardCoop") or ()) | {i for i in cat.get("cardData", {}) if i in mp})
+    return cat
+
+
 # ---------------------------------------------------------------------------
 # Index, resolution
 # ---------------------------------------------------------------------------
@@ -222,18 +351,22 @@ def snapshots(root: Path = ROOT) -> dict[str, Path]:
 
 
 def make_index(builds, policy: dict | None = None, catalogs: dict | None = None,
-               changes: dict | None = None) -> dict:
+               changes: dict | None = None, data_only: dict | None = None) -> dict:
     """The index site/boot.js reads (builds.json): {"latest", "first", "builds": {build: {"catalog",
     "beta"}}, "mappings", "id_changes"}. `builds` are the snapshotted builds; `catalogs` maps each to the file it is
     published as (default: the build name). The latest catalog is the newest NON-beta build, so the
-    aggregate pages never draw beta data; a beta build still has its own entry."""
+    aggregate pages never draw beta data (nor data-only builds, which have no art); a beta build still has
+    its own entry. `data_only` ({build: {"artFrom", "artApprox"}}, see data_only_info) adds those fields to
+    a data-only build's entry."""
     policy = policy or load_policy()
+    data_only = data_only or {}
     ordered = sorted(builds, key=lambda b: build_key(b) or 0)
-    steady = [b for b in ordered if b not in policy["beta"]] or ordered
+    steady = [b for b in ordered if b not in policy["beta"] and b not in data_only] or ordered
     return {
         "latest": steady[-1] if steady else None,
         "first": ordered[0] if ordered else None,
-        "builds": {b: {"catalog": (catalogs or {}).get(b, b), "beta": b in policy["beta"]} for b in ordered},
+        "builds": {b: {"catalog": (catalogs or {}).get(b, b), "beta": b in policy["beta"], **data_only.get(b, {})}
+                   for b in ordered},
         "mappings": {k: v for k, v in policy["mappings"].items() if v in ordered},
         "id_changes": changes or {},
     }
@@ -248,9 +381,8 @@ CARD_MEANING = ("type", "rarity", "energy", "stars", "costsX", "starsX", "pool",
 RELIC_MEANING = ("rarity", "desc", "vars")
 
 
-def _meanings(snap: dict) -> dict:
-    """{id: {field: value}} for every card and relic of one snapshot (target comes from the raw game data)."""
-    cat, out = snap.get("catalog", {}), {}
+def card_targets(snap: dict) -> dict:
+    """{card id: target fields} from a snapshot's raw game data ({} for a data-only snapshot)."""
     targets = {}
     try:
         for c in json.loads(snap["toplevel"]["text"]["card_game_data.json"]).get("Cards", []):
@@ -259,6 +391,16 @@ def _meanings(snap: dict) -> dict:
                 targets["CARD." + c["Entry"]] = t
     except (KeyError, ValueError, TypeError):
         pass
+    return targets
+
+
+def _meanings(snap: dict, ref: dict | None = None, with_target: bool = True) -> dict:
+    """{id: {field: value}} for every card and relic of one snapshot (target comes from the raw game data;
+    a data-only snapshot has none, so `ref`, the nearest art snapshot, lends its targets)."""
+    cat, out = snap.get("catalog", {}), {}
+    targets = card_targets(snap) if with_target else {}
+    if not targets and ref is not None and with_target:
+        targets = card_targets(ref)
     for cid, c in (cat.get("cardData") or {}).items():
         m = {f: c.get(f) for f in CARD_MEANING if f != "target"}
         if cid in targets:
@@ -280,7 +422,11 @@ def id_changes(root: Path = ROOT, only: set | None = None) -> dict:
         if only is not None and build not in only:
             continue
         snap = json.loads(path.read_text(encoding="utf-8"))
-        now = _meanings(snap)
+        if is_data_only(snap):
+            src = nearest_art(build, root)
+            now = _meanings(snap, _read(snapshots(root)[src]) if src else None)
+        else:
+            now = _meanings(snap)
         for i, m in now.items():
             rs = ranges.setdefault(i, [])
             if rs and rs[-1]["to"] == last.get(i) and rs[-1]["_m"] == m:
@@ -359,7 +505,7 @@ def resolve(index: dict, build) -> tuple[str | None, bool]:
     else the latest (a build older than the first snapshot, or one nobody approved yet: the guard
     refuses to ship the second case, the page still draws). (None, True) when there are no snapshots."""
     if build in index["builds"]:
-        return build, False
+        return build, bool(index["builds"][build].get("artApprox"))   # data-only: art may differ
     mapped = index["mappings"].get(build)
     if mapped in index["builds"]:
         return mapped, True
@@ -376,7 +522,7 @@ class IncompleteSnapshot(SystemExit):
 def newest_stable(root: Path = ROOT, policy: dict | None = None) -> str | None:
     """The newest snapshotted build that is not on the beta list (version order, not file date)."""
     policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
-    stable = [b for b in snapshots(root) if b not in policy["beta"]]
+    stable = [b for b in art_snapshots(root) if b not in policy["beta"]]
     return stable[-1] if stable else None
 
 
@@ -393,6 +539,8 @@ def expected_manifest(build: str, root: Path = ROOT) -> tuple[dict, dict]:
     if path is None:
         raise IncompleteSnapshot(f"{build} has no snapshot (game_builds/{build}.json).")
     snap = json.loads(path.read_text(encoding="utf-8"))
+    if is_data_only(snap):
+        raise IncompleteSnapshot(f"game_builds/{build}.json is a data-only snapshot (no art): it can never be the top level.")
     top = snap.get("toplevel")
     if not top:
         raise IncompleteSnapshot(f"game_builds/{build}.json has no toplevel section (made before snapshots "
@@ -527,7 +675,7 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
     stable; when it is a beta build the line goes to `warnings` instead (the patch notes may not exist yet)."""
     policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
     snaps = snapshots(root)
-    index = make_index(snaps, policy)
+    index = make_index(snaps, policy, data_only=data_only_info(root))
     out = []
     first_key = build_key(index["first"]) if index["first"] else None
     if ingested is None:
@@ -555,6 +703,8 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
         except (OSError, json.JSONDecodeError) as e:
             out.append(f"{b}: snapshot unreadable ({e})")
             continue
+        if is_data_only(_read(path)):
+            out += data_only_problems(b, _read(path), root)
         for url in sorted(urls):
             f = art / url[len(ART_URL_PREFIX):]
             if not f.is_file():
@@ -589,6 +739,9 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="with --snapshot: replace a different snapshot")
     ap.add_argument("--from-root", metavar="DIR", help="with --snapshot: read the data and art from DIR "
                     "(a checkout whose top level holds that build) instead of this one")
+    ap.add_argument("--data-only", metavar="VERSION", help="write a data-only snapshot (no art) of VERSION "
+                    "from --from-data")
+    ap.add_argument("--from-data", metavar="DIR", help="with --data-only: the game_data/<version> folder")
     ap.add_argument("--materialise", action="store_true", help="rebuild the top-level game data from the "
                     "newest stable (non-beta) snapshot")
     ap.add_argument("--check", action="store_true")
@@ -604,6 +757,11 @@ def main(argv=None) -> int:
                 raise SystemExit("data_provenance.json names no gameVersion; pass the version.")
         path = snapshot_build(version, root=Path(args.from_root) if args.from_root else ROOT, force=args.force)
         print(f"snapshot -> {path}")
+        return 0
+    if args.data_only:
+        if not args.from_data:
+            raise SystemExit("--data-only needs --from-data DIR.")
+        print(f"data-only snapshot -> {snapshot_data_only(args.data_only, Path(args.from_data), force=args.force)}")
         return 0
     if args.materialise:
         build, written, removed = materialise()

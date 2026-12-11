@@ -79,15 +79,20 @@ class Resolver:
     def _load(self, build: str) -> dict:
         if build not in self._snap:
             snap = json.loads((self.root / gb.BUILDS_DIR / f"{build}.json").read_text(encoding="utf-8"))
-            targets = {}
-            try:
-                for c in json.loads(snap["toplevel"]["text"]["card_game_data.json"]).get("Cards", []):
-                    t = {k: v for k, v in c.items() if "target" in k.lower()}
-                    if t and c.get("Entry"):
-                        targets["CARD." + c["Entry"]] = t
-            except (KeyError, ValueError, TypeError):
-                pass
-            self._snap[build] = {"catalog": snap.get("catalog") or {}, "targets": targets}
+            catalog = snap.get("catalog") or {}
+            targets = gb.card_targets(snap)
+            if gb.is_data_only(snap):
+                # The JSON-only data lacks the raw target and multiplayerOnly: lend them from the nearest
+                # snapshot with art, so an unchanged card keeps its version hash across builds.
+                src = gb.nearest_art(build, self.root)
+                if src:
+                    ref = self._load(src)
+                    targets = {i: t for i, t in ref["targets"].items() if i in catalog.get("cardData", {})}
+                    cards = {i: (dict(c, multiplayerOnly=ref["catalog"]["cardData"][i]["multiplayerOnly"])
+                                 if "multiplayerOnly" not in c and ref["catalog"].get("cardData", {}).get(i, {}).get("multiplayerOnly")
+                                 else c) for i, c in catalog.get("cardData", {}).items()}
+                    catalog = dict(catalog, cardData=cards)
+            self._snap[build] = {"catalog": catalog, "targets": targets}
         return self._snap[build]
 
     def payload(self, snapshot_build: str, kind: str, item: str) -> dict | None:
