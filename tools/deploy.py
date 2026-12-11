@@ -887,7 +887,9 @@ def check_game_builds() -> None:
     found = game_builds.problems(
         game_builds.ingested_builds(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"), Path(LOCAL),
         game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"),
-        notes=game_builds.change_notes(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"))
+        notes=game_builds.change_notes(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"),
+        news=importlib.import_module("build_card_versions").load_news(
+            Path(LOCAL) / "local_data" / "patch_notes" / "steam_news.json"))
     if found:
         raise DeployError("game data per build is incomplete:\n  " + "\n  ".join(found))
     print("Site: every ingested build has its game data.", flush=True)
