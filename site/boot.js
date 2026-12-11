@@ -192,6 +192,7 @@
       cardChar: catalog.cardChar,
       cardCoop: catalog.cardCoop || [],
       cardVariants: catalog.cardVariants,
+      cardLastChange: catalog.cardLastChange || {},
       measuredRuns: catalog.measuredRuns,
       runRecords: catalog.runRecords,
       badgeCatalog: catalog.badgeCatalog || {},
