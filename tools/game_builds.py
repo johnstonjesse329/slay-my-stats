@@ -44,6 +44,10 @@ the art path -> blob map). The guard (--check, tools/deploy.py) fails closed whe
 from that snapshot in any file (missing, different, extra), or when the newest stable snapshot cannot
 rebuild it. Taking a build off the beta list promotes it on the next --materialise, but only if its
 snapshot is complete; otherwise that fails loudly and nothing is touched.
+
+The same card / relic ID can mean something else in another build (cost, type, rarity, text). The index
+(builds.json) carries "id_changes": per such ID, the build range of each meaning. The guard fails on a
+meaning change that no patch-change entry (card_versions.json, run_db `changes`) covers, listing the IDs.
 """
 from __future__ import annotations
 
@@ -217,9 +221,10 @@ def snapshots(root: Path = ROOT) -> dict[str, Path]:
     return dict(sorted(found.items(), key=lambda kv: build_key(kv[0]) or 0))
 
 
-def make_index(builds, policy: dict | None = None, catalogs: dict | None = None) -> dict:
+def make_index(builds, policy: dict | None = None, catalogs: dict | None = None,
+               changes: dict | None = None) -> dict:
     """The index site/boot.js reads (builds.json): {"latest", "first", "builds": {build: {"catalog",
-    "beta"}}, "mappings"}. `builds` are the snapshotted builds; `catalogs` maps each to the file it is
+    "beta"}}, "mappings", "id_changes"}. `builds` are the snapshotted builds; `catalogs` maps each to the file it is
     published as (default: the build name). The latest catalog is the newest NON-beta build, so the
     aggregate pages never draw beta data; a beta build still has its own entry."""
     policy = policy or load_policy()
@@ -230,7 +235,123 @@ def make_index(builds, policy: dict | None = None, catalogs: dict | None = None)
         "first": ordered[0] if ordered else None,
         "builds": {b: {"catalog": (catalogs or {}).get(b, b), "beta": b in policy["beta"]} for b in ordered},
         "mappings": {k: v for k, v in policy["mappings"].items() if v in ordered},
+        "id_changes": changes or {},
     }
+
+
+# ---------------------------------------------------------------------------
+# Same ID, different meaning across builds
+# ---------------------------------------------------------------------------
+# What makes a card / relic "the same thing": a change in any of these is a change of meaning.
+CARD_MEANING = ("type", "rarity", "energy", "stars", "costsX", "starsX", "pool", "desc", "descUpgraded",
+                "keywords", "keywordsUpgraded", "vars", "varsUpgraded", "target")
+RELIC_MEANING = ("rarity", "desc", "vars")
+
+
+def _meanings(snap: dict) -> dict:
+    """{id: {field: value}} for every card and relic of one snapshot (target comes from the raw game data)."""
+    cat, out = snap.get("catalog", {}), {}
+    targets = {}
+    try:
+        for c in json.loads(snap["toplevel"]["text"]["card_game_data.json"]).get("Cards", []):
+            t = {k: v for k, v in c.items() if "target" in k.lower()}
+            if t and c.get("Entry"):
+                targets["CARD." + c["Entry"]] = t
+    except (KeyError, ValueError, TypeError):
+        pass
+    for cid, c in (cat.get("cardData") or {}).items():
+        m = {f: c.get(f) for f in CARD_MEANING if f != "target"}
+        if cid in targets:
+            m["target"] = targets[cid]
+        out[cid] = m
+    for rid, r in (cat.get("relicData") or {}).items():
+        out[rid] = {f: r.get(f) for f in RELIC_MEANING}
+    return out
+
+
+def id_changes(root: Path = ROOT, only: set | None = None) -> dict:
+    """{id: [{"from": build, "to": build, "changed": [fields that differ from the range before]}]}: for every
+    card / relic whose meaning differs between snapshots, the build range of each meaning (oldest first).
+    IDs that mean the same in every snapshot that holds them are left out. A build that lacks the ID ends
+    its range; a later return starts a new one."""
+    ranges: dict = {}
+    last: dict = {}
+    for build, path in snapshots(root).items():
+        if only is not None and build not in only:
+            continue
+        snap = json.loads(path.read_text(encoding="utf-8"))
+        now = _meanings(snap)
+        for i, m in now.items():
+            rs = ranges.setdefault(i, [])
+            if rs and rs[-1]["to"] == last.get(i) and rs[-1]["_m"] == m:
+                rs[-1]["to"] = build
+            else:
+                prev = rs[-1]["_m"] if rs else None
+                diff = ([] if prev is None else [f for f in sorted(m.keys() | prev.keys()) if m.get(f) != prev.get(f)])
+                rs.append({"from": build, "to": build, "changed": diff, "_m": m})
+            last[i] = build
+        for i in ranges:   # an ID this build lacks: close its range
+            if i not in now:
+                last[i] = None
+    return {i: [{k: v for k, v in r.items() if k != "_m"} for r in rs]
+            for i, rs in ranges.items() if len(rs) > 1}
+
+
+def _covered(i: str, prev: str, new: str, root: Path, notes: list | None, titles: dict) -> bool:
+    """True when the patch-change data names this ID between snapshots `prev` and `new`: card_versions.json
+    (the build each card was last reworked, any build after `prev` counts) or a run_db `changes` row
+    (`notes`: [(build_key, card id or None, lower-case name)])."""
+    lo, hi = build_key(prev) or 0, build_key(new) or 0
+    vf = root / "card_versions.json"
+    if vf.is_file():
+        v = build_key(json.loads(vf.read_text(encoding="utf-8")).get(i))
+        if v is not None and v > lo:
+            return True
+    for key, card, name in notes or []:
+        if lo < (key or 0) <= hi and (card == i or (name and name == titles.get(i))):
+            return True
+    return False
+
+
+def uncovered_id_changes(root: Path = ROOT, notes: list | None = None) -> dict:
+    """{id: [(prev build, new build, changed fields)]} for meaning changes the patch-change data does not
+    cover (the same ID, different meaning, nobody wrote it down: a card whose old runs would silently
+    read as the new card)."""
+    changes, out = id_changes(root), {}
+    if not changes:
+        return out
+    titles = {}
+    for snap_path in list(snapshots(root).values())[-1:]:
+        cat = json.loads(snap_path.read_text(encoding="utf-8")).get("catalog", {})
+        for d in (cat.get("cardData") or {}, cat.get("relicData") or {}):
+            titles.update({i: (x.get("title") or "").lower() for i, x in d.items()})
+    for i, rs in changes.items():
+        for a, b in zip(rs, rs[1:]):
+            if not b["changed"]:
+                continue
+            if not _covered(i, a["to"], b["from"], root, notes, titles):
+                out.setdefault(i, []).append((a["to"], b["from"], b["changed"]))
+    return out
+
+
+def change_notes(run_db: Path | None = None) -> list | None:
+    """The run database's patch-note `changes` rows as [(build_key, card id, lower-case name)], or None."""
+    if run_db is None:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from worktree_setup import main_checkout
+        run_db = main_checkout(ROOT) / "local_data" / "run_db" / "runs.duckdb"
+    if not run_db.exists():
+        return None
+    import duckdb
+    con = duckdb.connect(str(run_db), read_only=True)
+    try:
+        return [(k, c, (n or "").lower()) for k, c, n in
+                con.execute("SELECT build_key, card, name FROM changes").fetchall()]
+    except duckdb.Error:
+        return None
+    finally:
+        con.close()
+
 
 
 def resolve(index: dict, build) -> tuple[str | None, bool]:
@@ -399,7 +520,8 @@ def ingested_builds(run_db: Path | None = None) -> set[str] | None:
         con.close()
 
 
-def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level: bool = True) -> list[str]:
+def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level: bool = True,
+             notes: list | None = None) -> list[str]:
     """Everything the guard fails on, one line each. `ingested`: builds of the runs the site holds
     (None = unknown, itself a problem)."""
     policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
@@ -448,6 +570,10 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
         out.append("data_provenance.json is missing: cannot tell which build the current data is")
     if top_level:
         out += manifest_problems(root, policy)
+    for i, rows in sorted(uncovered_id_changes(root, notes).items()):
+        for a, b, fields in rows:
+            out.append(f"{i} changed meaning between {a} and {b} ({', '.join(fields)}) and no patch-change entry "
+                       "(card_versions.json / run_db changes) covers it: older runs would read it as the new one")
     return out
 
 
@@ -478,7 +604,7 @@ def main(argv=None) -> int:
         print(f"top level = {build}: {written} file(s) written, {removed} removed")
         return 0
     if args.check:
-        found = problems(set(args.build) if args.build else ingested_builds())
+        found = problems(set(args.build) if args.build else ingested_builds(), notes=change_notes())
         for p in found:
             print("  !", p)
         print("game builds: " + (f"{len(found)} problem(s)" if found else "ok"))
