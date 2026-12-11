@@ -1,0 +1,53 @@
+"""python tools/test_recovery_patches.py"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import recovery_patches as rp  # noqa: E402
+
+BROKEN_CRASH = ('[LibraryImport("libc", EntryPoint = "sigaction", SetLastError = true)]\n'
+                'private static extern unsafe int SigAction(int s, byte* a, byte* o);\n'
+                '[LibraryImport("libc", EntryPoint = "sigaltstack", SetLastError = true)]\n'
+                'private static extern unsafe int SigAltStack(byte* a, byte* o);\n')
+BROKEN_MOD = ('return (from p in list2.Where<(string, string)>(((string, string) p) => '
+              'p.Path.Length > 1).DistinctBy<(string, string), string>(((string, string) p) => p.Path)\n'
+              '\torderby p.Path.Length descending\n')
+
+
+def tree(root, crash, mod):
+    for rel, text in (("src/Core/Debug/CrashSignalHandlers.cs", crash),
+                      ("src/Core/Modding/ModStorage.cs", mod)):
+        p = Path(root) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+
+class PatchTest(unittest.TestCase):
+    def test_patches_then_idempotent(self):
+        with tempfile.TemporaryDirectory() as t:
+            tree(t, BROKEN_CRASH, BROKEN_MOD)
+            self.assertEqual(set(rp.apply_patches(t).values()), {"patched"})
+            crash = (Path(t) / rp.PATCHES[0][0]).read_text()
+            self.assertNotIn("LibraryImport", crash)
+            self.assertEqual(crash.count("[DllImport("), 2)
+            mod = (Path(t) / rp.PATCHES[1][0]).read_text()
+            self.assertNotIn("(string, string)", mod)
+            self.assertIn("(string Path, string Label) p", mod)
+            self.assertEqual(set(rp.apply_patches(t).values()), {"applied"})
+
+    def test_fails_loudly_when_source_changed(self):
+        with tempfile.TemporaryDirectory() as t:
+            tree(t, "class X {}\n", BROKEN_MOD)
+            with self.assertRaises(rp.PatchError):
+                rp.apply_patches(t)
+
+    def test_missing_file_fails(self):
+        with tempfile.TemporaryDirectory() as t:
+            with self.assertRaises(rp.PatchError):
+                rp.apply_patches(t)
+
+
+if __name__ == "__main__":
+    unittest.main()
