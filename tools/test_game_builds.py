@@ -42,6 +42,38 @@ class BuildKey(unittest.TestCase):
             self.assertEqual(gb.build_key(b), run_db.build_key(b))
 
 
+class SinceRuleParity(unittest.TestCase):
+    """The Cards page counts a player's own runs in JS (js/cards-page.js runCountsSince), the all-players totals
+    in the ingest Lambda (handler.counts_since): one rule, pinned here."""
+    CASES = [(b, s) for b in ("v0.99.1", "v0.112.9", "v0.113.0", "v0.113.1", "v0.114.0", "v0.115.0",
+                              "v0.200.0", "UNKNOWN", "", None) for s in ("v0.113.0", "v0.100.0", None)]
+
+    def test_lambda_build_key_matches(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "infra" / "lambda" / "ingest"))
+        import handler
+        for b in ("v0.113.1", "v0.99.1", "v0.115.0", "UNKNOWN", None, ""):
+            self.assertEqual(handler._build_key(b), gb.build_key(b))
+
+    def test_js_and_lambda_agree(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "infra" / "lambda" / "ingest"))
+        import handler
+        src = (Path(__file__).resolve().parent.parent / "js" / "cards-page.js").read_text(encoding="utf-8")
+        start = src.index("const buildNums")
+        end = src.index("// \"v0.113.0")
+        beta = ["v0.115.0"]
+        script = ("const betaBuilds = new Set(%s);\n%s\nconst cases = %s;\n"
+                  "console.log(JSON.stringify(cases.map(([b, s]) => runCountsSince(b, s))));"
+                  % (json.dumps(beta), src[start:end], json.dumps(self.CASES)))
+        out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
+        want = [True if s is None else handler.counts_since(b, s, frozenset(beta)) for b, s in self.CASES]
+        self.assertEqual(json.loads(out), want)
+
+
 class Blobs(unittest.TestCase):
     def test_same_bytes_stored_once_different_bytes_apart(self):
         with tempfile.TemporaryDirectory() as t:

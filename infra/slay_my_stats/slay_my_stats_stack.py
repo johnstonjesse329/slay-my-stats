@@ -49,6 +49,7 @@ INGEST_DIR = Path(__file__).resolve().parents[1] / "lambda" / "ingest"
 RUN_PY = Path(__file__).resolve().parents[2] / "run.py"
 # Likewise the event-log reading the Keeping Up numbers come from, and the card costs
 # it prices plays with, cut from the local game data (tools/build_measured_cards.py).
+CARD_VERSIONS = Path(__file__).resolve().parents[2] / "card_versions.json"  # the build each card was last changed in
 BUILDS_POLICY = Path(__file__).resolve().parents[2] / "tools" / "game_builds_policy.json"
 DERIVE_PY = Path(__file__).resolve().parents[2] / "tools" / "power_curve" / "derive_telemetry.py"
 FIGHT_DEMAND_PY = DERIVE_PY.with_name("fight_demand.py")
@@ -107,6 +108,8 @@ class _CopyIngestSources:
         shutil.copy(RUN_PY, output_dir)
         shutil.copy(DERIVE_PY, output_dir)
         shutil.copy(BUILDS_POLICY, output_dir)  # the beta list the benchmark leaves out
+        if CARD_VERSIONS.exists():  # the stats' "since last change" card tallies; without it there are none
+            shutil.copy(CARD_VERSIONS, output_dir)
         if MOD_ADVICE.exists():  # the mod's advice file; without it the pack names none
             shutil.copy(MOD_ADVICE, output_dir)
         benchmark_dir = Path(output_dir) / "tools" / "power_curve"

@@ -80,6 +80,14 @@ function buildBefore(a, b) {
   return false;
 }
 
+// Whether a run of `build` counts toward a card last changed in `since` (none: every run does): it has a
+// version, is not a beta build and is not older than the change. The same rule as handler.py counts_since(),
+// which counts the all-players totals; a test (tools/test_game_builds.py) pins them together.
+function runCountsSince(build, since) {
+  if (!since) return true;
+  return buildNums(build).length > 0 && !betaBuilds.has(build) && !buildBefore(build, since);
+}
+
 // "v0.113.0 – v0.114.0 · 42 runs": the builds a card's counted runs span and how many runs there are.
 function cardSinceText(b) {
   const range = b.first === b.last ? b.first : `${b.first} – ${b.last}`;
@@ -96,7 +104,7 @@ function aggregateCards() {
       if (act && !locs.some(loc => offerAct(run, loc.floor) === act)) return;
       // Runs of a build before the card's last change played another card, so they are left out.
       const since = DATA.cardLastChange?.[id];
-      if (cardsSinceChange && since && (!buildNums(run.build).length || buildBefore(run.build, since))) return;
+      if (cardsSinceChange && !runCountsSince(run.build, since)) return;
       if (!byCard[id]) byCard[id] = { offered: 0, picked: 0, wonWhenPicked: 0, wonWhenSkipped: 0, skippedRuns: 0,
         runs: 0, first: run.build, last: run.build };
       const b = byCard[id];
@@ -131,12 +139,20 @@ function globalCardTallies() {
   if (actPending()) return {};   // the columns stay, their cells read "…"
   const all = favTalliesAll(activeAct());
   if (!all) return null;
+  // Since each card's last change: its "cardsSince" tally (handler.py), absent when no run of that range
+  // exists; a total counted before those tallies has none, so the columns hide rather than mislead.
+  if (cardsSinceChange && siteStatsForFavs.sinceVersion !== 1) return null;
+  const last = DATA.cardLastChange || {};
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
-  chars.forEach(char => Object.entries(all.picks[char]?.cards || {}).forEach(([id, q]) => {
-    const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0]);
-    q.forEach((n, i) => { b[i] += n; });
-  }));
+  chars.forEach(char => {
+    const add = (id, q) => {
+      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0]);
+      q.forEach((n, i) => { b[i] += n; });
+    };
+    Object.entries(all.picks[char]?.cards || {}).forEach(([id, q]) => { if (!cardsSinceChange || !last[id]) add(id, q); });
+    if (cardsSinceChange) Object.entries(all.picks[char]?.cardsSince || {}).forEach(([id, q]) => add(id, q));
+  });
   return byId;
 }
 
@@ -444,8 +460,8 @@ function favTalliesAll(act = 0) {
   }).forEach(m => {
     Object.entries(m.chars || {}).forEach(([char, pair]) => { runs[char] = (runs[char] || 0) + pair[0]; });
     Object.entries(m.picks || {}).forEach(([char, kinds]) => {
-      const into = picks[char] || (picks[char] = { cards: {}, relics: {}, events: {} });
-      ["cards", "relics"].forEach(kind => Object.entries(kinds[kind] || {}).forEach(([id, q]) => {
+      const into = picks[char] || (picks[char] = { cards: {}, cardsSince: {}, relics: {}, events: {} });
+      ["cards", "cardsSince", "relics"].forEach(kind => Object.entries(kinds[kind] || {}).forEach(([id, q]) => {
         const have = into[kind][id] || (into[kind][id] = [0, 0, 0, 0, 0, 0, 0]);
         q.forEach((n, i) => { have[i] += n; });
       }));
