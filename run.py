@@ -961,6 +961,18 @@ def _mod_text(value) -> str:
     return _MOD_TEXT_UNSAFE.sub("_", value)[:80] if isinstance(value, str) else ""
 
 
+def _installed_game_version(data: dict) -> str:
+    """
+    The game version the player has installed now, as the slay-my-stats mod reports it
+    ("slay_my_stats_mod"."installed_game_version"), or "". Kept apart from `build`, which is the
+    run's own build_id from the save and decides which game data draws the run: a run finished on an
+    older patch and uploaded after an update has an installed version newer than its build. It never
+    replaces `build`.
+    """
+    reported = data.get("slay_my_stats_mod")
+    return _mod_text(reported.get("installed_game_version")) if isinstance(reported, dict) else ""
+
+
 def _run_modifiers(data: dict) -> list[str]:
     """
     The rule changes a custom run was set up with, as ids ("MODIFIER.SEALED_DECK").
@@ -1654,6 +1666,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     timeline = extract_timeline(data, local_idx)
     gold_gained_total = sum(t["goldGained"] for t in timeline)
     mods = _loaded_mods(data)
+    installed_version = _installed_game_version(data)
     modifiers = _run_modifiers(data)
     maps = _act_maps(data)
     help_used = _help_used(data, cards_offered, maps)
@@ -1694,6 +1707,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **extract_deck_history(data, player, local_idx),
         # Only on runs the mod reported mods for, so every other run parses as before.
         **({"mods": mods} if mods else {}),
+        **({"installedGameVersion": installed_version} if installed_version else {}),
         **({"modifiers": modifiers} if modifiers else {}),
         **({"maps": maps} if maps else {}),
         **({"help": help_used} if help_used else {}),
@@ -1718,6 +1732,7 @@ _HERE = Path(__file__).parent
 _JS_DIR = _HERE / "js"
 _JS_MODULES = [
     "data.js",
+    "game-builds.js",
     "popup-place.js",
     "tooltip.js",
     "item-tips.js",

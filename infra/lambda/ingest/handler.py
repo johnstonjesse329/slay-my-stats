@@ -665,14 +665,32 @@ def unknown_ids(data: dict, known: frozenset | None = None) -> set[str]:
     """The characters, cards, relics and events in a run that aren't core game content: from
     a mod, or from a patch newer than our game data. Every player's, in co-op, since a
     modded teammate means a modded game. Events are checked only when the known IDs list
-    some (a table built without event_catalog.json has none)."""
+    some (a table built without event_catalog.json has none).
+
+    A run from a build newer than the newest game-data snapshot in the bundle is held too, as
+    "BUILD.<build>": the known IDs list "BUILD.<b>" for every build that has its own catalog (or an
+    approved mapping), and a build older than the first of them draws with the latest data. So a
+    beta's runs wait until its catalog is deployed, then join with the next rebuild
+    (tools/rebuild_profiles.py). A table with no BUILD.* entries checks no builds."""
     known = known_ids() if known is None else known
     if not known:
         return set()
+    held_build = _unknown_build(data.get("build_id"), known)
     found = set(_GAME_ID_RE.findall(json.dumps(data.get("players") or [])))
     if any(k.startswith("EVENT.") for k in known):
         found |= set(_EVENT_ID_RE.findall(json.dumps(data.get("map_point_history") or [])))
-    return {m for m in found if m not in known}
+    return {m for m in found if m not in known} | held_build
+
+
+def _unknown_build(build, known: frozenset) -> set[str]:
+    """{"BUILD.<build>"} when the bundle has game-data snapshots and this build is neither one of
+    them, nor approved, nor older than the first; else the empty set."""
+    builds = [k[len("BUILD."):] for k in known if k.startswith("BUILD.")]
+    key = _version_key(build)
+    if not builds or not key or f"BUILD.{build}" in known:
+        return set()
+    first = min(_version_key(b) for b in builds)
+    return set() if key < first else {f"BUILD.{build}"}
 
 
 def _ends_before_floor_three(parsed: dict) -> bool:

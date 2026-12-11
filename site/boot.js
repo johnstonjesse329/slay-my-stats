@@ -10,6 +10,7 @@
 // that object in Python (build_html()) and inline it straight into the
 // page; now that the site is static, this file rebuilds the exact same
 // shape in the browser from these fetches:
+//   - /builds.json         — which catalog draws a run of each game build (tools/game_builds.py)
 //   - /catalog.json        — the game-data catalog (cards/relics/encounters/
 //                             images), the same for every profile.
 //   - /users/<slug>.json.gz — this profile's summary: display name and the
@@ -279,6 +280,10 @@
   // several can read the body.
   let catalogPromise = null;
   const fetchCatalog = () => (catalogPromise ||= fetch("/catalog.json")).then(r => r.clone());
+  // The per-build game data index (tools/game_builds.py): which catalog draws a run of each build, and which
+  // builds are beta. null when it would not load, and the page then draws every run with the catalog above.
+  let buildsPromise = null;
+  const fetchBuildsIndex = () => (buildsPromise ||= fetch("/builds.json").then(r => (r.ok ? r.json() : null)).catch(() => null));
   let statsPromise = null;
   const fetchStats = () => (statsPromise ||= fetch("/users/_stats.json.gz", { cache: "no-cache" })).then(r => r.clone());
   let showcasePromise = null;
@@ -1324,11 +1329,12 @@
       joinPageTabs();
     });
 
-    let catalogResp, userResp;
+    let catalogResp, userResp, gameBuilds;
     try {
-      [catalogResp, userResp] = await Promise.all([
+      [catalogResp, userResp, gameBuilds] = await Promise.all([
         fetchCatalog(),
         fetch(`/users/${slug}.json.gz`, { cache: "no-cache" }),
+        fetchBuildsIndex(),
       ]);
     } catch (e) {
       showError();
@@ -1384,6 +1390,7 @@
     }
     attachCoopLinks(runs, links, index);
     window.DATA = buildData(catalog, runs);
+    window.DATA.gameBuilds = gameBuilds;
     window.DATA.profile = { slug, name: userDoc.name };
     loadAppScript();
   }

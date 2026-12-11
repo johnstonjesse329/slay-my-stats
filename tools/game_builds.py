@@ -1,0 +1,328 @@
+"""
+Game data per build: every run renders with the data of the build it was played on.
+
+The refresh (tools/refresh_game_data.py) used to overwrite card_data.json, the art and the
+catalog in place, so a run from an older patch drew today's costs, text and art. Now each refresh
+also takes a snapshot of its build:
+
+  game_art/<hash>.<ext>      every served art file, named by a hash of its bytes (card faces, card
+                             portraits, relic / potion / enchantment art, their thumbnails). Stored
+                             once, never changed, never deleted: a snapshot of any build may point
+                             at it. Uploaded with the other art (tools/deploy.py), before any catalog.
+  game_builds/<build>.json   that build's versioned catalog (card / relic / potion / enchantment data
+                             and the art maps), with art given as /game_art/<hash>.<ext> URLs.
+
+build_site.py publishes each snapshot as catalog-<build>.<hash>.json plus builds.json (the index:
+which catalog belongs to which build, and which builds are beta). The latest catalog stays
+catalog.json, for the aggregate pages. site/boot.js and js/game-builds.js pick a run's catalog:
+
+  1. the run's own build, exactly;
+  2. else the owner-approved mapping for that build (tools/game_builds_policy.json), marked
+     "approximate" on the run page;
+  3. else, for a build older than the first snapshot, the latest catalog, marked approximate.
+
+An approximate catalog is for drawing only: nothing that feeds statistics or advice reads it.
+`resolve()` below is the same rule in Python; the guard uses it.
+
+    python tools/game_builds.py --snapshot [VERSION]   snapshot the current data (VERSION defaults
+                                                       to data_provenance.json's gameVersion)
+    python tools/game_builds.py --check                the guard (also run by tools/deploy.py)
+
+The guard fails when an ingested build has no exact catalog and no approved mapping (and is not
+older than the first snapshot), when a snapshot names an art file that is missing or whose bytes no
+longer match its name, or when the build the current data came from (data_provenance.json) has no
+snapshot. Ingested builds come from the local run database (tools/run_db.py), or --build.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ART_DIR = "game_art"
+BUILDS_DIR = "game_builds"
+POLICY = ROOT / "tools" / "game_builds_policy.json"
+ART_URL_PREFIX = f"/{ART_DIR}/"
+# The art folders a snapshot covers (the ones that change with the game and name the build's cards,
+# relics, potions and enchantments). Icons, node art and encounter art are not versioned.
+ART_FOLDERS = ("card_final", "card_portraits", "relic_images", "potion_images", "enchantment_images")
+# The catalog fields a snapshot holds (the rest of catalog.json is not game-version data).
+FIELDS = ("cardData", "relicData", "potionData", "enchantmentData", "cardVariants", "cardImages",
+          "cardImageOverrides", "cardChar", "cardCoop", "cardFinal", "thumbRoots")
+_BUILD_RX = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def build_key(build) -> int | None:
+    """'v0.113.1' -> 113001, a number that sorts game versions (same as tools/run_db.py)."""
+    m = _BUILD_RX.match(build or "")
+    return int(m[1]) * 1_000_000 + int(m[2]) * 1000 + int(m[3]) if m else None
+
+
+def load_policy(path: Path = POLICY) -> dict:
+    p = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return {"beta": list(p.get("beta") or []), "mappings": dict(p.get("mappings") or {})}
+
+
+def is_beta(build, policy: dict | None = None) -> bool:
+    return build in (policy or load_policy())["beta"]
+
+
+# ---------------------------------------------------------------------------
+# Snapshot
+# ---------------------------------------------------------------------------
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:20]
+
+
+def blob_name(data: bytes, suffix: str) -> str:
+    return f"{_digest(data)}{suffix.lower()}"
+
+
+class Blobs:
+    """Copies art files into game_art/ under the hash of their bytes, once; url() is a url_for maker."""
+
+    def __init__(self, out: Path, root: Path = ROOT):
+        self.dir, self.root = out / ART_DIR, root
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.by_path: dict[Path, str] = {}
+        self.added = 0
+
+    def url(self, path: Path) -> str:
+        path = Path(path)
+        if path not in self.by_path:
+            data = path.read_bytes()
+            name = blob_name(data, path.suffix)
+            target = self.dir / name
+            if not target.exists():
+                target.write_bytes(data)
+                self.added += 1
+            self.by_path[path] = ART_URL_PREFIX + name
+        return self.by_path[path]
+
+
+def _thumb_map(blobs: Blobs, root: Path) -> dict:
+    """{"sm": {art url: thumbnail url}, "lg": {...}} for the art the snapshot points at, from the
+    thumbs/ bake (tools/bake_thumbs.py). js/item-tips.js thumbSrc() reads it."""
+    sm, lg = {}, {}
+    arts = root.resolve()
+    for path, url in list(blobs.by_path.items()):
+        try:
+            rel = Path(path).relative_to(arts)
+        except ValueError:
+            continue
+        if rel.parts[0] not in ART_FOLDERS:
+            continue
+        webp = rel.with_suffix(".webp")
+        for table, base in ((sm, root / "thumbs"), (lg, root / "thumbs" / "lg")):
+            thumb = base / webp
+            if thumb.is_file():
+                table[url] = blobs.url(thumb)
+    return {"map": {"sm": sm, "lg": lg}}
+
+
+def snapshot_catalog(blobs: Blobs, root: Path = ROOT) -> dict:
+    """The versioned part of catalog.json for the data and art under `root`, art as blob URLs."""
+    sys.path.insert(0, str(root))
+    import run
+    read = lambda p: json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    cards = read(run._CARD_DATA_FILE)
+    out = {
+        "cardData": cards,
+        "relicData": run.resolve_image_paths(read(run._RELIC_DATA_FILE), url_for=blobs.url),
+        "potionData": run.resolve_image_paths(read(run._POTION_DATA_FILE), url_for=blobs.url),
+        "enchantmentData": run.resolve_image_paths(read(run._ENCHANT_DATA_FILE), url_for=blobs.url),
+        "cardVariants": read(run._CARD_VARIANTS_FILE),
+        "cardImages": run.build_card_images(url_for=blobs.url),
+        "cardImageOverrides": run._PORTRAIT_OVERRIDES,
+        "cardChar": run.build_card_char(cards),
+        "cardCoop": run.build_card_coop(cards),
+        "cardFinal": run.build_card_final_images(url_for=blobs.url),
+    }
+    out["thumbRoots"] = _thumb_map(blobs, root)
+    return out
+
+
+def snapshot_build(version: str, root: Path = ROOT, out: Path = ROOT, force: bool = False) -> Path:
+    """Write game_builds/<version>.json (and its art blobs) from the data under `root`. A snapshot
+    that exists with different content is left alone unless force: a patch that keeps its build
+    number is a deliberate re-snapshot, not an accident."""
+    if build_key(version) is None:
+        raise SystemExit(f"{version!r} is not a game version (v0.115.0).")
+    blobs = Blobs(out, root)
+    catalog = snapshot_catalog(blobs, root)
+    prov = {}
+    pf = root / "data_provenance.json"
+    if pf.exists():
+        d = json.loads(pf.read_text(encoding="utf-8"))
+        prov = {k: d.get(k) for k in ("gameVersion", "buildCommit", "buildDate")}
+    if prov.get("gameVersion") not in (None, version):
+        raise SystemExit(f"The data under {root} was composed from {prov['gameVersion']}, not {version}; "
+                         "refusing to file it under the wrong build.")
+    body = json.dumps({"build": version, "provenance": prov, "catalog": catalog},
+                      sort_keys=True, separators=(",", ":"))
+    path = out / BUILDS_DIR / f"{version}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.read_text(encoding="utf-8") != body and not force:
+        raise SystemExit(f"{path} already holds different data for {version}; pass --force to replace it.")
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Index, resolution
+# ---------------------------------------------------------------------------
+def snapshots(root: Path = ROOT) -> dict[str, Path]:
+    """{build: snapshot file}, oldest first."""
+    base = root / BUILDS_DIR
+    found = {p.stem: p for p in base.glob("v*.json")} if base.is_dir() else {}
+    return dict(sorted(found.items(), key=lambda kv: build_key(kv[0]) or 0))
+
+
+def make_index(builds, policy: dict | None = None, catalogs: dict | None = None) -> dict:
+    """The index site/boot.js reads (builds.json): {"latest", "first", "builds": {build: {"catalog",
+    "beta"}}, "mappings"}. `builds` are the snapshotted builds; `catalogs` maps each to the file it is
+    published as (default: the build name). The latest catalog is the newest NON-beta build, so the
+    aggregate pages never draw beta data; a beta build still has its own entry."""
+    policy = policy or load_policy()
+    ordered = sorted(builds, key=lambda b: build_key(b) or 0)
+    steady = [b for b in ordered if b not in policy["beta"]] or ordered
+    return {
+        "latest": steady[-1] if steady else None,
+        "first": ordered[0] if ordered else None,
+        "builds": {b: {"catalog": (catalogs or {}).get(b, b), "beta": b in policy["beta"]} for b in ordered},
+        "mappings": {k: v for k, v in policy["mappings"].items() if v in ordered},
+    }
+
+
+def resolve(index: dict, build) -> tuple[str | None, bool]:
+    """(snapshot build to draw `build`'s run with, approximate?). Exact; else the approved mapping;
+    else the latest (a build older than the first snapshot, or one nobody approved yet: the guard
+    refuses to ship the second case, the page still draws). (None, True) when there are no snapshots."""
+    if build in index["builds"]:
+        return build, False
+    mapped = index["mappings"].get(build)
+    if mapped in index["builds"]:
+        return mapped, True
+    return index["latest"], True
+
+
+# ---------------------------------------------------------------------------
+# Guard
+# ---------------------------------------------------------------------------
+def art_urls(node) -> set[str]:
+    out = set()
+    if isinstance(node, str):
+        if node.startswith(ART_URL_PREFIX):
+            out.add(node)
+    elif isinstance(node, dict):
+        for k, v in node.items():
+            out |= art_urls(k) | art_urls(v)
+    elif isinstance(node, list):
+        for v in node:
+            out |= art_urls(v)
+    return out
+
+
+def ingested_builds(run_db: Path | None = None) -> set[str] | None:
+    """Distinct builds of the runs in the local run database (the repo folder's, from a worktree), or
+    None when there is no database."""
+    if run_db is None:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from worktree_setup import main_checkout
+        run_db = main_checkout(ROOT) / "local_data" / "run_db" / "runs.duckdb"
+    if not run_db.exists():
+        return None
+    import duckdb
+    con = duckdb.connect(str(run_db), read_only=True)
+    try:
+        return {b for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall() if b}
+    finally:
+        con.close()
+
+
+def problems(ingested, root: Path = ROOT, policy: dict | None = None) -> list[str]:
+    """Everything the guard fails on, one line each. `ingested`: builds of the runs the site holds
+    (None = unknown, itself a problem)."""
+    policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
+    snaps = snapshots(root)
+    index = make_index(snaps, policy)
+    out = []
+    first_key = build_key(index["first"]) if index["first"] else None
+    if ingested is None:
+        out.append("cannot list the ingested builds: no local run database (build it with tools/run_db.py, "
+                   "or pass --build for each)")
+    else:
+        for b in sorted(ingested, key=lambda x: (build_key(x) or 0, x)):
+            k = build_key(b)
+            if b in snaps or (policy["mappings"].get(b) in snaps):
+                continue
+            if b in policy["mappings"]:
+                out.append(f"{b}: approved mapping -> {policy['mappings'][b]}, which has no snapshot")
+            elif k is not None and first_key is not None and k < first_key:
+                continue   # older than the first snapshot: the latest art, marked approximate
+            else:
+                out.append(f"{b}: ingested runs but no exact catalog (game_builds/{b}.json) and no approved "
+                           "mapping in tools/game_builds_policy.json")
+    for target in policy["mappings"].values():
+        if target not in snaps:
+            out.append(f"mapping target {target} has no snapshot")
+    art = root / ART_DIR
+    for b, path in snaps.items():
+        try:
+            urls = art_urls(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as e:
+            out.append(f"{b}: snapshot unreadable ({e})")
+            continue
+        for url in sorted(urls):
+            f = art / url[len(ART_URL_PREFIX):]
+            if not f.is_file():
+                out.append(f"{b}: art file {url} is missing")
+            elif f.stem != _digest(f.read_bytes()):
+                out.append(f"{b}: art file {url} does not match its name (changed after it was stored)")
+    prov = root / "data_provenance.json"
+    if prov.exists():
+        version = json.loads(prov.read_text(encoding="utf-8")).get("gameVersion")
+        if version and version not in snaps:
+            out.append(f"the current game data came from {version} (data_provenance.json) but game_builds/"
+                       f"{version}.json does not exist: python tools/game_builds.py --snapshot")
+    else:
+        out.append("data_provenance.json is missing: cannot tell which build the current data is")
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--snapshot", nargs="?", const="", metavar="VERSION")
+    ap.add_argument("--force", action="store_true", help="with --snapshot: replace a different snapshot")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--build", action="append", default=[], help="with --check: an ingested build to require "
+                    "(instead of reading the run database)")
+    args = ap.parse_args(argv)
+    if args.snapshot is not None:
+        version = args.snapshot
+        if not version:
+            pf = ROOT / "data_provenance.json"
+            version = json.loads(pf.read_text(encoding="utf-8")).get("gameVersion") if pf.exists() else None
+            if not version:
+                raise SystemExit("data_provenance.json names no gameVersion; pass the version.")
+        path = snapshot_build(version, force=args.force)
+        print(f"snapshot -> {path}")
+        return 0
+    if args.check:
+        found = problems(set(args.build) if args.build else ingested_builds())
+        for p in found:
+            print("  !", p)
+        print("game builds: " + (f"{len(found)} problem(s)" if found else "ok"))
+        return 1 if found else 0
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
