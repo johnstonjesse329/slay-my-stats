@@ -359,6 +359,60 @@ def _snapshot_content_at(root):
         return build_known_ids.snapshot_content()
 
 
+def write_cards(root: Path, build: str, cards: dict, relics: dict | None = None):
+    (root / gb.BUILDS_DIR).mkdir(parents=True, exist_ok=True)
+    body = {"build": build, "catalog": {"cardData": cards, "relicData": relics or {}}}
+    (root / gb.BUILDS_DIR / f"{build}.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+class IdChanges(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        card = {"type": "Attack", "rarity": "Common", "energy": 1, "desc": "Deal 6."}
+        write_cards(self.root, "v0.114.0", {"CARD.A": card, "CARD.B": card}, {"RELIC.R": {"title": "R", "rarity": "Rare", "desc": "x"}})
+        write_cards(self.root, "v0.115.0", {"CARD.A": card, "CARD.B": {**card, "energy": 2}},
+                    {"RELIC.R": {"title": "R", "rarity": "Rare", "desc": "y"}})
+
+    def test_only_changed_ids_with_ranges(self):
+        ch = gb.id_changes(self.root)
+        self.assertEqual(sorted(ch), ["CARD.B", "RELIC.R"])
+        self.assertEqual(ch["CARD.B"][1]["changed"], ["energy"])
+        self.assertEqual((ch["CARD.B"][0]["from"], ch["CARD.B"][1]["from"]), ("v0.114.0", "v0.115.0"))
+
+    def test_same_meaning_over_many_builds_is_one_range(self):
+        card = {"type": "Attack", "energy": 1}
+        for b in ("v0.114.0", "v0.115.0", "v0.116.0"):
+            write_cards(self.root, b, {"CARD.A": card})
+        write_cards(self.root, "v0.117.0", {"CARD.A": {**card, "energy": 0}})
+        rs = gb.id_changes(self.root)["CARD.A"]
+        self.assertEqual([(r["from"], r["to"]) for r in rs], [("v0.114.0", "v0.116.0"), ("v0.117.0", "v0.117.0")])
+
+    def test_uncovered_change_is_listed_and_fails_the_guard(self):
+        u = gb.uncovered_id_changes(self.root)
+        self.assertEqual(sorted(u), ["CARD.B", "RELIC.R"])
+        with mock.patch.object(gb, "manifest_problems", return_value=[]):
+            found = gb.problems(set(), self.root, POLICY)
+        self.assertTrue(any("CARD.B changed meaning" in p for p in found))
+
+    def test_card_versions_entry_covers_it(self):
+        (self.root / "card_versions.json").write_text(json.dumps({"CARD.B": "v0.115.0"}), encoding="utf-8")
+        self.assertEqual(sorted(gb.uncovered_id_changes(self.root)), ["RELIC.R"])
+        (self.root / "card_versions.json").write_text(json.dumps({"CARD.B": "v0.114.0"}), encoding="utf-8")
+        self.assertIn("CARD.B", gb.uncovered_id_changes(self.root))   # an older rework is not this change
+
+    def test_run_db_change_row_covers_it(self):
+        notes = [(gb.build_key("v0.115.0"), "CARD.B", ""), (gb.build_key("v0.115.0"), None, "r")]
+        self.assertEqual(gb.uncovered_id_changes(self.root, notes), {})   # the relic matches by name
+
+
+class IndexCarriesChanges(unittest.TestCase):
+    def test_make_index_has_id_changes(self):
+        self.assertEqual(gb.make_index(["v0.114.0"], POLICY, None, {"CARD.B": []})["id_changes"], {"CARD.B": []})
+        self.assertEqual(gb.make_index([], POLICY)["id_changes"], {})
+
+
 class SiteCatalogs(unittest.TestCase):
     def test_one_catalog_per_snapshot_and_an_index_naming_them(self):
         import build_site

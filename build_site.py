@@ -838,7 +838,7 @@ def write_build_catalogs(write_hashed) -> dict:
         write_hashed(f"catalog-{build}.json", body)
         catalogs[build] = HASHED[f"catalog-{build}.json"]
     index = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"),
-                                   catalogs)
+                                   catalogs, game_builds.id_changes(_HERE))
     write_hashed("builds.json", json.dumps(index, separators=(",", ":")))
     return index
 
