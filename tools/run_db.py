@@ -253,6 +253,9 @@ import time
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import game_data_resolver as gdr  # noqa: E402  (per-build card / relic data; see its docstring)
+
 REPO = Path(r"E:\GitHub repos\slay-my-stats")
 DEFAULT_DATA = REPO / "local_data"
 DEFAULT_CARDS = REPO / "card_data.json"
@@ -266,6 +269,7 @@ DEFAULT_JOBS = REPO / "local_data" / "sim_learn"
 DEFAULT_SHOP = Path(__file__).resolve().parent.parent / "shop_prices.json"
 DEFAULT_RELICS = REPO / "relic_data.json"
 DEFAULT_POTIONS = REPO / "potion_data.json"
+GAME_ROOT = Path(__file__).resolve().parent.parent  # where game_builds/ and the policy live
 INFLATION_ASCENSION = 6  # AscensionLevel.Inflation
 NOTES_URL = ("https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=2868840&count=500&maxlength=0"
              "&feeds=steam_community_announcements")
@@ -283,7 +287,7 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
 
 # Bump when parse_run / the tables change what a given input file produces: every database built before is
 # then rebuilt in full (the schema is hashed in as well, so a column change needs no bump).
-TOOL_VERSION = 1
+TOOL_VERSION = 2  # 2: per-run joins go through the run's own build's game data (card_defs / relic_defs)
 
 # Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"
@@ -681,6 +685,88 @@ def card_rows(path):
     return rows
 
 
+DATA_VIEWS = ("card_last_change", "deck_jobs_at_fight", "card_choices_v", "final_deck_v", "deck_at_fight_v",
+              "cards_lost_v", "relics_v", "relic_choices_v", "data_coverage", "data_missing_ids")
+
+
+def load_defs(con, rs):
+    """card_defs / relic_defs / potion_defs: one row per (build, id) for every game-build snapshot, with the
+    payload hash `version` (tools/game_data_resolver.py). The `cards` table is the CURRENT top-level data
+    only; a per-run join must go through these (see the *_v views)."""
+    con.execute("""CREATE TABLE card_defs (build VARCHAR, card VARCHAR, version VARCHAR, name VARCHAR, pool VARCHAR,
+        type VARCHAR, rarity VARCHAR, energy INTEGER, energy_upgraded INTEGER, costs_x BOOLEAN, stars INTEGER,
+        max_upgrade_level INTEGER, keywords VARCHAR, vars VARCHAR, target VARCHAR)""")
+    con.execute("CREATE TABLE relic_defs (build VARCHAR, relic VARCHAR, version VARCHAR, name VARCHAR, rarity VARCHAR, vars VARCHAR)")
+    con.execute("CREATE TABLE potion_defs (build VARCHAR, potion VARCHAR, version VARCHAR, name VARCHAR, rarity VARCHAR, vars VARCHAR)")
+    cards, relics, potions = [], [], []
+    for b in sorted(rs.builds):
+        for kind, out in (("card", cards), ("relic", relics), ("potion", potions)):
+            names = rs.titles(b, kind)
+            for i in rs.ids(b, kind):
+                p = rs.payload(b, kind, i)
+                v = gdr.payload_version(p)
+                if kind == "card":
+                    out.append((b, i, v, names.get(i), p["pool"], p["type"], p["rarity"], _int(p["energy"]),
+                                _int(p["energyUpgraded"]), p["costsX"], _int(p["stars"]), _int(p["maxUpgradeLevel"]),
+                                _j(p["keywords"]), _j(p["vars"]), _j(p.get("target"))))
+                else:
+                    out.append((b, i, v, names.get(i), p["rarity"], _j(p["vars"])))
+    for t, rows in (("card_defs", cards), ("relic_defs", relics), ("potion_defs", potions)):
+        if rows:
+            con.executemany(f"INSERT INTO {t} VALUES ({', '.join('?' * len(rows[0]))})", rows)
+
+
+def refresh_data_build(con, rs):
+    """data_build: for every build a run was played on (NULL included), which snapshot its data comes from:
+    outcome exact / mapped / unknown_build, resolved_build, mapping. Rebuilt on every build (cheap)."""
+    con.execute("""CREATE TABLE IF NOT EXISTS data_build (build VARCHAR, outcome VARCHAR, resolved_build VARCHAR,
+        mapping VARCHAR, beta BOOLEAN, is_latest BOOLEAN)""")
+    con.execute("DELETE FROM data_build")
+    steady = [b for b in rs.builds if not gdr.gb.is_beta(b, rs.policy)]
+    latest = max(steady or rs.builds, key=lambda b: gdr.gb.build_key(b) or 0, default=None)
+    rows = []
+    for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall():
+        outcome, resolved, mapping = rs.build_data(b)
+        rows.append((b, outcome, resolved, mapping, gdr.gb.is_beta(b, rs.policy), False))
+    for b in rs.builds:  # the snapshot builds themselves, so card_defs always has a row to join to
+        if not any(r[0] == b for r in rows):
+            rows.append((b, "exact", b, None, gdr.gb.is_beta(b, rs.policy), False))
+    rows = [(*r[:5], r[0] == latest) for r in rows]
+    if rows:
+        con.executemany("INSERT INTO data_build VALUES (?, ?, ?, ?, ?, ?)", rows)
+
+
+def create_data_views(con):
+    """*_v: the per-run tables with the run's game-data outcome and the card / relic `version` (payload hash) of
+    its own build. Pool by (card, card_version), never by card alone. data_outcome is exact / mapped /
+    unknown_build / missing_id: unresolved observations stay as rows. data_coverage: resolved % per build."""
+    for t, key, defs, col in (("card_choices", "card", "card_defs", "card"), ("final_deck", "card", "card_defs", "card"),
+                              ("deck_at_fight", "card", "card_defs", "card"), ("cards_lost", "card", "card_defs", "card"),
+                              ("relics", "relic", "relic_defs", "relic"), ("relic_choices", "relic", "relic_defs", "relic")):
+        ver = "card_version" if defs == "card_defs" else "relic_version"
+        con.execute(f"""CREATE VIEW {t}_v AS SELECT t.*, r.build AS run_build,
+            CASE WHEN b.resolved_build IS NULL THEN 'unknown_build' WHEN d.{col} IS NULL THEN 'missing_id' ELSE b.outcome END AS data_outcome,
+            d.version AS {ver}
+            FROM {t} t JOIN runs r ON r.run_id = t.run_id
+            LEFT JOIN data_build b ON b.build IS NOT DISTINCT FROM r.build
+            LEFT JOIN {defs} d ON d.build = b.resolved_build AND d.{col} = t.{key}""")
+    obs = " UNION ALL ".join(f"SELECT run_build, data_outcome, '{k}' AS kind, {c} AS item FROM {t}_v" for t, k, c in (
+        ("card_choices", "card", "card"), ("final_deck", "card", "card"), ("deck_at_fight", "card", "card"),
+        ("relics", "relic", "relic"), ("relic_choices", "relic", "relic")))
+    con.execute(f"""CREATE VIEW data_coverage AS
+        WITH o AS ({obs})
+        SELECT run_build AS build, count(*) AS observations,
+               count(*) FILTER (WHERE data_outcome IN ('exact', 'mapped')) AS resolved,
+               round(100.0 * count(*) FILTER (WHERE data_outcome IN ('exact', 'mapped')) / count(*), 1) AS resolved_pct,
+               count(*) FILTER (WHERE data_outcome = 'unknown_build') AS unknown_build,
+               count(*) FILTER (WHERE data_outcome = 'missing_id') AS missing_id,
+               count(DISTINCT item) FILTER (WHERE data_outcome = 'missing_id') AS missing_ids
+        FROM o GROUP BY run_build""")
+    con.execute(f"""CREATE VIEW data_missing_ids AS
+        WITH o AS ({obs})
+        SELECT run_build AS build, kind, item, count(*) AS n FROM o WHERE data_outcome = 'missing_id' GROUP BY ALL""")
+
+
 def job_rows(path, key):
     """(id, job, kind, target, evidence) rows from a card_jobs.json / relic_jobs.json file."""
     rows = []
@@ -706,7 +792,9 @@ DECK_JOBS_VIEW = """CREATE VIEW deck_jobs_at_fight AS
            sum(CASE WHEN j.nrg THEN d.copies ELSE 0 END) energy,
            sum(CASE WHEN j.scl THEN d.copies ELSE 0 END) scaling,
            sum(CASE WHEN c.type = 'Power' THEN d.copies ELSE 0 END) powers
-    FROM deck_at_fight d LEFT JOIN j USING (card) LEFT JOIN cards c USING (card)
+    FROM deck_at_fight d JOIN runs r USING (run_id) LEFT JOIN data_build b ON b.build IS NOT DISTINCT FROM r.build
+    LEFT JOIN j ON j.card = d.card
+    LEFT JOIN card_defs c ON c.build = b.resolved_build AND c.card = d.card
     GROUP BY d.run_id, d.floor"""
 
 
@@ -803,21 +891,21 @@ def load_shop(con, args, only=None):
     prices = [(c, _int(v.get("price")), _int(v.get("n"))) for c, v in (data.get("cards") or {}).items()]
     if prices:
         con.executemany("INSERT INTO shop_card_prices (card, price, n) VALUES (?, ?, ?)", prices)
-        con.execute("UPDATE shop_card_prices SET rarity = c.rarity FROM cards c WHERE c.card = shop_card_prices.card")
+        # one price per card id across all runs (an aggregate): the rarity is the newest stable build's
+        con.execute("UPDATE shop_card_prices SET rarity = c.rarity FROM card_defs c "
+                    "WHERE c.card = shop_card_prices.card AND c.build = (SELECT any_value(build) FROM data_build WHERE is_latest)")
     # one price per shop item: _base(kind, item, rarity, base_price, roll_high)
-    con.execute("CREATE TEMP TABLE _base (kind VARCHAR, item VARCHAR, rarity VARCHAR, base_price INTEGER, roll_high DOUBLE)")
-    rows = [("card", c, r, shop_base("card", r, c, pool == "colorless"), 1.05)
-            for c, r, pool in con.execute("SELECT card, rarity, pool FROM cards").fetchall()]
-    for kind, path in (("relic", getattr(args, "relics", None) or DEFAULT_RELICS),
-                       ("potion", getattr(args, "potions", None) or DEFAULT_POTIONS)):
-        path = Path(path)
-        if not path.exists():
-            notes.append(f"{path} not found")
-            print("WARNING: shop", kind, "prices skipped:", notes[-1], file=sys.stderr)
-            continue
-        for item, v in json.load(open(path, encoding="utf-8")).items():
-            rows.append((kind, item, v.get("rarity"), shop_base(kind, v.get("rarity"), item), 1.15 if kind == "relic" else 1.05))
-    con.executemany("INSERT INTO _base VALUES (?, ?, ?, ?, ?)", rows)
+    # rarity (hence the base price) comes from the game data of the run's own build: _base is keyed by the
+    # run's build; a build with no usable snapshot has no rows, so its items keep NULL rarity / price.
+    con.execute("CREATE TEMP TABLE _base (build VARCHAR, kind VARCHAR, item VARCHAR, rarity VARCHAR, base_price INTEGER, roll_high DOUBLE)")
+    rows = []
+    for b, rb in con.execute("SELECT build, resolved_build FROM data_build WHERE resolved_build IS NOT NULL").fetchall():
+        for c, r, pool in con.execute("SELECT card, rarity, pool FROM card_defs WHERE build = ?", [rb]).fetchall():
+            rows.append((b, "card", c, r, shop_base("card", r, c, pool == "colorless"), 1.05))
+        for kind, table, roll in (("relic", "relic_defs", 1.15), ("potion", "potion_defs", 1.05)):
+            for item, r in con.execute(f"SELECT {kind}, rarity FROM {table} WHERE build = ?", [rb]).fetchall():
+                rows.append((b, kind, item, r, shop_base(kind, r, item), roll))
+    con.executemany("INSERT INTO _base VALUES (?, ?, ?, ?, ?, ?)", rows)
     con.execute("""CREATE TEMP TABLE _shop AS
         SELECT t.run_id, t.floor, t.act, t.gold AS gold_after, r.ascension, t.entry_gold, coalesce(t.gold_gained, 0) AS gg
         FROM (SELECT *, lag(gold) OVER (PARTITION BY run_id ORDER BY idx) AS entry_gold FROM timeline WHERE run_id IN (SELECT run_id FROM _only)) t
@@ -852,7 +940,8 @@ def load_shop(con, args, only=None):
                CAST(ceil(b.base_price * b.roll_high * c.factor - 1e-9) AS INTEGER), NULL, s.entry_gold, NULL, d.bought
         FROM dedup d JOIN _shop s ON s.run_id = d.run_id AND s.floor = d.floor
         JOIN _disc c ON c.run_id = d.run_id AND c.floor = d.floor
-        LEFT JOIN _base b ON b.kind = d.kind AND b.item = d.item""")
+        JOIN runs rr ON rr.run_id = d.run_id
+        LEFT JOIN _base b ON b.build IS NOT DISTINCT FROM rr.build AND b.kind = d.kind AND b.item = d.item""")
     # paid_price: gold_spent is not in the published record, so the visit's spend is entry gold - gold after.
     # It is the exact price when one item was bought and nothing else paid for: no removal (or one removal
     # whose price the rules fix), and no gold gained on the floor.
@@ -898,7 +987,7 @@ def load_shop(con, args, only=None):
         con.executemany("INSERT INTO shop_visits VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", visits)
     for t in ("_base", "_shop", "_disc", "_paid", "_only"):
         con.execute(f"DROP TABLE {t}")
-    return "shop prices: " + ("; ".join(notes) if notes else f"{shop.name}, {DEFAULT_RELICS.name}, {DEFAULT_POTIONS.name}")
+    return "shop prices: " + ("; ".join(notes) if notes else f"{shop.name}, rarity per run build (card_defs / relic_defs / potion_defs)")
 
 
 
@@ -1154,7 +1243,7 @@ FILES_DDL = """CREATE TABLE files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_
 DERIVED_COLUMNS = ("build_key", "rating")
 DERIVED_VIEWS = ("act3_boss_runs", "deck_jobs_at_fight", "card_last_change")
 DERIVED_TABLES = ("meta",)
-INPUT_TABLES = ("cards", "builds", "changes", "card_jobs", "relic_jobs")  # rebuilt when their input files change
+INPUT_TABLES = ("cards", "builds", "changes", "card_jobs", "relic_jobs", "card_defs", "relic_defs", "potion_defs")  # rebuilt when their input files change
 # Not file-derived and not rebuilt from nothing: kept across incremental builds, topped up from the telemetry file.
 KEPT_TEL = tuple(f"tel_{t}" for t in TEL_TABLES if t != "card_play_rate")  # all rebuilt from logs or kept
 SHRINK_EXEMPT = ("meta", "tel_card_play_rate")  # rebuilt from other tables each build
@@ -1264,7 +1353,7 @@ def load_telemetry(con, tel, data, have):
 # the site's ingest reads logs with. Raw-log rows carry what derive() gives; columns it cannot give are NULL (see
 # the module docstring), never guessed. A log whose run_key is already in tel_runs without a tel_files
 # row belongs to the earlier telemetry file (the snapshot) and is left alone, so the two sources never mix on one run.
-TEL_LOG_VERSION = 2  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt
+TEL_LOG_VERSION = 3  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt
 TEL_FILES_DDL = """CREATE TABLE tel_files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_ns BIGINT, run_key VARCHAR,
     derivation VARCHAR, built_at TIMESTAMP)"""
 
@@ -1734,17 +1823,22 @@ def _build(args, holder):
     jobs_arg = getattr(args, "jobs", None)
     job_files = [Path(jobs_arg) / n for n in ("card_jobs.json", "relic_jobs.json")] \
         if jobs_arg and str(jobs_arg).lower() != "none" else []
-    fp_ref = stat_fp(args.cards, notes, *job_files) + f"|fetch={bool(getattr(args, 'fetch_notes', False))}"
+    game_root = Path(getattr(args, "game_root", None) or GAME_ROOT)
+    snap_files = [*gdr.gb.snapshots(game_root).values(), game_root / "tools" / "game_builds_policy.json"]
+    fp_ref = stat_fp(args.cards, notes, *job_files, *snap_files) + f"|fetch={bool(getattr(args, 'fetch_notes', False))}"
+    rs = gdr.Resolver(game_root)
+    refresh_data_build(con, rs)
     ref_same = (not full_build and not getattr(args, "fetch_notes", False) and state_get(con, "reference_inputs") == fp_ref
                 and set(INPUT_TABLES) <= have)
     if ref_same:
         notes_note, jobs_note = state_get(con, "notes_note"), state_get(con, "jobs_note")
         steps.mark("reference tables (unchanged)")
     else:
-        for v in ("card_last_change", "deck_jobs_at_fight"):
+        for v in DATA_VIEWS:
             con.execute(f"DROP VIEW IF EXISTS {v}")
         for t in INPUT_TABLES:
             con.execute(f"DROP TABLE IF EXISTS {t}")
+        load_defs(con, gdr.Resolver(game_root))
         con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
         con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
         con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
@@ -1774,6 +1868,7 @@ def _build(args, holder):
             WHERE card IS NOT NULL AND coalesce(verb, '') <> 'Fixed'
             QUALIFY row_number() OVER (PARTITION BY card ORDER BY build_key DESC) = 1""")
         jobs_note = load_jobs(con, jobs_arg)
+        create_data_views(con)
         state_set(con, "reference_inputs", fp_ref)
         state_set(con, "notes_note", notes_note)
         state_set(con, "jobs_note", jobs_note)
@@ -1878,8 +1973,8 @@ def main(argv=None):
     ap.add_argument("--save-telemetry", metavar="FILE", help="write the tel_* tables of --db to FILE (the stable "
                     "telemetry source) and exit")
     ap.add_argument("--shop", default=str(DEFAULT_SHOP), help="shop_prices.json")
-    ap.add_argument("--relics", default=str(DEFAULT_RELICS), help="relic_data.json (shop prices)")
-    ap.add_argument("--potions", default=str(DEFAULT_POTIONS), help="potion_data.json (shop prices)")
+    ap.add_argument("--relics", default=str(DEFAULT_RELICS), help="relic_data.json (not read for prices any more: rarity comes from the build snapshots)")
+    ap.add_argument("--potions", default=str(DEFAULT_POTIONS), help="potion_data.json (not read for prices any more: rarity comes from the build snapshots)")
     ap.add_argument("--full", action="store_true", help="drop the database and rebuild every file")
     ap.add_argument("--include-beta", action="store_true",
                     help="count beta builds' runs as solo_standard (default: they are not; see runs.beta)")
