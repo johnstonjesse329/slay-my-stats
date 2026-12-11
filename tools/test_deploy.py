@@ -44,6 +44,18 @@ class DeployTest(unittest.TestCase):
         (root / "event_images").mkdir()
         (root / "event_images" / "a.webp").write_bytes(b"event art")
         (root / "card_data.json").write_text("{}")
+        # the top-level game data must be the newest stable snapshot (check_top_level): give it one
+        import game_builds
+        text = {"card_data.json": "{}", "relic_data.json": "{}", "potion_data.json": "{}",
+                "data_provenance.json": json.dumps({"gameVersion": "v0.1.0"})}
+        for name, body in text.items():
+            (root / name).write_text(body, encoding="utf-8")
+        blob = game_builds.blob_name(b"art", ".png")
+        (root / game_builds.ART_DIR).mkdir()
+        (root / game_builds.ART_DIR / blob).write_bytes(b"art")
+        (root / game_builds.BUILDS_DIR).mkdir()
+        (root / game_builds.BUILDS_DIR / "v0.1.0.json").write_text(json.dumps({
+            "build": "v0.1.0", "toplevel": {"text": text, "art": {"card_final/a.png": game_builds.ART_URL_PREFIX + blob}}}))
         (root / "dist").mkdir()
         (root / "infra" / "cdk.context.json").write_text('{"secret": "x"}')
         self.root = root
@@ -131,7 +143,9 @@ class RebuildInputsTest(unittest.TestCase):
     def test_stats_layout_is_part_of_what_triggers_a_rebuild(self):
         # A new PICK_SLOTS etc. makes the pages hide "All players" until the stats are recounted.
         inputs = deploy.profile_rebuild_inputs()
-        self.assertRegex(inputs["stats_layout"], r"^\d+\.\d+\.\d+\.\d+\.\d+$")
+        # the handler's layout numbers, then a hash of card_versions.json: the since-last-change tallies
+        # follow it, so a change to that file must change this value and recount the totals
+        self.assertRegex(inputs["stats_layout"], r"^\d+(\.\d+){5}\.[0-9a-f]{12}$")
         self.assertIn("parser_version", inputs)
         self.assertIsInstance(inputs["derivation"], int)  # a change to how a log is read re-derives every run
 

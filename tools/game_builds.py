@@ -521,9 +521,10 @@ def ingested_builds(run_db: Path | None = None) -> set[str] | None:
 
 
 def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level: bool = True,
-             notes: list | None = None) -> list[str]:
+             notes: list | None = None, warnings: list | None = None) -> list[str]:
     """Everything the guard fails on, one line each. `ingested`: builds of the runs the site holds
-    (None = unknown, itself a problem)."""
+    (None = unknown, itself a problem). An uncovered ID meaning change fails only when the newer build is
+    stable; when it is a beta build the line goes to `warnings` instead (the patch notes may not exist yet)."""
     policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
     snaps = snapshots(root)
     index = make_index(snaps, policy)
@@ -572,8 +573,13 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
         out += manifest_problems(root, policy)
     for i, rows in sorted(uncovered_id_changes(root, notes).items()):
         for a, b, fields in rows:
-            out.append(f"{i} changed meaning between {a} and {b} ({', '.join(fields)}) and no patch-change entry "
-                       "(card_versions.json / run_db changes) covers it: older runs would read it as the new one")
+            line = (f"{i} changed meaning between {a} and {b} ({', '.join(fields)}) and no patch-change entry "
+                    "(card_versions.json / run_db changes) covers it: older runs would read it as the new one")
+            if b in policy["beta"]:
+                if warnings is not None:
+                    warnings.append(line + " (beta build: warning only)")
+            else:
+                out.append(line)
     return out
 
 
@@ -604,7 +610,10 @@ def main(argv=None) -> int:
         print(f"top level = {build}: {written} file(s) written, {removed} removed")
         return 0
     if args.check:
-        found = problems(set(args.build) if args.build else ingested_builds(), notes=change_notes())
+        warned: list[str] = []
+        found = problems(set(args.build) if args.build else ingested_builds(), notes=change_notes(), warnings=warned)
+        for w in warned:
+            print("  warning:", w)
         for p in found:
             print("  !", p)
         print("game builds: " + (f"{len(found)} problem(s)" if found else "ok"))
