@@ -34,7 +34,9 @@ function gameDataFor(build) {
   const idx = DATA.gameBuilds;
   if (!idx || !idx.latest) return null;
   const exact = idx.builds[build];
-  if (exact) return { build, file: exact.catalog, approximate: false };
+  // A data-only build (no saved art) has its own data and borrows art from artFrom: approximate only
+  // when that data differs from the art build's, so the art could differ.
+  if (exact) return { build, file: exact.catalog, approximate: !!exact.artApprox, artFrom: exact.artApprox ? exact.artFrom : undefined };
   const mapped = idx.mappings?.[build];
   if (mapped && idx.builds[mapped]) return { build: mapped, file: idx.builds[mapped].catalog, approximate: true };
   return { build: idx.latest, file: idx.builds[idx.latest].catalog, approximate: true };
@@ -86,5 +88,5 @@ function reapplyRunGameData() {
 // "Approximate" beside a run whose build has no data of its own.
 function approxDataTagHtml(run, focusable = false) {
   if (!gameDataShown || !gameDataShown.approximate) return "";
-  return `<span class="run-mode-tag" data-tip="${escapeHtml(`This run's game version (${run.build}) has no saved game data, so it is drawn with ${gameDataShown.build}'s.`)}"${focusable ? ` tabindex="0"` : ""}>Approximate</span>`;
+  return `<span class="run-mode-tag" data-tip="${escapeHtml(`This run's game version (${run.build}) has no saved game data, so it is drawn with ${gameDataShown.artFrom || gameDataShown.build}'s.`)}"${focusable ? ` tabindex="0"` : ""}>Approximate</span>`;
 }

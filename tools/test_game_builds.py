@@ -147,10 +147,12 @@ class JsMatchesPython(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
-        index = gb.make_index(["v0.111.0", "v0.114.0", "v0.115.0"],
+        index = gb.make_index(["v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0"],
                               {"beta": ["v0.115.0"], "mappings": {"v0.114.1": "v0.114.0"}},
-                              {b: f"catalog-{b}.json" for b in ("v0.111.0", "v0.114.0", "v0.115.0")})
-        cases = ["v0.111.0", "v0.114.0", "v0.115.0", "v0.114.1", "v0.98.2", "v0.200.0", "UNKNOWN"]
+                              {b: f"catalog-{b}.json" for b in ("v0.111.0", "v0.113.0", "v0.114.0", "v0.115.0")},
+                              None, {"v0.111.0": {"artFrom": "v0.114.0", "artApprox": True},
+                                     "v0.113.0": {"artFrom": "v0.114.0", "artApprox": False}})
+        cases = ["v0.113.0", "v0.111.0", "v0.114.0", "v0.115.0", "v0.114.1", "v0.98.2", "v0.200.0", "UNKNOWN"]
         src = (Path(__file__).resolve().parent.parent / "js" / "game-builds.js").read_text(encoding="utf-8")
         script = "\n".join([f"const DATA = {{gameBuilds: {json.dumps(index)}, builds: []}};", src,
                             f"console.log(JSON.stringify({json.dumps(cases)}.map(b => gameDataFor(b))));"])
@@ -442,6 +444,87 @@ class SiteCatalogs(unittest.TestCase):
             self.assertEqual(index["latest"], "v0.114.0")
             self.assertIn("builds.1234567890.json", written)
             self.assertEqual(set(json.loads(written["catalog-v0.114.0.1234567890.json"])), {"cardFinal"})
+
+
+class DataOnly(unittest.TestCase):
+    """Snapshots of builds whose art was never saved ("art": false)."""
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.root = Path(self._t.name)
+        self.addCleanup(self._t.cleanup)
+        TopLevel.make(self, "v0.114.0")
+        (self.root / "data").mkdir()
+        card = {"CARD.X": {"type": "Attack", "pool": "SILENT", "rarity": "Common", "energy": 1, "desc": "d", "title": "X"}}
+        for n, d in (("card_data.json", card), ("relic_data.json", {"RELIC.R": {"desc": "r", "imagePath": "relic_images/r.webp"}}),
+                     ("potion_data.json", {"POTION.P": {"desc": "p", "imagePath": "potion_images/p.webp", "title": "P", "rarity": "Common"}})):
+            (self.root / "data" / n).write_text(json.dumps(d), encoding="utf-8")
+        gb.snapshot_data_only("v0.113.0", self.root / "data", self.root)
+
+    def snap(self):
+        return json.loads((self.root / gb.BUILDS_DIR / "v0.113.0.json").read_text(encoding="utf-8"))
+
+    def test_snapshot_is_marked_and_has_no_images_or_toplevel(self):
+        s = self.snap()
+        self.assertIs(s["art"], False)
+        self.assertNotIn("toplevel", s)
+        self.assertNotIn("imagePath", s["catalog"]["relicData"]["RELIC.R"])
+        self.assertEqual(s["catalog"]["cardChar"], {"CARD.X": "SILENT"})
+
+    def test_incomplete_data_is_refused(self):
+        (self.root / "data" / "potion_data.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            gb.snapshot_data_only("v0.112.0", self.root / "data", self.root)
+
+    def test_never_the_top_level(self):
+        self.assertEqual(gb.newest_stable(self.root, POLICY), "v0.114.0")
+        gb.snapshot_data_only("v0.116.0", self.root / "data", self.root)   # newer than every art build
+        self.assertEqual(gb.newest_stable(self.root, POLICY), "v0.114.0")
+        with self.assertRaises(gb.IncompleteSnapshot):
+            gb.expected_manifest("v0.116.0", self.root)
+        with self.assertRaises(gb.IncompleteSnapshot):
+            gb.materialise(self.root, POLICY, build="v0.116.0")
+
+    def test_guard_accepts_complete_data_only_and_names_incomplete(self):
+        (self.root / "data_provenance.json").write_text(json.dumps({"gameVersion": "v0.114.0"}), encoding="utf-8")
+        with mock.patch.object(gb, "manifest_problems", return_value=[]):
+            self.assertEqual(gb.problems({"v0.113.0", "v0.114.0"}, self.root, POLICY, notes=[]), [])
+            s = self.snap()
+            s["catalog"]["potionData"] = {}
+            (self.root / gb.BUILDS_DIR / "v0.113.0.json").write_text(json.dumps(s), encoding="utf-8")
+            self.assertTrue(any("lacks potionData" in p for p in gb.problems({"v0.113.0"}, self.root, POLICY, notes=[])))
+
+    def test_art_comes_from_the_nearest_art_build_and_approximate_only_if_data_differs(self):
+        self.assertEqual(gb.nearest_art("v0.113.0", self.root), "v0.114.0")
+        self.assertEqual(gb.data_only_info(self.root)["v0.113.0"]["artFrom"], "v0.114.0")
+        idx = gb.make_index(["v0.113.0", "v0.114.0"], POLICY, None, None, gb.data_only_info(self.root))
+        self.assertEqual(idx["latest"], "v0.114.0")
+        want = gb.resolve(idx, "v0.113.0")
+        self.assertEqual(want, ("v0.113.0", idx["builds"]["v0.113.0"]["artApprox"]))
+        idx["builds"]["v0.113.0"]["artApprox"] = False
+        self.assertEqual(gb.resolve(idx, "v0.113.0"), ("v0.113.0", False))
+
+    def test_compose_borrows_art_by_id(self):
+        art = {"catalog": {"cardFinal": {"CARD.X": "/game_art/a.webp"}, "cardCoop": ["CARD.X"],
+                           "relicData": {"RELIC.R": {"imagePath": "/game_art/r.webp"}}, "potionData": {}}}
+        cat = gb.compose_catalog(self.snap(), art)
+        self.assertEqual(cat["cardFinal"], {"CARD.X": "/game_art/a.webp"})
+        self.assertEqual(cat["relicData"]["RELIC.R"]["imagePath"], "/game_art/r.webp")
+        self.assertNotIn("imagePath", cat["potionData"]["POTION.P"])
+        self.assertEqual(cat["cardCoop"], ["CARD.X"])
+
+    def test_resolver_reads_it_exactly_and_lends_target_so_unchanged_cards_keep_their_version(self):
+        import game_data_resolver as gdr
+        card = {"type": "Attack", "pool": "SILENT", "rarity": "Common", "energy": 1, "desc": "d", "title": "X"}
+        top = json.loads((self.root / gb.BUILDS_DIR / "v0.114.0.json").read_text(encoding="utf-8"))
+        top["catalog"]["cardData"] = {"CARD.X": dict(card)}
+        top["toplevel"]["text"]["card_game_data.json"] = json.dumps({"Cards": [{"Entry": "X", "Target": "AnyEnemy"}]})
+        (self.root / gb.BUILDS_DIR / "v0.114.0.json").write_text(json.dumps(top), encoding="utf-8")
+        rs = gdr.Resolver(self.root, POLICY)
+        a, b = rs.resolve("v0.113.0", "card", "CARD.X"), rs.resolve("v0.114.0", "card", "CARD.X")
+        self.assertEqual((a.outcome, a.resolved_build), ("exact", "v0.113.0"))
+        self.assertEqual(a.version, b.version)
+        self.assertEqual(rs.resolve("v0.113.0", "card", "CARD.NOPE").outcome, "missing_id")
 
 
 if __name__ == "__main__":
