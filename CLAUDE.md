@@ -80,8 +80,8 @@ branches. Assume they are, even when nothing shows it.
 - Don't build on a local branch you didn't make. Re-fetch before merging or
   pushing: if `origin/gamma` moved, merge onto the new tip, and say what else
   is riding along before it goes to prod.
-- Deploy with `tools/ship.py` from your own worktree; leave the repo folder alone. The
-  push it runs builds the pushed commit in an export that borrows the repo folder's
+- Deploy with `tools/ship.py` from your own worktree; leave the repo folder alone. It
+  pushes (the hook only validates), then builds the pushed commit in an export that borrows the repo folder's
   ignored inputs (`cdk.context.json`, art, venv), and only one deploy runs at
   a time. If yours stops on the deploy lock, wait and push again; don't
   `--break-lock` unless `tools/deploy.py --lock-status` shows it is over an

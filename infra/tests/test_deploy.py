@@ -5,6 +5,7 @@
 tools/deploy.py answers an empty POST to the ingest URL (any status under 500 passes, a 5xx or
 silence fails the deploy) and lets production take only the commit gamma last passed.
 """
+import contextlib
 import os
 import io
 import json
@@ -638,6 +639,136 @@ class ProfileRebuildGuard(unittest.TestCase):
         deploy.run.side_effect = [None, deploy.DeployError("stats recount failed")]
         deploy.rebuild_held_runs("gamma")
         self.s3.put_object.assert_not_called()
+
+
+class PushThenDeploy(unittest.TestCase):
+    """The push only validates; tools/ship.py deploys what git accepted (deploy.py --shipped)."""
+    SHA = "a" * 40
+    LINE = f"refs/heads/gamma {SHA} refs/heads/gamma {'0' * 40}\n"
+    WRITERS = ("smoke_test_ingest", "upload_changed_dist", "upload_art_object", "invalidate", "smoke_test_site",
+               "rebuild_held_runs", "record_gamma_ok", "save_art_manifest")
+
+    real_record = staticmethod(deploy.record_validated)
+    real_is_validated = staticmethod(deploy.is_validated)
+
+    def setUp(self):
+        self.calls = mock.Mock()
+        self.raw = io.BytesIO()
+        self.out = io.TextIOWrapper(self.raw, encoding="utf-8", write_through=True)
+        self.err = io.StringIO()
+        self.cdk = []
+
+        def run(args, **kw):
+            self.cdk.append(list(args))
+            return mock.Mock(stdout="Resources\n[~] something changed")
+        names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
+                 "check_art", "check_ui", "report_timings", "set_stage", "record_validated") + self.WRITERS
+        for name in names:
+            p = mock.patch.object(deploy, name, getattr(self.calls, name))
+            p.start()
+            self.addCleanup(p.stop)
+        self.calls.export_commit.return_value = Path("export")
+        self.calls.upload_changed_dist.return_value = ["index.html"]
+        for name, value in (("run", run), ("deploy_lock", mock.MagicMock()), ("use_stage", mock.Mock(return_value="gamma")),
+                            ("use_ref", mock.Mock(return_value=self.SHA)), ("is_validated", mock.Mock(return_value=False)),
+                            ("art_digests", mock.Mock(return_value={})), ("read_art_manifest", mock.Mock(return_value=({}, "e"))),
+                            ("ingest_function_url", mock.Mock(return_value="u"))):
+            p = mock.patch.object(deploy, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch("boto3.client", return_value=mock.Mock())
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(deploy, "STACK_NAME", deploy.STAGES["gamma"][2])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def main(self, argv, env=None, tip=None):
+        env = {k: v for k, v in os.environ.items() if k != "SHIP_ORCHESTRATED"} | (env or {})
+        with mock.patch.object(sys, "argv", ["deploy.py", *argv]), mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(sys, "stdin", io.StringIO(self.LINE)), \
+                mock.patch.object(deploy, "remote_tip", return_value=tip or self.SHA), \
+                contextlib.redirect_stdout(self.out), contextlib.redirect_stderr(self.err):
+            return deploy.main()
+
+    def output(self):
+        return self.raw.getvalue().decode("utf-8")
+
+    def assertNoLiveWrite(self):
+        for name in self.WRITERS:
+            getattr(self.calls, name).assert_not_called()
+        self.assertFalse([c for c in self.cdk if "deploy" in c[:2]], self.cdk)
+
+    def test_a_plain_push_to_gamma_is_refused_with_the_command_to_use(self):
+        self.assertEqual(self.main(["--pre-push"]), 1)
+        self.assertIn("use: python tools/ship.py gamma|prod", self.err.getvalue())
+        self.calls.export_commit.assert_not_called()
+        self.assertNoLiveWrite()
+
+    def test_a_push_of_another_branch_is_not_refused(self):
+        self.LINE = f"refs/heads/topic {self.SHA} refs/heads/topic {'0' * 40}\n"
+        self.assertEqual(self.main(["--pre-push"]), 0)
+
+    def test_validation_writes_nothing_live_and_records_the_pass(self):
+        self.assertEqual(self.main(["--pre-push"], {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"}), 0)
+        self.assertNoLiveWrite()
+        self.assertTrue([c for c in self.cdk if c[:2] == ["cdk", "diff"]])
+        self.calls.check_art.assert_called_once()
+        self.calls.check_ui.assert_called_once()
+        self.calls.record_validated.assert_called_once_with("gamma", self.SHA)
+        self.assertNotRegex(self.output(), r"(?m)^Deployed ")
+
+    def test_a_failed_validation_records_nothing(self):
+        self.calls.check_site_pages.side_effect = deploy.DeployError("bad page")
+        self.assertEqual(self.main(["--pre-push"], {"SHIP_ORCHESTRATED": "1"}), 1)
+        self.calls.record_validated.assert_not_called()
+        self.assertNoLiveWrite()
+
+    def test_stale_tip_writes_nothing(self):
+        other = "b" * 40
+        code = self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped"], {"SHIP_ORCHESTRATED": "1"}, tip=other)
+        self.assertEqual(code, 0)
+        self.assertIn(f"stale: gamma is now {other}; that push deploys it", self.output())
+        self.calls.export_commit.assert_not_called()
+        self.assertEqual(self.cdk, [])
+        self.assertNoLiveWrite()
+        self.assertNotRegex(self.output(), r"(?m)^Deployed ")
+
+    def test_happy_path_writes_in_order_and_prints_deployed(self):
+        order = []
+        for name in ("smoke_test_ingest", "upload_changed_dist", "smoke_test_site", "rebuild_held_runs", "record_gamma_ok"):
+            getattr(self.calls, name).side_effect = lambda *a, _n=name, **k: order.append(_n) or (["index.html"] if _n == "upload_changed_dist" else None)
+        cdk = self.cdk
+
+        def run(args, **kw):
+            cdk.append(list(args))
+            if args[:2] == ["cdk", "deploy"]:
+                order.append("cdk deploy")
+            return mock.Mock(stdout="[~] changed")
+        with mock.patch.object(deploy, "run", run):
+            code = self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped"], {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"})
+        self.assertEqual(code, 0)
+        self.assertEqual(order, ["cdk deploy", "smoke_test_ingest", "upload_changed_dist", "smoke_test_site",
+                                 "rebuild_held_runs", "record_gamma_ok"])
+        self.assertRegex(self.output(), r"(?m)^Deployed " + self.SHA[:7] + r"\.\s*$")
+
+    def test_a_validated_commit_skips_the_browser_checks_in_the_deploy(self):
+        with mock.patch.object(deploy, "is_validated", return_value=True):
+            self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped"], {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"})
+        self.calls.check_ui.assert_not_called()
+
+    def test_without_shipped_the_tip_is_not_checked(self):
+        code = self.main(["--stage", "gamma", "--ref", self.SHA], {"DEPLOY_YES": "1"}, tip="c" * 40)
+        self.assertEqual(code, 0)
+
+    def test_the_validated_file_records_one_line_per_stage(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(deploy, "_git_common", return_value=Path(tmp)):
+            self.real_record("gamma", "1" * 40)
+            self.real_record("prod", "2" * 40)
+            self.real_record("gamma", "3" * 40)
+            self.assertTrue(self.real_is_validated("gamma", "3" * 40))
+            self.assertFalse(self.real_is_validated("gamma", "1" * 40))
+            self.assertTrue(self.real_is_validated("prod", "2" * 40))
 
 
 class ArtDeploy(unittest.TestCase):

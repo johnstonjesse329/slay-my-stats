@@ -15,9 +15,16 @@ What it does, in order:
    stale approval can't ship a different commit. Without it the plan is printed and the exit is 2.
 3. Sets the flags itself (DEPLOY_YES=1 for gamma, =prod for prod, DEPLOY_NONINTERACTIVE=1,
    SHIP_ORCHESTRATED=1), then runs `git push origin <sha>:refs/heads/<branch>
-   --force-with-lease=<branch>:<pinned tip>`. The pre-push hook (githooks/pre-push -> tools/deploy.py)
-   does the deploy before git updates the remote.
-4. Stays attached until the push exits. Output goes to the console and in full to
+   --force-with-lease=<branch>:<pinned tip>`. The pre-push hook (githooks/pre-push -> tools/deploy.py
+   --pre-push) only validates: it writes nothing live, and it refuses any push not started here
+   (SHIP_ORCHESTRATED unset) with `use: python tools/ship.py gamma|prod`.
+3b. Once git has taken the push, `git ls-remote origin refs/heads/<branch>` must equal the pushed sha
+   (else "push did not land", nothing deployed). Then `tools/deploy.py --stage <stage> --ref <sha>
+   --shipped` takes the deploy lock, checks the branch still points at the sha (if it moved on:
+   "stale: <branch> is now <sha>; that push deploys it", exit 0, nothing written), and deploys that
+   exact commit from an export, ending with `Deployed <sha7>.`. So a stage never serves a commit
+   the remote refused.
+4. Stays attached until both exit. Output goes to the console and in full to
    local_data/deploy-logs/<stage>-<sha7>-<time>.log (the main checkout's). Every 30 s it prints
    "still in <step>, <elapsed>", from the `::step` lines deploy.py prints.
 5. A step over its budget (2x the p90 of that step's successful runs on the same stage, floor 120 s,
@@ -25,8 +32,7 @@ What it does, in order:
    and a one-line local_data/deploy-logs/ALERT file is written. The deploy keeps running and holds the
    lock; the operator decides. Silence alone never alerts.
 6. `--redeploy <sha>` deploys a commit already on the branch again, without pushing (the recovery for 7).
-7. The exit code is the push's. If the deploy finished but the push was rejected (the remote moved),
-   it says what is deployed vs. what is on the branch, and the commands to recover.
+7. The exit code is the push's, or the deploy's when the push landed.
 
 Exit codes: 0 shipped, the push's own code when it fails, 1 refused to plan, 2 needs `--confirm-prod`.
 Escape hatches for humans (not for agents): DEPLOY_SKIP_GAMMA=1, SKIP_DEPLOY=1.
@@ -53,7 +59,6 @@ NO_HISTORY_S = 300.0
 MIN_RUNS = 3
 
 STEP_RE = re.compile(r"^::step (\S+) (start|end)(?: (\S+))?\s*$")
-DEPLOYED_RE = re.compile(r"^Deployed ([0-9a-f]{7})\.\s*$", re.MULTILINE)
 
 
 class ShipError(Exception):
@@ -130,10 +135,15 @@ class Plan:
     def lease(self) -> str:
         return f"--force-with-lease={self.branch}:{self.tip}"
 
+    def deploy_command(self) -> list[str]:
+        """The live half: deploy.py on exactly this commit. After a push it also checks the branch still points here."""
+        cmd = [venv_python(), str(REPO / "tools" / "deploy.py"), "--stage", "gamma" if self.stage == "gamma" else "prod",
+               "--ref", self.target]
+        return cmd if self.redeploy else [*cmd, "--shipped"]
+
     def command(self) -> list[str]:
         if self.redeploy:  # deploy this commit again, no push: the branch already points where it should
-            return [venv_python(), str(REPO / "tools" / "deploy.py"), "--stage", "gamma" if self.stage == "gamma" else "prod",
-                    "--ref", self.target]
+            return self.deploy_command()
         return ["git", "push", "origin", self.refspec(), self.lease()]
 
     def text(self) -> str:
@@ -318,27 +328,13 @@ def supervise(cmd, env, cwd, log_path: Path, alert_path: Path, budget, *, stage:
     return Result(proc.returncode, alerts, log_path, clock() - began)
 
 
-def push_rejected_report(plan: Plan, g: Git, log_text: str) -> str | None:
-    """When the deploy finished (`Deployed <sha7>.` in the log) but the push failed, say where things stand."""
-    if not any(m == plan.sha7 for m in DEPLOYED_RE.findall(log_text)):
-        return None
-    g.run("fetch", "origin", check=False)
-    now = g.run("rev-parse", "--verify", f"origin/{plan.branch}^{{commit}}", check=False).stdout.strip() or "unknown"
-    cmd = f"python tools/ship.py {plan.stage} --redeploy {now}" + (f" --confirm-prod {now[:7]}" if plan.stage == "prod" else "")
-    return "\n".join([
-        f"PUSH REJECTED AFTER A SUCCESSFUL DEPLOY ({plan.stage}).",
-        f"  deployed to {plan.stage}:      {plan.target}",
-        f"  origin/{plan.branch} is now:  {now}   (it was {plan.tip} when planned)",
-        f"  So {plan.stage} serves a commit the branch does not point at.",
-        f"  See what moved:  git log --oneline {plan.target}..origin/{plan.branch}",
-        f"  Recover, option 1: make {plan.stage} serve what the branch holds (deploys, pushes nothing):",
-        f"    {cmd}",
-        f"  Option 2: merge the new tip into your work and run python tools/ship.py {plan.stage} again (it re-plans on the fetched tip).",
-    ])
+def landed(plan: Plan, g: Git) -> str:
+    """What origin's branch points at right now (git ls-remote), to confirm git took the push."""
+    return g.out("ls-remote", "origin", f"refs/heads/{plan.branch}").split("	")[0].strip()
 
 
 def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
-             data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None,
+             data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None, deploy_cmd=None,
              clock=time.monotonic, tick: float = 0.05) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
@@ -365,19 +361,31 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
     alert = logs / "ALERT"
     alert.unlink(missing_ok=True)
     log = logs / f"{stage}-{plan.sha7}-{datetime.datetime.now():%Y%m%d-%H%M%S}.log"
-    cmd = build_cmd(plan) if build_cmd else plan.command()
-    print(f"ship: pushing; full log {log}", file=out)
-    res = supervise(cmd, child_env(plan, env), repo, log, alert, step_budgets(data / "deploy-timings.jsonl", stage),
-                    stage=stage, heartbeat=heartbeat, out=out, clock=clock, tick=tick)
-    note = f" (alerted: {', '.join(f'{s} at {e:.0f}s' for s, e in res.alerts)})" if res.alerts else ""
-    print(f"ship: {stage} {plan.sha7} finished with exit code {res.rc} after {res.seconds:.0f}s{note}. Log: {log}", file=out)
-    if res.rc != 0:
-        report = push_rejected_report(plan, g, log.read_text(encoding="utf-8", errors="replace"))
-        if report:
-            print(report, file=out)
-            with log.open("a", encoding="utf-8") as f:
-                f.write(report + "\n")
-    return res.rc
+    budget = step_budgets(data / "deploy-timings.jsonl", stage)
+    cenv = child_env(plan, env)
+
+    def run_phase(cmd) -> Result:
+        return supervise(cmd, cenv, repo, log, alert, budget, stage=stage, heartbeat=heartbeat, out=out,
+                         clock=clock, tick=tick)
+
+    def finish(res: Result, what: str) -> int:
+        note = f" (alerted: {', '.join(f'{s} at {e:.0f}s' for s, e in res.alerts)})" if res.alerts else ""
+        print(f"ship: {stage} {plan.sha7} {what} finished with exit code {res.rc} after {res.seconds:.0f}s{note}. Log: {log}", file=out)
+        return res.rc
+
+    if plan.redeploy:
+        print(f"ship: redeploying; full log {log}", file=out)
+        return finish(run_phase((build_cmd or deploy_cmd or Plan.deploy_command)(plan)), "deploy")
+    print(f"ship: pushing (validation runs in the hook, nothing goes live); full log {log}", file=out)
+    rc = finish(run_phase(build_cmd(plan) if build_cmd else plan.command()), "push")
+    if rc != 0:
+        return rc
+    tip = landed(plan, g)
+    if tip != plan.target:
+        print(f"ship: push did not land: origin/{plan.branch} is {tip[:7] or 'missing'}, not {plan.sha7}. Nothing was deployed.", file=out)
+        return 1
+    print(f"ship: {plan.sha7} is on origin/{plan.branch}; deploying it.", file=out)
+    return finish(run_phase(deploy_cmd(plan) if deploy_cmd else plan.deploy_command()), "deploy")
 
 
 def install_guard(home: Path | None = None, settings_dir: Path | None = None, src: Path | None = None) -> str:
@@ -457,7 +465,7 @@ def default_aws_profile(env) -> str | None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Plan, pin, push and watch a deploy.")
+    ap = argparse.ArgumentParser(description="Plan, pin, push, then deploy what git accepted, and watch it.")
     ap.add_argument("stage", nargs="?", choices=sorted(BRANCH))
     ap.add_argument("--confirm-prod", metavar="SHA7", help="the 7-character commit the owner approved for prod")
     ap.add_argument("--redeploy", metavar="SHA", help="deploy this commit (already on the branch) again, without pushing")
