@@ -138,10 +138,11 @@ foreach ($p in "$env:LOCALAPPDATA\pip\cache", "$env:LOCALAPPDATA\uv\cache",
 }
 ```
 
-## Bug fixes and infra changes: Terra reviews first
+## Bug fixes and infra changes: Codex reviews first
 
 Before building a bug fix or an infrastructure change, send the diagnosis and the
-planned change to `gpt-6.1-terra` through the Codex CLI and read its review. When a
+planned change to Codex (`gpt-6.2-astra` for involved fixes, `gpt-6.2-sol`
+otherwise; never Terra) through the Codex CLI and read its review. When a
 fix has both a code part and an infra part, put them in one review so they are
 judged together. Give it the evidence (numbers, log lines, the code in question)
 and ask what else could explain it, what is wrong with each change, and a verdict
