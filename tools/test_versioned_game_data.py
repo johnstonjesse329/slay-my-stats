@@ -38,6 +38,18 @@ def root(tmp):
     return write_game_root(Path(tmp) / "gr", {"v0.200.0": V200, "v0.201.0": V201, "v0.202.0": V201}, POLICY)
 
 
+class PayloadVersion(unittest.TestCase):
+    def test_int_float_same(self):
+        self.assertEqual(gdr.payload_version({"energy": 4, "vars": {"a": 2}}),
+                         gdr.payload_version({"vars": {"a": 2.0}, "energy": 4.0}))
+
+    def test_different_value_differs(self):
+        self.assertNotEqual(gdr.payload_version({"energy": 4}), gdr.payload_version({"energy": 5}))
+
+    def test_whitespace_same(self):
+        self.assertEqual(gdr.payload_version({"t": "Deal  6\n damage "}), gdr.payload_version({"t": "Deal 6 damage"}))
+
+
 class Resolver(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -185,7 +197,7 @@ ALLOWED = {
     "rebuild_profiles.py": "needs the current data to rebuild profiles (docs / guard message)",
     "run_db.py": "the `cards` reference table = current data (patch-note names, never joined per run); per-run joins use card_defs",
     "worktree_setup.py": "copies the ignored files into a worktree",
-    "test_deploy.py": "test", "test_game_builds.py": "test", "test_refresh_game_data.py": "test",
+    "test_build_card_versions.py": "test", "test_deploy.py": "test", "test_game_builds.py": "test", "test_refresh_game_data.py": "test",
     "test_synergy.py": "test",
     "test_versioned_game_data.py": "this guard",
     # NOT converted yet (per-run readers of current data); listed so the gap is visible, see the report:
