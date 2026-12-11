@@ -6,8 +6,8 @@ the patch notes are incomplete and the snapshots are the ground truth:
 
   diff    what actually differs between consecutive STABLE game-data snapshots (game_builds/*.json):
           the ID's meaning (tools/game_builds.py CARD_MEANING / RELIC_MEANING, text included) or its
-          analysis payload (tools/game_data_resolver.py; compared as values, so 4 vs 4.0 is no change
-          although the payload hash tells them apart). The change is dated at the first
+          analysis payload (tools/game_data_resolver.py; normalised by gdr.normalise, the same form the
+          payload hash uses, so 4 vs 4.0 or whitespace is no change). The change is dated at the first
           snapshot that shows it.
   notes   Steam patch-note lines (the run DB's rule: a bold card name on a line that is not "Fixed")
           for builds WITHOUT a snapshot, which a diff cannot see. When such a build falls inside the
@@ -73,7 +73,7 @@ def diff_changes(root, builds, baseline=()):
         now = {}
         for i, m in meanings.items():
             kind = "card" if i.startswith("CARD.") else "relic"
-            now[i] = (m, res.payload(build, kind, i))
+            now[i] = (m, gdr.normalise(res.payload(build, kind, i)))
         for i, state in now.items():
             if i in last and last[i][1] != state and build in builds:
                 out.append((i, build, last[i][0]))

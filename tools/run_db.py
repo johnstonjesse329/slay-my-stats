@@ -299,7 +299,7 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
 
 # Bump when parse_run / the tables change what a given input file produces: every database built before is
 # then rebuilt in full (the schema is hashed in as well, so a column change needs no bump).
-TOOL_VERSION = 2  # 2: per-run joins go through the run's own build's game data (card_defs / relic_defs)
+TOOL_VERSION = 3  # 3: card version hash is of the normalised payload; 2: per-run joins go through the run's own build's game data (card_defs / relic_defs)
 
 # Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"

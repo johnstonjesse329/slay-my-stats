@@ -54,8 +54,26 @@ class Resolution(NamedTuple):
     version: str | None  # payload hash
 
 
+def normalise(value):
+    """Canonical form of a payload: integral floats become ints (4.0 -> 4), strings are stripped with
+    whitespace runs collapsed, dict key order is irrelevant (json sorts keys when hashing)."""
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        return int(value) if value == value and abs(value) != float("inf") and value == int(value) else value
+    if isinstance(value, str):
+        return " ".join(value.split())
+    if isinstance(value, dict):
+        return {str(k): normalise(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [normalise(v) for v in value]
+    return value
+
+
 def payload_version(payload: dict) -> str:
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:12]
+    """The card version: a hash of the normalised payload (one definition, also used by build_card_versions)."""
+    canon = json.dumps(normalise(payload), sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canon.encode()).hexdigest()[:12]
 
 
 class Resolver:
