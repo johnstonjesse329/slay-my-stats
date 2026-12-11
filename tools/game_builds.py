@@ -411,6 +411,15 @@ def _meanings(snap: dict, ref: dict | None = None, with_target: bool = True) -> 
     return out
 
 
+def snapshot_meanings(build: str, root: Path = ROOT) -> dict:
+    """{id: meaning} for one snapshot; a data-only one borrows targets from the nearest art snapshot."""
+    snap = json.loads(snapshots(root)[build].read_text(encoding="utf-8"))
+    if is_data_only(snap):
+        src = nearest_art(build, root)
+        return _meanings(snap, _read(snapshots(root)[src]) if src else None)
+    return _meanings(snap)
+
+
 def id_changes(root: Path = ROOT, only: set | None = None) -> dict:
     """{id: [{"from": build, "to": build, "changed": [fields that differ from the range before]}]}: for every
     card / relic whose meaning differs between snapshots, the build range of each meaning (oldest first).
@@ -421,12 +430,7 @@ def id_changes(root: Path = ROOT, only: set | None = None) -> dict:
     for build, path in snapshots(root).items():
         if only is not None and build not in only:
             continue
-        snap = json.loads(path.read_text(encoding="utf-8"))
-        if is_data_only(snap):
-            src = nearest_art(build, root)
-            now = _meanings(snap, _read(snapshots(root)[src]) if src else None)
-        else:
-            now = _meanings(snap)
+        now = snapshot_meanings(build, root)
         for i, m in now.items():
             rs = ranges.setdefault(i, [])
             if rs and rs[-1]["to"] == last.get(i) and rs[-1]["_m"] == m:
@@ -669,10 +673,13 @@ def ingested_builds(run_db: Path | None = None) -> set[str] | None:
 
 
 def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level: bool = True,
-             notes: list | None = None, warnings: list | None = None) -> list[str]:
+             notes: list | None = None, warnings: list | None = None, news: list | None = None) -> list[str]:
     """Everything the guard fails on, one line each. `ingested`: builds of the runs the site holds
     (None = unknown, itself a problem). An uncovered ID meaning change fails only when the newer build is
-    stable; when it is a beta build the line goes to `warnings` instead (the patch notes may not exist yet)."""
+    stable; when it is a beta build the line goes to `warnings` instead (the patch notes may not exist yet).
+    card_versions.json is built from these snapshots (tools/build_card_versions.py), so a meaning change
+    is covered by construction; the guard instead fails when that file is stale (`news`: the Steam news
+    items, to compare the notes half too)."""
     policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
     snaps = snapshots(root)
     index = make_index(snaps, policy, data_only=data_only_info(root))
@@ -730,6 +737,8 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
                     warnings.append(line + " (beta build: warning only)")
             else:
                 out.append(line)
+    import build_card_versions
+    out += build_card_versions.stale_problems(root, news, policy)
     return out
 
 
@@ -769,7 +778,11 @@ def main(argv=None) -> int:
         return 0
     if args.check:
         warned: list[str] = []
-        found = problems(set(args.build) if args.build else ingested_builds(), notes=change_notes(), warnings=warned)
+        import build_card_versions
+        from worktree_setup import main_checkout
+        found = problems(set(args.build) if args.build else ingested_builds(), notes=change_notes(), warnings=warned,
+                         news=build_card_versions.load_news(
+                             main_checkout(ROOT) / "local_data" / "patch_notes" / "steam_news.json"))
         for w in warned:
             print("  warning:", w)
         for p in found:
