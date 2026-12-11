@@ -1,12 +1,12 @@
 #!/bin/sh
-# Deploys infra + site to AWS when main is pushed, or to the gamma site when
-# gamma is (see tools/deploy.py), after refusing to publish anything private
-# (see tools/check_secrets.py). The pushed commit is what gets built, from any
-# worktree, and one deploy runs at a time across all of them.
+# Validates what is pushed to main or gamma (see tools/deploy.py --pre-push): the export, page check, cdk
+# diff, ingest tests, art check, site build and browser checks, after refusing to publish anything private
+# (see tools/check_secrets.py). It writes nothing live. Only tools/ship.py sets SHIP_ORCHESTRATED, and a push
+# to main or gamma without it is refused: `use: python tools/ship.py gamma|prod`. ship.py pushes, confirms git
+# took the ref, then deploys that exact commit, so a stage never serves a commit the remote rejected.
 # Enable once per clone:  git config core.hooksPath githooks
-# Skip the deploy for one push:  SKIP_DEPLOY=1 git push   (or git push --no-verify)
+# Push without validating or deploying, once:  SKIP_DEPLOY=1 git push   (or git push --no-verify)
 # SKIP_DEPLOY still runs the secrets check: the point is not to publish a leak.
-
 root=$(git rev-parse --show-toplevel)
 # A worktree has no venv of its own; fall back to the main checkout's.
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")

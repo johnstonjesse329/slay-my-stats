@@ -276,14 +276,18 @@ table, the docstring and `tools/test_run_db.py`. Then rebuild. The docstring's
 
 - Deploy only through `python tools/ship.py gamma` or `python tools/ship.py prod --confirm-prod <sha7>`.
   It plans (fetch, pinned full SHAs, merges riding along), sets the flags, pushes `<sha>:refs/heads/<branch>`
-  with a lease, logs to `local_data/deploy-logs/`, prints a heartbeat, and exits with the push's code.
+  with a lease, then, once `git ls-remote` shows the branch at that sha, deploys exactly that commit (`deploy.py
+  --shipped`: under the deploy lock, and a branch that moved on prints `stale: ...` and writes nothing).
+  The pre-push hook only validates and refuses a plain `git push` to gamma/main (`use: python tools/ship.py
+  gamma|prod`), so nothing goes live before git has taken the ref. It logs to `local_data/deploy-logs/`,
+  prints a heartbeat, and exits with the push's code, or the deploy's once the push landed.
 - prod needs the owner's approval of the exact sha7 the plan prints. Run `tools/ship.py prod` first to see it.
 - Never answer a deploy prompt by guessing a `DEPLOY_YES` value. Under `DEPLOY_NONINTERACTIVE=1` a prompt exits 2
   and names the command to run.
 - A STALLED line or a `local_data/deploy-logs/ALERT` file is an alert, not a failure: the deploy holds the lock
   and ship.py is still attached. Check the log, then decide; don't `--break-lock` under an hour.
 - `DEPLOY_SKIP_GAMMA=1` and `SKIP_DEPLOY=1` are for humans. So are the `--feedback-table` and `--edge-alarms` deploys the prompt hints name.
-- After a push rejected following a good deploy, `tools/ship.py <stage> --redeploy <sha>` (the report prints it) redeploys without pushing.
+- `tools/ship.py <stage> --redeploy <sha>` deploys a commit already on the branch again, without pushing (e.g. after a deploy failed past the push).
 - Sessions started in the parent folder need `python tools/ship.py --install-guard` run once (owner step; installs the guard under `~/.claude/hooks/` and merges `tools/claude_settings_parent.json` into that folder's `.claude/settings.json`); `CLAUDECODE=1` already makes deploy prompts exit 2 everywhere.
 - `.claude/settings.json` (force-added, since `.gitignore` lists it) registers `tools/claude_push_guard.py`, which
   blocks raw pushes to gamma/main and direct `tools/deploy.py` runs. Tests: `infra/tests/test_ship.py`.

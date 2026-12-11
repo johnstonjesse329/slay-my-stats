@@ -278,25 +278,6 @@ class Redeploy(Base):
         self.assertIn("YES=prod", out.getvalue())
         self.assertEqual(r.remote("main"), r.a)  # nothing pushed
 
-    def test_the_recovery_command_in_the_report_really_plans(self):
-        """The command the push-rejected report prints must be accepted by ship.py itself."""
-        r = self.repos()
-        git(r.work, "checkout", "gamma")
-        commit(r.work, "g1")
-        seen = {}
-
-        def deployed_then_rejected(plan):
-            seen["moved"] = r.move_remote("gamma", "sneaky")
-            return py(f"print('Deployed {plan.sha7}.');import sys;sys.exit(1)")
-        out = io.StringIO()
-        ship.run_ship("gamma", None, repo=r.work, data_dir=self.root / "d", out=out, heartbeat=60, env={**os.environ},
-                      build_cmd=deployed_then_rejected)
-        text = out.getvalue()
-        line = [x.strip() for x in text.splitlines() if "--redeploy" in x][0]
-        self.assertEqual(line, f"python tools/ship.py gamma --redeploy {seen['moved']}")
-        plan = ship.make_plan("gamma", ship.Git(r.work), redeploy=line.split("--redeploy ")[1])
-        self.assertEqual(plan.target, seen["moved"])
-
     def test_the_redeploy_command_quotes_paths_with_spaces(self):
         r = self.repos()
         text = ship.make_plan("gamma", ship.Git(r.work), redeploy=r.a).text()
@@ -416,6 +397,7 @@ class InstallGuard(Base):
 class Confirm(Base):
     def run_ship(self, r, stage, confirm=None, **kw):
         out = io.StringIO()
+        kw.setdefault("deploy_cmd", lambda p: py("pass"))  # the live half is deploy.py's; tested in test_deploy
         rc = ship.run_ship(stage, confirm, repo=r.work, data_dir=self.root / "data", out=out, heartbeat=60,
                            env={**os.environ, "SHIP_TEST": "1"}, **kw)
         return rc, out.getvalue()
@@ -446,7 +428,7 @@ class Confirm(Base):
         r = self.ready_prod()
         env_dump = py("import os;print('YES='+os.environ['DEPLOY_YES'],'NI='+os.environ['DEPLOY_NONINTERACTIVE'],'SO='+os.environ['SHIP_ORCHESTRATED'])")
         with mock.patch.dict(os.environ, {"DEPLOY_YES": "stale"}):
-            rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], build_cmd=lambda p: env_dump)
+            rc, out = self.run_ship(r, "prod", r.remote("gamma")[:7], deploy_cmd=lambda p: env_dump)
         self.assertEqual(rc, 0)
         self.assertIn("YES=prod NI=1 SO=1", out)
 
@@ -454,7 +436,7 @@ class Confirm(Base):
         r = self.repos()
         git(r.work, "checkout", "gamma")
         commit(r.work, "g1")
-        rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("import os;print('YES='+os.environ['DEPLOY_YES'])"))
+        rc, out = self.run_ship(r, "gamma", deploy_cmd=lambda p: py("import os;print('YES='+os.environ['DEPLOY_YES'])"))
         self.assertEqual(rc, 0)
         logs = list((self.root / "data" / "deploy-logs").glob("gamma-*.log"))
         self.assertEqual(len(logs), 1)
@@ -484,21 +466,47 @@ class Confirm(Base):
         self.assertNotEqual(rc, 0)
         self.assertNotEqual(r.remote("gamma"), git(r.work, "rev-parse", "HEAD"))
 
-    def test_push_rejected_after_a_successful_deploy_reports_both_states(self):
+    def test_a_push_that_did_not_land_deploys_nothing(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        deployed = []
+        rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("pass"),
+                                deploy_cmd=lambda p: deployed.append(p) or py("pass"))
+        self.assertEqual(rc, 1)
+        self.assertEqual(deployed, [])
+        self.assertIn("push did not land", out)
+
+    def test_the_deploy_runs_after_the_push_has_landed_on_exactly_that_sha(self):
         r = self.repos()
         git(r.work, "checkout", "gamma")
         head = commit(r.work, "g1")
+        seen = []
 
-        def deployed_then_rejected(plan):
-            moved = r.move_remote("gamma", "sneaky")
-            self.moved = moved
-            return py(f"print('Deployed {plan.sha7}.');import sys;sys.exit(1)")
-        rc, out = self.run_ship(r, "gamma", build_cmd=deployed_then_rejected)
-        self.assertEqual(rc, 1)  # the child's code
-        self.assertIn("PUSH REJECTED AFTER A SUCCESSFUL DEPLOY", out)
-        self.assertIn(head, out)
-        self.assertIn(self.moved, out)
-        self.assertIn("python tools/ship.py gamma --redeploy " + self.moved, out)
+        def deploy(plan):
+            seen.append((plan.target, r.remote("gamma")))  # the remote already holds it when the deploy starts
+            return py("print('Deployed ' + %r + '.')" % plan.sha7)
+        rc, out = self.run_ship(r, "gamma", deploy_cmd=deploy)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, [(head, head)])
+        self.assertIn(f"Deployed {head[:7]}.", out)
+
+    def test_the_deploy_command_checks_the_tip_and_names_the_exact_sha(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        head = commit(r.work, "g1")
+        cmd = ship.make_plan("gamma", ship.Git(r.work)).deploy_command()
+        self.assertIn("--shipped", cmd)
+        self.assertEqual(cmd[cmd.index("--ref") + 1], head)
+
+    def test_a_failed_push_deploys_nothing(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        deployed = []
+        rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("import sys;sys.exit(1)"),
+                                deploy_cmd=lambda p: deployed.append(p) or py("pass"))
+        self.assertEqual((rc, deployed), (1, []))
 
     def test_a_plain_failure_is_not_reported_as_a_rejected_push(self):
         r = self.repos()
