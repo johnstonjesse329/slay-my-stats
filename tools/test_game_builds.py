@@ -167,6 +167,10 @@ class Guard(unittest.TestCase):
         self._t = tempfile.TemporaryDirectory()
         self.root = Path(self._t.name)
         self.addCleanup(self._t.cleanup)
+        # the top-level manifest has its own tests (TopLevel)
+        patcher = mock.patch.object(gb, "manifest_problems", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def provenance(self, version):
         (self.root / "data_provenance.json").write_text(json.dumps({"gameVersion": version}), encoding="utf-8")
@@ -250,6 +254,109 @@ class Snapshot(unittest.TestCase):
                     gb.snapshot_build("v0.114.0", root=t, out=t)
                 gb.snapshot_build("v0.114.0", root=t, out=t, force=True)
             self.assertEqual(json.loads((t / gb.BUILDS_DIR / "v0.114.0.json").read_text())["catalog"], {"a": 2})
+
+
+class TopLevel(unittest.TestCase):
+    """The top-level game data is always the newest stable snapshot."""
+
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.root = Path(self._t.name)
+        self.addCleanup(self._t.cleanup)
+
+    def make(self, build, card="a", face=b"face"):
+        """A complete snapshot of `build` (data files + one art file), as snapshot_toplevel stores it."""
+        prov = json.dumps({"gameVersion": build})
+        text = {"card_data.json": json.dumps({"CARD.X": card}), "relic_data.json": "{}",
+                "potion_data.json": "{}", "data_provenance.json": prov}
+        url = write_blob(self.root, face)
+        write_snapshot(self.root, build, toplevel={"text": text, "art": {"card_final/CARD.X.webp": url}})
+
+    def put_top(self, build):
+        """Lay the top level out by hand as `build` would have it, bypassing materialise."""
+        snap = json.loads((self.root / gb.BUILDS_DIR / f"{build}.json").read_text())
+        for n, t in snap["toplevel"]["text"].items():
+            (self.root / n).write_text(t, encoding="utf-8")
+        for rel, url in snap["toplevel"]["art"].items():
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_bytes((self.root / gb.ART_DIR / url.split("/")[-1]).read_bytes())
+
+    def test_newest_stable_skips_beta_and_orders_by_version(self):
+        for b in ("v0.9.0", "v0.114.0", "v0.115.0"):
+            self.make(b)
+        self.assertEqual(gb.newest_stable(self.root, {"beta": ["v0.115.0"], "mappings": {}}), "v0.114.0")
+        self.assertEqual(gb.newest_stable(self.root, POLICY), "v0.115.0")
+
+    def test_materialise_restores_stable_files_and_removes_extras(self):
+        self.make("v0.114.0", card="old", face=b"old face")
+        self.make("v0.115.0", card="new", face=b"new face")
+        policy = {"beta": ["v0.115.0"], "mappings": {}}
+        self.put_top("v0.115.0")                      # a beta refresh left its files on top
+        (self.root / "card_final" / "CARD.NEW.webp").write_bytes(b"beta only")
+        self.assertTrue(gb.manifest_problems(self.root, policy))
+        build, written, removed = gb.materialise(self.root, policy)
+        self.assertEqual((build, removed), ("v0.114.0", 1))
+        self.assertEqual(json.loads((self.root / "card_data.json").read_text()), {"CARD.X": "old"})
+        self.assertEqual((self.root / "card_final" / "CARD.X.webp").read_bytes(), b"old face")
+        self.assertFalse((self.root / "card_final" / "CARD.NEW.webp").exists())
+        self.assertEqual(gb.manifest_problems(self.root, policy), [])
+
+    def test_guard_names_an_extra_and_a_changed_file(self):
+        self.make("v0.114.0")
+        self.put_top("v0.114.0")
+        policy = POLICY
+        self.assertEqual(gb.manifest_problems(self.root, policy), [])
+        (self.root / "thumbs").mkdir()
+        (self.root / "thumbs" / "stray.webp").write_bytes(b"x")
+        (self.root / "card_data.json").write_text("{}", encoding="utf-8")
+        found = " ".join(gb.manifest_problems(self.root, policy))
+        self.assertIn("thumbs/stray.webp", found)
+        self.assertIn("different: card_data.json", found)
+
+    def test_removing_the_beta_flag_promotes_the_build(self):
+        self.make("v0.114.0", card="old", face=b"old face")
+        self.make("v0.115.0", card="new", face=b"new face")
+        self.put_top("v0.114.0")
+        beta = {"beta": ["v0.115.0"], "mappings": {}}
+        self.assertEqual(gb.manifest_problems(self.root, beta), [])
+        self.assertTrue(gb.manifest_problems(self.root, POLICY))   # un-flagged: the top level is stale
+        self.assertEqual(gb.materialise(self.root, POLICY)[0], "v0.115.0")
+        self.assertEqual(json.loads((self.root / "card_data.json").read_text()), {"CARD.X": "new"})
+        self.assertEqual(gb.manifest_problems(self.root, POLICY), [])
+
+    def test_promoting_an_incomplete_snapshot_fails_and_touches_nothing(self):
+        self.make("v0.114.0")
+        self.put_top("v0.114.0")
+        write_snapshot(self.root, "v0.115.0")                        # no toplevel section
+        before = gb.disk_manifest(self.root)
+        with self.assertRaises(gb.IncompleteSnapshot):
+            gb.materialise(self.root, POLICY)
+        self.assertEqual(gb.disk_manifest(self.root), before)
+        self.assertIn("v0.115.0", gb.manifest_problems(self.root, POLICY)[0])
+
+    def test_missing_blob_is_incomplete(self):
+        self.make("v0.114.0")
+        for f in (self.root / gb.ART_DIR).iterdir():
+            f.unlink()
+        with self.assertRaises(gb.IncompleteSnapshot):
+            gb.expected_manifest("v0.114.0", self.root)
+
+    def test_known_ids_cover_a_beta_snapshot(self):
+        write_snapshot(self.root, "v0.114.0")
+        write_snapshot(self.root, "v0.115.0")
+        for b, cid in (("v0.114.0", "CARD.OLD"), ("v0.115.0", "CARD.BETA_ONLY")):
+            p = self.root / gb.BUILDS_DIR / f"{b}.json"
+            d = json.loads(p.read_text())
+            d["catalog"].update({"cardData": {cid: {}}, "relicData": {}})
+            p.write_text(json.dumps(d))
+        cards, _ = _snapshot_content_at(self.root)
+        self.assertEqual(set(cards), {"CARD.OLD", "CARD.BETA_ONLY"})
+
+
+def _snapshot_content_at(root):
+    import build_known_ids
+    with mock.patch.object(build_known_ids, "_ROOT", root):
+        return build_known_ids.snapshot_content()
 
 
 class SiteCatalogs(unittest.TestCase):

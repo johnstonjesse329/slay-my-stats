@@ -27,7 +27,11 @@ current extraction, so a re-run costs seconds rather than minutes.
 Every refresh also snapshots its build for the site (tools/game_builds.py): the art by content hash in
 game_art/ and the catalog in game_builds/<version>.json, so a run keeps drawing with the data of the
 build it was played on. The outgoing build is snapshotted first if it has none; the new one replaces
-an earlier snapshot of the same version.
+an earlier snapshot of the same version. The top-level files (card_data.json, card_final/, thumbs/ ...) are
+always the newest NON-beta build (tools/game_builds_policy.json): a refresh on a beta build writes its
+snapshot, then materialises the top level back from the newest stable snapshot
+(python tools/game_builds.py --materialise). The refresh's check against the top level is therefore
+against the stable build, and --stale compares the installed build with its own snapshot.
 
 Requires: Pillow, numpy, pythonnet (see the individual tools), plus GDRE Tools
 for the recovery step: https://github.com/GDRETools/gdsdecomp/releases
@@ -63,6 +67,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 PCK_DIR       = find_pck_root()
 PROVENANCE    = ROOT / "data_provenance.json"
+REFRESH_STATE = ROOT / "local_data" / "refresh_state.json"   # the .pck hash the last recovery came from
 CARD_DATA     = ROOT / "card_data.json"
 RELIC_DATA    = ROOT / "relic_data.json"
 PORTRAIT_DIR  = ROOT / "card_portraits"
@@ -193,6 +198,17 @@ def staleness(explicit_game=None):
         print("Cannot determine the installed build — missing " + ", ".join(missing))
         return 1
     prov = load_provenance()
+    rel0 = read_release_info(game)
+    if rel0 and rel0.get("version") and rel0["version"] != prov.get("gameVersion"):
+        # The top level is the newest stable build, so an installed beta is judged by its own snapshot.
+        snap = game_builds.snapshots(ROOT).get(rel0["version"])
+        if snap is not None:
+            sp = json.loads(snap.read_text(encoding="utf-8")).get("provenance") or {}
+            if (sp.get("gameVersion"), sp.get("buildCommit"), sp.get("buildDate")) == (
+                    rel0["version"], rel0.get("commit"), rel0.get("date")):
+                print(f"UP TO DATE — installed build {rel0['version']} matches its snapshot "
+                      f"(the top level is {prov.get('gameVersion', '?')}, the newest stable build).")
+                return 0
     if not prov:
         print("No data_provenance.json yet — the assets have never been composed.")
         print("Run: python tools/refresh_game_data.py")
@@ -613,7 +629,10 @@ def main():
     print("hashing inputs (the .pck is ~2 GB, this takes a moment)...", flush=True)
     pck_hash, dll_hash = sha256(pck), sha256(dll)
     prev = load_provenance()
-    pck_unchanged = prev.get("pckSha256") == pck_hash and PCK_DIR.exists()
+    # The top-level provenance may belong to a stable build while pck_recover_full/ holds the installed
+    # beta, so the recovery's own record decides whether the extraction is current.
+    state = REFRESH_STATE.read_text(encoding="utf-8") if REFRESH_STATE.exists() else ""
+    pck_unchanged = pck_hash in (prev.get("pckSha256"), (json.loads(state).get("pckSha256") if state else None))         and PCK_DIR.exists()
 
     if args.skip_recovery or (pck_unchanged and not args.force_recovery):
         why = "--skip-recovery" if args.skip_recovery else "pck unchanged since last recovery"
@@ -740,6 +759,8 @@ def main():
         # This build's own snapshot (art by content hash + catalog); replaces one from an earlier refresh
         # of the same version, since a beta can change under its number.
         print(f"snapshot of {new_version}: {game_builds.snapshot_build(new_version, force=True)}")
+        REFRESH_STATE.parent.mkdir(parents=True, exist_ok=True)
+        REFRESH_STATE.write_text(json.dumps({"pckSha256": pck_hash, "gameVersion": new_version}), encoding="utf-8")
         diff_game_data.snapshot(new_version)
         if old_version and old_version != new_version and (diff_game_data.SNAPSHOTS / old_version).exists():
             print(f"\n=== what {new_version} changed ===")

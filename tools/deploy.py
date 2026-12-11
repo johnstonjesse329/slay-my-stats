@@ -646,6 +646,9 @@ def export_commit(commit: str) -> Path:
             shutil.copy2(src, dst)
         borrowed.append(name)
     print(f"Build: borrowed from {LOCAL}: {', '.join(sorted(borrowed)) or 'nothing'}")
+    # The borrowed top-level game data is linked, not copied: confirm once more, now that the export
+    # exists, that it is the newest stable snapshot and nothing changed it since the guard ran.
+    check_top_level()
     return out
 
 
@@ -862,6 +865,19 @@ def upload_changed_dist() -> list[str]:
              "--cache-control", dist_cache_control(key)])
         uploaded.append(key)
     return uploaded
+
+
+def check_top_level() -> None:
+    """Fail closed unless the top-level game data (card_data.json, art, ...) in LOCAL equals the newest
+    stable game-data snapshot, file for file (tools/game_builds.py manifest_problems)."""
+    sys.path.insert(0, str(SRC / "tools"))
+    import importlib
+    game_builds = importlib.import_module("game_builds")
+    found = game_builds.manifest_problems(Path(LOCAL), game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"))
+    if found:
+        raise DeployError("the top-level game data is not the newest stable snapshot:
+  " + "
+  ".join(found))
 
 
 def check_game_builds() -> None:
