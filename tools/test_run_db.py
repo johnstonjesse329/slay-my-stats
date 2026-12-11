@@ -55,6 +55,16 @@ def run_two():
             "cardsLost": [[D, 1, 3], [D, 1, 3]]}
 
 
+def write_game_root(root, builds, policy=None):
+    """A game-data root with snapshots: {build: {"cardData": {...}, "relicData": {...}, "potionData": {...}}}."""
+    (Path(root) / "game_builds").mkdir(parents=True, exist_ok=True)
+    (Path(root) / "tools").mkdir(parents=True, exist_ok=True)
+    for b, cat in builds.items():
+        (Path(root) / "game_builds" / f"{b}.json").write_text(json.dumps({"build": b, "catalog": cat}), encoding="utf-8")
+    (Path(root) / "tools" / "game_builds_policy.json").write_text(json.dumps(policy or {"beta": [], "mappings": {}}))
+    return str(root)
+
+
 class DeckAtFight(unittest.TestCase):
     def test_advice_asked_rows(self):
         r = run_one()
@@ -215,7 +225,7 @@ class Build(unittest.TestCase):
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
-                json.dump({"runs": [run_one()]}, fh)
+                json.dump({"runs": [dict(run_one(), build="v0.200.0")]}, fh)
             (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"},
                                                         "CARD.A": {"title": "A", "type": "Attack", "rarity": "Common"}}))
             (tmp / "jobs").mkdir()
@@ -225,7 +235,9 @@ class Build(unittest.TestCase):
             (tmp / "jobs" / "relic_jobs.json").write_text(json.dumps({"RELIC.X": {"jobs": ["energy"]}}))
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
-                                        "notes": "none", "jobs": str(tmp / "jobs"), "db": str(db)}))
+                                        "notes": "none", "jobs": str(tmp / "jobs"), "db": str(db),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": json.loads(
+                                            (tmp / "cards.json").read_text())}})}))
             con = duckdb.connect(str(db), read_only=True)
             self.assertEqual(con.execute("select card, kind, target, evidence from card_jobs order by card, job").fetchall(),
                              [("CARD.A", "damage-all", None, None), ("CARD.A", "makes", "Strength", None),
@@ -293,6 +305,7 @@ def run_shop():
           # one card, nothing else: it cost exactly the 75 the gold fell by
           node(8, "shop", "", gold=190, cardsBought=["CARD.B"])]
     return {"char": "IRONCLAD", "asc": 6, "won": True, "ts": 3000, "mp": False, "mode": "standard", "seed": "S3",
+            "build": "v0.200.0",
             "floor": 9, "fights": [], "timeline": tl, "finalDeck": [], "deckAdded": [], "cardsLost": [],
             "finalRelics": [{"id": "RELIC.MEMBERSHIP_CARD"}], "relicsAdded": [2]}
 
@@ -317,7 +330,10 @@ class Shop(unittest.TestCase):
         db = tmp / "out" / "runs.duckdb"
         run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
                                     "notes": "none", "db": str(db), "relics": str(tmp / "relics.json"),
-                                    "potions": str(tmp / "potions.json"), "shop": str(tmp / "shop.json")}))
+                                    "potions": str(tmp / "potions.json"), "shop": str(tmp / "shop.json"),
+                                    "game_root": write_game_root(tmp / "gr", {"v0.200.0": {
+                                        "cardData": SHOP_CARDS, "relicData": json.loads((tmp / "relics.json").read_text()),
+                                        "potionData": json.loads((tmp / "potions.json").read_text())}})}))
         import duckdb
         return duckdb.connect(str(db), read_only=True)
 
@@ -377,7 +393,8 @@ class Shop(unittest.TestCase):
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
                                         "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
-                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json"),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": SHOP_CARDS}})}))
             import duckdb
             con = duckdb.connect(str(db), read_only=True)
             self.assertEqual(con.execute("select est_price, max_price, affordable from shop_items where floor = 2 "
@@ -397,7 +414,8 @@ class Shop(unittest.TestCase):
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
                                         "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
-                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json"),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": SHOP_CARDS}})}))
             import duckdb
             con = duckdb.connect(str(db), read_only=True)
             self.assertEqual(con.execute("select discount_percent, est_price from shop_items where floor = 2 and "
