@@ -28,7 +28,7 @@ const HELP_STYLE = `
 .run-help-count span, .run-help-count small { font-size: var(--fs-sm); color: var(--text-dim); }
 .run-help-count small { display: block; }
 .run-help-count img { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
-.run-help-opt { display: inline-block; margin: 0 0.3rem 0.2rem 0; padding: 0 0.45rem; border: 1px solid var(--hairline); border-radius: 999px; }
+.run-help-opt { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0 0.3rem 0.2rem 0; padding: 0 0.45rem; border: 1px solid var(--hairline); border-radius: 999px; }
 .run-help-opt-green { border-color: var(--win); color: var(--win); }
 .run-help-opt-yellow { border-color: var(--warn); color: var(--warn); }
 .run-help-opt-red { border-color: var(--loss); color: var(--loss); }
@@ -38,7 +38,9 @@ const HELP_STYLE = `
 .run-help-opt-taken.run-help-opt-red { background: color-mix(in srgb, var(--loss) 22%, transparent); }
 .run-help-opt-taken.run-help-opt-none { background: var(--panel-2); }
 .run-help-opt[data-card-pop] { cursor: help; }
-.run-help .keep-bars { height: 1em; margin: 0 0.4rem 0.2rem 0; vertical-align: baseline; flex: none; }
+.run-help-opt .keep-bars { height: 1em; margin: 0; flex: none; }
+.run-help-tools { display: flex; justify-content: flex-end; margin-bottom: 0.4rem; }
+.run-help-tools .run-tag-btn { margin: 0; }
 .run-help-yes { color: var(--win); }
 .run-help-no { color: var(--text-dim); }
 .run-help-none { color: var(--text-faint); font-style: italic; }
@@ -70,8 +72,8 @@ const HELP_STYLE = `
 @media (max-width: 640px) { .run-help-floor-body { padding-left: 0.2rem; } }
 `;
 
-// The only new visible words (DRAFT): the section title and the two labels.
-const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked" };
+// The only new visible words (DRAFT): the section title, the two labels and the expand/collapse control.
+const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", expandAll: "Expand all", collapseAll: "Collapse all" };
 const helpAsked = e => e.asked !== false;
 
 const HELP_KINDS = [[["card", "grid"], "Card"], [["shop"], "Shop"], [["map"], "Path"]];
@@ -107,11 +109,12 @@ function helpMapNames(run, entry) {
 const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow"]];
 
 // One option as a pill whose colour is its mark (green / yellow / red / none); bold and filled when taken.
+// `bars` (the call's confidence image) sits inside the pill, after the label.
 // `card` ({id, upgrade}) makes it open the shared card pop on hover, focus or tap (item-tips.js).
-function helpPill(label, mark, taken, card) {
+function helpPill(label, mark, taken, card, bars = "") {
   const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}`;
   const pop = card ? ` tabindex="0" ${cardPopAttrs(card.id, card.upgrade)}` : "";
-  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}</span>`;
+  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}${bars}</span>`;
 }
 
 // One screen inside a floor: what it was for, everything on offer, and whether the pick followed the
@@ -134,22 +137,23 @@ function helpEntryParts(run, entry) {
       mark: (HELP_MAP_MARKS.find(([k]) => entry[k] && same(entry[k], o)) || [0, "none"])[1] }));
     takenList = entry.taken ? [entry.taken] : undefined;
   }
-  // The call's confidence, drawn after the pill of the option it suggested (Skip when pick is -1).
-  const call = card ? entry.call : null;
+  // The call's confidence, drawn inside the pill of the option it suggested (Skip when pick is -1); the other pills get 0 lit.
+  const call = entry.kind === "card" || entry.kind === "grid" ? entry.call : null;
   const callKey = call ? (call.pick < 0 ? "SKIP" : entry.options[call.pick]?.id) : null;
   const barsFor = o => {
-    if (callKey == null || o.key !== callKey) return "";
-    const label = `Confidence ${call.bars} of 3`;
-    return keepBarsHtml(call.bars === 3 ? "ahead" : "meeting", 3, label, ` title="${label}"`, call.bars);
+    if (!call) return "";
+    const bars = o.key === callKey ? call.bars : 0;  // every other pill on the screen shows empty bars
+    const label = `Confidence ${bars} of 3`;
+    return keepBarsHtml(bars === 3 ? "ahead" : "meeting", 3, label, ` title="${label}"`, bars);
   };
   const isTaken = o => (takenList || []).some(t => same(t, o.key));
-  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card) + barsFor(o)).join("");
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card, barsFor(o))).join("");
   let taken;
   if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
   else taken = takenList.map(t => {
     const o = options.find(x => same(x.key, t));
     return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true,
-      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined)) + (o ? barsFor(o) : "");
+      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
@@ -196,6 +200,7 @@ function helpPanelHtml(run) {
   return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title}
       <span class="deck-group-count">${asked}${asked < entries.length ? ` · ${HELP_WORDS.notAsked} ${entries.length - asked}` : ""}</span></h2></summary>
     <div class="run-help-counts">${counts}</div>
+    <div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }
 
@@ -210,4 +215,27 @@ function renderRunHelp(run) {
     document.head.appendChild(style);
   }
   host.innerHTML = helpPanelHtml(run);
+  helpWireToggle(host);
+}
+
+// The expand/collapse-all button: opens every floor, or closes them all once every one is open, and
+// follows the floors when one is opened or closed by hand (a details' toggle event does not bubble).
+function helpWireToggle(host) {
+  const btn = host.querySelector("[data-help-toggle]");
+  const floors = host.querySelector(".run-help-floors");
+  if (!btn || !floors) return;
+  const all = () => [...floors.querySelectorAll("details.run-help-floor")];
+  const sync = () => {
+    const open = all().every(d => d.open);
+    btn.textContent = open ? HELP_WORDS.collapseAll : HELP_WORDS.expandAll;
+    btn.setAttribute("aria-expanded", String(open));
+  };
+  btn.addEventListener("click", e => {
+    e.stopPropagation();
+    const open = !all().every(d => d.open);
+    all().forEach(d => { d.open = open; });
+    sync();
+  });
+  floors.addEventListener("toggle", sync, true);
+  sync();
 }
