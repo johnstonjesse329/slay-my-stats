@@ -26,12 +26,24 @@ An approximate catalog is for drawing only: nothing that feeds statistics or adv
 
     python tools/game_builds.py --snapshot [VERSION]   snapshot the current data (VERSION defaults
                                                        to data_provenance.json's gameVersion)
+    python tools/game_builds.py --materialise          make the top-level game data (card_data.json, art, ...)
+                                                       the newest NON-beta snapshot again
     python tools/game_builds.py --check                the guard (also run by tools/deploy.py)
 
 The guard fails when an ingested build has no exact catalog and no approved mapping (and is not
 older than the first snapshot), when a snapshot names an art file that is missing or whose bytes no
 longer match its name, or when the build the current data came from (data_provenance.json) has no
 snapshot. Ingested builds come from the local run database (tools/run_db.py), or --build.
+
+The top-level game data files and art folders (card_data.json, card_final/, thumbs/, ...) are what
+run.py, build_site.py, the Lambda bundles and the run database read as "current". They always equal
+the newest NON-beta snapshot (tools/game_builds_policy.json lists the beta builds, ordering is by
+version). A refresh on a beta build writes its snapshot and then materialises the top level back from
+the newest stable one. Each snapshot therefore holds a "toplevel" section (the data files' exact text and
+the art path -> blob map). The guard (--check, tools/deploy.py) fails closed when the top level differs
+from that snapshot in any file (missing, different, extra), or when the newest stable snapshot cannot
+rebuild it. Taking a build off the beta list promotes it on the next --materialise, but only if its
+snapshot is complete; otherwise that fails loudly and nothing is touched.
 """
 from __future__ import annotations
 
@@ -55,6 +67,12 @@ ART_FOLDERS = ("card_final", "card_portraits", "relic_images", "potion_images", 
 # The catalog fields a snapshot holds (the rest of catalog.json is not game-version data).
 FIELDS = ("cardData", "relicData", "potionData", "enchantmentData", "cardVariants", "cardImages",
           "cardImageOverrides", "cardChar", "cardCoop", "cardFinal", "thumbRoots")
+# The top-level files every consumer reads as "the current game data" (run.py, build_site.py, the Lambda
+# bundles, the run database, the mod pack). A snapshot stores them byte for byte ("toplevel") so the
+# top level can always be rebuilt from it: --materialise. data_provenance.json is among them.
+TOP_DATA_FILES = ("card_data.json", "relic_data.json", "potion_data.json", "card_variants.json",
+                  "enchantments_data.json", "card_game_data.json", "data_provenance.json")
+TOP_ART_DIRS = (*ART_FOLDERS, "thumbs")
 _BUILD_RX = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
 
@@ -148,6 +166,20 @@ def snapshot_catalog(blobs: Blobs, root: Path = ROOT) -> dict:
     return out
 
 
+def snapshot_toplevel(blobs: Blobs, root: Path = ROOT) -> dict:
+    """What the top level held for this build: {"text": {data file: its exact text}, "art": {relative
+    path: /game_art/<hash> url}} for every TOP_DATA_FILES entry present and every file under TOP_ART_DIRS."""
+    text = {n: (root / n).read_bytes().decode("utf-8") for n in TOP_DATA_FILES if (root / n).is_file()}
+    art = {}
+    for folder in TOP_ART_DIRS:
+        base = root / folder
+        if base.is_dir():
+            for f in sorted(base.rglob("*")):
+                if f.is_file():
+                    art[f.relative_to(root).as_posix()] = blobs.url(f)
+    return {"text": text, "art": art}
+
+
 def snapshot_build(version: str, root: Path = ROOT, out: Path = ROOT, force: bool = False) -> Path:
     """Write game_builds/<version>.json (and its art blobs) from the data under `root`. A snapshot
     that exists with different content is left alone unless force: a patch that keeps its build
@@ -164,7 +196,8 @@ def snapshot_build(version: str, root: Path = ROOT, out: Path = ROOT, force: boo
     if prov.get("gameVersion") not in (None, version):
         raise SystemExit(f"The data under {root} was composed from {prov['gameVersion']}, not {version}; "
                          "refusing to file it under the wrong build.")
-    body = json.dumps({"build": version, "provenance": prov, "catalog": catalog},
+    body = json.dumps({"build": version, "provenance": prov, "catalog": catalog,
+                       "toplevel": snapshot_toplevel(blobs, root)},
                       sort_keys=True, separators=(",", ":"))
     path = out / BUILDS_DIR / f"{version}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +246,126 @@ def resolve(index: dict, build) -> tuple[str | None, bool]:
 
 
 # ---------------------------------------------------------------------------
+# The top level = the newest stable snapshot
+# ---------------------------------------------------------------------------
+class IncompleteSnapshot(SystemExit):
+    pass
+
+
+def newest_stable(root: Path = ROOT, policy: dict | None = None) -> str | None:
+    """The newest snapshotted build that is not on the beta list (version order, not file date)."""
+    policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
+    stable = [b for b in snapshots(root) if b not in policy["beta"]]
+    return stable[-1] if stable else None
+
+
+def _sha(data: bytes) -> str:
+    return _digest(data)
+
+
+def expected_manifest(build: str, root: Path = ROOT) -> tuple[dict, dict]:
+    """(manifest {relative path: hash}, source {relative path: ("text", str) | ("art", blob name)}) of
+    what the top level must hold for `build`. Raises IncompleteSnapshot when the snapshot cannot rebuild
+    it: no "toplevel" section, a required data file missing, a blob missing or altered, or a snapshot
+    that names another build."""
+    path = snapshots(root).get(build)
+    if path is None:
+        raise IncompleteSnapshot(f"{build} has no snapshot (game_builds/{build}.json).")
+    snap = json.loads(path.read_text(encoding="utf-8"))
+    top = snap.get("toplevel")
+    if not top:
+        raise IncompleteSnapshot(f"game_builds/{build}.json has no toplevel section (made before snapshots "
+                                 f"could rebuild the top level): re-snapshot it from {build}'s own data.")
+    missing = [n for n in ("card_data.json", "relic_data.json", "potion_data.json", "data_provenance.json")
+               if n not in top["text"]]
+    if missing:
+        raise IncompleteSnapshot(f"game_builds/{build}.json lacks {', '.join(missing)}.")
+    version = json.loads(top["text"]["data_provenance.json"]).get("gameVersion")
+    if version != build or snap.get("build") != build:
+        raise IncompleteSnapshot(f"game_builds/{build}.json holds data of {version}, not {build}.")
+    manifest, source = {}, {}
+    for name, text in top["text"].items():
+        manifest[name], source[name] = _sha(text.encode("utf-8")), ("text", text)
+    for rel, url in top["art"].items():
+        name = url[len(ART_URL_PREFIX):]
+        blob = root / ART_DIR / name
+        if not blob.is_file():
+            raise IncompleteSnapshot(f"{build}: art blob {url} (for {rel}) is missing from {ART_DIR}/.")
+        manifest[rel], source[rel] = Path(name).stem, ("art", name)
+    return manifest, source
+
+
+def disk_manifest(root: Path = ROOT) -> dict:
+    """{relative path: hash} of the top-level data files and everything under TOP_ART_DIRS."""
+    out = {n: _sha((root / n).read_bytes()) for n in TOP_DATA_FILES if (root / n).is_file()}
+    for folder in TOP_ART_DIRS:
+        base = root / folder
+        if base.is_dir():
+            for f in base.rglob("*"):
+                if f.is_file():
+                    out[f.relative_to(root).as_posix()] = _sha(f.read_bytes())
+    return out
+
+
+def manifest_problems(root: Path = ROOT, policy: dict | None = None) -> list[str]:
+    """Where the top level differs from what materialising the newest stable snapshot gives: missing,
+    different and extra files, one line each (capped). Fail-closed: no stable snapshot is a problem."""
+    build = newest_stable(root, policy)
+    if build is None:
+        return ["no stable (non-beta) game-data snapshot: the top-level game data has no source"]
+    try:
+        want, _ = expected_manifest(build, root)
+    except IncompleteSnapshot as e:
+        return [f"newest stable build {build}: {e}"]
+    have = disk_manifest(root)
+    diff = ([f"missing: {k}" for k in sorted(want.keys() - have.keys())]
+            + [f"different: {k}" for k in sorted(k for k in want.keys() & have.keys() if want[k] != have[k])]
+            + [f"not in {build}'s snapshot: {k}" for k in sorted(have.keys() - want.keys())])
+    if not diff:
+        return []
+    shown = diff[:8] + ([f"... and {len(diff) - 8} more"] if len(diff) > 8 else [])
+    return [f"the top-level game data is not {build} (the newest stable build): {len(diff)} file(s) differ; "
+            "run python tools/game_builds.py --materialise"] + ["  " + d for d in shown]
+
+
+def materialise(root: Path = ROOT, policy: dict | None = None, build: str | None = None) -> tuple[str, int, int]:
+    """Make the top level exactly the newest stable snapshot (or `build`, which must not be beta):
+    write what is missing or different, delete extra files under the art folders and the stale data
+    files, then re-record the art manifest. Returns (build, written, removed). An incomplete or missing
+    snapshot raises before anything is touched."""
+    policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
+    build = build or newest_stable(root, policy)
+    if build is None:
+        raise IncompleteSnapshot("no stable (non-beta) snapshot to materialise.")
+    if build in policy["beta"]:
+        raise IncompleteSnapshot(f"{build} is on the beta list; the top level is only ever a stable build.")
+    want, source = expected_manifest(build, root)
+    have = disk_manifest(root)
+    written = removed = 0
+    for rel, h in want.items():
+        if have.get(rel) == h:
+            continue
+        kind, val = source[rel]
+        dst = root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if kind == "text":
+            dst.write_bytes(val.encode("utf-8"))
+        else:
+            shutil.copyfile(root / ART_DIR / val, dst)
+        written += 1
+    for rel in sorted(have.keys() - want.keys()):
+        (root / rel).unlink()
+        removed += 1
+    left = manifest_problems(root, policy)
+    if left:
+        raise IncompleteSnapshot("materialise did not converge:\n  " + "\n  ".join(left))
+    if root == ROOT:
+        import art_manifest
+        art_manifest.update([d for d in TOP_ART_DIRS], root)
+    return build, written, removed
+
+
+# ---------------------------------------------------------------------------
 # Guard
 # ---------------------------------------------------------------------------
 def art_urls(node) -> set[str]:
@@ -246,7 +399,7 @@ def ingested_builds(run_db: Path | None = None) -> set[str] | None:
         con.close()
 
 
-def problems(ingested, root: Path = ROOT, policy: dict | None = None) -> list[str]:
+def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level: bool = True) -> list[str]:
     """Everything the guard fails on, one line each. `ingested`: builds of the runs the site holds
     (None = unknown, itself a problem)."""
     policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
@@ -293,6 +446,8 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None) -> list[st
                        f"{version}.json does not exist: python tools/game_builds.py --snapshot")
     else:
         out.append("data_provenance.json is missing: cannot tell which build the current data is")
+    if top_level:
+        out += manifest_problems(root, policy)
     return out
 
 
@@ -300,6 +455,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--snapshot", nargs="?", const="", metavar="VERSION")
     ap.add_argument("--force", action="store_true", help="with --snapshot: replace a different snapshot")
+    ap.add_argument("--from-root", metavar="DIR", help="with --snapshot: read the data and art from DIR "
+                    "(a checkout whose top level holds that build) instead of this one")
+    ap.add_argument("--materialise", action="store_true", help="rebuild the top-level game data from the "
+                    "newest stable (non-beta) snapshot")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--build", action="append", default=[], help="with --check: an ingested build to require "
                     "(instead of reading the run database)")
@@ -311,8 +470,12 @@ def main(argv=None) -> int:
             version = json.loads(pf.read_text(encoding="utf-8")).get("gameVersion") if pf.exists() else None
             if not version:
                 raise SystemExit("data_provenance.json names no gameVersion; pass the version.")
-        path = snapshot_build(version, force=args.force)
+        path = snapshot_build(version, root=Path(args.from_root) if args.from_root else ROOT, force=args.force)
         print(f"snapshot -> {path}")
+        return 0
+    if args.materialise:
+        build, written, removed = materialise()
+        print(f"top level = {build}: {written} file(s) written, {removed} removed")
         return 0
     if args.check:
         found = problems(set(args.build) if args.build else ingested_builds())
