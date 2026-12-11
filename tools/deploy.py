@@ -875,9 +875,7 @@ def check_top_level() -> None:
     game_builds = importlib.import_module("game_builds")
     found = game_builds.manifest_problems(Path(LOCAL), game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"))
     if found:
-        raise DeployError("the top-level game data is not the newest stable snapshot:
-  " + "
-  ".join(found))
+        raise DeployError("the top-level game data is not the newest stable snapshot:" + chr(10) + "  " + (chr(10) + "  ").join(found))
 
 
 def check_game_builds() -> None:
