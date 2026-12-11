@@ -140,7 +140,7 @@ slay-my-stats/
 │   └── requirements.txt     CDK, boto3
 ├── tools/
 │   ├── serve_site.py        local dev server emulating CloudFront + the Lambda
-│   ├── deploy.py            pre-push deploy (see "Deploying")
+│   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
@@ -172,7 +172,7 @@ slay-my-stats/
 │   ├── check_styles.py      fails on a font size off the type scale (run by the pre-commit hook)
 │   ├── power_curve/         offline deck-strength tools: the sim, the formula and its fit (see its README)
 │   └── requirements.txt     pipeline requirements
-├── githooks/pre-push        runs tools/deploy.py when main or gamma is pushed
+├── githooks/pre-push        validates a push of main or gamma (tools/deploy.py --pre-push); only ship.py gets past it
 ├── docs/                    architecture diagram source (draw.io)
 └── images/                  README screenshots and the architecture diagram
 ```
@@ -717,31 +717,34 @@ current HEAD. prod ships `origin/gamma` as a fast-forward of `origin/main` (it r
 commits gamma lacks, or when gamma hasn't passed that commit) and only runs with `--confirm-prod <sha7>`
 matching the planned commit, so a stale approval can't ship a different commit. It sets the deploy flags
 itself (`DEPLOY_YES`, `DEPLOY_NONINTERACTIVE=1`) and pushes `<sha>:refs/heads/<branch>` with
-`--force-with-lease` on the pinned tip. The full output goes to `local_data/deploy-logs/<stage>-<sha7>-<time>.log`
+`--force-with-lease` on the pinned tip. The pre-push hook only validates (nothing goes live); once
+`git ls-remote` shows the branch at that sha, ship.py runs `tools/deploy.py --shipped` on exactly that commit
+(under the deploy lock; if the branch moved on it prints `stale: ...` and writes nothing). The full output goes to `local_data/deploy-logs/<stage>-<sha7>-<time>.log`
 in the main checkout; every 30 s it prints which step it is in. A step over its budget (2x the p90 of its
 successful runs on that stage, at least 120 s, or 300 s with under three runs) prints STALLED and writes
 the one-line `local_data/deploy-logs/ALERT`; the deploy keeps going and ship.py stays attached. The exit
-code is the push's. If the deploy finished but git rejected the push (the remote moved), it prints what is
-deployed against what is on the branch, and how to recover.
+code is the push's, or the deploy's once the push landed. A push git rejects deploys nothing.
 
 Under `DEPLOY_NONINTERACTIVE=1` (ship.py sets it) or `CLAUDECODE=1` (Claude Code sets it in every command it runs, wherever the session started) every y/N in
 `tools/deploy.py` exits 2 at once and prints the command that answers it, instead of waiting on a console.
 A human pushing by hand is unchanged: the prompt still reads the console. Claude's
 `.claude/settings.json` also registers `tools/claude_push_guard.py`, which blocks `git push` to gamma or
-main and direct `tools/deploy.py` deploys unless they go through ship.py. It reads the repo from the command (`git -C`, a preceding `cd`) or the cwd, resolves a bare push through `@{push}` then `@{upstream}`, looks inside `pwsh -c`/`bash -c`/`cmd /c` strings, and only acts on slay-my-stats repos. For sessions started in the parent folder, run `python tools/ship.py --install-guard` once (an owner step): it copies the guard to `~/.claude/hooks/` (ship.py checks that copy on every run: a copy that differs from `tools/claude_push_guard.py` stops it with "run: python tools/ship.py --install-guard", and a missing copy prints a one-line warning) and merges its hook and env from `tools/claude_settings_parent.json` into that folder's `.claude/settings.json`. `ship.py <stage> --redeploy <sha>` deploys a commit already on the branch again without pushing; it is the recovery after a rejected push. A commit older than the branch tip prints ROLLBACK and needs `--rollback`. That hook is a guard against
+main and direct `tools/deploy.py` deploys unless they go through ship.py. It reads the repo from the command (`git -C`, a preceding `cd`) or the cwd, resolves a bare push through `@{push}` then `@{upstream}`, looks inside `pwsh -c`/`bash -c`/`cmd /c` strings, and only acts on slay-my-stats repos. For sessions started in the parent folder, run `python tools/ship.py --install-guard` once (an owner step): it copies the guard to `~/.claude/hooks/` (ship.py checks that copy on every run: a copy that differs from `tools/claude_push_guard.py` stops it with "run: python tools/ship.py --install-guard", and a missing copy prints a one-line warning) and merges its hook and env from `tools/claude_settings_parent.json` into that folder's `.claude/settings.json`. `ship.py <stage> --redeploy <sha>` deploys a commit already on the branch again without pushing. A commit older than the branch tip prints ROLLBACK and needs `--rollback`. That hook is a guard against
 mistakes, not a lock; the escape hatches (`DEPLOY_SKIP_GAMMA=1`, `SKIP_DEPLOY=1`) are for humans.
 
-The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` run `tools/deploy.py`, and
-every push of `gamma` run it for [gamma](#gamma):
+The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` or
+`gamma` run `tools/deploy.py --pre-push`, which validates it (and refuses a push ship.py didn't start); then
+ship.py runs the same tool on the accepted commit to deploy it ([gamma](#gamma) for `gamma`). The chart is the
+whole sequence: the validation steps up to "validated", then the live ones:
 
 ```mermaid
 flowchart TB
-    push["git push (main or gamma)"] --> hook["githooks/pre-push"]
+    push["tools/ship.py: git push (main or gamma)"] --> hook["githooks/pre-push<br/>(validation only)"]
     hook --> check{"fast-forward (main)?<br/>no other deploy holding the lock?"}
     check -- no --> abort["push aborted"]
     check -- yes --> export["export the pushed commit<br/>to local_data/deploy-build/"] --> diff["cdk diff"]
-    diff -- "changes" --> ask{"Deploy these<br/>infra changes? y/N"}
-    ask -- N --> abort2["push aborted"]
+    diff -- "changes" --> ask{"Deploy these<br/>infra changes? y/N<br/>(asked after the push landed)"}
+    ask -- N --> abort2["deploy declined"]
     ask -- y --> deploy["cdk deploy"] --> smoke
     diff -- "no differences" --> smoke
     smoke{"ingest function answers an<br/>empty POST below 500?"} -- no --> abort3["push aborted"]
@@ -750,13 +753,13 @@ flowchart TB
     upload --> inval["prod: CloudFront invalidation of the changed<br/>files that keep their name (/* past 10)"]
     inval --> visit{"tools/smoke_site.py: the site loads<br/>for a visitor, fast, with other hosts hanging?"}
     visit -- no --> abort4["deploy fails"]
-    visit -- yes --> done["push goes through"]
+    visit -- yes --> done["Deployed &lt;sha7&gt;."]
 ```
 
 Any change to `run.py` or the handler shows up in `cdk diff` as new code for the Lambdas, since they bundle
 both, along with `measured.py`, `tools/power_curve/derive_telemetry.py`, a card-cost table cut from your local
 `card_data.json`, and the known IDs cut from it and `relic_data.json` (so synth needs the game data; without it
-the energy chart's Card cost line is flat and no run is held). To skip deploying for one push, use `SKIP_DEPLOY=1 git push`.
+the energy chart's Card cost line is flat and no run is held). To push without validating or deploying, use `SKIP_DEPLOY=1 git push`.
 
 After the stack step, the deploy sends the ingest Function URL an empty POST. The function answers 404 (nothing
 is served at its root), and anything under 500 passes; a 5xx, or no answer, stops the deploy before the site goes up.
@@ -809,8 +812,7 @@ Set up once, outside CDK:
 
 `tools/deploy.py --stage gamma` deploys the same checkout to gamma.slay-my-stats.com: a second copy of the
 stack, with its own buckets and upload function, for checking a change against real CloudFront before
-production gets it. Pushing the `gamma` branch runs the same thing (`git push origin gamma`, or
-`git push --force origin HEAD:gamma` from whichever branch you want there); pushing `main` always deploys
+production gets it. `python tools/ship.py gamma` pushes the `gamma` branch (leased, so a rewrite of it is allowed) and deploys what git took; `ship.py prod` always deploys
 production. `DEPLOY_YES=1` in the environment answers gamma's "Deploy these infra changes?" up front;
 production only takes `DEPLOY_YES=prod` (anything else, `1` included, still asks, and the prompt reads the
 console, so a push with nobody at it stalls there). It needs its own
@@ -899,10 +901,10 @@ Run these in order, from the repo root. Each step says what you should see befor
    If the merge refuses, `main` has a commit gamma doesn't. Go back (`git checkout gamma`), run
    `git merge main`, redeploy gamma, look at it again, and start over from step 2.
 
-6. **Push `main`.** The hook deploys it:
+6. **Ship `main`.** The push is validated by the hook, then ship.py deploys it:
 
    ```sh
-   git push origin main
+   infra\.venv\Scripts\python.exe tools/ship.py prod --confirm-prod <sha7>
    ```
 
    - If the stack changed it prints the `cdk diff` and asks *Deploy these infra changes? y/N*. Read the diff,
@@ -940,13 +942,13 @@ From a change to gamma, with the commands to type. Production comes after, once 
 
    Start `serve_site.py` fresh each time; a long-running one can serve an older build.
 
-3. Commit, merge into `gamma` and push it. The push deploys gamma:
+3. Commit, merge into `gamma` and ship it. ship.py pushes, then deploys what git took:
 
    ```sh
    git commit -am "What changed and why"
    git checkout gamma
    git merge --no-ff my-change
-   git push origin gamma
+   infra\.venv\Scripts\python.exe tools/ship.py gamma
    ```
 
    The hook stops the push if there are uncommitted changes to tracked files, or if `gamma` isn't what is

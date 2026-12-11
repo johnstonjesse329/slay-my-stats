@@ -1,8 +1,19 @@
 """
 deploy.py — Push the committed site + infra to AWS.
 
-Runs automatically from githooks/pre-push whenever main or gamma is pushed
-(enable once per clone with `git config core.hooksPath githooks`), or by hand:
+The push only VALIDATES; tools/ship.py deploys what git accepted. githooks/pre-push runs
+`deploy.py --pre-push` whenever main or gamma is pushed (enable once per clone with
+`git config core.hooksPath githooks`). It does everything that writes nothing live (export, page check,
+ingest tests, feedback-table and gamma gates, `cdk diff`, art check, site build, browser checks), records
+`<stage> <sha>` in `slay-my-stats-validated` in the git directory, and exits 0 so git updates the ref. A
+plain `git push` to main or gamma, not started by ship.py (which sets SHIP_ORCHESTRATED=1), is refused
+with `use: python tools/ship.py gamma|prod`. Nothing live is written before git has taken the ref, so a
+rejected push (the remote moved, "cannot lock ref") can no longer leave a stage serving a commit that never
+landed. ship.py then runs `deploy.py --stage <stage> --ref <sha> --shipped`: it takes the deploy lock,
+re-reads the branch with `git ls-remote`, and if it no longer points at the sha prints
+`stale: <branch> is now <sha>; that push deploys it` and exits 0 without writing; otherwise it runs the
+live steps below from an export of that exact sha (skipping the browser checks the push already passed)
+and ends with `Deployed <sha7>.`. By hand, with no hook involved:
 
     infra\\.venv\\Scripts\\python.exe tools/deploy.py
 
@@ -106,8 +117,8 @@ warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
 the skipped ones. A problem writing it only warns; it never changes the deploy's result.
 
-Skip the whole thing for one push with `SKIP_DEPLOY=1 git push` or
-`git push --no-verify`.
+`SKIP_DEPLOY=1 git push` (or `git push --no-verify`) still pushes with no validation and no deploy
+(the hook only runs the secrets check): the way to land a branch without deploying it.
 """
 
 import contextlib
@@ -159,7 +170,7 @@ EDGE_ALARMS_STACK = "SlayMyStatsEdgeAlarmsStack"
 DATA_BUCKETS = {"prod": "slay-my-stats-data", "gamma": "slay-my-stats-gamma-data"}
 PROFILE_REBUILD_KEY = "analytics/deploy/profile-rebuild.json"
 ART_MANIFEST_KEY = "analytics/deploy/art-manifest.json"
-# Pushing one of these branches deploys its stage (see check_pre_push).
+# Pushing one of these branches validates its stage (see check_pre_push); tools/ship.py then deploys it.
 DEPLOY_BRANCHES = {"main": "prod", "gamma": "gamma"}
 # One deploy at a time, across every checkout and worktree: this file in the git directory they share.
 LOCK_NAME = "slay-my-stats-deploy.lock"
@@ -678,8 +689,9 @@ def _infra_rerun() -> str:
     return "tools/ship.py gamma"
 
 
-def deploy_infra() -> None:
-    """Deploy the stack if it differs."""
+def deploy_infra(apply: bool = True) -> None:
+    """Deploy the stack if it differs. With apply=False (the pre-push validation) only the diff runs:
+    it is printed, and the stack is left alone for tools/ship.py to deploy after git has taken the push."""
     env = _cdk_env()
     print("Infra: comparing the stack with AWS (cdk diff, usually a minute or two)...", flush=True)
     with TIMINGS.step("cdk diff") as st:
@@ -690,6 +702,10 @@ def deploy_infra() -> None:
     if "There were no differences" in output:
         print("Infra: no changes.")
         TIMINGS.skipped("cdk deploy", "no changes")
+        return
+    if not apply:
+        print("Infra: the stack differs; ship.py deploys it once the push has landed.")
+        TIMINGS.skipped("cdk deploy", "validation only")
         return
     # DEPLOY_YES answers the question up front, for a run with nobody at the terminal.
     # Any value does it for gamma; production wants the word "prod", so a stray
@@ -1040,6 +1056,35 @@ def require_gamma_ok(commit: str | None) -> None:
                           "For a hotfix, DEPLOY_SKIP_GAMMA=1.")
 
 
+def _validated_file() -> Path:
+    return _git_common() / "slay-my-stats-validated"
+
+
+def record_validated(stage: str, commit: str | None) -> None:
+    """Remember that the push validated `commit` for `stage` (one `<stage> <sha>` line per stage), which is what
+    lets the deploy after the push skip the browser checks. Validation writes nothing live."""
+    if not commit:
+        return
+    f = _validated_file()
+    lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    lines = [x for x in lines if x.split(" ")[0] != stage] + [f"{stage} {commit}"]
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def is_validated(stage: str, commit: str | None) -> bool:
+    f = _validated_file()
+    return bool(commit) and f.exists() and f"{stage} {commit}" in f.read_text(encoding="utf-8").splitlines()
+
+
+def remote_tip(branch: str) -> str:
+    """What origin's `branch` points at right now (git ls-remote), not the local remote-tracking ref."""
+    r = subprocess.run(["git", "ls-remote", "origin", f"refs/heads/{branch}"], cwd=_HERE, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode:
+        raise DeployError(f"could not read origin/{branch} (git ls-remote): {(r.stderr or r.stdout).strip()}")
+    return r.stdout.split("\t")[0].strip() if r.stdout.strip() else ""
+
+
 # The browser checks of a gamma deploy, which files each covers and how they run side by side are in
 # tools/ui_checks.py. POPUP_SIZES is the two desktop windows check_popups opens (the by-hand run covers more).
 POPUP_SIZES = ui_checks.POPUP_SIZES
@@ -1219,16 +1264,27 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         _tests_ok_file().write_text(commit, encoding="utf-8")
 
 
-def deploy_site(stage: str, commit: str | None = None) -> None:
-    import boto3
-
+def validate_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
+    """The site steps that write nothing live: the art check, the build into dist/ and the browser checks.
+    `validated` (the push already passed them for this commit and stage) skips the browser checks."""
     with TIMINGS.step("art check"):
         check_art()
     print("Site: building dist/...", flush=True)
     with TIMINGS.step("site build"):
         run([sys.executable, str(SRC / "build_site.py")])
     with TIMINGS.step("ui checks") as st:
-        check_ui(stage, commit, st)
+        if validated:
+            print("Check: the push already passed the UI checks for this commit, skipping them.")
+            st.skip("validated by the push")
+        else:
+            check_ui(stage, commit, st)
+
+
+def deploy_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
+    """Validate the site (validate_site), then upload art and dist/ and invalidate: the live writes."""
+    import boto3
+
+    validate_site(stage, commit, validated)
     s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:
@@ -1329,6 +1385,9 @@ def main() -> int:
             pushed = check_pre_push(sys.stdin.read().splitlines())
             if pushed is None:
                 return 0
+            if os.environ.get("SHIP_ORCHESTRATED") != "1":
+                print("use: python tools/ship.py gamma|prod", file=sys.stderr)
+                return 1
             stage, commit = pushed
             set_stage(stage)
         else:
@@ -1352,7 +1411,14 @@ def main() -> int:
             else:
                 commit = git("rev-parse", "HEAD")
         CURRENT_COMMIT = commit
-        with deploy_lock(f"{stage} deploy", commit):
+        shipped = "--shipped" in sys.argv
+        with deploy_lock(f"{stage} {'validate' if pre_push else 'deploy'}", commit):
+            if shipped:
+                branch = next(b for b, st in DEPLOY_BRANCHES.items() if st == stage)
+                tip = remote_tip(branch)
+                if tip != commit:
+                    print(f"stale: {branch} is now {tip or 'missing'}; that push deploys it")
+                    return 0
             timings_commit = commit or git("rev-parse", "HEAD")
             try:
                 if "--ref" in sys.argv or pre_push:
@@ -1365,26 +1431,36 @@ def main() -> int:
                 require_feedback_table(commit)
                 if stage == "prod":
                     require_gamma_ok(commit)
-                deploy_infra()
-                with TIMINGS.step("ingest smoke"):
-                    smoke_test_ingest(ingest_function_url())
-                deploy_site(stage, commit)
-                with TIMINGS.step("site smoke"):
-                    smoke_test_site()
-                rebuild_held_runs(stage)
-                if stage == "gamma":
-                    record_gamma_ok(commit)
+                if pre_push:
+                    # Validation only: nothing live is written, so git can still reject the push
+                    # without a stage ever serving a commit that did not land.
+                    deploy_infra(apply=False)
+                    validate_site(stage, commit)
+                    record_validated(stage, commit)
+                else:
+                    deploy_infra()
+                    with TIMINGS.step("ingest smoke"):
+                        smoke_test_ingest(ingest_function_url())
+                    deploy_site(stage, commit, validated=shipped and is_validated(stage, commit))
+                    with TIMINGS.step("site smoke"):
+                        smoke_test_site()
+                    rebuild_held_runs(stage)
+                    if stage == "gamma":
+                        record_gamma_ok(commit)
             finally:
                 # In finally, so a failed deploy still says where its time went.
-                report_timings(TIMINGS, stage, timings_commit, source, LOCAL / TIMINGS_FILE)
+                report_timings(TIMINGS, stage, timings_commit, "validation" if pre_push else source, LOCAL / TIMINGS_FILE)
                 if export:
                     finish_export(export)
                     SRC = _HERE
     except DeployError as e:
         print(f"Deploy failed: {e}", file=sys.stderr)
         if pre_push:
-            print("Push aborted. Skip deploying with SKIP_DEPLOY=1 git push.", file=sys.stderr)
+            print("Push aborted. Push without validating or deploying with SKIP_DEPLOY=1 git push.", file=sys.stderr)
         return 1
+    if pre_push:
+        print(f"Validated {commit[:7]} for {stage}; git may take the push. ship.py deploys it after.")
+        return 0
     print(f"Deployed{' ' + commit[:7] if commit else ''}.")
     return 0
 
