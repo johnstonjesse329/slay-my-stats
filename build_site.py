@@ -642,7 +642,7 @@ def build_catalog() -> dict:
     )
     event_catalog = run.resolve_image_paths(event_catalog, url_for=repo_url)
 
-    return {
+    catalog = {
         "charColorMap":       run.CHAR_COLORS,
         "encGroups":          run.ENCOUNTER_GROUPS,
         "cardImages":         run.build_card_images(url_for=repo_url),
@@ -700,6 +700,16 @@ def build_catalog() -> dict:
         "mapArt":            run.build_map_art(url_for=repo_url),
         "thumbRoots":         run.build_thumb_roots(url_for=repo_url),
     }
+    # The game data the aggregate pages draw comes from the newest non-beta snapshot (builds.json "latest"),
+    # not from the top-level files, which hold whatever build was refreshed last (a beta, at times).
+    # Same fields js/game-builds.js lays over a run's own build.
+    from tools import game_builds
+    snaps = game_builds.snapshots(_HERE)
+    latest = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"))["latest"]
+    if latest:
+        snap = json.loads(snaps[latest].read_text(encoding="utf-8"))["catalog"]
+        catalog.update({k: snap[k] for k in game_builds.FIELDS if k in snap})
+    return catalog
 
 
 # Files served under a name that carries a hash of their content, e.g.

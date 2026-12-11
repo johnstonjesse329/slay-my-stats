@@ -1489,6 +1489,46 @@ EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 OFFERS_VERSION = 1
 PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
+# picks[char]["cardsSince"][id]: the same slots as picks[char]["cards"][id], counting only the runs of a build at
+# or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds left out, for
+# the Cards page's "Only runs since each card's last change". Only cards with a recorded change have one; the rest
+# read "cards". It sits among the kinds, so ascension cohorts, acts and merges carry it. A recount is due when
+# SINCE_VERSION or card_versions.json changes (tools/deploy.py).
+SINCE_VERSION = 1
+CARD_VERSIONS_FILE = Path(__file__).with_name("card_versions.json")
+BUILDS_POLICY_FILE = Path(__file__).with_name("game_builds_policy.json")
+_BUILD_RX = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+_since_rules: list = []
+
+
+def _build_key(build):
+    """'v0.113.1' -> 113001 (tools/game_builds.build_key, which a test pins this to); None when it has none."""
+    m = _BUILD_RX.match(build or "") if isinstance(build, str) else None
+    return int(m[1]) * 1_000_000 + int(m[2]) * 1000 + int(m[3]) if m else None
+
+
+def counts_since(build, since, beta=()) -> bool:
+    """Whether a run of `build` counts toward a card last changed in `since`: it has a version, is not a beta
+    build and is not older than the change. The Cards page's own-runs rule (js/cards-page.js runCountsSince)
+    is the same; a test pins them together."""
+    key, floor = _build_key(build), _build_key(since)
+    return key is not None and build not in beta and floor is not None and key >= floor
+
+
+def since_rules():
+    """(card id -> build of its last change, beta builds), read once. Bundled next to this module, else the
+    repo's own copies (tools, tests); empty when neither exists, so nothing gets a since tally."""
+    if not _since_rules:
+        root = Path(__file__).resolve().parents[3]
+        out = []
+        for here, there in ((CARD_VERSIONS_FILE, root / "card_versions.json"),
+                            (BUILDS_POLICY_FILE, root / "tools" / "game_builds_policy.json")):
+            try:
+                out.append(json.loads((here if here.exists() else there).read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                out.append({})
+        _since_rules.append((out[0], frozenset(out[1].get("beta") or [])))
+    return _since_rules[0]
 
 
 def _empty_mode() -> dict:
@@ -1514,24 +1554,28 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
     for kind, field in PICK_KINDS:
         by_id = by_kind.setdefault(kind, {})
         partial = _partial_ancient_offers(r.get(field) or {}) if kind == "relics" else ()
+        versions, beta = since_rules() if kind == "cards" else ({}, ())
         for item_id, locs in (r.get(field) or {}).items():
+            since = by_kind.setdefault("cardsSince", {}) if (
+                item_id in versions and counts_since(r.get("build"), versions[item_id], beta)) else None
             for loc in locs:
                 if loc.get("type") == "ancient" and (loc.get("floor"), loc.get("enc")) in partial:
                     continue
-                q = by_id.setdefault(item_id, [0] * PICK_SLOTS)
-                if loc.get("granted"):
-                    # handed over, never offered: a pick, but no offer or skip
-                    q[6] += 1
-                else:
-                    q[4] += 1
-                if not loc.get("picked"):
-                    q[5] += won
-                    continue
-                q[0] += 1
-                q[1] += won
-                if loc.get("type") == "shop":
-                    q[2] += 1
-                    q[3] += won
+                for q in ([by_id.setdefault(item_id, [0] * PICK_SLOTS)]
+                          + ([since.setdefault(item_id, [0] * PICK_SLOTS)] if since is not None else [])):
+                    if loc.get("granted"):
+                        # handed over, never offered: a pick, but no offer or skip
+                        q[6] += 1
+                    else:
+                        q[4] += 1
+                    if not loc.get("picked"):
+                        q[5] += won
+                        continue
+                    q[0] += 1
+                    q[1] += won
+                    if loc.get("type") == "shop":
+                        q[2] += 1
+                        q[3] += won
     for event_id, opt, grants, *history in r.get("events") or []:
         ev = by_kind.setdefault("events", {}).setdefault(event_id, {"v": 0, "o": {}})
         ev["v"] += 1
@@ -1576,7 +1620,7 @@ def _act_offers(r: dict) -> dict:
                     act += 1
                 if act > LAST_ACT:
                     continue
-                view = out.setdefault(act, {"char": r.get("char")})
+                view = out.setdefault(act, {"char": r.get("char"), "build": r.get("build")})
                 view.setdefault(field, {}).setdefault(item_id, []).append(loc)
     return out
 
@@ -1595,7 +1639,7 @@ def empty_stats() -> dict:
     # eventsVersion likewise: events are only complete in a total counted from empty.
     return {"v": 1, "pickSlots": PICK_SLOTS, "ascPickVersion": ASC_PICK_VERSION,
             "actPickVersion": ACT_PICK_VERSION, "eventsVersion": EVENTS_VERSION,
-            "allRuns": 0, **{m: _empty_mode() for m in MODES}}
+            "sinceVersion": SINCE_VERSION, "allRuns": 0, **{m: _empty_mode() for m in MODES}}
 
 
 def _bump(pairs: dict, key, won: bool) -> None:
