@@ -396,6 +396,15 @@ class IdChanges(unittest.TestCase):
             found = gb.problems(set(), self.root, POLICY)
         self.assertTrue(any("CARD.B changed meaning" in p for p in found))
 
+    def test_uncovered_change_into_a_beta_build_only_warns(self):
+        beta = {"beta": ["v0.115.0"], "mappings": {}}
+        warned = []
+        with mock.patch.object(gb, "manifest_problems", return_value=[]):
+            found = gb.problems(set(), self.root, beta, warnings=warned)
+        self.assertFalse(any("changed meaning" in p for p in found))
+        self.assertTrue(any("CARD.B changed meaning" in w for w in warned))
+        self.assertTrue(any("RELIC.R changed meaning" in w for w in warned))
+
     def test_card_versions_entry_covers_it(self):
         (self.root / "card_versions.json").write_text(json.dumps({"CARD.B": "v0.115.0"}), encoding="utf-8")
         self.assertEqual(sorted(gb.uncovered_id_changes(self.root)), ["RELIC.R"])
