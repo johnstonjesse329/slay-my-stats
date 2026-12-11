@@ -1811,6 +1811,13 @@ _CARD_FINAL_DIR = _HERE / "card_final"
 
 
 _CARD_VARIANTS_FILE = _HERE / "card_variants.json"
+
+
+def _read_json_or(path, default):
+    """The JSON in `path`, or `default` when the file is absent."""
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+
+
 # What runs with an event log actually did, floor by floor (tools/power_curve/export_measured.py).
 _MEASURED_FILE = _HERE / "measured_runs.json"
 # What winning runs did on each encounter (tools/power_curve/fight_demand.py).
@@ -2374,6 +2381,12 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
       Include colorless cards
     </label>
   </div>
+  <div class="filter-group">
+    <label id="cards-since-change-label">
+      <input type="checkbox" id="cards-since-change" checked>
+      Only runs since each card's last change
+    </label>
+  </div>
   <div class="filter-group" id="cards-other-char-group" style="display:none">
     <label id="cards-include-other-chars-label">
       <input type="checkbox" id="cards-include-other-chars">
@@ -2780,6 +2793,7 @@ def build_html(runs: list[dict]) -> str:
         "cardChar":           card_char,
         "cardCoop":           build_card_coop(card_data),
         "cardVariants":       card_variants,
+        "cardLastChange":     _read_json_or(_HERE / "card_versions.json", {}),
     "enchantmentData":    enchantment_data,
     "eventCatalog":       resolve_image_paths(json.loads(_EVENT_CATALOG_FILE.read_text(encoding="utf-8"))) if _EVENT_CATALOG_FILE.exists() else {},
         "measuredRuns":       measured_runs,

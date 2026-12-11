@@ -652,6 +652,9 @@ def build_catalog() -> dict:
         # Multiplayer-only cards, bucketed apart on the Cards page (run.build_card_coop()).
         "cardCoop":           run.build_card_coop(card_data),
         "cardVariants":       card_variants,
+        # The build each card was last changed in (tools/build_card_versions.py): the Cards page counts
+        # a card's runs only since then.
+        "cardLastChange":     run._read_json_or(_HERE / "card_versions.json", {}),
         # What the runs that carry an event log actually did, floor by floor
         # (tools/power_curve/export_measured.py); null for runs with no telemetry.
         "measuredRuns":       (
