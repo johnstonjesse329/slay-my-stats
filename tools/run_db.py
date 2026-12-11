@@ -119,6 +119,18 @@ Tables (all keyed by run_id; idx is list order, 0-based):
   cards            card_data.json reference: name, pool (character / colour), type, rarity,
                    energy, costs_x, description, damage, block, hit_count, cards_drawn,
                    energy_gain, vars (JSON) and the upgraded energy / damage / block
+  card_defs / relic_defs / potion_defs
+                   one row per (build, id) from every game-build snapshot (game_builds/, via
+                   tools/game_data_resolver.py), with `version` = hash of the analysis payload (cost,
+                   type, rarity, pool, target, keywords, upgrade vars). `cards` above is the CURRENT
+                   top-level data only; never join a run's cards to it.
+  data_build       per run build: outcome exact / mapped / unknown_build, resolved_build, mapping
+  *_v views        card_choices_v, final_deck_v, deck_at_fight_v, cards_lost_v, relics_v, relic_choices_v:
+                   the table plus run_build, data_outcome (exact / mapped / unknown_build / missing_id)
+                   and card_version / relic_version. Unresolved observations stay as rows. Pool by
+                   (card, card_version), never by card alone: the same id can mean something else per build.
+  data_coverage    per build: observations, resolved, resolved_pct, unknown_build, missing_id;
+                   data_missing_ids lists the ids behind missing_id
   card_jobs        what each card does, read from the game's decompiled code (local_data/
                    sim_learn/card_jobs.json, written by card_jobs.py, not yet in this repo):
                    card, job, kind, target, evidence. job is the full tag ('damage',
@@ -1973,6 +1985,7 @@ def main(argv=None):
     ap.add_argument("--save-telemetry", metavar="FILE", help="write the tel_* tables of --db to FILE (the stable "
                     "telemetry source) and exit")
     ap.add_argument("--shop", default=str(DEFAULT_SHOP), help="shop_prices.json")
+    ap.add_argument("--game-root", dest="game_root", default=str(GAME_ROOT), help="folder holding game_builds/ and tools/game_builds_policy.json (the per-run game data)")
     ap.add_argument("--relics", default=str(DEFAULT_RELICS), help="relic_data.json (not read for prices any more: rarity comes from the build snapshots)")
     ap.add_argument("--potions", default=str(DEFAULT_POTIONS), help="potion_data.json (not read for prices any more: rarity comes from the build snapshots)")
     ap.add_argument("--full", action="store_true", help="drop the database and rebuild every file")
