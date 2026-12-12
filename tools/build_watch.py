@@ -27,8 +27,10 @@ credentials it says "prod scan failed", never zero.
 
 Alerts: one line per actionable item, once per build per change of action (state file), written to
 local_data/build_watch/alerts.log and printed. Exit 0 = nothing to do, 2 = action needed, 1 = a check failed.
-Each new alert, and each distinct failed check, also raises one Windows toast (PowerShell, built in; --no-toast
-turns it off, --test-toast shows a sample). A toast that fails is logged, never an exit code.
+Each run's new alerts, and each distinct failed check, also raise one Windows popup window (a message box
+through ctypes, shown by a detached process so the watch never waits; it stays until dismissed; --no-popup
+turns it off, --test-popup shows a sample; the old --no-toast/--test-toast still work). A popup that cannot be
+launched is logged to popup_errors.log, never an exit code.
 """
 from __future__ import annotations
 
@@ -40,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -470,51 +473,61 @@ def uncovered_held(state: dict, snaps: dict, policy: dict) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------
-# Desktop toast (Windows, built in: PowerShell + Windows.UI.Notifications; no packages)
+# Desktop popup (Windows message box through ctypes; no packages). It stays on screen until dismissed
+# and is shown by a detached process, so the watch never waits for it.
 # ---------------------------------------------------------------------------
-TOAST_TITLE = "Slay My Stats build watch"
-TOAST_APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
-TOAST_PS = r"""
-$ErrorActionPreference = 'Stop'
-[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
-[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
-$x = New-Object Windows.Data.Xml.Dom.XmlDocument
-$t = [System.Security.SecurityElement]::Escape($env:SMS_TOAST_TITLE)
-$b = [System.Security.SecurityElement]::Escape($env:SMS_TOAST_TEXT)
-$x.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:SMS_TOAST_APP).Show(
-    [Windows.UI.Notifications.ToastNotification]::new($x))
-"""
+POPUP_TITLE = "Slay My Stats build watch"
+MB_OK, MB_ICONWARNING, MB_ICONINFORMATION = 0x0, 0x30, 0x40
+MB_SYSTEMMODAL, MB_SETFOREGROUND, MB_TOPMOST = 0x1000, 0x10000, 0x40000
+POPUP_WIDTH = 90
+POPUP_CODE = ("import sys, ctypes; "
+              "ctypes.windll.user32.MessageBoxW(0, sys.argv[1], sys.argv[2], int(sys.argv[3]))")
 
 
-def show_toast(title: str, text: str, timeout: int = 30) -> None:
-    """Shows one Windows toast through a hidden PowerShell. Raises on failure (callers log it)."""
+def popup_icon(text: str) -> int:
+    """Information for a new build that is saved and whose mod checks out; warning for anything else."""
+    parts = [l for l in text.split("\n") if l.strip()]
+    if parts and all(l.startswith("NEW BUILD") and "mod OK" in l for l in parts):
+        return MB_ICONINFORMATION
+    return MB_ICONWARNING
+
+
+def wrap_popup(text: str) -> str:
+    return "\n\n".join(textwrap.fill(l, POPUP_WIDTH) for l in text.split("\n") if l.strip())
+
+
+def show_popup(title: str, text: str) -> None:
+    """Launches a detached process that shows one message box and returns at once. Raises if it cannot
+    be launched (callers log it)."""
     if os.name != "nt":
-        raise OSError("toasts need Windows")
-    env = {**os.environ, "SMS_TOAST_TITLE": title, "SMS_TOAST_TEXT": text[:250], "SMS_TOAST_APP": TOAST_APP_ID}
-    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-                        "-Command", TOAST_PS], env=env, capture_output=True, text=True, timeout=timeout,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if r.returncode != 0:
-        raise OSError((r.stderr or r.stdout or f"exit {r.returncode}").strip()[:200])
+        raise OSError("popups need Windows")
+    exe = Path(sys.executable)
+    exe = exe.with_name("pythonw.exe") if exe.with_name("pythonw.exe").exists() else exe
+    flags = MB_OK | popup_icon(text) | MB_TOPMOST | MB_SETFOREGROUND | MB_SYSTEMMODAL
+    subprocess.Popen([str(exe), "-I", "-c", POPUP_CODE, wrap_popup(text), title, str(flags)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True,
+                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 
 def notify_all(p: Paths, lines: list[str], notifier) -> None:
-    """One toast per line. A failure to show one is logged to toast_errors.log and never changes the exit code."""
-    for line in lines:
+    """One popup listing every line. A failure to launch it is logged to popup_errors.log and never
+    changes the exit code."""
+    if not lines:
+        return
+    try:
+        notifier(POPUP_TITLE, "\n".join(lines))
+    except Exception as e:  # noqa: BLE001 - a popup must never break the watch
         try:
-            notifier(TOAST_TITLE, line)
-        except Exception as e:  # noqa: BLE001 - a toast must never break the watch
-            try:
-                p.dir.mkdir(parents=True, exist_ok=True)
-                with open(p.dir / "toast_errors.log", "a", encoding="utf-8") as f:
-                    f.write(f"{now_iso()} {type(e).__name__}: {str(e)[:200]}\n")
-            except OSError:
-                pass
+            p.dir.mkdir(parents=True, exist_ok=True)
+            with open(p.dir / "popup_errors.log", "a", encoding="utf-8") as f:
+                f.write(f"{now_iso()} {type(e).__name__}: {str(e)[:200]}\n")
+        except OSError:
+            pass
 
 
 def failure_lines(state: dict, lines: list[str]) -> list[str]:
-    """The text of a failed check worth a toast: once per distinct failure (cleared when a check passes)."""
+    """The text of a failed check worth a popup: once per distinct failure (cleared when a check passes)."""
     text = " | ".join(l for l in lines if l)[:250]
     if not text or state["alerted"].get("check-failed") == text:
         return []
@@ -658,19 +671,21 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
                     "folder " + str(DEFAULT_DATA_ROOT) + ")")
     ap.add_argument("--state-dir", metavar="DIR", help="keep state, alerts and lock in DIR "
                     "(default: local_data/build_watch in this checkout)")
-    ap.add_argument("--no-toast", action="store_true", help="do not show desktop toasts")
-    ap.add_argument("--test-toast", action="store_true", help="show one sample toast and exit")
+    ap.add_argument("--no-popup", "--no-toast", dest="no_popup", action="store_true",
+                    help="do not show desktop popups")
+    ap.add_argument("--test-popup", "--test-toast", dest="test_popup", action="store_true",
+                    help="show one sample popup and exit")
     args = ap.parse_args(argv)
-    notifier = notifier or show_toast
-    if args.test_toast:
+    notifier = notifier or show_popup
+    if args.test_popup:
         try:
-            notifier(TOAST_TITLE, "Sample toast: the build watch can reach your desktop.")
+            notifier(POPUP_TITLE, "Sample popup: the build watch can reach your desktop.")
         except Exception as e:  # noqa: BLE001
-            print(f"toast failed: {e}")
+            print(f"popup failed: {e}")
             return FAILED
-        print("toast sent")
+        print("popup launched")
         return OK
-    if args.no_toast:
+    if args.no_popup:
         notifier = lambda title, text: None  # noqa: E731
     droot = Path(args.data_root or os.environ.get("SMS_DATA_ROOT") or data_root or DEFAULT_DATA_ROOT)
     p = Paths(root, droot, Path(args.archive_root) if args.archive_root else None,
@@ -724,13 +739,13 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
         if code != FAILED:
             state["last_ok"] = state["last_check"]
             clear_alert(state, "check-failed")
-        toasts = list(alerts)
+        popups = list(alerts)
         if code == FAILED and not alerts:
-            toasts = failure_lines(state, extra)
+            popups = failure_lines(state, extra)
         save_state(p, state)
         for l in extra + alerts:
             print(l)
-        notify_all(p, toasts, notifier)
+        notify_all(p, popups, notifier)
         return code
     finally:
         lock.release()
