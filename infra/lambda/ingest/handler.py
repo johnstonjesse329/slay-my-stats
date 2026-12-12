@@ -707,14 +707,15 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
     included, since a run the parser can't handle yet may be the parser's
     fault). A `rejected_why` list, when given, gets the unsafe_path of each
     parsed run check_safe refused (never a value). A run naming a character, card or relic the game data doesn't know
-    is held: left out, counted in `held` ({"runs": n, "ids": {id: runs}}), and
-    kept in raw/ for a rebuild once the game data has it. `keep_telemetry` False
+    is held (also a build between two game-data snapshots with no mapping): left out, counted in
+    `held` ({"runs": n, "ids": {id: runs}, "ts": {start times}}; it adds up across calls and counts
+    a start time once), and kept in raw/ for a rebuild once the game data has it. `keep_telemetry` False
     (a rebuild, which never writes telemetry) still reads each run's cleaned log
     for its measured rows and records, but doesn't store it. A run the parser refuses
     on purpose (no integer `ascension`) is rejected and logged by start time and
     reason; a `guarded` set, when given, gets its start time so a rebuild can keep the
     run's existing record."""
-    good, rejected, run_shaped, held_n, skipped_early = 0, 0, 0, 0, 0
+    good, rejected, run_shaped, skipped_early = 0, 0, 0, 0
     for line_number, line in enumerate(iter_upload_lines(body), start=1):
         if line_number > MAX_RUNS_PER_UPLOAD:
             raise IngestError(413, "too_many_runs", f"At most {MAX_RUNS_PER_UPLOAD} runs per upload.")
@@ -757,15 +758,19 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             continue
         unknown = unknown_ids(data) if ok else set()
         if unknown:
-            held_n += 1
             if held is not None:
-                held["runs"] = held_n
-                ids = held.setdefault("ids", {})
-                for i in unknown:
-                    # Echoed into the result, the log and the digest email: check_safe has
-                    # already held every string to SAFE_STRING_RE; this caps how many.
-                    if i in ids or len(ids) < MAX_HELD_IDS:
-                        ids[i] = ids.get(i, 0) + 1
+                # The tally adds up across calls (a rebuild passes the same dict for every
+                # upload) and counts a run once, by its start time, however many copies there are.
+                seen_ts = held.setdefault("ts", set())
+                if ts not in seen_ts:
+                    seen_ts.add(ts)
+                    held["runs"] = len(seen_ts)
+                    ids = held.setdefault("ids", {})
+                    for i in unknown:
+                        # Echoed into the result, the log and the digest email: check_safe has
+                        # already held every string to SAFE_STRING_RE; this caps how many.
+                        if i in ids or len(ids) < MAX_HELD_IDS:
+                            ids[i] = ids.get(i, 0) + 1
             continue
         if ok:
             cleaned = clean_telemetry(telemetry)
@@ -2362,13 +2367,14 @@ def _replay_raw(store, steam_id: str, now: float, dry_run: bool, lookup_name, st
     they sent was held (or unreadable). Each upload goes through again as if
     just sent, which makes the profile and counts the runs in the site stats."""
     added, held, unreadable, slug = 0, 0, 0, None
+    dry_held = {}
     for key, body in _raw_uploads(store, steam_id):
         try:
             if dry_run:
                 with Spool() as spool:
-                    h = {}
-                    spool_upload(body, steam_id, spool, h, keep_telemetry=False)
-                    added, held = added + len(spool.ts), held + h.get("runs", 0)
+                    spool_upload(body, steam_id, spool, dry_held, keep_telemetry=False)
+                    added = added + len(spool.ts)
+                    held = dry_held.get("runs", 0)
                 continue
             res = _merge_upload(store, steam_id, body, now, lookup_name or lookup_steam_name)
         except IngestError as exc:
@@ -2411,14 +2417,23 @@ class _Clock:
 
 
 def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: bool = False,
-                    lookup_name=None, *, strict: bool = False, timings: dict | None = None) -> dict:
+                    lookup_name=None, *, strict: bool = False, timings: dict | None = None,
+                    allow_drop: set | None = None) -> dict:
     """
     Re-parse every raw upload a player has made with the current parser and
     rewrite their profile from it; runs with no raw copy stay as they are.
     Like an upload, it goes a month at a time. Site stats aren't touched:
     run tools/rebuild_stats.py afterwards. Runs still naming content the game
-    data lacks stay held (counted in "held"). Someone with raw uploads and no
-    profile, because every run was held, gets one made, as an upload would.
+    data lacks (or from a build with no game data) stay held (counted in "held",
+    their IDs in "heldIds"); one that is already published keeps its published
+    record, as a run the parser refuses does ("heldKept" of the "held").
+    Someone with raw uploads and no profile, because every run was held, gets
+    one made, as an upload would.
+    Nothing is written when a published run would be removed (other than one ending
+    before floor 3, which a rebuild always omits): a real rebuild raises IngestError
+    "would_drop" naming each start time and why, and a dry run lists them as
+    "proposedDrops". `allow_drop`, a set of those start times, lets exactly those go;
+    any other proposed removal still refuses.
     Pass a dict as `timings` to have it filled with the seconds each step took:
     read_summary, read_raw (store reads of the raw uploads), parse, read_months,
     write_months, coop and put_summary (the summary and the player list).
@@ -2437,20 +2452,26 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
                     spool_upload(body, steam_id, spool, held, keep_telemetry=False, guarded=guarded)
             except IngestError:
                 unreadable += 1
+        # A held copy never overwrites a valid parse of the same run from another upload.
+        held_ts = held.get("ts", set()) - spool.ts
         no_raw = _no_raw(doc) - spool.ts
-        # A raw copy the parser refuses (no integer ascension) leaves the run's published
-        # record as it is (spool_upload logged it); the profile still counts the run as raw-backed.
-        keep = no_raw | (guarded - spool.ts)
+        # A raw copy the parser refuses (no integer ascension) or holds (unknown content or
+        # build) leaves the run's published record as it is (spool_upload logged it); the
+        # profile still counts the run as raw-backed.
+        keep = no_raw | ((guarded | held_ts) - spool.ts)
         fresh_months = set(spool.months())
 
         def every_month():
+            fresh = set(fresh_months)
             for m, old in _timed(stored_months(store, slug, doc), timings, "read_months"):
-                fresh_months.discard(m)
+                fresh.discard(m)
                 yield m, old
-            for m in sorted(fresh_months):
+            for m in sorted(fresh):
                 yield m, []
 
+        # First pass, nothing written: the final run set of every month, and what would go.
         months, dropped, early_coop, tally = {}, 0, [], {}
+        published, proposed = set(), {}
         for m, old in every_month():
             early = [r for r in old if _ends_before_floor_three(r)]
             no_raw.difference_update(r["ts"] for r in early)
@@ -2458,22 +2479,40 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
             runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
             retained = {r["ts"] for r in runs}
             early_coop.extend(_coop_runs(r for r in early if r["ts"] not in retained))
-            dropped += len({r["ts"] for r in old} - {r["ts"] for r in runs})
+            gone = {r["ts"] for r in old} - retained
+            dropped += len(gone)
+            published.update(r["ts"] for r in old)
+            for r in old:
+                if r["ts"] in gone and not _ends_before_floor_three(r):
+                    proposed[r["ts"]] = "its raw copy no longer gives the run (unreadable, refused or missing)"
             if runs:
                 months[m] = [r["ts"] for r in runs]
                 tally[m] = month_tally(runs)
-            if dry_run:
-                continue
+        summary = {"slug": slug, "runs": sum(len(ts) for ts in months.values()),
+                   "fromRaw": len(spool.ts), "noRaw": len(no_raw), "dropped": dropped,
+                   "unreadableUploads": unreadable, "held": len(held_ts),
+                   "heldKept": len(held_ts & published), "proposedDrops": sorted(proposed)}
+        if held:
+            summary["heldIds"] = sorted(held.get("ids", {}), key=lambda i: (-held["ids"][i], i))[:20]
+            print(json.dumps({"held": summary["held"], "heldKept": summary["heldKept"], "steamId": steam_id,
+                              "ts": sorted(held.get("ts", ())), "ids": summary["heldIds"]}))
+        if dry_run:
+            return summary
+        refused = {ts: why for ts, why in proposed.items() if ts not in (allow_drop or ())}
+        if refused:
+            raise IngestError(409, "would_drop",
+                              f"Rebuild of {slug} refused, nothing written: it would remove "
+                              f"{len(refused)} published run(s), start times "
+                              + "; ".join(f"{ts} ({why})" for ts, why in sorted(refused.items()))
+                              + ". Pass exactly those start times as allow_drop to let them go.")
+        # Second pass: write. no_raw and keep already have the early runs taken out.
+        for m, old in every_month():
+            runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
             with _Clock(timings, "write_months"):
                 if runs:
                     _put_over(store, month_key(slug, m), _pack({"v": 2, "runs": runs}))
                 else:
                     store.delete(month_key(slug, m))
-        summary = {"slug": slug, "runs": sum(len(ts) for ts in months.values()),
-                   "fromRaw": len(spool.ts), "noRaw": len(no_raw), "dropped": dropped,
-                   "unreadableUploads": unreadable, "held": held.get("runs", 0)}
-        if dry_run:
-            return summary
         with _Clock(timings, "coop"):
             coop, coop_drop = spool.coop()
             _update_coop(store, slug, coop, [*coop_drop, *early_coop])
@@ -3054,7 +3093,8 @@ def rebuild_worker_handler(event, context):
         if event.get("links"):
             out = refresh_profile_links(_get_store(), steam_id, timings=timings)
         else:
-            out = rebuild_profile(_get_store(), steam_id, dry_run=bool(event.get("dryRun")), timings=timings)
+            out = rebuild_profile(_get_store(), steam_id, dry_run=bool(event.get("dryRun")), timings=timings,
+                                  allow_drop={int(t) for t in event.get("allowDrop") or []})
     except IngestError as e:
         return {"steamId": steam_id, "error": e.code, "message": e.message}
     timings["total"] = time.perf_counter() - started
@@ -3107,11 +3147,14 @@ def _worker_client(parallel: int):
                                                 retries={"mode": "standard", "max_attempts": 8}))
 
 
-def _invoke_worker(steam_id: str, dry_run: bool, client=None, links: bool = False) -> dict:
+def _invoke_worker(steam_id: str, dry_run: bool, client=None, links: bool = False,
+                   allow_drop: list | None = None) -> dict:
     """Run the worker function for one player (a full rebuild, or with `links` only
     the refresh of their multiplayer links) and return its result."""
     client = client or _worker_client(1)
     event = {"steamId": steam_id, "dryRun": dry_run}
+    if allow_drop:
+        event["allowDrop"] = sorted(allow_drop)
     if links:
         event["links"] = True
     resp = client.invoke(FunctionName=os.environ["REBUILD_WORKER_FUNCTION"], InvocationType="RequestResponse",
@@ -3131,7 +3174,8 @@ def _rebuild_targets(store, event: dict) -> list[str]:
     return sorted(ids | raw)
 
 
-def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool = False) -> dict:
+def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool = False,
+                  allow_drop: list | None = None) -> dict:
     """Every target through the worker, `parallel` at a time; a `busy` result (an upload
     landed mid-rebuild) is tried once more when the rest are done. With `links` it is
     the links-only pass (the worker refreshes multiplayer links, parses nothing)."""
@@ -3140,7 +3184,7 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool 
 
     def one(sid):
         try:
-            return _invoke_worker(sid, dry_run, client, links=links)
+            return _invoke_worker(sid, dry_run, client, links=links, allow_drop=allow_drop)
         except Exception as e:  # a throttle that outlasted the retries, a timeout
             return {"steamId": sid, "error": "invoke_failed", "message": str(e)[:300]}
 
@@ -3148,7 +3192,7 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool 
         results = dict(zip(targets, pool.map(one, targets)))
         busy = [s for s, r in results.items() if r.get("error") == "busy"]
         results.update(zip(busy, pool.map(one, busy)))
-    out = {"rebuilt": 0, "failed": [], "held": 0, "dropped": 0, "links": links}
+    out = {"rebuilt": 0, "failed": [], "held": 0, "heldKept": 0, "dropped": 0, "links": links}
     timed = []
     for sid, r in results.items():
         print(json.dumps({"steamId": sid, **{k: v for k, v in r.items() if k != "steamId"}}))
@@ -3158,6 +3202,9 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool 
             continue
         out["rebuilt"] += 1
         out["held"] += r.get("held", 0)
+        out["heldKept"] += r.get("heldKept", 0)
+        if r.get("proposedDrops"):
+            out.setdefault("proposedDrops", {})[r.get("slug") or sid] = r["proposedDrops"]
         out["dropped"] += r.get("dropped", 0)
         if r.get("timings"):
             timed.append({"steamId": sid, "seconds": r["timings"].get("total", 0), "timings": r["timings"]})
@@ -3176,7 +3223,9 @@ def rebuild_handler(event, context):
     after (per player in the workers, merged here); "statsOnly" skips the passes; "dryRun" writes nothing (and recounts
     nothing; it runs the full pass only, since the links pass has nothing new to read
     when pass 1 wrote nothing). Workers are invoked synchronously, at most
-    REBUILD_PARALLEL (60) at once."""
+    REBUILD_PARALLEL (60) at once. "allowDrop" (a list of run start times) lets a rebuild remove
+    exactly those published runs; any other removal makes that player's rebuild fail
+    ("would_drop") with nothing written (see rebuild_profile)."""
     started = time.time()
     if known_ids() is None:
         raise RuntimeError("No game data in this bundle (known_ids.json): modded runs would be rebuilt into the profiles.")
@@ -3191,7 +3240,8 @@ def rebuild_handler(event, context):
         for n in range(int(event.get("passes", 2))):
             if n and dry_run:
                 break
-            summary["passes"].append(_rebuild_pass(targets, dry_run, parallel, links=bool(n)))
+            summary["passes"].append(_rebuild_pass(targets, dry_run, parallel, links=bool(n),
+                                                   allow_drop=event.get("allowDrop")))
     if event.get("stats", True) and not dry_run:
         client = _worker_client(parallel)
         summary["stats"] = recount_stats(store, parallel, read=lambda slug: _stats_from_worker(store, slug, client))
