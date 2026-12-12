@@ -67,11 +67,10 @@ def card_versions(news, card_names, beta=()):
     return {card: build for card, (key, build) in sorted(last.items())}
 
 
-def diff_changes(root, builds, baseline=()):
+def diff_changes(root, builds, baseline=(), *, policy):
     """[(id, build, window_lo)] for every ID whose meaning or analysis payload differs from the last snapshot
     (of `baseline` then `builds`, in version order) that held it. `window_lo` is that earlier build."""
     import game_data_resolver as gdr
-    policy = gb.load_policy(Path(root) / "tools" / "game_builds_policy.json")
     res = gdr.Resolver(Path(root), policy)
     last, out = {}, []
     for build in [*baseline, *builds]:
@@ -87,11 +86,10 @@ def diff_changes(root, builds, baseline=()):
     return out
 
 
-def compute(root, news=None, card_names=None, policy=None):
+def compute(root, news=None, card_names=None, *, policy):
     """{"stable": {id: [{"build", "source"}]}, "beta": {...}} from the snapshots under `root` and, when
     given, patch-note items `news`."""
     root = Path(root)
-    policy = policy or gb.load_policy(root / "tools" / "game_builds_policy.json")
     beta = set(policy["beta"])
     snaps = sorted(gb.snapshots(root), key=lambda b: gb.build_key(b) or 0)
     stable_snaps = [b for b in snaps if b not in beta]
@@ -104,7 +102,7 @@ def compute(root, news=None, card_names=None, policy=None):
             rows.append({"build": build, "source": source})
 
     used = set()
-    for i, build, lo in diff_changes(root, stable_snaps):
+    for i, build, lo in diff_changes(root, stable_snaps, policy=policy):
         pinned = sorted({(k, b) for b, k, c in notes
                          if c == i and b not in beta and (gb.build_key(lo) or 0) < k < (gb.build_key(build) or 0)})
         if pinned:
@@ -118,7 +116,7 @@ def compute(root, news=None, card_names=None, policy=None):
     for b in snaps:
         if b in beta:
             earlier = [s for s in stable_snaps if (gb.build_key(s) or 0) < (gb.build_key(b) or 0)]
-            for i, build, _lo in diff_changes(root, [b], baseline=earlier):
+            for i, build, _lo in diff_changes(root, [b], baseline=earlier, policy=policy):
                 add("beta", i, build, "diff")
     for b, k, c in notes:
         if b in beta:
@@ -135,7 +133,7 @@ def flat(changes):
             for i, rows in sorted(changes["stable"].items())}
 
 
-def load_news(path=DEFAULT_NOTES):
+def load_news(path):
     """Steam news items from the tracked notes file (or a raw steam_news.json), None when absent."""
     p = Path(path)
     if not p.is_file():
@@ -165,10 +163,10 @@ def refresh_notes(src=LOCAL_NEWS, dest=DEFAULT_NOTES):
     return len(items)
 
 
-def card_names(root):
+def card_names(root, policy):
     """{card id: name} from the newest stable game_builds snapshot (tracked), not the ignored card_data.json."""
     root = Path(root)
-    beta = set(gb.load_policy(root / "tools" / "game_builds_policy.json")["beta"])
+    beta = set(policy["beta"])
     stable = sorted((b for b in gb.snapshots(root) if b not in beta), key=lambda b: gb.build_key(b) or 0)
     if not stable:
         return {}
@@ -176,13 +174,15 @@ def card_names(root):
     return {cid: c.get("name") or c.get("title") for cid, c in cards.items()}
 
 
-def stale_problems(root, news=None, policy=None):
+def stale_problems(root, news=None, *, tracked, policy):
     """Guard lines: card_versions.json / card_versions_changes.json differ from what compute() writes now.
     Without `news` only the snapshot-diff part is compared (every diff-derived change must be recorded and
-    reach the flat file); with it the files must match exactly."""
-    root = Path(root)
-    want = compute(root, news, card_names(root), policy)
-    fp, cp = root / "card_versions.json", root / CHANGES_FILE
+    reach the flat file); with it the files must match exactly.
+    `root` holds the ignored snapshots; `tracked` the tracked card_versions*.json (and policy is the
+    caller's parsed tools/game_builds_policy.json): two roots, never one for both."""
+    root, tracked = Path(root), Path(tracked)
+    want = compute(root, news, card_names(root, policy), policy=policy)
+    fp, cp = tracked / "card_versions.json", tracked / CHANGES_FILE
     have_flat = json.loads(fp.read_text(encoding="utf-8")) if fp.is_file() else {}
     have = json.loads(cp.read_text(encoding="utf-8")) if cp.is_file() else {"stable": {}, "beta": {}}
     out = []
@@ -191,16 +191,15 @@ def stale_problems(root, news=None, policy=None):
             out.append("card_versions.json / card_versions_changes.json are stale: run python "
                        "tools/build_card_versions.py")
         return out
-    policy = policy or gb.load_policy(root / "tools" / "game_builds_policy.json")
     beta = set(policy["beta"])
     snaps = sorted(gb.snapshots(root), key=lambda x: gb.build_key(x) or 0)
     stable = [x for x in snaps if x not in beta]
     key = lambda x: gb.build_key(x) or 0   # noqa: E731
-    wanted = [("stable", i, build, lo) for i, build, lo in diff_changes(root, stable)]
+    wanted = [("stable", i, build, lo) for i, build, lo in diff_changes(root, stable, policy=policy)]
     for x in snaps:
         if x in beta:
             earlier = [s for s in stable if key(s) < key(x)]
-            wanted += [("beta", i, build, lo) for i, build, lo in diff_changes(root, [x], baseline=earlier)]
+            wanted += [("beta", i, build, lo) for i, build, lo in diff_changes(root, [x], baseline=earlier, policy=policy)]
     for section, i, build, lo in wanted:
         # a diff change is recorded at its snapshot, or at a notes-pinned build inside its window
         rows = [r for r in have.get(section, {}).get(i, []) if key(lo) < key(r["build"]) <= key(build)]
@@ -225,8 +224,9 @@ def main():
     news = load_news(args.notes)
     if news is None:
         raise SystemExit(f"no patch notes at {args.notes} (python tools/build_card_versions.py --refresh-notes)")
-    names = card_names(ROOT)
-    changes = compute(ROOT, news, names)
+    policy = gb.load_policy(ROOT / "tools" / "game_builds_policy.json")
+    names = card_names(ROOT, policy)
+    changes = compute(ROOT, news, names, policy=policy)
     out = flat(changes)
     Path(args.out).write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     Path(args.out).with_name(CHANGES_FILE).write_text(json.dumps(changes, indent=1, sort_keys=True) + "\n",

@@ -79,6 +79,13 @@ ART_DIR = "game_art"
 BUILDS_DIR = "game_builds"
 POLICY = ROOT / "tools" / "game_builds_policy.json"
 ART_URL_PREFIX = f"/{ART_DIR}/"
+# Which root each input lives in (tools/test_game_builds.py checks this against `git check-ignore`).
+# A deploy reads TRACKED files from the export of the commit and IGNORED data from the main checkout;
+# every check takes both roots explicitly and never falls back to ROOT for a tracked file.
+TRACKED_INPUTS = ("card_versions.json", "card_versions_changes.json", "tools/game_builds_policy.json",
+                  "tools/patch_notes_card_changes.json", "tools/art_manifest.json")
+IGNORED_INPUTS = (BUILDS_DIR, ART_DIR, "card_data.json", "relic_data.json", "potion_data.json",
+                  "card_variants.json", "data_provenance.json", "local_data/run_db/runs.duckdb")
 # The art folders a snapshot covers (the ones that change with the game and name the build's cards,
 # relics, potions and enchantments). Icons, node art and encounter art are not versioned.
 ART_FOLDERS = ("card_final", "card_portraits", "relic_images", "potion_images", "enchantment_images")
@@ -450,12 +457,12 @@ def id_changes(root: Path = ROOT, only: set | None = None) -> dict:
             for i, rs in ranges.items() if len(rs) > 1}
 
 
-def _covered(i: str, prev: str, new: str, root: Path, notes: list | None, titles: dict) -> bool:
+def _covered(i: str, prev: str, new: str, tracked: Path, notes: list | None, titles: dict) -> bool:
     """True when the patch-change data names this ID between snapshots `prev` and `new`: card_versions.json
     (the build each card was last reworked, any build after `prev` counts) or a run_db `changes` row
     (`notes`: [(build_key, card id or None, lower-case name)])."""
     lo, hi = build_key(prev) or 0, build_key(new) or 0
-    vf = root / "card_versions.json"
+    vf = tracked / "card_versions.json"   # tracked: read from the commit, never from the data root
     if vf.is_file():
         v = build_key(json.loads(vf.read_text(encoding="utf-8")).get(i))
         if v is not None and v > lo:
@@ -466,7 +473,7 @@ def _covered(i: str, prev: str, new: str, root: Path, notes: list | None, titles
     return False
 
 
-def uncovered_id_changes(root: Path = ROOT, notes: list | None = None) -> dict:
+def uncovered_id_changes(root: Path, *, tracked: Path, notes: list | None = None) -> dict:
     """{id: [(prev build, new build, changed fields)]} for meaning changes the patch-change data does not
     cover (the same ID, different meaning, nobody wrote it down: a card whose old runs would silently
     read as the new card)."""
@@ -482,7 +489,7 @@ def uncovered_id_changes(root: Path = ROOT, notes: list | None = None) -> dict:
         for a, b in zip(rs, rs[1:]):
             if not b["changed"]:
                 continue
-            if not _covered(i, a["to"], b["from"], root, notes, titles):
+            if not _covered(i, a["to"], b["from"], tracked, notes, titles):
                 out.setdefault(i, []).append((a["to"], b["from"], b["changed"]))
     return out
 
@@ -526,9 +533,9 @@ class IncompleteSnapshot(SystemExit):
     pass
 
 
-def newest_stable(root: Path = ROOT, policy: dict | None = None) -> str | None:
-    """The newest snapshotted build that is not on the beta list (version order, not file date)."""
-    policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
+def newest_stable(root: Path, policy: dict) -> str | None:
+    """The newest snapshotted build that is not on the beta list (version order, not file date).
+    `policy` is loaded by the caller from the tracked tools/game_builds_policy.json."""
     stable = [b for b in art_snapshots(root) if b not in policy["beta"]]
     return stable[-1] if stable else None
 
@@ -583,7 +590,7 @@ def disk_manifest(root: Path = ROOT) -> dict:
     return out
 
 
-def manifest_problems(root: Path = ROOT, policy: dict | None = None) -> list[str]:
+def manifest_problems(root: Path, policy: dict) -> list[str]:
     """Where the top level differs from what materialising the newest stable snapshot gives: missing,
     different and extra files, one line each (capped). Fail-closed: no stable snapshot is a problem."""
     build = newest_stable(root, policy)
@@ -604,12 +611,11 @@ def manifest_problems(root: Path = ROOT, policy: dict | None = None) -> list[str
             "run python tools/game_builds.py --materialise"] + ["  " + d for d in shown]
 
 
-def materialise(root: Path = ROOT, policy: dict | None = None, build: str | None = None) -> tuple[str, int, int]:
+def materialise(root: Path, policy: dict, build: str | None = None) -> tuple[str, int, int]:
     """Make the top level exactly the newest stable snapshot (or `build`, which must not be beta):
     write what is missing or different, delete extra files under the art folders and the stale data
     files, then re-record the art manifest. Returns (build, written, removed). An incomplete or missing
     snapshot raises before anything is touched."""
-    policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
     build = build or newest_stable(root, policy)
     if build is None:
         raise IncompleteSnapshot("no stable (non-beta) snapshot to materialise.")
@@ -675,15 +681,18 @@ def ingested_builds(run_db: Path | None = None) -> dict[str, int] | None:
         con.close()
 
 
-def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level: bool = True,
+def problems(ingested, root: Path, policy: dict, *, tracked: Path, top_level: bool = True,
              notes: list | None = None, warnings: list | None = None, news: list | None = None) -> list[str]:
     """Everything the guard fails on, one line each. `ingested`: builds of the runs the site holds
     (None = unknown, itself a problem). An uncovered ID meaning change fails only when the newer build is
     stable; when it is a beta build the line goes to `warnings` instead (the patch notes may not exist yet).
     card_versions.json is built from these snapshots (tools/build_card_versions.py), so a meaning change
     is covered by construction; the guard instead fails when that file is stale (`news`: the Steam news
-    items, to compare the notes half too)."""
-    policy = policy or load_policy(root / "tools" / "game_builds_policy.json")
+    items, to compare the notes half too).
+    Two roots, never mixed: `root` holds the IGNORED data (game_builds/, game_art/, the top-level data
+    files, data_provenance.json); `tracked` holds the TRACKED files (card_versions.json,
+    card_versions_changes.json), which a deploy reads from the export of the commit, not from `root`.
+    `policy` is loaded by the caller from the tracked tools/game_builds_policy.json."""
     snaps = snapshots(root)
     index = make_index(snaps, policy, data_only=data_only_info(root))
     out = []
@@ -733,7 +742,7 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
         out.append("data_provenance.json is missing: cannot tell which build the current data is")
     if top_level:
         out += manifest_problems(root, policy)
-    for i, rows in sorted(uncovered_id_changes(root, notes).items()):
+    for i, rows in sorted(uncovered_id_changes(root, tracked=tracked, notes=notes).items()):
         for a, b, fields in rows:
             line = (f"{i} changed meaning between {a} and {b} ({', '.join(fields)}) and no patch-change entry "
                     "(card_versions.json / run_db changes) covers it: older runs would read it as the new one")
@@ -743,7 +752,7 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
             else:
                 out.append(line)
     import build_card_versions
-    out += build_card_versions.stale_problems(root, news, policy)
+    out += build_card_versions.stale_problems(root, news, tracked=tracked, policy=policy)
     return out
 
 
@@ -778,14 +787,16 @@ def main(argv=None) -> int:
         print(f"data-only snapshot -> {snapshot_data_only(args.data_only, Path(args.from_data), force=args.force)}")
         return 0
     if args.materialise:
-        build, written, removed = materialise()
+        build, written, removed = materialise(ROOT, load_policy(ROOT / "tools" / "game_builds_policy.json"))
         print(f"top level = {build}: {written} file(s) written, {removed} removed")
         return 0
     if args.check:
         warned: list[str] = []
         import build_card_versions
-        found = problems(set(args.build) if args.build else ingested_builds(), notes=change_notes(), warnings=warned,
-                         news=build_card_versions.load_news())
+        found = problems(set(args.build) if args.build else ingested_builds(), ROOT,
+                         load_policy(ROOT / "tools" / "game_builds_policy.json"), tracked=ROOT,
+                         notes=change_notes(), warnings=warned,
+                         news=build_card_versions.load_news(build_card_versions.DEFAULT_NOTES))
         for w in warned:
             print("  warning:", w)
         for p in found:

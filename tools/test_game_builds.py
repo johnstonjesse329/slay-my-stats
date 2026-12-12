@@ -181,15 +181,15 @@ class Guard(unittest.TestCase):
         url = write_blob(self.root, b"face")
         write_snapshot(self.root, "v0.114.0", [url])
         self.provenance("v0.114.0")
-        self.assertEqual(gb.problems({"v0.114.0", "v0.111.1", "v0.98.2"}, self.root, POLICY), [])
+        self.assertEqual(gb.problems({"v0.114.0", "v0.111.1", "v0.98.2"}, self.root, POLICY, tracked=self.root), [])
 
     def test_ingested_build_without_catalog_or_mapping_only_warns(self):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.114.0")
-        found = gb.problems({"v0.114.1", "v0.115.0"}, self.root, POLICY)
+        found = gb.problems({"v0.114.1", "v0.115.0"}, self.root, POLICY, tracked=self.root)
         self.assertEqual(found, [])
         warned = []
-        gb.problems({"v0.114.1": 7, "v0.115.0": 2}, self.root, POLICY, warnings=warned)
+        gb.problems({"v0.114.1": 7, "v0.115.0": 2}, self.root, POLICY, tracked=self.root, warnings=warned)
         self.assertEqual(len(warned), 1)
         self.assertIn("v0.114.1 (7 runs)", warned[0])
         self.assertIn("v0.115.0 (2 runs)", warned[0])
@@ -198,18 +198,18 @@ class Guard(unittest.TestCase):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.114.0")
         policy = {"beta": [], "mappings": {"v0.114.1": "v0.114.0"}}
-        self.assertEqual(gb.problems({"v0.114.1"}, self.root, policy), [])
+        self.assertEqual(gb.problems({"v0.114.1"}, self.root, policy, tracked=self.root), [])
 
     def test_mapping_to_a_missing_snapshot_fails(self):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.114.0")
         policy = {"beta": [], "mappings": {"v0.114.1": "v0.200.0"}}
-        self.assertTrue(any("v0.200.0" in p for p in gb.problems({"v0.114.1"}, self.root, policy)))
+        self.assertTrue(any("v0.200.0" in p for p in gb.problems({"v0.114.1"}, self.root, policy, tracked=self.root)))
 
     def test_missing_art_file_fails(self):
         write_snapshot(self.root, "v0.114.0", [gb.ART_URL_PREFIX + "0123456789abcdef0123.webp"])
         self.provenance("v0.114.0")
-        found = gb.problems(set(), self.root, POLICY)
+        found = gb.problems(set(), self.root, POLICY, tracked=self.root)
         self.assertTrue(any("is missing" in p for p in found), found)
 
     def test_changed_art_file_fails(self):
@@ -217,24 +217,24 @@ class Guard(unittest.TestCase):
         (self.root / gb.ART_DIR / url.rsplit("/", 1)[1]).write_bytes(b"different")
         write_snapshot(self.root, "v0.114.0", [url])
         self.provenance("v0.114.0")
-        self.assertTrue(any("does not match" in p for p in gb.problems(set(), self.root, POLICY)))
+        self.assertTrue(any("does not match" in p for p in gb.problems(set(), self.root, POLICY, tracked=self.root)))
 
     def test_current_data_without_snapshot_fails(self):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.115.0")
-        found = gb.problems(set(), self.root, POLICY)
+        found = gb.problems(set(), self.root, POLICY, tracked=self.root)
         self.assertTrue(any("v0.115.0" in p and "snapshot" in p for p in found), found)
 
     def test_unknown_ingested_builds_fails(self):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.114.0")
-        self.assertTrue(any("cannot list" in p for p in gb.problems(None, self.root, POLICY)))
+        self.assertTrue(any("cannot list" in p for p in gb.problems(None, self.root, POLICY, tracked=self.root)))
 
     def test_unversioned_build_warns(self):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.114.0")
         warned = []
-        self.assertEqual(gb.problems({"UNKNOWN"}, self.root, POLICY, warnings=warned), [])
+        self.assertEqual(gb.problems({"UNKNOWN"}, self.root, POLICY, tracked=self.root, warnings=warned), [])
         self.assertIn("UNKNOWN", warned[0])
 
     def test_art_urls_found_anywhere(self):
@@ -398,30 +398,30 @@ class IdChanges(unittest.TestCase):
         self.assertEqual([(r["from"], r["to"]) for r in rs], [("v0.114.0", "v0.116.0"), ("v0.117.0", "v0.117.0")])
 
     def test_uncovered_change_is_listed_and_fails_the_guard(self):
-        u = gb.uncovered_id_changes(self.root)
+        u = gb.uncovered_id_changes(self.root, tracked=self.root)
         self.assertEqual(sorted(u), ["CARD.B", "RELIC.R"])
         with mock.patch.object(gb, "manifest_problems", return_value=[]):
-            found = gb.problems(set(), self.root, POLICY)
+            found = gb.problems(set(), self.root, POLICY, tracked=self.root)
         self.assertTrue(any("CARD.B changed meaning" in p for p in found))
 
     def test_uncovered_change_into_a_beta_build_only_warns(self):
         beta = {"beta": ["v0.115.0"], "mappings": {}}
         warned = []
         with mock.patch.object(gb, "manifest_problems", return_value=[]):
-            found = gb.problems(set(), self.root, beta, warnings=warned)
+            found = gb.problems(set(), self.root, beta, tracked=self.root, warnings=warned)
         self.assertFalse(any("changed meaning" in p for p in found))
         self.assertTrue(any("CARD.B changed meaning" in w for w in warned))
         self.assertTrue(any("RELIC.R changed meaning" in w for w in warned))
 
     def test_card_versions_entry_covers_it(self):
         (self.root / "card_versions.json").write_text(json.dumps({"CARD.B": "v0.115.0"}), encoding="utf-8")
-        self.assertEqual(sorted(gb.uncovered_id_changes(self.root)), ["RELIC.R"])
+        self.assertEqual(sorted(gb.uncovered_id_changes(self.root, tracked=self.root)), ["RELIC.R"])
         (self.root / "card_versions.json").write_text(json.dumps({"CARD.B": "v0.114.0"}), encoding="utf-8")
-        self.assertIn("CARD.B", gb.uncovered_id_changes(self.root))   # an older rework is not this change
+        self.assertIn("CARD.B", gb.uncovered_id_changes(self.root, tracked=self.root))   # an older rework is not this change
 
     def test_run_db_change_row_covers_it(self):
         notes = [(gb.build_key("v0.115.0"), "CARD.B", ""), (gb.build_key("v0.115.0"), None, "r")]
-        self.assertEqual(gb.uncovered_id_changes(self.root, notes), {})   # the relic matches by name
+        self.assertEqual(gb.uncovered_id_changes(self.root, tracked=self.root, notes=notes), {})   # the relic matches by name
 
 
 class IndexCarriesChanges(unittest.TestCase):
@@ -494,11 +494,11 @@ class DataOnly(unittest.TestCase):
     def test_guard_accepts_complete_data_only_and_names_incomplete(self):
         (self.root / "data_provenance.json").write_text(json.dumps({"gameVersion": "v0.114.0"}), encoding="utf-8")
         with mock.patch.object(gb, "manifest_problems", return_value=[]):
-            self.assertEqual(gb.problems({"v0.113.0", "v0.114.0"}, self.root, POLICY, notes=[]), [])
+            self.assertEqual(gb.problems({"v0.113.0", "v0.114.0"}, self.root, POLICY, tracked=self.root, notes=[]), [])
             s = self.snap()
             s["catalog"]["potionData"] = {}
             (self.root / gb.BUILDS_DIR / "v0.113.0.json").write_text(json.dumps(s), encoding="utf-8")
-            self.assertTrue(any("lacks potionData" in p for p in gb.problems({"v0.113.0"}, self.root, POLICY, notes=[])))
+            self.assertTrue(any("lacks potionData" in p for p in gb.problems({"v0.113.0"}, self.root, POLICY, tracked=self.root, notes=[])))
 
     def test_art_comes_from_the_nearest_art_build_and_is_never_tagged(self):
         self.assertEqual(gb.nearest_art("v0.113.0", self.root), "v0.114.0")
@@ -528,6 +528,36 @@ class DataOnly(unittest.TestCase):
         self.assertEqual((a.outcome, a.resolved_build), ("exact", "v0.113.0"))
         self.assertEqual(a.version, b.version)
         self.assertEqual(rs.resolve("v0.113.0", "card", "CARD.NOPE").outcome, "missing_id")
+
+
+class RootClassification(unittest.TestCase):
+    def test_tracked_and_ignored_inputs_match_git(self):
+        """gb.TRACKED_INPUTS are tracked, gb.IGNORED_INPUTS are ignored: a deploy reads the first from the
+        commit's export and the second from the main checkout, so a mix-up here is the bug."""
+        import subprocess
+        def ignored(rel):
+            return subprocess.run(["git", "check-ignore", "-q", rel], cwd=gb.ROOT).returncode == 0
+        self.assertEqual([r for r in gb.TRACKED_INPUTS if ignored(r)], [])
+        self.assertEqual([r for r in gb.IGNORED_INPUTS if not ignored(r)], [])
+
+    def test_a_data_root_without_the_tracked_files_passes_with_the_commits_copy(self):
+        """The deploy bug: root (ignored data, the main checkout on an old branch) has no card_versions.json."""
+        import build_card_versions as bcv
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as t:
+            root, tracked = Path(d), Path(t)
+            (root / gb.BUILDS_DIR).mkdir()
+            for build, energy in (("v0.1.0", 1), ("v0.2.0", 2)):   # CARD.A changes: card_versions.json is not empty
+                snap = {"build": build, "catalog": {"cardData": {"CARD.A": {"title": "A", "energy": energy}}, "relicData": {}}}
+                (root / gb.BUILDS_DIR / f"{build}.json").write_text(json.dumps(snap), encoding="utf-8")
+            policy = {"beta": [], "mappings": {}}
+            want = bcv.compute(root, None, {}, policy=policy)
+            (tracked / "card_versions.json").write_text(json.dumps(bcv.flat(want)))
+            (tracked / bcv.CHANGES_FILE).write_text(json.dumps(want))
+            self.assertFalse((root / "card_versions.json").exists())
+            found = gb.problems(set(), root, policy, tracked=tracked, top_level=False)
+            self.assertEqual([f for f in found if "card_versions" in f or "patch-change" in f], [])
+            found = gb.problems(set(), root, policy, tracked=root, top_level=False)   # the old mix-up
+            self.assertTrue([f for f in found if "card_versions" in f], found)
 
 
 if __name__ == "__main__":
