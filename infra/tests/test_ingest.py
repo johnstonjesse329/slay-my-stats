@@ -3191,6 +3191,46 @@ class CrashAfterMonthWriteTests(Uploads, unittest.TestCase):
         self.assertEqual(self.stats()["allRuns"], 2)
 
 
+class CrashRepairRaceTests(Uploads, unittest.TestCase):
+    def crashed(self):
+        key = self.authorize()["fields"]["key"]
+        self.store.put(key, body_of(minimal_run(1700000001), minimal_run(1700000002)), {}, None)
+        with patch.object(handler, "tally", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.process(key)
+        return key
+
+    def test_a_missing_profile_summary_is_created_with_the_stored_runs(self):
+        key = self.crashed()
+        self.store.delete(handler.blob_key(self.store.slug()))  # first upload: no summary at all
+        res = self.process(key)
+        self.assertEqual((res["added"], res["repaired"], res["total"]), (0, 2, 2))
+        self.assertEqual(self.stats()["allRuns"], 2)
+        self.assertEqual(len(self.store.runs()), 2)
+
+    def test_the_run_is_counted_once_when_another_invocation_publishes_it_first(self):
+        key = self.crashed()
+        slug = self.store.slug()
+        bkey = handler.blob_key(slug)
+        store = self.store
+        real_put, state = store.put, {"raced": False}
+
+        def racing_put(k, data, metadata, if_match):
+            if k == bkey and not state["raced"]:
+                state["raced"] = True
+                other = handler._unpack(store.get(bkey)[0])
+                other["months"] = {m: [1700000001, 1700000002] for m in {handler.month_of(1700000001)}}
+                real_put(bkey, handler._pack(other), {}, store.get(bkey)[2])
+            return real_put(k, data, metadata, if_match)
+        store.put = racing_put
+        res = self.process(key)
+        self.assertTrue(state["raced"])
+        self.assertEqual(res["total"], 2)
+        self.assertNotIn("repaired", res)
+        counted = self.stats()["allRuns"] if handler.STATS_KEY in store.objects else 0
+        self.assertEqual(counted, 0)  # the invocation that published them counts them, not this one
+
+
 class SeedsUnchangedTests(unittest.TestCase):
     def test_no_put_when_the_merge_adds_nothing(self):
         store = MemStore()

@@ -2069,7 +2069,8 @@ def merge_runs(old_runs: list[dict], new_runs: list[dict]) -> tuple[list[dict], 
 def _merge_month(store, slug: str, month: str, new_runs: list[dict]) -> tuple[list[int], list[dict], int, bool]:
     """Merge runs into one month file. Returns (every ts now in the month,
     runs added, count already there, whether the file changed). The month's
-    month_tally is left in `_merge_month.tally` for the caller."""
+    month_tally is left in `_merge_month.tally` and the month's stored runs in `_merge_month.merged`
+    for the caller."""
     key = month_key(slug, month)
     for _ in range(MERGE_RETRIES):
         got = store.get(key)
@@ -2077,6 +2078,7 @@ def _merge_month(store, slug: str, month: str, new_runs: list[dict]) -> tuple[li
         merged, added, already = merge_runs(old, new_runs)
         ts = [r["ts"] for r in merged]
         _merge_month.tally = month_tally(merged)
+        _merge_month.merged = merged
         if merged == old:
             return ts, added, already, False
         try:
@@ -2176,13 +2178,14 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             _keep_telemetry(store, telemetry_key(steam_id, ts), telemetry)
 
         # One month at a time: merged into its file, written, then dropped.
-        months, delta, changed, seeded = {}, empty_stats(), False, []
+        months, changed = {}, False
         tallied = {}  # month -> month_tally of the months this upload touched
-        # Runs already in a month file that the summary doesn't list: a crash after the month write
-        # (the summary, index, seeds and stats come after it) left them half-published, and the retry
-        # sees them as duplicates. They are finished here like added runs. The stats come last, after
-        # the summary, so a run missing from the summary was never counted there.
-        repair = False
+        # Every run of this upload as stored in its month file. A crash after the month write (the
+        # summary, index, seeds and stats come after it) leaves a run stored but not in the summary, and
+        # the retry sees it as a duplicate. Which of these runs this invocation publishes (stats, seeds)
+        # is decided below by the summary's conditional write, never by what was read earlier.
+        stored = []
+        added_ts = set()
         listed = doc.get("months", {}) if doc is not None else {}
         builds = {}  # game build -> runs this upload added
         for m in spool.months():
@@ -2198,16 +2201,9 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                 b = r.get("build")
                 if isinstance(b, str) and b != "UNKNOWN":
                     builds[b] = builds.get(b, 0) + 1
-            skip = set(listed.get(m, ())) | {r["ts"] for r in added}
-            half = [r for r in spool.runs(m) if r["ts"] not in skip]
-            if half and doc is not None:
-                repair = True
-                result["repaired"] = result.get("repaired", 0) + len(half)
-            else:
-                half = []
-            # Only the runs this upload added (and any it finishes): the rest are already in the totals.
-            merge_stats(delta, tally(added + half, slug))
-            seeded += seed_entries(added + half)
+            added_ts.update(r["ts"] for r in added)
+            up = {r["ts"] for r in spool.runs(m)}
+            stored += [r for r in _merge_month.merged if r["ts"] in up]
 
         if builds:
             result["builds"] = builds  # the digest flags any newer than our card data
@@ -2217,6 +2213,10 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         if coop or coop_drop:
             _update_coop(store, slug, coop, coop_drop)
 
+        # The runs of this upload the summary doesn't list yet: added now, or stored by an attempt that
+        # crashed before its summary. Tallied before the summary is written, so a crash there
+        # still leaves the retry something to finish.
+        repair = any(r["ts"] not in set(listed.get(month_of(r["ts"]), ())) for r in stored)
         if not changed and not repair and doc is not None and not (_no_raw(doc) & spool.ts):
             return result
         name = name or clean_name(lookup_name(steam_id)) or doc["name"]
@@ -2224,9 +2224,24 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         # The summary last. Another upload may have added to the same months
         # meanwhile; runs are never taken away here, so the ts lists are
         # unioned rather than replaced.
+        full = None  # (runs, stats delta, seeds) for every stored run, computed once
         for _ in range(MERGE_RETRIES):
             got = store.get(blob_key(slug))
             cur = _unpack(got[0])
+            # Whoever's conditional write of the summary lands first owns publishing a run: a run the
+            # summary lists by now was published by another invocation, so it is not counted twice.
+            have = {t for ts in cur.get("months", {}).values() for t in ts}
+            won = [r for r in stored if r["ts"] not in have]
+            if len(won) == len(stored):
+                if full is None:
+                    delta = empty_stats()
+                    merge_stats(delta, tally(won, slug))
+                    full = (delta, seed_entries(won))
+                delta, seeded = full
+            else:
+                delta = empty_stats()
+                merge_stats(delta, tally(won, slug))
+                seeded = seed_entries(won)
             merged = dict(cur.get("months", {}))
             for m, ts in months.items():
                 merged[m] = sorted(set(merged.get(m, [])) | set(ts))
@@ -2241,6 +2256,9 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                 continue
         else:
             raise IngestError(503, "busy", "Your profile is busy. Try again shortly.")
+    fixed = len([r for r in won if r["ts"] not in added_ts])
+    if fixed:
+        result["repaired"] = fixed
     _update_index(store, slug, name, _total(new), now, run_totals(new["tally"].values()))
     _update_seeds(store, slug, seeded)
     if delta["allRuns"]:
