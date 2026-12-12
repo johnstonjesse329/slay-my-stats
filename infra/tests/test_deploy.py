@@ -662,7 +662,7 @@ class PushThenDeploy(unittest.TestCase):
             self.cdk.append(list(args))
             return mock.Mock(stdout="Resources\n[~] something changed")
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
-                 "check_art", "check_game_builds", "check_ui", "report_timings", "set_stage", "record_validated") + self.WRITERS
+                 "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated") + self.WRITERS
         for name in names:
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
@@ -804,6 +804,43 @@ class ArtDeploy(unittest.TestCase):
             with mock.patch.object(deploy, "LOCAL", root), mock.patch.object(deploy, "SRC", root),                     mock.patch("game_builds.ingested_builds", return_value={"v0.115.0"}, create=True):
                 with self.assertRaisesRegex(deploy.DeployError, "v0.115.0"):
                     self.real_check_game_builds()
+
+    def ingest_root(self, tmp, cards=True, policy=True, copies=("CARD_VERSIONS", "BUILDS_POLICY")):
+        root = Path(tmp)
+        (root / "tools").mkdir()
+        (root / "infra" / "slay_my_stats").mkdir(parents=True)
+        if cards:
+            (root / "card_versions.json").write_text("{}")
+        if policy:
+            (root / "tools" / "game_builds_policy.json").write_text('{"beta": []}')
+        body = "".join(f"        shutil.copy({c}, output_dir)\n" for c in copies)
+        (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
+            "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n" + body + "        return True\n")
+        return root
+
+    def test_ingest_bundle_with_both_files_passes(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(deploy, "SRC", self.ingest_root(tmp)):
+            deploy.check_ingest_bundle()
+
+    def test_ingest_bundle_missing_unparsable_or_uncopied_files_stop_the_deploy(self):
+        for kwargs, text in (({"cards": False}, "card_versions.json is not in the commit"),
+                             ({"policy": False}, "game_builds_policy.json is not in the commit"),
+                             ({"copies": ("CARD_VERSIONS",)}, "does not copy BUILDS_POLICY"),
+                             ({"copies": ("BUILDS_POLICY",)}, "does not copy CARD_VERSIONS")):
+            with self.subTest(text), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(deploy, "SRC", self.ingest_root(tmp, **kwargs)):
+                    with self.assertRaisesRegex(deploy.DeployError, text):
+                        deploy.check_ingest_bundle()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.ingest_root(tmp)
+            (root / "card_versions.json").write_text("{nope")
+            with mock.patch.object(deploy, "SRC", root):
+                with self.assertRaisesRegex(deploy.DeployError, "card_versions.json does not parse"):
+                    deploy.check_ingest_bundle()
+
+    def test_the_real_commit_passes_the_ingest_bundle_check(self):
+        with mock.patch.object(deploy, "SRC", REPO):
+            deploy.check_ingest_bundle()
 
     def test_first_deploy_seeds_from_existing_s3_objects(self):
         self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
