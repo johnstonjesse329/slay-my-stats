@@ -17,6 +17,9 @@ Usage:
         Only recount the stats.
 
     --passes <n>         One full rebuild plus n-1 links-only passes (default 2).
+    --allow-drop ts,ts   Start times of published runs a rebuild may remove (needs --steam-id).
+                         A rebuild that would remove any other published run refuses for that
+                         player and writes nothing; a dry run lists the runs it would remove.
     --dry-run            Report what would change without writing (no recount;
                          full pass only).
 
@@ -50,7 +53,9 @@ def show(summary: dict) -> None:
             print(f"Pass {i} (links only): {p['rebuilt']} refreshed, {len(p['failed'])} failed")
         else:
             print(f"Pass {i}: {p['rebuilt']} rebuilt, {len(p['failed'])} failed, "
-                  f"{p['held']} held, {p['dropped']} dropped")
+                  f"{p['held']} held ({p.get('heldKept', 0)} already published, kept), {p['dropped']} dropped")
+        for slug, ts in (p.get("proposedDrops") or {}).items():
+            print(f"  {slug}: would remove published run(s) {', '.join(str(t) for t in ts)}")
         for f in p["failed"]:
             print(f"  {f['slug']}: {f['message']}")
         for w in p.get("slowest", []):
@@ -69,13 +74,22 @@ def main(argv=None):
     p.add_argument("--stats-only", action="store_true")
     p.add_argument("--passes", type=int, default=2)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--allow-drop", default="", help="comma-separated start times of runs a rebuild may remove")
     a = p.parse_args(argv)
+    try:
+        allow_drop = [int(t) for t in a.allow_drop.split(",") if t.strip()]
+    except ValueError:
+        sys.exit("--allow-drop takes start times (integers) separated by commas.")
+    if allow_drop and not a.steam_id:
+        sys.exit("--allow-drop needs --steam-id: name the player whose runs may go.")
 
     import boto3
     from botocore.config import Config
     session = boto3.Session(profile_name=os.environ.get("AWS_PROFILE"), region_name=REGION)
     name = function_name(session, STACKS[a.env])
     event = {"passes": a.passes, "dryRun": a.dry_run}
+    if allow_drop:
+        event["allowDrop"] = allow_drop
     if a.stats_only:
         event["statsOnly"] = True
     elif a.steam_id:

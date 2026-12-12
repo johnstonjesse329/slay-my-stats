@@ -42,7 +42,11 @@ Usage:
         re-parsed and no profile is touched; the way to enrich a local_data/
         index without S3. A rebuild fills them for the profiles it rebuilds.
 
-    --dry-run            Report what would change without writing.
+    --dry-run            Report what would change without writing (and which published
+                         runs a rebuild would remove).
+    --allow-drop ts,ts   Start times of published runs a rebuild may remove (with --steam-id
+                         or --slug). Any other removal makes that profile's rebuild refuse
+                         and write nothing.
     --strict             Fail if a profile could not be rebuilt.
     --workers <n>        Players rebuilt at once (default 8).
     --bucket <name>      The live data bucket (needs AWS credentials);
@@ -215,6 +219,12 @@ def main():
         sys.exit(__doc__)
 
     workers = max(1, int(arg("--workers") or DEFAULT_WORKERS))
+    try:
+        allow_drop = {int(t) for t in (arg("--allow-drop") or "").split(",") if t.strip()}
+    except ValueError:
+        sys.exit("--allow-drop takes start times (integers) separated by commas.")
+    if allow_drop and not (arg("--steam-id") or arg("--slug")):
+        sys.exit("--allow-drop needs --steam-id or --slug: name the player whose runs may go.")
 
     if "--measured" in args:
         # Only the logs are re-read. A run's numbers are stored on the run, so a fix to
@@ -258,7 +268,8 @@ def main():
                 version = handler._unpack(got[0]).get("parser", 0) if got else None
                 if version is None or version >= run.PARSER_VERSION:
                     return steam_id, None, None
-            return steam_id, handler.rebuild_profile(store, steam_id, dry_run=dry_run, strict=strict), None
+            return steam_id, handler.rebuild_profile(store, steam_id, dry_run=dry_run, strict=strict,
+                                                         allow_drop=allow_drop), None
         except handler.IngestError as e:
             return steam_id, None, (e.code, failure_text(e, steam_id))
         except Exception as e:  # noqa: BLE001 -- see above
@@ -289,7 +300,12 @@ def main():
             if s.get("new"):
                 line += ", a new profile"
             if s["held"]:
-                line += f", {s['held']} still held (content the game data doesn't have)"
+                line += f", {s['held']} still held (content or build the game data doesn't have)"
+                if s.get("heldKept"):
+                    line += f", {s['heldKept']} of them already published and kept"
+            if s.get("proposedDrops"):
+                line += (f", {'would remove' if dry_run else 'removed'} published run(s) "
+                         + ", ".join(str(t) for t in s["proposedDrops"]))
             if s["unreadableUploads"]:
                 line += f", {s['unreadableUploads']} unreadable uploads"
             print(line, flush=True)

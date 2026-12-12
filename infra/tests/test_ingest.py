@@ -1468,7 +1468,11 @@ class RebuildTests(Uploads, unittest.TestCase):
         self.ingest(body_of(minimal_run(1690000000), minimal_run(1700000000)))
         self.store.delete(self.last_key)
         self.ingest(body_of(minimal_run(1700000000)), now=NOW + 120)
-        summary = handler.rebuild_profile(self.store, STEAM_ID)
+        with self.assertRaises(handler.IngestError) as cm:  # it would remove a published run
+            handler.rebuild_profile(self.store, STEAM_ID)
+        self.assertEqual(cm.exception.code, "would_drop")
+        self.assertEqual(self.store.months(), ["2023-07", "2023-11"])
+        summary = handler.rebuild_profile(self.store, STEAM_ID, allow_drop={1690000000})
         self.assertEqual((summary["runs"], summary["dropped"]), (1, 1))
         self.assertEqual(self.store.months(), ["2023-11"])
         self.assertEqual(self.store.profile()["months"], {"2023-11": [1700000000]})
@@ -1649,12 +1653,12 @@ class HoldTests(Uploads, unittest.TestCase):
     def tearDown(self):
         handler._known = self.saved
 
-    def run_with(self, ts, character="CHARACTER.IRONCLAD", cards=(), relics=(), teammate=None):
+    def run_with(self, ts, character="CHARACTER.IRONCLAD", cards=(), relics=(), teammate=None, **extra):
         players = [{"character": character, "deck": [{"id": c} for c in cards],
                     "relics": [{"id": r} for r in relics]}]
         if teammate:
             players.append({"character": teammate, "deck": [], "relics": []})
-        return minimal_run(ts, players=players)
+        return minimal_run(ts, players=players, **extra)
 
     def test_records_and_badges_ride_on_the_run(self):
         # A v3 event log: one fight, one turn, Block 12, a 30-damage card hit with 5 overkill.
@@ -1751,8 +1755,82 @@ class HoldTests(Uploads, unittest.TestCase):
                             self.run_with(1700000002, character="CHARACTER.CLOUD-CLOUD")))
         handler._known = self.KNOWN
         s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW)
-        self.assertEqual((s["runs"], s["held"], s["dropped"]), (1, 1, 1))
-        self.assertEqual([r["ts"] for r in self.store.runs()], [1700000001])
+        # Held now, but already published: it keeps its published record.
+        self.assertEqual((s["runs"], s["held"], s["heldKept"], s["dropped"]), (2, 1, 1, 0))
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1700000001, 1700000002])
+
+    def build_known(self):
+        """The known IDs as the Lambda bundle lists them (with builds): snapshots for v1 and v3,
+        none for v2, which sits between them with no mapping."""
+        import build_known_ids
+        return self.KNOWN | frozenset(build_known_ids.build({}, {}, {}, builds=["v1.0.0", "v3.0.0"]))
+
+    def ingest_published_across_builds(self):
+        """Five runs published before the hold: v1 (1), v2 (2, 3), v3 (4), and 5 on v1; the
+        v2 runs arrive in two uploads, one of them twice. Then the bundle's known IDs apply."""
+        handler._known = frozenset()
+        runs = {n: self.run_with(1700000000 + n, build_id=b)
+                for n, b in ((1, "v1.0.0"), (2, "v2.0.0"), (3, "v2.0.0"), (4, "v3.0.0"), (5, "v1.0.0"))}
+        self.ingest(body_of(runs[1], runs[2]), now=NOW)
+        self.ingest(body_of(runs[3], runs[4]), now=NOW + 120)
+        self.ingest(body_of(runs[2]), now=NOW + 240)  # a duplicate upload of a held run
+        self.ingest(body_of(runs[5]), now=NOW + 360)
+        self.key_of_5 = self.last_key
+        handler._known = self.build_known()
+        self.assertEqual(handler.unknown_ids(runs[2]), {"BUILD.v2.0.0"})
+        self.assertEqual(handler.unknown_ids(runs[1]), set())
+
+    def test_a_rebuild_keeps_published_runs_from_a_build_with_no_game_data(self):
+        self.ingest_published_across_builds()
+        want = [1700000001, 1700000002, 1700000003, 1700000004, 1700000005]
+        self.assertEqual([r["ts"] for r in self.store.runs()], want)
+        for dry in (True, False):
+            s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW, dry_run=dry)
+            self.assertEqual((s["runs"], s["held"], s["heldKept"], s["dropped"], s["proposedDrops"]),
+                             (5, 2, 2, 0, []))
+            self.assertEqual(s["heldIds"], ["BUILD.v2.0.0"])
+            self.assertEqual([r["ts"] for r in self.store.runs()], want)
+            self.assertEqual(sorted(sum(self.store.profile()["months"].values(), [])), want)
+
+    def test_held_counts_add_up_across_uploads_and_a_duplicate_counts_once(self):
+        handler._known = self.build_known()
+        self.ingest(body_of(self.run_with(1700000002, build_id="v2.0.0")))
+        self.ingest(body_of(self.run_with(1700000003, build_id="v2.0.0"),
+                            self.run_with(1700000002, build_id="v2.0.0")), now=NOW + 120)
+        self.ingest(body_of(self.run_with(1700000001, build_id="v1.0.0")), now=NOW + 240)
+        s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW, dry_run=True)
+        self.assertEqual((s["runs"], s["held"], s["heldKept"]), (1, 2, 0))
+
+    def test_a_held_copy_never_overwrites_a_valid_parse_of_the_same_run(self):
+        handler._known = frozenset()
+        self.ingest(body_of(self.run_with(1700000002, build_id="v2.0.0")))
+        handler._known = self.build_known()
+        mid = self.last_key
+        self.ingest(body_of(self.run_with(1700000002, build_id="v1.0.0")), now=NOW + 120)  # same ts, valid
+        self.assertNotEqual(self.last_key, mid)
+        s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW)
+        self.assertEqual((s["runs"], s["fromRaw"], s["held"]), (1, 1, 0))
+        self.assertEqual(self.store.runs()[0]["build"], "v1.0.0")
+
+    def test_a_rebuild_that_would_remove_a_published_run_refuses_and_writes_nothing(self):
+        self.ingest_published_across_builds()
+        self.store.delete(self.key_of_5)  # run 5 loses its raw copy: a rebuild would remove it
+        before = dict(self.store.objects)
+        dry = handler.rebuild_profile(self.store, STEAM_ID, now=NOW, dry_run=True)
+        self.assertEqual((dry["proposedDrops"], dry["runs"], dry["dropped"]), ([1700000005], 4, 1))
+        with self.assertRaises(handler.IngestError) as cm:
+            handler.rebuild_profile(self.store, STEAM_ID, now=NOW)
+        self.assertEqual(cm.exception.code, "would_drop")
+        self.assertIn("1700000005", cm.exception.message)
+        self.assertEqual(self.store.objects, before)
+        # Only the exact start time lets it through.
+        for wrong in (set(), {1700000004}, {1700000006}):
+            with self.assertRaises(handler.IngestError):
+                handler.rebuild_profile(self.store, STEAM_ID, now=NOW, allow_drop=wrong)
+            self.assertEqual(self.store.objects, before)
+        s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW, allow_drop={1700000005})
+        self.assertEqual((s["runs"], s["dropped"], s["heldKept"]), (4, 1, 2))
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1700000001, 1700000002, 1700000003, 1700000004])
 
     def test_held_runs_count_toward_the_cap(self):
         saved = handler.MAX_RUNS_PER_UPLOAD
