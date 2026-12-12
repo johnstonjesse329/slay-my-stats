@@ -1,0 +1,268 @@
+"""tools/build_watch.py: the state machine (no change, new build, change during the copy, collision, lock),
+the prod log parsing, and that nothing is written outside the watch's own folders.
+
+    infra\\.venv\\Scripts\\python.exe -m unittest infra/tests/test_build_watch.py
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO / "tools")]
+
+import build_watch as bw  # noqa: E402
+
+OK_MOD = {"ok": True, "build": "pass", "patches": "pass", "errors": []}
+
+
+def make_game(base: Path, version="v0.115.0", commit="aaa", date="2026-12-10T00:00:00+00:00"):
+    g = base / "game"
+    (g / bw.DATA_DIR).mkdir(parents=True, exist_ok=True)
+    (g / "release_info.json").write_text(json.dumps({"version": version, "commit": commit, "date": date,
+                                                     "branch": version}), encoding="utf-8")
+    (g / "SlayTheSpire2.pck").write_bytes(b"pck" * 1000)
+    for n in bw.ARCHIVE_DATA_FILES:
+        (g / bw.DATA_DIR / n).write_bytes(n.encode())
+    return g
+
+
+def make_snapshot(root: Path, version, commit="aaa", date="2026-12-10T00:00:00+00:00"):
+    d = root / "game_builds"
+    d.mkdir(exist_ok=True)
+    (d / f"{version}.json").write_text(json.dumps(
+        {"provenance": {"gameVersion": version, "buildCommit": commit, "buildDate": date}}), encoding="utf-8")
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.tmp = Path(self._t.name)
+        self.root = self.tmp / "repo"
+        self.root.mkdir()
+        self.arch = self.tmp / "archive"
+        self.game = make_game(self.tmp)
+        self.mod_calls = 0
+
+    def mod(self, game):
+        self.mod_calls += 1
+        return OK_MOD
+
+    def run_main(self, *extra, game=None, archiver=bw.archive_build, mod=None):
+        argv = ["--game", str(game or self.game), "--archive-root", str(self.arch), *extra]
+        return bw.main(argv, root=self.root, do_mod_check=mod or self.mod, archiver=archiver,
+                       scan=lambda st: (True, "ok"))
+
+    def state(self):
+        return json.loads((self.root / "local_data" / "build_watch" / "state.json").read_text(encoding="utf-8"))
+
+
+class StateMachine(Base):
+    def test_covered_build_is_silent_and_records_check(self):
+        make_snapshot(self.root, "v0.115.0")
+        self.assertEqual(self.run_main(), 0)
+        self.assertEqual(self.mod_calls, 0)
+        self.assertFalse(self.arch.exists())
+        self.assertIsNotNone(self.state()["last_ok"])
+        self.assertFalse((self.root / "local_data" / "build_watch" / "alerts.log").exists())
+
+    def test_new_build_archives_checks_mod_and_alerts_once(self):
+        self.assertEqual(self.run_main(), 2)
+        d = self.arch / "v0.115.0-aaa"
+        man = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("SlayTheSpire2.pck", man["files"])
+        self.assertIn(f"{bw.DATA_DIR}/sts2.dll", man["files"])
+        self.assertEqual(self.mod_calls, 1)
+        log = (self.root / "local_data" / "build_watch" / "alerts.log").read_text(encoding="utf-8")
+        self.assertEqual(len(log.strip().splitlines()), 1)
+        self.assertIn("NEW BUILD v0.115.0", log)
+        # the next hour: still action needed, but no second alert line and no second archive/mod check
+        self.assertEqual(self.run_main(), 2)
+        self.assertEqual(len((self.root / "local_data" / "build_watch" / "alerts.log").read_text().splitlines()), 1)
+        self.assertEqual(self.mod_calls, 1)
+
+    def test_broken_mod_changes_the_action_and_alerts_again(self):
+        self.assertEqual(self.run_main(mod=lambda g: {"ok": False, "build": "fail", "patches": None,
+                                                      "errors": ["X.cs(1,1): error CS1061"]}), 2)
+        log = (self.root / "local_data" / "build_watch" / "alerts.log").read_text(encoding="utf-8")
+        self.assertIn("mod BROKEN", log)
+        self.assertIn("CS1061", log)
+
+    def test_snapshot_appearing_resolves(self):
+        self.assertEqual(self.run_main(), 2)
+        make_snapshot(self.root, "v0.115.0")
+        self.assertEqual(self.run_main(), 0)
+        self.assertNotIn("build:v0.115.0", self.state()["alerted"])
+
+    def test_change_during_copy_discards_and_retries(self):
+        def racing(game, info, p):
+            real = bw.copy_hashed
+            def copy(src, dst, chunk=0):
+                h = real(src, dst)
+                if src.name == "SlayTheSpire2.pck":    # Steam updates the game right after the pck copy
+                    (game / "release_info.json").write_text(json.dumps(
+                        {"version": "v0.115.1", "commit": "bbb", "date": "x"}), encoding="utf-8")
+                return h
+            bw.copy_hashed = copy
+            try:
+                return bw.archive_build(game, info, p)
+            finally:
+                bw.copy_hashed = real
+        self.assertEqual(self.run_main(archiver=racing), 1)
+        self.assertFalse((self.arch / "v0.115.0-aaa").exists())
+        self.assertEqual(self.mod_calls, 0)
+        # next hour the game is stable at the new build: archived under its own name
+        self.assertEqual(self.run_main(), 2)
+        self.assertTrue((self.arch / "v0.115.1-bbb" / "manifest.json").exists())
+
+    def test_interrupted_copy_without_manifest_is_redone(self):
+        stale = self.arch / "v0.115.0-aaa"
+        stale.mkdir(parents=True)
+        (stale / "SlayTheSpire2.pck").write_bytes(b"half")
+        self.assertEqual(self.run_main(), 2)
+        self.assertTrue((stale / "manifest.json").exists())
+        self.assertEqual((stale / "SlayTheSpire2.pck").stat().st_size, 3000)
+
+    def test_collision_is_flagged_not_archived(self):
+        make_snapshot(self.root, "v0.115.0", commit="zzz")
+        self.assertEqual(self.run_main(), 2)
+        log = (self.root / "local_data" / "build_watch" / "alerts.log").read_text(encoding="utf-8")
+        self.assertIn("COLLISION", log)
+        self.assertFalse(self.arch.exists())
+
+    def test_from_folder_archives_and_prints_game_flag(self):
+        depot = make_game(self.tmp / "depot", version="v0.113.1", commit="ccc")
+        make_snapshot(self.root, "v0.115.0")
+        import io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = bw.main(["--from", str(depot), "--archive-root", str(self.arch)], root=self.root,
+                           do_mod_check=self.mod, archiver=bw.archive_build)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.mod_calls, 0)
+        self.assertTrue((self.arch / "v0.113.1-ccc" / "manifest.json").exists())
+        self.assertIn(f'--game "{depot}"', buf.getvalue())
+        self.assertTrue((depot / "release_info.json").exists())     # the source is untouched
+
+    def test_archive_failure_alerts_after_three_tries(self):
+        def boom(game, info, p):
+            raise bw.ArchiveError("disk")
+        for _ in range(bw.RETRY_ALERT_AFTER):
+            self.assertEqual(self.run_main(archiver=boom), 1)
+        log = (self.root / "local_data" / "build_watch" / "alerts.log").read_text(encoding="utf-8")
+        self.assertIn("ARCHIVE FAILED", log)
+
+    def test_only_watch_folders_are_written(self):
+        self.run_main()
+        for p in self.root.rglob("*"):
+            rel = p.relative_to(self.root).parts
+            if len(rel) < 2:
+                continue
+            self.assertEqual(rel[:2], ("local_data", "build_watch"), p)
+
+
+class LockTests(unittest.TestCase):
+    def setUp(self):
+        self._t = tempfile.TemporaryDirectory()
+        self.addCleanup(self._t.cleanup)
+        self.path = Path(self._t.name) / "lock"
+
+    def test_second_holder_is_refused_then_allowed_after_release(self):
+        a, b = bw.Lock(self.path), bw.Lock(self.path)
+        self.assertTrue(a.acquire())
+        self.assertFalse(b.acquire())
+        a.release()
+        self.assertTrue(b.acquire())
+        b.release()
+
+    def test_dead_pid_and_old_lock_are_stale(self):
+        self.path.write_text(json.dumps({"pid": 99999999, "started": 1e12}), encoding="utf-8")
+        self.assertTrue(bw.Lock(self.path, alive=lambda p: False).acquire())
+        self.path.write_text(json.dumps({"pid": os.getpid(), "started": 0}), encoding="utf-8")
+        self.assertTrue(bw.Lock(self.path, now=lambda: bw.LOCK_MAX_AGE + 5).acquire())
+
+    def test_real_pid_check(self):
+        self.assertTrue(bw.pid_alive(os.getpid()))
+        self.assertFalse(bw.pid_alive(99999999))
+
+    def test_main_skips_when_locked(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            lock = bw.Lock(bw.Paths(root).lock)
+            self.assertTrue(lock.acquire())
+            self.assertEqual(bw.main(["--game", t], root=root), 0)
+            lock.release()
+
+
+LINES = [
+    '{"held": 3, "steamId": "76561198000001234", "ids": ["BUILD.v0.113.1"]}',  # secrets-ok
+    '2026-12-11T10:00:00 abc INFO {"held": 2, "steamId": "76561198000005678", "ids": ["CARD.MOD-X", "BUILD.v0.113.1", "BUILD.v0.116.0"]}',  # secrets-ok
+    '{"held": 4, "steamId": "76561198000001234", "ids": ["CARD.MOD-Y"]}',  # secrets-ok
+    '{"held": 0, "steamId": "1", "ids": ["BUILD.v0.9.9"]}',
+    'not json {', '{"nope": 1}',
+]
+
+
+class ProdScan(unittest.TestCase):
+    def test_parse(self):
+        r = bw.parse_held_events(LINES)
+        self.assertEqual(sorted(r), ["v0.113.1", "v0.116.0"])
+        self.assertEqual(r["v0.113.1"]["players"], {"1234": 3, "5678": 2})
+        self.assertEqual(r["v0.113.1"]["uploads"], 2)
+        self.assertFalse(r["v0.113.1"]["exact"])
+        self.assertNotIn("7656119800000", json.dumps(r))  # secrets-ok
+
+    def test_scan_accumulates_and_first_window_is_seven_days(self):
+        st = {"prod": {"last_scan": None, "builds": {}}}
+        now = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+        seen = []
+        ok, _ = bw.prod_scan(st, fetch=lambda a, b: seen.append((a, b)) or LINES[:1], now=now)
+        self.assertTrue(ok)
+        self.assertEqual((seen[0][1] - seen[0][0]) // 86_400_000, 7)
+        self.assertEqual(st["prod"]["last_scan"], "2026-12-12T12:00:00Z")
+        later = datetime(2026, 12, 12, 13, 0, tzinfo=timezone.utc)
+        bw.prod_scan(st, fetch=lambda a, b: seen.append((a, b)) or LINES[:1], now=later)
+        self.assertEqual((seen[1][1] - seen[1][0]), 3_600_000)           # since the last scan
+        self.assertEqual(st["prod"]["builds"]["v0.113.1"]["runs"], 6)
+
+    def test_failed_scan_is_not_zero_and_keeps_last_scan(self):
+        st = {"prod": {"last_scan": "2026-12-12T10:00:00Z", "builds": {}}}
+        def boom(a, b):
+            raise RuntimeError("no credentials")
+        ok, msg = bw.prod_scan(st, fetch=boom)
+        self.assertFalse(ok)
+        self.assertIn("prod scan failed", msg)
+        self.assertEqual(st["prod"]["last_scan"], "2026-12-12T10:00:00Z")
+
+    def test_uncovered_and_resolved(self):
+        st = {"prod": {"builds": {"v0.113.1": {}, "v0.115.0": {}, "v0.112.0": {}}}, "alerted": {"held:v0.113.1": "x"}}
+        un = bw.uncovered_held(st, {"v0.115.0": {}}, {"mappings": {"v0.112.0": "v0.111.0"}})
+        self.assertEqual(list(un), ["v0.113.1"])
+        self.assertTrue(bw.resolve(st, "v0.113.1"))
+        self.assertNotIn("v0.113.1", st["prod"]["builds"])
+        self.assertNotIn("held:v0.113.1", st["alerted"])
+
+    def test_main_prod_alerts_once_and_failed_scan_exit_code(self):
+        with tempfile.TemporaryDirectory() as t:
+            root, game = Path(t) / "r", make_game(Path(t))
+            root.mkdir()
+            make_snapshot(root, "v0.115.0")
+            def scan(st):
+                bw.merge_prod(st["prod"], bw.parse_held_events(LINES[:1]), "2026-12-12T12:00:00Z")
+                return True, "ok"
+            args = ["--prod", "--game", str(game), "--archive-root", str(Path(t) / "a")]
+            self.assertEqual(bw.main(args, root=root, scan=scan), 2)
+            self.assertEqual(bw.main(args, root=root, scan=scan), 2)
+            log = (root / "local_data" / "build_watch" / "alerts.log").read_text(encoding="utf-8")
+            self.assertEqual(log.count("HELD ON PROD v0.113.1"), 1)
+            self.assertIn("..1234", log)
+            bw.main(["--resolved", "v0.113.1", "--archive-root", str(Path(t) / "a")], root=root)
+            self.assertEqual(bw.main(args, root=root, scan=lambda st: (False, "prod scan failed (x)")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
