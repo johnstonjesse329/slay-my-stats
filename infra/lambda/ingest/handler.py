@@ -1515,17 +1515,30 @@ def counts_since(build, since, beta=()) -> bool:
     return key is not None and build not in beta and floor is not None and key >= floor
 
 
+def _repo_copy(name_parts) -> Path | None:
+    """The repo's own copy of a bundled file (tools, tests), or None when this module is not that deep in a
+    repo (in Lambda it is /var/task/handler.py, which has no third parent)."""
+    parents = Path(__file__).resolve().parents
+    return parents[3].joinpath(*name_parts) if len(parents) > 3 else None
+
+
 def since_rules():
-    """(card id -> build of its last change, beta builds), read once. Bundled next to this module, else the
-    repo's own copies (tools, tests); empty when neither exists, so nothing gets a since tally."""
+    """(card id -> build of its last change, beta builds), read once. Bundled next to this module; only when a
+    bundled file is missing, and not in Lambda, the repo's own copy (tools, tests). In Lambda a missing or
+    unreadable file raises, naming it, rather than quietly giving nothing a since tally."""
     if not _since_rules:
-        root = Path(__file__).resolve().parents[3]
+        in_lambda = bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
         out = []
-        for here, there in ((CARD_VERSIONS_FILE, root / "card_versions.json"),
-                            (BUILDS_POLICY_FILE, root / "tools" / "game_builds_policy.json")):
+        for here, repo_parts in ((CARD_VERSIONS_FILE, ("card_versions.json",)),
+                                 (BUILDS_POLICY_FILE, ("tools", "game_builds_policy.json"))):
+            path = here
+            if not path.exists() and not in_lambda:
+                path = _repo_copy(repo_parts) or here
             try:
-                out.append(json.loads((here if here.exists() else there).read_text(encoding="utf-8")))
-            except (OSError, ValueError):
+                out.append(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as e:
+                if in_lambda:
+                    raise RuntimeError(f"{here.name} is missing or unreadable in the Lambda bundle ({path}): {e}") from e
                 out.append({})
         _since_rules.append((out[0], frozenset(out[1].get("beta") or [])))
     return _since_rules[0]
