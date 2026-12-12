@@ -103,23 +103,28 @@ def _write_pick_cards(out_path: Path, synergy_json: Path, with_builds: bool = Fa
     mod.write(out_path, CARD_DATA, synergy_json, PICK_SOLVES, with_builds=with_builds)
 
 
+# Every plain file _CopyIngestSources copies into the bundle. _ingest_asset_hash() hashes these same
+# tuples, so a file added to the bundle can't be left out of the hash (a change to it alone would not
+# redeploy the Lambda). Required files must exist; optional ones are skipped when absent.
+INGEST_COPIED_REQUIRED = (RUN_PY, DERIVE_PY, BUILDS_POLICY)
+INGEST_COPIED_OPTIONAL = (CARD_VERSIONS, MOD_ADVICE, POWER_DATA)
+INGEST_COPIED_TOOLS = (FIGHT_DEMAND_PY,)  # copied into tools/power_curve/
+
+
 @jsii.implements(ILocalBundling)
 class _CopyIngestSources:
     def try_bundle(self, output_dir: str, *, image=None, **_kwargs) -> bool:
         for src in sorted(INGEST_DIR.glob("*.py")):  # every module here ships
             shutil.copy(src, output_dir)
-        shutil.copy(RUN_PY, output_dir)
-        shutil.copy(DERIVE_PY, output_dir)
-        shutil.copy(BUILDS_POLICY, output_dir)  # the beta list the benchmark leaves out
-        if CARD_VERSIONS.exists():  # the stats' "since last change" card tallies; without it there are none
-            shutil.copy(CARD_VERSIONS, output_dir)
-        if MOD_ADVICE.exists():  # the mod's advice file; without it the pack names none
-            shutil.copy(MOD_ADVICE, output_dir)
+        for src in INGEST_COPIED_REQUIRED:  # run.py, the benchmark, the beta list it leaves out
+            shutil.copy(src, output_dir)
+        for src in INGEST_COPIED_OPTIONAL:  # card_versions (the stats' "since last change" tallies),
+            if src.exists():  # the mod's advice file, power data: without one the Lambda reads none
+                shutil.copy(src, output_dir)
         benchmark_dir = Path(output_dir) / "tools" / "power_curve"
         benchmark_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy(FIGHT_DEMAND_PY, benchmark_dir)
-        if POWER_DATA.exists():
-            shutil.copy(POWER_DATA, output_dir)
+        for src in INGEST_COPIED_TOOLS:
+            shutil.copy(src, benchmark_dir)
         # Without game data the table is left out and the Lambda reads it as empty:
         # Card cost lines come out flat, nothing else is lost.
         if CARD_DATA.exists():
@@ -338,9 +343,10 @@ def _pick_asset_hash() -> str:
 def _ingest_asset_hash() -> str:
     import hashlib
     h = hashlib.sha256()
-    for p in (*sorted(INGEST_DIR.glob("*.py")), RUN_PY, DERIVE_PY, CARDS_PY, CARD_DATA,
-              IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, MOD_ADVICE,
-              PICK_CARDS_PY, PICK_SOLVES, BUILDS_POLICY, RESOLVER_PY,
+    for p in (*sorted(INGEST_DIR.glob("*.py")), *INGEST_COPIED_REQUIRED, *INGEST_COPIED_OPTIONAL,
+              *INGEST_COPIED_TOOLS, CARDS_PY, CARD_DATA,
+              IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE,
+              PICK_CARDS_PY, PICK_SOLVES, RESOLVER_PY,
               *sorted((RESOLVER_PY.parents[1] / "game_builds").glob("*.json")),  # the per-build card tables
               *SYNERGY_SOURCES):
         if p.exists():

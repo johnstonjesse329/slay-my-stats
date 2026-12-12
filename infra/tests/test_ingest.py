@@ -3164,6 +3164,33 @@ class PutOverTests(unittest.TestCase):
             self.assertEqual([k for k, _ in store.list_modified("a/")], ["a/b"])
 
 
+class CrashAfterMonthWriteTests(Uploads, unittest.TestCase):
+    """A crash after the month file is written (tally raised in tonight's alarm) must not leave the
+    profile half-published: the retry sees duplicates, and still finishes summary, index, seeds, stats."""
+
+    def test_retry_after_crash_in_tally_completes_the_profile(self):
+        auth = self.authorize()
+        key = auth["fields"]["key"]
+        self.store.put(key, body_of(minimal_run(1700000001), minimal_run(1700000002)), {}, None)
+        with patch.object(handler, "tally", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.process(key)
+        self.assertEqual(len(self.store.months(self.store.slug())), 1)  # month file landed
+        self.assertEqual(self.store.profile()["months"], {})  # summary did not
+        res = self.process(key)
+        self.assertEqual((res["status"], res["added"], res["duplicates"], res["repaired"]), ("done", 0, 2, 2))
+        self.assertEqual(sum(len(v) for v in self.store.profile()["months"].values()), 2)
+        self.assertEqual(res["total"], 2)
+        self.assertEqual([p["runs"] for p in self.store.index()], [2])
+        self.assertEqual(sorted(e["t"] for e in self.store.json(handler.seeds_key(self.store.slug()))["runs"]),
+                         [1700000001, 1700000002])
+        self.assertEqual(self.stats()["allRuns"], 2)
+        # a third delivery changes nothing and counts nothing twice
+        again = self.process(key)
+        self.assertNotIn("repaired", again)
+        self.assertEqual(self.stats()["allRuns"], 2)
+
+
 class SeedsUnchangedTests(unittest.TestCase):
     def test_no_put_when_the_merge_adds_nothing(self):
         store = MemStore()
