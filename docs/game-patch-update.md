@@ -18,6 +18,20 @@ every patch day by detecting the new build on purpose (below), not by tripping o
 
 ### 1. Detect and back up
 
+**Automatic:** the hourly build watch (`tools/build_watch.py`, registered by `tools/install_build_watch.ps1` as the
+task "SlayMyStats build watch") does the first two items below. When the installed build has no game-data
+snapshot it copies the .pck, `sts2.dll` and its assemblies to `D:\SlayMyStats\build_archive\<version>-<commit>\`
+(`--archive-root` / `SMS_BUILD_ARCHIVE`; complete only with `manifest.json`), compiles the mod's `gamma`
+against it, runs `check_patches.py`, and writes one alert line (`local_data/build_watch/alerts.log`) with the
+data-only snapshot commands. It never runs the asset refresh and never writes the top-level data files.
+`--prod` also reads the process Lambda's log for held `BUILD.*` runs (players by last 4 of the Steam ID, runs per
+build); a build held on prod with no snapshot or mapping is an alert until you clear it with `--resolved <build>`.
+Exit 0 = nothing to do, 2 = action needed, 1 = a check failed (a failed prod scan is never read as zero held).
+An old build from a Steam depot download (`download_depot 2868840 2868841 <manifest>`, then move the folder to
+`D:\SlayMyStats\depots\`) is archived with `python tools/build_watch.py --from <folder>`, which prints the
+snapshot commands with `--game <folder>` and never touches the real install. The same version with another
+commit than its snapshot is flagged as a collision for the owner.
+
 - [ ] Compare the installed build with ours: `python tools/refresh_game_data.py --stale` (site repo).
 - [ ] Note the build string and whether it is a **beta** branch build.
 - [ ] Back up the player's saves before the game runs any mod build against the new version
@@ -87,5 +101,4 @@ every patch day by detecting the new build on purpose (below), not by tripping o
 - Mod: carry-over write path untested in game; Workshop v0.0.15 release waiting on that test.
 - Site: `versioned-game-data` branch not yet merged; beta-safe handling of top-level files still
   being fixed.
-- Gap: nothing flags a new game build automatically. Candidate: a `--stale` check at session start
-  or in the mod's `local_check.py`.
+- Gap closed 2026-12-12: the hourly build watch flags a new build (step 1).
