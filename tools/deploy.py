@@ -1323,11 +1323,40 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         _tests_ok_file().write_text(commit, encoding="utf-8")
 
 
+INGEST_BUNDLE_FILES = (("card_versions.json", "CARD_VERSIONS"), ("tools/game_builds_policy.json", "BUILDS_POLICY"))
+
+
+def check_ingest_bundle() -> None:
+    """Stop unless the ingest Lambda's bundle will hold the files handler.since_rules() reads from next to
+    handler.py: each source file exists at its exact (case-sensitive) tracked path and parses, and the
+    bundler (`_CopyIngestSources`) copies it. A missing file in Lambda raises on every upload (2026-12-12)."""
+    problems = []
+    stack = (Path(SRC) / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").read_text(encoding="utf-8")
+    bundler = stack[stack.index("class _CopyIngestSources"):]
+    bundler = bundler[:bundler.index("\nclass ") if "\nclass " in bundler[10:] else len(bundler)]
+    for rel, const in INGEST_BUNDLE_FILES:
+        path = Path(SRC) / rel
+        names = {p.name for p in path.parent.iterdir()} if path.parent.is_dir() else set()
+        if path.name not in names:
+            problems.append(f"{rel} is not in the commit with exactly that name")
+            continue
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            problems.append(f"{rel} does not parse: {e}")
+        if not re.search(rf"shutil\.copy\(\s*{const}\b", bundler):
+            problems.append(f"the ingest bundler does not copy {const} ({rel}) next to handler.py")
+    if problems:
+        raise DeployError("the ingest Lambda bundle is incomplete:" + chr(10) + "  " + (chr(10) + "  ").join(problems))
+    print("Site: the ingest bundle holds card_versions.json and game_builds_policy.json.", flush=True)
+
+
 def check_data_inputs() -> None:
     """The input checks of the site validation that need no build: the art and the per-build game data.
     One function, so the push validation and `--preflight` cannot drift apart."""
     check_art()
     check_game_builds()
+    check_ingest_bundle()
 
 
 def preflight(commit: str | None = None) -> None:
@@ -1344,7 +1373,7 @@ def preflight(commit: str | None = None) -> None:
         finally:
             finish_export(export)
             SRC = _HERE
-    print(f"Preflight: {commit[:7]} passes the export, page, top-level, art and game-data checks.")
+    print(f"Preflight: {commit[:7]} passes the export, page, top-level, art, game-data and ingest-bundle checks.")
 
 
 def validate_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
