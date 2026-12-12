@@ -619,7 +619,7 @@ class Death(unittest.TestCase):
             stop = hits[len(hits) // 2]
             log = [e for e in r.events if e["q"] <= raw[stop]["q"]]
             with self.subTest(run=r.ts, enc=f["enc"]):
-                died = dt.derive({"v": 3, "log": log})["fights"][-1]
+                died = dt.derive({"v": 3, "log": log}, {})["fights"][-1]
                 self.assertEqual(died["enc"], f["enc"])
                 self.assertFalse(died["won"])
                 came_off = sum(-e["a"]["d"] for e in raw[:stop + 1] if e["k"] == "hp"

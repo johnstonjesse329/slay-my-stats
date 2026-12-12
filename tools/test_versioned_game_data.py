@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -93,7 +94,9 @@ def run(build, ts, cards=(A, B, C), relic=R):
 
 
 class RunDb(unittest.TestCase):
-    def test_end_to_end_every_outcome(self):
+    # the fixture's unknown builds leave shop_card_prices.rarity NULL on purpose; real data must not (column health)
+    @unittest.mock.patch.object(run_db, "check_column_health")
+    def test_end_to_end_every_outcome(self, _health):
         import duckdb
         with tempfile.TemporaryDirectory(dir=HERE) as tmp:
             tmp = Path(tmp)
@@ -204,7 +207,7 @@ class Telemetry(unittest.TestCase):
         self._tmp.cleanup()
 
     def junk(self, build):
-        d = dt.derive({"v": 3, "log": killing_log()}, build=build)
+        d = dt.derive({"v": 3, "log": killing_log()}, {}, build=build)
         return d["fights"][0]["junk"], d["data_outcome"]
 
     def test_junk_follows_the_runs_build(self):

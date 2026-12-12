@@ -1,0 +1,9 @@
+{
+ "runs.installed_game_version": "Only runs uploaded by a mod new enough to send installed_game_version carry it; the local copy of the run files predates that (unverified against a fresh prod sync).",
+ "advice_asked.margin": "Set only when a recorded suggestion call carries margin; none in the local run files (unverified: not found in the current mod either).",
+ "card_defs.target": "Per-build snapshots in game_builds/ hold no card targets yet, so every card_defs.target is NULL (unverified: confirm no snapshot has a 'targets' section).",
+ "tel_runs.p_turn_rounds": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design (see the run_db docstring).",
+ "tel_runs.p_hp": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design.",
+ "tel_runs.p_pool": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design.",
+ "tel_runs.p_played_unseen": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design."
+}

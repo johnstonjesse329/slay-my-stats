@@ -6,7 +6,7 @@ re-run over logs already in the data bucket instead of costing another played
 run.
 
     from derive_telemetry import derive, check
-    d = derive(log)                  # {"fights": [...], "turns": [...], "checks": [...]}
+    d = derive(log, moves)           # {"fights": [...], "turns": [...], "checks": [...]}
     problems = check(d)              # [] when the numbers agree with themselves
 
 The turn model is the part that was wrong in the first version: a turn opens at
@@ -353,7 +353,7 @@ def public_log(log):
     return out
 
 
-def derive(log, moves=None, build=None, junk=None):
+def derive(log, moves, build=None, junk=None):
     """{"fights": [...], "restart_problems": [...]} for one run's log object.
 
     A fight the player quit and replayed is kept, marked `abandoned` and closed by its
@@ -365,10 +365,11 @@ def derive(log, moves=None, build=None, junk=None):
     across its whole move list. The plain move id is the fallback, for a summoned
     monster the encounter does not list. The demand side -- what the enemies were
     about to do, and what the encounter could do given enough turns. It is game data,
-    passed in by the caller; without it the intent fields stay zero rather than being
-    guessed.
+    passed in by the caller, and required: a caller with no table passes `{}` on purpose
+    (intent then stays zero rather than being guessed), never by leaving it out.
     """
-    moves = moves or {}
+    if moves is None:
+        raise TypeError("derive() needs the enemy move table: pass {} to read a log without one")
     if junk is not None:   # the caller (the ingest Lambda) already resolved the run's own build's junk
         junk, data_outcome = frozenset(junk), "given"
     else:
@@ -994,7 +995,7 @@ def main(argv):
     if "log" not in log:
         print(f"{argv[1]} is not an event log (v{log.get('v')}); it is a summary from the older mod.")
         return 2
-    d = derive(log)
+    d = derive(log, {})
     print(f"{len(d['fights'])} fights, {sum(f['turns_n'] for f in d['fights'])} turns"
           + (", TRUNCATED" if d["truncated"] else ""))
     print(f"\n{'floor':>5}  {'encounter':<34} {'hp':>11} {'turns':>5} {'dmg':>5}"

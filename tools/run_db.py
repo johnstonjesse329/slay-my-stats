@@ -38,6 +38,12 @@ the log player's own profile (each player uploads their own record of a party ru
 No log is dropped; the counts are in meta telemetry_matches. Fights are aligned to the run's timeline
 (derive_telemetry.align_fights) for floor/act/room_type; tel_deck_at_fight is the run's deck going into that
 floor (upgrade level is the final one, NULL for a card lost later: the record keeps no level over time).
+tel_turns.intent is the damage the enemies were aiming at the turn's start, from the enemy move tables (the same ones
+telemetry_report builds), the Deadly Enemies table for runs at ascension telemetry_report.DEADLY and up, chosen by the
+matched run's ascension; a log matching no run has none, so its intent stays 0 and the build says how many. The build prints
+the move lookups per tier and fails when every intent is 0 or a tier knows under half its moves.
+Every build ends with a column health check: a numeric or text column of a table with 100+ rows that is all
+zero / NULL / empty fails the build, unless tools/run_db_column_allowlist.json lists it with a reason.
 NULL stays where a log cannot say: tel_runs p_* / clean_turns. Checked against the old snapshot on its 748 runs:
 most columns 95-100 % equal; the differences are in the build's own rules (restart handling, matching, alignment).
 `--telemetry` (an old telemetry.duckdb) is optional now and only seeds runs without a log.
@@ -626,7 +632,7 @@ def parse_run(profile, r):
                               _j(e[3]) if len(e) > 3 else None))
     for act, ch in (r.get("restChoices") or {}).items():
         for choice, n in ch.items():
-            out["rest_choices"].append((run_id, _int(act), choice, n))
+            out["rest_choices"].append((run_id, int(act) if str(act).isdigit() else None, choice, n))  # the act is a JSON key, a string
     for b in r.get("badges") or []:
         out["badges"].append((run_id, b.get("id"), b.get("rarity")))
     out["advice_asked"].extend(advice_rows(run_id, r, tl, all_mods))
@@ -1363,7 +1369,7 @@ def load_telemetry(con, tel, data, have):
 # the site's ingest reads logs with. Raw-log rows carry what derive() gives; columns it cannot give are NULL (see
 # the module docstring), never guessed. A log whose run_key is already in tel_runs without a tel_files
 # row belongs to the earlier telemetry file (the snapshot) and is left alone, so the two sources never mix on one run.
-TEL_LOG_VERSION = 3  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt
+TEL_LOG_VERSION = 4  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt (4: intent from the move tables)
 TEL_FILES_DDL = """CREATE TABLE tel_files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_ns BIGINT, run_key VARCHAR,
     derivation VARCHAR, built_at TIMESTAMP)"""
 
@@ -1399,9 +1405,57 @@ def ensure_tel_tables(con):
         con.execute(f"CREATE TABLE IF NOT EXISTS tel_{t} ({ddl})")
 
 
-def tel_log_rows(path):
+INTENT_TIERS = ("base", "deadly")
+_INTENT = {}  # per process: {"base": table, "deadly": table, "deadly_from": ascension}, filled once by intent_tables()
+
+
+def intent_tables():
+    """The enemy move tables the log reading needs for tel_turns.intent, built once per process with the SAME
+    builder and threshold telemetry_report uses (Deadly Enemies, ascension DEADLY and up, reads dmgAsc)."""
+    if not _INTENT:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
+        import telemetry_report as tr
+        _INTENT.update({"base": tr.move_table(), "deadly": tr.move_table("dmgAsc"), "deadly_from": tr.DEADLY})
+    return _INTENT
+
+
+def intent_tier(ascension):
+    """'deadly' / 'base' for a run's ascension, None when it is not known (never guessed as base)."""
+    if ascension is None:
+        return None
+    return "deadly" if ascension >= intent_tables()["deadly_from"] else "base"
+
+
+class CountingMoves:
+    """A move table that tallies what derive() asks of it: 'known' (a move with damage), 'known_zero' (a move
+    in the table that deals none), 'unknown' (a move the table has no entry for), 'no_move' (the creature
+    named none). One lookup is a chain of up to three get() calls (encounter+HP, encounter, plain id); the
+    plain-id call ends the chain, a hit on a longer key ends it early."""
+
+    def __init__(self, table):
+        self.table, self.counts = table, collections.Counter()
+
+    def __bool__(self):
+        return True
+
+    def get(self, key, default=None):
+        hit = self.table.get(key)
+        if isinstance(key, tuple):
+            if hit is not None:
+                self.counts["known" if hit[0] else "known_zero"] += 1
+            return default if hit is None else hit
+        if hit is None:
+            self.counts["unknown" if key else "no_move"] += 1
+            return default
+        self.counts["known" if hit[0] else "known_zero"] += 1
+        return hit
+
+
+def tel_log_rows(arg):
     """(run_key, rows by table) for one raw log, or (run_key, None) when it is not an event log (the older mod's
-    summary format) or cannot be derived. Top level so the worker pool can use it."""
+    summary format) or cannot be derived. `arg` is the path, or (path, intent tier) with the tier from
+    intent_tier(); rows["lookups"] carries the move-table tally. Top level so the worker pool can use it."""
+    path, tier = arg if isinstance(arg, tuple) else (arg, None)
     sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
     import derive_telemetry as dt
     path = Path(path)
@@ -1410,7 +1464,8 @@ def tel_log_rows(path):
         log = dt.load(path)
         if "log" not in log:
             return key, None
-        x = dt.derive(log)
+        moves = CountingMoves(intent_tables()[tier]) if tier else {}  # no tier: {} on purpose, intent stays 0, counted by the caller
+        x = dt.derive(log, moves)
         problems = len(dt.check(x))
     except Exception as exc:
         return key, {"error": f"{type(exc).__name__}: {exc}"}
@@ -1444,7 +1499,8 @@ def tel_log_rows(path):
     run = (key, pseudonym(path.parent.name), int(path.name.split(".")[0]), x["v"], bool(x["truncated"]), None, None, None,
            None, None, None, None, None, None, None, len(x["fights"]), sum(f["turns_n"] for f in x["fights"]), problems,
            None, None, None, None, None)
-    return key, {"runs": [run], "fights": fights, "turns": turns, "draws": draws, "plays": plays}
+    return key, {"runs": [run], "fights": fights, "turns": turns, "draws": draws, "plays": plays,
+                 "tier": tier, "lookups": dict(moves.counts) if tier else {}}
 
 
 def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
@@ -1482,11 +1538,15 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
             con.execute(f"DELETE FROM {t} WHERE run_key = ?", [key])
         con.execute("DELETE FROM tel_files WHERE path = ?", [rel])
     loaded, bad, summaries = [], [], 0
+    asc_of = log_ascensions(con, data, todo)
+    tiers = {f: intent_tier(asc_of[f]) for f in todo}
+    coverage = {t: collections.Counter() for t in (*INTENT_TIERS, None)}  # tier -> lookups; None = ascension unknown
+    runs_in = collections.Counter()
     sinks = {t: Sink(scratch, f"tel_{t}") for t in TEL_TABLES if t != "card_play_rate"}
     try:
         if todo:
             with multiprocessing.Pool() as pool:
-                for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [str(f) for f in todo], chunksize=4)):
+                for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [(str(f), tiers[f]) for f in todo], chunksize=4)):
                     if rows is None:
                         summaries += 1
                         continue
@@ -1495,6 +1555,10 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
                         continue
                     for t, sink in sinks.items():
                         sink.add(rows.get(t, []))
+                    coverage[rows["tier"]].update(rows["lookups"])
+                    runs_in[rows["tier"]] += 1
+                    if rows["tier"] is None:
+                        coverage[None]["turns"] += len(rows["turns"])
                     loaded.append((f, key))
     finally:
         for sink in sinks.values():
@@ -1510,6 +1574,8 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
         con.executemany("INSERT INTO tel_files VALUES (?, ?, ?, ?, ?, ?)",
                         [[f.relative_to(folder).as_posix(), *want[f.relative_to(folder).as_posix()][:2], key,
                           str(TEL_LOG_VERSION), now] for f, key in loaded])
+    if loaded:
+        check_intent(con, coverage, runs_in)
     keys = [r[0] for r in con.execute("SELECT run_key FROM tel_files").fetchall()] if rematch_all else [k for _, k in loaded]
     counts = match_log_runs(con, keys, data, scratch) if (loaded or rematch_all) else None
     note = (f"{folder}: {len(loaded)} logs loaded, {len(want) - len(todo) - snapshot} unchanged, {snapshot} from the "
@@ -1520,6 +1586,47 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
     return note, len(loaded), counts
 
 
+def log_ascensions(con, data, files):
+    """{log path: the matched run's ascension, or None when the log matches no run}, by the rule log_matches uses."""
+    slug_of, by_ts = _log_slugs(data), _runs_by_ts(con)
+    asc = {rid: a for rid, a in con.execute("SELECT run_id, ascension FROM runs").fetchall()}
+    out = {}
+    for f in files:
+        _, rid, _ = _match_log(pseudonym(f.parent.name), int(f.name.split(".")[0]), by_ts, slug_of)
+        out[f] = asc.get(rid) if rid is not None else None
+    return out
+
+
+MIN_KNOWN_COVERAGE = 0.5  # of the moves enemies showed, the share the move table must know (known + known zero-damage)
+MIN_TURNS_FOR_COVERAGE = 100
+
+
+def check_intent(con, coverage, runs_in):
+    """Prints the move-table coverage per ascension tier and fails the build loudly when intent was not derived:
+    every intent of the raw-log runs 0, or fewer than half the moves known in a tier with over 100 lookups.
+    A run's damage from sources that are not moves (Poison, Doom, ...) is not a failure of any single run."""
+    problems = []
+    for tier in INTENT_TIERS:
+        c = coverage[tier]
+        known, zero, unknown = c["known"], c["known_zero"], c["unknown"]
+        seen = known + zero + unknown
+        share = (known + zero) / seen if seen else None
+        print(f"run_db: intent move lookups, tier {tier}: {runs_in[tier]} logs, {seen} enemy turns looked up; "
+              f"known with damage {known}, known zero-damage {zero}, unknown {unknown}, no move named {c['no_move']}"
+              + (f"; coverage {share:.1%}" if share is not None else ""))
+        if seen > MIN_TURNS_FOR_COVERAGE and share < MIN_KNOWN_COVERAGE:
+            problems.append(f"tier {tier}: only {share:.1%} of {seen} enemy moves are in the move table (need {MIN_KNOWN_COVERAGE:.0%})")
+    if runs_in[None]:
+        print(f"run_db: intent not derived for {runs_in[None]} logs ({coverage[None]['turns']} turns): the log matches no run, so its ascension is unknown")
+    if any(runs_in[t] for t in INTENT_TIERS):
+        turns = con.execute("SELECT count(*) FROM tel_turns WHERE run_key IN (SELECT run_key FROM tel_files)").fetchone()[0]
+        nonzero = con.execute("SELECT count(*) FROM tel_turns WHERE intent > 0 AND run_key IN (SELECT run_key FROM tel_files)").fetchone()[0]
+        if turns and not nonzero:
+            problems.append(f"every tel_turns.intent of the raw-log runs is 0 ({turns} turns): the move tables did not reach derive()")
+    if problems:
+        raise SystemExit("run_db: telemetry intent is broken: " + "; ".join(problems))
+
+
 def log_matches(con, data):
     """{run_key: (method, run_id or None, note)} for every tel_runs row that came from a raw log, with the counts.
 
@@ -1528,6 +1635,16 @@ def log_matches(con, data):
     Nothing is dropped: a log with no run at its time is 'unmatched' (or 'mp_unmatched' when only a
     multiplayer run started then), one with several candidates is 'ambiguous'; all stay in tel_runs and are
     counted in meta."""
+    slug_of, by_ts = _log_slugs(data), _runs_by_ts(con)
+    out = {}
+    for key, player, ts in con.execute(
+            "SELECT run_key, player, ts FROM tel_runs WHERE run_key IN (SELECT run_key FROM tel_files)").fetchall():
+        out[key] = _match_log(player, ts, by_ts, slug_of)
+    return out
+
+
+def _log_slugs(data):
+    """{player pseudonym: profile slug} from ids/."""
     slug_of = {}
     ids = Path(data) / "ids"
     for f in ids.glob("*.json.gz") if ids.is_dir() else []:
@@ -1540,31 +1657,34 @@ def log_matches(con, data):
             continue
         if slug:
             slug_of[pseudonym(f.name[:-len(".json.gz")])] = slug
+    return slug_of
+
+
+def _runs_by_ts(con):
     by_ts = collections.defaultdict(list)
     for rid, profile, ts, mp in con.execute("SELECT run_id, profile, ts, multiplayer FROM runs").fetchall():
         by_ts[ts].append((rid, profile, bool(mp)))
-    out = {}
-    for key, player, ts in con.execute(
-            "SELECT run_key, player, ts FROM tel_runs WHERE run_key IN (SELECT run_key FROM tel_files)").fetchall():
-        cands = by_ts.get(ts, [])
-        solo = [c for c in cands if not c[2]]
-        if player in slug_of:
-            # every player uploads their own record of a multiplayer run, so the log belongs to the run of the
-            # player's own profile at that time (their seat), solo or multiplayer
-            hit = [c for c in cands if c[1] == slug_of[player]]
-            if len(hit) == 1:
-                out[key] = ("steam_id", hit[0][0], None)
-                continue
-        if len(solo) == 1:
-            out[key] = ("ts_unique", solo[0][0], None)
-        elif len(solo) > 1:
-            out[key] = ("ambiguous", None, f"{len(solo)} solo runs started at this time")
-        elif cands:
-            out[key] = ("mp_unmatched", None, "only other players' multiplayer records exist at this time "
-                                              "(the player's own profile has no run then)")
-        else:
-            out[key] = ("unmatched", None, "no run started at this time")
-    return out
+    return by_ts
+
+
+def _match_log(player, ts, by_ts, slug_of):
+    """(method, run_id or None, note) for one log: the rule log_matches documents."""
+    cands = by_ts.get(ts, [])
+    solo = [c for c in cands if not c[2]]
+    if player in slug_of:
+        # every player uploads their own record of a multiplayer run, so the log belongs to the run of the
+        # player's own profile at that time (their seat), solo or multiplayer
+        hit = [c for c in cands if c[1] == slug_of[player]]
+        if len(hit) == 1:
+            return ("steam_id", hit[0][0], None)
+    if len(solo) == 1:
+        return ("ts_unique", solo[0][0], None)
+    if len(solo) > 1:
+        return ("ambiguous", None, f"{len(solo)} solo runs started at this time")
+    if cands:
+        return ("mp_unmatched", None, "only other players' multiplayer records exist at this time "
+                                      "(the player's own profile has no run then)")
+    return ("unmatched", None, "no run started at this time")
 
 
 def match_log_runs(con, keys, data, scratch):
@@ -1958,6 +2078,7 @@ def _build(args, holder):
     steps.mark("meta")
     meta.append(("step_seconds", steps.report()))
     con.executemany("INSERT INTO meta VALUES (?, ?)", meta)
+    check_column_health(con)
     if before is not None:
         file_tables = set(SCHEMA) | {"run_files", "files"} if (changed or removed) else set()
         check_not_smaller(before, table_counts(con), file_tables)
@@ -1967,6 +2088,58 @@ def _build(args, holder):
           f"removed {len(removed)}; {time.time() - t0:.1f} s")
     print("run_db: seconds per step:", steps.report())
     return meta, link
+
+
+COLUMN_ALLOWLIST = Path(__file__).resolve().parent / "run_db_column_allowlist.json"
+MIN_ROWS_FOR_COLUMN_CHECK = 100
+_CHECKED_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT", "UINTEGER",
+                  "UBIGINT", "FLOAT", "DOUBLE", "VARCHAR")
+
+
+def dead_columns(con, min_rows=MIN_ROWS_FOR_COLUMN_CHECK):
+    """['table.column'] for every numeric or text column of a table with at least `min_rows` rows that holds
+    only NULL, zero or the empty string. A column like that is almost always a value that never got computed."""
+    out = []
+    for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' "
+                            "AND table_type = 'BASE TABLE' AND table_name <> 'meta' ORDER BY 1").fetchall():
+        cols = [(c, ty) for c, ty in con.execute(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' "
+            "AND table_name = ? ORDER BY ordinal_position", [t]).fetchall()
+            if ty.upper().split("(")[0] in _CHECKED_TYPES or ty.upper().startswith("DECIMAL")]
+        if not cols:
+            continue
+        exprs = ", ".join(
+            f'count(*) FILTER (WHERE "{c}" IS NOT NULL AND "{c}" <> ' + ("''" if ty.upper() == "VARCHAR" else "0") + ")"
+            for c, ty in cols)
+        n = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
+        if n < min_rows:
+            continue
+        live = con.execute(f'SELECT {exprs} FROM "{t}"').fetchone()
+        out += [f"{t}.{c}" for (c, _), k in zip(cols, live) if not k]
+    return out
+
+
+def check_column_health(con, allowlist=None, min_rows=MIN_ROWS_FOR_COLUMN_CHECK):
+    """Fails the build loudly when a column of a table with >= `min_rows` rows is 100% zero / NULL / empty and
+    is not in the allowlist (tools/run_db_column_allowlist.json: {"table.column": "why it is constant"}).
+    An allowlisted column that is alive again, or no longer exists, is reported too: the list must stay true."""
+    path = Path(allowlist) if allowlist else COLUMN_ALLOWLIST
+    allowed = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    for k, why in allowed.items():
+        if not isinstance(why, str) or not why.strip():
+            raise SystemExit(f"run_db: {path.name}: {k} needs a one-line reason")
+    dead = dead_columns(con, min_rows)
+    new = [d for d in dead if d not in allowed]
+    if new:
+        raise SystemExit("run_db: columns that are 100% zero/NULL/empty (a value never computed?); fix the build, or "
+                         f"add a reason to {path.name} if constant on purpose: " + ", ".join(new))
+    big = {t for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'").fetchall()
+           if con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] >= min_rows}
+    stale = [k for k in allowed if k not in dead and k.split(".")[0] in big]
+    if stale:
+        print(f"run_db: WARNING: {path.name} lists columns that are not constant any more or are gone "
+              f"(remove them): {', '.join(stale)}", file=sys.stderr)
+    return dead
 
 
 def main(argv=None):
