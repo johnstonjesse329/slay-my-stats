@@ -113,7 +113,8 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    upgraded starter relic) as picked rows (granted = 1 for them from parser v19 on): never count
                    ancient picks from it, use ancient_choices.
   ancient_choices  one row per relic an ancient's screen showed: floor, act, encounter, relic, chosen,
-                   source_field. Exactly one chosen row per screen (a guard fails the build otherwise).
+                   source_field. Exactly one chosen row per screen (a guard fails the build otherwise), except a screen the run
+                   ended on (last timeline node, abandoned there): none chosen, counted in meta ancient_unchosen_last.
                    source_field 'ancient_choice' = the record's ancientScreens, copied from the run file's own
                    ancient_choice list (what the screen showed); 'relic_choices' = records parsed before that field
                    existed: relicsOffered rows of an ancient with the granted rows and the Touch of Orobas starter
@@ -277,6 +278,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(1, str(Path(__file__).resolve().parent.parent))   # run.py, for ancient_screens()
 import game_data_resolver as gdr  # noqa: E402  (per-build card / relic data; see its docstring)
 
 REPO = Path(r"E:\GitHub repos\slay-my-stats")
@@ -555,8 +557,7 @@ def ancient_screens(run_id, r, tl):
             for relic, chosen in sc.get("offers") or []:
                 rows.append((run_id, sc.get("floor"), sc.get("act"), sc.get("enc"), relic or "", bool(chosen), "ancient_choice"))
         return rows
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    import run  # noqa: E402  (the parser: ancient_handed_over is its rule)
+    import run  # the parser: ancient_handed_over is its rule
     seen = collections.defaultdict(list)
     for relic, lst in run.ancient_handed_over(r.get("relicsOffered") or {}, r.get("char")).items():
         for o in lst:
@@ -1343,21 +1344,28 @@ def check_counts(con):
 
 def check_ancient_screens(con):
     """Guard: every ancient screen shows its offers with exactly one chosen, every offer has a relic id.
-    Raises RuntimeError naming the run ids (and floors) that break it. Returns the numbers for meta:
-    (screens read from ancient_choice, screens from the relicsOffered fallback, runs past floor 0 with no screen at
-    floor 0). The last is reported, not enforced: runs that predate the Neow screen's save, or whose first node
-    is not an ancient, are a known kind of gap (see AGENTS.md run DB section)."""
-    bad = con.execute("""SELECT run_id, floor, count(*) FILTER (WHERE chosen) AS chosen, count(*) FILTER (WHERE relic = '') AS blank
-        FROM ancient_choices GROUP BY run_id, floor HAVING chosen <> 1 OR blank > 0 ORDER BY run_id, floor""").fetchall()
+    The one exception: a screen with none chosen that is the run's last timeline node, because the run ended
+    (abandoned or quit) while the player was still on it; that is normal use, stored with every row unchosen
+    and counted. Any other screen with 0 or 2+ chosen raises RuntimeError naming the run ids (and floors).
+    Returns the numbers for meta: (screens read from ancient_choice, screens from the relicsOffered fallback,
+    runs past floor 0 with no screen at floor 0, unchosen screens the run ended on). The third is reported, not
+    enforced: runs that predate the Neow screen's save, or whose first node is not an ancient, are a known kind
+    of gap (see AGENTS.md run DB section)."""
+    last = """(SELECT max(floor) FROM timeline t WHERE t.run_id = a.run_id)"""
+    screens = con.execute(f"""SELECT run_id, floor, count(*) FILTER (WHERE chosen) AS chosen,
+        count(*) FILTER (WHERE relic = '') AS blank, floor = any_value({last}) AS ended_here
+        FROM ancient_choices a GROUP BY run_id, floor ORDER BY run_id, floor""").fetchall()
+    bad = [x for x in screens if x[3] > 0 or not (x[2] == 1 or (x[2] == 0 and x[4]))]
+    unchosen_last = sum(1 for x in screens if x[2] == 0 and x[4] and x[3] == 0)
     if bad:
-        shown = "; ".join(f"{rid} floor {fl}: {c} chosen, {b} unreadable" for rid, fl, c, b in bad[:50])
+        shown = "; ".join(f"{rid} floor {fl}: {c} chosen, {b} unreadable" for rid, fl, c, b, _ in bad[:50])
         raise RuntimeError(f"run_db: ancient screen guard failed for {len(bad)} screen(s) in {len({b[0] for b in bad})} run(s) "
                            f"(run ids: {', '.join(sorted({b[0] for b in bad})[:50])}): {shown}")
     by = dict(con.execute("""SELECT source_field, count(*) FROM (SELECT DISTINCT run_id, floor, source_field FROM ancient_choices)
         GROUP BY 1""").fetchall())
     missing = con.execute("""SELECT count(*) FROM runs r WHERE coalesce(r.floors, 0) > 1 AND NOT EXISTS (
         SELECT 1 FROM ancient_choices a WHERE a.run_id = r.run_id AND a.floor = 0)""").fetchone()[0]
-    return by.get("ancient_choice", 0), by.get("relic_choices", 0), missing
+    return by.get("ancient_choice", 0), by.get("relic_choices", 0), missing, unchosen_last
 
 
 def table_counts(con):
@@ -1878,7 +1886,7 @@ def _build(args, holder):
     steps.mark("build_key")
     check_counts(con)
     steps.mark("file guard")
-    anc_new, anc_old, anc_missing = check_ancient_screens(con)
+    anc_new, anc_old, anc_missing, anc_unchosen = check_ancient_screens(con)
     steps.mark("ancient guard")
     demand_arg, measured_arg = getattr(args, "demand", None), getattr(args, "measured", None)
     fp = stat_fp(demand_arg, measured_arg) + "|" + derivation_key()
@@ -2022,6 +2030,7 @@ def _build(args, holder):
     for n in names:
         meta.append((f"rows:{n}", str(con.execute(f"SELECT count(*) FROM {n}").fetchone()[0])))
     meta.append(("ancient_screens", f"from ancient_choice {anc_new}, from relic_choices fallback {anc_old}"))
+    meta.append(("ancient_unchosen_last", f"{anc_unchosen} ancient screens with nothing chosen, the run ending on them"))
     meta.append(("ancient_missing_neow", f"{anc_missing} runs past floor 0 with no ancient screen at floor 0"))
     meta.append(("build_seconds", f"{time.time() - t0:.1f}"))
     steps.mark("meta")

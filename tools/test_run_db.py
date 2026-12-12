@@ -313,18 +313,21 @@ class AncientScreens(unittest.TestCase):
         self.assertEqual(self.screen(new)[:2], self.screen(old)[:2])
         self.assertEqual(self.screen(old)[2], {"relic_choices"})
 
-    def guard(self, rows, runs=(("r1", 5),)):
+    def guard(self, rows, runs=(("r1", 5),), last=()):
         import duckdb
         con = duckdb.connect()
         con.execute("CREATE TABLE ancient_choices (" + run_db.SCHEMA["ancient_choices"] + ")")
         con.execute("CREATE TABLE runs (run_id VARCHAR, floors INTEGER)")
         con.executemany("INSERT INTO runs VALUES (?, ?)", list(runs))
+        con.execute("CREATE TABLE timeline (run_id VARCHAR, floor INTEGER)")
+        if last:
+            con.executemany("INSERT INTO timeline VALUES (?, ?)", list(last))   # (run_id, floor), every node
         con.executemany("INSERT INTO ancient_choices VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
         return run_db.check_ancient_screens(con)
 
     def test_guard_fails_loudly_naming_run_ids(self):
         ok = [("r1", 0, 1, "EVENT.NEOW", "RELIC.A", True, "ancient_choice"), ("r1", 0, 1, "EVENT.NEOW", "RELIC.B", False, "ancient_choice")]
-        self.assertEqual(self.guard(ok), (1, 0, 0))
+        self.assertEqual(self.guard(ok), (1, 0, 0, 0))
         two = [("r2", 0, 1, "EVENT.NEOW", "RELIC.A", True, "relic_choices"), ("r2", 0, 1, "EVENT.NEOW", "RELIC.B", True, "relic_choices")]
         with self.assertRaisesRegex(RuntimeError, "r2 floor 0: 2 chosen"):
             self.guard(ok + two)
@@ -335,9 +338,34 @@ class AncientScreens(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "r4 floor 0: 1 chosen, 1 unreadable"):
             self.guard(blank)
 
+    def test_a_screen_the_run_ended_on_may_have_none_chosen_but_no_other(self):
+        ended = [("a1", 0, 1, "EVENT.NEOW", "RELIC.A", False, "ancient_choice"), ("a1", 0, 1, "EVENT.NEOW", "RELIC.B", False, "ancient_choice")]
+        self.assertEqual(self.guard(ended, (("a1", 1),), last=(("a1", 0),)), (1, 0, 0, 1))
+        # the same screen with the run going on past it (a later node) still fails, as does a Touch screen mid-run
+        with self.assertRaisesRegex(RuntimeError, "a1 floor 0: 0 chosen"):
+            self.guard(ended, (("a1", 5),), last=(("a1", 0), ("a1", 1), ("a1", 2)))
+        mid = [("a2", 16, 2, "EVENT.OROBAS", "RELIC.A", False, "ancient_choice")]
+        with self.assertRaisesRegex(RuntimeError, "a2 floor 16: 0 chosen"):
+            self.guard(mid, (("a2", 30),), last=(("a2", 16), ("a2", 17)))
+        # ending on the screen does not excuse two chosen or an unreadable relic
+        two = [("a3", 0, 1, "EVENT.NEOW", "RELIC.A", True, "ancient_choice"), ("a3", 0, 1, "EVENT.NEOW", "RELIC.B", True, "ancient_choice")]
+        with self.assertRaisesRegex(RuntimeError, "a3 floor 0: 2 chosen"):
+            self.guard(two, (("a3", 1),), last=(("a3", 0),))
+
+    def test_abandoned_on_neow_in_a_real_screen_builds_and_is_counted(self):
+        r = self.record_from_run_file("large_capsule")
+        for sc in r["ancientScreens"]:
+            for o in sc["offers"]:
+                o[1] = False
+        r["timeline"] = [t for t in r["timeline"] if t["floor"] == 0] or [{"floor": 0, "act": 1, "type": "ancient", "enc": "EVENT.NEOW"}]
+        rows = run_db.parse_run("p", r)["ancient_choices"]
+        self.assertEqual(self.screen(rows)[1], [])
+        rid = rows[0][0]
+        self.assertEqual(self.guard(rows, ((rid, 1),), last=((rid, 0),))[3], 1)
+
     def test_missing_neow_screens_are_counted(self):
         ok = [("r1", 0, 1, "EVENT.NEOW", "RELIC.A", True, "ancient_choice")]
-        self.assertEqual(self.guard(ok, (("r1", 5), ("r9", 5), ("r8", 1))), (1, 0, 1))
+        self.assertEqual(self.guard(ok, (("r1", 5), ("r9", 5), ("r8", 1))), (1, 0, 1, 0))
 
     def test_malformed_ancient_choice_is_kept_unreadable_not_replaced_by_the_fallback(self):
         r = self.record_from_run_file("large_capsule")
