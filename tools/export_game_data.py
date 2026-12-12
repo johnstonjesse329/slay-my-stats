@@ -126,6 +126,12 @@ def main() -> int:
             "  Pass --recovery, or set STS2_RECOVERY. It needs a GDRE recovery of the\n"
             "  game's .pck (see tools/refresh_game_data.py).")
     install_exporter(recovery)
+    import recovery_patches
+    try:
+        for rel, state in recovery_patches.apply_patches(recovery).items():
+            print(f"recovery patch {state}: {rel}", flush=True)
+    except recovery_patches.PatchError as e:
+        raise SystemExit(f"recovery patch failed: {e}")
 
     godot = find_godot(args.godot)
     if godot is None:

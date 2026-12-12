@@ -29,7 +29,7 @@ COPY_ONLY = ("deck_strength.json", "card_game_data.json", "data_provenance.json"
 # Art folders linked rather than copied; the same list the deploy export borrows
 # (tools/deploy.py BAKED_ART_DIRS), repeated here so this script needs no deploy imports.
 ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
-            "event_images", "enchantment_images", "ui_icons", "thumbs")
+            "event_images", "enchantment_images", "ui_icons", "thumbs", "game_art")
 
 
 def main_checkout(root: Path = ROOT) -> Path:

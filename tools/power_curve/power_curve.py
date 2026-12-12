@@ -81,12 +81,47 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from pathlib import Path
 
-WT = Path(__file__).resolve().parents[2]  # repo root: run.py, card/relic data, power_data.json
+WT = Path(__file__).resolve().parents[2]  # repo root: run.py, power_data.json
 sys.path.insert(0, str(WT))
 import run  # noqa: E402
 
-CD = json.loads((WT / "card_data.json").read_text(encoding="utf-8"))
-RD = json.loads((WT / "relic_data.json").read_text(encoding="utf-8"))
+sys.path.insert(0, str(WT / "tools"))
+import game_builds as _gb  # noqa: E402
+import game_data_resolver as _gdr  # noqa: E402
+
+
+class UnknownBuild(ValueError):
+    """A run whose game build has no snapshot and no approved mapping: nothing here reads another build's data."""
+
+
+def _snapshot_data(snapshot_build):
+    rs = _gdr.default_resolver()
+    return rs.card_data(snapshot_build), rs.relic_data(snapshot_build)
+
+
+# CD / RD are the card and relic data of ONE game build at a time: the newest stable snapshot until a run says
+# otherwise (aggregates, exports), then the run's own build after use_build() (curve() calls it per run).
+BUILD = _gb.newest_stable()
+CD, RD = _snapshot_data(BUILD)
+
+
+def use_build(build):
+    """Point CD / RD at the run's own game build and return the outcome ("exact" / "mapped"); raises
+    UnknownBuild for a build with no snapshot and no approved mapping (or none recorded), never
+    falling back to the newest data. The per-power caches are cleared when the build changes."""
+    global BUILD, CD, RD
+    outcome, resolved, _ = _gdr.default_resolver().build_data(build)
+    if resolved is None:
+        raise UnknownBuild(f"unknown_build: {build!r} has no game data and no approved mapping")
+    if resolved != BUILD:
+        BUILD = resolved
+        CD, RD = _snapshot_data(resolved)
+        for fn in list(globals().values()):
+            if hasattr(fn, "cache_clear"):
+                fn.cache_clear()
+    return outcome
+
+
 PD = json.loads((WT / "power_data.json").read_text(encoding="utf-8"))
 SAMPLES, TURNS, SCALE_TURNS, MAX_PLAYS, MAX_TURN_PLAYS = 300, 5, 8, 40, 200
 DEADLINE = None  # time.time() past which a run gives up (gamma_curves sets it)
@@ -2929,6 +2964,7 @@ def links(deck_ids, relic_ids):
 def curve(data, steam_id=None):
     """The power curve of one parsed .run, for the uploader's seat in co-op.
     Floors whose deck and relics haven't changed reuse the games already played."""
+    use_build(data.get("build_id"))   # the run's own build's cards and relics (UnknownBuild if none)
     idx = run.local_player_index(data, steam_id)
     player = data["players"][idx]
     hist = run.extract_deck_history(data, player, idx)

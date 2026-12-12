@@ -24,6 +24,15 @@ A whole patch, from the repo folder (own worktree, then synced back):
 Recovery is skipped automatically when the .pck hash matches what produced the
 current extraction, so a re-run costs seconds rather than minutes.
 
+Every refresh also snapshots its build for the site (tools/game_builds.py): the art by content hash in
+game_art/ and the catalog in game_builds/<version>.json, so a run keeps drawing with the data of the
+build it was played on. The outgoing build is snapshotted first if it has none; the new one replaces
+an earlier snapshot of the same version. The top-level files (card_data.json, card_final/, thumbs/ ...) are
+always the newest NON-beta build (tools/game_builds_policy.json): a refresh on a beta build writes its
+snapshot, then materialises the top level back from the newest stable snapshot
+(python tools/game_builds.py --materialise). The refresh's check against the top level is therefore
+against the stable build, and --stale compares the installed build with its own snapshot.
+
 Requires: Pillow, numpy, pythonnet (see the individual tools), plus GDRE Tools
 for the recovery step: https://github.com/GDRETools/gdsdecomp/releases
 """
@@ -40,6 +49,7 @@ from pathlib import Path
 
 import art_manifest
 import diff_game_data
+import game_builds
 from pck_root import find_pck_root
 
 HERE = Path(__file__).parent
@@ -57,6 +67,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 PCK_DIR       = find_pck_root()
 PROVENANCE    = ROOT / "data_provenance.json"
+REFRESH_STATE = ROOT / "local_data" / "refresh_state.json"   # the .pck hash the last recovery came from
 CARD_DATA     = ROOT / "card_data.json"
 RELIC_DATA    = ROOT / "relic_data.json"
 PORTRAIT_DIR  = ROOT / "card_portraits"
@@ -187,6 +198,17 @@ def staleness(explicit_game=None):
         print("Cannot determine the installed build — missing " + ", ".join(missing))
         return 1
     prov = load_provenance()
+    rel0 = read_release_info(game)
+    if rel0 and rel0.get("version") and rel0["version"] != prov.get("gameVersion"):
+        # The top level is the newest stable build, so an installed beta is judged by its own snapshot.
+        snap = game_builds.snapshots(ROOT).get(rel0["version"])
+        if snap is not None:
+            sp = json.loads(snap.read_text(encoding="utf-8")).get("provenance") or {}
+            if (sp.get("gameVersion"), sp.get("buildCommit"), sp.get("buildDate")) == (
+                    rel0["version"], rel0.get("commit"), rel0.get("date")):
+                print(f"UP TO DATE — installed build {rel0['version']} matches its snapshot "
+                      f"(the top level is {prov.get('gameVersion', '?')}, the newest stable build).")
+                return 0
     if not prov:
         print("No data_provenance.json yet — the assets have never been composed.")
         print("Run: python tools/refresh_game_data.py")
@@ -220,13 +242,22 @@ def staleness(explicit_game=None):
     return 2
 
 
+STEPS = ["portraits", "relic/potion art + node icons", "card/relic data", "game data export",
+         "game data import", "card chrome", "thumbnails", "character portraits"]
+RESUME_FROM = None   # --resume-from: the steps before this one are skipped (their output is already there)
+
+
 def run_step(name, argv):
-    """Run a sub-tool, echoing its output and returning it.
+    """Run a sub-tool, echoing its output and returning it. With --resume-from, a step that comes
+    before the named one is skipped (returns "") -- for finishing a run that was interrupted.
 
     Forces UTF-8 on the child: the tools print arrows, em-dashes and card
     names, and Windows' default cp1252 console encoding makes that a crash
     (UnicodeEncodeError) rather than a display glitch.
     """
+    if RESUME_FROM and name in STEPS and STEPS.index(name) < STEPS.index(RESUME_FROM):
+        print(f"\n=== {name}: skipped (resuming from {RESUME_FROM}) ===", flush=True)
+        return ""
     print(f"\n=== {name} ===", flush=True)
     t0 = time.time()
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
@@ -250,7 +281,8 @@ REFRESH_PREFIXES = ["card_final", "card_portraits", "relic_images", "potion_imag
 # Top-level data files the refresh writes; the only ones --sync-to-repo copies back.
 DATA_FILES = ["card_data.json", "relic_data.json", "potion_data.json", "card_variants.json",
               "enchantments_data.json", "card_game_data.json", "data_provenance.json"]
-SYNC_DIRS = [*REFRESH_PREFIXES, "local_data/game_data"]
+# game_art/ and game_builds/ (tools/game_builds.py) only ever grow: a sync adds to them, never removes.
+SYNC_DIRS = [*REFRESH_PREFIXES, "local_data/game_data", game_builds.ART_DIR, game_builds.BUILDS_DIR]
 
 
 def preflight_pythonnet():
@@ -549,9 +581,14 @@ def main():
                     help="copy a refreshed worktree's ignored assets/data into the repo folder "
                          "(dry run unless --apply)")
     ap.add_argument("--apply", action="store_true", help="with --sync-to-repo: really write")
+    ap.add_argument("--resume-from", choices=STEPS, metavar="STEP",
+                    help="skip the steps before STEP (one of: " + ", ".join(STEPS) + "); for finishing "
+                         "an interrupted refresh without redoing the unchanged steps")
     ap.add_argument("--allow-vanished", action="store_true",
                     help="continue even if the regression gate finds fields that vanished")
     args = ap.parse_args()
+    global RESUME_FROM
+    RESUME_FROM = args.resume_from
 
     if args.sync_to_repo:
         raise SystemExit(sync_to_repo(args.sync_to_repo, args.apply))
@@ -592,7 +629,10 @@ def main():
     print("hashing inputs (the .pck is ~2 GB, this takes a moment)...", flush=True)
     pck_hash, dll_hash = sha256(pck), sha256(dll)
     prev = load_provenance()
-    pck_unchanged = prev.get("pckSha256") == pck_hash and PCK_DIR.exists()
+    # The top-level provenance may belong to a stable build while pck_recover_full/ holds the installed
+    # beta, so the recovery's own record decides whether the extraction is current.
+    state = REFRESH_STATE.read_text(encoding="utf-8") if REFRESH_STATE.exists() else ""
+    pck_unchanged = pck_hash in (prev.get("pckSha256"), (json.loads(state).get("pckSha256") if state else None))         and PCK_DIR.exists()
 
     if args.skip_recovery or (pck_unchanged and not args.force_recovery):
         why = "--skip-recovery" if args.skip_recovery else "pck unchanged since last recovery"
@@ -631,6 +671,12 @@ def main():
     if (prev.get("gameVersion") and (ROOT / "card_data.json").exists()
             and not (diff_game_data.SNAPSHOTS / prev["gameVersion"]).exists()):
         diff_game_data.snapshot(prev["gameVersion"])
+    # The same for what the site draws: the outgoing build's data and art, as game_art/ blobs and
+    # game_builds/<version>.json, so runs of that build keep their own costs, text and art.
+    if (prev.get("gameVersion") and (ROOT / "card_data.json").exists()
+            and not (ROOT / game_builds.BUILDS_DIR / f"{prev['gameVersion']}.json").exists()):
+        print(f"snapshot of the outgoing build {prev['gameVersion']}: "
+              f"{game_builds.snapshot_build(prev['gameVersion'])}")
 
     # Assets before data: extract_card_data.py records relic imagePaths and
     # expects the files to already be there.
@@ -710,6 +756,11 @@ def main():
     }, indent=2), encoding="utf-8")
 
     if new_version:
+        # This build's own snapshot (art by content hash + catalog); replaces one from an earlier refresh
+        # of the same version, since a beta can change under its number.
+        print(f"snapshot of {new_version}: {game_builds.snapshot_build(new_version, force=True)}")
+        REFRESH_STATE.parent.mkdir(parents=True, exist_ok=True)
+        REFRESH_STATE.write_text(json.dumps({"pckSha256": pck_hash, "gameVersion": new_version}), encoding="utf-8")
         diff_game_data.snapshot(new_version)
         if old_version and old_version != new_version and (diff_game_data.SNAPSHOTS / old_version).exists():
             print(f"\n=== what {new_version} changed ===")

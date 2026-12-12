@@ -185,7 +185,8 @@ EXPORT_DIR = Path("local_data") / "deploy-build"
 NOT_INPUTS = {"dist", "local_data", "output", "__pycache__", ".playwright-mcp", "cdk.out"}
 # Mirrors the root-absolute art paths build_site.py's catalog points at.
 BAKED_ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
-                  "event_images", "enchantment_images", "ui_icons", "thumbs")
+                  "event_images", "enchantment_images", "ui_icons", "thumbs",
+                  "game_art")   # game_art: per-build art named by content hash (tools/game_builds.py)
 COMMITTED_ART_DIRS = ("encounter_art",)
 ART_DIRS = (*BAKED_ART_DIRS, *COMMITTED_ART_DIRS)
 ZERO_SHA = "0" * 40
@@ -645,6 +646,9 @@ def export_commit(commit: str) -> Path:
             shutil.copy2(src, dst)
         borrowed.append(name)
     print(f"Build: borrowed from {LOCAL}: {', '.join(sorted(borrowed)) or 'nothing'}")
+    # The borrowed top-level game data is linked, not copied: confirm once more, now that the export
+    # exists, that it is the newest stable snapshot and nothing changed it since the guard ran.
+    check_top_level()
     return out
 
 
@@ -732,9 +736,9 @@ def profile_rebuild_inputs() -> dict:
     # so changing the layout alone must trigger a recount too.
     handler_src = (SRC / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
     layout = [re.search(rf"^{name} = (\d+)\s*$", handler_src, re.MULTILINE)
-              for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION")]
+              for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")]
     if not all(layout):
-        raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION) from handler.py")
+        raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION, SINCE_VERSION) from handler.py")
     # How an event log is read into what a run publishes (per-floor numbers, records): a change
     # to that reading re-derives every run from its stored log, whether or not the parser moved.
     derivation = re.search(r"^DERIVATION_VERSION = (\d+)\s*$", handler_src, re.MULTILINE)
@@ -746,7 +750,9 @@ def profile_rebuild_inputs() -> dict:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
-    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout),
+    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout)
+            # which cards the since-last-change tallies cover follows card_versions.json
+            + "." + hashlib.sha256((SRC / "card_versions.json").read_bytes() if (SRC / "card_versions.json").is_file() else b"").hexdigest()[:12],
             "derivation": int(derivation[1]), "known_ids_sha256": known}
 
 
@@ -861,6 +867,34 @@ def upload_changed_dist() -> list[str]:
     return uploaded
 
 
+def check_top_level() -> None:
+    """Fail closed unless the top-level game data (card_data.json, art, ...) in LOCAL equals the newest
+    stable game-data snapshot, file for file (tools/game_builds.py manifest_problems)."""
+    sys.path.insert(0, str(SRC / "tools"))
+    import importlib
+    game_builds = importlib.import_module("game_builds")
+    found = game_builds.manifest_problems(Path(LOCAL), game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"))
+    if found:
+        raise DeployError("the top-level game data is not the newest stable snapshot:" + chr(10) + "  " + (chr(10) + "  ").join(found))
+
+
+def check_game_builds() -> None:
+    """Stop unless every ingested build has its game data and every art file a snapshot names is stored
+    (tools/game_builds.py, run from the main checkout that holds game_art/ and game_builds/)."""
+    sys.path.insert(0, str(SRC / "tools"))
+    import importlib
+    game_builds = importlib.import_module("game_builds")
+    found = game_builds.problems(
+        game_builds.ingested_builds(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"), Path(LOCAL),
+        game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"),
+        notes=game_builds.change_notes(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"),
+        news=importlib.import_module("build_card_versions").load_news(
+            Path(LOCAL) / "local_data" / "patch_notes" / "steam_news.json"))
+    if found:
+        raise DeployError("game data per build is incomplete:\n  " + "\n  ".join(found))
+    print("Site: every ingested build has its game data.", flush=True)
+
+
 def check_art() -> None:
     """Stop unless the art on disk (LOCAL) is exactly what the deployed commit's
     tools/art_manifest.json lists, so a stale or partial bake can't become the catalog."""
@@ -893,6 +927,8 @@ def art_digests() -> dict[str, str]:
         source = art_source(folder)
         root = source / folder
         if not root.is_dir():
+            if folder == "game_art":   # none until the first snapshot (tools/game_builds.py)
+                continue
             raise DeployError(f"Missing art folder: {root}")
         for path in sorted(root.rglob("*")):
             if path.is_file():
@@ -1269,6 +1305,7 @@ def validate_site(stage: str, commit: str | None = None, validated: bool = False
     `validated` (the push already passed them for this commit and stage) skips the browser checks."""
     with TIMINGS.step("art check"):
         check_art()
+        check_game_builds()
     print("Site: building dist/...", flush=True)
     with TIMINGS.step("site build"):
         run([sys.executable, str(SRC / "build_site.py")])

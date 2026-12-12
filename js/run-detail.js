@@ -643,6 +643,7 @@ window.addEventListener("scroll", markDetailSection, { passive: true });
 // say which is coming meanwhile, and a later pick wins over one still loading.
 let detailRenderToken = 0;
 function renderDetailRun(run) {
+  if (!withRunGameData(run, () => renderDetailRun(run))) return;   // the run's build data first (js/game-builds.js)
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");
   content.style.display = "";
@@ -767,7 +768,7 @@ function runHeaderBarHtml(run, owner, party = false) {
       ${run.mode === "dread" ? "" : `<span style="color:var(--text-dim)">A${run.asc}</span>`}
       <span style="color:var(--text-dim)">${run.floor != null ? `Floor ${run.floor}` : "—"}</span>
       <span style="color:var(--text-dim)">${fmtHrsMin(run.mins)}</span>
-      ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}
+      ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}${approxDataTagHtml(run, true)}
       <span class="rh-meta">
         <span class="rh-date">${fmtDate(owner.ts)}</span>
         ${owner.seed ? `<span class="rh-seed"><span class="rh-seed-label">Seed</span>${owner.seed}</span>` : ""}
