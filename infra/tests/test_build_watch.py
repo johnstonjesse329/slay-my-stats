@@ -21,11 +21,11 @@ OK_MOD = {"ok": True, "build": "pass", "patches": "pass", "errors": []}
 # ---- isolation guard: a test run must never touch the real state, lock, archive, policy or desktop ----
 _GUARD_TMP = None
 _REAL = {}
-SHOWN = []                                   # toasts the stub "showed"; tests assert on injected notifiers
+SHOWN = []                                   # popups the stub "showed"; tests assert on injected notifiers
 
 
 def _real_files():
-    out = [bw.ROOT / "local_data" / "build_watch" / n for n in ("state.json", "alerts.log", "lock", "toast_errors.log")]
+    out = [bw.ROOT / "local_data" / "build_watch" / n for n in ("state.json", "alerts.log", "lock", "popup_errors.log")]
     out += [bw.DEFAULT_DATA_ROOT / "local_data" / "build_watch" / n for n in ("state.json", "alerts.log", "lock")]
     return out
 
@@ -53,19 +53,19 @@ def setUpModule():
     _GUARD_TMP = tempfile.TemporaryDirectory()
     g = Path(_GUARD_TMP.name)
     (g / "policy.json").write_text(json.dumps({"beta": [], "mappings": {}}), encoding="utf-8")
-    _REAL["saved"] = (bw.DEFAULT_DATA_ROOT, bw.DEFAULT_ARCHIVE, bw.show_toast, bw.game_builds.POLICY,
+    _REAL["saved"] = (bw.DEFAULT_DATA_ROOT, bw.DEFAULT_ARCHIVE, bw.show_popup, bw.game_builds.POLICY,
                       dict(os.environ))
     # anything a test forgets to pass explicitly lands in the temp folder (or fails), never in the real one
     bw.DEFAULT_DATA_ROOT = g / "no-data-root"
     bw.DEFAULT_ARCHIVE = str(g / "no-archive")
     bw.game_builds.POLICY = g / "policy.json"
-    bw.show_toast = lambda title, text, timeout=30: SHOWN.append((title, text))
+    bw.show_popup = lambda title, text: SHOWN.append((title, text))
     for k in ("SMS_DATA_ROOT", "SMS_BUILD_ARCHIVE"):
         os.environ.pop(k, None)
 
 
 def tearDownModule():
-    bw.DEFAULT_DATA_ROOT, bw.DEFAULT_ARCHIVE, bw.show_toast, bw.game_builds.POLICY, env = _REAL["saved"]
+    bw.DEFAULT_DATA_ROOT, bw.DEFAULT_ARCHIVE, bw.show_popup, bw.game_builds.POLICY, env = _REAL["saved"]
     os.environ.clear()
     os.environ.update(env)
     after = _fingerprint()
@@ -283,7 +283,7 @@ class DataRoot(Base):
                 self.assertEqual(self.run_main("--data-root", str(empty)), 1)
             self.assertIn("check failed: no game-data snapshots under", buf.getvalue())
             self.assertNotIn("NEW BUILD", buf.getvalue())
-        st = self.root / "local_data" / "build_watch" / "state.json"   # only the toast-dedupe key may be written
+        st = self.root / "local_data" / "build_watch" / "state.json"   # only the popup-dedupe key may be written
         self.assertEqual(json.loads(st.read_text(encoding="utf-8"))["seen"] if st.exists() else {}, {})
 
 
@@ -356,7 +356,7 @@ class ProdScan(unittest.TestCase):
             self.assertEqual(bw.main(args, root=root, data_root=root, scan=lambda st: (False, "prod scan failed (x)")), 1)
 
 
-class Toasts(Base):
+class Popups(Base):
     def run_t(self, *extra, game=None, scan=None):
         got = []
         argv = ["--game", str(game or self.game), "--archive-root", str(self.arch), *extra]
@@ -364,7 +364,7 @@ class Toasts(Base):
                        scan=scan or (lambda st: (True, "ok")), notifier=lambda t, x: got.append((t, x)))
         return code, got
 
-    def test_new_build_toasts_once_with_title_and_alert_line(self):
+    def test_new_build_popups_once_with_title_and_alert_line(self):
         code, got = self.run_t()
         self.assertEqual(code, 2)
         self.assertEqual(len(got), 1)
@@ -378,11 +378,11 @@ class Toasts(Base):
         make_snapshot(self.root, "v0.115.0")
         self.assertEqual(self.run_t(), (0, []))
 
-    def test_no_toast_flag(self):
-        code, got = self.run_t("--no-toast")
+    def test_no_popup_flag(self):
+        code, got = self.run_t("--no-popup")
         self.assertEqual((code, got), (2, []))
 
-    def test_failed_check_toasts_once_and_passing_clears(self):
+    def test_failed_check_popups_once_and_passing_clears(self):
         missing = self.tmp / "nope"
         code, got = self.run_t(game=missing)
         self.assertEqual((code, len(got)), (1, 1))
@@ -390,15 +390,15 @@ class Toasts(Base):
         self.assertEqual(self.run_t(game=missing)[1], [])       # same failure: once
         make_snapshot(self.root, "v0.115.0")
         self.assertEqual(self.run_t(), (0, []))                  # passes, clears
-        self.assertEqual(len(self.run_t(game=missing)[1]), 1)    # a new failure toasts again
+        self.assertEqual(len(self.run_t(game=missing)[1]), 1)    # a new failure popups again
 
-    def test_toast_failure_keeps_exit_code_and_is_logged(self):
+    def test_popup_failure_keeps_exit_code_and_is_logged(self):
         def boom(t, x):
             raise OSError("no desktop")
         code = bw.main(["--game", str(self.game), "--archive-root", str(self.arch)], root=self.root,
                        data_root=self.root, do_mod_check=self.mod, scan=lambda st: (True, "ok"), notifier=boom)
         self.assertEqual(code, 2)
-        log = (self.root / "local_data" / "build_watch" / "toast_errors.log").read_text(encoding="utf-8")
+        log = (self.root / "local_data" / "build_watch" / "popup_errors.log").read_text(encoding="utf-8")
         self.assertIn("no desktop", log)
 
     def test_default_notifier_is_the_guarded_stub(self):
@@ -406,9 +406,23 @@ class Toasts(Base):
         self.run_main()
         self.assertEqual(len(SHOWN), 1)                          # went to the stub, not the desktop
 
-    def test_test_toast_flag(self):
+    def test_old_toast_names_still_work(self):
+        self.assertEqual(self.run_t("--no-toast"), (2, []))
+
+    def test_several_alerts_one_window(self):
         got = []
-        self.assertEqual(bw.main(["--test-toast"], root=self.root, notifier=lambda t, x: got.append(t)), 0)
+        bw.notify_all(bw.Paths(self.root), ["a", "b"], lambda t, x: got.append(x))
+        self.assertEqual(got, ["a\nb"])
+
+    def test_icon_and_wrap(self):
+        self.assertEqual(bw.popup_icon("NEW BUILD x; mod OK (z)"), bw.MB_ICONINFORMATION)
+        self.assertEqual(bw.popup_icon("NEW BUILD x; mod BROKEN"), bw.MB_ICONWARNING)
+        self.assertEqual(bw.popup_icon("COLLISION x"), bw.MB_ICONWARNING)
+        self.assertTrue(all(len(l) <= bw.POPUP_WIDTH for l in bw.wrap_popup("word " * 80).splitlines()))
+
+    def test_test_popup_flag(self):
+        got = []
+        self.assertEqual(bw.main(["--test-popup"], root=self.root, notifier=lambda t, x: got.append(t)), 0)
         self.assertEqual(got, ["Slay My Stats build watch"])
 
 
