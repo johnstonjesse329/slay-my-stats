@@ -19,7 +19,9 @@ catalog.json, for the aggregate pages. site/boot.js and js/game-builds.js pick a
   1. the run's own build, exactly;
   2. else the owner-approved mapping for that build (tools/game_builds_policy.json), marked
      "approximate" on the run page;
-  3. else, for a build older than the first snapshot, the latest catalog, marked approximate.
+  3. else the latest catalog, marked approximate (a build with no snapshot and no mapping).
+
+A data-only snapshot (own data, art borrowed) is exact: no tag.
 
 An approximate catalog is for drawing only: nothing that feeds statistics or advice reads it.
 `resolve()` below is the same rule in Python; the guard uses it.
@@ -30,8 +32,9 @@ An approximate catalog is for drawing only: nothing that feeds statistics or adv
                                                        the newest NON-beta snapshot again
     python tools/game_builds.py --check                the guard (also run by tools/deploy.py)
 
-The guard fails when an ingested build has no exact catalog and no approved mapping (and is not
-older than the first snapshot), when a snapshot names an art file that is missing or whose bytes no
+The guard WARNS (never fails) about an ingested build with no exact catalog and no approved mapping,
+with its run count: the owner leaves such builds alone and their runs are "unknown_build" in analysis.
+It fails when an approved mapping points at no snapshot, when a snapshot names an art file that is missing or whose bytes no
 longer match its name, or when the build the current data came from (data_provenance.json) has no
 snapshot. Ingested builds come from the local run database (tools/run_db.py), or --build.
 
@@ -49,7 +52,7 @@ DATA-ONLY snapshots. A build whose art was never saved (only its card / relic / 
 snapshot marked "art": false, holding "catalog" with cardData, relicData, potionData (no image paths)
 and no "toplevel". Analysis reads it like any other (outcome "exact"); the run page draws it with its own
 data and the art of the nearest snapshot that has art (publish time, compose_catalog), marked
-approximate when that data differs from the art snapshot's so the art could differ. A data-only snapshot is
+NOT marked approximate (its data is exact). A data-only snapshot is
 never the top level: newest_stable and materialise skip it, and the guard accepts it as long as its data
 is complete (data_only_problems). Write one with:  --data-only VERSION --from-data DIR
 (a game_data/<version>/ folder of card_data.json, relic_data.json, potion_data.json). Its target and
@@ -509,7 +512,7 @@ def resolve(index: dict, build) -> tuple[str | None, bool]:
     else the latest (a build older than the first snapshot, or one nobody approved yet: the guard
     refuses to ship the second case, the page still draws). (None, True) when there are no snapshots."""
     if build in index["builds"]:
-        return build, bool(index["builds"][build].get("artApprox"))   # data-only: art may differ
+        return build, False   # data-only builds borrow art but show no tag: their data is exact
     mapped = index["mappings"].get(build)
     if mapped in index["builds"]:
         return mapped, True
@@ -655,8 +658,8 @@ def art_urls(node) -> set[str]:
     return out
 
 
-def ingested_builds(run_db: Path | None = None) -> set[str] | None:
-    """Distinct builds of the runs in the local run database (the repo folder's, from a worktree), or
+def ingested_builds(run_db: Path | None = None) -> dict[str, int] | None:
+    """{build: run count} of the runs in the local run database (the repo folder's, from a worktree), or
     None when there is no database."""
     if run_db is None:
         sys.path.insert(0, str(ROOT / "tools"))
@@ -667,7 +670,7 @@ def ingested_builds(run_db: Path | None = None) -> set[str] | None:
     import duckdb
     con = duckdb.connect(str(run_db), read_only=True)
     try:
-        return {b for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall() if b}
+        return {b: n for b, n in con.execute("SELECT build, count(*) FROM runs GROUP BY build").fetchall() if b}
     finally:
         con.close()
 
@@ -684,7 +687,7 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
     snaps = snapshots(root)
     index = make_index(snaps, policy, data_only=data_only_info(root))
     out = []
-    first_key = build_key(index["first"]) if index["first"] else None
+    unmatched: list[str] = []
     if ingested is None:
         out.append("cannot list the ingested builds: no local run database (build it with tools/run_db.py, "
                    "or pass --build for each)")
@@ -695,11 +698,13 @@ def problems(ingested, root: Path = ROOT, policy: dict | None = None, top_level:
                 continue
             if b in policy["mappings"]:
                 out.append(f"{b}: approved mapping -> {policy['mappings'][b]}, which has no snapshot")
-            elif k is not None and first_key is not None and k < first_key:
-                continue   # older than the first snapshot: the latest art, marked approximate
             else:
-                out.append(f"{b}: ingested runs but no exact catalog (game_builds/{b}.json) and no approved "
-                           "mapping in tools/game_builds_policy.json")
+                unmatched.append(b)   # no snapshot, no mapping: left alone on purpose (owner), warned below
+        if unmatched and warnings is not None:
+            counts = ingested if isinstance(ingested, dict) else {}
+            warnings.append("unmatched builds (runs but no game data and no mapping; per-run analysis counts them "
+                            "as unknown_build): " + ", ".join(
+                                f"{b} ({counts[b]} runs)" if b in counts else b for b in unmatched))
     for target in policy["mappings"].values():
         if target not in snaps:
             out.append(f"mapping target {target} has no snapshot")

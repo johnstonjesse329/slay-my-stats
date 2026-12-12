@@ -1068,8 +1068,8 @@ Each refresh also snapshots its build (`tools/game_builds.py`, run by `tools/ref
 (build -> catalog, which builds are beta). `catalog.json` stays the latest data, for the aggregate pages.
 On the Detail tab (`js/game-builds.js`) a run is drawn with, in order: its own build exactly; the
 approximate catalog that `tools/game_builds_policy.json` maps its build to (the owner approves each
-mapping by writing it there); else, for a build older than the first snapshot, the latest catalog. The
-last two show an "Approximate" tag on the run, and an approximate catalog only draws: nothing that
+mapping by writing it there); else the latest catalog. The
+last two show an "Approximate" tag on the run (a data-only snapshot has exact data and borrows art with no tag), and an approximate catalog only draws: nothing that
 feeds statistics or advice reads it. The first snapshot is v0.114.0; earlier patches' data was only ever
 kept as JSON (`local_data/game_data/`), without art.
 
@@ -1082,9 +1082,8 @@ a rebuild). The mod's optional `slay_my_stats_mod.installed_game_version` is sto
 The ingest Lambda holds a run from a build newer than every snapshot in its bundle (`BUILD.<build>` in the
 held IDs, `tools/build_known_ids.py`), like a run with unknown cards; it joins on the rebuild after a
 deploy that carries the build's snapshot. `python tools/game_builds.py --check` (run by every deploy, before
-the build) fails when an ingested build (from the local run database) has neither an exact catalog nor an
-approved mapping, when a snapshot's art file is missing or changed, or when the build the current game data came
-from has no snapshot. Draft wording for the "Approximate" tag and its tooltip is in `js/game-builds.js`.
+the build) fails when an approved mapping points at no snapshot, when a snapshot's art file is missing or changed, or when the build the current game data came
+from has no snapshot. It only warns, with run counts, about an ingested build (from the local run database) that has neither a catalog nor a mapping: those builds are left alone and their runs count as `unknown_build`. Draft wording for the "Approximate" tag and its tooltip is in `js/game-builds.js`.
 
 **The top level is always the newest stable build.** The files every consumer reads as "current" (`card_data.json`, `relic_data.json`, `potion_data.json`, `card_variants.json`, `enchantments_data.json`, `card_game_data.json`, `data_provenance.json`, `card_final/`, `card_portraits/`, `relic_images/`, `potion_images/`, `enchantment_images/`, `thumbs/`) equal the newest non-beta snapshot (version order, beta list in the policy file). Each snapshot stores them byte for byte (its `toplevel` section), so `python tools/game_builds.py --materialise` rebuilds them from it. A refresh on a beta build writes only its snapshot, then materialises the stable build back. The guard (`--check`, and `tools/deploy.py` before the build and again once the export is borrowed) fails when any file there is missing, different or extra, or when the newest stable snapshot is incomplete. Taking a build off the beta list promotes it at the next `--materialise`, only if its snapshot is complete (otherwise it fails and touches nothing). The ingest known-ID list is the union over every snapshot, beta included (`tools/build_known_ids.py`). A snapshot made before this section existed is rebuilt from its own data with `--snapshot <build> --force [--from-root <checkout>]`.
 
