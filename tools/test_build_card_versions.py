@@ -50,6 +50,9 @@ class FromSnapshots(unittest.TestCase):
         (self.root / "tools" / "game_builds_policy.json").write_text(
             json.dumps({"beta": ["v0.115.0"], "mappings": {}}), encoding="utf-8")
         a, b, c = CARD, {**CARD, "energy": 2}, {**CARD, "energy": 3}
+        names = {"CARD.D": "Dee", "CARD.N": "Noted", "CARD.B": "Bee", "CARD.S": "Same", "CARD.G": "Gee"}
+        write_snap = lambda root, build, cards: globals()["write_snap"](   # noqa: E731
+            root, build, {i: {**c, "title": names[i]} for i, c in cards.items()})
         write_snap(self.root, "v0.111.0", {"CARD.D": a, "CARD.N": a, "CARD.B": a, "CARD.S": a, "CARD.G": a})
         write_snap(self.root, "v0.113.0", {"CARD.D": b, "CARD.N": a, "CARD.B": b, "CARD.S": a, "CARD.G": a})
         write_snap(self.root, "v0.114.0", {"CARD.D": b, "CARD.N": a, "CARD.B": b, "CARD.S": a, "CARD.G": a})
@@ -83,7 +86,6 @@ class FromSnapshots(unittest.TestCase):
 
     def test_stale_guard(self):
         got = bcv.compute(self.root, self.news, self.names)
-        (self.root / "card_data.json").write_text(json.dumps({c: {"name": n} for c, n in self.names.items()}))
         write = lambda flat, ch: [(self.root / "card_versions.json").write_text(json.dumps(flat)),
                                   (self.root / bcv.CHANGES_FILE).write_text(json.dumps(ch))]
         self.assertTrue(bcv.stale_problems(self.root))   # nothing written yet
@@ -95,6 +97,29 @@ class FromSnapshots(unittest.TestCase):
         self.assertTrue(any("CARD.D" in p for p in bcv.stale_problems(self.root)))
         write(bcv.flat(got), got)
         self.assertTrue(bcv.stale_problems(self.root, self.news[1:]))   # the notes half changed
+
+
+class StalenessUsesTrackedInputsOnly(unittest.TestCase):
+    def test_check_passes_with_local_data_patch_notes_absent(self):
+        """The guard reads game_builds/ and tools/patch_notes_card_changes.json, never local_data/ (ignored)."""
+        self.assertNotIn("local_data", Path(bcv.DEFAULT_NOTES).parts)
+        real = bcv.LOCAL_NEWS
+        bcv.LOCAL_NEWS = Path(tempfile.gettempdir()) / "no-such-dir" / "steam_news.json"
+        try:
+            news = bcv.load_news()
+            self.assertTrue(news)
+            self.assertEqual(bcv.stale_problems(bcv.ROOT, news), [])
+        finally:
+            bcv.LOCAL_NEWS = real
+
+    def test_card_names_come_from_the_snapshot_not_card_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tools").mkdir()
+            (root / "tools" / "game_builds_policy.json").write_text(
+                json.dumps({"beta": [], "ignore": []}), encoding="utf-8")
+            write_snap(root, "v0.1.0", {"CARD.A": {**CARD, "title": "Alpha"}})
+            self.assertEqual(bcv.card_names(root), {"CARD.A": "Alpha"})
 
 
 if __name__ == "__main__":

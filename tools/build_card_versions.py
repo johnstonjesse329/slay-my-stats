@@ -17,7 +17,12 @@ the patch notes are incomplete and the snapshots are the ground truth:
 Beta builds (tools/game_builds_policy.json) never reach the stable last change: their diffs (against
 the stable snapshots before them) and note lines go in a separate "beta" section.
 
-    python tools/build_card_versions.py [--notes steam_news.json] [--cards card_data.json]
+    python tools/build_card_versions.py [--notes FILE] [--refresh-notes [steam_news.json]]
+
+Inputs are tracked only (the staleness guard must answer the same in every checkout): game_builds/ and
+tools/patch_notes_card_changes.json, the bold-named lines of the version-titled Steam news items, with
+their title, date and url. --refresh-notes rewrites that file from local_data/patch_notes/steam_news.json
+(or the file given) after fetching notes (run_db.py --fetch-notes); card names come from the newest stable snapshot.
 
 Outputs (committed):
   card_versions.json          {"CARD.ID": "v0.113.0", ...} the stable last change, read by build_site.py
@@ -39,7 +44,8 @@ sys.path.insert(0, str(HERE))
 import game_builds as gb  # noqa: E402
 
 CHANGES_FILE = "card_versions_changes.json"
-DEFAULT_NOTES = ROOT / "local_data" / "patch_notes" / "steam_news.json"
+DEFAULT_NOTES = HERE / "patch_notes_card_changes.json"      # tracked: the guard reads only this
+LOCAL_NEWS = ROOT / "local_data" / "patch_notes" / "steam_news.json"   # ignored: only --refresh-notes reads it
 
 
 def note_changes(news, card_names):
@@ -130,13 +136,43 @@ def flat(changes):
 
 
 def load_news(path=DEFAULT_NOTES):
+    """Steam news items from the tracked notes file (or a raw steam_news.json), None when absent."""
     p = Path(path)
-    return json.loads(p.read_text(encoding="utf-8"))["appnews"]["newsitems"] if p.is_file() else None
+    if not p.is_file():
+        return None
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return data["items"] if "items" in data else data["appnews"]["newsitems"]
+
+
+def extract_notes(news):
+    """The minimal tracked form: per version-titled item its title, date, url and bold-named list lines."""
+    import re
+    out = []
+    for it in sorted(news, key=lambda i: i.get("date") or 0):
+        if not re.search(r"v\d+\.\d+\.\d+", it.get("title") or ""):
+            continue
+        lines = [ln for ln in (it.get("contents") or "").split("\n") if "[*]" in ln and "[b]" in ln]
+        out.append({"title": it["title"], "date": it["date"], "url": it.get("url"), "contents": "\n".join(lines)})
+    return out
+
+
+def refresh_notes(src=LOCAL_NEWS, dest=DEFAULT_NOTES):
+    news = load_news(src)
+    if news is None:
+        raise SystemExit(f"no patch notes at {src} (python tools/run_db.py --fetch-notes)")
+    items = extract_notes(news)
+    Path(dest).write_text(json.dumps({"items": items}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return len(items)
 
 
 def card_names(root):
-    p = Path(root) / "card_data.json"
-    cards = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+    """{card id: name} from the newest stable game_builds snapshot (tracked), not the ignored card_data.json."""
+    root = Path(root)
+    beta = set(gb.load_policy(root / "tools" / "game_builds_policy.json")["beta"])
+    stable = sorted((b for b in gb.snapshots(root) if b not in beta), key=lambda b: gb.build_key(b) or 0)
+    if not stable:
+        return {}
+    cards = json.loads((root / gb.BUILDS_DIR / f"{stable[-1]}.json").read_text(encoding="utf-8")).get("catalog", {}).get("cardData", {})
     return {cid: c.get("name") or c.get("title") for cid, c in cards.items()}
 
 
@@ -180,14 +216,16 @@ def stale_problems(root, news=None, policy=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--notes", default=str(DEFAULT_NOTES))
-    ap.add_argument("--cards", default=str(ROOT / "card_data.json"))
+    ap.add_argument("--refresh-notes", nargs="?", const=str(LOCAL_NEWS), metavar="STEAM_NEWS_JSON",
+                    help="rewrite the tracked notes file from local_data/patch_notes (or the file given), then rebuild")
     ap.add_argument("--out", default=str(ROOT / "card_versions.json"))
     args = ap.parse_args()
+    if args.refresh_notes:
+        print(f"{refresh_notes(args.refresh_notes)} version-titled news items -> {DEFAULT_NOTES}")
     news = load_news(args.notes)
     if news is None:
-        raise SystemExit(f"no patch notes at {args.notes} (python tools/run_db.py --fetch-notes)")
-    cards = json.loads(Path(args.cards).read_text(encoding="utf-8"))
-    names = {cid: c.get("name") or c.get("title") for cid, c in cards.items()}
+        raise SystemExit(f"no patch notes at {args.notes} (python tools/build_card_versions.py --refresh-notes)")
+    names = card_names(ROOT)
     changes = compute(ROOT, news, names)
     out = flat(changes)
     Path(args.out).write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
