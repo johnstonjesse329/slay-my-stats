@@ -642,7 +642,7 @@ def build_catalog() -> dict:
     )
     event_catalog = run.resolve_image_paths(event_catalog, url_for=repo_url)
 
-    return {
+    catalog = {
         "charColorMap":       run.CHAR_COLORS,
         "encGroups":          run.ENCOUNTER_GROUPS,
         "cardImages":         run.build_card_images(url_for=repo_url),
@@ -652,6 +652,9 @@ def build_catalog() -> dict:
         # Multiplayer-only cards, bucketed apart on the Cards page (run.build_card_coop()).
         "cardCoop":           run.build_card_coop(card_data),
         "cardVariants":       card_variants,
+        # The build each card was last changed in (tools/build_card_versions.py): the Cards page counts
+        # a card's runs only since then.
+        "cardLastChange":     run._read_json_or(_HERE / "card_versions.json", {}),
         # What the runs that carry an event log actually did, floor by floor
         # (tools/power_curve/export_measured.py); null for runs with no telemetry.
         "measuredRuns":       (
@@ -697,6 +700,17 @@ def build_catalog() -> dict:
         "mapArt":            run.build_map_art(url_for=repo_url),
         "thumbRoots":         run.build_thumb_roots(url_for=repo_url),
     }
+    # The game data the aggregate pages draw comes from the newest non-beta snapshot (builds.json "latest"),
+    # not from the top-level files, which hold whatever build was refreshed last (a beta, at times).
+    # Same fields js/game-builds.js lays over a run's own build.
+    from tools import game_builds
+    snaps = game_builds.snapshots(_HERE)
+    latest = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"),
+                                    data_only=game_builds.data_only_info(_HERE))["latest"]
+    if latest:
+        snap = json.loads(snaps[latest].read_text(encoding="utf-8"))["catalog"]
+        catalog.update({k: snap[k] for k in game_builds.FIELDS if k in snap})
+    return catalog
 
 
 # Files served under a name that carries a hash of their content, e.g.
@@ -813,6 +827,29 @@ def check_data() -> None:
         sys.exit("ERROR: " + worktree_setup.missing_message(missing, _HERE))
 
 
+def write_build_catalogs(write_hashed) -> dict:
+    """One catalog-<build>.<hash>.json per game_builds/<build>.json snapshot (tools/game_builds.py) and
+    builds.json, the index js/game-builds.js reads to draw each run with its own build's data. The
+    catalogs name art files in /game_art/, which tools/deploy.py uploads before any dist/ file."""
+    from tools import game_builds
+    snaps = game_builds.snapshots(_HERE)
+    catalogs = {}
+    data_only = game_builds.data_only_info(_HERE)
+    for build, path in snaps.items():
+        snap = json.loads(path.read_text(encoding="utf-8"))
+        cat = snap["catalog"]
+        if build in data_only:   # own data, art of the nearest snapshot that has art
+            src = data_only[build]["artFrom"]
+            cat = game_builds.compose_catalog(snap, json.loads(snaps[src].read_text(encoding="utf-8")))
+        body = json.dumps(cat, separators=(",", ":"))
+        write_hashed(f"catalog-{build}.json", body)
+        catalogs[build] = HASHED[f"catalog-{build}.json"]
+    index = game_builds.make_index(snaps, game_builds.load_policy(_HERE / "tools" / "game_builds_policy.json"),
+                                   catalogs, game_builds.id_changes(_HERE), data_only)
+    write_hashed("builds.json", json.dumps(index, separators=(",", ":")))
+    return index
+
+
 def main():
     if "--fetch-data" in sys.argv[1:]:
         from tools import worktree_setup
@@ -851,10 +888,11 @@ def main():
         write_hashed(name, (_HERE / "js" / name).read_text(encoding="utf-8"))
     write_hashed("dashboard.css", (_HERE / "dashboard.css").read_text(encoding="utf-8"))
     write_hashed("catalog.json", json.dumps(build_catalog(), separators=(",", ":")))
+    write_build_catalogs(write_hashed)
 
     if _SITE_BOOT_JS.exists():
         boot = _SITE_BOOT_JS.read_text(encoding="utf-8")
-        for plain in ("app.js", "catalog.json"):
+        for plain in ("app.js", "catalog.json", "builds.json"):
             assert f'"/{plain}"' in boot, plain
             boot = boot.replace(f'"/{plain}"', f'"/{HASHED[plain]}"')
         write_hashed("boot.js", boot)

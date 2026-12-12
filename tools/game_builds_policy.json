@@ -1,0 +1,5 @@
+{
+  "note": "Owner-maintained. beta: game builds that are beta patches (their runs stay out of default aggregates and advice studies). mappings: owner-approved build -> build, for a run whose own build has no exact game-data snapshot; the run page then shows the approximate marker. Written by hand, never by a tool.",
+  "beta": ["v0.115.0"],
+  "mappings": {}
+}

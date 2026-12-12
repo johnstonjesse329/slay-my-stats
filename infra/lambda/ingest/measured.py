@@ -49,12 +49,11 @@ _SIGNED_DEBUFFS = frozenset(f"POWER.{name}_POWER" for name in
 _OTHER_DAMAGE_REDUCERS = {"POWER.COVERED_POWER", "POWER.SHRINK_POWER", "POWER.STRENGTH_POWER"}
 
 
-def card_table() -> dict:
-    """{"costs": {card id: cost, "X", or None for one that can't be played}, "junk": [ids]},
-    built from the game's card data when the bundle is made (tools/build_measured_cards.py).
-    In the repo it is cut from card_data.json on the spot. With neither it is empty:
-    every card then costs nothing and no junk is counted, which shows up as flat Card
-    cost lines rather than as a wrong number."""
+def _bundle() -> dict:
+    """measured_cards.json: {"costs", "junk"} (the current data), "builds" {game build: table key} and "tables"
+    {key: {"costs": {card id: cost, "X", or None for one that can't be played}, "junk": [ids]}}, one table per
+    distinct game build (tools/build_measured_cards.py, from game_builds/ via tools/game_data_resolver.py).
+    In the repo it is cut on the spot. With neither it is empty: every run is then an unknown build."""
     global _cards
     if _cards is None:
         try:
@@ -65,10 +64,40 @@ def card_table() -> dict:
                 import build_measured_cards
                 _cards = build_measured_cards.build(
                     json.loads(build_measured_cards.SOURCE.read_text(encoding="utf-8")))
-            except (OSError, ValueError, ImportError, TypeError):
-                _cards = {"costs": {}, "junk": []}
-        dt.JUNK = frozenset(_cards.get("junk") or ())
+                _cards.update(build_measured_cards.build_per_build())
+            except (OSError, ValueError, ImportError, TypeError, RuntimeError):
+                _cards = {"costs": {}, "junk": [], "builds": {}, "tables": {}}
     return _cards
+
+
+def card_table(build) -> tuple[dict | None, str]:
+    """(table, outcome) for the run's own game build: the card costs and junk ids that build had, outcome
+    "exact" (its snapshot, or the approved mapping's); (None, "unknown_build") for a build with no snapshot
+    and no mapping, or none recorded. It never falls back to the current data: a run of a build we have no
+    data for gets no attribute-dependent numbers (see measured())."""
+    data = _bundle()
+    key = (data.get("builds") or {}).get(build) if isinstance(build, str) else None
+    table = (data.get("tables") or {}).get(key) if key else None
+    return (table, "exact") if table is not None else (None, "unknown_build")
+
+
+# What needs the card's own data: list price (cost) and junk (rarity / pool). Left out of a run whose build has no
+# game data, with "unknownBuild" set on its rows, so the number is absent rather than a wrong zero.
+_NEEDS_DATA = ("junk", "listPrice")
+_SUPPORT_NEEDS_DATA = ("generated", "freePlays")
+
+
+def _strip_unknown(row: dict) -> dict:
+    for key in _NEEDS_DATA:
+        row.pop(key, None)
+    for slot in row.get("playBySlot") or []:
+        for key in _NEEDS_DATA:
+            (slot or {}).pop(key, None)
+    for entry in row.get("supportBySlot") or []:
+        for key in _SUPPORT_NEEDS_DATA:
+            entry.pop(key, None)
+    row["unknownBuild"] = True
+    return row
 
 
 align = dt.align_fights
@@ -158,7 +187,7 @@ def damage_reduction(calculation, debilitated, debilitate_source):
                 break
 
 
-def party_numbers(events, costs):
+def party_numbers(events, costs, junk=frozenset()):
     """Read support and throughput without relying on the recorder's player identity."""
     start = events[0].get("a") or {}
     size = start.get("damageSlots")
@@ -287,7 +316,7 @@ def party_numbers(events, costs):
                     hand_draws[target] = (grant[0], before, after)
         elif kind == "draw1" and target is not None:
             plays[target]["draw"] += 1
-            plays[target]["junk"] += a.get("card") in dt.JUNK
+            plays[target]["junk"] += a.get("card") in junk
             if a.get("hand") is False:
                 add(actor, target, "draw", 1)
             elif a.get("hand") is True and target in hand_draws:
@@ -311,7 +340,7 @@ def party_numbers(events, costs):
                     if discount["after"] == 0 and not a.get("starsSpent"):
                         add(helper, source, "freePlays", 1)
             if (a.get("auto") is True and a.get("playIndex") == 0 and a.get("energySpent") == 0
-                    and not a.get("starsSpent") and a.get("card") not in dt.JUNK):
+                    and not a.get("starsSpent") and a.get("card") not in junk):
                 add(actions.get(parents.get(action)), source, "freePlays", 1)
             extra = extra_plays.get(action)
             if (extra and extra.get("targetSlot") == source and extra.get("card") == a.get("card")
@@ -325,7 +354,7 @@ def party_numbers(events, costs):
             add(actor, target, "energy", count(a.get("n")))
         elif kind == "blk":
             add(source if source is not None else actor, target, "block", count(a.get("n")))
-        elif kind == "gen" and a.get("card") not in dt.JUNK:
+        elif kind == "gen" and a.get("card") not in junk:
             add(source, target, "generated", 1)
             give(source, target, a)
         elif kind == "cardTransfer":
@@ -450,12 +479,16 @@ def resource_numbers(events, run, solo_turns, energy_recorded):
                                 for n, t in zip(energy, turns)]} if any(turns) else {}
 
 
-def measured(log, timeline, *, run=None) -> list[dict]:
+def measured(log, timeline, *, run=None, build=None) -> list[dict]:
     """One row per fight the log and the run's timeline both have, with a turn to read.
-    Empty for a log in an older shape, or one nothing could be read from."""
+    Empty for a log in an older shape, or one nothing could be read from. Card costs and junk come from the
+    run's own game build (`build`, else the run's, else the log's); for a build with no game data the rows
+    leave out what needs them (listPrice, junk, ...) and carry "unknownBuild": true."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
-    costs = card_table()["costs"]
+    table, outcome = card_table(build or (run or {}).get("build") or log.get("build"))
+    costs = table["costs"] if table else {}
+    junk = frozenset(table["junk"]) if table else frozenset()
     # The log as public readers see it: attempts the player quit and replayed are for private
     # study. They are derived (so the fights line up) but never read for a number, and what the
     # log can say (support, energy gain) is decided from the events that may be public only.
@@ -463,7 +496,7 @@ def measured(log, timeline, *, run=None) -> list[dict]:
     # fight (pets, debuffs, snapshots), so none is ever derived and filtered after.
     projected = dt.public_log(log)
     public = events = projected["log"]
-    derived = dt.derive(projected, {})  # the move table only feeds what an enemy was about to do
+    derived = dt.derive(projected, {}, junk=junk)  # the move table only feeds what an enemy was about to do
     support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:
         # `action0` and `energy+` shipped together. It also distinguishes a
@@ -473,7 +506,7 @@ def measured(log, timeline, *, run=None) -> list[dict]:
             if fight["abandoned"]:  # guard: the projection leaves none
                 continue
             if support_recorded:
-                fight["partyNumbers"] = party_numbers(fight_events, costs)
+                fight["partyNumbers"] = party_numbers(fight_events, costs, junk)
             if run is not None and fight["turns"]:
                 fight["resources"] = resource_numbers(fight_events, run, len(fight["turns"]), energy_recorded)
     rows = []
@@ -487,5 +520,5 @@ def measured(log, timeline, *, run=None) -> list[dict]:
                     for k, v in floor_numbers(fight, costs).items()})
         row.update(fight.get("partyNumbers", {}))
         row.update(fight.get("resources", {}))
-        rows.append(row)
+        rows.append(row if table else _strip_unknown(row))
     return rows

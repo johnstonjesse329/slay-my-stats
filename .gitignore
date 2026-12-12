@@ -88,3 +88,7 @@ tools/encounter_art_project/.godot/
 # Godot 4.5.2 editor: the only thing that can render the game's Spine monster
 # art (tools/render_encounter_art.py), and what card-art work already uses.
 tools/godot/
+
+# Per-build game data (tools/game_builds.py): art named by content hash, one catalog snapshot per build.
+game_art/
+game_builds/

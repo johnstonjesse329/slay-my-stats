@@ -54,16 +54,11 @@ def block_scaling(c):
     return False
 
 
-_TEXT = None
-
-
 def text(c):
-    """The card's rules text (card_data.json). Souls and losing your own HP aren't in
+    """The card's rules text, from the game build power_curve.use_build() last selected (the run's own;
+    the newest stable build's before any). Souls and losing your own HP aren't in
     power_data, but the text names them plainly: "Add a Soul", "Lose 2 HP"."""
-    global _TEXT
-    if _TEXT is None:
-        _TEXT = json.loads((HERE.parents[1] / "card_data.json").read_text(encoding="utf-8"))
-    return (_TEXT.get(c["id"]) or {}).get("desc", "")
+    return (pc.CD.get(c["id"]) or {}).get("desc", "")
 
 
 # "Lose 2 HP", "lose 1 HP", "you lose HP", "you lost HP"; not "Enemy loses", "Osty loses",
@@ -158,7 +153,11 @@ SIGS = {
 }
 
 
-def archetype(ch, deck):
+def archetype(ch, deck, build=None):
+    """The deck's archetype. With `build` (the run's game build) the card text is that build's own;
+    UnknownBuild when it has no game data."""
+    if build is not None:
+        pc.use_build(build)
     sigs = SIGS.get(ch)
     if not sigs:
         return "Mixed"
@@ -173,16 +172,25 @@ def main():
     runs = g.load()
     index = json.loads((HERE / "pcs" / "index.json").read_text(encoding="utf-8"))
     groups = defaultdict(list)
+    unknown = 0
     for e in index:
         if e.get("error"):
             continue
         sid, ts = e["id"].split("-")
-        st = ap.states(runs[(sid, int(ts))], sid)
-        e["archetype"] = archetype(e["character"], st[-1][1]) if st else "Mixed"
+        raw = runs[(sid, int(ts))]
+        st = ap.states(raw, sid)
+        try:
+            e["archetype"] = archetype(e["character"], st[-1][1], raw.get("build_id")) if st else "Mixed"
+        except pc.UnknownBuild:
+            e["archetype"] = "unknown_build"   # counted below, kept out of the groups
+            unknown += 1
+            continue
         if e["floors"] >= 17 and not e["coop"]:
             curve = json.loads((HERE / "pcs" / f"{e['id']}.json").read_text(encoding="utf-8"))
             groups[(e["character"], e["archetype"])].append((e, curve["floors"]))
     (HERE / "pcs" / "index.json").write_text(json.dumps(index), encoding="utf-8")
+    if unknown:
+        print(f"{unknown} run(s) of a build with no game data and no approved mapping: archetype unknown_build, left out")
 
     med = lambda xs: statistics.median(xs) if xs else float("nan")  # noqa: E731
     at = lambda fl, f, k: fl[min(f, len(fl)) - 1][k]  # noqa: E731

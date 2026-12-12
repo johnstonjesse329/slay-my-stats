@@ -10,6 +10,7 @@ import sys
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 # The build's worker processes import run_db by name, and they inherit sys.path, not sys.modules: under
@@ -52,6 +53,16 @@ def run_two():
             "finalDeck": [{"id": S, "upgrade": 0}],
             "deckAdded": [1],
             "cardsLost": [[D, 1, 3], [D, 1, 3]]}
+
+
+def write_game_root(root, builds, policy=None):
+    """A game-data root with snapshots: {build: {"cardData": {...}, "relicData": {...}, "potionData": {...}}}."""
+    (Path(root) / "game_builds").mkdir(parents=True, exist_ok=True)
+    (Path(root) / "tools").mkdir(parents=True, exist_ok=True)
+    for b, cat in builds.items():
+        (Path(root) / "game_builds" / f"{b}.json").write_text(json.dumps({"build": b, "catalog": cat}), encoding="utf-8")
+    (Path(root) / "tools" / "game_builds_policy.json").write_text(json.dumps(policy or {"beta": [], "mappings": {}}))
+    return str(root)
 
 
 class DeckAtFight(unittest.TestCase):
@@ -132,7 +143,7 @@ class Removed(unittest.TestCase):
         rows = run_db.parse_run("p", r)
         run = rows["runs"][0]
         self.assertEqual(run[26], "EVENT.Z")  # from end, not the timeline guess
-        self.assertEqual(run[31:], (False, "event", "EVENT.Z", None, "EVENT.Z"))
+        self.assertEqual(run[31:36], (False, "event", "EVENT.Z", None, "EVENT.Z"))
         r["end"] = {"abandoned": True, "room_type": "monster", "room_id": "ENCOUNTER.Y",
                     "killed_by_encounter": None, "killed_by_event": None}
         run = run_db.parse_run("p", r)["runs"][0]
@@ -214,7 +225,7 @@ class Build(unittest.TestCase):
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
-                json.dump({"runs": [run_one()]}, fh)
+                json.dump({"runs": [dict(run_one(), build="v0.200.0")]}, fh)
             (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"},
                                                         "CARD.A": {"title": "A", "type": "Attack", "rarity": "Common"}}))
             (tmp / "jobs").mkdir()
@@ -224,7 +235,9 @@ class Build(unittest.TestCase):
             (tmp / "jobs" / "relic_jobs.json").write_text(json.dumps({"RELIC.X": {"jobs": ["energy"]}}))
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
-                                        "notes": "none", "jobs": str(tmp / "jobs"), "db": str(db)}))
+                                        "notes": "none", "jobs": str(tmp / "jobs"), "db": str(db),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": json.loads(
+                                            (tmp / "cards.json").read_text())}})}))
             con = duckdb.connect(str(db), read_only=True)
             self.assertEqual(con.execute("select card, kind, target, evidence from card_jobs order by card, job").fetchall(),
                              [("CARD.A", "damage-all", None, None), ("CARD.A", "makes", "Strength", None),
@@ -292,6 +305,7 @@ def run_shop():
           # one card, nothing else: it cost exactly the 75 the gold fell by
           node(8, "shop", "", gold=190, cardsBought=["CARD.B"])]
     return {"char": "IRONCLAD", "asc": 6, "won": True, "ts": 3000, "mp": False, "mode": "standard", "seed": "S3",
+            "build": "v0.200.0",
             "floor": 9, "fights": [], "timeline": tl, "finalDeck": [], "deckAdded": [], "cardsLost": [],
             "finalRelics": [{"id": "RELIC.MEMBERSHIP_CARD"}], "relicsAdded": [2]}
 
@@ -316,7 +330,10 @@ class Shop(unittest.TestCase):
         db = tmp / "out" / "runs.duckdb"
         run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
                                     "notes": "none", "db": str(db), "relics": str(tmp / "relics.json"),
-                                    "potions": str(tmp / "potions.json"), "shop": str(tmp / "shop.json")}))
+                                    "potions": str(tmp / "potions.json"), "shop": str(tmp / "shop.json"),
+                                    "game_root": write_game_root(tmp / "gr", {"v0.200.0": {
+                                        "cardData": SHOP_CARDS, "relicData": json.loads((tmp / "relics.json").read_text()),
+                                        "potionData": json.loads((tmp / "potions.json").read_text())}})}))
         import duckdb
         return duckdb.connect(str(db), read_only=True)
 
@@ -376,7 +393,8 @@ class Shop(unittest.TestCase):
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
                                         "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
-                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json"),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": SHOP_CARDS}})}))
             import duckdb
             con = duckdb.connect(str(db), read_only=True)
             self.assertEqual(con.execute("select est_price, max_price, affordable from shop_items where floor = 2 "
@@ -396,7 +414,8 @@ class Shop(unittest.TestCase):
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
                                         "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
-                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json")}))
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json"),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": SHOP_CARDS}})}))
             import duckdb
             con = duckdb.connect(str(db), read_only=True)
             self.assertEqual(con.execute("select discount_percent, est_price from shop_items where floor = 2 and "
@@ -794,6 +813,30 @@ class RatingsMatchTheSite(unittest.TestCase):
             db = tmp / "out" / "runs.duckdb"
             run_db.build(args_for(tmp, db, demand=str(tmp / "none-here.json")))
             self.assertIn("ratings skipped", meta_of(db)["ratings"])
+
+
+class BetaBuilds(unittest.TestCase):
+    """Runs on a beta build (tools/game_builds_policy.json) are marked and are not solo_standard."""
+
+    def row(self, **extra):
+        out = run_db.parse_run("alice", dict(run_one(), **extra))["runs"][0]
+        cols = [c.split()[0] for c in " ".join(run_db.SCHEMA["runs"].split()).split(", ")]
+        return dict(zip(cols, out))
+
+    def test_a_beta_build_is_not_solo_standard_by_default(self):
+        with unittest.mock.patch.object(run_db, "_beta_builds", return_value=frozenset({"v0.115.0"})),                 unittest.mock.patch.object(run_db, "INCLUDE_BETA", False):
+            beta, normal = self.row(build="v0.115.0"), self.row(build="v0.114.0")
+        self.assertEqual((beta["beta"], beta["solo_standard"]), (True, False))
+        self.assertEqual((normal["beta"], normal["solo_standard"]), (False, True))
+
+    def test_include_beta_keeps_them_in(self):
+        with unittest.mock.patch.object(run_db, "_beta_builds", return_value=frozenset({"v0.115.0"})),                 unittest.mock.patch.object(run_db, "INCLUDE_BETA", True):
+            beta = self.row(build="v0.115.0")
+        self.assertEqual((beta["beta"], beta["solo_standard"]), (True, True))
+
+    def test_the_installed_game_version_is_kept_apart_from_the_build(self):
+        row = self.row(build="v0.114.0", installedGameVersion="v0.115.0")
+        self.assertEqual((row["build"], row["installed_game_version"]), ("v0.114.0", "v0.115.0"))
 
 
 if __name__ == "__main__":

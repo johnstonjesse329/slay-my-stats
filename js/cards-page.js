@@ -7,6 +7,7 @@ let cardsIncludeOtherChars = false;
 let cardsActiveType   = "all";
 let cardsActiveRarity = "all";
 let cardsNameFilter   = "";
+let cardsSinceChange  = true; // count each card only from the build of its last change
 let cardsSortKey      = "offered";
 let cardsSortDir      = -1; // -1 = descending
 
@@ -20,6 +21,12 @@ let cardsSortDir      = -1; // -1 = descending
   // Card name filter
   document.getElementById("cards-name-filter").addEventListener("input", (e) => {
     cardsNameFilter = e.target.value.trim().toLowerCase();
+    renderCardsPage();
+  });
+
+  // Only runs since a card's last change (DATA.cardLastChange): older runs played a different card.
+  document.getElementById("cards-since-change").addEventListener("change", (e) => {
+    cardsSinceChange = e.target.checked;
     renderCardsPage();
   });
 
@@ -63,6 +70,30 @@ let cardsSortDir      = -1; // -1 = descending
 const RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700" };
 const TYPE_COLOR   = { Attack: "#e05c5c", Skill: "#5b9bd5", Power: "#c49fe8" };
 
+// A build name as comparable numbers: "v0.113.1" -> [0, 113, 1]; [] when it has none (UNKNOWN).
+const buildNums = b => (String(b || "").match(/\d+/g) || []).map(Number);
+function buildBefore(a, b) {
+  const x = buildNums(a), y = buildNums(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  }
+  return false;
+}
+
+// Whether a run of `build` counts toward a card last changed in `since` (none: every run does): it has a
+// version, is not a beta build and is not older than the change. The same rule as handler.py counts_since(),
+// which counts the all-players totals; a test (tools/test_game_builds.py) pins them together.
+function runCountsSince(build, since) {
+  if (!since) return true;
+  return buildNums(build).length > 0 && !betaBuilds.has(build) && !buildBefore(build, since);
+}
+
+// "v0.113.0 – v0.114.0 · 42 runs": the builds a card's counted runs span and how many runs there are.
+function cardSinceText(b) {
+  const range = b.first === b.last ? b.first : `${b.first} – ${b.last}`;
+  return `${range} · ${fmtInt(b.runs)} run${b.runs === 1 ? "" : "s"}`;
+}
+
 // With an act picked (the Act filter), only offers made in that act (offerAct,
 // render-helpers.js); cards never offered in it get no row.
 function aggregateCards() {
@@ -71,8 +102,15 @@ function aggregateCards() {
   filterRuns().forEach(run => {
     Object.entries(run.cardsOffered || {}).forEach(([id, locs]) => {
       if (act && !locs.some(loc => offerAct(run, loc.floor) === act)) return;
-      if (!byCard[id]) byCard[id] = { offered: 0, picked: 0, wonWhenPicked: 0, wonWhenSkipped: 0, skippedRuns: 0 };
+      // Runs of a build before the card's last change played another card, so they are left out.
+      const since = DATA.cardLastChange?.[id];
+      if (cardsSinceChange && !runCountsSince(run.build, since)) return;
+      if (!byCard[id]) byCard[id] = { offered: 0, picked: 0, wonWhenPicked: 0, wonWhenSkipped: 0, skippedRuns: 0,
+        runs: 0, first: run.build, last: run.build };
       const b = byCard[id];
+      b.runs++;
+      if (buildBefore(run.build, b.first)) b.first = run.build;
+      if (buildBefore(b.last, run.build)) b.last = run.build;
       // Each entry in locs is one time the card appeared in a reward screen in this run.
       // A card can appear multiple times in a run (e.g. offered twice). Count each appearance.
       locs.forEach(loc => {
@@ -101,12 +139,20 @@ function globalCardTallies() {
   if (actPending()) return {};   // the columns stay, their cells read "…"
   const all = favTalliesAll(activeAct());
   if (!all) return null;
+  // Since each card's last change: its "cardsSince" tally (handler.py), absent when no run of that range
+  // exists; a total counted before those tallies has none, so the columns hide rather than mislead.
+  if (cardsSinceChange && siteStatsForFavs.sinceVersion !== 1) return null;
+  const last = DATA.cardLastChange || {};
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
-  chars.forEach(char => Object.entries(all.picks[char]?.cards || {}).forEach(([id, q]) => {
-    const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0]);
-    q.forEach((n, i) => { b[i] += n; });
-  }));
+  chars.forEach(char => {
+    const add = (id, q) => {
+      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0]);
+      q.forEach((n, i) => { b[i] += n; });
+    };
+    Object.entries(all.picks[char]?.cards || {}).forEach(([id, q]) => { if (!cardsSinceChange || !last[id]) add(id, q); });
+    if (cardsSinceChange) Object.entries(all.picks[char]?.cardsSince || {}).forEach(([id, q]) => add(id, q));
+  });
   return byId;
 }
 
@@ -149,6 +195,7 @@ function renderCardsPage() {
       rarity:   meta.rarity  || "—",
       pool,
       owner:    pool === "colorless" ? "Colorless" : fmtCharName(pool),
+      since:    cardSinceText(b),
       offered:  b.offered,
       picked:   b.picked,
       pickRate: winPctNum(b.picked, b.offered) ?? 0,
@@ -282,7 +329,7 @@ function renderCardsPage() {
     // tabbing to either opens the card.
     const icon = art ? `<span class="cards-thumb-wrap">${art}</span>` : "";
     return `<tr>
-    <td class="cards-name-cell"><span class="fav-item relics-name" data-card-id="${r.id}" ${cardPopAttrs(r.id)} tabindex="0">${icon}${r.title}</span></td>
+    <td class="cards-name-cell"><span class="fav-item relics-name" data-card-id="${r.id}" ${cardPopAttrs(r.id)} tabindex="0">${icon}<span class="cards-title-block">${r.title}<span class="cards-since">${r.since}</span></span></span></td>
     <td class="cards-pool">${r.pool === "colorless" ? `${charIconHtml(r.pool)}${r.owner}` : charLabelHtml(r.pool)}</td>
     <td style="color:${TYPE_COLOR[r.type] || "var(--text-dim)"}">${r.type}</td>
     <td style="color:${RARITY_COLOR[r.rarity] || "var(--text-dim)"}">${r.rarity}${isCoopCard(r.id) ? `<span class="cards-coop-tag">Multi</span>` : ""}</td>
@@ -413,8 +460,8 @@ function favTalliesAll(act = 0) {
   }).forEach(m => {
     Object.entries(m.chars || {}).forEach(([char, pair]) => { runs[char] = (runs[char] || 0) + pair[0]; });
     Object.entries(m.picks || {}).forEach(([char, kinds]) => {
-      const into = picks[char] || (picks[char] = { cards: {}, relics: {}, events: {} });
-      ["cards", "relics"].forEach(kind => Object.entries(kinds[kind] || {}).forEach(([id, q]) => {
+      const into = picks[char] || (picks[char] = { cards: {}, cardsSince: {}, relics: {}, events: {} });
+      ["cards", "cardsSince", "relics"].forEach(kind => Object.entries(kinds[kind] || {}).forEach(([id, q]) => {
         const have = into[kind][id] || (into[kind][id] = [0, 0, 0, 0, 0, 0, 0]);
         q.forEach((n, i) => { have[i] += n; });
       }));

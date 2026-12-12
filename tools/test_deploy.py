@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,18 @@ class DeployTest(unittest.TestCase):
         (root / "event_images").mkdir()
         (root / "event_images" / "a.webp").write_bytes(b"event art")
         (root / "card_data.json").write_text("{}")
+        # the top-level game data must be the newest stable snapshot (check_top_level): give it one
+        import game_builds
+        text = {"card_data.json": "{}", "relic_data.json": "{}", "potion_data.json": "{}",
+                "data_provenance.json": json.dumps({"gameVersion": "v0.1.0"})}
+        for name, body in text.items():
+            (root / name).write_text(body, encoding="utf-8")
+        blob = game_builds.blob_name(b"art", ".png")
+        (root / game_builds.ART_DIR).mkdir()
+        (root / game_builds.ART_DIR / blob).write_bytes(b"art")
+        (root / game_builds.BUILDS_DIR).mkdir()
+        (root / game_builds.BUILDS_DIR / "v0.1.0.json").write_text(json.dumps({
+            "build": "v0.1.0", "toplevel": {"text": text, "art": {"card_final/a.png": game_builds.ART_URL_PREFIX + blob}}}))
         (root / "dist").mkdir()
         (root / "infra" / "cdk.context.json").write_text('{"secret": "x"}')
         self.root = root
@@ -103,6 +116,8 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(deploy._is_link(out / "card_final"))
         self.assertEqual((out / "event_images" / "a.webp").read_bytes(), b"event art")
         self.assertTrue(deploy._is_link(out / "event_images"))
+        self.assertTrue(list((out / "game_builds").glob("*.json")), "game_builds/ not borrowed")
+        self.assertTrue(deploy._is_link(out / "game_art"), "game_art/ not borrowed")
         self.assertEqual((out / "card_data.json").read_text(), "{}")
         self.assertEqual((out / "infra" / "cdk.context.json").read_text(), '{"secret": "x"}')
         self.assertFalse((out / "dist").exists(), "dist/ is an output, not an input")
@@ -114,6 +129,13 @@ class DeployTest(unittest.TestCase):
         self.assertTrue((self.root / "card_final" / "a.png").exists(), "deleted through the link")
         self.assertTrue((self.root / "event_images" / "a.webp").exists(), "deleted through the link")
         self.assertIn("lookup", (self.root / "infra" / "cdk.context.json").read_text())
+
+    def test_export_preflight_names_a_missing_ignored_input(self):
+        shutil.rmtree(self.root / "game_builds")
+        with self.assertRaises(deploy.DeployError) as e, contextlib.redirect_stdout(io.StringIO()):
+            deploy.export_commit(self.v1)
+        self.assertIn("game_builds", str(e.exception))
+        self.assertIn("IngestFunction", str(e.exception))
 
     def test_pre_push_deploys_the_pushed_commit_from_a_dirty_checkout(self):
         line = f"refs/heads/gamma {self.v1} refs/heads/gamma {deploy.ZERO_SHA}"
@@ -131,9 +153,29 @@ class RebuildInputsTest(unittest.TestCase):
     def test_stats_layout_is_part_of_what_triggers_a_rebuild(self):
         # A new PICK_SLOTS etc. makes the pages hide "All players" until the stats are recounted.
         inputs = deploy.profile_rebuild_inputs()
-        self.assertRegex(inputs["stats_layout"], r"^\d+\.\d+\.\d+\.\d+\.\d+$")
+        # the handler's layout numbers, then a hash of card_versions.json: the since-last-change tallies
+        # follow it, so a change to that file must change this value and recount the totals
+        self.assertRegex(inputs["stats_layout"], r"^\d+(\.\d+){5}\.[0-9a-f]{12}$")
         self.assertIn("parser_version", inputs)
         self.assertIsInstance(inputs["derivation"], int)  # a change to how a log is read re-derives every run
+
+    def test_version_constants_with_a_trailing_comment_parse(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "run.py").write_text("PARSER_VERSION = 7  # 7: why\n", encoding="utf-8")
+            ingest = root / "infra" / "lambda" / "ingest"
+            ingest.mkdir(parents=True)
+            names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")
+            lines = [f"{n} = {i + 1}  # note" for i, n in enumerate(names)] + ["DERIVATION_VERSION = 2  # 2: costs"]
+            (ingest / "handler.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            with mock.patch.object(deploy, "SRC", root):
+                inputs = deploy.profile_rebuild_inputs()
+        self.assertEqual(inputs["parser_version"], 7)
+        self.assertEqual(inputs["derivation"], 2)
+        self.assertTrue(inputs["stats_layout"].startswith("1.2.3.4.5.6."))
 
 
 if __name__ == "__main__":

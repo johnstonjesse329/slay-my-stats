@@ -155,7 +155,7 @@ slay-my-stats/
 │   │                          shop-discount relics and their percentages
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
-│   ├── build_measured_cards.py  card costs for the ingest Lambda, cut from card_data.json at bundle time
+│   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
 │   ├── retired_ids.json     content the game has since removed, still in older runs
 │   ├── find_unknown_ids.py  lists what held runs name, from raw/
@@ -166,6 +166,8 @@ slay-my-stats/
 │   ├── import_game_data.py  folds that export into the site's data files
 │   ├── extract_card_data.py, downscale_*.py, bake_*.py   its steps
 │   ├── diff_game_data.py    what changed in the cards, relics and potions between two game versions
+│   ├── game_builds.py       per-build game data: snapshots (art by content hash + catalog), the index, the guard
+│   ├── game_builds_policy.json  owner-approved build -> build mappings and the beta builds
 │   ├── extract_power_data.py  power_data.json, from the game DLL
 │   ├── derive_encounter_slots.py  encounter_slots.json: which monster stands in each encounter slot, from the game code
 │   ├── synergy_precision.py   trims the broad card-text synergy matches to the ones a deck's play justifies
@@ -1043,11 +1045,49 @@ refuse to run from a checkout behind `origin/gamma`, and `tools/deploy.py` and `
 when the art on disk differs from the manifest (`python tools/art_manifest.py` lists the differences). Card faces
 are 332x454, the size the game's exporter renders.
 
-Each refresh keeps a copy of the card, relic and potion data in `local_data/game_data/<version>/`, and
+Each refresh keeps a copy of the card, relic and potion data in `local_data/game_data/<version>/` (and the
+per-build snapshot below), and
 `tools/diff_game_data.py` writes what changed since the previous version to
 `local_data/game_data/changes_<old>_to_<new>.txt`. If a field vanished from most entries (a tooling
 regression, not a patch) the report opens with that and the command exits non-zero unless
 `--allow-vanished` is passed.
+
+### Game data per build
+
+A run is drawn with the game data of the build it was played on (costs, text, art), not today's.
+Each refresh also snapshots its build (`tools/game_builds.py`, run by `tools/refresh_game_data.py`):
+
+- `game_art/<hash>.<ext>`: every card face, portrait, relic, potion and enchantment image and their
+  thumbnails, named by a hash of the bytes the site serves. Stored once, never changed, never deleted
+  (a catalog of any build may name it). `tools/deploy.py` uploads it with the other art, before any catalog.
+- `game_builds/<build>.json`: that build's card / relic / potion / enchantment data and art maps, art as
+  `/game_art/<hash>` URLs. Both folders are ignored, like the other baked game data; a patch's refresh
+  adds to them, and `--sync-to-repo` copies them back without removing anything.
+
+`build_site.py` publishes each snapshot as `catalog-<build>.<hash>.json` and the index `builds.json`
+(build -> catalog, which builds are beta). `catalog.json` stays the latest data, for the aggregate pages.
+On the Detail tab (`js/game-builds.js`) a run is drawn with, in order: its own build exactly; the
+approximate catalog that `tools/game_builds_policy.json` maps its build to (the owner approves each
+mapping by writing it there); else the latest catalog. The
+last two show an "Approximate" tag on the run (a data-only snapshot has exact data and borrows art with no tag), and an approximate catalog only draws: nothing that
+feeds statistics or advice reads it. The first snapshot is v0.114.0; earlier patches' data was only ever
+kept as JSON (`local_data/game_data/`), without art.
+
+Beta builds (listed in the policy file) are their own build. Their runs start unticked in the build
+filter, so aggregates leave them out until someone ticks them, and `tools/run_db.py` marks them
+`runs.beta` and leaves them out of `solo_standard` unless built with `--include-beta` (a flip needs
+a rebuild). The mod's optional `slay_my_stats_mod.installed_game_version` is stored as
+`installedGameVersion` / `runs.installed_game_version`, apart from the run's own `build`, which it never replaces.
+
+The ingest Lambda holds a run from a build newer than every snapshot in its bundle (`BUILD.<build>` in the
+held IDs, `tools/build_known_ids.py`), like a run with unknown cards; it joins on the rebuild after a
+deploy that carries the build's snapshot. `python tools/game_builds.py --check` (run by every deploy, before
+the build) fails when an approved mapping points at no snapshot, when a snapshot's art file is missing or changed, or when the build the current game data came
+from has no snapshot. It only warns, with run counts, about an ingested build (from the local run database) that has neither a catalog nor a mapping: those builds are left alone and their runs count as `unknown_build`. Draft wording for the "Approximate" tag and its tooltip is in `js/game-builds.js`.
+
+The ingest Lambda bundle carries one compact card table per game build (`measured_cards.json` for costs and junk, `pick_cards.json` for the pick screens; `tools/game_data_resolver.py` `per_build_tables`, deduped by payload version) and resolves each run by its own build. A run of an unmatched build is `unknown_build` there: its rows leave out what needs card data (`listPrice`, `junk`, ...) and carry `unknownBuild`, and its pick screens are skipped (`pickData: unknown_build`); nothing falls back to the current data. `tools/power_curve/power_curve.py` (`use_build`, raises `UnknownBuild`) and `archetypes.py` read the run's own build the same way.
+
+**The top level is always the newest stable build.** The files every consumer reads as "current" (`card_data.json`, `relic_data.json`, `potion_data.json`, `card_variants.json`, `enchantments_data.json`, `card_game_data.json`, `data_provenance.json`, `card_final/`, `card_portraits/`, `relic_images/`, `potion_images/`, `enchantment_images/`, `thumbs/`) equal the newest non-beta snapshot (version order, beta list in the policy file). Each snapshot stores them byte for byte (its `toplevel` section), so `python tools/game_builds.py --materialise` rebuilds them from it. A refresh on a beta build writes only its snapshot, then materialises the stable build back. The guard (`--check`, and `tools/deploy.py` before the build and again once the export is borrowed) fails when any file there is missing, different or extra, or when the newest stable snapshot is incomplete. Taking a build off the beta list promotes it at the next `--materialise`, only if its snapshot is complete (otherwise it fails and touches nothing). The ingest known-ID list is the union over every snapshot, beta included (`tools/build_known_ids.py`). A snapshot made before this section existed is rebuilt from its own data with `--snapshot <build> --force [--from-root <checkout>]`.
 
 Production's Keeping Up charts refresh their benchmark daily at 4:30 a.m. Central.
 EventBridge Scheduler invokes the benchmark Lambda in the production stack. It reads the

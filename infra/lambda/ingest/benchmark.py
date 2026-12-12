@@ -61,6 +61,26 @@ PICK_SCREENS_KEY = "cache/pick-screens.json.gz"
 PICK_CARDS_FILE = Path(__file__).with_name("pick_cards.json")  # tools/pick_model/cards.py, bundled with the Lambda
 PICK_MAX_DECK = 70
 READ_WORKERS = 8
+# The beta builds (tools/game_builds_policy.json, bundled next to this module). Their runs stay out of
+# the benchmark, the showcase, the OP runs page, the mod pack and the pick model's screens unless
+# BENCHMARK_INCLUDE_BETA=1 is set on the function.
+POLICY_FILE = Path(__file__).with_name("game_builds_policy.json")
+
+
+def beta_builds():
+    """The beta build names; empty when the bundle has no policy file (nothing is then left out)."""
+    try:
+        return frozenset(json.loads(POLICY_FILE.read_text(encoding="utf-8")).get("beta") or [])
+    except Exception as e:  # noqa: BLE001 -- no policy, no exclusion; logged, never a failure
+        print(json.dumps({"beta_policy_unreadable": f"{type(e).__name__}: {e}"}))
+        return frozenset()
+
+
+def excluded_beta(entry, include_beta=None):
+    """Whether a cached run entry is of a beta build and so stays out of the aggregates."""
+    if include_beta is None:
+        include_beta = os.environ.get("BENCHMARK_INCLUDE_BETA") == "1"
+    return not include_beta and entry.get("build") in beta_builds()
 
 
 def _code_version():
@@ -72,7 +92,7 @@ def _code_version():
     `run_fights` doesn't."""
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
-                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.__file__, run_records.__file__):
+                 pick_screens.__file__, PICK_CARDS_FILE, POLICY_FILE, measured.dt.__file__, measured.__file__, run_records.__file__):
         try:
             h.update(Path(path).read_bytes())
         except Exception:  # noqa: BLE001 -- a missing file must never stop the job
@@ -86,16 +106,26 @@ CACHE_VERSION = _code_version()
 _pick_cards = []
 
 
-def pick_cards():
-    """The card table's `cards` map for pick_screens, read once; {} when the bundle has no
-    pick_cards.json (the runs then carry no pick screens)."""
+def _pick_bundle():
     if not _pick_cards:
         try:
-            _pick_cards.append(json.loads(PICK_CARDS_FILE.read_text(encoding="utf-8"))["cards"])
+            _pick_cards.append(json.loads(PICK_CARDS_FILE.read_text(encoding="utf-8")))
         except Exception as e:  # noqa: BLE001 -- no table, no pick entries; never a failure
             print(json.dumps({"pick_cards_unreadable": f"{type(e).__name__}: {e}"}))
             _pick_cards.append({})
     return _pick_cards[0]
+
+
+def pick_cards(build=None):
+    """The card table's `cards` map for pick_screens, for the run's own game build; {} when the bundle has
+    no pick_cards.json (the runs then carry no pick screens) or no table for that build (no game data and
+    no approved mapping: the run is an "unknown_build" and carries no screens, never the current data's).
+    With no build given, the current data's table."""
+    data = _pick_bundle()
+    if build is None:
+        return data.get("cards") or {}
+    key = (data.get("builds") or {}).get(build) if isinstance(build, str) else None
+    return (data.get("tables") or {}).get(key) or {}
 
 
 def published_starts(store, steam_id):
@@ -207,9 +237,14 @@ def upload_fights(store, key, showcase_since=0):
                     continue
                 entry = runs.setdefault(raw["start_time"], {})
                 entry["fights"] = parsed[0] if parsed else []
+                if raw.get("build_id"):
+                    entry["build"] = raw["build_id"]
                 if raw.get("win") and pick_cards():
+                    cards = pick_cards(raw.get("build_id"))
+                    if not cards:
+                        entry["pickData"] = "unknown_build"   # counted, never read from the current data
                     try:
-                        pick = pick_screens.run_screens(raw, pick_cards())
+                        pick = pick_screens.run_screens(raw, cards) if cards else None
                         if pick:
                             entry["pick"] = pick
                     except Exception as e:  # noqa: BLE001 -- the screens are extra; never cost the run
@@ -343,6 +378,7 @@ def refresh(event, context):
             skipped += 1
             continue
         steam_id = RAW_KEY_RE.fullmatch(key)[1]
+        runs = {start: entry for start, entry in runs.items() if not excluded_beta(entry)}
         fights = {(steam_id, start): entry["fights"] for start, entry in runs.items() if start in published[steam_id]}
         upload_facts = {(steam_id, start): entry["facts"] for start, entry in runs.items()
                         if start in published[steam_id] and "facts" in entry}

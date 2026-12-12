@@ -185,7 +185,14 @@ EXPORT_DIR = Path("local_data") / "deploy-build"
 NOT_INPUTS = {"dist", "local_data", "output", "__pycache__", ".playwright-mcp", "cdk.out"}
 # Mirrors the root-absolute art paths build_site.py's catalog points at.
 BAKED_ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
-                  "event_images", "enchantment_images", "ui_icons", "thumbs")
+                  "event_images", "enchantment_images", "ui_icons", "thumbs",
+                  "game_art")   # game_art: per-build art named by content hash (tools/game_builds.py)
+# Ignored per-build game data the bundling and site build read (tools/game_builds.py): one catalog
+# snapshot per build. Named here because an older main checkout may lack the commit's ignore rule.
+GAME_DATA_DIRS = ("game_builds",)
+# Ignored inputs an export must hold, or the build fails far from the cause: (path, what reads it).
+REQUIRED_INPUTS = (("infra/cdk.context.json", "cdk"), ("card_data.json", "build_site.py"),
+                   ("card_final", "build_site.py"), ("game_builds", "IngestFunction bundling, build_site.py"))
 COMMITTED_ART_DIRS = ("encounter_art",)
 ART_DIRS = (*BAKED_ART_DIRS, *COMMITTED_ART_DIRS)
 ZERO_SHA = "0" * 40
@@ -630,7 +637,7 @@ def export_commit(commit: str) -> Path:
     listed = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", cwd=LOCAL)
     borrowed = []
     # An older main checkout may lack the commit's ignore rule for a new art folder.
-    for entry in (*listed.split("\0"), *BAKED_ART_DIRS):
+    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS):
         if not entry:
             continue
         name = entry.rstrip("/")
@@ -645,7 +652,23 @@ def export_commit(commit: str) -> Path:
             shutil.copy2(src, dst)
         borrowed.append(name)
     print(f"Build: borrowed from {LOCAL}: {', '.join(sorted(borrowed)) or 'nothing'}")
+    check_export_inputs(out)
+    # The borrowed top-level game data is linked, not copied: confirm once more, now that the export
+    # exists, that it is the newest stable snapshot and nothing changed it since the guard ran.
+    check_top_level()
     return out
+
+
+def check_export_inputs(out: Path) -> None:
+    """Fail loudly, naming each one, when an ignored input the build reads is missing from the export."""
+    missing = [f"{name} (read by {who})" for name, who in REQUIRED_INPUTS if not (out / name).exists()]
+    games = out / "game_builds"
+    if games.is_dir() and not any(games.glob("*.json")):
+        missing.append("game_builds/*.json (no snapshots; read by IngestFunction bundling)")
+    if (LOCAL / "game_art").is_dir() and not (out / "game_art").exists():
+        missing.append("game_art (present in the main checkout, not borrowed)")
+    if missing:
+        raise DeployError("the export lacks ignored inputs the build reads:" + chr(10) + "  " + (chr(10) + "  ").join(missing))
 
 
 def finish_export(out: Path) -> None:
@@ -724,20 +747,20 @@ def deploy_infra(apply: bool = True) -> None:
 def profile_rebuild_inputs() -> dict:
     """Read the parser version and the stats layout, and generate the same known-ID list CDK packages."""
     src = (SRC / "run.py").read_text(encoding="utf-8")
-    version = re.search(r"^PARSER_VERSION = (\d+)\s*$", src, re.MULTILINE)
+    version = re.search(r"^PARSER_VERSION = (\d+)[ \t]*(?:#.*)?$", src, re.MULTILINE)
     if version is None:
         raise DeployError("Could not read PARSER_VERSION from run.py")
     # The site-wide stats are only complete when counted from empty, and the pages hide
     # the "All players" columns of a total counted with an older layout (pickSlots, ...),
     # so changing the layout alone must trigger a recount too.
     handler_src = (SRC / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
-    layout = [re.search(rf"^{name} = (\d+)\s*$", handler_src, re.MULTILINE)
-              for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION")]
+    layout = [re.search(rf"^{name} = (\d+)[ \t]*(?:#.*)?$", handler_src, re.MULTILINE)
+              for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")]
     if not all(layout):
-        raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION) from handler.py")
+        raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION, SINCE_VERSION) from handler.py")
     # How an event log is read into what a run publishes (per-floor numbers, records): a change
     # to that reading re-derives every run from its stored log, whether or not the parser moved.
-    derivation = re.search(r"^DERIVATION_VERSION = (\d+)\s*$", handler_src, re.MULTILINE)
+    derivation = re.search(r"^DERIVATION_VERSION = (\d+)[ \t]*(?:#.*)?$", handler_src, re.MULTILINE)
     if derivation is None:
         raise DeployError("Could not read DERIVATION_VERSION from handler.py")
     known = None
@@ -746,7 +769,9 @@ def profile_rebuild_inputs() -> dict:
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         known = hashlib.sha256(json.dumps(mod.load(), separators=(",", ":")).encode()).hexdigest()
-    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout),
+    return {"parser_version": int(version[1]), "stats_layout": ".".join(m[1] for m in layout)
+            # which cards the since-last-change tallies cover follows card_versions.json
+            + "." + hashlib.sha256((SRC / "card_versions.json").read_bytes() if (SRC / "card_versions.json").is_file() else b"").hexdigest()[:12],
             "derivation": int(derivation[1]), "known_ids_sha256": known}
 
 
@@ -861,6 +886,38 @@ def upload_changed_dist() -> list[str]:
     return uploaded
 
 
+def check_top_level() -> None:
+    """Fail closed unless the top-level game data (card_data.json, art, ...) in LOCAL equals the newest
+    stable game-data snapshot, file for file (tools/game_builds.py manifest_problems)."""
+    sys.path.insert(0, str(SRC / "tools"))
+    import importlib
+    game_builds = importlib.import_module("game_builds")
+    # Two roots: LOCAL holds the ignored game data; the policy is a tracked file of the commit (SRC).
+    found = game_builds.manifest_problems(Path(LOCAL), game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"))
+    if found:
+        raise DeployError("the top-level game data is not the newest stable snapshot:" + chr(10) + "  " + (chr(10) + "  ").join(found))
+
+
+def check_game_builds() -> None:
+    """Stop unless every ingested build has its game data and every art file a snapshot names is stored
+    (tools/game_builds.py, run from the main checkout that holds game_art/ and game_builds/)."""
+    sys.path.insert(0, str(SRC / "tools"))
+    import importlib
+    game_builds = importlib.import_module("game_builds")
+    # Two roots, never mixed: `root=LOCAL` is the ignored data (game_builds/, game_art/, top-level data,
+    # run_db); `tracked=SRC` is the commit's own files (card_versions*.json, policy, patch notes). The main
+    # checkout may sit on another branch and lack the tracked ones.
+    found = game_builds.problems(
+        game_builds.ingested_builds(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"), Path(LOCAL),
+        game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"), tracked=Path(SRC),
+        notes=game_builds.change_notes(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"),
+        news=importlib.import_module("build_card_versions").load_news(
+            Path(SRC) / "tools" / "patch_notes_card_changes.json"))
+    if found:
+        raise DeployError("game data per build is incomplete:\n  " + "\n  ".join(found))
+    print("Site: every ingested build has its game data.", flush=True)
+
+
 def check_art() -> None:
     """Stop unless the art on disk (LOCAL) is exactly what the deployed commit's
     tools/art_manifest.json lists, so a stale or partial bake can't become the catalog."""
@@ -893,6 +950,8 @@ def art_digests() -> dict[str, str]:
         source = art_source(folder)
         root = source / folder
         if not root.is_dir():
+            if folder == "game_art":   # none until the first snapshot (tools/game_builds.py)
+                continue
             raise DeployError(f"Missing art folder: {root}")
         for path in sorted(root.rglob("*")):
             if path.is_file():
@@ -1264,11 +1323,35 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         _tests_ok_file().write_text(commit, encoding="utf-8")
 
 
+def check_data_inputs() -> None:
+    """The input checks of the site validation that need no build: the art and the per-build game data.
+    One function, so the push validation and `--preflight` cannot drift apart."""
+    check_art()
+    check_game_builds()
+
+
+def preflight(commit: str | None = None) -> None:
+    """`--preflight`: export `commit` (default HEAD) and run every non-AWS validation the pre-push path
+    runs on it (the export's top-level game-data check, the page check, the art and game-data checks),
+    writing nothing live and not building or deploying. Run it before a push to see a failure now."""
+    global SRC
+    commit = commit or git("rev-parse", "HEAD")
+    with deploy_lock("preflight", commit):
+        SRC = export = export_commit(commit)   # runs check_top_level() on the export
+        try:
+            check_site_pages()
+            check_data_inputs()
+        finally:
+            finish_export(export)
+            SRC = _HERE
+    print(f"Preflight: {commit[:7]} passes the export, page, top-level, art and game-data checks.")
+
+
 def validate_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
     """The site steps that write nothing live: the art check, the build into dist/ and the browser checks.
     `validated` (the push already passed them for this commit and stage) skips the browser checks."""
     with TIMINGS.step("art check"):
-        check_art()
+        check_data_inputs()
     print("Site: building dist/...", flush=True)
     with TIMINGS.step("site build"):
         run([sys.executable, str(SRC / "build_site.py")])
@@ -1373,6 +1456,9 @@ def main() -> int:
             lock_status(break_it="--break-lock" in sys.argv)
             return 0
         LOCAL = main_checkout()
+        if "--preflight" in sys.argv:
+            preflight(use_ref(sys.argv))
+            return 0
         if "--feedback-table" in sys.argv:
             with deploy_lock("feedback table deploy", None):
                 deploy_feedback_table()

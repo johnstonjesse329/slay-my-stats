@@ -177,6 +177,7 @@ function syncOverviewFilters(page) {
 function showPage(page) {
   if (!PAGES.includes(page)) page = "overview";
   currentPage = page;
+  if (page === "detail") reapplyRunGameData(); else useDefaultGameData();   // js/game-builds.js
   document.documentElement.removeAttribute("data-tab");   // the first-paint mark from the link (build_site.py) is replaced by the tabs' own
   // The profile's band shows the Overview's totals on that tab only (players.css).
   document.body.dataset.page = page;
@@ -481,8 +482,9 @@ document.addEventListener("keydown", e => {
 
 DATA.builds.forEach(build => {
   const label = document.createElement("label");
-  label.className = "checked";
-  label.innerHTML = `<input type="checkbox" value="${build}" checked> ${build}`;
+  const on = !betaBuilds.has(build);
+  label.className = on ? "checked" : "";
+  label.innerHTML = `<input type="checkbox" value="${build}"${on ? " checked" : ""}> ${build}`;
   label.querySelector("input").addEventListener("change", e => {
     if (e.target.checked) sharedActiveBuilds.add(build); else sharedActiveBuilds.delete(build);
     label.classList.toggle("checked", e.target.checked);

@@ -10,6 +10,7 @@ and lands beside the handler as measured_cards.json, never committed.
     python tools/build_measured_cards.py
 """
 import json
+import sys
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -18,7 +19,8 @@ OUT = _ROOT / "infra" / "lambda" / "ingest" / "measured_cards.json"
 
 
 def build(cards: dict) -> dict:
-    """{"costs": {id: cost, "X", or None}, "junk": [id, ...]}.
+    """{"costs": {id: cost, "X", or None}, "junk": [id, ...]} for one card table (the top level of the
+    file is the current data; build_per_build adds one per game build).
 
     Junk is what an enemy puts in your deck to cost you a draw (Status and Curse). The
     same rule as tools/power_curve/derive_telemetry.py's, and costs the same as
@@ -34,8 +36,23 @@ def build(cards: dict) -> dict:
     return {"costs": costs, "junk": junk}
 
 
-def write(path: Path = OUT, source: Path = SOURCE) -> Path:
+def build_per_build(root: Path = _ROOT) -> dict:
+    """{"builds": {build: table key}, "tables": {key: {"costs", "junk"}}} from the game_builds/ snapshots
+    (tools/game_data_resolver.py), tables deduped by payload version. The Lambda resolves each run by its own
+    build; a build in neither map is "unknown_build" there and its attribute-dependent numbers are left out."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import game_data_resolver as gdr
+    rs = gdr.Resolver(root)
+    if not rs.builds:
+        raise RuntimeError("no game_builds/ snapshots: the per-build card table cannot be made")
+    builds, tables = rs.per_build_tables(
+        lambda b: build({i: rs.payload(b, "card", i) for i in rs.ids(b, "card")}))
+    return {"builds": builds, "tables": tables}
+
+
+def write(path: Path = OUT, source: Path = SOURCE, root: Path = _ROOT) -> Path:
     table = build(json.loads(source.read_text(encoding="utf-8")))
+    table.update(build_per_build(root))
     path.write_text(json.dumps(table, separators=(",", ":"), sort_keys=True), encoding="utf-8")
     return path
 
