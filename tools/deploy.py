@@ -187,6 +187,12 @@ NOT_INPUTS = {"dist", "local_data", "output", "__pycache__", ".playwright-mcp", 
 BAKED_ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
                   "event_images", "enchantment_images", "ui_icons", "thumbs",
                   "game_art")   # game_art: per-build art named by content hash (tools/game_builds.py)
+# Ignored per-build game data the bundling and site build read (tools/game_builds.py): one catalog
+# snapshot per build. Named here because an older main checkout may lack the commit's ignore rule.
+GAME_DATA_DIRS = ("game_builds",)
+# Ignored inputs an export must hold, or the build fails far from the cause: (path, what reads it).
+REQUIRED_INPUTS = (("infra/cdk.context.json", "cdk"), ("card_data.json", "build_site.py"),
+                   ("card_final", "build_site.py"), ("game_builds", "IngestFunction bundling, build_site.py"))
 COMMITTED_ART_DIRS = ("encounter_art",)
 ART_DIRS = (*BAKED_ART_DIRS, *COMMITTED_ART_DIRS)
 ZERO_SHA = "0" * 40
@@ -631,7 +637,7 @@ def export_commit(commit: str) -> Path:
     listed = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", cwd=LOCAL)
     borrowed = []
     # An older main checkout may lack the commit's ignore rule for a new art folder.
-    for entry in (*listed.split("\0"), *BAKED_ART_DIRS):
+    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS):
         if not entry:
             continue
         name = entry.rstrip("/")
@@ -646,10 +652,23 @@ def export_commit(commit: str) -> Path:
             shutil.copy2(src, dst)
         borrowed.append(name)
     print(f"Build: borrowed from {LOCAL}: {', '.join(sorted(borrowed)) or 'nothing'}")
+    check_export_inputs(out)
     # The borrowed top-level game data is linked, not copied: confirm once more, now that the export
     # exists, that it is the newest stable snapshot and nothing changed it since the guard ran.
     check_top_level()
     return out
+
+
+def check_export_inputs(out: Path) -> None:
+    """Fail loudly, naming each one, when an ignored input the build reads is missing from the export."""
+    missing = [f"{name} (read by {who})" for name, who in REQUIRED_INPUTS if not (out / name).exists()]
+    games = out / "game_builds"
+    if games.is_dir() and not any(games.glob("*.json")):
+        missing.append("game_builds/*.json (no snapshots; read by IngestFunction bundling)")
+    if (LOCAL / "game_art").is_dir() and not (out / "game_art").exists():
+        missing.append("game_art (present in the main checkout, not borrowed)")
+    if missing:
+        raise DeployError("the export lacks ignored inputs the build reads:" + chr(10) + "  " + (chr(10) + "  ").join(missing))
 
 
 def finish_export(out: Path) -> None:
