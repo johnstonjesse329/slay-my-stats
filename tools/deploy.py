@@ -1344,7 +1344,8 @@ def check_ingest_bundle() -> None:
             json.loads(path.read_text(encoding="utf-8"))
         except ValueError as e:
             problems.append(f"{rel} does not parse: {e}")
-        if not re.search(rf"shutil\.copy\(\s*{const}\b", bundler):
+        listed = re.search(rf"^INGEST_COPIED_\w+ = \([^)]*\b{const}\b", stack, re.M) and "for src in INGEST_COPIED_" in bundler
+        if not (re.search(rf"shutil\.copy\(\s*{const}\b", bundler) or listed):
             problems.append(f"the ingest bundler does not copy {const} ({rel}) next to handler.py")
     if problems:
         raise DeployError("the ingest Lambda bundle is incomplete:" + chr(10) + "  " + (chr(10) + "  ").join(problems))

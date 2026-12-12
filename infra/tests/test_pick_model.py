@@ -181,6 +181,33 @@ class Stack(unittest.TestCase):
                 cards = json.loads((Path(tmp) / "pick_cards.json").read_text(encoding="utf-8"))["cards"]
                 self.assertGreater(len(cards), 100, bundler.__name__)
 
+    def test_ingest_hash_covers_every_copied_source(self):
+        """A file the ingest bundle copies but the hash skips would not redeploy the Lambda when only
+        it changes (card_versions.json once did exactly that)."""
+        from slay_my_stats import slay_my_stats_stack as stack
+        copied = []
+        real_copy = stack.shutil.copy
+        def record(src, dst, *a, **k):
+            copied.append(Path(src).resolve())
+            return real_copy(src, dst, *a, **k)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(stack.shutil, "copy", record):
+            stack._CopyIngestSources().try_bundle(tmp)
+        read = []
+        real_read = Path.read_bytes
+        def spy(self):
+            read.append(self.resolve())
+            return real_read(self)
+        with mock.patch.object(Path, "read_bytes", spy):
+            stack._ingest_asset_hash()
+        self.assertTrue(copied)
+        self.assertIn(stack.CARD_VERSIONS.resolve(), copied if stack.CARD_VERSIONS.exists() else [stack.CARD_VERSIONS.resolve()])
+        missing = [str(c) for c in copied if c not in read]
+        self.assertEqual(missing, [])
+        # and the declared lists themselves, whether or not the optional files exist locally
+        for src in (*stack.INGEST_COPIED_REQUIRED, *stack.INGEST_COPIED_OPTIONAL, *stack.INGEST_COPIED_TOOLS):
+            if src.exists():
+                self.assertIn(src.resolve(), read)
+
     def test_layer_requirements_are_pinned(self):
         from slay_my_stats import slay_my_stats_stack as stack
         self.assertTrue(all("==" in r for r in stack.PICK_LAYER_REQUIREMENTS))

@@ -2178,6 +2178,12 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         # One month at a time: merged into its file, written, then dropped.
         months, delta, changed, seeded = {}, empty_stats(), False, []
         tallied = {}  # month -> month_tally of the months this upload touched
+        # Runs already in a month file that the summary doesn't list: a crash after the month write
+        # (the summary, index, seeds and stats come after it) left them half-published, and the retry
+        # sees them as duplicates. They are finished here like added runs. The stats come last, after
+        # the summary, so a run missing from the summary was never counted there.
+        repair = False
+        listed = doc.get("months", {}) if doc is not None else {}
         builds = {}  # game build -> runs this upload added
         for m in spool.months():
             ts, added, already, wrote = _merge_month(store, slug, m, spool.runs(m))
@@ -2192,9 +2198,16 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                 b = r.get("build")
                 if isinstance(b, str) and b != "UNKNOWN":
                     builds[b] = builds.get(b, 0) + 1
-            # Only the runs this upload added: the rest are already in the totals.
-            merge_stats(delta, tally(added, slug))
-            seeded += seed_entries(added)
+            skip = set(listed.get(m, ())) | {r["ts"] for r in added}
+            half = [r for r in spool.runs(m) if r["ts"] not in skip]
+            if half and doc is not None:
+                repair = True
+                result["repaired"] = result.get("repaired", 0) + len(half)
+            else:
+                half = []
+            # Only the runs this upload added (and any it finishes): the rest are already in the totals.
+            merge_stats(delta, tally(added + half, slug))
+            seeded += seed_entries(added + half)
 
         if builds:
             result["builds"] = builds  # the digest flags any newer than our card data
@@ -2204,7 +2217,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         if coop or coop_drop:
             _update_coop(store, slug, coop, coop_drop)
 
-        if not changed and doc is not None and not (_no_raw(doc) & spool.ts):
+        if not changed and not repair and doc is not None and not (_no_raw(doc) & spool.ts):
             return result
         name = name or clean_name(lookup_name(steam_id)) or doc["name"]
 
