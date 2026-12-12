@@ -44,6 +44,7 @@ class Base(unittest.TestCase):
         self.tmp = Path(self._t.name)
         self.root = self.tmp / "repo"
         self.root.mkdir()
+        make_snapshot(self.root, "v0.100.0", commit="old")   # the watch refuses to run with no snapshots at all
         self.arch = self.tmp / "archive"
         self.game = make_game(self.tmp)
         self.mod_calls = 0
@@ -54,7 +55,7 @@ class Base(unittest.TestCase):
 
     def run_main(self, *extra, game=None, archiver=bw.archive_build, mod=None):
         argv = ["--game", str(game or self.game), "--archive-root", str(self.arch), *extra]
-        return bw.main(argv, root=self.root, do_mod_check=mod or self.mod, archiver=archiver,
+        return bw.main(argv, root=self.root, data_root=self.root, do_mod_check=mod or self.mod, archiver=archiver,
                        scan=lambda st: (True, "ok"))
 
     def state(self):
@@ -141,7 +142,7 @@ class StateMachine(Base):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             code = bw.main(["--from", str(depot), "--archive-root", str(self.arch)], root=self.root,
-                           do_mod_check=self.mod, archiver=bw.archive_build)
+                           data_root=self.root, do_mod_check=self.mod, archiver=bw.archive_build)
         self.assertEqual(code, 0)
         self.assertEqual(self.mod_calls, 0)
         self.assertTrue((self.arch / "v0.113.1-ccc" / "manifest.json").exists())
@@ -160,7 +161,7 @@ class StateMachine(Base):
         self.run_main()
         for p in self.root.rglob("*"):
             rel = p.relative_to(self.root).parts
-            if len(rel) < 2:
+            if len(rel) < 2 or rel[0] == "game_builds":   # the input snapshot, not written by the watch
                 continue
             self.assertEqual(rel[:2], ("local_data", "build_watch"), p)
 
@@ -194,8 +195,40 @@ class LockTests(unittest.TestCase):
             root = Path(t)
             lock = bw.Lock(bw.Paths(root).lock)
             self.assertTrue(lock.acquire())
-            self.assertEqual(bw.main(["--game", t], root=root), 0)
+            self.assertEqual(bw.main(["--game", t], root=root, data_root=root), 0)
             lock.release()
+
+
+class DataRoot(Base):
+    def test_snapshots_come_from_the_data_root_not_the_checkout(self):
+        data = self.tmp / "data"
+        data.mkdir()
+        make_snapshot(data, "v0.115.0")
+        argv = ["--game", str(self.game), "--archive-root", str(self.arch), "--data-root", str(data),
+                "--state-dir", str(self.tmp / "st")]
+        self.assertEqual(bw.main(argv, root=self.root, do_mod_check=self.mod), 0)
+        self.assertTrue((self.tmp / "st" / "state.json").exists())
+        self.assertFalse((self.root / "local_data").exists())
+
+    def test_env_data_root(self):
+        data = self.tmp / "data"
+        data.mkdir()
+        make_snapshot(data, "v0.115.0")
+        os.environ["SMS_DATA_ROOT"] = str(data)
+        self.addCleanup(os.environ.pop, "SMS_DATA_ROOT", None)
+        self.assertEqual(self.run_main("--state-dir", str(self.tmp / "st")), 0)
+
+    def test_no_snapshots_fails_loudly_and_reports_no_new_build(self):
+        import io, contextlib
+        empty = self.tmp / "empty"
+        for setup in (empty.mkdir, (empty / "game_builds").mkdir):
+            setup()
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(self.run_main("--data-root", str(empty)), 1)
+            self.assertIn("check failed: no game-data snapshots under", buf.getvalue())
+            self.assertNotIn("NEW BUILD", buf.getvalue())
+        self.assertFalse((self.root / "local_data" / "build_watch" / "state.json").exists())
 
 
 LINES = [
@@ -255,13 +288,13 @@ class ProdScan(unittest.TestCase):
                 bw.merge_prod(st["prod"], bw.parse_held_events(LINES[:1]), "2026-12-12T12:00:00Z")
                 return True, "ok"
             args = ["--prod", "--game", str(game), "--archive-root", str(Path(t) / "a")]
-            self.assertEqual(bw.main(args, root=root, scan=scan), 2)
-            self.assertEqual(bw.main(args, root=root, scan=scan), 2)
+            self.assertEqual(bw.main(args, root=root, data_root=root, scan=scan), 2)
+            self.assertEqual(bw.main(args, root=root, data_root=root, scan=scan), 2)
             log = (root / "local_data" / "build_watch" / "alerts.log").read_text(encoding="utf-8")
             self.assertEqual(log.count("HELD ON PROD v0.113.1"), 1)
             self.assertIn("..1234", log)
-            bw.main(["--resolved", "v0.113.1", "--archive-root", str(Path(t) / "a")], root=root)
-            self.assertEqual(bw.main(args, root=root, scan=lambda st: (False, "prod scan failed (x)")), 1)
+            bw.main(["--resolved", "v0.113.1", "--archive-root", str(Path(t) / "a")], root=root, data_root=root)
+            self.assertEqual(bw.main(args, root=root, data_root=root, scan=lambda st: (False, "prod scan failed (x)")), 1)
 
 
 if __name__ == "__main__":
