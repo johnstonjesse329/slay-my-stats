@@ -47,23 +47,44 @@ TAINTED = "POWER.TAINTED_POWER"
 GROWS = {"PRESSURE_GUN_MOVE": (5, 0), "MULTI_CLAW_MOVE": (0, 1)}
 
 
+# Bump when the derivation's output for the same log changes: run_db's TEL_LOG_VERSION follows it.
+DERIVE_VERSION = 2  # 2: junk comes from the run's own build's game data (tools/game_data_resolver.py)
+
+
+def _resolver():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import game_data_resolver
+    return game_data_resolver.default_resolver()
+
+
 def _junk_ids():
     """Status and Curse cards: what an enemy puts in your deck to cost you a draw.
 
-    Read from card_data.json when it sits beside the tools. When it does not, the set
-    is empty and junk is simply not counted, rather than guessed at from card names.
+    The set for a log whose game build is NOT known: the ids that are junk in every build snapshot
+    holding them (game_builds/, via tools/game_data_resolver.py), never guessed from card names. With no
+    snapshots it is empty and junk is simply not counted. A log that names its build (derive(log, build=...)
+    or a "build" key in the log) uses that build's own set instead; `derive` says which it used.
     """
-    path = Path(__file__).resolve().parents[2] / "card_data.json"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return _resolver().junk_ids(None)[0]
+    except (ImportError, OSError, ValueError):
         return frozenset()
-    return frozenset(cid for cid, c in data.items() if isinstance(c, dict)
-                     and (c.get("rarity") in ("Status", "Curse")
-                          or c.get("pool") in ("status", "curse")))
 
 
 JUNK = _junk_ids()
+
+
+def junk_for(build):
+    """(junk card ids, outcome) for a run's build: exact / mapped from its snapshot, else JUNK with the
+    outcome "unknown_build" (no build recorded, or one with no snapshot and no approved mapping)."""
+    if build:
+        try:
+            ids, outcome = _resolver().junk_ids(build)
+        except (ImportError, OSError, ValueError):
+            return JUNK, "unknown_build"
+        if outcome != "unknown_build":
+            return ids, outcome
+    return JUNK, "unknown_build"
 
 # Events that can only happen inside a turn, used to open one when the game has
 # given us no turn boundary yet.
@@ -332,7 +353,7 @@ def public_log(log):
     return out
 
 
-def derive(log, moves=None):
+def derive(log, moves=None, build=None, junk=None):
     """{"fights": [...], "restart_problems": [...]} for one run's log object.
 
     A fight the player quit and replayed is kept, marked `abandoned` and closed by its
@@ -348,6 +369,10 @@ def derive(log, moves=None):
     guessed.
     """
     moves = moves or {}
+    if junk is not None:   # the caller (the ingest Lambda) already resolved the run's own build's junk
+        junk, data_outcome = frozenset(junk), "given"
+    else:
+        junk, data_outcome = junk_for(build or log.get("build"))
     pets = set(PETS)
     events = log.get("log") or []
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
@@ -696,7 +721,7 @@ def derive(log, moves=None):
             # counted: a card the enemy slipped into the deck is a draw you did not get,
             # and counting it separately keeps "the deck was weak" apart from "the deck
             # was full of junk this fight".
-            if (a.get("card") or "") in JUNK:
+            if (a.get("card") or "") in junk:
                 turn["junk"] += 1
                 fight["junk"] += 1
         elif kind == "draw1":
@@ -861,7 +886,7 @@ def derive(log, moves=None):
             f["idle_turns"] = sum(1 for v in f["lost_per_turn"] if v == 0)
 
     return {"v": log.get("v"), "truncated": bool(log.get("truncated")), "fights": fights,
-            "restart_problems": restart_problems}
+            "restart_problems": restart_problems, "data_outcome": data_outcome}
 
 
 def check(derived):
