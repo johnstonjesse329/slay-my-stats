@@ -29,7 +29,7 @@ build); a build held on prod with no snapshot or mapping is an alert until you c
 Exit 0 = nothing to do, 2 = action needed, 1 = a check failed (a failed prod scan is never read as zero held).
 Each new alert line (same once-per-build rule as `alerts.log`: a new build with its mod-check result, a collision,
 an archive that keeps failing, a held build) and each distinct failed check (exit 1) also raises one Windows desktop toast
-ttitled "Slay My Stats build watch", through PowerShell and the built-in `Windows.UI.Notifications` (no packages), launched
+titled "Slay My Stats build watch", through PowerShell and the built-in `Windows.UI.Notifications` (no packages), launched
 hidden. A run with nothing new is silent. A toast that cannot be shown is logged to `local_data/build_watch/toast_errors.log`
 and never changes the exit code. `--no-toast` turns toasts off; `--test-toast` shows one sample toast and exits.
 An old build from a Steam depot download (`download_depot 2868840 2868841 <manifest>`, then move the folder to
