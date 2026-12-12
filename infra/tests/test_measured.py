@@ -31,6 +31,15 @@ def _measured_on_a_known_build(log, timeline, *, run=None, build=None):
 
 measured.measured = _measured_on_a_known_build
 
+
+class FixtureBuildHasData(unittest.TestCase):
+    """TEST_BUILD must resolve to game data. game_builds/ is gitignored: a worktree without it makes every
+    fixture an unknown_build and fails other tests with confusing key diffs, so fail here, plainly."""
+
+    def test_test_build_resolves(self):
+        self.assertEqual(measured.card_table(TEST_BUILD)[1], "exact",
+                         "no game data for TEST_BUILD: copy game_builds/ into this checkout")
+
 LOGS = REPO / "tools" / "power_curve" / "telemetry_raw"
 RAW = REPO / "tools" / "power_curve" / "gamma_raw"
 CARDS = REPO / "card_data.json"
