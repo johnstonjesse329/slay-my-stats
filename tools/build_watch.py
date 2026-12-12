@@ -55,6 +55,8 @@ RELEASE_INFO = "release_info.json"
 # assemblies beside it that it (and the mod's build) resolve. Not the whole install.
 ARCHIVE_DATA_FILES = ("sts2.dll", "sts2.deps.json", "sts2.runtimeconfig.json", "0Harmony.dll",
                       "GodotSharp.dll", "Steamworks.NET.dll")
+# game_builds/ (snapshots) is git-ignored data that lives only in the repo folder, not in a worktree.
+DEFAULT_DATA_ROOT = ROOT.parent / "slay-my-stats"
 MOD_REPO = ROOT.parent / "slay-my-stats-mod"
 MOD_TMP = ROOT.parent / "smst-mod-wt-buildwatch-tmp"
 DEFAULT_ARCHIVE = r"D:\SlayMyStats\build_archive"
@@ -74,10 +76,11 @@ def now_iso() -> str:
 # Paths and state
 # ---------------------------------------------------------------------------
 class Paths:
-    def __init__(self, root: Path, snap_root: Path | None = None, archive_root: Path | None = None):
+    def __init__(self, root: Path, snap_root: Path | None = None, archive_root: Path | None = None,
+                 state_dir: Path | None = None):
         self.root = Path(root)
-        self.snap_root = Path(snap_root) if snap_root else self.root   # where game_builds/ is read
-        self.dir = self.root / "local_data" / "build_watch"
+        self.snap_root = Path(snap_root) if snap_root else self.root   # the data root: game_builds/ + policy
+        self.dir = Path(state_dir) if state_dir else self.root / "local_data" / "build_watch"
         self.state = self.dir / "state.json"
         self.alerts = self.dir / "alerts.log"
         self.lock = self.dir / "lock"
@@ -585,7 +588,8 @@ def resolve(state: dict, build: str) -> bool:
     return found
 
 
-def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, archiver=archive_build) -> int:
+def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, archiver=archive_build,
+         data_root: Path | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prod", action="store_true", help="also scan prod's logs for held BUILD.* runs")
     ap.add_argument("--resolved", metavar="BUILD", help="clear a held build from the state and exit")
@@ -594,16 +598,23 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
     ap.add_argument("--game", help="the install folder (default: found through Steam)")
     ap.add_argument("--archive-root", metavar="DIR", help="where archives go (default: SMS_BUILD_ARCHIVE, "
                     "else " + DEFAULT_ARCHIVE + ")")
-    ap.add_argument("--snapshots-from", metavar="DIR", help="read game_builds/ and the policy from DIR "
-                    "(default: this checkout)")
+    ap.add_argument("--data-root", "--snapshots-from", dest="data_root", metavar="DIR",
+                    help="read game_builds/ and the policy from DIR (default: SMS_DATA_ROOT, else the repo "
+                    "folder " + str(DEFAULT_DATA_ROOT) + ")")
+    ap.add_argument("--state-dir", metavar="DIR", help="keep state, alerts and lock in DIR "
+                    "(default: local_data/build_watch in this checkout)")
     args = ap.parse_args(argv)
-    p = Paths(root, Path(args.snapshots_from) if args.snapshots_from else None,
-              Path(args.archive_root) if args.archive_root else None)
+    droot = Path(args.data_root or os.environ.get("SMS_DATA_ROOT") or data_root or DEFAULT_DATA_ROOT)
+    p = Paths(root, droot, Path(args.archive_root) if args.archive_root else None,
+              Path(args.state_dir) if args.state_dir else None)
     lock = Lock(p.lock)
     if not lock.acquire():
         print("build watch: another run is in progress; skipped")
         return OK
     try:
+        if not args.resolved and not game_builds.snapshots(p.snap_root):
+            print(f"check failed: no game-data snapshots under {p.snap_root / game_builds.BUILDS_DIR}")
+            return FAILED
         state = load_state(p)
         if args.resolved:
             ok = resolve(state, args.resolved)
