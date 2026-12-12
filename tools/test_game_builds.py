@@ -183,12 +183,16 @@ class Guard(unittest.TestCase):
         self.provenance("v0.114.0")
         self.assertEqual(gb.problems({"v0.114.0", "v0.111.1", "v0.98.2"}, self.root, POLICY), [])
 
-    def test_ingested_build_without_catalog_or_mapping_fails(self):
+    def test_ingested_build_without_catalog_or_mapping_only_warns(self):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.114.0")
         found = gb.problems({"v0.114.1", "v0.115.0"}, self.root, POLICY)
-        self.assertEqual(len(found), 2)
-        self.assertIn("v0.114.1", found[0])
+        self.assertEqual(found, [])
+        warned = []
+        gb.problems({"v0.114.1": 7, "v0.115.0": 2}, self.root, POLICY, warnings=warned)
+        self.assertEqual(len(warned), 1)
+        self.assertIn("v0.114.1 (7 runs)", warned[0])
+        self.assertIn("v0.115.0 (2 runs)", warned[0])
 
     def test_approved_mapping_satisfies_it(self):
         write_snapshot(self.root, "v0.114.0")
@@ -226,10 +230,12 @@ class Guard(unittest.TestCase):
         self.provenance("v0.114.0")
         self.assertTrue(any("cannot list" in p for p in gb.problems(None, self.root, POLICY)))
 
-    def test_unversioned_build_fails(self):
+    def test_unversioned_build_warns(self):
         write_snapshot(self.root, "v0.114.0")
         self.provenance("v0.114.0")
-        self.assertTrue(any("UNKNOWN" in p for p in gb.problems({"UNKNOWN"}, self.root, POLICY)))
+        warned = []
+        self.assertEqual(gb.problems({"UNKNOWN"}, self.root, POLICY, warnings=warned), [])
+        self.assertIn("UNKNOWN", warned[0])
 
     def test_art_urls_found_anywhere(self):
         self.assertEqual(gb.art_urls({"a": ["/game_art/x.webp", {"/game_art/y.webp": "/node_icons/z.png"}]}),
@@ -494,14 +500,11 @@ class DataOnly(unittest.TestCase):
             (self.root / gb.BUILDS_DIR / "v0.113.0.json").write_text(json.dumps(s), encoding="utf-8")
             self.assertTrue(any("lacks potionData" in p for p in gb.problems({"v0.113.0"}, self.root, POLICY, notes=[])))
 
-    def test_art_comes_from_the_nearest_art_build_and_approximate_only_if_data_differs(self):
+    def test_art_comes_from_the_nearest_art_build_and_is_never_tagged(self):
         self.assertEqual(gb.nearest_art("v0.113.0", self.root), "v0.114.0")
         self.assertEqual(gb.data_only_info(self.root)["v0.113.0"]["artFrom"], "v0.114.0")
         idx = gb.make_index(["v0.113.0", "v0.114.0"], POLICY, None, None, gb.data_only_info(self.root))
         self.assertEqual(idx["latest"], "v0.114.0")
-        want = gb.resolve(idx, "v0.113.0")
-        self.assertEqual(want, ("v0.113.0", idx["builds"]["v0.113.0"]["artApprox"]))
-        idx["builds"]["v0.113.0"]["artApprox"] = False
         self.assertEqual(gb.resolve(idx, "v0.113.0"), ("v0.113.0", False))
 
     def test_compose_borrows_art_by_id(self):
