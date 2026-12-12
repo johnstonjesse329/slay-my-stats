@@ -46,9 +46,7 @@ class FromSnapshots(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        (self.root / "tools").mkdir()
-        (self.root / "tools" / "game_builds_policy.json").write_text(
-            json.dumps({"beta": ["v0.115.0"], "mappings": {}}), encoding="utf-8")
+        self.policy = {"beta": ["v0.115.0"], "mappings": {}}
         a, b, c = CARD, {**CARD, "energy": 2}, {**CARD, "energy": 3}
         names = {"CARD.D": "Dee", "CARD.N": "Noted", "CARD.B": "Bee", "CARD.S": "Same", "CARD.G": "Gee"}
         write_snap = lambda root, build, cards: globals()["write_snap"](   # noqa: E731
@@ -62,7 +60,7 @@ class FromSnapshots(unittest.TestCase):
                      item("Patch v0.113.0", 2, "Reworked [b]Gee[/b] card.")]
 
     def stable(self, news=None):
-        return bcv.compute(self.root, news, self.names)["stable"]
+        return bcv.compute(self.root, news, self.names, policy=self.policy)["stable"]
 
     def test_diff_derived_change_is_dated_at_the_snapshot_that_shows_it(self):
         self.assertEqual(self.stable()["CARD.D"], [{"build": "v0.113.0", "source": "diff"}])
@@ -79,24 +77,41 @@ class FromSnapshots(unittest.TestCase):
         self.assertNotIn("CARD.G", self.stable(self.news))
 
     def test_beta_diffs_stay_out_of_the_stable_last_change(self):
-        got = bcv.compute(self.root, self.news, self.names)
+        got = bcv.compute(self.root, self.news, self.names, policy=self.policy)
         self.assertEqual(got["beta"]["CARD.B"], [{"build": "v0.115.0", "source": "diff"}])
         self.assertEqual(bcv.flat(got)["CARD.B"], "v0.112.0")
         self.assertNotIn("v0.115.0", bcv.flat(got).values())
 
     def test_stale_guard(self):
-        got = bcv.compute(self.root, self.news, self.names)
+        got = bcv.compute(self.root, self.news, self.names, policy=self.policy)
         write = lambda flat, ch: [(self.root / "card_versions.json").write_text(json.dumps(flat)),
                                   (self.root / bcv.CHANGES_FILE).write_text(json.dumps(ch))]
-        self.assertTrue(bcv.stale_problems(self.root))   # nothing written yet
+        stale = lambda news=None: bcv.stale_problems(self.root, news, tracked=self.root, policy=self.policy)  # noqa: E731
+        self.assertTrue(stale())   # nothing written yet
         write(bcv.flat(got), got)
-        self.assertEqual(bcv.stale_problems(self.root), [])
-        self.assertEqual(bcv.stale_problems(self.root, self.news), [])
+        self.assertEqual(stale(), [])
+        self.assertEqual(stale(self.news), [])
         old = dict(bcv.flat(got), **{"CARD.D": "v0.111.0"})
         write(old, got)
-        self.assertTrue(any("CARD.D" in p for p in bcv.stale_problems(self.root)))
+        self.assertTrue(any("CARD.D" in p for p in stale()))
         write(bcv.flat(got), got)
-        self.assertTrue(bcv.stale_problems(self.root, self.news[1:]))   # the notes half changed
+        self.assertTrue(stale(self.news[1:]))   # the notes half changed
+
+    def test_tracked_files_come_from_the_tracked_root_only(self):
+        """A deploy's data root (the main checkout, maybe on an old branch) has no card_versions.json:
+        the guard must read the commit's copy from `tracked`, and never the data root's."""
+        got = bcv.compute(self.root, self.news, self.names, policy=self.policy)
+        with tempfile.TemporaryDirectory() as t:
+            tracked = Path(t)
+            (tracked / "card_versions.json").write_text(json.dumps(bcv.flat(got)))
+            (tracked / bcv.CHANGES_FILE).write_text(json.dumps(got))
+            self.assertFalse((self.root / "card_versions.json").exists())   # the data root lacks it
+            self.assertEqual(bcv.stale_problems(self.root, self.news, tracked=tracked, policy=self.policy), [])
+            # and the other way round: a stale copy in the data root is ignored
+            (self.root / "card_versions.json").write_text("{}")
+            self.assertEqual(bcv.stale_problems(self.root, self.news, tracked=tracked, policy=self.policy), [])
+            # while a tracked root without the files is stale, as before
+            self.assertTrue(bcv.stale_problems(self.root, self.news, tracked=self.root / "nowhere", policy=self.policy))
 
 
 class StalenessUsesTrackedInputsOnly(unittest.TestCase):
@@ -106,20 +121,18 @@ class StalenessUsesTrackedInputsOnly(unittest.TestCase):
         real = bcv.LOCAL_NEWS
         bcv.LOCAL_NEWS = Path(tempfile.gettempdir()) / "no-such-dir" / "steam_news.json"
         try:
-            news = bcv.load_news()
+            news = bcv.load_news(bcv.DEFAULT_NOTES)
             self.assertTrue(news)
-            self.assertEqual(bcv.stale_problems(bcv.ROOT, news), [])
+            policy = gb.load_policy(bcv.ROOT / "tools" / "game_builds_policy.json")
+            self.assertEqual(bcv.stale_problems(bcv.ROOT, news, tracked=bcv.ROOT, policy=policy), [])
         finally:
             bcv.LOCAL_NEWS = real
 
     def test_card_names_come_from_the_snapshot_not_card_data(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "tools").mkdir()
-            (root / "tools" / "game_builds_policy.json").write_text(
-                json.dumps({"beta": [], "ignore": []}), encoding="utf-8")
             write_snap(root, "v0.1.0", {"CARD.A": {**CARD, "title": "Alpha"}})
-            self.assertEqual(bcv.card_names(root), {"CARD.A": "Alpha"})
+            self.assertEqual(bcv.card_names(root, {"beta": [], "mappings": {}}), {"CARD.A": "Alpha"})
 
 
 if __name__ == "__main__":
