@@ -1,0 +1,385 @@
+{
+ "_about": "Real ancient screens. run_files: the screen's node from the owner's own .run (ancient_choice + relic_choices, other per-player stats dropped, player 0 only). records: relicsOffered rows of type 'ancient' copied from published run records parsed before ancientScreens existed. touch_skipped (Touch offered and not taken) and touch_fool (Fool: the upgrade already granted) are likewise real records, trimmed to the screen.",
+ "run_files": {
+  "large_capsule": {
+   "character": "CHARACTER.IRONCLAD",
+   "act_index": 0,
+   "node": {
+    "map_point_type": "ancient",
+    "rooms": [
+     {
+      "model_id": "EVENT.NEOW",
+      "room_type": "event",
+      "turns_taken": 0
+     }
+    ],
+    "player_stats": [
+     {
+      "ancient_choice": [
+       {
+        "TextKey": "PRECISE_SCISSORS",
+        "title": {
+         "key": "PRECISE_SCISSORS.title",
+         "table": "relics"
+        },
+        "was_chosen": false
+       },
+       {
+        "TextKey": "NEW_LEAF",
+        "title": {
+         "key": "NEW_LEAF.title",
+         "table": "relics"
+        },
+        "was_chosen": false
+       },
+       {
+        "TextKey": "LARGE_CAPSULE",
+        "title": {
+         "key": "LARGE_CAPSULE.title",
+         "table": "relics"
+        },
+        "was_chosen": true
+       }
+      ],
+      "relic_choices": [
+       {
+        "choice": "RELIC.LARGE_CAPSULE",
+        "was_picked": true
+       },
+       {
+        "choice": "RELIC.ETERNAL_FEATHER",
+        "was_picked": true
+       },
+       {
+        "choice": "RELIC.RED_SKULL",
+        "was_picked": true
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "small_capsule": {
+   "character": "CHARACTER.FOOL",
+   "act_index": 0,
+   "node": {
+    "map_point_type": "ancient",
+    "rooms": [
+     {
+      "model_id": "EVENT.NEOW",
+      "room_type": "event",
+      "turns_taken": 0
+     }
+    ],
+    "player_stats": [
+     {
+      "ancient_choice": [
+       {
+        "TextKey": "NEW_LEAF",
+        "title": {
+         "key": "NEW_LEAF.title",
+         "table": "relics"
+        },
+        "was_chosen": false
+       },
+       {
+        "TextKey": "SMALL_CAPSULE",
+        "title": {
+         "key": "SMALL_CAPSULE.title",
+         "table": "relics"
+        },
+        "was_chosen": true
+       },
+       {
+        "TextKey": "CURSED_PEARL",
+        "title": {
+         "key": "CURSED_PEARL.title",
+         "table": "relics"
+        },
+        "was_chosen": false
+       }
+      ],
+      "relic_choices": [
+       {
+        "choice": "RELIC.SMALL_CAPSULE",
+        "was_picked": true
+       },
+       {
+        "choice": "RELIC.BOOK_OF_FIVE_RINGS",
+        "was_picked": true
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "touch_of_orobas": {
+   "character": "CHARACTER.SILENT",
+   "act_index": 1,
+   "node": {
+    "map_point_type": "ancient",
+    "rooms": [
+     {
+      "model_id": "EVENT.OROBAS",
+      "room_type": "event",
+      "turns_taken": 0
+     }
+    ],
+    "player_stats": [
+     {
+      "ancient_choice": [
+       {
+        "TextKey": "GLASS_EYE",
+        "title": {
+         "key": "GLASS_EYE.title",
+         "table": "relics"
+        },
+        "was_chosen": false
+       },
+       {
+        "TextKey": "RADIANT_PEARL",
+        "title": {
+         "key": "RADIANT_PEARL.title",
+         "table": "relics"
+        },
+        "was_chosen": false
+       },
+       {
+        "TextKey": "TOUCH_OF_OROBAS",
+        "title": {
+         "key": "TOUCH_OF_OROBAS.title",
+         "table": "relics"
+        },
+        "was_chosen": true
+       }
+      ],
+      "relic_choices": [
+       {
+        "choice": "RELIC.TOUCH_OF_OROBAS",
+        "was_picked": true
+       },
+       {
+        "choice": "RELIC.RING_OF_THE_DRAKE",
+        "was_picked": true
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "records": {
+  "large_capsule": {
+   "char": "DEFECT",
+   "ts": 1791490372,
+   "floor": 0,
+   "act": 1,
+   "relicsOffered": {
+    "RELIC.STONE_HUMIDIFIER": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": false
+     }
+    ],
+    "RELIC.BOOMING_CONCH": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": false
+     }
+    ],
+    "RELIC.LARGE_CAPSULE": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": true
+     }
+    ],
+    "RELIC.BLOOD_VIAL": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": true,
+      "granted": true
+     }
+    ],
+    "RELIC.POWER_CELL": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": true,
+      "granted": true
+     }
+    ]
+   }
+  },
+  "small_capsule": {
+   "char": "NECROBINDER",
+   "ts": 1781128209,
+   "floor": 0,
+   "act": 1,
+   "relicsOffered": {
+    "RELIC.NEOWS_TORMENT": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": false
+     }
+    ],
+    "RELIC.SMALL_CAPSULE": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": true
+     }
+    ],
+    "RELIC.LEAFY_POULTICE": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": false
+     }
+    ],
+    "RELIC.PETRIFIED_TOAD": [
+     {
+      "floor": 0,
+      "type": "ancient",
+      "enc": "EVENT.NEOW",
+      "picked": true,
+      "granted": true
+     }
+    ]
+   }
+  },
+  "touch_of_orobas": {
+   "char": "DEFECT",
+   "ts": 1782240583,
+   "floor": 16,
+   "act": 2,
+   "relicsOffered": {
+    "RELIC.SAND_CASTLE": [
+     {
+      "floor": 16,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.ALCHEMICAL_COFFER": [
+     {
+      "floor": 16,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.TOUCH_OF_OROBAS": [
+     {
+      "floor": 16,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true
+     }
+    ],
+    "RELIC.INFUSED_CORE": [
+     {
+      "floor": 16,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true
+     }
+    ]
+   }
+  },
+  "touch_skipped": {
+   "char": "IRONCLAD",
+   "ts": 1777306321,
+   "floor": 17,
+   "act": 2,
+   "relicsOffered": {
+    "RELIC.GLASS_EYE": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true
+     }
+    ],
+    "RELIC.DRIFTWOOD": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.TOUCH_OF_OROBAS": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.BLACK_BLOOD": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ]
+   }
+  },
+  "touch_fool": {
+   "char": "FOOL",
+   "ts": 1795344942,
+   "floor": 17,
+   "act": 2,
+   "relicsOffered": {
+    "RELIC.ELECTRIC_SHRYMP": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.RADIANT_PEARL": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.TOUCH_OF_OROBAS": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true
+     }
+    ],
+    "RELIC.STORYTELLER": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true,
+      "granted": true
+     }
+    ]
+   }
+  }
+ }
+}

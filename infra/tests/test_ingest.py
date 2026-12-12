@@ -2852,12 +2852,13 @@ class RelicChoiceParsingTests(unittest.TestCase):
     def flags(self, got, rid):
         return [(bool(l["picked"]), bool(l.get("granted"))) for l in got.get(f"RELIC.{rid}", [])]
 
-    def test_ancient_offer_counts_every_relic_and_the_starter_upgrade_follows_touch_of_orobas(self):
+    def test_ancient_offer_counts_every_relic_and_the_starter_upgrade_is_handed_over_by_touch_of_orobas(self):
         offers = ("ELECTRIC_SHRYMP", "ALCHEMICAL_COFFER", "TOUCH_OF_OROBAS")
         got = self.parse([self.ancient("EVENT.OROBAS", offers, "TOUCH_OF_OROBAS", ("BLACK_BLOOD",)),
                           self.ancient("EVENT.OROBAS", offers, "ELECTRIC_SHRYMP")])
         self.assertEqual(self.flags(got, "TOUCH_OF_OROBAS"), [(True, False), (False, False)])
-        self.assertEqual(self.flags(got, "BLACK_BLOOD"), [(True, False), (False, False)])
+        # the upgrade is no option: handed over with the pick, and no row at the visit that turned Touch down
+        self.assertEqual(self.flags(got, "BLACK_BLOOD"), [(True, True)])
         self.assertEqual(self.flags(got, "ALCHEMICAL_COFFER"), [(False, False), (False, False)])
 
     def test_sea_glass_variants_are_one_relic_not_one_named_for_each_character(self):
