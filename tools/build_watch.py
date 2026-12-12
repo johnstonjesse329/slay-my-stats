@@ -6,8 +6,8 @@ game's release_info.json and compares it with the game-data snapshots (game_buil
 state (local_data/build_watch/state.json); with nothing new it records the check time and exits 0
 silently. It never writes the top-level game data (card_data.json, card_final/, thumbs/ ...).
 
-    python tools/build_watch.py                  # the hourly pass
-    python tools/build_watch.py --prod           # also scan prod's logs for held BUILD.* runs
+    python tools/build_watch.py                  # the hourly pass (local only, no AWS)
+    python tools/build_watch.py --prod           # manual check: also scan prod's logs for held BUILD.* runs
     python tools/build_watch.py --resolved v0.113.1   # clear a held build once it is dealt with
     python tools/build_watch.py --from <folder>  # treat a Steam depot download as the install:
                                                  # archive it, print its snapshot commands, touch nothing else
@@ -20,7 +20,7 @@ refresh is never run here. A build whose release_info changes during the copy (a
 discarded and retried next hour. The same version with another commit than its snapshot is a
 "collision" for the owner to review.
 
---prod reads the process Lambda's log (profile sms-claude) for held runs naming BUILD.<build>
+The hourly task is local-only and never calls AWS; --prod is a manual check that reads the process Lambda's log (profile sms-claude) for held runs naming BUILD.<build>
 (handler.unknown_ids), tallies players (last 4 of the Steam ID) and runs per build in the state file,
 and reports builds with no snapshot and no mapping (tools/game_builds_policy.json). Without
 credentials it says "prod scan failed", never zero.

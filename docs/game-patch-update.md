@@ -24,7 +24,7 @@ snapshot it copies the .pck, `sts2.dll` and its assemblies to `D:\SlayMyStats\bu
 (`--archive-root` / `SMS_BUILD_ARCHIVE`; complete only with `manifest.json`), compiles the mod's `gamma`
 against it, runs `check_patches.py`, and writes one alert line (`local_data/build_watch/alerts.log`) with the
 data-only snapshot commands. It never runs the asset refresh and never writes the top-level data files.
-`--prod` also reads the process Lambda's log for held `BUILD.*` runs (players by last 4 of the Steam ID, runs per
+The hourly task is local-only and never calls AWS (the deploy already warns about unmatched builds with run counts). `--prod` is a manual check: it also reads the process Lambda's log for held `BUILD.*` runs (players by last 4 of the Steam ID, runs per
 build); a build held on prod with no snapshot or mapping is an alert until you clear it with `--resolved <build>`.
 Exit 0 = nothing to do, 2 = action needed, 1 = a check failed (a failed prod scan is never read as zero held).
 An old build from a Steam depot download (`download_depot 2868840 2868841 <manifest>`, then move the folder to
