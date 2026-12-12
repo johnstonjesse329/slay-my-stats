@@ -1,6 +1,11 @@
 """The all-players card tallies "since each card's last change" (handler.py cardsSince):
 python -m unittest infra/tests/test_since_tally.py"""
+import importlib.util
+import json
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -63,6 +68,92 @@ class SinceTally(unittest.TestCase):
         for build, want in (("v0.112.9", False), ("v0.113.0", True), ("v0.113.1", True), ("v0.115.0", False),
                             ("UNKNOWN", False), (None, False), ("v0.200.0", True)):
             self.assertEqual(handler.counts_since(build, "v0.113.0", beta), want, build)
+
+
+class LambdaLayout(unittest.TestCase):
+    """since_rules() from a shallow module path like Lambda's /var/task/handler.py (no third parent), where
+    it once raised IndexError: 3 on every upload (2026-12-12)."""
+    CARDS = {"CARD.CHANGED": "v0.113.0"}
+    POLICY = {"beta": ["v0.115.0"]}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.task = Path(tmp.name) / "task"
+        self.task.mkdir()
+        self.module = self.task / "handler.py"
+        shutil.copy(REPO / "infra" / "lambda" / "ingest" / "handler.py", self.module)
+
+    def load(self):
+        """A fresh copy of handler.py imported from the shallow folder (its __file__ is there)."""
+        spec = importlib.util.spec_from_file_location("handler_in_task", self.module)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        self.addCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def bundle(self, cards=True, policy=True):
+        if cards:
+            (self.task / "card_versions.json").write_text(json.dumps(self.CARDS), encoding="utf-8")
+        if policy:
+            (self.task / "game_builds_policy.json").write_text(json.dumps(self.POLICY), encoding="utf-8")
+
+    def lam(self):
+        return patch.dict(os.environ, {"AWS_LAMBDA_FUNCTION_NAME": "ProcessFunction"})
+
+    def test_both_files_bundled_in_lambda(self):
+        self.bundle()
+        with self.lam():
+            mod = self.load()
+            self.assertEqual(mod.since_rules(), (self.CARDS, frozenset({"v0.115.0"})))
+
+    def test_both_files_bundled_outside_lambda_never_walks_up(self):
+        self.bundle()
+        with patch.dict(os.environ):
+            os.environ.pop("AWS_LAMBDA_FUNCTION_NAME", None)
+            self.assertEqual(self.load().since_rules()[0], self.CARDS)
+
+    def test_a_missing_file_in_lambda_names_it(self):
+        for cards, policy, name in ((False, True, "card_versions.json"), (True, False, "game_builds_policy.json")):
+            for f in self.task.glob("*.json"):
+                f.unlink()
+            self.bundle(cards, policy)
+            with self.lam():
+                mod = self.load()
+                with self.assertRaisesRegex(RuntimeError, name):
+                    mod.since_rules()
+                self.assertEqual(mod._since_rules, [])  # not cached: the next call fails the same way
+
+    def test_an_unparsable_file_in_lambda_names_it(self):
+        self.bundle()
+        (self.task / "card_versions.json").write_text("{nope", encoding="utf-8")
+        with self.lam():
+            with self.assertRaisesRegex(RuntimeError, "card_versions.json"):
+                self.load().since_rules()
+
+    def test_local_falls_back_to_the_repo_copies(self):
+        with patch.dict(os.environ):
+            os.environ.pop("AWS_LAMBDA_FUNCTION_NAME", None)
+            with patch.object(handler, "_since_rules", []):  # the repo's handler.py has no bundled copies beside it
+                versions, beta = handler.since_rules()
+        self.assertEqual(versions, json.loads((REPO / "card_versions.json").read_text(encoding="utf-8")))
+        self.assertEqual(beta, frozenset(json.loads(
+            (REPO / "tools" / "game_builds_policy.json").read_text(encoding="utf-8")).get("beta") or []))
+
+    def test_a_shallow_module_without_files_locally_gives_nothing_not_an_error(self):
+        with patch.dict(os.environ):
+            os.environ.pop("AWS_LAMBDA_FUNCTION_NAME", None)
+            self.assertEqual(self.load().since_rules(), ({}, frozenset()))
+
+    def test_tally_picks_in_lambda_layout_makes_cards_since(self):
+        self.bundle()
+        with self.lam():
+            mod = self.load()
+            picks = {}
+            mod._tally_picks(picks, run("v0.114.0"), True)
+        self.assertEqual(picks["IRONCLAD"]["cardsSince"]["CARD.CHANGED"][0], 1)
+        self.assertNotIn("CARD.OLD", picks["IRONCLAD"]["cardsSince"])
 
 
 if __name__ == "__main__":
