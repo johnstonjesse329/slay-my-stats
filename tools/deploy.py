@@ -892,6 +892,7 @@ def check_top_level() -> None:
     sys.path.insert(0, str(SRC / "tools"))
     import importlib
     game_builds = importlib.import_module("game_builds")
+    # Two roots: LOCAL holds the ignored game data; the policy is a tracked file of the commit (SRC).
     found = game_builds.manifest_problems(Path(LOCAL), game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"))
     if found:
         raise DeployError("the top-level game data is not the newest stable snapshot:" + chr(10) + "  " + (chr(10) + "  ").join(found))
@@ -903,9 +904,12 @@ def check_game_builds() -> None:
     sys.path.insert(0, str(SRC / "tools"))
     import importlib
     game_builds = importlib.import_module("game_builds")
+    # Two roots, never mixed: `root=LOCAL` is the ignored data (game_builds/, game_art/, top-level data,
+    # run_db); `tracked=SRC` is the commit's own files (card_versions*.json, policy, patch notes). The main
+    # checkout may sit on another branch and lack the tracked ones.
     found = game_builds.problems(
         game_builds.ingested_builds(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"), Path(LOCAL),
-        game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"),
+        game_builds.load_policy(Path(SRC) / "tools" / "game_builds_policy.json"), tracked=Path(SRC),
         notes=game_builds.change_notes(Path(LOCAL) / "local_data" / "run_db" / "runs.duckdb"),
         news=importlib.import_module("build_card_versions").load_news(
             Path(SRC) / "tools" / "patch_notes_card_changes.json"))
@@ -1319,12 +1323,35 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         _tests_ok_file().write_text(commit, encoding="utf-8")
 
 
+def check_data_inputs() -> None:
+    """The input checks of the site validation that need no build: the art and the per-build game data.
+    One function, so the push validation and `--preflight` cannot drift apart."""
+    check_art()
+    check_game_builds()
+
+
+def preflight(commit: str | None = None) -> None:
+    """`--preflight`: export `commit` (default HEAD) and run every non-AWS validation the pre-push path
+    runs on it (the export's top-level game-data check, the page check, the art and game-data checks),
+    writing nothing live and not building or deploying. Run it before a push to see a failure now."""
+    global SRC
+    commit = commit or git("rev-parse", "HEAD")
+    with deploy_lock("preflight", commit):
+        SRC = export = export_commit(commit)   # runs check_top_level() on the export
+        try:
+            check_site_pages()
+            check_data_inputs()
+        finally:
+            finish_export(export)
+            SRC = _HERE
+    print(f"Preflight: {commit[:7]} passes the export, page, top-level, art and game-data checks.")
+
+
 def validate_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
     """The site steps that write nothing live: the art check, the build into dist/ and the browser checks.
     `validated` (the push already passed them for this commit and stage) skips the browser checks."""
     with TIMINGS.step("art check"):
-        check_art()
-        check_game_builds()
+        check_data_inputs()
     print("Site: building dist/...", flush=True)
     with TIMINGS.step("site build"):
         run([sys.executable, str(SRC / "build_site.py")])
@@ -1429,6 +1456,9 @@ def main() -> int:
             lock_status(break_it="--break-lock" in sys.argv)
             return 0
         LOCAL = main_checkout()
+        if "--preflight" in sys.argv:
+            preflight(use_ref(sys.argv))
+            return 0
         if "--feedback-table" in sys.argv:
             with deploy_lock("feedback table deploy", None):
                 deploy_feedback_table()
