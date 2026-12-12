@@ -1,5 +1,5 @@
 {
- "_about": "Real ancient screens. run_files: the screen's node from the owner's own .run (ancient_choice + relic_choices, other per-player stats dropped, player 0 only). records: relicsOffered rows of type 'ancient' copied from published run records parsed before ancientScreens existed.",
+ "_about": "Real ancient screens. run_files: the screen's node from the owner's own .run (ancient_choice + relic_choices, other per-player stats dropped, player 0 only). records: relicsOffered rows of type 'ancient' copied from published run records parsed before ancientScreens existed. touch_skipped (Touch offered and not taken) and touch_fool (Fool: the upgrade already granted) are likewise real records, trimmed to the screen.",
  "run_files": {
   "large_capsule": {
    "character": "CHARACTER.IRONCLAD",
@@ -296,6 +296,87 @@
       "type": "ancient",
       "enc": "EVENT.OROBAS",
       "picked": true
+     }
+    ]
+   }
+  },
+  "touch_skipped": {
+   "char": "IRONCLAD",
+   "ts": 1777306321,
+   "floor": 17,
+   "act": 2,
+   "relicsOffered": {
+    "RELIC.GLASS_EYE": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true
+     }
+    ],
+    "RELIC.DRIFTWOOD": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.TOUCH_OF_OROBAS": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.BLACK_BLOOD": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ]
+   }
+  },
+  "touch_fool": {
+   "char": "FOOL",
+   "ts": 1795344942,
+   "floor": 17,
+   "act": 2,
+   "relicsOffered": {
+    "RELIC.ELECTRIC_SHRYMP": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.RADIANT_PEARL": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": false
+     }
+    ],
+    "RELIC.TOUCH_OF_OROBAS": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true
+     }
+    ],
+    "RELIC.STORYTELLER": [
+     {
+      "floor": 17,
+      "type": "ancient",
+      "enc": "EVENT.OROBAS",
+      "picked": true,
+      "granted": true
      }
     ]
    }

@@ -110,13 +110,14 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    convention), lost_floor, kept
   relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted. At an ancient (Neow, Orobas...)
                    it also lists what the pick handed over (Large / Small Capsule's relics, Touch of Orobas'
-                   upgraded starter relic) as picked rows: never count ancient picks from it, use ancient_choices.
+                   upgraded starter relic) as picked rows (granted = 1 for them from parser v19 on): never count
+                   ancient picks from it, use ancient_choices.
   ancient_choices  one row per relic an ancient's screen showed: floor, act, encounter, relic, chosen,
                    source_field. Exactly one chosen row per screen (a guard fails the build otherwise).
                    source_field 'ancient_choice' = the record's ancientScreens, copied from the run file's own
                    ancient_choice list (what the screen showed); 'relic_choices' = records parsed before that field
                    existed: relicsOffered rows of an ancient with the granted rows and the Touch of Orobas starter
-                   upgrade dropped. A malformed ancient_choice (a relic with no readable id) is stored with
+                   upgrade (run.ancient_handed_over) dropped. A malformed ancient_choice (a relic with no readable id) is stored with
                    relic '' and fails the build naming the run; it never falls back. Guard failures list run ids.
                    meta ancient_screens / ancient_missing_neow count screens by source and runs past floor 0
                    with no screen at floor 0 (see check_ancient_screens).
@@ -538,21 +539,14 @@ def advice_rows(run_id, r, tl, all_mods):
     return rows
 
 
-# What picking Touch of Orobas turns the starter relic into, per character (run.py TOUCH_UPGRADES). The record
-# lists the upgraded relic as a second picked row of the same screen: a result of the pick, not an option.
-TOUCH_OF_OROBAS = "RELIC.TOUCH_OF_OROBAS"
-TOUCH_UPGRADES = {"IRONCLAD": "RELIC.BLACK_BLOOD", "SILENT": "RELIC.RING_OF_THE_DRAKE", "DEFECT": "RELIC.INFUSED_CORE",
-                  "REGENT": "RELIC.DIVINE_DESTINY", "NECROBINDER": "RELIC.PHYLACTERY_UNBOUND"}
-TOUCH_UPGRADES_ALL = frozenset(TOUCH_UPGRADES.values())
-
-
 def ancient_screens(run_id, r, tl):
     """[(run_id, floor, act, encounter, relic, chosen, source_field)] for every ancient screen of one record.
 
     The record's `ancientScreens` (run.py: the run file's own ancient_choice list, i.e. exactly what the screen showed)
     wins. A record without it (parsed before that field) falls back to its relicsOffered rows of type 'ancient',
-    minus the rows the pick itself handed over: granted rows (Capsule contents) and, when Touch of Orobas was offered,
-    the character's upgraded starter relic. A record that has ancientScreens is never read through the fallback."""
+    minus the rows the pick itself handed over: granted rows (Capsule contents, and Touch of Orobas' starter upgrade, read
+    by run.ancient_handed_over: the one place that rule lives). A record that has ancientScreens is never read through
+    the fallback."""
     act_at = {t.get("floor"): t.get("act") for t in tl}
     rows = []
     screens = r.get("ancientScreens")
@@ -561,16 +555,16 @@ def ancient_screens(run_id, r, tl):
             for relic, chosen in sc.get("offers") or []:
                 rows.append((run_id, sc.get("floor"), sc.get("act"), sc.get("enc"), relic or "", bool(chosen), "ancient_choice"))
         return rows
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import run  # noqa: E402  (the parser: ancient_handed_over is its rule)
     seen = collections.defaultdict(list)
-    for relic, lst in (r.get("relicsOffered") or {}).items():
+    for relic, lst in run.ancient_handed_over(r.get("relicsOffered") or {}, r.get("char")).items():
         for o in lst:
             if o.get("type") == "ancient":
                 seen[(o.get("floor"), o.get("enc"))].append((relic, o))
-    upgrade = TOUCH_UPGRADES.get(r.get("char"))
     for (floor, enc), items in sorted(seen.items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or 0, str(kv[0][1]))):
-        touch = any(rel == TOUCH_OF_OROBAS for rel, _o in items)
         for relic, o in items:
-            if o.get("granted") or (touch and relic == upgrade):
+            if o.get("granted"):
                 continue
             rows.append((run_id, floor, act_at.get(floor), enc, relic, bool(o.get("picked")), "relic_choices"))
     return rows

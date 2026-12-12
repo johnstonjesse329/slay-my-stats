@@ -35,6 +35,32 @@ if (DATA.runsData.some(run => run.mode === "dread")) {
   DATA.ascensions = [...new Set(DATA.runsData.map(runAsc))].sort((a, b) => a - b);
 }
 
+// Touch of Orobas' starter upgrade is a relic the pick hands over, not one the ancient offers. The
+// twin of run.py's ancient_handed_over() (same rule, same TOUCH_UPGRADES: change them together); it
+// reads profiles parsed before parser v19, whose upgrade row is an offer of its own, and leaves a
+// v19 record unchanged. At the node where Touch was picked the row becomes granted; where it was
+// not, the row goes. Returns a new object.
+const TOUCH_UPGRADES = {
+  IRONCLAD: "RELIC.BLACK_BLOOD", SILENT: "RELIC.RING_OF_THE_DRAKE", DEFECT: "RELIC.INFUSED_CORE",
+  REGENT: "RELIC.DIVINE_DESTINY", NECROBINDER: "RELIC.PHYLACTERY_UNBOUND", FOOL: "RELIC.STORYTELLER",
+};
+function ancientHandedOver(relicsOffered, char) {
+  const upgrade = TOUCH_UPGRADES[char];
+  const rows = upgrade && relicsOffered ? relicsOffered[upgrade] : null;
+  if (!rows || !rows.some(l => l.type === "ancient" && !l.granted)) return relicsOffered || {};
+  const touch = new Set((relicsOffered["RELIC.TOUCH_OF_OROBAS"] || [])
+    .filter(l => l.type === "ancient" && l.picked).map(l => l.floor + "|" + l.enc));
+  const fixed = [];
+  rows.forEach(l => {
+    if (l.type !== "ancient" || l.granted) fixed.push(l);
+    else if (touch.has(l.floor + "|" + l.enc)) fixed.push({ ...l, picked: true, granted: true });
+  });
+  const out = { ...relicsOffered };
+  if (fixed.length) out[upgrade] = fixed; else delete out[upgrade];
+  return out;
+}
+DATA.runsData.forEach(run => { if (run.relicsOffered) run.relicsOffered = ancientHandedOver(run.relicsOffered, run.char); });
+
 // The one character roster. Every chart, table and lane iterates DATA.characters, and a
 // character found only in the runs (a new one the catalog or colour list lacks) is added
 // here, so none can go missing from one chart while shown in another.
