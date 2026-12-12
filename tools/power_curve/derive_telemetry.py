@@ -353,7 +353,7 @@ def public_log(log):
     return out
 
 
-def derive(log, moves=None, build=None):
+def derive(log, moves=None, build=None, junk=None):
     """{"fights": [...], "restart_problems": [...]} for one run's log object.
 
     A fight the player quit and replayed is kept, marked `abandoned` and closed by its
@@ -369,7 +369,10 @@ def derive(log, moves=None, build=None):
     guessed.
     """
     moves = moves or {}
-    junk, data_outcome = junk_for(build or log.get("build"))
+    if junk is not None:   # the caller (the ingest Lambda) already resolved the run's own build's junk
+        junk, data_outcome = frozenset(junk), "given"
+    else:
+        junk, data_outcome = junk_for(build or log.get("build"))
     pets = set(PETS)
     events = log.get("log") or []
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
