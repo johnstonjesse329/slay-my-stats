@@ -106,16 +106,26 @@ CACHE_VERSION = _code_version()
 _pick_cards = []
 
 
-def pick_cards():
-    """The card table's `cards` map for pick_screens, read once; {} when the bundle has no
-    pick_cards.json (the runs then carry no pick screens)."""
+def _pick_bundle():
     if not _pick_cards:
         try:
-            _pick_cards.append(json.loads(PICK_CARDS_FILE.read_text(encoding="utf-8"))["cards"])
+            _pick_cards.append(json.loads(PICK_CARDS_FILE.read_text(encoding="utf-8")))
         except Exception as e:  # noqa: BLE001 -- no table, no pick entries; never a failure
             print(json.dumps({"pick_cards_unreadable": f"{type(e).__name__}: {e}"}))
             _pick_cards.append({})
     return _pick_cards[0]
+
+
+def pick_cards(build=None):
+    """The card table's `cards` map for pick_screens, for the run's own game build; {} when the bundle has
+    no pick_cards.json (the runs then carry no pick screens) or no table for that build (no game data and
+    no approved mapping: the run is an "unknown_build" and carries no screens, never the current data's).
+    With no build given, the current data's table."""
+    data = _pick_bundle()
+    if build is None:
+        return data.get("cards") or {}
+    key = (data.get("builds") or {}).get(build) if isinstance(build, str) else None
+    return (data.get("tables") or {}).get(key) or {}
 
 
 def published_starts(store, steam_id):
@@ -230,8 +240,11 @@ def upload_fights(store, key, showcase_since=0):
                 if raw.get("build_id"):
                     entry["build"] = raw["build_id"]
                 if raw.get("win") and pick_cards():
+                    cards = pick_cards(raw.get("build_id"))
+                    if not cards:
+                        entry["pickData"] = "unknown_build"   # counted, never read from the current data
                     try:
-                        pick = pick_screens.run_screens(raw, pick_cards())
+                        pick = pick_screens.run_screens(raw, cards) if cards else None
                         if pick:
                             entry["pick"] = pick
                     except Exception as e:  # noqa: BLE001 -- the screens are extra; never cost the run

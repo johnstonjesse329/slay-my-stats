@@ -147,6 +147,50 @@ def killing_log():
     return t.killing_fight(extra=[("enter", {"card": J}), ("enter", {"card": A})])
 
 
+class PerBuildTables(unittest.TestCase):
+    """The Lambda bundle's per-build tables: deduped by payload, mappings share their target's, unmatched absent."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(root(self._tmp.name))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_measured_cards_per_build(self):
+        import build_measured_cards as bmc
+        t = bmc.build_per_build(self.root)
+        b = t["builds"]
+        self.assertEqual(b["v0.150.0"], b["v0.200.0"])          # the approved mapping shares its target's table
+        self.assertEqual(b["v0.201.0"], b["v0.202.0"])          # same payload, one stored table
+        self.assertNotEqual(b["v0.200.0"], b["v0.201.0"])
+        self.assertNotIn("v0.100.0", b)                          # unmatched: no table, unknown_build in the Lambda
+        self.assertEqual(t["tables"][b["v0.200.0"]]["junk"], [J])
+        self.assertEqual(t["tables"][b["v0.201.0"]]["junk"], [])
+        self.assertEqual(t["tables"][b["v0.200.0"]]["costs"][A], 1)
+        self.assertEqual(t["tables"][b["v0.201.0"]]["costs"][A], 2)
+
+    def test_pick_cards_per_build(self):
+        sys.path.insert(0, str(HERE / "pick_model"))
+        import cards as pick
+        t = pick.per_build({}, {"block": [], "draw": [], "energy": [], "damage": []}, self.root)
+        self.assertEqual(t["builds"]["v0.150.0"], t["builds"]["v0.200.0"])
+        self.assertIn(C, t["tables"][t["builds"]["v0.200.0"]])
+        self.assertNotIn(C, t["tables"][t["builds"]["v0.201.0"]])
+        self.assertNotIn("v0.100.0", t["builds"])
+
+    def test_benchmark_pick_cards_by_build(self):
+        sys.path.insert(0, str(HERE.parent / "infra" / "lambda" / "ingest"))
+        import benchmark
+        benchmark._pick_cards[:] = [{"cards": {"CARD.NOW": [1]}, "builds": {"v1": "k"}, "tables": {"k": {"CARD.THEN": [2]}}}]
+        try:
+            self.assertEqual(benchmark.pick_cards("v1"), {"CARD.THEN": [2]})
+            self.assertEqual(benchmark.pick_cards("v0.5.0"), {})      # unknown_build: never the current table
+            self.assertEqual(benchmark.pick_cards(), {"CARD.NOW": [1]})
+        finally:
+            benchmark._pick_cards[:] = []
+
+
 class Telemetry(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -200,14 +244,11 @@ ALLOWED = {
     "test_build_card_versions.py": "test", "test_deploy.py": "test", "test_game_builds.py": "test", "test_refresh_game_data.py": "test",
     "test_synergy.py": "test",
     "test_versioned_game_data.py": "this guard",
-    # NOT converted yet (per-run readers of current data); listed so the gap is visible, see the report:
-    "power_curve/power_curve.py": "TODO per-run: deck power uses current CD/RD",
-    "power_curve/archetypes.py": "TODO per-run: archetype text from current data",
     "power_curve/export_strength.py": "doc line",
     "power_curve/test_derive_telemetry.py": "test",
 }
 # These per-run consumers must never read the top-level files at all (run_db keeps only its reference table).
-MUST_NOT_READ = ("power_curve/derive_telemetry.py", "build_mod_pack.py")
+MUST_NOT_READ = ("power_curve/derive_telemetry.py", "build_mod_pack.py", "power_curve/power_curve.py", "power_curve/archetypes.py")
 
 
 class Guard(unittest.TestCase):

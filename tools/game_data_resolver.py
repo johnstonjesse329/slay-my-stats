@@ -134,6 +134,28 @@ class Resolver:
     def titles(self, snapshot_build: str, kind: str) -> dict:
         return {i: r.get("title") for i, r in (self._load(snapshot_build)["catalog"].get(KINDS[kind][0]) or {}).items()}
 
+    def card_data(self, snapshot_build: str) -> dict:
+        """The snapshot's raw cardData (text and all), for tables that read more than the analysis payload."""
+        return self._load(snapshot_build)["catalog"].get("cardData") or {}
+
+    def relic_data(self, snapshot_build: str) -> dict:
+        return self._load(snapshot_build)["catalog"].get("relicData") or {}
+
+    def per_build_tables(self, make) -> tuple[dict, dict]:
+        """({build: key}, {key: table}) for the Lambda bundle: `make(snapshot build)` is the compact table,
+        one per snapshot, deduped by payload_version (builds with equal tables share one). An approved mapping
+        reuses its target's key. A build in neither map is "unknown_build" there."""
+        builds, tables = {}, {}
+        for b in sorted(self.builds, key=lambda x: (gb.build_key(x) or 0, x)):
+            table = make(b)
+            key = payload_version(table)
+            tables.setdefault(key, table)
+            builds[b] = key
+        for b, target in sorted(self.policy["mappings"].items()):
+            if target in builds and b not in builds:
+                builds[b] = builds[target]
+        return builds, tables
+
     def resolve(self, build, kind: str, item: str) -> Resolution:
         outcome, resolved, mapping = self.build_data(build)
         if resolved is None:

@@ -155,7 +155,7 @@ slay-my-stats/
 │   │                          shop-discount relics and their percentages
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
-│   ├── build_measured_cards.py  card costs for the ingest Lambda, cut from card_data.json at bundle time
+│   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
 │   ├── retired_ids.json     content the game has since removed, still in older runs
 │   ├── find_unknown_ids.py  lists what held runs name, from raw/
@@ -1084,6 +1084,8 @@ held IDs, `tools/build_known_ids.py`), like a run with unknown cards; it joins o
 deploy that carries the build's snapshot. `python tools/game_builds.py --check` (run by every deploy, before
 the build) fails when an approved mapping points at no snapshot, when a snapshot's art file is missing or changed, or when the build the current game data came
 from has no snapshot. It only warns, with run counts, about an ingested build (from the local run database) that has neither a catalog nor a mapping: those builds are left alone and their runs count as `unknown_build`. Draft wording for the "Approximate" tag and its tooltip is in `js/game-builds.js`.
+
+The ingest Lambda bundle carries one compact card table per game build (`measured_cards.json` for costs and junk, `pick_cards.json` for the pick screens; `tools/game_data_resolver.py` `per_build_tables`, deduped by payload version) and resolves each run by its own build. A run of an unmatched build is `unknown_build` there: its rows leave out what needs card data (`listPrice`, `junk`, ...) and carry `unknownBuild`, and its pick screens are skipped (`pickData: unknown_build`); nothing falls back to the current data. `tools/power_curve/power_curve.py` (`use_build`, raises `UnknownBuild`) and `archetypes.py` read the run's own build the same way.
 
 **The top level is always the newest stable build.** The files every consumer reads as "current" (`card_data.json`, `relic_data.json`, `potion_data.json`, `card_variants.json`, `enchantments_data.json`, `card_game_data.json`, `data_provenance.json`, `card_final/`, `card_portraits/`, `relic_images/`, `potion_images/`, `enchantment_images/`, `thumbs/`) equal the newest non-beta snapshot (version order, beta list in the policy file). Each snapshot stores them byte for byte (its `toplevel` section), so `python tools/game_builds.py --materialise` rebuilds them from it. A refresh on a beta build writes only its snapshot, then materialises the stable build back. The guard (`--check`, and `tools/deploy.py` before the build and again once the export is borrowed) fails when any file there is missing, different or extra, or when the newest stable snapshot is incomplete. Taking a build off the beta list promotes it at the next `--materialise`, only if its snapshot is complete (otherwise it fails and touches nothing). The ingest known-ID list is the union over every snapshot, beta included (`tools/build_known_ids.py`). A snapshot made before this section existed is rebuilt from its own data with `--snapshot <build> --force [--from-root <checkout>]`.
 

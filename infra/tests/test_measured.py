@@ -21,6 +21,16 @@ import handler  # noqa: E402
 import measured  # noqa: E402
 import run  # noqa: E402
 
+TEST_BUILD = "v0.114.0"   # a build with a snapshot: most tests here are not about the build
+_measured = measured.measured
+
+
+def _measured_on_a_known_build(log, timeline, *, run=None, build=None):
+    return _measured(log, timeline, run=run, build=build or (run or {}).get("build") or TEST_BUILD)
+
+
+measured.measured = _measured_on_a_known_build
+
 LOGS = REPO / "tools" / "power_curve" / "telemetry_raw"
 RAW = REPO / "tools" / "power_curve" / "gamma_raw"
 CARDS = REPO / "card_data.json"
@@ -493,7 +503,7 @@ ROW_KEYS = {  # every key a public row has ever carried; a new name (attempt, ab
     "floor", "draw", "taken", "arrived", "enemyTurns", "junk", "removed", "damageBySlot", "incomingBySlot",
     "overkillDealt", "overkillBest", "played", "listPrice", "spent",
     "playBySlot", "debuffsBySlot", "supportBySlot", "resourcesBySlot", "resourceTurns", "gained",
-    "turnPeakBySlot", "cardsGivenBySlot"}
+    "turnPeakBySlot", "cardsGivenBySlot", "unknownBuild"}
 SOLO_ROW_KEYS = {"floor", "draw", "taken", "arrived", "enemyTurns", "junk", "removed",
                  "played", "listPrice", "spent"}
 
@@ -766,7 +776,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (1, "815a2c6f1ca865a0bbe8532504b993ae2cea8c05fa389d34fa8f6c4a1ec0991d")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (2, "e2054b667a4026f5dbf2a945b6779096b0720e47f48c44f391f4cafc0eeb955e")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
@@ -781,6 +791,42 @@ class DerivationVersionGuard(unittest.TestCase):
             "The text of derive_telemetry.py, measured.py or records.py changed. If what a run publishes "
             "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
             "numbers and records from its stored log); either way put the new pair in PINNED_AT.")
+
+
+class PerBuildTable(unittest.TestCase):
+    """Card costs and junk come from the run's own game build; a build with no data is unknown_build and its rows
+    leave out what needs the data, flagged, never read from another build's."""
+    BUNDLE = {"costs": {}, "junk": [], "builds": {"v1.0.0": "k"},
+              "tables": {"k": {"costs": {"CARD.A": 2}, "junk": ["CARD.J"]}}}
+
+    def setUp(self):
+        self._old = measured._cards
+        measured._cards = self.BUNDLE
+
+    def tearDown(self):
+        measured._cards = self._old
+
+    def rows(self, build):
+        events = [{"k": k, "a": a, "t": 1, "f": 0} for k, a in
+                  [("fight0", {"enc": "ENCOUNTER.X"}), ("turn0", {}),
+                   ("hp", {"c": "enemy", "enemy": True, "d": -10}), ("fight1", {})]]
+        return _measured({"v": 3, "log": events}, [{"floor": 1, "turns": 1, "enc": "ENCOUNTER.X"}], build=build)
+
+    def test_known_build_resolves(self):
+        self.assertEqual(measured.card_table("v1.0.0")[1], "exact")
+        (row,) = self.rows("v1.0.0")
+        self.assertIn("listPrice", row)
+        self.assertIn("junk", row)
+        self.assertNotIn("unknownBuild", row)
+
+    def test_unmatched_build_is_unknown_and_excluded(self):
+        for build in ("v0.9.0", None, "UNKNOWN"):
+            self.assertEqual(measured.card_table(build), (None, "unknown_build"))
+        (row,) = self.rows("v0.9.0")
+        self.assertTrue(row["unknownBuild"])
+        self.assertNotIn("listPrice", row)
+        self.assertNotIn("junk", row)
+        self.assertIn("draw", row)   # what needs no card data is still there
 
 
 class WithoutALog(unittest.TestCase):

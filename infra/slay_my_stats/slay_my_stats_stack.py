@@ -56,6 +56,7 @@ FIGHT_DEMAND_PY = DERIVE_PY.with_name("fight_demand.py")
 POWER_DATA = Path(__file__).resolve().parents[2] / "power_data.json"
 CARDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_measured_cards.py"
 CARD_DATA = Path(__file__).resolve().parents[2] / "card_data.json"
+RESOLVER_PY = Path(__file__).resolve().parents[2] / "tools" / "game_data_resolver.py"  # builds the per-build tables
 # And which characters, cards, relics and events are core game content, so runs from mods or a
 # newer patch are held back (tools/build_known_ids.py).
 IDS_PY = Path(__file__).resolve().parents[2] / "tools" / "build_known_ids.py"
@@ -90,14 +91,16 @@ SITE_PAGES = sorted(f.stem for f in (Path(__file__).resolve().parents[2] / "site
 POST_PAGES = [name for name in ("whats-new",) if name in SITE_PAGES]
 
 
-def _write_pick_cards(out_path: Path, synergy_json: Path) -> None:
+def _write_pick_cards(out_path: Path, synergy_json: Path, with_builds: bool = False) -> None:
     """The pick model's card table (tools/pick_model/cards.py) from the local game data and a mod
     synergy file already written to the bundle. Both the benchmark and the trainer read it."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("pick_cards", PICK_CARDS_PY)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.write(out_path, CARD_DATA, synergy_json, PICK_SOLVES)
+    # with_builds: one table per game build (the benchmark resolves a run's screens by its own build);
+    # the trainer's bundle only needs the current one.
+    mod.write(out_path, CARD_DATA, synergy_json, PICK_SOLVES, with_builds=with_builds)
 
 
 @jsii.implements(ILocalBundling)
@@ -149,7 +152,7 @@ class _CopyIngestSources:
             # The pick model's card table, which the benchmark reads to cut winning runs' reward screens
             # for the trainer (benchmark.PICK_CARDS_FILE). It was only in the trainer's own bundle, so the
             # benchmark logged pick_cards_unreadable, saved no screens and no model was ever published.
-            _write_pick_cards(Path(output_dir) / "pick_cards.json", Path(output_dir) / "mod_synergy.json")
+            _write_pick_cards(Path(output_dir) / "pick_cards.json", Path(output_dir) / "mod_synergy.json", with_builds=True)
         return True
 
 
@@ -337,7 +340,8 @@ def _ingest_asset_hash() -> str:
     h = hashlib.sha256()
     for p in (*sorted(INGEST_DIR.glob("*.py")), RUN_PY, DERIVE_PY, CARDS_PY, CARD_DATA,
               IDS_PY, RELIC_DATA, RETIRED_IDS, EVENT_CATALOG, PROVENANCE, FIGHT_DEMAND_PY, POWER_DATA, MOD_ADVICE,
-              PICK_CARDS_PY, PICK_SOLVES,
+              PICK_CARDS_PY, PICK_SOLVES, BUILDS_POLICY, RESOLVER_PY,
+              *sorted((RESOLVER_PY.parents[1] / "game_builds").glob("*.json")),  # the per-build card tables
               *SYNERGY_SOURCES):
         if p.exists():
             h.update(p.read_bytes())

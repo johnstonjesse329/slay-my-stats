@@ -1484,7 +1484,7 @@ LAST_ACT = 3
 # deploy treats it as a rebuild input, re-deriving every run's per-floor numbers and records
 # from its stored log (tools/rebuild_profiles.py --measured), so a published month never keeps
 # what an older reading wrote.
-DERIVATION_VERSION = 1
+DERIVATION_VERSION = 2  # 2: costs and junk come from the run's own game build (unknown builds leave them out)
 EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 OFFERS_VERSION = 1
