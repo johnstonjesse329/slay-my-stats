@@ -6,8 +6,8 @@ game's release_info.json and compares it with the game-data snapshots (game_buil
 state (local_data/build_watch/state.json); with nothing new it records the check time and exits 0
 silently. It never writes the top-level game data (card_data.json, card_final/, thumbs/ ...).
 
-    python tools/build_watch.py                  # the hourly pass
-    python tools/build_watch.py --prod           # also scan prod's logs for held BUILD.* runs
+    python tools/build_watch.py                  # the hourly pass (local only, no AWS)
+    python tools/build_watch.py --prod           # manual check: also scan prod's logs for held BUILD.* runs
     python tools/build_watch.py --resolved v0.113.1   # clear a held build once it is dealt with
     python tools/build_watch.py --from <folder>  # treat a Steam depot download as the install:
                                                  # archive it, print its snapshot commands, touch nothing else
@@ -20,13 +20,15 @@ refresh is never run here. A build whose release_info changes during the copy (a
 discarded and retried next hour. The same version with another commit than its snapshot is a
 "collision" for the owner to review.
 
---prod reads the process Lambda's log (profile sms-claude) for held runs naming BUILD.<build>
+The hourly task is local-only and never calls AWS; --prod is a manual check that reads the process Lambda's log (profile sms-claude) for held runs naming BUILD.<build>
 (handler.unknown_ids), tallies players (last 4 of the Steam ID) and runs per build in the state file,
 and reports builds with no snapshot and no mapping (tools/game_builds_policy.json). Without
 credentials it says "prod scan failed", never zero.
 
 Alerts: one line per actionable item, once per build per change of action (state file), written to
 local_data/build_watch/alerts.log and printed. Exit 0 = nothing to do, 2 = action needed, 1 = a check failed.
+Each new alert, and each distinct failed check, also raises one Windows toast (PowerShell, built in; --no-toast
+turns it off, --test-toast shows a sample). A toast that fails is logged, never an exit code.
 """
 from __future__ import annotations
 
@@ -468,6 +470,59 @@ def uncovered_held(state: dict, snaps: dict, policy: dict) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------
+# Desktop toast (Windows, built in: PowerShell + Windows.UI.Notifications; no packages)
+# ---------------------------------------------------------------------------
+TOAST_TITLE = "Slay My Stats build watch"
+TOAST_APP_ID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+TOAST_PS = r"""
+$ErrorActionPreference = 'Stop'
+[void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$x = New-Object Windows.Data.Xml.Dom.XmlDocument
+$t = [System.Security.SecurityElement]::Escape($env:SMS_TOAST_TITLE)
+$b = [System.Security.SecurityElement]::Escape($env:SMS_TOAST_TEXT)
+$x.LoadXml("<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>")
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:SMS_TOAST_APP).Show(
+    [Windows.UI.Notifications.ToastNotification]::new($x))
+"""
+
+
+def show_toast(title: str, text: str, timeout: int = 30) -> None:
+    """Shows one Windows toast through a hidden PowerShell. Raises on failure (callers log it)."""
+    if os.name != "nt":
+        raise OSError("toasts need Windows")
+    env = {**os.environ, "SMS_TOAST_TITLE": title, "SMS_TOAST_TEXT": text[:250], "SMS_TOAST_APP": TOAST_APP_ID}
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                        "-Command", TOAST_PS], env=env, capture_output=True, text=True, timeout=timeout,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        raise OSError((r.stderr or r.stdout or f"exit {r.returncode}").strip()[:200])
+
+
+def notify_all(p: Paths, lines: list[str], notifier) -> None:
+    """One toast per line. A failure to show one is logged to toast_errors.log and never changes the exit code."""
+    for line in lines:
+        try:
+            notifier(TOAST_TITLE, line)
+        except Exception as e:  # noqa: BLE001 - a toast must never break the watch
+            try:
+                p.dir.mkdir(parents=True, exist_ok=True)
+                with open(p.dir / "toast_errors.log", "a", encoding="utf-8") as f:
+                    f.write(f"{now_iso()} {type(e).__name__}: {str(e)[:200]}\n")
+            except OSError:
+                pass
+
+
+def failure_lines(state: dict, lines: list[str]) -> list[str]:
+    """The text of a failed check worth a toast: once per distinct failure (cleared when a check passes)."""
+    text = " | ".join(l for l in lines if l)[:250]
+    if not text or state["alerted"].get("check-failed") == text:
+        return []
+    state["alerted"]["check-failed"] = text
+    return [text]
+
+
+# ---------------------------------------------------------------------------
 # Alerts
 # ---------------------------------------------------------------------------
 def commands_for(info: dict, game: Path | None, from_folder: bool) -> list[str]:
@@ -589,7 +644,7 @@ def resolve(state: dict, build: str) -> bool:
 
 
 def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, archiver=archive_build,
-         data_root: Path | None = None) -> int:
+         data_root: Path | None = None, notifier=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prod", action="store_true", help="also scan prod's logs for held BUILD.* runs")
     ap.add_argument("--resolved", metavar="BUILD", help="clear a held build from the state and exit")
@@ -603,7 +658,20 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
                     "folder " + str(DEFAULT_DATA_ROOT) + ")")
     ap.add_argument("--state-dir", metavar="DIR", help="keep state, alerts and lock in DIR "
                     "(default: local_data/build_watch in this checkout)")
+    ap.add_argument("--no-toast", action="store_true", help="do not show desktop toasts")
+    ap.add_argument("--test-toast", action="store_true", help="show one sample toast and exit")
     args = ap.parse_args(argv)
+    notifier = notifier or show_toast
+    if args.test_toast:
+        try:
+            notifier(TOAST_TITLE, "Sample toast: the build watch can reach your desktop.")
+        except Exception as e:  # noqa: BLE001
+            print(f"toast failed: {e}")
+            return FAILED
+        print("toast sent")
+        return OK
+    if args.no_toast:
+        notifier = lambda title, text: None  # noqa: E731
     droot = Path(args.data_root or os.environ.get("SMS_DATA_ROOT") or data_root or DEFAULT_DATA_ROOT)
     p = Paths(root, droot, Path(args.archive_root) if args.archive_root else None,
               Path(args.state_dir) if args.state_dir else None)
@@ -613,7 +681,11 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
         return OK
     try:
         if not args.resolved and not game_builds.snapshots(p.snap_root):
-            print(f"check failed: no game-data snapshots under {p.snap_root / game_builds.BUILDS_DIR}")
+            msg = f"check failed: no game-data snapshots under {p.snap_root / game_builds.BUILDS_DIR}"
+            print(msg)
+            st = load_state(p)
+            notify_all(p, failure_lines(st, [msg]), notifier)
+            save_state(p, st)
             return FAILED
         state = load_state(p)
         if args.resolved:
@@ -637,7 +709,10 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
             return code
         game = Path(args.game) if args.game else find_game()
         if game is None or not game.exists():
-            print("build watch: the game install was not found")
+            msg = "build watch: the game install was not found"
+            print(msg)
+            notify_all(p, failure_lines(state, [msg]), notifier)
+            save_state(p, state)
             return FAILED
         code, extra = check_installed(p, state, game, alerts, do_mod_check=do_mod_check, archiver=archiver)
         if args.prod:
@@ -648,9 +723,14 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
         state["last_check"] = now_iso()
         if code != FAILED:
             state["last_ok"] = state["last_check"]
+            clear_alert(state, "check-failed")
+        toasts = list(alerts)
+        if code == FAILED and not alerts:
+            toasts = failure_lines(state, extra)
         save_state(p, state)
         for l in extra + alerts:
             print(l)
+        notify_all(p, toasts, notifier)
         return code
     finally:
         lock.release()

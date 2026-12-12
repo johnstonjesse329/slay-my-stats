@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Registers the hourly Task Scheduler task "SlayMyStats build watch" (tools/build_watch.py --prod).
+  Registers the hourly Task Scheduler task "SlayMyStats build watch" (tools/build_watch.py, local checks only; no AWS calls).
 
 .DESCRIPTION
   Hourly, hidden (pythonw, no console window), working directory = the repo folder (so the job runs the
@@ -36,7 +36,7 @@ $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Hourly check for a new Slay the Spire 2 build (archive, mod compile check, held runs on prod). Output: local_data\build_watch\alerts.log</Description>
+    <Description>Hourly check for a new Slay the Spire 2 build (archive, mod compile check; local only, no AWS). Output: local_data\build_watch\alerts.log</Description>
   </RegistrationInfo>
   <Triggers>
     <TimeTrigger>
@@ -71,7 +71,7 @@ $xml = @"
   <Actions Context="Author">
     <Exec>
       <Command>$(& $esc $pythonw)</Command>
-      <Arguments>"$(& $esc $script)" --prod</Arguments>
+      <Arguments>"$(& $esc $script)"</Arguments>
       <WorkingDirectory>$(& $esc $RepoFolder)</WorkingDirectory>
     </Exec>
   </Actions>

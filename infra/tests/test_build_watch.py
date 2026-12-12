@@ -18,6 +18,61 @@ import build_watch as bw  # noqa: E402
 
 OK_MOD = {"ok": True, "build": "pass", "patches": "pass", "errors": []}
 
+# ---- isolation guard: a test run must never touch the real state, lock, archive, policy or desktop ----
+_GUARD_TMP = None
+_REAL = {}
+SHOWN = []                                   # toasts the stub "showed"; tests assert on injected notifiers
+
+
+def _real_files():
+    out = [bw.ROOT / "local_data" / "build_watch" / n for n in ("state.json", "alerts.log", "lock", "toast_errors.log")]
+    out += [bw.DEFAULT_DATA_ROOT / "local_data" / "build_watch" / n for n in ("state.json", "alerts.log", "lock")]
+    return out
+
+
+def _fingerprint():
+    fp = {}
+    for f in _real_files():
+        try:
+            st = f.stat()
+            fp[str(f)] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            fp[str(f)] = None
+    a = Path(bw.DEFAULT_ARCHIVE) if _REAL.get("archive") is None else Path(_REAL["archive"])
+    try:
+        fp["archive"] = sorted(x.name for x in a.iterdir())
+    except OSError:
+        fp["archive"] = None
+    return fp
+
+
+def setUpModule():
+    global _GUARD_TMP
+    _REAL["archive"] = bw.DEFAULT_ARCHIVE
+    _REAL["fp"] = _fingerprint()
+    _GUARD_TMP = tempfile.TemporaryDirectory()
+    g = Path(_GUARD_TMP.name)
+    (g / "policy.json").write_text(json.dumps({"beta": [], "mappings": {}}), encoding="utf-8")
+    _REAL["saved"] = (bw.DEFAULT_DATA_ROOT, bw.DEFAULT_ARCHIVE, bw.show_toast, bw.game_builds.POLICY,
+                      dict(os.environ))
+    # anything a test forgets to pass explicitly lands in the temp folder (or fails), never in the real one
+    bw.DEFAULT_DATA_ROOT = g / "no-data-root"
+    bw.DEFAULT_ARCHIVE = str(g / "no-archive")
+    bw.game_builds.POLICY = g / "policy.json"
+    bw.show_toast = lambda title, text, timeout=30: SHOWN.append((title, text))
+    for k in ("SMS_DATA_ROOT", "SMS_BUILD_ARCHIVE"):
+        os.environ.pop(k, None)
+
+
+def tearDownModule():
+    bw.DEFAULT_DATA_ROOT, bw.DEFAULT_ARCHIVE, bw.show_toast, bw.game_builds.POLICY, env = _REAL["saved"]
+    os.environ.clear()
+    os.environ.update(env)
+    after = _fingerprint()
+    _GUARD_TMP.cleanup()
+    if after != _REAL["fp"]:
+        raise AssertionError(f"the tests touched the real build-watch state, lock or archive: {_REAL['fp']} -> {after}")
+
 
 def make_game(base: Path, version="v0.115.0", commit="aaa", date="2026-12-10T00:00:00+00:00"):
     g = base / "game"
@@ -228,7 +283,8 @@ class DataRoot(Base):
                 self.assertEqual(self.run_main("--data-root", str(empty)), 1)
             self.assertIn("check failed: no game-data snapshots under", buf.getvalue())
             self.assertNotIn("NEW BUILD", buf.getvalue())
-        self.assertFalse((self.root / "local_data" / "build_watch" / "state.json").exists())
+        st = self.root / "local_data" / "build_watch" / "state.json"   # only the toast-dedupe key may be written
+        self.assertEqual(json.loads(st.read_text(encoding="utf-8"))["seen"] if st.exists() else {}, {})
 
 
 LINES = [
@@ -284,6 +340,9 @@ class ProdScan(unittest.TestCase):
             root, game = Path(t) / "r", make_game(Path(t))
             root.mkdir()
             make_snapshot(root, "v0.115.0")
+            (root / "tools").mkdir()
+            (root / "tools" / "game_builds_policy.json").write_text(
+                json.dumps({"beta": [], "mappings": {}}), encoding="utf-8")   # not the real policy's mappings
             def scan(st):
                 bw.merge_prod(st["prod"], bw.parse_held_events(LINES[:1]), "2026-12-12T12:00:00Z")
                 return True, "ok"
@@ -295,6 +354,62 @@ class ProdScan(unittest.TestCase):
             self.assertIn("..1234", log)
             bw.main(["--resolved", "v0.113.1", "--archive-root", str(Path(t) / "a")], root=root, data_root=root)
             self.assertEqual(bw.main(args, root=root, data_root=root, scan=lambda st: (False, "prod scan failed (x)")), 1)
+
+
+class Toasts(Base):
+    def run_t(self, *extra, game=None, scan=None):
+        got = []
+        argv = ["--game", str(game or self.game), "--archive-root", str(self.arch), *extra]
+        code = bw.main(argv, root=self.root, data_root=self.root, do_mod_check=self.mod,
+                       scan=scan or (lambda st: (True, "ok")), notifier=lambda t, x: got.append((t, x)))
+        return code, got
+
+    def test_new_build_toasts_once_with_title_and_alert_line(self):
+        code, got = self.run_t()
+        self.assertEqual(code, 2)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], "Slay My Stats build watch")
+        self.assertIn("NEW BUILD v0.115.0", got[0][1])
+        self.assertIn("mod OK", got[0][1])
+        code, got = self.run_t()                       # same build, same action: silent
+        self.assertEqual((code, got), (2, []))
+
+    def test_covered_build_is_silent(self):
+        make_snapshot(self.root, "v0.115.0")
+        self.assertEqual(self.run_t(), (0, []))
+
+    def test_no_toast_flag(self):
+        code, got = self.run_t("--no-toast")
+        self.assertEqual((code, got), (2, []))
+
+    def test_failed_check_toasts_once_and_passing_clears(self):
+        missing = self.tmp / "nope"
+        code, got = self.run_t(game=missing)
+        self.assertEqual((code, len(got)), (1, 1))
+        self.assertIn("not found", got[0][1])
+        self.assertEqual(self.run_t(game=missing)[1], [])       # same failure: once
+        make_snapshot(self.root, "v0.115.0")
+        self.assertEqual(self.run_t(), (0, []))                  # passes, clears
+        self.assertEqual(len(self.run_t(game=missing)[1]), 1)    # a new failure toasts again
+
+    def test_toast_failure_keeps_exit_code_and_is_logged(self):
+        def boom(t, x):
+            raise OSError("no desktop")
+        code = bw.main(["--game", str(self.game), "--archive-root", str(self.arch)], root=self.root,
+                       data_root=self.root, do_mod_check=self.mod, scan=lambda st: (True, "ok"), notifier=boom)
+        self.assertEqual(code, 2)
+        log = (self.root / "local_data" / "build_watch" / "toast_errors.log").read_text(encoding="utf-8")
+        self.assertIn("no desktop", log)
+
+    def test_default_notifier_is_the_guarded_stub(self):
+        SHOWN.clear()
+        self.run_main()
+        self.assertEqual(len(SHOWN), 1)                          # went to the stub, not the desktop
+
+    def test_test_toast_flag(self):
+        got = []
+        self.assertEqual(bw.main(["--test-toast"], root=self.root, notifier=lambda t, x: got.append(t)), 0)
+        self.assertEqual(got, ["Slay My Stats build watch"])
 
 
 if __name__ == "__main__":

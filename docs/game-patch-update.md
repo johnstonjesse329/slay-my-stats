@@ -24,9 +24,14 @@ snapshot it copies the .pck, `sts2.dll` and its assemblies to `D:\SlayMyStats\bu
 (`--archive-root` / `SMS_BUILD_ARCHIVE`; complete only with `manifest.json`), compiles the mod's `gamma`
 against it, runs `check_patches.py`, and writes one alert line (`local_data/build_watch/alerts.log`) with the
 data-only snapshot commands. It never runs the asset refresh and never writes the top-level data files.
-`--prod` also reads the process Lambda's log for held `BUILD.*` runs (players by last 4 of the Steam ID, runs per
+The hourly task is local-only and never calls AWS (the deploy already warns about unmatched builds with run counts). `--prod` is a manual check: it also reads the process Lambda's log for held `BUILD.*` runs (players by last 4 of the Steam ID, runs per
 build); a build held on prod with no snapshot or mapping is an alert until you clear it with `--resolved <build>`.
 Exit 0 = nothing to do, 2 = action needed, 1 = a check failed (a failed prod scan is never read as zero held).
+Each new alert line (same once-per-build rule as `alerts.log`: a new build with its mod-check result, a collision,
+an archive that keeps failing, a held build) and each distinct failed check (exit 1) also raises one Windows desktop toast
+titled "Slay My Stats build watch", through PowerShell and the built-in `Windows.UI.Notifications` (no packages), launched
+hidden. A run with nothing new is silent. A toast that cannot be shown is logged to `local_data/build_watch/toast_errors.log`
+and never changes the exit code. `--no-toast` turns toasts off; `--test-toast` shows one sample toast and exits.
 An old build from a Steam depot download (`download_depot 2868840 2868841 <manifest>`, then move the folder to
 `D:\SlayMyStats\depots\`) is archived with `python tools/build_watch.py --from <folder>`, which prints the
 snapshot commands with `--game <folder>` and never touches the real install. The same version with another
