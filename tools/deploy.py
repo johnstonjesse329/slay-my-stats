@@ -747,20 +747,20 @@ def deploy_infra(apply: bool = True) -> None:
 def profile_rebuild_inputs() -> dict:
     """Read the parser version and the stats layout, and generate the same known-ID list CDK packages."""
     src = (SRC / "run.py").read_text(encoding="utf-8")
-    version = re.search(r"^PARSER_VERSION = (\d+)\s*$", src, re.MULTILINE)
+    version = re.search(r"^PARSER_VERSION = (\d+)[ \t]*(?:#.*)?$", src, re.MULTILINE)
     if version is None:
         raise DeployError("Could not read PARSER_VERSION from run.py")
     # The site-wide stats are only complete when counted from empty, and the pages hide
     # the "All players" columns of a total counted with an older layout (pickSlots, ...),
     # so changing the layout alone must trigger a recount too.
     handler_src = (SRC / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
-    layout = [re.search(rf"^{name} = (\d+)\s*$", handler_src, re.MULTILINE)
+    layout = [re.search(rf"^{name} = (\d+)[ \t]*(?:#.*)?$", handler_src, re.MULTILINE)
               for name in ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")]
     if not all(layout):
         raise DeployError("Could not read the stats layout (PICK_SLOTS, ASC_PICK_VERSION, ACT_PICK_VERSION, EVENTS_VERSION, OFFERS_VERSION, SINCE_VERSION) from handler.py")
     # How an event log is read into what a run publishes (per-floor numbers, records): a change
     # to that reading re-derives every run from its stored log, whether or not the parser moved.
-    derivation = re.search(r"^DERIVATION_VERSION = (\d+)\s*$", handler_src, re.MULTILINE)
+    derivation = re.search(r"^DERIVATION_VERSION = (\d+)[ \t]*(?:#.*)?$", handler_src, re.MULTILINE)
     if derivation is None:
         raise DeployError("Could not read DERIVATION_VERSION from handler.py")
     known = None
