@@ -78,6 +78,8 @@ function cardFaceWidth(minPx, maxPx) {
 // keeps the full-size art rather than stretching the icon-size copy.
 function thumbSrc(src, size) {
   const t = DATA.thumbRoots;
+  // A per-build catalog (js/game-builds.js) lists its thumbnails by the art file they belong to.
+  if (src && t && t.map) return (t.map[size === "lg" ? "lg" : "sm"] || {})[src] || src;
   if (!src || !t || !t.dirs) return src;
   const prefix = t.art + "/";
   if (!src.startsWith(prefix)) return src;

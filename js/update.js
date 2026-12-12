@@ -87,7 +87,7 @@ function ascColumns() {
 function ascColumnKey(asc) {
   return currentPage !== "overview" && sharedAscGranular ? asc : ASC_BUCKETS.find(b => b.ascs.includes(asc))?.key;
 }
-let sharedActiveBuilds = new Set(DATA.builds);
+let sharedActiveBuilds = new Set(defaultBuilds());   // beta builds start unticked (js/game-builds.js)
 // "all" | "solo" | "multi", and the ticked game modes (see modeShowsRun).
 let sharedActivePlayers = "all";
 let sharedActiveModes   = new Set(["standard", "dread"]);
@@ -124,7 +124,7 @@ let sharedFiltersLoaded = false;
 const DEFAULT_PICK_MODES = ["standard", "dread"];
 const profileModes = DATA.runsData.map(run => run.mode || "standard");
 const SHARED_FILTER_HARDCODED_DEFAULTS = {
-  char: "ALL", ascGranular: false, allBuilds: true, builds: [...DATA.builds],
+  char: "ALL", ascGranular: false, allBuilds: defaultBuilds().length === DATA.builds.length, builds: defaultBuilds(),
   players: "all", modes: !profileModes.length || profileModes.some(m => DEFAULT_PICK_MODES.includes(m))
     ? [...DEFAULT_PICK_MODES] : [...new Set(profileModes)], runModes: ["standard", "daily", "blitz", "dread", "custom"],
   mods: "all", tsFrom: 0, tsTo: TS_NO_UPPER_BOUND,

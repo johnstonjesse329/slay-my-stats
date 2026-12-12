@@ -29,7 +29,6 @@ runs it last):
 
 Requires: pip install Pillow
 """
-import shutil
 from pathlib import Path
 
 from PIL import Image
@@ -57,14 +56,22 @@ def bake(src: Path, dst: Path, box=THUMB_BOX) -> None:
         im.load()
         im.thumbnail(box, Image.LANCZOS)
         dst.parent.mkdir(parents=True, exist_ok=True)
-        im.save(dst, "WEBP", quality=QUALITY, method=6)
+        tmp = dst.with_name(dst.name + ".tmp")     # whole or absent: a killed run never leaves half a file
+        im.save(tmp, "WEBP", quality=QUALITY, method=6)
+        tmp.replace(dst)
+
+
+def _job(args):
+    src, dst, box = args
+    if dst.is_file() and dst.stat().st_size and dst.stat().st_mtime >= src.stat().st_mtime:
+        return 0          # already baked from this art (a re-bake rewrites the art, so its mtime moves)
+    bake(Path(src), Path(dst), box)
+    return 1
 
 
 def main() -> None:
     art_manifest.require_up_to_date()
-    if DST.exists():
-        shutil.rmtree(DST)  # drop thumbnails whose source is gone
-    total_src = total_dst = count = 0
+    wanted, work = set(), []
     jobs = [(name, DST / name, THUMB_BOX) for name in SOURCES]
     jobs += [(name, DST / LARGE / name, LARGE_BOX) for name in LARGE_SOURCES]
     for name, out, box in jobs:
@@ -76,11 +83,20 @@ def main() -> None:
             if src.suffix.lower() not in (".png", ".webp"):
                 continue
             dst = out / src.relative_to(root).with_suffix(".webp")
-            bake(src, dst, box)
-            total_src += src.stat().st_size
-            total_dst += dst.stat().st_size
-            count += 1
-    print(f"{count} thumbnails: {total_src / 1e6:.1f} MB of art -> {total_dst / 1e6:.1f} MB in thumbs/")
+            wanted.add(dst)
+            work.append((src, dst, box))
+    # Thumbnails whose source is gone (and leftovers of an interrupted run) go; the rest are kept.
+    if DST.exists():
+        for f in DST.rglob("*"):
+            if f.is_file() and f not in wanted:
+                f.unlink()
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor() as pool:
+        baked = sum(pool.map(_job, work, chunksize=64))
+    total_src = sum(s.stat().st_size for s, _, _ in work)
+    total_dst = sum(d.stat().st_size for _, d, _ in work)
+    print(f"{len(work)} thumbnails ({baked} baked, {len(work) - baked} kept): "
+          f"{total_src / 1e6:.1f} MB of art -> {total_dst / 1e6:.1f} MB in thumbs/")
     art_manifest.update(["thumbs"])
 
 

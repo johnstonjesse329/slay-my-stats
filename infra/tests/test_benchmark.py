@@ -570,5 +570,45 @@ class IncrementalRefresh(unittest.TestCase):
                     self.assertNotEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
 
 
+class BetaBuilds(unittest.TestCase):
+    def test_beta_runs_are_left_out_unless_the_switch_is_on(self):
+        entries = {1: {"fights": ["a"], "build": "v0.115.0"}, 2: {"fights": ["b"], "build": "v0.114.0"},
+                   3: {"fights": ["c"]}}
+        with mock.patch.object(benchmark, "beta_builds", return_value=frozenset({"v0.115.0"})):
+            self.assertEqual([k for k, e in entries.items() if not benchmark.excluded_beta(e, False)], [2, 3])
+            self.assertEqual([k for k, e in entries.items() if not benchmark.excluded_beta(e, True)], [1, 2, 3])
+            with mock.patch.dict(benchmark.os.environ, {"BENCHMARK_INCLUDE_BETA": "1"}):
+                self.assertFalse(benchmark.excluded_beta(entries[1]))
+            with mock.patch.dict(benchmark.os.environ, {}, clear=False):
+                benchmark.os.environ.pop("BENCHMARK_INCLUDE_BETA", None)
+                self.assertTrue(benchmark.excluded_beta(entries[1]))
+
+    def test_refresh_drops_beta_runs_from_the_benchmark_and_the_pick_screens(self):
+        seen = {}
+        def table(runs):
+            seen["runs"] = runs
+            return {}
+        upload = {1: {"fights": ["beta"], "build": "v0.115.0", "pick": {"build": "v0.115.0"}},
+                  2: {"fights": ["ok"], "build": "v0.114.0"}}
+        with mock.patch.object(benchmark, "_get_store") as gs,                 mock.patch.object(benchmark, "beta_builds", return_value=frozenset({"v0.115.0"})),                 mock.patch.object(benchmark, "published_starts", return_value={1, 2}),                 mock.patch.object(benchmark, "upload_fights", return_value=upload),                 mock.patch.object(benchmark, "table", side_effect=table),                 mock.patch.object(benchmark, "cuts_of", return_value={}),                 mock.patch.object(benchmark, "rating_mix", return_value={}),                 mock.patch.object(benchmark, "publish_showcase"),                 mock.patch.object(benchmark, "publish_op_runs"),                 mock.patch.object(benchmark, "publish_mod_pack"),                 mock.patch.object(benchmark, "publish_pick_screens") as screens,                 contextlib.redirect_stdout(io.StringIO()):
+            store = gs.return_value
+            store.get.return_value = None
+            store.list.return_value = ["raw/76561198000000001/20261101T000000Z-aaaaaaaaaaaaaaaa.ndjson.gz"]
+            benchmark.refresh({}, None)
+        self.assertEqual(seen["runs"], [["ok"]])
+        self.assertEqual(screens.call_args.args[2], {})
+
+    def test_policy_file_is_part_of_the_cache_version(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "p.json"
+            versions = []
+            for beta in ('["v1"]', '["v2"]'):
+                f.write_text('{"beta": %s}' % beta, encoding="utf-8")
+                with mock.patch.object(benchmark, "POLICY_FILE", f):
+                    versions.append(benchmark._code_version())
+            self.assertNotEqual(*versions)
+
+
 if __name__ == "__main__":
     unittest.main()

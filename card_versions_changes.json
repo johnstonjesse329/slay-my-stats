@@ -1,0 +1,2818 @@
+{
+ "beta": {
+  "CARD.ANGUISH": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ARROW_STAB": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.BLIGHT_STRIKE": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.BLOSSOM_SHOT": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHO_CHORUS": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHO_LIMBS": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CODA": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.COMPOST": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DEATH_MARCH": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DISLIKE_YOU": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.EPIC_RETRIEVAL": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.FEAR": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.GROWTH": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HARMONIC_SHIELD": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HOBBLING_SHOT": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.KI_REST": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.KI_VERSE": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.LOCKED_IN": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.LULLABY": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.NAIL": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.OPTIMISM": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SCULPTING_STRIKE": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SHOW_OFF": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SIMPLETON": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SONG_PATH": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SOW": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.STEADY_CADENCE": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TIMBER": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TRICK_SHOT": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TUNE": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TWIN_SHOT": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.VIOLENT_CHORD": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WAH_BLAST": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WAH_SYMPHONY": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.YAH": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ]
+ },
+ "stable": {
+  "CARD.ABRASIVE": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ABUNDANCE": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ACCELERANT": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ACROBATICS": [
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.ALIGNMENT": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ALL_IS_WELL": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ANOINTED": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ANTICIPATE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.APPARITION": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ARCHERY": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ARROW_STAB": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ARSENAL": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.ASTRAL_PULSE": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.BANSHEES_CRY": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.BEACON_OF_HOPE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BEGONE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.BELIEVE_IN_YOU": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.BIASED_COGNITION": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BIG_BANG": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.BLADE_OF_INK": [
+   {
+    "build": "v0.102.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BLADE_SYMPHONY": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BLAZE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BLOODLETTING": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BOMBARDMENT": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BORROWED_TIME": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.102.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.BOUNCE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.BREAK": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.BULWARK": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.BUNDLE_OF_JOY": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.CACOPHONY": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.CALCULATED_GAMBLE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CAPTURE_SPIRIT": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.CELESTIAL_MIGHT": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHARGE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.CHILL": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHO_BARBS": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHO_CHORUS": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHO_FIRM": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHO_READY": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CINDER": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.COLLISION_COURSE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.COLOSSUS": [
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.COMPACT": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.CONCOCT": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.CONFLAGRATION": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CONSTELLATION": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.CORROSIVE_WAVE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.CRESCENT_SPEAR": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.CRIMSON_MANTLE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.CRUELTY": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.CRUSH_UNDER": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.DAGGER_SPRAY": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DANSE_MACABRE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.DEATH": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DEATH_MARCH": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.DEBILITATE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.DEFY": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.DEMONIC_SHIELD": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DEMON_FORM": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.DEPRECATED_CARD": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.DEVASTATE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.DIRGE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.DISCOVERY": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DISMANTLE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DOMINATE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.DOWSING": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.DREDGE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DRUM_OF_BATTLE": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ECHOING_SLASH": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ECHO_FORM": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.EIDOLON": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ENLIGHTENMENT": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ENSEMBLE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ENTRENCH": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ETERNAL_ARMOR": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.EXPECT_A_FIGHT": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.EXPERTISE": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.EXPLOSIVE_ARROWS": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.EXPOSE": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.EXTERMINATE": [
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.FADE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FALLING_STAR": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.FASTEN": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FERAL": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FIEND_FIRE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.FIGHT_ME": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.FIGHT_THROUGH": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FLAK_CANNON": [
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.FLANKING": [
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FLICK_FLACK": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FLORESCENCE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.FORBIDDEN_GRIMOIRE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FORGOTTEN_RITUAL": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.FURNACE": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.FUSION": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.GATHER_LIGHT": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.GLITTERSTREAM": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.GOLD_AXE": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.GRAND_FINALE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.GRAVEBLAST": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.GRAVE_WARDEN": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.GROWTH": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.GUARDS": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.GUIDING_STAR": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.GUNK_UP": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HAILSTORM": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HARMONIC_SHIELD": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HAUNT": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HAZE": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HEAVY_SHOT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HEIRLOOM_HAMMER": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.HELIX_DRILL": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HELLRAISER": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HEMOKINESIS": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.HIBERNATE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HIDDEN_GEM": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.HOLOGRAM": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HONING": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HOTFIX": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.HOWL_FROM_BEYOND": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HUDDLE_UP": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.HYPERBEAM": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.IGNITION": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.IMITATION_LEARNING": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ITERATION": [
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.I_AM_INVINCIBLE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.JEST": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.JUGGERNAUT": [
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.JUGGLING": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.KINGLY_KICK": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.KINGLY_PUNCH": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.KI_REST": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.KI_VERSE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.KNOCKOUT_BLOW": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.KNOW_THY_PLACE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.LANTERN_KEY": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.LEADING_STRIKE": [
+   {
+    "build": "v0.102.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.LEGION_OF_BONE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.LULLABY": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MANGLE": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.MAUL": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MELODIC_SHOT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MEMENTO_MORI": [
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MIDNIGHT": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.MIMIC": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MINION_DIVE_BOMB": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MINION_SACRIFICE": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.MINION_STRIKE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.MIRAGE": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.MOMENTUM_STRIKE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.MONARCHS_GAZE": [
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.MOTIF": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MYTHIC_FORM": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.MY_SHINIES": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.NAIL": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.NEOWS_FURY": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.NEUROSURGE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.NIGHTMARE": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.NOT_YET": [
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.103.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.NULL": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ONE_FOR_ALL": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ORBIT": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.OUTBREAK": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.OUTRAGE": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PACTS_END": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PARRY": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PATTER": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PECK": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.PHANTOM_BLADES": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.PILLAR_OF_CREATION": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PINPOINT": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.PLOT": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.POUNCE": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PREDATOR": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PREPARED": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.PRIMAL_FORCE": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.PRODUCTION": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.PROLONG": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.PUNCH_OF_JOY": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.QUIETUS": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.QUIVER": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.RAINBOW": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.RAMPAGE": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.REAPER_FORM": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.REAVE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.RECALL": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.REFINE_BLADE": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.REFLECT": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.REFRACT": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.REND": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.REPEAT_SHOT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.RESONANCE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.RICOCHET": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.RIP_AND_TEAR": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.ROCKET_PUNCH": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ROYALTIES": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.ROYAL_GAMBLE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SACRIFICE": [
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SALVO": [
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.SCRAPE": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SCRAWL": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SCULPTING_STRIKE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.SEANCE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.SECRET_TECHNIQUE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SECRET_WEAPON": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SEEKER_STRIKE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.SELF_DEPRECATE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SERPENT_FORM": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.SERRATED_ARROWS": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SETUP_STRIKE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SEVEN_STARS": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SHATTER": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SHOW_OFF": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SHROUD": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SIC_EM": [
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SIDESTEP": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.SIMPLETON": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SKEWER": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.SOLAR_STRIKE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.SONG_PATH": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SORROWFUL_STRIKE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SOULBOUND": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SOVEREIGN_BLADE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SPEEDSTER": [
+   {
+    "build": "v0.102.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.103.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SPITE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SPOILS_MAP": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SPOILS_OF_BATTLE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.STOKE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.STRATAGEM": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SUMMON_FORTH": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SUNDER": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SUPERCRITICAL": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SWORD_BOOMERANG": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SWORD_SAGE": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SYNCHRONIZE": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.SYNTHESIS": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TAG_TEAM": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TANK": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TAUNT": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TEMPERANCE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TERRAFORMING": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.THE_BALL": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.THE_EMPEROR": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THE_HERMIT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THE_HIEROPHANT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THE_SCYTHE": [
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.THE_SHOT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THE_SUN": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THE_TOWER": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THINKING_AHEAD": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THRASH": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.THUNDER": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TIMES_UP": [
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TOOLS_OF_THE_TRADE": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.TRACKING": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.TRANSFIGURE": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.TRASH_TO_TREASURE": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TREMBLE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   }
+  ],
+  "CARD.TRICK_SHOT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TUNE": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TUTOR": [
+   {
+    "build": "v0.110.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.TWIN_STRIKE": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.TYRANNY": [
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.UNDERWORLD": [
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "both"
+   }
+  ],
+  "CARD.UNRELENTING": [
+   {
+    "build": "v0.106.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.UNTOUCHABLE": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.102.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.UPROAR": [
+   {
+    "build": "v0.105.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.UPROOT": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.VIOLENT_CHORD": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.VITRIOL": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.VOID_FORM": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.VOLTAIC": [
+   {
+    "build": "v0.101.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.104.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.107.1",
+    "source": "notes"
+   },
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WAH_CHO_KI": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WAH_HAMMER": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WAH_KI": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WAH_SYMPHONY": [
+   {
+    "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WELL_LAID_PLANS": [
+   {
+    "build": "v0.109.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.WISH": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WISP": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.WITHER": [
+   {
+    "build": "v0.107.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.108.0",
+    "source": "notes"
+   },
+   {
+    "build": "v0.111.1",
+    "source": "notes"
+   }
+  ],
+  "CARD.WROUGHT_IN_WAR": [
+   {
+    "build": "v0.100.0",
+    "source": "notes"
+   }
+  ],
+  "RELIC.BRILLIANT_SCARF": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "RELIC.BYRDPIP": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "RELIC.DIVINE_DESTINY": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "RELIC.LAVA_ROCK": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "RELIC.REGAL_PILLOW": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "RELIC.VERY_HOT_COCOA": [
+   {
+    "build": "v0.113.0",
+    "source": "diff"
+   }
+  ]
+ }
+}

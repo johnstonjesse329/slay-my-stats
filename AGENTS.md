@@ -207,6 +207,10 @@ card, relic or fight:
 - Compare versions, not dates. The main branch runs behind the beta branch, so a
   v0.111.1 run played after v0.113.0 came out still has the v0.111 cards.
 - `builds` has one row per version with its release date and branch.
+- `runs.beta` marks runs on a beta build (`tools/game_builds_policy.json`, owner-maintained). They are
+  not `solo_standard` unless the database was built with `--include-beta` (changing it rebuilds the whole database), so a
+  study never mixes them in by accident. `runs.installed_game_version` is what the mod said was installed
+  at upload; the run's own `build` decides which game's data applies.
 - The `cards` table and the mod's card data describe the current game only.
 - Patch notes list what the studio wrote down. A rework can also arrive in a
   Major Update summary without its own line, so when a pick rate or win rate

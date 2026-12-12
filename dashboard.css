@@ -493,6 +493,8 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-card-table .fav-cohort { font-size: var(--fs-xs); overflow-wrap: anywhere; }
 }
 /* A co-op-only card's rarity carries a small Co-op tag (isCoopCard). */
+.cards-title-block { display: flex; flex-direction: column; min-width: 0; }
+.cards-since { font-size: var(--fs-xs); font-weight: 400; color: var(--text-faint); }
 .cards-coop-tag { display: inline-block; margin-left: 0.4rem; padding: 0 0.35rem; border: 1px solid rgba(157, 184, 240, 0.45); border-radius: 4px; color: #9db8f0; font-size: var(--fs-xs); line-height: 1.4; vertical-align: 1px; }
 /* You / All players: phones only (the desktop table shows both). */
 #cards-who { display: none; margin-bottom: 0.6rem; }
