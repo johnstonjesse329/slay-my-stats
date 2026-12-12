@@ -159,6 +159,24 @@ class RebuildInputsTest(unittest.TestCase):
         self.assertIn("parser_version", inputs)
         self.assertIsInstance(inputs["derivation"], int)  # a change to how a log is read re-derives every run
 
+    def test_version_constants_with_a_trailing_comment_parse(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "run.py").write_text("PARSER_VERSION = 7  # 7: why\n", encoding="utf-8")
+            ingest = root / "infra" / "lambda" / "ingest"
+            ingest.mkdir(parents=True)
+            names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION", "SINCE_VERSION")
+            lines = [f"{n} = {i + 1}  # note" for i, n in enumerate(names)] + ["DERIVATION_VERSION = 2  # 2: costs"]
+            (ingest / "handler.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            with mock.patch.object(deploy, "SRC", root):
+                inputs = deploy.profile_rebuild_inputs()
+        self.assertEqual(inputs["parser_version"], 7)
+        self.assertEqual(inputs["derivation"], 2)
+        self.assertTrue(inputs["stats_layout"].startswith("1.2.3.4.5.6."))
+
 
 if __name__ == "__main__":
     unittest.main()
