@@ -784,10 +784,8 @@ def main(argv=None) -> int:
     if args.check:
         warned: list[str] = []
         import build_card_versions
-        from worktree_setup import main_checkout
         found = problems(set(args.build) if args.build else ingested_builds(), notes=change_notes(), warnings=warned,
-                         news=build_card_versions.load_news(
-                             main_checkout(ROOT) / "local_data" / "patch_notes" / "steam_news.json"))
+                         news=build_card_versions.load_news())
         for w in warned:
             print("  warning:", w)
         for p in found:
