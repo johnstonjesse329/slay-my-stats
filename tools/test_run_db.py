@@ -16,6 +16,7 @@ from pathlib import Path
 # The build's worker processes import run_db by name, and they inherit sys.path, not sys.modules: under
 # `python -m unittest` a module loaded by file path alone is missing there and the pool waits for ever.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run.py, the parser the records come from
 import run_db  # noqa: E402
 
 S, D = "CARD.STRIKE_IRONCLAD", "CARD.DEFEND_IRONCLAD"
@@ -251,6 +252,138 @@ class Build(unittest.TestCase):
                                "where floor = (select max(floor) from deck_at_fight)", [S]).fetchone()
             self.assertEqual(deck, (want[0], want[1], want[2], 0))
             con.close()
+
+
+class AncientScreens(unittest.TestCase):
+    """What an ancient's screen offered and what was chosen, on real screens (tools/test_data/ancient_screens.json):
+    Large Capsule, Small Capsule and Touch of Orobas, through both data paths. relic_choices keeps the rows the pick
+    handed over as picked (the reason ancient_choices exists); ancient_choices must not."""
+    FIX = json.loads((Path(__file__).resolve().parent / "test_data" / "ancient_screens.json").read_text(encoding="utf-8"))
+    WANT = {  # name -> (offered, chosen); offered sorted
+        "large_capsule": (["RELIC.BOOMING_CONCH", "RELIC.LARGE_CAPSULE", "RELIC.STONE_HUMIDIFIER"], "RELIC.LARGE_CAPSULE"),
+        "small_capsule": (["RELIC.LEAFY_POULTICE", "RELIC.NEOWS_TORMENT", "RELIC.SMALL_CAPSULE"], "RELIC.SMALL_CAPSULE"),
+        "touch_of_orobas": (["RELIC.ALCHEMICAL_COFFER", "RELIC.SAND_CASTLE", "RELIC.TOUCH_OF_OROBAS"], "RELIC.TOUCH_OF_OROBAS"),
+    }
+    # The run files above are another run's screens: their own offers
+    WANT_FILE = {
+        "large_capsule": (["RELIC.LARGE_CAPSULE", "RELIC.NEW_LEAF", "RELIC.PRECISE_SCISSORS"], "RELIC.LARGE_CAPSULE"),
+        "small_capsule": (["RELIC.CURSED_PEARL", "RELIC.NEW_LEAF", "RELIC.SMALL_CAPSULE"], "RELIC.SMALL_CAPSULE"),
+        "touch_of_orobas": (["RELIC.GLASS_EYE", "RELIC.RADIANT_PEARL", "RELIC.TOUCH_OF_OROBAS"], "RELIC.TOUCH_OF_OROBAS"),
+    }
+
+    @staticmethod
+    def screen(rows, floor=None):
+        rows = [x for x in rows if floor is None or x[1] == floor]
+        return sorted(x[4] for x in rows), [x[4] for x in rows if x[5]], {x[6] for x in rows}
+
+    def record_from_run_file(self, name):
+        import run
+        fx = self.FIX["run_files"][name]
+        hist = [[] for _ in range(fx["act_index"])] + [[fx["node"]]]
+        data = {"ascension": 0, "win": False, "start_time": 1000 + sum(map(ord, name)), "build_id": "v0.1", "seed": "S",
+                "players": [{"character": fx["character"], "id": 1, "deck": [], "relics": []}],
+                "map_point_history": hist}
+        return run.parse_run_data(data, None, 1000)
+
+    def test_ancient_choice_path_on_real_run_files(self):
+        for name, (offered, chosen) in self.WANT_FILE.items():
+            r = self.record_from_run_file(name)
+            self.assertIn("ancientScreens", r, name)
+            got = self.screen(run_db.parse_run("p", r)["ancient_choices"])
+            self.assertEqual(got, (offered, [chosen], {"ancient_choice"}), name)
+        # the old table still lists the handed-over relics as picked: that is the bug the new table avoids
+        r = self.record_from_run_file("large_capsule")
+        picked = [rel for rel, l in r["relicsOffered"].items() if any(o["picked"] for o in l)]
+        self.assertGreater(len(picked), 1)
+
+    def test_fallback_path_on_real_records(self):
+        for name, (offered, chosen) in self.WANT.items():
+            fx = self.FIX["records"][name]
+            rec = {"ts": fx["ts"], "char": fx["char"], "relicsOffered": fx["relicsOffered"],
+                   "timeline": [{"floor": fx["floor"], "act": fx["act"], "type": "ancient", "enc": "x"}]}
+            rows = run_db.parse_run("p", rec)["ancient_choices"]
+            self.assertEqual(self.screen(rows), (offered, [chosen], {"relic_choices"}), name)
+            self.assertEqual({x[2] for x in rows}, {fx["act"]}, name)
+            self.assertGreater(sum(1 for rs in fx["relicsOffered"].values() for o in rs if o["picked"]), 1, name)
+
+    def test_both_paths_agree_when_a_record_has_both(self):
+        r = self.record_from_run_file("touch_of_orobas")
+        new = run_db.parse_run("p", r)["ancient_choices"]
+        old = run_db.parse_run("p", {k: v for k, v in r.items() if k != "ancientScreens"})["ancient_choices"]
+        self.assertEqual(self.screen(new)[:2], self.screen(old)[:2])
+        self.assertEqual(self.screen(old)[2], {"relic_choices"})
+
+    def guard(self, rows, runs=(("r1", 5),)):
+        import duckdb
+        con = duckdb.connect()
+        con.execute("CREATE TABLE ancient_choices (" + run_db.SCHEMA["ancient_choices"] + ")")
+        con.execute("CREATE TABLE runs (run_id VARCHAR, floors INTEGER)")
+        con.executemany("INSERT INTO runs VALUES (?, ?)", list(runs))
+        con.executemany("INSERT INTO ancient_choices VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+        return run_db.check_ancient_screens(con)
+
+    def test_guard_fails_loudly_naming_run_ids(self):
+        ok = [("r1", 0, 1, "EVENT.NEOW", "RELIC.A", True, "ancient_choice"), ("r1", 0, 1, "EVENT.NEOW", "RELIC.B", False, "ancient_choice")]
+        self.assertEqual(self.guard(ok), (1, 0, 0))
+        two = [("r2", 0, 1, "EVENT.NEOW", "RELIC.A", True, "relic_choices"), ("r2", 0, 1, "EVENT.NEOW", "RELIC.B", True, "relic_choices")]
+        with self.assertRaisesRegex(RuntimeError, "r2 floor 0: 2 chosen"):
+            self.guard(ok + two)
+        none = [("r3", 0, 1, "EVENT.NEOW", "RELIC.A", False, "relic_choices")]
+        with self.assertRaisesRegex(RuntimeError, "run ids: r3"):
+            self.guard(none)
+        blank = [("r4", 0, 1, "EVENT.NEOW", "", True, "ancient_choice")]
+        with self.assertRaisesRegex(RuntimeError, "r4 floor 0: 1 chosen, 1 unreadable"):
+            self.guard(blank)
+
+    def test_missing_neow_screens_are_counted(self):
+        ok = [("r1", 0, 1, "EVENT.NEOW", "RELIC.A", True, "ancient_choice")]
+        self.assertEqual(self.guard(ok, (("r1", 5), ("r9", 5), ("r8", 1))), (1, 0, 1))
+
+    def test_malformed_ancient_choice_is_kept_unreadable_not_replaced_by_the_fallback(self):
+        r = self.record_from_run_file("large_capsule")
+        node = json.loads(json.dumps(self.FIX["run_files"]["large_capsule"]["node"]))
+        for c in node["player_stats"][0]["ancient_choice"]:
+            if c["TextKey"] == "NEW_LEAF":
+                del c["TextKey"]
+                del c["title"]
+        import run
+        data = {"ascension": 0, "win": False, "start_time": 5, "build_id": "v0.1", "seed": "S",
+                "players": [{"character": "CHARACTER.IRONCLAD", "id": 1, "deck": [], "relics": []}],
+                "map_point_history": [[node]]}
+        rows = run_db.parse_run("p", run.parse_run_data(data, None, 5))["ancient_choices"]
+        self.assertEqual({x[6] for x in rows}, {"ancient_choice"})
+        self.assertIn("", [x[4] for x in rows])
+        with self.assertRaisesRegex(RuntimeError, "p-5 floor 0: 1 chosen, 1 unreadable"):
+            self.guard(rows)
+
+    def test_build_fails_on_a_bad_screen_and_passes_on_good_ones(self):
+        import duckdb
+        for bad in (False, True):
+            with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+                tmp = Path(tmp)
+                (tmp / "users" / "alice").mkdir(parents=True)
+                recs = []
+                for name in self.WANT_FILE:
+                    r = self.record_from_run_file(name)
+                    recs.append(r)
+                if bad:
+                    recs[0]["ancientScreens"][0]["offers"][0][1] = True
+                with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                    json.dump({"runs": recs}, fh)
+                (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic", "energy": 1}}))
+                db = tmp / "out" / "runs.duckdb"
+                args = type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                      "notes": "none", "db": str(db)})
+                if bad:
+                    with self.assertRaisesRegex(RuntimeError, "ancient screen guard failed"):
+                        run_db.build(args)
+                else:
+                    run_db.build(args)
+                    con = duckdb.connect(str(db), read_only=True)
+                    self.assertEqual(con.execute("select count(*) from ancient_choices").fetchone()[0], 9)
+                    meta = dict(con.execute("select key, value from meta").fetchall())
+                    self.assertEqual(meta["ancient_screens"], "from ancient_choice 3, from relic_choices fallback 0")
+                    con.close()
 
 
 class AbandonedFights(unittest.TestCase):

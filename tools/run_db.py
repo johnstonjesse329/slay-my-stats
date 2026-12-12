@@ -108,7 +108,18 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    offers). The record has no upgrade level for offers.
   relics           finalRelics + relicsAdded + relicsLost: relic, obtained_floor (+1
                    convention), lost_floor, kept
-  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted
+  relic_choices    relicsOffered: floor, source, encounter, relic, picked, granted. At an ancient (Neow, Orobas...)
+                   it also lists what the pick handed over (Large / Small Capsule's relics, Touch of Orobas'
+                   upgraded starter relic) as picked rows: never count ancient picks from it, use ancient_choices.
+  ancient_choices  one row per relic an ancient's screen showed: floor, act, encounter, relic, chosen,
+                   source_field. Exactly one chosen row per screen (a guard fails the build otherwise).
+                   source_field 'ancient_choice' = the record's ancientScreens, copied from the run file's own
+                   ancient_choice list (what the screen showed); 'relic_choices' = records parsed before that field
+                   existed: relicsOffered rows of an ancient with the granted rows and the Touch of Orobas starter
+                   upgrade dropped. A malformed ancient_choice (a relic with no readable id) is stored with
+                   relic '' and fails the build naming the run; it never falls back. Guard failures list run ids.
+                   meta ancient_screens / ancient_missing_neow count screens by source and runs past floor 0
+                   with no screen at floor 0 (see check_ancient_screens).
   floor_items      narrow per-floor lists from the timeline: kind (card_skipped, card_bought,
                    card_rewarded, card_upgraded, card_removed, relic_for_sale, relic_bought,
                    relic_rewarded, potion_for_sale, potion_bought, potion_rewarded), item
@@ -343,6 +354,8 @@ SCHEMA = {
     "relics": """run_id VARCHAR, relic VARCHAR, obtained_floor INTEGER, lost_floor INTEGER, kept BOOLEAN""",
     "relic_choices": """run_id VARCHAR, floor INTEGER, source VARCHAR, encounter VARCHAR, relic VARCHAR,
         picked BOOLEAN, granted BOOLEAN""",
+    "ancient_choices": """run_id VARCHAR, floor INTEGER, act INTEGER, encounter VARCHAR, relic VARCHAR,
+        chosen BOOLEAN, source_field VARCHAR""",
     "floor_items": "run_id VARCHAR, floor INTEGER, kind VARCHAR, item VARCHAR",
     "events": "run_id VARCHAR, idx INTEGER, event VARCHAR, option VARCHAR, outcomes VARCHAR, text_keys VARCHAR",
     "rest_choices": "run_id VARCHAR, act INTEGER, choice VARCHAR, n INTEGER",
@@ -525,6 +538,44 @@ def advice_rows(run_id, r, tl, all_mods):
     return rows
 
 
+# What picking Touch of Orobas turns the starter relic into, per character (run.py TOUCH_UPGRADES). The record
+# lists the upgraded relic as a second picked row of the same screen: a result of the pick, not an option.
+TOUCH_OF_OROBAS = "RELIC.TOUCH_OF_OROBAS"
+TOUCH_UPGRADES = {"IRONCLAD": "RELIC.BLACK_BLOOD", "SILENT": "RELIC.RING_OF_THE_DRAKE", "DEFECT": "RELIC.INFUSED_CORE",
+                  "REGENT": "RELIC.DIVINE_DESTINY", "NECROBINDER": "RELIC.PHYLACTERY_UNBOUND"}
+TOUCH_UPGRADES_ALL = frozenset(TOUCH_UPGRADES.values())
+
+
+def ancient_screens(run_id, r, tl):
+    """[(run_id, floor, act, encounter, relic, chosen, source_field)] for every ancient screen of one record.
+
+    The record's `ancientScreens` (run.py: the run file's own ancient_choice list, i.e. exactly what the screen showed)
+    wins. A record without it (parsed before that field) falls back to its relicsOffered rows of type 'ancient',
+    minus the rows the pick itself handed over: granted rows (Capsule contents) and, when Touch of Orobas was offered,
+    the character's upgraded starter relic. A record that has ancientScreens is never read through the fallback."""
+    act_at = {t.get("floor"): t.get("act") for t in tl}
+    rows = []
+    screens = r.get("ancientScreens")
+    if screens is not None:
+        for sc in screens:
+            for relic, chosen in sc.get("offers") or []:
+                rows.append((run_id, sc.get("floor"), sc.get("act"), sc.get("enc"), relic or "", bool(chosen), "ancient_choice"))
+        return rows
+    seen = collections.defaultdict(list)
+    for relic, lst in (r.get("relicsOffered") or {}).items():
+        for o in lst:
+            if o.get("type") == "ancient":
+                seen[(o.get("floor"), o.get("enc"))].append((relic, o))
+    upgrade = TOUCH_UPGRADES.get(r.get("char"))
+    for (floor, enc), items in sorted(seen.items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or 0, str(kv[0][1]))):
+        touch = any(rel == TOUCH_OF_OROBAS for rel, _o in items)
+        for relic, o in items:
+            if o.get("granted") or (touch and relic == upgrade):
+                continue
+            rows.append((run_id, floor, act_at.get(floor), enc, relic, bool(o.get("picked")), "relic_choices"))
+    return rows
+
+
 def parse_run(profile, r):
     """One run record -> {table: [row tuples]} in SCHEMA column order. Raises on a bad run."""
     ts = int(r["ts"])
@@ -612,6 +663,7 @@ def parse_run(profile, r):
         for o in lst:
             out["relic_choices"].append((run_id, o.get("floor"), o.get("type"), o.get("enc"), card,
                                          bool(o.get("picked")), o.get("granted")))
+    out["ancient_choices"].extend(ancient_screens(run_id, r, tl))
     # relics: the final set plus those lost, with the floor they were added
     added = list(r.get("relicsAdded") or [])
     final_ids = [x.get("id") for x in r.get("finalRelics") or []]
@@ -1295,6 +1347,25 @@ def check_counts(con):
         raise RuntimeError("run_db: incremental guard failed, rebuild with --full. " + "; ".join(bad))
 
 
+def check_ancient_screens(con):
+    """Guard: every ancient screen shows its offers with exactly one chosen, every offer has a relic id.
+    Raises RuntimeError naming the run ids (and floors) that break it. Returns the numbers for meta:
+    (screens read from ancient_choice, screens from the relicsOffered fallback, runs past floor 0 with no screen at
+    floor 0). The last is reported, not enforced: runs that predate the Neow screen's save, or whose first node
+    is not an ancient, are a known kind of gap (see AGENTS.md run DB section)."""
+    bad = con.execute("""SELECT run_id, floor, count(*) FILTER (WHERE chosen) AS chosen, count(*) FILTER (WHERE relic = '') AS blank
+        FROM ancient_choices GROUP BY run_id, floor HAVING chosen <> 1 OR blank > 0 ORDER BY run_id, floor""").fetchall()
+    if bad:
+        shown = "; ".join(f"{rid} floor {fl}: {c} chosen, {b} unreadable" for rid, fl, c, b in bad[:50])
+        raise RuntimeError(f"run_db: ancient screen guard failed for {len(bad)} screen(s) in {len({b[0] for b in bad})} run(s) "
+                           f"(run ids: {', '.join(sorted({b[0] for b in bad})[:50])}): {shown}")
+    by = dict(con.execute("""SELECT source_field, count(*) FROM (SELECT DISTINCT run_id, floor, source_field FROM ancient_choices)
+        GROUP BY 1""").fetchall())
+    missing = con.execute("""SELECT count(*) FROM runs r WHERE coalesce(r.floors, 0) > 1 AND NOT EXISTS (
+        SELECT 1 FROM ancient_choices a WHERE a.run_id = r.run_id AND a.floor = 0)""").fetchone()[0]
+    return by.get("ancient_choice", 0), by.get("relic_choices", 0), missing
+
+
 def table_counts(con):
     """{table: rows} for every base table of the main schema."""
     names = [r[0] for r in con.execute(
@@ -1813,6 +1884,8 @@ def _build(args, holder):
     steps.mark("build_key")
     check_counts(con)
     steps.mark("file guard")
+    anc_new, anc_old, anc_missing = check_ancient_screens(con)
+    steps.mark("ancient guard")
     demand_arg, measured_arg = getattr(args, "demand", None), getattr(args, "measured", None)
     fp = stat_fp(demand_arg, measured_arg) + "|" + derivation_key()
     if not full_build and "rating" in {r[0] for r in con.execute("DESCRIBE runs").fetchall()} \
@@ -1954,6 +2027,8 @@ def _build(args, holder):
         "ORDER BY 1").fetchall()]
     for n in names:
         meta.append((f"rows:{n}", str(con.execute(f"SELECT count(*) FROM {n}").fetchone()[0])))
+    meta.append(("ancient_screens", f"from ancient_choice {anc_new}, from relic_choices fallback {anc_old}"))
+    meta.append(("ancient_missing_neow", f"{anc_missing} runs past floor 0 with no ancient screen at floor 0"))
     meta.append(("build_seconds", f"{time.time() - t0:.1f}"))
     steps.mark("meta")
     meta.append(("step_seconds", steps.report()))

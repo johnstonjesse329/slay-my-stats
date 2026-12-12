@@ -1536,6 +1536,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     rest_choices: dict[int, dict[str, int]] = {}
     floor_idx = 0
     events: list = []        # [event id, first option, grant tokens, choice history] per visit
+    ancient_screens: list = []   # what each ancient's screen showed: {floor, act, enc, offers: [[relic, chosen]]}
     for act_idx, act in enumerate(map_history):
         if not isinstance(act, list):
             continue
@@ -1597,6 +1598,12 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                     entry["granted"] = True
                 relics_offered.setdefault(rid, []).append(entry)
 
+            if ps.get("ancient_choice"):
+                # The screen as the game saved it, for the run database: relicsOffered also holds what
+                # the pick handed over (Large Capsule's relics, Touch of Orobas' starter upgrade).
+                # An entry with no readable relic is kept with id "" so the database can name the run.
+                ancient_screens.append({"floor": floor_idx, "act": act_num, "enc": enc, "offers": [
+                    [_ancient_relic_id(ac), bool(ac.get("was_chosen"))] for ac in ps["ancient_choice"]]})
             for ac in ps.get("ancient_choice", []):
                 rid = _ancient_relic_id(ac)
                 if rid and rid not in handled:
@@ -1698,6 +1705,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         "cardsOffered":  cards_offered,
         **({"eventCardsGained": event_cards_gained} if event_cards_gained else {}),
         "relicsOffered": relics_offered,
+        **({"ancientScreens": ancient_screens} if ancient_screens else {}),
         "restChoices":   rest_choices,
         **({"events": events} if events else {}),
         "finalDeck":     final_deck,
