@@ -822,6 +822,16 @@ class ArtDeploy(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(deploy, "SRC", self.ingest_root(tmp)):
             deploy.check_ingest_bundle()
 
+    def test_ingest_bundle_files_copied_through_the_shared_lists_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.ingest_root(tmp, copies=())
+            (root / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").write_text(
+                "INGEST_COPIED_REQUIRED = (RUN_PY, BUILDS_POLICY)\nINGEST_COPIED_OPTIONAL = (CARD_VERSIONS, X)\n\n"
+                "class _CopyIngestSources:\n    def try_bundle(self, output_dir):\n"
+                "        for src in INGEST_COPIED_REQUIRED:\n            shutil.copy(src, output_dir)\n")
+            with mock.patch.object(deploy, "SRC", root):
+                deploy.check_ingest_bundle()
+
     def test_ingest_bundle_missing_unparsable_or_uncopied_files_stop_the_deploy(self):
         for kwargs, text in (({"cards": False}, "card_versions.json is not in the commit"),
                              ({"policy": False}, "game_builds_policy.json is not in the commit"),
