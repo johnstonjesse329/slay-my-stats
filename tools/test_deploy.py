@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -115,6 +116,8 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(deploy._is_link(out / "card_final"))
         self.assertEqual((out / "event_images" / "a.webp").read_bytes(), b"event art")
         self.assertTrue(deploy._is_link(out / "event_images"))
+        self.assertTrue(list((out / "game_builds").glob("*.json")), "game_builds/ not borrowed")
+        self.assertTrue(deploy._is_link(out / "game_art"), "game_art/ not borrowed")
         self.assertEqual((out / "card_data.json").read_text(), "{}")
         self.assertEqual((out / "infra" / "cdk.context.json").read_text(), '{"secret": "x"}')
         self.assertFalse((out / "dist").exists(), "dist/ is an output, not an input")
@@ -126,6 +129,13 @@ class DeployTest(unittest.TestCase):
         self.assertTrue((self.root / "card_final" / "a.png").exists(), "deleted through the link")
         self.assertTrue((self.root / "event_images" / "a.webp").exists(), "deleted through the link")
         self.assertIn("lookup", (self.root / "infra" / "cdk.context.json").read_text())
+
+    def test_export_preflight_names_a_missing_ignored_input(self):
+        shutil.rmtree(self.root / "game_builds")
+        with self.assertRaises(deploy.DeployError) as e, contextlib.redirect_stdout(io.StringIO()):
+            deploy.export_commit(self.v1)
+        self.assertIn("game_builds", str(e.exception))
+        self.assertIn("IngestFunction", str(e.exception))
 
     def test_pre_push_deploys_the_pushed_commit_from_a_dirty_checkout(self):
         line = f"refs/heads/gamma {self.v1} refs/heads/gamma {deploy.ZERO_SHA}"
