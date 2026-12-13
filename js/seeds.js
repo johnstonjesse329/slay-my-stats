@@ -72,7 +72,7 @@ let seedOthers = null;    // [{slug, name, seed, char, won, ts, asc, build, mp, 
 function expandSeedLocs(locs) {
   const out = {};
   for (const [id, list] of Object.entries(locs || {})) {
-    out[id] = list.map(([floor, type, enc, picked]) => ({ floor, type, enc, picked: !!picked }));
+    out[id] = list.map(([floor, type, enc, picked, granted]) => ({ floor, type, enc, picked: !!picked, ...(granted ? { granted: true } : {}) }));
   }
   return out;
 }
@@ -87,7 +87,7 @@ function loadSeedOthers() {
       ((doc && doc.runs) || []).map(e => ({
         slug: p.slug, name: p.name, seed: e.s, char: e.c, won: !!e.w, ts: e.t, asc: e.a, build: e.b,
         mp: e.p, mode: e.m, mods: e.x,
-        cardsOffered: expandSeedLocs(e.o), relicsOffered: expandSeedLocs(e.r),
+        cardsOffered: expandSeedLocs(e.o), relicsOffered: ancientHandedOver(expandSeedLocs(e.r), e.c),
         eventCardsGained: expandSeedLocs(e.g),
       })))));
   }).then(lists => {

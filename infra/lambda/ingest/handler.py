@@ -1492,7 +1492,9 @@ LAST_ACT = 3
 DERIVATION_VERSION = 2  # 2: costs and junk come from the run's own game build (unknown builds leave them out)
 EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
-OFFERS_VERSION = 1
+# 2: Touch of Orobas' starter upgrade (Black Blood...) is a relic handed over, not an offered one
+# (run.ancient_handed_over), so its offer, pick and skip counts change.
+OFFERS_VERSION = 2
 PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
 # picks[char]["cardsSince"][id]: the same slots as picks[char]["cards"][id], counting only the runs of a build at
 # or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds left out, for
@@ -1571,9 +1573,12 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
     by_kind = picks.setdefault(r.get("char") or "UNKNOWN", {})
     for kind, field in PICK_KINDS:
         by_id = by_kind.setdefault(kind, {})
-        partial = _partial_ancient_offers(r.get(field) or {}) if kind == "relics" else ()
+        offered = r.get(field) or {}
+        if kind == "relics":   # a record parsed before v19 lists Touch of Orobas' upgrade as an offered relic
+            offered = run.ancient_handed_over(offered, r.get("char"))
+        partial = _partial_ancient_offers(offered) if kind == "relics" else ()
         versions, beta = since_rules() if kind == "cards" else ({}, ())
-        for item_id, locs in (r.get(field) or {}).items():
+        for item_id, locs in offered.items():
             since = by_kind.setdefault("cardsSince", {}) if (
                 item_id in versions and counts_since(r.get("build"), versions[item_id], beta)) else None
             for loc in locs:
@@ -1852,7 +1857,8 @@ def _update_stats(store, delta: dict) -> None:
 # only when the toggle is switched on, so searching everyone's seeds costs one
 # small file per player, not their whole history. It is a copy of what the
 # month files already hold: tools/rebuild_stats.py rewrites it from them.
-# A location is [floor, node type, encounter, picked 0/1]. Direct event card
+# A location is [floor, node type, encounter, picked 0/1], plus a 1 when the relic was handed over by a
+# pick (Capsule contents, Touch of Orobas' upgrade; run.ancient_handed_over). Direct event card
 # pickups use the same shape under "g", separate from the "o" offer data.
 
 def seeds_key(slug: str) -> str:
@@ -1860,7 +1866,8 @@ def seeds_key(slug: str) -> str:
 
 
 def _seed_locs(offered: dict | None) -> dict:
-    return {item_id: [[l.get("floor"), l.get("type"), l.get("enc"), int(bool(l.get("picked")))] for l in locs]
+    return {item_id: [[l.get("floor"), l.get("type"), l.get("enc"), int(bool(l.get("picked")))]
+                      + ([1] if l.get("granted") else []) for l in locs]
             for item_id, locs in (offered or {}).items()}
 
 
@@ -1869,7 +1876,7 @@ def seed_entry(r: dict) -> dict | None:
         return None
     e = {"s": r["seed"], "c": r.get("char"), "w": int(bool(r.get("won"))), "t": r["ts"],
          "a": r.get("asc"), "b": r.get("build"), "o": _seed_locs(r.get("cardsOffered")),
-         "r": _seed_locs(r.get("relicsOffered"))}
+         "r": _seed_locs(run.ancient_handed_over(r.get("relicsOffered") or {}, r.get("char")))}
     if r.get("eventCardsGained"):
         e["g"] = _seed_locs(r["eventCardsGained"])
     for short, field in (("p", "mp"), ("m", "mode"), ("x", "mods")):

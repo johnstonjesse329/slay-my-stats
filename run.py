@@ -770,13 +770,17 @@ def parse_run(path: Path) -> dict:
 # v18: a "?" node whose room is a shop (rooms[].room_type "shop", map_point_type "unknown")
 # is read as a shop: its type is "shop" and its buys count (cardsBought, relicsBought,
 # potionsBought, the cardsOffered tally) like any shop's.
-PARSER_VERSION = 18
+# v19: Touch of Orobas' starter upgrade (Black Blood...) is a relic the pick hands over, as a
+# Capsule's contents are: "granted" when Touch is picked, no row at all when it is not. Before,
+# it was tallied as an offered relic of its own, picked or skipped with Touch. `ancientScreens`
+# (an ancient's own offer list) is kept on each run for the run database.
+PARSER_VERSION = 19
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
     "IRONCLAD": "RELIC.BLACK_BLOOD", "SILENT": "RELIC.RING_OF_THE_DRAKE",
     "DEFECT": "RELIC.INFUSED_CORE", "REGENT": "RELIC.DIVINE_DESTINY",
-    "NECROBINDER": "RELIC.PHYLACTERY_UNBOUND",
+    "NECROBINDER": "RELIC.PHYLACTERY_UNBOUND", "FOOL": "RELIC.STORYTELLER",
 }
 
 # Events whose options hand out a fixed relic, read from each event's code
@@ -906,6 +910,37 @@ def _ancient_relic_id(choice: dict) -> str:
     if not key:
         return ""
     return key if key.startswith("RELIC.") else f"RELIC.{key}"
+
+
+def ancient_handed_over(relics_offered: dict, char: str | None) -> dict:
+    """relicsOffered with Touch of Orobas' starter upgrade read as handed over, not offered.
+
+    The one place this rule lives (the ingest Lambda's tallies, the run database and the seed files
+    call it; js/data.js ancientHandedOver() is its twin for the page and must say the same). A pick
+    at an ancient can hand relics over: Capsule contents and, with Touch of Orobas, the character's
+    upgraded starter relic (TOUCH_UPGRADES). The parser marks a handed-over row "granted" (v19 does
+    so for Touch's upgrade as well). Runs parsed before v19 tallied the upgrade as an offered relic
+    of its own, picked when Touch was and skipped when it was not: here, at a node where Touch was
+    picked the upgrade row becomes granted, and where it was not the row goes. A record already
+    in the v19 shape comes back unchanged. Returns a new dict; the argument is not touched."""
+    upgrade = TOUCH_UPGRADES.get(char or "")
+    rows = (relics_offered or {}).get(upgrade) if upgrade else None
+    if not rows or not any(l.get("type") == "ancient" and not l.get("granted") for l in rows):
+        return relics_offered or {}
+    touch = {(l.get("floor"), l.get("enc")) for l in relics_offered.get("RELIC.TOUCH_OF_OROBAS", [])
+             if l.get("type") == "ancient" and l.get("picked")}
+    fixed = []
+    for l in rows:
+        if l.get("type") != "ancient" or l.get("granted"):
+            fixed.append(l)
+        elif (l.get("floor"), l.get("enc")) in touch:
+            fixed.append({**l, "picked": True, "granted": True})
+    out = {**relics_offered}
+    if fixed:
+        out[upgrade] = fixed
+    else:
+        del out[upgrade]
+    return out
 
 
 def _card_props(card: dict) -> dict:
@@ -1539,6 +1574,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     rest_choices: dict[int, dict[str, int]] = {}
     floor_idx = 0
     events: list = []        # [event id, first option, grant tokens, choice history] per visit
+    ancient_screens: list = []   # what each ancient's screen showed: {floor, act, enc, offers: [[relic, chosen]]}
     for act_idx, act in enumerate(map_history):
         if not isinstance(act, list):
             continue
@@ -1600,16 +1636,17 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                     entry["granted"] = True
                 relics_offered.setdefault(rid, []).append(entry)
 
+            if ps.get("ancient_choice"):
+                # The screen as the game saved it, for the run database: relicsOffered also holds what
+                # the pick handed over (Large Capsule's relics, Touch of Orobas' starter upgrade).
+                # An entry with no readable relic is kept with id "" so the database can name the run.
+                ancient_screens.append({"floor": floor_idx, "act": act_num, "enc": enc, "offers": [
+                    [_ancient_relic_id(ac), bool(ac.get("was_chosen"))] for ac in ps["ancient_choice"]]})
             for ac in ps.get("ancient_choice", []):
                 rid = _ancient_relic_id(ac)
                 if rid and rid not in handled:
                     handled.add(rid)
                     tally(rid, bool(ac.get("was_chosen")))
-                    if rid == "RELIC.TOUCH_OF_OROBAS" and char in TOUCH_UPGRADES:
-                        # the pick upgrades the starter relic: the same decision
-                        up = TOUCH_UPGRADES[char]
-                        handled.add(up)
-                        tally(up, bool(ac.get("was_chosen")))
             event_id = enc if rtype == "event" else ""
             opts = EVENT_RELIC_OPTIONS.get(event_id)
             if opts:
@@ -1701,6 +1738,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         "cardsOffered":  cards_offered,
         **({"eventCardsGained": event_cards_gained} if event_cards_gained else {}),
         "relicsOffered": relics_offered,
+        **({"ancientScreens": ancient_screens} if ancient_screens else {}),
         "restChoices":   rest_choices,
         **({"events": events} if events else {}),
         "finalDeck":     final_deck,
