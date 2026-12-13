@@ -8,6 +8,7 @@ when there are any, and is skipped otherwise.
 import gzip
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -589,6 +590,17 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual([o["id"] for o in entry["options"]], full)
         self.assertTrue(entry["asked"])
 
+    def test_help_merged_shop_visit_keeps_every_entrys_values(self):
+        def vals(n, bars):
+            return {"model": 7, "need": 0, "take": [0.1] * n, "bars": [bars] * n}
+        entry, = self.helped([
+            {"kind": "shop", "floor": 8, "options": ["CARD.A", "CARD.B", "CARD.C"], "values": vals(3, 2), "party": 1},
+            {"kind": "shop", "floor": 8, "options": ["CARD.B", "CARD.C"], "values": vals(2, 1), "pick1": False},
+            {"kind": "shop", "floor": 8, "options": ["CARD.C"], "values": vals(1, 0), "error": "x"}])
+        self.assertEqual(entry["values"], vals(3, 2))
+        self.assertEqual([r["values"] for r in entry["repeats"]], [vals(2, 1), vals(1, 0)])
+        self.assertEqual((entry["repeats"][0]["pick1"], entry["repeats"][1]["error"]), (False, "x"))
+
     def test_help_single_shop_entry_is_unchanged(self):
         entry, = self.helped([{"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.B"], "taken": ["CARD.A"]}])
         self.assertEqual((entry["taken"], entry["modTaken"], entry["asked"]), (["CARD.A"], ["CARD.A"], True))
@@ -672,7 +684,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(entry["call"], dict(call, margin=0.15))
         entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"],
                                "call": dict(call, margin="x")}])
-        self.assertEqual(entry["call"], call)
+        self.assertEqual(entry["call"], dict(call, margin="x"))  # kept as sent, never read
 
     def test_help_call_without_taken_has_no_followed_call(self):
         call = {"model": 5, "pick": 0, "bars": 1, "conf": 0.4, "take": [0.4], "skip": 0.2}
@@ -746,7 +758,8 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
             {"kind": "grid", "floor": 3, "options": ["CARD.A"], "taken": ["CARD.A"]},
             {"kind": "map", "floor": 3, "act": 0, "options": [[5, 2]], "taken": [5, 2]},
             {"kind": "relic", "floor": 3, "options": ["RELIC.X"]}])
-        self.assertEqual([e["kind"] for e in got], ["card", "shop", "grid", "map"])
+        self.assertEqual([e["kind"] for e in got], ["card", "shop", "grid", "map", "relic"])  # any kind is kept whole
+        self.assertEqual(got[4], {"kind": "relic", "floor": 3, "options": ["RELIC.X"]})
         self.assertEqual(got[2]["taken"], ["CARD.A"])            # a grid: only the mod can say
         self.assertEqual(got[2]["takenFrom"], "mod")
         self.assertEqual(got[1]["modTaken"], [])
@@ -845,7 +858,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertIs(no["asked"], False)
         self.assertIs(shop["asked"], False)
         self.assertIs(grid["asked"], True)  # only a real false means not asked
-        self.assertNotIn("asked", mapped)
+        self.assertIs(mapped["asked"], False)  # a map entry gets no default, but a field the mod sent is kept
 
     def test_help_asked_differs_and_error_are_kept_trimmed(self):
         entry, = self.helped([{"kind": "card", "floor": 1, "asked": False, "options": ["CARD.A"],
@@ -2616,6 +2629,140 @@ class RealHistoryTests(unittest.TestCase):
         self.assertGreater(scanned, 0, "local copies exist but none carry help data")
         self.maxDiff = None
         self.assertEqual(bad, [])
+
+HELP_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "help_log"
+
+
+def help_fixture_runs():
+    """[(file name, raw gzip bytes, the run as the mod sent it)] of the real raw uploads copied from
+    local_data/advice_review/today_20261212/raw (one solo run each, help log included)."""
+    out = []
+    for f in sorted(HELP_FIXTURES.glob("*.mod.ndjson.gz")):
+        data = f.read_bytes()
+        out.append((f.name, data, json.loads(gzip.decompress(data).decode().splitlines()[0])))
+    return out
+
+
+def help_helplog_cs():
+    """Text of the mod's HelpLog.cs from a sibling checkout (or SMS_HELPLOG_CS), or None when there is none."""
+    root = Path(__file__).resolve().parents[3]
+    for c in [os.environ.get("SMS_HELPLOG_CS")] + [root / d / "SlayMyStatsCode" / "HelpLog.cs"
+                                                  for d in ("smst-mod-wt-gamma", "slay-my-stats-mod")]:
+        if c and Path(c).is_file():
+            return Path(c).read_text(encoding="utf-8")
+    return None
+
+
+class HelpLogKeepsEverythingTests(Uploads, unittest.TestCase):
+    """The mod's help log must reach the user file whole: every entry kind and every field, as sent. The first
+    version dropped the "ancient" entries, the grid and shop "values" and each call's path / barred / rule /
+    trigger without a word. These run the real raw uploads through ingest, and fail when the mod writes a field the
+    parser does not know."""
+
+    def expected(self, raw_run):
+        return run._merge_shop_repeats(raw_run["slay_my_stats_mod"]["help"])[:run.MAX_HELP]
+
+    def check_entry(self, label, e, s):
+        self.assertEqual(s["kind"], e["kind"], label)
+        for k, v in e.items():
+            where = f"{label} {e['kind']} floor {e['floor']} field {k}"
+            if k == "options" and e["kind"] in ("card", "shop", "grid"):
+                self.assertEqual([o if isinstance(o, str) else o["id"] for o in v],
+                                 [o["id"] for o in s[k]], where)
+                for ro, so in zip(v, s[k]):
+                    if isinstance(ro, dict):
+                        self.assertEqual({a: b for a, b in ro.items()}, so, where)
+            elif k == "taken" and e["kind"] != "ancient":
+                self.assertEqual(s.get("modTaken"), v, where)  # the mod's own answer, beside the run file's reading
+            elif k in ("rules", "build", "commit"):
+                self.assertEqual(s[k], run._HELP_RULES_UNSAFE.sub(".", v)[:run.MAX_HELP_RULES], where)
+            elif k == "call":
+                self.assertIn("call", s, where)
+                for ck, cv in v.items():
+                    self.assertIn(ck, s["call"], f"{where}.{ck}")
+                    self.assertEqual(s["call"][ck], cv, f"{where}.{ck}")
+            else:
+                self.assertIn(k, s, where)
+                self.assertEqual(s[k], v, where)
+
+    def test_real_raw_uploads_land_whole_in_the_user_file(self):
+        fixtures = help_fixture_runs()
+        self.assertTrue(fixtures, "the copied raw uploads are missing")
+        # the repo is public: a fixture holds the run and the help log only, never telemetry, fight attempts or a seed
+        for name, _, raw_run in fixtures:
+            self.assertEqual(sorted(set(raw_run) & {"telemetry", "seed"}), [], name)
+            self.assertEqual(sorted(set(raw_run["slay_my_stats_mod"]) - {"version", "mods", "maps", "help"}), [], name)
+            blob = json.dumps(raw_run)
+            for word in ("attempt", "restart", "turns", "fights"):
+                self.assertNotIn(f'"{word}":', blob, f"{name} holds {word} data")
+        kinds, fields = set(), set()
+        for name, data, raw_run in fixtures:
+            self.store = MemStore()
+            res = self.ingest(data)
+            self.assertEqual(res["rejected"], 0, (name, res))
+            stored, = self.store.runs()
+            want = self.expected(raw_run)
+            self.assertEqual([e["kind"] for e in stored["help"]], [e["kind"] for e in want], name)
+            for e, s in zip(want, stored["help"]):
+                self.check_entry(name, e, s)
+                kinds.add(e["kind"])
+                fields |= set(e) | set(e.get("call") or {}) | set(e.get("values") or {})
+        # the fixtures must really hold what this guards, or the test proves nothing
+        self.assertEqual(kinds, {"card", "shop", "grid", "map", "ancient"})
+        for f in ("values", "need", "path", "barred", "trigger", "model_pick", "model_bars", "weights", "encounter",
+                  "party", "pick1", "hp", "band", "eliteChecks"):
+            self.assertIn(f, fields, f"no fixture entry has {f!r}")
+
+    def test_a_field_the_mod_adds_later_is_kept_as_sent(self):
+        entry = {"kind": "ancient", "floor": 0, "encounter": "NEOW", "options": ["RELIC.A", "RELIC.B"], "asked": False,
+                 "bars": 0, "weight": 0, "weights": [], "belowCut": False, "futureField": {"x": [0, False, None, []]}}
+        card = {"kind": "card", "floor": 3, "options": ["CARD.A"], "futureFlag": False, "futureCount": 0,
+                "call": {"model": 1, "pick": 0, "bars": 1, "conf": 0.5, "take": [0.5], "skip": 0.1, "futureCall": []}}
+        shop = {"kind": "shop", "floor": 4, "options": ["CARD.A"], "values": {"model": 1, "need": 0, "take": [0.1],
+                "bars": [0], "futureValue": 0}}
+        got = run.parse_run_data(minimal_run(1700000009, slay_my_stats_mod={"help": [entry, card, shop]}),
+                                 steam_id=STEAM_ID)["help"]
+        self.assertEqual(got[0], entry)
+        self.assertIs(got[1]["futureFlag"], False)
+        self.assertEqual((got[1]["futureCount"], got[1]["call"]["futureCall"]), (0, []))
+        self.assertEqual(got[2]["values"], shop["values"])
+
+    def test_an_unreadable_call_is_kept_apart_not_dropped(self):
+        bad = {"model": 1, "pick": 9, "bars": 2, "conf": 0.5, "take": [0.5], "skip": 0.1, "path": "model"}
+        got, = run.parse_run_data(minimal_run(1700000009, slay_my_stats_mod={"help": [
+            {"kind": "card", "floor": 3, "options": ["CARD.A"], "call": bad}]}), steam_id=STEAM_ID)["help"]
+        self.assertNotIn("call", got)
+        self.assertEqual(got["callRaw"], bad)
+
+    def test_the_parsers_field_list_is_the_committed_snapshot(self):
+        """Always runs (the deploy's export has no mod repo): run.HELP_LOG_FIELDS is tools/helplog_fields.json."""
+        snap = json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"]
+        self.assertEqual(snap, sorted(snap))
+        self.assertEqual(sorted(run.HELP_LOG_FIELDS), snap,
+                         "run.HELP_LOG_FIELDS and tools/helplog_fields.json differ: change both together, after HelpLog.cs")
+
+    def test_every_snapshot_field_is_kept_as_sent(self):
+        """Every field name in the snapshot, set on an entry of a kind the parser does not read, comes back (the copy-whole path)."""
+        snap = json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"]
+        for kind in ("ancient", "future_kind"):
+            entry = {"kind": kind, "floor": 3, "options": ["CARD.A"], **{f: 0 for f in snap if f not in ("kind", "floor", "options")}}
+            got, = run.parse_run_data(minimal_run(1700000009, slay_my_stats_mod={"help": [entry]}), steam_id=STEAM_ID)["help"]
+            self.assertEqual([f for f in snap if f not in got and f not in ("rules", "build", "commit")], [], kind)
+
+    def test_snapshot_matches_helplog_cs(self):
+        """Only where the mod repo is next to this one (or SMS_HELPLOG_CS): the snapshot is what HelpLog.cs writes."""
+        text = help_helplog_cs()
+        if text is None:
+            self.skipTest("no HelpLog.cs checkout next to this repo (set SMS_HELPLOG_CS)")
+        snap = set(json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"])
+        written = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]\s*=', text))
+        self.assertTrue({"kind", "floor", "call", "values", "weights", "eliteChecks"} <= written, written)
+        self.assertEqual(sorted(written - snap), [],
+                         "HelpLog.cs writes a field the snapshot lacks: make sure run._help_used keeps it, add it to "
+                         "tools/helplog_fields.json and run.HELP_LOG_FIELDS, and give tools/run_db.py a column (ADVICE_*_FIELDS)")
+        mentioned = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]', text))
+        self.assertEqual(sorted(snap - mentioned), [], "in the snapshot but HelpLog.cs no longer writes it")
+
 
 class TelemetryTests(Uploads, unittest.TestCase):
     """The mod's per-turn log: stored on its own, kept out of the profile, and

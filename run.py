@@ -34,6 +34,7 @@ No external Python libraries are needed — only the standard library.
 
 import json        # for reading .run files (they are JSON) and for embedding data in HTML
 import logging
+import math
 import platform    # for detecting Windows / Mac / Linux so we know where to look for saves
 import re          # for cleaning up the text a mod reports about itself
 import sys         # for reading command-line arguments and exiting with an error code
@@ -774,7 +775,10 @@ def parse_run(path: Path) -> dict:
 # Capsule's contents are: "granted" when Touch is picked, no row at all when it is not. Before,
 # it was tallied as an offered relic of its own, picked or skipped with Touch. `ancientScreens`
 # (an ancient's own offer list) is kept on each run for the run database.
-PARSER_VERSION = 19
+# v20: the mod's help log is kept whole (run.help): every entry kind (ancient screens too), the grid and
+# shop "values", each call's path/model_pick/model_bars/barred/rule/trigger, a map's hp/band/eliteChecks and
+# every other field the mod writes (HelpLog.cs); see _help_used. Stored runs are re-read from the raw uploads.
+PARSER_VERSION = 20
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1157,6 +1161,71 @@ def _help_card_options(raw):
     return options
 
 
+_HELP_JSON_DEPTH = 5
+_HELP_JSON_LIST = 64
+_HELP_JSON_KEYS = 32
+
+
+def _help_json(value, depth=0):
+    """(True, copy) of a help value kept as the mod wrote it: bool, int, finite float, null, a string (cut to
+    MAX_HELP_TEXT), a list or an object with plain keys, nested to a few levels. (False, None) for anything else.
+    False, 0 and empty lists are kept; nothing is added or defaulted."""
+    if value is None or isinstance(value, (bool, int)):
+        return True, value
+    if isinstance(value, float):
+        return (True, value) if math.isfinite(value) else (False, None)
+    if isinstance(value, str):
+        return True, value[:MAX_HELP_TEXT]
+    if depth >= _HELP_JSON_DEPTH:
+        return False, None
+    if isinstance(value, list):
+        out = []
+        for v in value[:_HELP_JSON_LIST]:
+            ok, kept = _help_json(v, depth + 1)
+            if ok:
+                out.append(kept)
+        return True, out
+    if isinstance(value, dict):
+        out = {}
+        for k, v in list(value.items())[:_HELP_JSON_KEYS]:
+            if isinstance(k, str) and _HELP_KEY.fullmatch(k):
+                ok, kept = _help_json(v, depth + 1)
+                if ok:
+                    out[k] = kept
+        return True, out
+    return False, None
+
+
+def _help_extras(e, entry, handled):
+    """Copy every field of the raw help entry `e` that the reading above does not handle itself into `entry`,
+    as sent. This is what keeps a field the mod adds later (tests/test_ingest.py checks HelpLog.cs against it).
+    A key the entry already has (the reading's own, like "taken") is never overwritten."""
+    for k, v in e.items():
+        if k in handled or k in entry or not (isinstance(k, str) and _HELP_KEY.fullmatch(k)):
+            continue
+        ok, kept = _help_json(v)
+        if ok:
+            entry[k] = kept
+
+
+# Every field name HelpLog.cs (the mod, SlayMyStatsCode/HelpLog.cs) writes into a help entry, its call, its values,
+# an option and askedDiffers. _help_used copies any field it does not know, so a new one is kept anyway; tests (infra/
+# tests/test_ingest.py, tools/test_run_db.py) fail when the mod writes a name that is not listed here, so that the run
+# database gets a column for it. Add the name here and to the ADVICE_*_FIELDS sets in tools/run_db.py.
+HELP_LOG_FIELDS = frozenset({
+    "kind", "floor", "options", "rules", "build", "commit", "party", "asked", "pick1", "error", "skip", "call", "values",
+    "taken", "askedDiffers", "act", "elites", "safe", "shop", "warned", "hp", "maxHp", "band", "eliteChecks",
+    "encounter", "suggestion", "weight", "bars", "source", "reason", "belowCut", "missing", "weights",
+    "model", "pick", "conf", "take", "margin", "path", "model_pick", "model_bars", "barred", "rule", "trigger", "need",
+    "id", "upgrade", "mark", "marks"})
+
+# Fields _help_used reads itself, by kind; any other field of an entry is copied by _help_extras.
+_HELP_HANDLED_MAP = {"kind", "floor", "options", "taken", "rules", "build", "commit", "act", "elites", "safe", "shop",
+                     "warned"}
+_HELP_HANDLED = {"kind", "floor", "options", "asked", "askedDiffers", "error", "skip", "call", "taken", "rules",
+                 "build", "commit"}
+
+
 def _help_call(raw, n_options):
     """The model's recorded suggestion, as sent, when every part of it is well formed; else None."""
     if not isinstance(raw, dict):
@@ -1171,6 +1240,8 @@ def _help_call(raw, n_options):
     call = {k: raw[k] for k in ("model", "pick", "bars", "conf", "take", "skip")}
     if num(raw.get("margin")):  # the mod records it when the Skip margin applied (HelpLog.cs)
         call["margin"] = raw["margin"]
+    # path, model_pick, model_bars, barred, rule, trigger and whatever the mod adds: kept as sent
+    _help_extras(raw, call, ())
     return call
 
 
@@ -1205,6 +1276,7 @@ def _merge_shop_repeats(entries):
     the previous one's, into one: options, marks and call from the first; "taken"
     = the ids that left the stock between snapshots, in order, plus any id in an
     entry's own "taken" (no repeats); "asked" false only if every entry says false.
+    The later entries are kept whole, as sent, in "repeats" (their "values" differ from the first's: fewer options).
     Other kinds and anything not matching are passed on untouched.
     """
     out, i = [], 0
@@ -1230,7 +1302,7 @@ def _merge_shop_repeats(entries):
         for g in group:
             if isinstance(g.get("taken"), list):
                 taken += [t for t in g["taken"] if isinstance(t, str)]
-        merged = dict(e, taken=list(dict.fromkeys(taken)))
+        merged = dict(e, taken=list(dict.fromkeys(taken)), repeats=group[1:])  # the later entries whole: their values etc.
         if any(g.get("asked") is not False for g in group):
             merged["asked"] = True
         out.append(merged)
@@ -1251,9 +1323,9 @@ def help_violations(help_used):
             bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: followed={e['followed']} but nothing taken")
         if e.get("takenFrom") == "run" and e.get("modTaken") and not e.get("taken"):
             bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: the mod saw {e['modTaken']} taken, the run file shows nothing")
-        if n:
+        if n and e["kind"] in ("card", "shop", "grid"):
             p = help_used[n - 1]
-            if (p["kind"], p["floor"]) == (e["kind"], e["floor"]) and e["kind"] != "map":
+            if (p["kind"], p["floor"]) == (e["kind"], e["floor"]):
                 ids = {o["id"] for o in e["options"]}
                 if ids <= {o["id"] for o in p["options"]}:
                     bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: repeat of the previous entry's options")
@@ -1301,6 +1373,15 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     fingerprint of the mod's advice code and its optional "commit" (string) the git
     commit the mod was built from, both kept the same way. None is shown on the site.
 
+    Every field of an entry the above does not read is kept as the mod sent it (_help_extras: party, pick1,
+    the grid and shop "values" {model, need, take, bars}, a map's hp / maxHp / band / eliteChecks, an "ancient"
+    entry's encounter / suggestion / weight / weights / bars / source / belowCut / reason / missing / taken ...),
+    and so is every field of a "call" (path, model_pick, model_bars, barred, rule, trigger ...); a call that
+    fails the checks is kept apart as "callRaw". Any entry kind is kept: "ancient" (the Neow / Ancient relic
+    screen) is copied whole with no reading added. Absent stays absent; false, 0 and empty lists stay. Which fields
+    the mod writes is checked against HelpLog.cs by a test (infra/tests/test_ingest.py). The site's own page
+    (js/run-help.js) shows card, shop, grid and map entries only; the rest is for the owner's study (run database).
+
     Anything that isn't this shape is dropped; this never raises. Each entry
     comes back with the marks and picks as sent (so "followed" can be recounted
     with another rule) plus the reading of it:
@@ -1346,7 +1427,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     paths = {m["act"]: m["path"] for m in (maps or []) if isinstance(m, dict) and m.get("path")}
     out = []
     for e in _merge_shop_repeats(entries)[:MAX_HELP]:
-        if not isinstance(e, dict) or e.get("kind") not in ("card", "shop", "grid", "map"):
+        if not isinstance(e, dict) or not (isinstance(e.get("kind"), str) and _HELP_KEY.fullmatch(e["kind"])):
             continue
         floor = e.get("floor")
         if not _help_int(floor, 0, 200):
@@ -1381,7 +1462,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                 at = _help_coord(w[:2]) if isinstance(w, list) and len(w) == 3 else None
                 if at and w[2] in _HELP_MARKS:
                     warned.append([at[0], at[1], w[2]])
-            if warned:
+            if warned or isinstance(e.get("warned"), list):  # [] stays [] (the mod always writes it)
                 entry["warned"] = warned
             mod_taken = _help_coord(e.get("taken"))
             if mod_taken in options:
@@ -1402,6 +1483,12 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
             if taken and path:
                 entry["tookRed"] = any(w[2] == "red" and [w[0], w[1]] in path for w in warned)
                 entry["tookMarks"] += ["red"] if entry["tookRed"] else []
+            _help_extras(e, entry, _HELP_HANDLED_MAP)  # hp, maxHp, band, eliteChecks, ...
+            out.append(entry)
+            continue
+        if kind not in ("card", "shop", "grid"):
+            # any other kind ("ancient" is the Neow / Ancient relic screen): kept whole, nothing read into it
+            _help_extras(e, entry, {"kind", "floor", "rules", "build", "commit"})
             out.append(entry)
             continue
         options = _help_card_options(raw)
@@ -1411,10 +1498,11 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         entry["asked"] = e.get("asked") is not False  # missing (older mods) means the player clicked ?
         differs = e.get("askedDiffers")
         if isinstance(differs, dict):
-            entry["askedDiffers"] = {k: (v if isinstance(v, (bool, int, float)) else str(v)[:MAX_HELP_TEXT])
+            # "marks" is a list (a mark or null per option); the others are scalars
+            entry["askedDiffers"] = {k: (v if isinstance(v, (bool, int, float)) else _help_json(v)[1])
                                      for k, v in list(differs.items())[:MAX_HELP_OPTIONS]
                                      if isinstance(k, str) and _HELP_KEY.fullmatch(k)
-                                     and isinstance(v, (bool, int, float, str))}
+                                     and (isinstance(v, (bool, int, float, str)) or isinstance(v, list))}
         if isinstance(e.get("error"), str) and e["error"]:
             entry["error"] = e["error"][:MAX_HELP_TEXT]
         skip =kind == "card" and e.get("skip") is True
@@ -1424,6 +1512,10 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         call = _help_call(e.get("call"), len(options)) if kind == "card" and len(options) == len(raw[:MAX_HELP_OPTIONS]) else None
         if call:
             entry["call"] = call
+        elif "call" in e:  # a call that fails the checks (or on a shop/grid): kept as sent, apart, never read
+            ok, kept = _help_json(e["call"])
+            if ok:
+                entry["callRaw"] = kept
         mod_taken = None
         if isinstance(e.get("taken"), list):
             mod_taken = [t for t in e["taken"][:MAX_HELP_OPTIONS] if isinstance(t, str) and (t in ids or t == HELP_SKIP)]
@@ -1445,6 +1537,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                 entry["followed"] = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
             if call:
                 entry["followedCall"] = taken == [HELP_SKIP] if call["pick"] < 0 else ids[call["pick"]] in taken
+        _help_extras(e, entry, _HELP_HANDLED)  # party, pick1, values, ...
         out.append(entry)
     return out
 

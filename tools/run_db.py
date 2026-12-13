@@ -196,7 +196,22 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    followedCall: took the call's pick), taken_from ('run' or 'mod'), took_marks
                    (JSON), took_red, followed_marks (the ingest's "followed": took a marked
                    recommendation), mod_taken (JSON), and for map rows map_tip_elites / map_tip_safe /
-                   map_tip_shop / map_warned / map_taken (JSON).
+                   map_tip_shop / map_warned / map_taken (JSON). Every other field of the help log (the
+                   mod's HelpLog.cs) has a column too, NULL where the entry lacks it: asked (false = made
+                   at screen open, never clicked; NULL = an older mod), asked_differs / error (JSON / text),
+                   party, pick1, build, commit_sha, the call's call_path ('model', 'owner-rule',
+                   'barred-fallback'), model_pick / model_bars (the model's own call before barring),
+                   barred (JSON [[option index, reason code]]), call_rule ('size-skip', 'late-bar',
+                   'owner-rule'), call_trigger, call_raw (a call the ingest could not read, as sent), a shop's
+                   or grid's values_model / values_need / values_take / values_bars (the model's chance and
+                   0-2 bars per option), repeats (JSON: the later entries of a shop visit the ingest merged into this one, whole), a map's hp / max_hp / band / elite_checks, and extra: a JSON object
+                   of any field with no column (empty or NULL when none), so a field the mod adds is never lost.
+  advice_ancient   one row per Neow / Ancient relic screen the mod logged (the help list's kind "ancient"):
+                   run_id, event_order (same numbering as advice_asked), floor, act, encounter, options
+                   (JSON ids), suggestion (relic id, NULL when none), reason ('unknown'), missing (JSON),
+                   weight (the top option's weight), weights (JSON per option), bars, source, below_cut, asked,
+                   taken (the relic the game confirmed; NULL = unknown, never "none": older mods never
+                   logged it), rules, build, commit_sha, mod_version, extra (as in advice_asked).
   shop_price_rules the game's base shop prices, one row per kind / rarity (card, colorless card, potion,
                    relic, removal): base_price, roll_low / roll_high (the random multiplier), note. From the
                    decompile (Entities/Merchant, RelicModel.MerchantCost); colorless cards are the rounded
@@ -374,7 +389,15 @@ SCHEMA = {
         margin DOUBLE, model_built BIGINT, rules VARCHAR, mod_version VARCHAR, taken VARCHAR, resolution VARCHAR,
         followed BOOLEAN, taken_from VARCHAR, took_marks VARCHAR, took_red BOOLEAN,
         followed_marks BOOLEAN, mod_taken VARCHAR, map_tip_elites VARCHAR, map_tip_safe VARCHAR, map_tip_shop VARCHAR, map_warned VARCHAR,
-        map_taken VARCHAR""",
+        map_taken VARCHAR, asked BOOLEAN, asked_differs VARCHAR, error VARCHAR, party INTEGER, pick1 BOOLEAN,
+        build VARCHAR, commit_sha VARCHAR, call_path VARCHAR, model_pick INTEGER, model_bars INTEGER, barred VARCHAR,
+        call_rule VARCHAR, call_trigger VARCHAR, call_raw VARCHAR, values_model BIGINT, values_need INTEGER,
+        values_take VARCHAR, values_bars VARCHAR, hp INTEGER, max_hp INTEGER, band VARCHAR, elite_checks VARCHAR,
+        repeats VARCHAR, extra VARCHAR""",
+    "advice_ancient": """run_id VARCHAR, event_order INTEGER, floor INTEGER, act INTEGER, encounter VARCHAR, options VARCHAR,
+        suggestion VARCHAR, reason VARCHAR, missing VARCHAR, weight DOUBLE, weights VARCHAR, bars INTEGER, source VARCHAR,
+        below_cut BOOLEAN, asked BOOLEAN, taken VARCHAR, rules VARCHAR, build VARCHAR, commit_sha VARCHAR,
+        mod_version VARCHAR, extra VARCHAR""",
     "measured_removed": "run_id VARCHAR, floor INTEGER, removed DOUBLE",
 }
 CARDS_SCHEMA = """card VARCHAR PRIMARY KEY, name VARCHAR, pool VARCHAR, type VARCHAR, rarity VARCHAR,
@@ -508,8 +531,38 @@ def _opt_id(o):
     return o.get("id") if isinstance(o, dict) else o
 
 
-def advice_rows(run_id, r, tl, all_mods):
-    """advice_asked rows: one per entry of the record's "help" list (the mod's question-mark clicks)."""
+# Every top-level field of a help entry that has a column in advice_asked / advice_ancient, and of a call / values
+# object (the same names, so a new field fails the check in advice_extra() loudly, not silently). What the ingest
+# derives from the run file ("takenFrom", "tookMarks", ...) is listed here too: it is the reading, not the log.
+ADVICE_ENTRY_FIELDS = {"kind", "floor", "act", "options", "skip", "call", "callRaw", "taken", "rules", "build", "commit",
+                       "asked", "askedDiffers", "error", "party", "pick1", "values", "elites", "safe", "shop", "warned",
+                       "hp", "maxHp", "band", "eliteChecks", "followed", "followedCall", "takenFrom", "tookMarks",
+                       "tookRed", "modTaken", "repeats"}
+ADVICE_ANCIENT_FIELDS = {"kind", "floor", "encounter", "options", "suggestion", "reason", "missing", "weight", "weights",
+                         "bars", "source", "belowCut", "asked", "taken", "rules", "build", "commit"}
+ADVICE_CALL_FIELDS = {"model", "pick", "bars", "conf", "take", "skip", "margin", "path", "model_pick", "model_bars",
+                      "barred", "rule", "trigger"}
+ADVICE_VALUES_FIELDS = {"model", "need", "take", "bars"}
+
+
+def advice_extra(entry, known, call=None, values=None):
+    """JSON of every field of a help entry (and its call / values objects) that has no column, or None when all do.
+    Keeps the row complete: a field the mod starts writing lands here until it gets a column."""
+    left = {k: v for k, v in entry.items() if k not in known}
+    if isinstance(call, dict):
+        left.update({f"call.{k}": v for k, v in call.items() if k not in ADVICE_CALL_FIELDS})
+    if isinstance(values, dict):
+        left.update({f"values.{k}": v for k, v in values.items() if k not in ADVICE_VALUES_FIELDS})
+    return _j(left) if left else None
+
+
+def _b(v):
+    return v if isinstance(v, bool) else None
+
+
+def ancient_advice_rows(run_id, r, tl, all_mods):
+    """advice_ancient rows: one per "ancient" entry of the record's "help" list; event_order is the entry's place
+    in the whole list, as in advice_asked."""
     acts = {}
     for t in tl:
         acts.setdefault(t.get("floor"), t.get("act"))
@@ -517,11 +570,38 @@ def advice_rows(run_id, r, tl, all_mods):
                 if isinstance(m, dict) and m.get("id") == OWN_MOD and m.get("version") is not None), None)
     rows = []
     for i, e in enumerate(r.get("help") or []):
-        if not isinstance(e, dict):
+        if not isinstance(e, dict) or e.get("kind") != "ancient":
+            continue
+        floor = _int(e.get("floor"))
+        taken = e.get("taken")
+        rows.append((
+            run_id, i, floor, acts.get(floor), e.get("encounter") if isinstance(e.get("encounter"), str) else None,
+            _j(e.get("options")), e.get("suggestion") if isinstance(e.get("suggestion"), str) else None,
+            e.get("reason") if isinstance(e.get("reason"), str) else None, _j(e.get("missing")),
+            e.get("weight") if isinstance(e.get("weight"), (int, float)) and not isinstance(e.get("weight"), bool) else None,
+            _j(e.get("weights")), _int(e.get("bars")), e.get("source") if isinstance(e.get("source"), str) else None,
+            _b(e.get("belowCut")), _b(e.get("asked")), taken if isinstance(taken, str) else None,
+            e.get("rules"), e.get("build"), e.get("commit"), str(ver) if ver is not None else None,
+            advice_extra(e, ADVICE_ANCIENT_FIELDS)))
+    return rows
+
+
+def advice_rows(run_id, r, tl, all_mods):
+    """advice_asked rows: one per card / shop / grid / map entry of the record's "help" list (the mod's question-mark
+    clicks, and the screens it judged without one: see asked). "ancient" entries go to advice_ancient."""
+    acts = {}
+    for t in tl:
+        acts.setdefault(t.get("floor"), t.get("act"))
+    ver = next((m.get("version") for m in all_mods
+                if isinstance(m, dict) and m.get("id") == OWN_MOD and m.get("version") is not None), None)
+    rows = []
+    for i, e in enumerate(r.get("help") or []):
+        if not isinstance(e, dict) or e.get("kind") == "ancient":
             continue
         is_map = e.get("kind") == "map"
         opts, call, taken = e.get("options"), e.get("call"), e.get("taken")
         call = call if isinstance(call, dict) else None
+        vals = e.get("values") if isinstance(e.get("values"), dict) else {}
         suggested = None
         if call is not None and _int(call.get("pick")) is not None:
             pick = _int(call["pick"])
@@ -543,7 +623,16 @@ def advice_rows(run_id, r, tl, all_mods):
             e.get("followed") if isinstance(e.get("followed"), bool) else None, _j(e.get("modTaken")),
             _j(e.get("elites")) if is_map else None, _j(e.get("safe")) if is_map else None,
             _j(e.get("shop")) if is_map else None, _j(e.get("warned")) if is_map else None,
-            _j(taken) if is_map else None))
+            _j(taken) if is_map else None,
+            _b(e.get("asked")), _j(e.get("askedDiffers")), e.get("error") if isinstance(e.get("error"), str) else None,
+            _int(e.get("party")), _b(e.get("pick1")), e.get("build"), e.get("commit"),
+            c.get("path") if isinstance(c.get("path"), str) else None, _int(c.get("model_pick")), _int(c.get("model_bars")),
+            _j(c.get("barred")), c.get("rule") if isinstance(c.get("rule"), str) else None,
+            c.get("trigger") if isinstance(c.get("trigger"), str) else None, _j(e.get("callRaw")),
+            _int(vals.get("model")), _int(vals.get("need")), _j(vals.get("take")), _j(vals.get("bars")),
+            _int(e.get("hp")), _int(e.get("maxHp")), e.get("band") if isinstance(e.get("band"), str) else None,
+            _j(e.get("eliteChecks")), _j(e.get("repeats")),
+            advice_extra(e, ADVICE_ENTRY_FIELDS, call, vals)))
     return rows
 
 
@@ -683,6 +772,7 @@ def parse_run(profile, r):
     for b in r.get("badges") or []:
         out["badges"].append((run_id, b.get("id"), b.get("rarity")))
     out["advice_asked"].extend(advice_rows(run_id, r, tl, all_mods))
+    out["advice_ancient"].extend(ancient_advice_rows(run_id, r, tl, all_mods))
     for m in r.get("measured") or []:
         if isinstance(m, dict) and m.get("removed") is not None:
             out["measured_removed"].append((run_id, _int(m.get("floor")), m.get("removed")))
