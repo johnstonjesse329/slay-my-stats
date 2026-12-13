@@ -182,8 +182,13 @@ function helpFloorHtml(run, floor, entries) {
     <div class="run-help-floor-body">${parts.map(p => p.body).join("")}</div></details>`;
 }
 
+// The parser keeps every entry the mod logged, Neow / Ancient relic screens ("ancient") included, for the owner's study;
+// this panel draws the four kinds it knows and leaves the rest out of the list and every count.
+const HELP_DRAWN = ["card", "shop", "grid", "map"];
+const helpDrawn = run => (run.help || []).filter(e => HELP_DRAWN.includes(e.kind));
+
 function helpPanelHtml(run) {
-  const entries = run.help;
+  const entries = helpDrawn(run);
   const counts = HELP_KINDS.map(([kind, label]) => {
     const t = helpTally(entries, kind);
     return `<div class="run-help-count"><span><img src="/advice_help.png" alt="">${label}</span><b>${t.asked}</b>
@@ -207,7 +212,7 @@ function helpPanelHtml(run) {
 function renderRunHelp(run) {
   const host = document.getElementById("detail-help");
   if (!host) return;
-  if (!run.help?.length) { host.innerHTML = ""; return; }
+  if (!helpDrawn(run).length) { host.innerHTML = ""; return; }
   if (!document.getElementById("run-help-style")) {
     const style = document.createElement("style");
     style.id = "run-help-style";

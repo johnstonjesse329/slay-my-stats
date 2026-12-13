@@ -6,5 +6,80 @@
  "advice_asked.margin": {
   "reason": "The ingest fills margin from this day on; runs already in the local database have it blank until they are re-ingested.",
   "until_ingested_after": "2026-12-12"
- }
+ },
+ "advice_asked.asked": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.party": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.pick1": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.build": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.commit_sha": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.call_path": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.model_pick": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.model_bars": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.barred": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.values_model": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.values_need": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.values_take": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.values_bars": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.hp": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.max_hp": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.band": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.elite_checks": {
+  "reason": "The ingest keeps the whole help log from this day on (parser 20); runs already in the local database have these blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ },
+ "advice_asked.asked_differs": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal.",
+ "advice_asked.error": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal.",
+ "advice_asked.call_rule": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal.",
+ "advice_asked.call_trigger": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal.",
+ "advice_asked.call_raw": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal.",
+ "advice_asked.repeats": "Blank unless a shop visit logged several entries (stock changes after a purchase).",
+ "advice_asked.extra": "Blank unless it happens: the mod writes it only on that event (see HelpLog.cs), so a long stretch without one is normal."
 }

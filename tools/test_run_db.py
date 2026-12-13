@@ -90,6 +90,75 @@ class DeckAtFight(unittest.TestCase):
         self.assertEqual((m[2], m[4], m[6], m[18], m[24], m[27], m[28]),
                          ("map", 1, None, None, "[1,2]", "[[1,2,0]]", "[1,2]"))
 
+    def test_help_log_lands_whole_in_the_database(self):
+        """The real raw uploads (infra/tests/fixtures/help_log) parsed like the ingest does: every help entry becomes a
+        row (ancient screens in advice_ancient) and every field of it, its call and its values has a column."""
+        import gzip
+        import run
+        fixtures = sorted((Path(__file__).resolve().parents[1] / "infra" / "tests" / "fixtures" / "help_log").glob("*.gz"))
+        self.assertTrue(fixtures, "the copied raw uploads are missing")
+        cols = {t: [c.split()[0] for c in run_db.SCHEMA[t].replace("\n", " ").split(",") if c.strip()]
+                for t in ("advice_asked", "advice_ancient")}
+        seen = set()
+        for f in fixtures:
+            raw = json.loads(gzip.decompress(f.read_bytes()).decode().splitlines()[0])
+            parsed = run.parse_run_data(raw, steam_id=None)
+            rows = run_db.parse_run("p", parsed)
+            asked = [dict(zip(cols["advice_asked"], r)) for r in rows["advice_asked"]]
+            ancient = [dict(zip(cols["advice_ancient"], r)) for r in rows["advice_ancient"]]
+            help_ = parsed["help"]
+            self.assertEqual(len(asked), sum(e["kind"] != "ancient" for e in help_), f.name)
+            self.assertEqual(len(ancient), sum(e["kind"] == "ancient" for e in help_), f.name)
+            self.assertEqual([a["event_order"] for a in asked + ancient].__len__(), len(help_))
+            for r in asked + ancient:
+                self.assertIsNone(r["extra"], f"{f.name}: a field without a column: {r['extra']}")
+            j = run_db._j
+            for e, a in zip([e for e in help_ if e["kind"] != "ancient"], asked):
+                seen.add(e["kind"])
+                self.assertEqual((a["asked"], a["party"], a["pick1"], a["build"], a["commit_sha"], a["error"]),
+                                 (e.get("asked"), e.get("party"), e.get("pick1"), e.get("build"), e.get("commit"), e.get("error")))
+                c, v = e.get("call") or {}, e.get("values") or {}
+                self.assertEqual((a["call_path"], a["model_pick"], a["model_bars"], a["barred"], a["call_rule"], a["call_trigger"]),
+                                 (c.get("path"), c.get("model_pick"), c.get("model_bars"), j(c.get("barred")),
+                                  c.get("rule"), c.get("trigger")))
+                self.assertEqual((a["values_model"], a["values_need"], a["values_take"], a["values_bars"]),
+                                 (v.get("model"), v.get("need"), j(v.get("take")), j(v.get("bars"))))
+                self.assertEqual((a["hp"], a["max_hp"], a["band"], a["elite_checks"]),
+                                 (e.get("hp"), e.get("maxHp"), e.get("band"), j(e.get("eliteChecks"))))
+            for e, a in zip([e for e in help_ if e["kind"] == "ancient"], ancient):
+                seen.add("ancient")
+                self.assertEqual((a["encounter"], a["options"], a["suggestion"], a["weight"], a["weights"], a["bars"],
+                                  a["source"], a["below_cut"], a["asked"], a["build"], a["commit_sha"]),
+                                 (e["encounter"], j(e["options"]), e.get("suggestion"), e.get("weight"), j(e.get("weights")),
+                                  e.get("bars"), e.get("source"), e.get("belowCut"), e.get("asked"), e.get("build"),
+                                  e.get("commit")))
+        self.assertEqual(seen, {"card", "shop", "grid", "map", "ancient"})
+
+    def test_a_help_field_without_a_column_is_kept_in_extra(self):
+        r = run_one()
+        r["help"] = [{"kind": "card", "floor": 2, "options": ["CARD.A"], "newField": False,
+                      "call": {"pick": 0, "bars": 1, "newCallField": 0}},
+                     {"kind": "ancient", "floor": 0, "encounter": "NEOW", "options": ["RELIC.A"], "newAncient": []}]
+        card, = run_db.parse_run("p", r)["advice_asked"]
+        anc, = run_db.parse_run("p", r)["advice_ancient"]
+        self.assertEqual(json.loads(card[-1]), {"newField": False, "call.newCallField": 0})
+        self.assertEqual(json.loads(anc[-1]), {"newAncient": []})
+
+    def test_every_field_helplog_writes_has_a_column(self):
+        import re
+        import run
+        written = set(run.HELP_LOG_FIELDS)
+        columned = (run_db.ADVICE_ENTRY_FIELDS | run_db.ADVICE_ANCIENT_FIELDS | run_db.ADVICE_CALL_FIELDS
+                    | run_db.ADVICE_VALUES_FIELDS | {"id", "upgrade", "mark", "marks"})
+        self.assertEqual(sorted(written - columned), [], "give the new help field a column in tools/run_db.py")
+        root = Path(__file__).resolve().parents[2]
+        cs = next((p for p in (root / "smst-mod-wt-gamma" / "SlayMyStatsCode" / "HelpLog.cs",
+                               root / "slay-my-stats-mod" / "SlayMyStatsCode" / "HelpLog.cs") if p.is_file()), None)
+        if cs is None:
+            self.skipTest("no HelpLog.cs checkout next to this repo")
+        found = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]\s*=', cs.read_text(encoding="utf-8")))
+        self.assertEqual(sorted(found - columned), [], "HelpLog.cs writes a field the database has no column for")
+
     def test_deck_going_into_each_fight(self):
         r = run_one()
         # Elite in room 5: final deck cards added by 5 (Strike 1, A 3) + cards lost after 5 (Defend lost 6)
