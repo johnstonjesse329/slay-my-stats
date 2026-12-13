@@ -68,7 +68,7 @@ class TurnModel(unittest.TestCase):
     def test_enemy_phase_damage_belongs_to_the_players_turn(self):
         # The v1 bug: the turn was closed at the player's side end, so this hit
         # vanished. It must be in turn 1.
-        d = dt.derive({"v": 3, "log": fight()})
+        d = dt.derive({"v": 3, "log": fight()}, {})
         f = d["fights"][0]
         self.assertEqual(len(f["turns"]), 1)
         self.assertEqual(f["turns"][0]["taken"], 9)
@@ -85,7 +85,7 @@ class TurnModel(unittest.TestCase):
             ev(31, "hit", by="E0", t="P", total=15, blk=9, unb=6, ovk=8),
             ev(32, "die", c="P", stop=False),
         ]
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["taken"], 9 + 14)
         self.assertEqual(f["blocked"], 9)
         self.assertEqual(f["overkill"], 8)
@@ -95,7 +95,7 @@ class TurnModel(unittest.TestCase):
         log = fight()
         log[-1]["q"] = 40
         log.append(ev(32, "die", c="P", stop=False))
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["taken"], 9)
         self.assertEqual(f["overkill"], 0)
 
@@ -112,14 +112,14 @@ class TurnModel(unittest.TestCase):
         ]
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(len(f["turns"]), 2, "the extra turn is a second turn")
         self.assertEqual(f.get("extra_turns"), 1)
 
     def test_hand_and_draws_are_told_apart(self):
         # The v1 bug's other half: the hand is dealt as drawn cards, and every one
         # of them has to end up in `hand`, not silently dropped.
-        d = dt.derive({"v": 3, "log": fight()})
+        d = dt.derive({"v": 3, "log": fight()}, {})
         t = d["fights"][0]["turns"][0]
         self.assertEqual(t["hand"], ["A", "B"])
         self.assertEqual(t["drawn"], [])
@@ -129,7 +129,7 @@ class TurnModel(unittest.TestCase):
         log = fight()[:8] + [ev(9, "draw1", card="C", hand=False)] + fight()[8:]
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["hand"], ["A", "B"])
         self.assertEqual(t["drawn"], ["C"])
 
@@ -138,7 +138,7 @@ class TurnModel(unittest.TestCase):
         for e in log:
             if e["k"] == "side1" and e["a"].get("side") == "Player":
                 e["a"]["energy"] = 5
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["e0"], 3)
         self.assertEqual(t["e1"], 5)
         self.assertEqual(t["spent"], 1)
@@ -148,7 +148,7 @@ class TurnModel(unittest.TestCase):
 class PartyWipe(unittest.TestCase):
     def _fight(self, tail):
         return dt.derive({"v": 3, "log": [
-            ev(1, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2), *tail]})["fights"][0]
+            ev(1, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2), *tail]}, {})["fights"][0]
 
     def test_every_player_down_at_the_end_is_lost(self):
         f = self._fight([ev(2, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(3, "die", c="P", stop=False),
@@ -176,7 +176,7 @@ class PartyWipe(unittest.TestCase):
             ev(1, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2),
             ev(2, "hp", c="P", targetSlot=0, d=-5, hp=0), ev(3, "die", c="P", stop=False),
             ev(4, "hp", c="P", targetSlot=1, d=-5, hp=0), ev(5, "die", c="P", stop=False),
-            ev(6, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2)]})["fights"]
+            ev(6, "fight0", enc="ENCOUNTER.X", hp=80, round=1, deck=12, damageSlots=2)]}, {})["fights"]
         self.assertFalse(fights[0]["lost"])
 
     def test_a_closed_fight_is_not_marked_lost(self):
@@ -207,7 +207,7 @@ class Facts(unittest.TestCase):
         # that landed one hit; add a three-hit attack on top.
         log = self._with(ev(20, "atk", by="P", src="CARD.X", side="Enemy", done=False, hits=0),
                          ev(21, "atk", by="P", src="CARD.X", side="Enemy", done=True, hits=3))
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["attacks"], 2)
         self.assertEqual(t["hits"], 4)
 
@@ -226,8 +226,8 @@ class Facts(unittest.TestCase):
             ev(21, "hit", by="E0", t="Osty", total=5, blk=0, unb=5, ovk=3),
             ev(22, "hp", c="Newpet", d=-5, hp=9994),
             ev(23, "hit", by="E0", t="Newpet", total=5, blk=0, unb=5, ovk=0))
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
-        base = dt.derive({"v": 3, "log": self.log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
+        base = dt.derive({"v": 3, "log": self.log}, {})["fights"][0]
         self.assertEqual(f["pool"], 40)
         self.assertEqual(f["enemy_lost"], base["enemy_lost"])
         self.assertEqual(f["dmg_other"], base["dmg_other"])
@@ -235,12 +235,12 @@ class Facts(unittest.TestCase):
 
     def test_enemy_attacks_are_not_the_players(self):
         log = self._with(ev(20, "atk", by="E0", src="MONSTER.X", side="Player", done=False, hits=0))
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["attacks"], 1, "only the fixture's own player attack")
 
     def test_a_potion_keeps_what_it_hit(self):
         log = self._with(ev(20, "potion", p="POTION.FIRE", t="E0"))
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["potions"], [{"p": "POTION.FIRE", "t": "E0"}])
 
     def test_snapshots_attach_to_the_turn_and_the_fight(self):
@@ -248,19 +248,19 @@ class Facts(unittest.TestCase):
                       "creatures": [{"c": "P", "you": True, "hp": 80, "blk": 0, "pow": {}}]}
         snap_end = {"why": "side1", "round": 1, "you": [{"en": 2}], "creatures": []}
         log = self._with(ev(20, "snap", **snap_start), ev(21, "snap", **snap_end))
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(len(f["snaps"]), 2)
         self.assertEqual(f["turns"][0]["snap0"]["why"], "turn0")
         self.assertEqual(f["turns"][0]["snap1"]["why"], "side1")
 
     def test_a_snapshot_that_disagrees_with_the_energy_event_is_caught(self):
         log = self._with(ev(20, "snap", why="side1", round=1, you=[{"en": 9}], creatures=[]))
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("in the snapshot" in p for p in problems), problems)
 
     def test_a_turn_without_its_start_snapshot_is_caught(self):
         log = self._with(ev(20, "snap", why="side1", round=1, you=[{"en": 2}], creatures=[]))
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("no turn-start snapshot" in p for p in problems), problems)
 
 
@@ -276,7 +276,7 @@ class Units(unittest.TestCase):
         log.insert(16, ev(14.6, "hit", by="P", t="E2", total=9, blk=0, unb=9, ovk=0))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["dmg"], 27, "9 to each of three targets")
         self.assertEqual(len(t["targets"]), 3)
         self.assertEqual(t["dmg_each"], 9)
@@ -286,7 +286,7 @@ class Units(unittest.TestCase):
         for e in log:
             if e["k"] == "side1" and e["a"].get("side") == "Player":
                 e["a"]["energy"] = 2
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["available"], 3, "2 left over + 1 spent")
         self.assertEqual(t["e0"], 3, "started with 3, so nothing was gained")
 
@@ -294,7 +294,7 @@ class Units(unittest.TestCase):
         # A fight's last turn can end without the player's side-end event, and a
         # zero there drags the mean down: it read 2.7 against a true 4.1.
         log = [e for e in fight() if not (e["k"] == "side1" and e["a"].get("side") == "Player")]
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertIsNone(t["available"])
         self.assertIsNone(t["e1"])
 
@@ -308,7 +308,7 @@ class Debuffs(unittest.TestCase):
         log.insert(15, ev(14.5, "pow", c="E0", p="POWER.VULNERABLE_POWER", n=2, d=2, by="P"))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["enemy_powers"], [{"c": "E0", "p": "POWER.VULNERABLE_POWER", "n": 2}])
 
     def test_uptime_comes_from_the_snapshot(self):
@@ -322,7 +322,7 @@ class Debuffs(unittest.TestCase):
         log.insert(9, ev(8.5, "snap", **snap))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["vuln"], 1, "one enemy carried it")
 
     def test_a_dead_enemy_does_not_count_towards_uptime(self):
@@ -333,7 +333,7 @@ class Debuffs(unittest.TestCase):
         log.insert(9, ev(8.5, "snap", **snap))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        t = dt.derive({"v": 3, "log": log})["fights"][0]["turns"][0]
+        t = dt.derive({"v": 3, "log": log}, {})["fights"][0]["turns"][0]
         self.assertEqual(t["vuln"], 0)
 
 
@@ -343,7 +343,7 @@ class Throughput(unittest.TestCase):
 
     def test_list_price_counts_what_the_plays_would_have_cost(self):
         import telemetry_report as tr
-        f = dt.derive({"v": 3, "log": fight()})["fights"][0]
+        f = dt.derive({"v": 3, "log": fight()}, {})["fights"][0]
         t = tr.throughput(f, {"A": 3, "B": 1})
         self.assertEqual(t["played"], 1)
         self.assertEqual(t["equiv"], 3, "one A at list price")
@@ -356,7 +356,7 @@ class Throughput(unittest.TestCase):
         log.insert(9, ev(8.5, "play1", card="Z"))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         t = tr.throughput(f, {"A": 3, "Z": 2})
         self.assertEqual(t["played"], 2)
         self.assertEqual(t["spent"], 1, "the free card spent nothing")
@@ -378,7 +378,7 @@ class Throughput(unittest.TestCase):
         log.insert(12, ev(11.5, "pow", c="E0", p="POWER.VULNERABLE_POWER", n=2, d=2, by="P"))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertGreater(f["turns"][0]["vuln_dmg"], 0, "the hit landed while it was up")
         self.assertEqual(f["turns"][0]["vuln"], 0, "but it was not up at the turn's start")
         self.assertGreater(f["vuln_share"], 0)
@@ -390,21 +390,21 @@ class Throughput(unittest.TestCase):
         log.insert(12, ev(11.5, "pow", c="E0", p="POWER.VULNERABLE_POWER", n=2, d=2, by="P"))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["turns"][0]["vuln_dmg"], 0)
         self.assertEqual(f["vuln_share"], 0)
 
 
 class Checks(unittest.TestCase):
     def test_a_clean_fight_passes(self):
-        self.assertEqual(dt.check(dt.derive({"v": 3, "log": fight()})), [])
+        self.assertEqual(dt.check(dt.derive({"v": 3, "log": fight()}, {})), [])
 
     def test_healing_after_the_fight_is_not_the_fights_damage(self):
         # Real case: a fight ended at 76 HP, then post-combat healing took it to 80.
         # Counting that heal made the fight look like it cost 0 instead of 4.
         log = fight(hp1=76)
         log.append(ev(60, "hp", c="P", d=4, hp=80))
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual(d["fights"][0]["hp_out"], 0)
         self.assertEqual(dt.check(d), [])
 
@@ -414,7 +414,7 @@ class Checks(unittest.TestCase):
         log = fight(hp1=76)
         log.insert(-1, ev(50, "win", hp=76, round=1))
         log.append(ev(60, "win", hp=80, round=1))
-        self.assertEqual(dt.derive({"v": 3, "log": log})["fights"][0]["hp1"], 76)
+        self.assertEqual(dt.derive({"v": 3, "log": log}, {})["fights"][0]["hp1"], 76)
 
     def test_a_card_played_straight_from_the_draw_pile_is_not_a_gap(self):
         # Real case: Cascade plays the top card of the draw pile. It never enters
@@ -425,7 +425,7 @@ class Checks(unittest.TestCase):
         log.insert(9, ev(8.6, "play1", card="Z"))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertFalse(any("never left the draw pile" in p for p in problems), problems)
 
     def test_a_stricter_hand_check_runs_once_pile_destinations_are_logged(self):
@@ -436,7 +436,7 @@ class Checks(unittest.TestCase):
         log.insert(8, ev(8.5, "play1", card="Z"))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("never left the draw pile" in p for p in problems), problems)
 
     def test_hp_that_disagrees_with_the_damage_events_is_caught(self):
@@ -444,7 +444,7 @@ class Checks(unittest.TestCase):
         for e in log:
             if e["k"] == "fight1":
                 e["a"]["hp"] = 60  # claims 20 lost, the events say 9
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("HP moved" in p for p in problems), problems)
 
     def test_damage_events_that_disagree_with_the_hp_drops_are_caught(self):
@@ -453,7 +453,7 @@ class Checks(unittest.TestCase):
                           broke=False, full=False, kill=False))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("counted as damage taken" in p for p in problems), problems)
 
     def test_a_card_played_that_was_never_available_is_caught(self):
@@ -461,17 +461,17 @@ class Checks(unittest.TestCase):
         log.insert(16, ev(15.5, "play1", card="Z", up=0, auto=False))
         for i, e in enumerate(log, start=1):
             e["q"] = i
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("never left the draw pile" in p for p in problems), problems)
 
     def test_turn_count_must_match_the_rounds(self):
         log = [e for e in fight() if e["k"] != "fight1"]
         log.append(ev(50, "fight1", hp=71, round=3))  # claims 3 rounds, saw 1
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("against 3 rounds" in p for p in problems))
 
     def test_an_empty_log_is_not_an_error(self):
-        d = dt.derive({"v": 3, "log": []})
+        d = dt.derive({"v": 3, "log": []}, {})
         self.assertEqual(d["fights"], [])
         self.assertEqual(dt.check(d), [])
 
@@ -538,28 +538,28 @@ class EnemyAccounting(unittest.TestCase):
         # Regression: the killing blow was caught by an earlier "hp is now 0"
         # branch, so its delta never reached the total. Every won fight then looked
         # like it had removed about 10% less HP than the enemies had.
-        f = dt.derive({"v": 3, "log": killing_fight()})["fights"][0]
+        f = dt.derive({"v": 3, "log": killing_fight()}, {})["fights"][0]
         self.assertEqual(f["pool"], 10)
         self.assertEqual(f["enemy_lost"], 10)
-        self.assertEqual(dt.check(dt.derive({"v": 3, "log": killing_fight()})), [])
+        self.assertEqual(dt.check(dt.derive({"v": 3, "log": killing_fight()}, {})), [])
 
     def test_a_won_fight_that_removed_less_than_the_pool_is_caught(self):
         log = killing_fight(blow=6)  # 10 HP enemy, 6 damage, then it dies anyway
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("against a pool of 10" in p for p in problems), problems)
 
     def test_a_sentinel_hp_delta_is_not_damage(self):
         # Waterfall Giant logs a billion for its own reasons; it must not become a
         # fight's damage or its average.
         log = killing_fight(enemies=(("E0", 10, 10),), extra=[("hp", {"c": "E0", "d": -1_000_002_59, "hp": 0})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["enemy_sentinel"], 1)
         self.assertEqual(f["enemy_lost"], 10)
 
     def test_enemies_that_appear_mid_fight_are_reported_as_spawned(self):
         # Axebots respawn and Ovicopter hatches: more HP removed than stood there.
         log = killing_fight(blow=10, extra=[("hp", {"c": "E0", "d": -15, "hp": 0})])
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual(d["fights"][0]["spawned"], 15)
         self.assertEqual(dt.check(d), [])
 
@@ -568,7 +568,7 @@ class EnemyAccounting(unittest.TestCase):
         # 300. Net of the healing that reads as 100 removed in a 600 HP fight.
         log = killing_fight(blow=10, extra=[("hp", {"c": "E0", "d": 20, "hp": 20}),
                                             ("hp", {"c": "E0", "d": -20, "hp": 0})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual((f["enemy_lost"], f["enemy_net"]), (30, 10))
         self.assertEqual(f["spawned"], 20)
 
@@ -618,7 +618,7 @@ class EnemyAccounting(unittest.TestCase):
         # Bloodletting and Offering pay HP. The deck taking its own HP is not the
         # log disagreeing with itself, and an Ironclad run must not read as broken.
         log = killing_fight(extra=[("hp", {"c": "P", "d": -3, "hp": 67})], hp1=67)
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual(d["fights"][0]["self_dmg"], 3)
         self.assertEqual(dt.check(d), [])
 
@@ -626,7 +626,7 @@ class EnemyAccounting(unittest.TestCase):
         # Poison and other damage over time log with an empty attacker. It is damage
         # the deck caused; it is not one of our attacks.
         log = killing_fight(extra=[("hit", {"by": "", "t": "E0", "total": 4, "blk": 0, "unb": 4, "ovk": 0})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["dmg_other"], 4)
         self.assertEqual(f["dmg_hit"], 10)
 
@@ -638,7 +638,7 @@ class EnemyAccounting(unittest.TestCase):
             self.skipTest("card_data.json not present, junk cannot be classified")
         status = sorted(dt.JUNK)[0]
         log = killing_fight(extra=[("enter", {"card": status}), ("enter", {"card": "CARD.STRIKE"})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["junk"], 1)
 
     def test_hp_taken_off_with_no_hit_behind_it_is_its_own_bucket(self):
@@ -646,7 +646,7 @@ class EnemyAccounting(unittest.TestCase):
         # attacking it. Measuring that as damage the deck dealt would credit a deck
         # for something it never hit with.
         log = killing_fight(extra=[("hp", {"c": "E0", "d": -4, "hp": 0})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["enemy_lost"], 14)
         self.assertEqual(f["dealt_removed"], 10)
         self.assertEqual(f["enemy_unexplained"], 4)
@@ -657,7 +657,7 @@ class EnemyAccounting(unittest.TestCase):
         log = killing_fight(extra=[("hp", {"c": "E0", "d": -6, "hp": 0}),
                                    ("hit", {"by": "P", "t": "E0", "total": 11, "blk": 0,
                                             "unb": 6, "ovk": 5})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["dmg_hit"], 16)
         self.assertEqual(f["enemy_unexplained"], 0)
 
@@ -665,7 +665,7 @@ class EnemyAccounting(unittest.TestCase):
         log = killing_fight(extra=[("hp", {"c": "E0", "d": -2, "hp": 0}),
                                    ("hit", {"by": "", "t": "E0", "total": 5, "blk": 0,
                                             "unb": 2, "ovk": 3})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["dmg_other"], 2)
         self.assertEqual(f["enemy_unexplained"], 0)
 
@@ -673,7 +673,7 @@ class EnemyAccounting(unittest.TestCase):
         # Knowledge Demon heals: read off the net, the heal would cancel the gap.
         log = killing_fight(extra=[("hp", {"c": "E0", "d": 4, "hp": 4}),
                                    ("hp", {"c": "E0", "d": -4, "hp": 0})])
-        f = dt.derive({"v": 3, "log": log})["fights"][0]
+        f = dt.derive({"v": 3, "log": log}, {})["fights"][0]
         self.assertEqual(f["enemy_unexplained"], 4)
 
     def test_vulnerable_on_you_lifts_what_was_aimed_but_weak_on_them_does_not(self):
@@ -846,10 +846,10 @@ class EnemyAccounting(unittest.TestCase):
         self.assertEqual(fights[1]["turns"][0]["intent"], 20)
 
     def test_the_enemies_side_opening_is_recorded_on_the_turn(self):
-        f = dt.derive({"v": 3, "log": fight()})["fights"][0]
+        f = dt.derive({"v": 3, "log": fight()}, {})["fights"][0]
         self.assertTrue(f["turns"][0]["enemy_side"])
         won_on_your_turn = [e for e in fight() if e["q"] < 18] + [ev(19, "fight1", hp=71, round=1)]
-        f = dt.derive({"v": 3, "log": won_on_your_turn})["fights"][0]
+        f = dt.derive({"v": 3, "log": won_on_your_turn}, {})["fights"][0]
         self.assertFalse(f["turns"][0]["enemy_side"])
 
 
@@ -950,13 +950,13 @@ class HandAcrossTurns(unittest.TestCase):
 
     def test_a_retained_card_is_in_hand_without_being_drawn_again(self):
         log = two_turns(held_in_hand=["R"], retained_in_snapshot=["R"])
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual(dt.check(d), [])
         self.assertEqual(d["fights"][0]["turns"][1]["hand_at_open"], ["R", "B"])
 
     def test_a_card_generated_mid_turn_is_not_part_of_the_opening_hand(self):
         log = two_turns(held_in_hand=["R"], generated=["SHIV"], retained_in_snapshot=["R"])
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual(dt.check(d), [])
         turns = d["fights"][0]["turns"]
         self.assertEqual(turns[0]["hand_at_open"], ["A", "R"])
@@ -966,7 +966,7 @@ class HandAcrossTurns(unittest.TestCase):
     def test_a_hand_that_disagrees_at_the_turn_end_is_caught(self):
         # The check still bites: claim a card at the end that never came back.
         log = two_turns(held_in_hand=["R"], retained_in_snapshot=["R", "GHOST"])
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("hand ends" in p and "GHOST" in p for p in problems), problems)
 
     def test_a_hand_that_disagrees_at_the_turn_start_is_caught(self):
@@ -974,7 +974,7 @@ class HandAcrossTurns(unittest.TestCase):
         for e in log:
             if e["k"] == "snap" and e["a"]["why"] == "turn0" and "B" in e["a"]["you"][0]["hand"]:
                 e["a"]["you"][0]["hand"].remove("R")  # the game says R is not there
-        problems = dt.check(dt.derive({"v": 3, "log": log}))
+        problems = dt.check(dt.derive({"v": 3, "log": log}, {}))
         self.assertTrue(any("hand opens" in p for p in problems), problems)
 
 
@@ -986,7 +986,7 @@ class RoundTrip(unittest.TestCase):
     def test_json_shape_matches_what_the_mod_writes(self):
         # EventLog.Take() emits {"v":3,"log":[{"q","f","t","k","a"}],"truncated":bool}
         log = json.loads(json.dumps({"v": 3, "log": fight(), "truncated": False}))
-        d = dt.derive(log)
+        d = dt.derive(log, {})
         self.assertFalse(d["truncated"])
         self.assertEqual(d["v"], 3)
 
@@ -1055,11 +1055,11 @@ class Restarts(unittest.TestCase):
                 + attempt(201, 2, number=3))
 
     def test_every_fight_carries_attempt_and_abandoned(self):
-        (f,) = dt.derive({"v": 3, "log": fight()})["fights"]
+        (f,) = dt.derive({"v": 3, "log": fight()}, {})["fights"]
         self.assertEqual((f["attempt"], f["abandoned"]), (1, False))
 
     def test_restart_marks_the_open_fight_and_closes_it(self):
-        d = dt.derive({"v": 3, "log": self.two_abandoned_then_finished()})
+        d = dt.derive({"v": 3, "log": self.two_abandoned_then_finished()}, {})
         self.assertEqual([(f["attempt"], f["abandoned"]) for f in d["fights"]],
                          [(1, True), (2, True), (3, False)])
         first = d["fights"][0]
@@ -1070,43 +1070,43 @@ class Restarts(unittest.TestCase):
 
     def test_events_after_a_restart_never_attach_to_the_abandoned_fight(self):
         log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + [ev(51, "hit", by="P", t="E0", total=99, blk=0, unb=99, ovk=0)]
-        (f,) = dt.derive({"v": 3, "log": log})["fights"]
+        (f,) = dt.derive({"v": 3, "log": log}, {})["fights"]
         self.assertTrue(f["abandoned"])
         self.assertEqual(f["dmg"], 9)  # its own hit; not the 99 logged after the restart
 
     def test_a_lost_restart_is_recovered_from_the_attempt_number(self):
         log = attempt(0, 0, finish=False) + attempt(100, 1, number=2)
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertIsNone(d["fights"][0]["left_hp"])
 
     def test_the_last_attempt_is_never_abandoned_for_being_unclosed(self):
         for log in (attempt(0, 0, finish=False), attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(51, 1, number=2, finish=False)):
-            fights = dt.derive({"v": 3, "log": log})["fights"]
+            fights = dt.derive({"v": 3, "log": log}, {})["fights"]
             self.assertFalse(fights[-1]["abandoned"])
 
     def test_the_last_attempt_ending_in_death_is_not_abandoned(self):
         death = [ev(30, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(31, "hp", c="P", d=-80, hp=0),
                  ev(32, "die", c="P", stop=False)]
         log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(51, 1, number=2, finish=False) + death
-        fights = dt.derive({"v": 3, "log": log})["fights"]
+        fights = dt.derive({"v": 3, "log": log}, {})["fights"]
         self.assertEqual([f["abandoned"] for f in fights], [True, False])
 
     def test_restart_with_no_open_fight_is_ignored_and_reported(self):
-        d = dt.derive({"v": 3, "log": [restart(1, 0, 1)] + attempt(2, 1)})
+        d = dt.derive({"v": 3, "log": [restart(1, 0, 1)] + attempt(2, 1)}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [False])
         self.assertEqual(len(d["restart_problems"]), 1)
         self.assertEqual(dt.check(d), d["restart_problems"])
 
     def test_restart_with_no_retry_leaves_the_fight_abandoned_and_promotes_nothing(self):
         log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y", finish=False) + [restart(150, 1, 1)]
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True])
         self.assertEqual([f["enc"] for f in dt.eligible_fights(d["fights"])], ["ENCOUNTER.X"])
 
     def test_a_duplicate_restart_is_ignored_and_reported(self):
         log = attempt(0, 0, finish=False) + [restart(50, 0, 1), restart(51, 0, 1)] + attempt(52, 1, number=2)
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual(len(d["restart_problems"]), 1)
 
@@ -1114,7 +1114,7 @@ class Restarts(unittest.TestCase):
         # The mod only counts attempts up on a replay, so attempt 2 says attempt 1 was thrown away,
         # finished or not.
         log = attempt(0, 0) + attempt(100, 1, number=2)
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual(len(dt.eligible_fights(d["fights"])), 1)
 
@@ -1122,7 +1122,7 @@ class Restarts(unittest.TestCase):
         death = [ev(30, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(31, "hp", c="P", d=-80, hp=0),
                  ev(32, "die", c="P", stop=False)]
         log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + death
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual([f["attempt"] for f in dt.eligible_fights(d["fights"])], [2])
 
@@ -1130,19 +1130,19 @@ class Restarts(unittest.TestCase):
         death = [ev(300, "hit", by="E0", t="P", total=99, blk=0, unb=99, ovk=0), ev(301, "hp", c="P", d=-80, hp=0),
                  ev(302, "die", c="P", stop=False)]
         log = attempt(0, 0) + attempt(100, 1, number=2, finish=False) + [{**e, "f": 1} for e in death] + [restart(400, 0, 1)]
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual([f["attempt"] for f in dt.eligible_fights(d["fights"])], [2])
         self.assertEqual(d["restart_problems"], [])
 
     def test_a_late_marker_with_no_retry_evidence_still_marks_the_fight_it_names(self):
         log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y") + [restart(400, 0, 1)]
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
 
     def test_a_marker_that_names_no_fight_withholds_the_latest_one(self):
         log = attempt(0, 0) + attempt(100, 1, finish=False) + [restart(200, 9, 1)]
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True])
         self.assertTrue(d["fights"][1]["withheld"])
         self.assertEqual(len(d["restart_problems"]), 1)
@@ -1150,7 +1150,7 @@ class Restarts(unittest.TestCase):
 
     def test_a_marker_with_the_right_fight_but_the_wrong_attempt_names_nothing(self):
         log = attempt(0, 0, finish=False) + [restart(50, 0, 4)] + attempt(51, 1, number=2)
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         # the marker is not trusted, but attempt 2 still says attempt 1 was replayed
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual(len(d["restart_problems"]), 1)
@@ -1158,7 +1158,7 @@ class Restarts(unittest.TestCase):
     def test_a_replay_of_something_else_withholds_the_fight_before_it(self):
         for log in (attempt(0, 0, finish=False) + attempt(100, 1, enc="ENCOUNTER.Y", number=2),
                     attempt(0, 0) + attempt(100, 1, number=3)):
-            d = dt.derive({"v": 3, "log": log})
+            d = dt.derive({"v": 3, "log": log}, {})
             self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
             self.assertTrue(d["fights"][0]["withheld"])
             self.assertEqual(len(d["restart_problems"]), 1)
@@ -1166,7 +1166,7 @@ class Restarts(unittest.TestCase):
     def test_attempt_numbers_out_of_order_do_not_crash_and_withhold_what_they_contradict(self):
         log = (attempt(0, 0, number=3, finish=False) + attempt(100, 1, number=2, finish=False)
                + attempt(200, 2, number=1, finish=False) + attempt(300, 3, number="two"))
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["attempt"] for f in d["fights"]], [3, 2, 1, 1])
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, True, True, False])
 
@@ -1183,7 +1183,7 @@ class Restarts(unittest.TestCase):
 
     def test_a_restart_before_the_first_fight_is_still_reported_through_the_projection(self):
         log = {"v": 3, "log": [restart(0, 0, 1)] + attempt(1, 0)}
-        self.assertEqual(len(dt.check(dt.derive(dt.public_log(log)))), 1)
+        self.assertEqual(len(dt.check(dt.derive(dt.public_log(log), {}))), 1)
 
     def test_a_late_restart_event_is_not_public_either(self):
         log = attempt(0, 0) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
@@ -1192,7 +1192,7 @@ class Restarts(unittest.TestCase):
     def test_an_unmarked_unfinished_attempt_is_cut_for_the_public_only(self):
         log = attempt(0, 0, finish=False) + attempt(100, 1)
         self.assertEqual(dt.public_events(log), attempt(100, 1))
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])  # private study keeps it
         self.assertEqual(len([e for e in log if e["k"] == "fight0"]), 2)  # the input is not changed
 
@@ -1202,7 +1202,7 @@ class Restarts(unittest.TestCase):
 
     def test_an_unfinished_attempt_with_its_marker_is_not_cut_by_the_unfinished_rule(self):
         log = attempt(0, 0, finish=False) + [restart(50, 0, 1)] + attempt(100, 1, number=2)
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
         self.assertEqual(d["fights"][0]["left_turn"], 1)
 
@@ -1213,7 +1213,7 @@ class Restarts(unittest.TestCase):
         log = (attempt(0, 0, enc="ENCOUNTER.X", finish=False) + [big]
                + attempt(100, 1, enc="ENCOUNTER.X", number=2, finish=False) + [restart(150, 0, 1)]
                + attempt(200, 2, enc="ENCOUNTER.Z"))
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, True, False])
         public = dt.public_events(log)
         self.assertNotIn(1000, [(e.get("a") or {}).get("total") for e in public])
@@ -1223,8 +1223,8 @@ class Restarts(unittest.TestCase):
         blow = ev(20, "hit", by="E0", t="P", total=30, blk=0, unb=30, ovk=0)
         stale = attempt(0, 0, finish=False) + [{**blow, "q": 40, "f": 0}] + [restart(41, 0, 1)]
         death = [ev(330, "hp", c="P", d=-80, hp=0), ev(331, "die", c="P", stop=False)]
-        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=2, finish=False) + death})["fights"][0]
-        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=2, finish=False) + death})["fights"][1]
+        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=2, finish=False) + death}, {})["fights"][0]
+        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=2, finish=False) + death}, {})["fights"][1]
         self.assertEqual((both["taken"], both["overkill"] if "overkill" in both else None),
                          (alone["taken"], alone["overkill"] if "overkill" in alone else None))
 
@@ -1233,8 +1233,8 @@ class Restarts(unittest.TestCase):
         blow = ev(20, "hit", by="E0", t="P", total=30, blk=0, unb=30, ovk=0)
         stale = attempt(0, 0, finish=False) + [{**blow, "q": 40, "f": 0}]
         death = [ev(330, "hp", c="P", d=-80, hp=0), ev(331, "die", c="P", stop=False)]
-        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=1, finish=False) + death})["fights"][0]
-        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=1, finish=False) + death})["fights"][1]
+        alone = dt.derive({"v": 3, "log": attempt(100, 1, number=1, finish=False) + death}, {})["fights"][0]
+        both = dt.derive({"v": 3, "log": stale + attempt(100, 1, number=1, finish=False) + death}, {})["fights"][1]
         self.assertEqual(both["taken"], alone["taken"])
         self.assertEqual(both.get("overkill"), alone.get("overkill"))
 
@@ -1243,14 +1243,14 @@ class Restarts(unittest.TestCase):
         log = attempt(0, 0, enc="ENCOUNTER.A") + attempt(100, 1, finish=False) + attempt(200, 2, number=2)
         public = dt.public_events(log)
         self.assertEqual(public, attempt(0, 0, enc="ENCOUNTER.A") + attempt(200, 1))
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [False, True, False])
 
     def test_a_late_marker_keeps_the_final_attempt(self):
         log = attempt(0, 0, finish=False) + attempt(100, 1, number=2) + [restart(300, 0, 1)]
         public = dt.public_events(log)
         self.assertEqual(public, attempt(100, 0))
-        d = dt.derive({"v": 3, "log": log})
+        d = dt.derive({"v": 3, "log": log}, {})
         self.assertEqual([f["abandoned"] for f in d["fights"]], [True, False])
 
     def test_an_unmarked_legacy_retry_keeps_the_index_gamma_gave_it(self):
@@ -1262,8 +1262,8 @@ class Restarts(unittest.TestCase):
         blow = {**ev(20, "hit", by="E0", t="P", total=37, blk=0, unb=37, ovk=0), "q": 340, "f": 1}
         death = [ev(341, "hp", c="P", d=-37, hp=0), ev(342, "die", c="P", stop=False)]
         base = attempt(0, 0, finish=False) + attempt(100, 1, number=2, finish=False) + [blow] + death
-        alone = dt.derive({"v": 3, "log": base})["fights"][1]
-        late = dt.derive({"v": 3, "log": base[:-2] + [restart(341, 0, 1)] + base[-2:]})["fights"][1]
+        alone = dt.derive({"v": 3, "log": base}, {})["fights"][1]
+        late = dt.derive({"v": 3, "log": base[:-2] + [restart(341, 0, 1)] + base[-2:]}, {})["fights"][1]
         self.assertEqual(late["taken"], alone["taken"])
         self.assertEqual(late.get("overkill"), alone.get("overkill"))
 
@@ -1311,6 +1311,41 @@ class PublicLogProjection(unittest.TestCase):
     def test_a_log_with_no_attempt_to_remove_is_derived_as_it_is(self):
         log = attempt(0, 0) + attempt(100, 1, enc="ENCOUNTER.Y")
         self.same_as_removed(log, log)
+
+
+class EveryDeriveCallPassesTheMoveTable(unittest.TestCase):
+    """derive() takes the enemy move table as a required argument, and every call site names it (`{}` when it
+    has none on purpose). A call that leaves it out used to read as zero intent for every turn, silently
+    (tel_turns.intent was 0 for 118,020 turns). Scans every .py file of the repo."""
+    SKIP = {".venv", "node_modules", ".git", "cdk.out", "game_builds", "local_data", "output", "dist", "__pycache__"}
+
+    def test_no_call_omits_the_moves_argument(self):
+        import ast
+        repo = HERE.parents[1]
+        bad, seen = [], 0
+        for path in repo.rglob("*.py"):
+            if self.SKIP & set(path.relative_to(repo).parts):
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError, OSError):
+                continue
+            for n in ast.walk(tree):
+                if not isinstance(n, ast.Call):
+                    continue
+                f = n.func
+                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)) != "derive":
+                    continue
+                seen += 1
+                splat = any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg is None for k in n.keywords)
+                if len(n.args) < 2 and not splat and not any(k.arg == "moves" for k in n.keywords):
+                    bad.append(f"{path.relative_to(repo).as_posix()}:{n.lineno}")
+        self.assertGreater(seen, 50)  # the scan found the calls at all
+        self.assertEqual(bad, [], "derive() called without the moves argument (pass {} if there is no table)")
+
+    def test_none_is_not_a_table(self):
+        with self.assertRaises(TypeError):
+            dt.derive({"v": 3, "log": []}, None)
 
 
 if __name__ == "__main__":

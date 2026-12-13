@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -93,7 +94,9 @@ def run(build, ts, cards=(A, B, C), relic=R):
 
 
 class RunDb(unittest.TestCase):
-    def test_end_to_end_every_outcome(self):
+    # the fixture's unknown builds leave shop_card_prices.rarity NULL on purpose; real data must not (column health)
+    @unittest.mock.patch.object(run_db, "check_column_health")
+    def test_end_to_end_every_outcome(self, _health):
         import duckdb
         with tempfile.TemporaryDirectory(dir=HERE) as tmp:
             tmp = Path(tmp)
@@ -204,7 +207,7 @@ class Telemetry(unittest.TestCase):
         self._tmp.cleanup()
 
     def junk(self, build):
-        d = dt.derive({"v": 3, "log": killing_log()}, build=build)
+        d = dt.derive({"v": 3, "log": killing_log()}, {}, build=build)
         return d["fights"][0]["junk"], d["data_outcome"]
 
     def test_junk_follows_the_runs_build(self):
@@ -223,6 +226,7 @@ class Telemetry(unittest.TestCase):
 ALLOWED = {
     "bake_card_chrome.py": "art bake over the current top level",
     "bake_finished_cards.py": "art bake over the current top level",
+    "build_watch.py": "doc line: says it never writes the top-level data; reads only release_info.json and the snapshots",
     "build_card_versions.py": "patch-note table keyed by the current names",
     "build_known_ids.py": "known-id table cut from the newest stable data",
     "build_measured_cards.py": "Lambda bundle input: the current data, not per run",

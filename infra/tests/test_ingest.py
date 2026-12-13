@@ -665,6 +665,15 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": skip}], floors=floors)
         self.assertFalse(entry["followedCall"])
 
+    def test_help_call_keeps_the_skip_margin_when_the_mod_sends_one(self):
+        call = {"model": 1764800000, "pick": -1, "bars": 2, "conf": 0.52, "take": [0.18, 0.2], "skip": 0.52}
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"],
+                               "call": dict(call, margin=0.15)}])
+        self.assertEqual(entry["call"], dict(call, margin=0.15))
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"],
+                               "call": dict(call, margin="x")}])
+        self.assertEqual(entry["call"], call)
+
     def test_help_call_without_taken_has_no_followed_call(self):
         call = {"model": 5, "pick": 0, "bars": 1, "conf": 0.4, "take": [0.4], "skip": 0.2}
         entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"], "call": call}])

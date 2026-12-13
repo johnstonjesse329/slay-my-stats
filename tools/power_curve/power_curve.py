@@ -101,7 +101,7 @@ def _snapshot_data(snapshot_build):
 
 # CD / RD are the card and relic data of ONE game build at a time: the newest stable snapshot until a run says
 # otherwise (aggregates, exports), then the run's own build after use_build() (curve() calls it per run).
-BUILD = _gb.newest_stable()
+BUILD = _gb.newest_stable(WT, _gb.load_policy(WT / "tools" / "game_builds_policy.json"))
 CD, RD = _snapshot_data(BUILD)
 
 

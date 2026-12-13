@@ -591,7 +591,7 @@ class AbandonedAttemptsStayPrivate(unittest.TestCase):
         self.assertEqual(rows[0]["removed"], 10)
         self.assertEqual(rows, measured.measured(clean, tl, run={"char": "IRONCLAD"}))
         import derive_telemetry as dt
-        self.assertTrue(any("tagged fight 0" in p for p in dt.derive(dt.public_log(full))["restart_problems"]))
+        self.assertTrue(any("tagged fight 0" in p for p in dt.derive(dt.public_log(full), {})["restart_problems"]))
 
     def test_a_bad_snapshot_tagged_with_the_abandoned_fight_in_the_replay_changes_nothing(self):
         t = _events()
@@ -785,7 +785,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (2, "e2054b667a4026f5dbf2a945b6779096b0720e47f48c44f391f4cafc0eeb955e")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (2, "6161d595a3c4b0666c88e9729c48859ea3aa26c3dbfd94d31d48fb9f3ab4dbbd")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
