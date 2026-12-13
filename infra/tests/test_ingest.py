@@ -2734,22 +2734,34 @@ class HelpLogKeepsEverythingTests(Uploads, unittest.TestCase):
         self.assertNotIn("call", got)
         self.assertEqual(got["callRaw"], bad)
 
-    def test_every_field_helplog_writes_is_known(self):
+    def test_the_parsers_field_list_is_the_committed_snapshot(self):
+        """Always runs (the deploy's export has no mod repo): run.HELP_LOG_FIELDS is tools/helplog_fields.json."""
+        snap = json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"]
+        self.assertEqual(snap, sorted(snap))
+        self.assertEqual(sorted(run.HELP_LOG_FIELDS), snap,
+                         "run.HELP_LOG_FIELDS and tools/helplog_fields.json differ: change both together, after HelpLog.cs")
+
+    def test_every_snapshot_field_is_kept_as_sent(self):
+        """Every field name in the snapshot, set on an entry of a kind the parser does not read, comes back (the copy-whole path)."""
+        snap = json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"]
+        for kind in ("ancient", "future_kind"):
+            entry = {"kind": kind, "floor": 3, "options": ["CARD.A"], **{f: 0 for f in snap if f not in ("kind", "floor", "options")}}
+            got, = run.parse_run_data(minimal_run(1700000009, slay_my_stats_mod={"help": [entry]}), steam_id=STEAM_ID)["help"]
+            self.assertEqual([f for f in snap if f not in got and f not in ("rules", "build", "commit")], [], kind)
+
+    def test_snapshot_matches_helplog_cs(self):
+        """Only where the mod repo is next to this one (or SMS_HELPLOG_CS): the snapshot is what HelpLog.cs writes."""
         text = help_helplog_cs()
         if text is None:
             self.skipTest("no HelpLog.cs checkout next to this repo (set SMS_HELPLOG_CS)")
+        snap = set(json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"])
         written = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]\s*=', text))
         self.assertTrue({"kind", "floor", "call", "values", "weights", "eliteChecks"} <= written, written)
-        self.assertEqual(sorted(written - run.HELP_LOG_FIELDS), [],
-                         "HelpLog.cs writes a field the parser's list does not know: make sure run._help_used keeps "
-                         "it, add it to run.HELP_LOG_FIELDS and give tools/run_db.py a column (ADVICE_*_FIELDS)")
-
-    def test_the_field_list_has_no_stale_name(self):
-        text = help_helplog_cs()
-        if text is None:
-            self.skipTest("no HelpLog.cs checkout next to this repo (set SMS_HELPLOG_CS)")
-        written = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]', text))
-        self.assertEqual(sorted(run.HELP_LOG_FIELDS - written), [], "listed but HelpLog.cs no longer writes it")
+        self.assertEqual(sorted(written - snap), [],
+                         "HelpLog.cs writes a field the snapshot lacks: make sure run._help_used keeps it, add it to "
+                         "tools/helplog_fields.json and run.HELP_LOG_FIELDS, and give tools/run_db.py a column (ADVICE_*_FIELDS)")
+        mentioned = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]', text))
+        self.assertEqual(sorted(snap - mentioned), [], "in the snapshot but HelpLog.cs no longer writes it")
 
 
 class TelemetryTests(Uploads, unittest.TestCase):

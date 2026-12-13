@@ -147,17 +147,10 @@ class DeckAtFight(unittest.TestCase):
     def test_every_field_helplog_writes_has_a_column(self):
         import re
         import run
-        written = set(run.HELP_LOG_FIELDS)
+        written = set(json.loads((Path(__file__).resolve().parent / "helplog_fields.json").read_text(encoding="utf-8"))["fields"])
         columned = (run_db.ADVICE_ENTRY_FIELDS | run_db.ADVICE_ANCIENT_FIELDS | run_db.ADVICE_CALL_FIELDS
                     | run_db.ADVICE_VALUES_FIELDS | {"id", "upgrade", "mark", "marks"})
         self.assertEqual(sorted(written - columned), [], "give the new help field a column in tools/run_db.py")
-        root = Path(__file__).resolve().parents[2]
-        cs = next((p for p in (root / "smst-mod-wt-gamma" / "SlayMyStatsCode" / "HelpLog.cs",
-                               root / "slay-my-stats-mod" / "SlayMyStatsCode" / "HelpLog.cs") if p.is_file()), None)
-        if cs is None:
-            self.skipTest("no HelpLog.cs checkout next to this repo")
-        found = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]\s*=', cs.read_text(encoding="utf-8")))
-        self.assertEqual(sorted(found - columned), [], "HelpLog.cs writes a field the database has no column for")
 
     def test_deck_going_into_each_fight(self):
         r = run_one()
