@@ -233,9 +233,10 @@ class Build(unittest.TestCase):
                 S: {"jobs": ["damage"], "evidence": {"damage": "Strike.cs:1"}},
                 "CARD.A": {"jobs": ["damage-all", "makes:Strength"], "evidence": {}}}))
             (tmp / "jobs" / "relic_jobs.json").write_text(json.dumps({"RELIC.X": {"jobs": ["energy"]}}))
+            (tmp / "shop.json").write_text(json.dumps({"cards": {"CARD.A": {"price": 50, "n": 3}}}))  # a card of this build's data
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
-                                        "notes": "none", "jobs": str(tmp / "jobs"), "db": str(db),
+                                        "notes": "none", "jobs": str(tmp / "jobs"), "db": str(db), "shop": str(tmp / "shop.json"),
                                         "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": json.loads(
                                             (tmp / "cards.json").read_text())}})}))
             con = duckdb.connect(str(db), read_only=True)
@@ -662,8 +663,14 @@ class Incremental(unittest.TestCase):
         path.parent.mkdir(parents=True)
 
         def write(hp1):
+            log = tdt.fight(hp1=hp1)
+            # a fight against a boss whose move is in the move table, so the intent guard sees a real turn
+            log[0]["a"]["enc"] = "ENCOUNTER.AEONGLASS_BOSS"
+            state = tdt.snap("turn0", [], enemies=(("first", 10, 10),))
+            state["creatures"][1]["move"] = "EBB_MOVE"
+            log.insert(next(i for i, e in enumerate(log) if e["k"] == "turn0") + 1, tdt.ev(9.5, "snap", **state))
             with gzip.open(path, "wt", encoding="utf-8") as fh:
-                json.dump({"v": 3, "log": tdt.fight(hp1=hp1), "truncated": False}, fh)
+                json.dump({"v": 3, "log": log, "truncated": False}, fh)
 
         write(71)
         snap = logs / "76561198000000002" / "5000.json.gz"
@@ -825,8 +832,34 @@ class ColumnHealth(unittest.TestCase):
         with self.assertRaises(SystemExit):
             run_db.check_column_health(self.con(), self.allow({"t.dead": ""}))
 
+    def dated(self, with_runs, day="2026-12-12"):
+        con = self.con()
+        con.execute("CREATE TABLE runs (run_id VARCHAR, started TIMESTAMP)")
+        con.execute("INSERT INTO runs VALUES ('old', '2026-12-10 08:00:00'), ('same day', '2026-12-12 23:00:00')")
+        if with_runs:
+            con.execute("INSERT INTO runs VALUES ('new', '2026-12-13 00:30:00')")
+        entry = {"reason": "filled from the ingest on", "until_ingested_after": day}
+        return con, self.allow({"t.dead": entry, "t.blank": "unused"})
+
+    def test_a_dated_entry_exempts_the_column_while_no_run_is_newer(self):
+        con, allow = self.dated(with_runs=False)
+        self.assertIn("t.dead", run_db.check_column_health(con, allow))
+
+    def test_a_dated_entry_fails_once_a_newer_run_is_still_blank(self):
+        con, allow = self.dated(with_runs=True)
+        with self.assertRaises(SystemExit) as caught:
+            run_db.check_column_health(con, allow)
+        self.assertIn("t.dead", str(caught.exception))
+        self.assertNotIn("t.blank", str(caught.exception))
+
+    def test_a_dated_entry_needs_a_reason_and_a_real_date(self):
+        for bad in ({"reason": "", "until_ingested_after": "2026-12-12"}, {"reason": "x", "until_ingested_after": "soon"}):
+            with self.assertRaises(SystemExit):
+                run_db.check_column_health(self.con(), self.allow({"t.dead": bad}))
+
     def test_the_shipped_allowlist_has_a_reason_for_every_entry(self):
         for k, why in json.loads(run_db.COLUMN_ALLOWLIST.read_text(encoding="utf-8")).items():
+            why = why.get("reason") if isinstance(why, dict) else why
             self.assertTrue(isinstance(why, str) and why.strip(), k)
         self.assertNotIn("tel_turns.intent", json.loads(run_db.COLUMN_ALLOWLIST.read_text(encoding="utf-8")))
 
@@ -912,7 +945,9 @@ class RatingsMatchTheSite(unittest.TestCase):
             write_month(tmp, "alice", "2026-01", [dict(r) for r in runs])
             (tmp / "demand.json").write_text(json.dumps(demand))
             db = tmp / "out" / "runs.duckdb"
-            run_db.build(args_for(tmp, db, demand=str(tmp / "demand.json"), measured="none"))
+            # synthetic runs fill only the timeline columns the rating reads: the real-data column check is not under test
+            with unittest.mock.patch.object(run_db, "check_column_health"):
+                run_db.build(args_for(tmp, db, demand=str(tmp / "demand.json"), measured="none"))
             con = duckdb.connect(str(db), read_only=True)
             got = dict(con.execute("SELECT ts, rating FROM runs").fetchall())
             con.close()

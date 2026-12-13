@@ -2,5 +2,9 @@
  "tel_runs.p_turn_rounds": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design (see the run_db docstring).",
  "tel_runs.p_hp": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design.",
  "tel_runs.p_pool": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design.",
- "tel_runs.p_played_unseen": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design."
+ "tel_runs.p_played_unseen": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design.",
+ "advice_asked.margin": {
+  "reason": "The ingest fills margin from this day on; runs already in the local database have it blank until they are re-ingested.",
+  "until_ingested_after": "2026-12-12"
+ }
 }

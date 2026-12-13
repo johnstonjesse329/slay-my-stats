@@ -2124,15 +2124,41 @@ def dead_columns(con, min_rows=MIN_ROWS_FOR_COLUMN_CHECK):
     return out
 
 
+def _allow_entry(path, key, value):
+    """(reason, until_ingested_after or None) of one allowlist entry: a reason string, or
+    {"reason": "...", "until_ingested_after": "YYYY-MM-DD"}."""
+    why, until = (value.get("reason"), value.get("until_ingested_after")) if isinstance(value, dict) else (value, None)
+    if not isinstance(why, str) or not why.strip():
+        raise SystemExit(f"run_db: {path.name}: {key} needs a one-line reason")
+    if until is not None:
+        try:
+            datetime.date.fromisoformat(str(until))
+        except ValueError:
+            raise SystemExit(f"run_db: {path.name}: {key}: until_ingested_after must be a YYYY-MM-DD date")
+    return why, until
+
+
+def _ingested_after(con, date):
+    """True when a run in the DB started after `date` (so it was ingested after it too: a run cannot reach the
+    database before it was played). `runs.started` is the only run time the database holds."""
+    try:
+        return bool(con.execute("SELECT count(*) FROM runs WHERE started > CAST(? AS TIMESTAMP) + INTERVAL 1 DAY",
+                                [str(date)]).fetchone()[0])
+    except Exception:
+        return False
+
+
 def check_column_health(con, allowlist=None, min_rows=MIN_ROWS_FOR_COLUMN_CHECK):
     """Fails the build loudly when a column of a table with >= `min_rows` rows is 100% zero / NULL / empty and
     is not in the allowlist (tools/run_db_column_allowlist.json: {"table.column": "why it is constant"}).
+    A dated entry {"reason": "...", "until_ingested_after": "YYYY-MM-DD"} exempts a column only until a run
+    played after that day is in the database: for a column the ingest started filling on that day, which
+    older local runs lack until they are re-ingested. From then on an all-blank column fails like any other.
     An allowlisted column that is alive again, or no longer exists, is reported too: the list must stay true."""
     path = Path(allowlist) if allowlist else COLUMN_ALLOWLIST
-    allowed = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    for k, why in allowed.items():
-        if not isinstance(why, str) or not why.strip():
-            raise SystemExit(f"run_db: {path.name}: {k} needs a one-line reason")
+    raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    entries = {k: _allow_entry(path, k, v) for k, v in raw.items()}
+    allowed = {k for k, (_, until) in entries.items() if until is None or not _ingested_after(con, until)}
     dead = dead_columns(con, min_rows)
     new = [d for d in dead if d not in allowed]
     if new:
@@ -2140,7 +2166,7 @@ def check_column_health(con, allowlist=None, min_rows=MIN_ROWS_FOR_COLUMN_CHECK)
                          f"add a reason to {path.name} if constant on purpose: " + ", ".join(new))
     big = {t for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'").fetchall()
            if con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] >= min_rows}
-    stale = [k for k in allowed if k not in dead and k.split(".")[0] in big]
+    stale = [k for k, (_, until) in entries.items() if until is None and k not in dead and k.split(".")[0] in big]
     if stale:
         print(f"run_db: WARNING: {path.name} lists columns that are not constant any more or are gone "
               f"(remove them): {', '.join(stale)}", file=sys.stderr)

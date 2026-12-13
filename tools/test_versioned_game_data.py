@@ -226,6 +226,7 @@ class Telemetry(unittest.TestCase):
 ALLOWED = {
     "bake_card_chrome.py": "art bake over the current top level",
     "bake_finished_cards.py": "art bake over the current top level",
+    "build_watch.py": "doc line: says it never writes the top-level data; reads only release_info.json and the snapshots",
     "build_card_versions.py": "patch-note table keyed by the current names",
     "build_known_ids.py": "known-id table cut from the newest stable data",
     "build_measured_cards.py": "Lambda bundle input: the current data, not per run",
