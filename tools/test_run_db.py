@@ -962,6 +962,10 @@ class BetaBuilds(unittest.TestCase):
         row = self.row(build="v0.114.0", installedGameVersion="v0.115.0")
         self.assertEqual((row["build"], row["installed_game_version"]), ("v0.114.0", "v0.115.0"))
 
+    def test_the_installed_game_version_falls_back_to_the_runs_own_build(self):
+        row = self.row(build="v0.114.0")
+        self.assertEqual(row["installed_game_version"], "v0.114.0")
+
 
 if __name__ == "__main__":
     unittest.main()

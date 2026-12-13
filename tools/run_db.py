@@ -78,7 +78,7 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    multiplayer, modded / has_modifiers / has_party, solo_standard, beta (the build is a
                    beta patch, tools/game_builds_policy.json: such runs are NOT solo_standard unless built
                    with --include-beta, so a study never mixes them in by accident), installed_game_version
-                   (what the mod said was installed at upload; never replaces build),
+                   (what the mod said was installed at upload, else the run's own build; never replaces build),
                    deck_aligned, seed, build, floors, last_act, final_deck_size, killed_by,
                    tel_run_key, ...). solo_standard = mode standard, not multiplayer, no
                    modifiers or party; mods do not rule a run out. Our own mod (id SlayMyStats) is still a mod, so modded is
@@ -570,7 +570,7 @@ def parse_run(profile, r):
         _int(r.get("defends")), killed, len(mods) < len(all_mods), ",".join(mod_ids) or None,
         sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None,
         end.get("abandoned"), end.get("room_type"), end.get("room_id"),
-        end.get("killed_by_encounter"), end.get("killed_by_event"), beta, r.get("installedGameVersion")))
+        end.get("killed_by_encounter"), end.get("killed_by_event"), beta, r.get("installedGameVersion") or r.get("build")))
     for i, t in enumerate(tl):
         out["timeline"].append((
             run_id, i, t.get("act"), t.get("floor"), t.get("type"), t.get("enc"), t.get("fight"),
@@ -715,6 +715,10 @@ def load_defs(con, rs):
     con.execute("CREATE TABLE relic_defs (build VARCHAR, relic VARCHAR, version VARCHAR, name VARCHAR, rarity VARCHAR, vars VARCHAR)")
     con.execute("CREATE TABLE potion_defs (build VARCHAR, potion VARCHAR, version VARCHAR, name VARCHAR, rarity VARCHAR, vars VARCHAR)")
     cards, relics, potions = [], [], []
+    # The snapshots carry no card targets, so the fallback is power_data.json (extract_power_data.py reads
+    # TargetType off the decompiled card constructors): one value per card, the same for every build.
+    pd_path = Path(rs.root) / "power_data.json"
+    pd_targets = {k: v.get("target") for k, v in (json.loads(pd_path.read_text(encoding="utf-8")).get("cards") or {}).items()} if pd_path.exists() else {}
     for b in sorted(rs.builds):
         for kind, out in (("card", cards), ("relic", relics), ("potion", potions)):
             names = rs.titles(b, kind)
@@ -724,7 +728,8 @@ def load_defs(con, rs):
                 if kind == "card":
                     out.append((b, i, v, names.get(i), p["pool"], p["type"], p["rarity"], _int(p["energy"]),
                                 _int(p["energyUpgraded"]), p["costsX"], _int(p["stars"]), _int(p["maxUpgradeLevel"]),
-                                _j(p["keywords"]), _j(p["vars"]), _j(p.get("target"))))
+                                _j(p["keywords"]), _j(p["vars"]),
+                                _j(p["target"]) if p.get("target") else pd_targets.get(i)))
                 else:
                     out.append((b, i, v, names.get(i), p["rarity"], _j(p["vars"])))
     for t, rows in (("card_defs", cards), ("relic_defs", relics), ("potion_defs", potions)):

@@ -1133,7 +1133,10 @@ def _help_call(raw, n_options):
             and num(raw.get("conf")) and num(raw.get("skip"))
             and isinstance(take, list) and len(take) == n_options and all(num(t) for t in take)):
         return None
-    return {k: raw[k] for k in ("model", "pick", "bars", "conf", "take", "skip")}
+    call = {k: raw[k] for k in ("model", "pick", "bars", "conf", "take", "skip")}
+    if num(raw.get("margin")):  # the mod records it when the Skip margin applied (HelpLog.cs)
+        call["margin"] = raw["margin"]
+    return call
 
 
 def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
