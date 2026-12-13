@@ -177,6 +177,7 @@ class CoordinatorTests(Uploads, unittest.TestCase):
         handler._known = frozenset({"CHARACTER.IRONCLAD"})
         self.calls, self.live, self.peak = [], 0, 0
         self.link_calls = []
+        self.drop_calls = []
         self.lock = threading.Lock()
         self.busy_once = set()
         self.patches = [
@@ -196,12 +197,13 @@ class CoordinatorTests(Uploads, unittest.TestCase):
             p.stop()
         handler._known = self.saved
 
-    def fake_invoke(self, steam_id, dry_run, client=None, links=False):
+    def fake_invoke(self, steam_id, dry_run, client=None, links=False, allow_drop=None):
         with self.lock:
             self.live += 1
             self.peak = max(self.peak, self.live)
             self.calls.append((steam_id, dry_run))
             self.link_calls.append((steam_id, links))
+            self.drop_calls.append((steam_id, allow_drop))
         time.sleep(0.02)
         with self.lock:
             self.live -= 1
@@ -236,6 +238,16 @@ class CoordinatorTests(Uploads, unittest.TestCase):
         self.assertEqual({l for _, l in self.link_calls[:5]}, {False})
         self.assertEqual({l for _, l in self.link_calls[5:]}, {True})
         self.assertEqual([p["links"] for p in out["passes"]], [False, True])
+
+    def test_allow_drop_reaches_every_worker_in_every_pass(self):
+        handler.rebuild_handler({"steamIds": ["76561198000000020", "76561198000000021"], "allowDrop": [1690000000],
+                                 "stats": False}, None)
+        self.assertEqual(len(self.drop_calls), 4)  # two players, a full pass and a links pass
+        self.assertEqual([a for _, a in self.drop_calls], [[1690000000]] * 4)
+
+    def test_no_allow_drop_means_workers_get_none(self):
+        handler.rebuild_handler({"steamIds": ["76561198000000020"], "stats": False}, None)
+        self.assertEqual({a for _, a in self.drop_calls}, {None})
 
     def test_passes_option_counts_one_full_plus_link_passes(self):
         handler.rebuild_handler({"steamIds": ["76561198000000020"], "passes": 3, "stats": False}, None)
