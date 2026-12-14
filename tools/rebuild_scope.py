@@ -28,6 +28,11 @@ since it was read is rebuilt instead. A profile already at the target is left al
 HOW TO DECLARE A SCOPE when you bump run.PARSER_VERSION: add an entry for the new version to
 PARSER_SCOPES, saying which raw uploads the change can alter. Read the diff of run.py first;
 list only what you proved. No entry means "every profile" (the safe default).
+Also read the diff of infra/lambda/ingest/handler.py: a bump that changes what rebuild_profile
+derives (month files, tallies, held logic) is not limited to the raw uploads run.py reads, so it
+must not be scoped.
+    "handler_unchanged"  True only when you checked that the same bump leaves what the handler
+                    derives alone. Missing or False = the step counts as undeclared: everyone.
     "label"         the words the deploy line shows
     "raw_suffix"    only raw objects whose key ends with this (".mod.ndjson.gz": mod uploads);
                     omit for any raw object
@@ -44,7 +49,9 @@ import handler
 PARSER_SCOPES = {
     # 21: the installed game version is read from the run's top-level "installed_game_version", which only
     # mod uploads (.mod.ndjson.gz) carry; a run line without that key parses exactly as at 20.
-    21: {"label": "mod uploads", "raw_suffix": ".mod.ndjson.gz", "line_contains": "installed_game_version"},
+    # handler.py is untouched in that commit (git diff 3316495^..3316495 -- infra/lambda/ingest/handler.py is empty).
+    21: {"label": "mod uploads", "raw_suffix": ".mod.ndjson.gz", "line_contains": "installed_game_version",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
@@ -56,7 +63,7 @@ def scopes_between(old: int, target: int, scopes: dict | None = None):
     scopes = PARSER_SCOPES if scopes is None else scopes
     found = []
     for step in range(old + 1, target + 1):
-        if step not in scopes:
+        if step not in scopes or scopes[step].get("handler_unchanged") is not True:
             return None
         found.append(scopes[step])
     return found

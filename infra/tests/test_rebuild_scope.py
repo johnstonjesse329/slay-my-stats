@@ -24,7 +24,8 @@ from test_ingest import NOW, Uploads, body_of, minimal_run  # noqa: E402
 
 A, B, C = "76561198000000001", "76561198000000002", "76561198000000003"
 BASE = frozenset({"CHARACTER.IRONCLAD"})
-SCOPES = {21: {"label": "mod uploads", "raw_suffix": ".mod.ndjson.gz", "line_contains": "installed_game_version"}}
+SCOPES = {21: {"label": "mod uploads", "raw_suffix": ".mod.ndjson.gz", "line_contains": "installed_game_version",
+                "handler_unchanged": True}}
 
 
 def with_card(start, card):
@@ -113,8 +114,13 @@ class StampTests(ScopedBase):
 
 class ScopeTableTests(unittest.TestCase):
     def test_union_of_every_skipped_step(self):
-        scopes = {21: {"label": "x"}, 22: {"label": "y"}}
-        self.assertEqual(rebuild_scope.scopes_between(20, 22, scopes), [{"label": "x"}, {"label": "y"}])
+        x, y = {"label": "x", "handler_unchanged": True}, {"label": "y", "handler_unchanged": True}
+        self.assertEqual(rebuild_scope.scopes_between(20, 22, {21: x, 22: y}), [x, y])
+
+    def test_a_scope_without_the_handler_declaration_means_all(self):
+        ok = {"label": "x", "handler_unchanged": True}
+        for bad in ({"label": "y"}, {"label": "y", "handler_unchanged": False}):
+            self.assertIsNone(rebuild_scope.scopes_between(20, 22, {21: ok, 22: bad}))
 
     def test_a_step_without_an_entry_means_all(self):
         self.assertIsNone(rebuild_scope.scopes_between(19, 21, {21: {"label": "x"}}))
