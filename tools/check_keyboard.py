@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_popups import ROOT, start_server, stop_server, local_slugs   # noqa: E402
+from preview_server import ROOT, start_server, stop_server, local_slugs   # noqa: E402
 
 
 def run(base, slug, shots):

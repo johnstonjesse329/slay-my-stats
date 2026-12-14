@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_popups import start_server, stop_server   # noqa: E402
+from preview_server import start_server, stop_server   # noqa: E402
 import check_overflow as co                            # noqa: E402
 
 SIZE = (1920, 1080, 1, False)

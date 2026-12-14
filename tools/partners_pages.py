@@ -14,9 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_popups  # noqa: E402  (start_server / stop_server: the local preview on a free port)
-
-start_server, stop_server = check_popups.start_server, check_popups.stop_server
+from preview_server import start_server, stop_server  # noqa: E402  (start_server / stop_server: the local preview on a free port)
 
 
 def users_dir() -> Path:
