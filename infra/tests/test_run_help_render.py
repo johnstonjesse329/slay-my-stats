@@ -88,6 +88,27 @@ class RunHelpRender(unittest.TestCase):
         self.assertIn("Followed", tags)
         self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 5})["tags"], "")  # another floor
 
+    def test_went_another_way_names_the_advised_option_and_followed_does_not(self):
+        missed = dict(self.CARD, taken=["CARD.B"], followedCall=False)  # advised A, took B
+        r = render({}, 2, [missed])["floor"]
+        body = r.split('class="run-help-floor-body"')[1]
+        self.assertIn("Went another way · A</span>", body)
+        self.assertEqual(r.count("Went another way · A"), 2)  # the open line and the closed summary
+        skip = dict(self.CARD, skip=True, call={"src": "bot", "pick": -1}, followedCall=False)
+        self.assertIn("Went another way · Skip</span>", render({}, 2, [skip])["floor"])
+        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+                "call": {"src": "bot", "pick": 1}, "followedCall": False}
+        run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}]}
+        self.assertIn("Went another way · Fight</span>", render(run, 3, [node])["floor"])  # the room name the pills show
+        followed = render({}, 2, [self.CARD])["floor"]
+        self.assertNotIn("Went another way", followed)
+        self.assertNotRegex(followed, r"Followed ·")
+        old = render({}, 2, [{"kind": "card", "floor": 2, "options": [{"id": "CARD.A", "mark": "green"}], "taken": ["CARD.B"],
+                              "followed": False}])["floor"]
+        self.assertNotIn("Went another way ·", old)  # old entries are unchanged
+        tile = render({"help": [missed]}, 2, [], node={"floor": 1})["tags"]
+        self.assertIn("Went another way</span>", tile)  # tiles unchanged
+
     def test_no_kind_label_on_any_line(self):
         entries = [dict(self.CARD), {"kind": "rest", "floor": 2, "options": ["HEAL"], "taken": "HEAL",
                                      "call": {"src": "bot", "pick": 0}, "followedCall": True}]

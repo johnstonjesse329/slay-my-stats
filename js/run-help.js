@@ -152,8 +152,10 @@ function helpPill(label, mark, taken, card, bars = "", icon = "") {
   return `<span class="run-help-opt ${cls}"${pop}>${icon || escapeHtml(label)}${bars}</span>`;
 }
 
-const helpVerdict = followed => followed == null ? ""
-  : followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
+// `advised` (html: the option the call picked) follows "Went another way" after a " · "; a followed line never names it.
+const helpVerdict = (followed, advised = "") => followed == null ? ""
+  : followed ? `<span class="run-help-yes">Followed</span>`
+  : `<span class="run-help-no">Went another way${advised ? ` · ${advised}` : ""}</span>`;
 
 // One screen inside a floor: what it was for, everything on offer, and whether the pick followed the
 // suggestion. `head` is the short form for the floor's closed line: what it was for and what was taken.
@@ -216,7 +218,9 @@ function helpEntryParts(run, entry) {
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
-  const followed = src ? helpVerdict(entry.followedCall)
+  const advisedOpt = src && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
+  const advised = advisedOpt ? (unknownIcon(advisedOpt) || escapeHtml(advisedOpt.label)) : "";
+  const followed = src ? helpVerdict(entry.followedCall, advised)
     : !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
@@ -225,7 +229,7 @@ function helpEntryParts(run, entry) {
   const cls = asked ? "" : " run-help-unasked";
   return {
     asked,
-    head: `<span class="run-help-head-item${cls}">${icon}${taken}</span>`,
+    head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${followed}</div>
       <div class="run-help-offer">${offer}</div></div>`,
   };
