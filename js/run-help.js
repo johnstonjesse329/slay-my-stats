@@ -68,10 +68,15 @@ const HELP_STYLE = `
 .run-help-head { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; min-width: 0; }
 .run-help-head-item { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.3rem; }
 .run-help-head-item .run-help-opt { margin: 0; }
-.run-help-for { color: var(--text-dim); font-size: var(--fs-sm); }
 .run-help-floor-body { padding: 0 0.2rem 0.6rem 4.8em; }
 .run-help-entry + .run-help-entry { margin-top: 0.5rem; }
-.run-help-entry-top { display: flex; align-items: baseline; gap: 0.5rem; margin-bottom: 0.2rem; }
+/* One line per screen: kind, verdict, then the options (wrapping under them on a narrow screen). */
+.run-help-entry { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.5rem; }
+.run-help-entry-top { display: flex; align-items: baseline; gap: 0.5rem; }
+.run-help-offer { display: contents; }
+.run-help-opt-shown { box-shadow: 0 0 0 1px var(--gold); }
+/* An open floor says only its number: its screens are listed below. */
+.run-help-floor[open] > summary .run-help-head { display: none; }
 .run-help-unasked, .run-help-floor-unasked .run-help-floor-n { color: var(--text-dim); }
 .run-help-unasked .run-help-ico { opacity: 0.4; }
 .run-help-unasked .run-help-opt { border-style: dashed; opacity: 0.7; }
@@ -82,17 +87,18 @@ const HELP_STYLE = `
 const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", expandAll: "Expand all", collapseAll: "Collapse all" };
 const helpAsked = e => e.asked !== false;
 
-// "Other" and the kind names of the bot-pick kinds are DRAFT wording.
-const HELP_KINDS = [[["card", "grid"], "Card"], [["shop"], "Shop"], [["map", "map_pick"], "Path"],
-  [["ancient", "event", "rest", "reward", "treasure"], "Other"]];
-const HELP_FOR = { card: "Card", grid: "Card", shop: "Shop", map: "Path", map_pick: "Path", ancient: "Neow", event: "Event",
-  rest: "Rest", reward: "Reward", treasure: "Treasure" };
+// Which header the Suggestions section has. "B" (default, awaiting the owner's OK): one total in the header line,
+// "Suggestions N · followed x of y · Not asked M · followed x of y", no boxes. "A": the three count boxes as before,
+// Card counting every screen that is not a shop or a path (card, grid, ancient, event, rest, reward, treasure).
+const HELP_COUNTS_VARIANT = "B";
+const HELP_KINDS = [[["card", "grid", "ancient", "event", "rest", "reward", "treasure"], "Card"], [["shop"], "Shop"],
+  [["map", "map_pick"], "Path"]];
 const HELP_SRC = { bot: "Bot", ours: "Slay My Stats" };
 
 // What the player did with the shown suggestion: an entry with a call src has the parser's followedCall, every other entry the
 // mark-based "followed" it always had.
 const helpFollowed = e => e.call?.src ? e.followedCall : e.followed;
-const helpSrcTag = src => `<span class="run-help-src run-help-src-${src}">${HELP_SRC[src]}</span>`;
+const helpSrcTag = src => `<span class="run-help-src">${HELP_SRC[src]}</span>`;
 
 // An option or taken item as a plain string: an id, an object's id / key, a map node as "row,col".
 function helpItemKey(o) {
@@ -153,10 +159,10 @@ const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow
 // One option as a pill whose colour is its mark (green / yellow / red / none); bold and filled when taken.
 // `bars` (the call's confidence image) sits inside the pill, after the label.
 // `card` ({id, upgrade}) makes it open the shared card pop on hover, focus or tap (item-tips.js).
-function helpPill(label, mark, taken, card, bars = "") {
-  const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}`;
+function helpPill(label, mark, taken, card, bars = "", tag = "", shown = false) {
+  const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}${shown ? " run-help-opt-shown" : ""}`;
   const pop = card ? ` tabindex="0" ${cardPopAttrs(card.id, card.upgrade)}` : "";
-  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}${bars}</span>`;
+  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}${bars}</span>${tag}`;  // the tag is its own pill, after the option
 }
 
 const helpVerdict = followed => followed == null ? ""
@@ -202,20 +208,22 @@ function helpEntryParts(run, entry) {
   const callKey = src ? (entry.call.pick < 0 ? "SKIP" : options[entry.call.pick]?.key)
     : call ? (call.pick < 0 ? "SKIP" : entry.options[call.pick]?.id) : null;
   const barsFor = o => {
-    if (src) return o.key === callKey ? helpSrcTag(src) : "";
+    if (src) return "";
     if (!call) return "";
     const bars = o.key === callKey ? call.bars : 0;  // every other pill on the screen shows empty bars
     const label = `Confidence ${bars} of 3`;
     return keepBarsHtml(bars === 3 ? "ahead" : "meeting", 3, label, ` title="${label}"`, bars);
   };
   const isTaken = o => (takenList || []).some(t => same(t, o.key));  // (src maps: both sides are "row,col")
-  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card, barsFor(o))).join("");
+  const shownPick = o => Boolean(src) && o.key === callKey;
+  const tagFor = o => shownPick(o) ? helpSrcTag(src) : "";
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card, barsFor(o), tagFor(o), shownPick(o))).join("");
   let taken;
   if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
   else taken = takenList.map(t => {
     const o = options.find(x => same(x.key, t));
     return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true,
-      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }));
+      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), tagFor(o || { key: t }), shownPick(o || { key: t }));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
@@ -223,14 +231,13 @@ function helpEntryParts(run, entry) {
     : !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
-  const forWhat = HELP_FOR[entry.kind] || "";
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
   return {
     asked,
-    head: `<span class="run-help-head-item${cls}">${icon}<span class="run-help-for">${forWhat}</span>${taken}</span>`,
-    body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}<span class="run-help-for">${forWhat}</span>${followed}</div>
+    head: `<span class="run-help-head-item${cls}">${icon}${taken}</span>`,
+    body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${followed}</div>
       <div class="run-help-offer">${offer}</div></div>`,
   };
 }
@@ -252,12 +259,13 @@ const helpDrawn = run => (run.help || []).filter(e => HELP_DRAWN.includes(e.kind
 
 function helpPanelHtml(run) {
   const entries = helpDrawn(run);
-  const counts = HELP_KINDS.map(([kind, label]) => {
+  const boxes = HELP_COUNTS_VARIANT === "A";
+  const counts = !boxes ? "" : HELP_KINDS.map(([kind, label]) => {
     const t = helpTally(entries, kind);
     return `<div class="run-help-count"><span><img src="/advice_help.png" alt="">${label}</span><b>${t.asked}</b>
       <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small>
       ${t.notAsked ? `<small><span class="run-help-unasked-n">${HELP_WORDS.notAsked} ${t.notAsked}</span>${t.unaskedJudged ? ` followed ${t.unaskedFollowed} of ${t.unaskedJudged}` : ""}</small>` : ""}</div>`;
-  }).filter((_, i) => entries.some(e => HELP_KINDS[i][0].includes(e.kind)) || i < 3).join("");
+  }).join("");
   const floors = [];
   for (const e of entries) {
     const last = floors[floors.length - 1];
@@ -265,9 +273,12 @@ function helpPanelHtml(run) {
     else floors.push({ floor: e.floor, entries: [e] });
   }
   const asked = entries.filter(helpAsked).length;
+  const total = helpTally(entries, entries.map(e => e.kind));
+  const said = !boxes && total.judged ? ` · followed ${total.followed} of ${total.judged}` : "";
+  const saidUnasked = !boxes && total.unaskedJudged ? ` · followed ${total.unaskedFollowed} of ${total.unaskedJudged}` : "";
   return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title}
-      <span class="deck-group-count">${asked}${asked < entries.length ? ` · ${HELP_WORDS.notAsked} ${entries.length - asked}` : ""}</span></h2></summary>
-    <div class="run-help-counts">${counts}</div>
+      <span class="deck-group-count">${asked}${said}${asked < entries.length ? ` · ${HELP_WORDS.notAsked} ${entries.length - asked}${saidUnasked}` : ""}</span></h2></summary>
+    ${boxes ? `<div class="run-help-counts">${counts}</div>` : ""}
     <div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }
