@@ -276,6 +276,8 @@ function eventArtHtml(id) {
 function placeEventArtPreview(thumbnail) {
   const preview = thumbnail?.nextElementSibling;
   if (!preview || !preview.offsetWidth) return;
+  // A picture not loaded yet has no size to place by: fetch it now and wait for its load event (a failed one stays hidden).
+  if (!preview.complete || !preview.naturalWidth) { preview.loading = "eager"; return; }
   placePopup(preview, thumbnail, { sides: ["right", "left", "below", "above"], gap: 8 });
   preview.style.visibility = "visible";
 }
