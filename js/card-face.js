@@ -787,7 +787,7 @@ function renderDeckLinksHtml(deck, relics, character, only) {
       if (relic) return `<div class="synergy-relic">${relic}</div>`;
     }
     const data = encodeURIComponent(JSON.stringify(card || { id: item.id }));
-    const face = card ? renderCardFace(card.id, card.upgrade || 0, "s", { props: card.props }) : "";
+    const face = card ? renderCardFace(card.id, card.upgrade || 0, "l", { props: card.props }) : "";
     return `<button type="button" class="synergy-item${face ? " synergy-item-with-face" : ""}${item.id.startsWith("RELIC.") ? " synergy-item-relic" : ""}" data-synergy-item="${data}" aria-label="Inspect ${escapeHtml(item.name)}"><span class="synergy-item-portrait">${image(item)}</span>${face ? `<span class="synergy-item-face">${face}</span>` : ""}<span class="synergy-item-name">${escapeHtml(item.name)}${card?.upgrade > 0 ? " +" : ""}</span></button>`;
   };
   for (const orb of ["lightning", "frost", "dark", "plasma"]) {

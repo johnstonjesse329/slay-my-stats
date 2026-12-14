@@ -95,7 +95,7 @@ html {
   /* Card faces (img.cardface) come in four sizes and no other; a place picks one with
      renderCardFace(id, up, "s"|"m"|"l"|"xl") and a component variable may only alias one
      (--fav-card-w: var(--card-l)). tools/check_styles.py fails on any other width.
-     s: synergy chips. m: Cards table thumbs, what-if lanes. l: Cards favorites, OP boards, the map
+     s: unused. m: Cards table thumbs, what-if lanes, synergy lanes under 900px. l: synergy lanes, Cards favorites, OP boards, the map
      node's hover box. xl: run deck tiles, Seeds deck preview, the floor box's big card (a cap: a phone
      fills its columns, see .deck-tile-row). The hover card pop-up and the phone lightbox are reading
      views and size themselves (READING_VIEWS in the checker). */
@@ -2556,7 +2556,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   font-weight: 700;
   margin-bottom: 6px;
 }
-.synergy-explorer { margin: 8px 0 20px; }
+.synergy-explorer { margin: 8px 0 20px; container-type: inline-size; }
 .synergy-explorer > .deck-group-label { font-size: var(--fs-md); margin-bottom: 10px; }
 /* The archetypes are a row of tiles (five across); an open one spans the row. A closed tile is large and clickable, so it lifts on hover. */
 .synergy-groups { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
@@ -2608,7 +2608,8 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   .synergy-flow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .synergy-flow-arrow { display: none; }
   .synergy-flow > div:last-child { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--hairline); }
-  .synergy-items { display: grid; grid-template-columns: repeat(auto-fill, var(--card-s)); justify-content: start; gap: 6px; }
+  .synergy-items { display: grid; grid-template-columns: repeat(auto-fill, var(--card-m)); justify-content: start; gap: 6px; }
+  .synergy-item-face .cardface { width: var(--card-m); }
   .synergy-items > .synergy-relic { width: 100%; }
   .synergy-item-relic { flex-direction: column; justify-content: center; text-align: center; padding: 6px; }
   .synergy-item-relic img { width: 48px; height: 48px; object-fit: contain; }
@@ -2620,10 +2621,19 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   .synergy-relic .rt-art { height: 56px; }
 }
 @media (min-width: 900px) {
-  .synergy-flow { grid-template-columns: minmax(0, 1fr) 24px minmax(0, calc(var(--card-s) * 3 + 26px)); }
-  .synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(3, var(--card-s)); }
-  .synergy-item-relic { flex-direction: column; width: 110px; text-align: center; padding: 8px; }
-  .synergy-item-relic img { width: 64px; height: 64px; object-fit: contain; }
+  /* The payoff lane is only as wide as its cards (column count set inline by js/card-face.js), plus 8px gaps and the 11px rule and padding. */
+  .synergy-flow { grid-template-columns: minmax(0, 1fr) 24px minmax(0, calc(var(--card-l) * var(--synergy-payoff-columns) + (var(--synergy-payoff-columns) - 1) * 8px + 11px)); }
+  .synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(var(--synergy-payoff-columns), var(--card-l)); }
+  .synergy-relic { width: min(100%, calc(var(--card-l) * 2 + 8px)); }
+  .synergy-item-relic { flex-direction: column; justify-content: center; width: var(--card-l); text-align: center; padding: 8px; }
+  .synergy-item-relic img { width: 96px; height: 96px; object-fit: contain; }
+  /* Beside the run list the explorer can be far narrower than the window: stack the lanes once they no longer fit side by side. */
+  @container (max-width: 800px) {
+    .synergy-flow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .synergy-flow-arrow { display: none; }
+    .synergy-flow > div:last-child { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--hairline); }
+    .synergy-flow > div:last-child .synergy-items { grid-template-columns: repeat(auto-fill, var(--card-l)); }
+  }
 }
 .deck-group-count {
   color: var(--text-dim);
