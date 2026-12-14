@@ -27,7 +27,8 @@ since it was read is rebuilt instead. A profile already at the target is left al
 
 HOW TO DECLARE A SCOPE when you bump run.PARSER_VERSION: add an entry for the new version to
 PARSER_SCOPES, saying which raw uploads the change can alter. Read the diff of run.py first;
-list only what you proved. No entry means "every profile" (the safe default).
+list only what you proved. Every step must be declared (a test enforces it): a scope, or {"all": "<reason>"} when every
+profile has to be rebuilt. At runtime an "all" entry and a missing entry both mean every profile.
 Also read the diff of infra/lambda/ingest/handler.py: a bump that changes what rebuild_profile
 derives (month files, tallies, held logic) is not limited to the raw uploads run.py reads, so it
 must not be scoped.
@@ -46,12 +47,19 @@ from dataclasses import dataclass, field
 
 import handler
 
+# Every parser step from FIRST_DECLARED_STEP up to run.PARSER_VERSION must have an entry here (a test fails
+# otherwise): either a scope, or {"all": "<why every profile has to be rebuilt>"}.
+FIRST_DECLARED_STEP = 21
+
 PARSER_SCOPES = {
     # 21: the installed game version is read from the run's top-level "installed_game_version", which only
     # mod uploads (.mod.ndjson.gz) carry; a run line without that key parses exactly as at 20.
     # handler.py is untouched in that commit (git diff 3316495^..3316495 -- infra/lambda/ingest/handler.py is empty).
     21: {"label": "mod uploads", "raw_suffix": ".mod.ndjson.gz", "line_contains": "installed_game_version",
          "handler_unchanged": True},
+    # 22: runs are never held for their game version any more (handler.unknown_ids, counts_since) and
+    # rebuild_profile tags every run's versionStatus, so every profile's derived files can change.
+    22: {"all": "the build hold was removed and rebuild_profile changed (versionStatus tags, counts_since), so every profile's derived data can change"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
@@ -67,6 +75,36 @@ def scopes_between(old: int, target: int, scopes: dict | None = None):
             return None
         found.append(scopes[step])
     return found
+
+
+def undeclared_steps(current: int, scopes: dict | None = None) -> list[str]:
+    """What is wrong with the declarations for steps FIRST_DECLARED_STEP..current (empty when all are declared)."""
+    scopes = PARSER_SCOPES if scopes is None else scopes
+    problems = []
+    for step in range(FIRST_DECLARED_STEP, current + 1):
+        entry = scopes.get(step)
+        if not isinstance(entry, dict):
+            problems.append(f"parser step {step} has no entry in PARSER_SCOPES: declare a scope "
+                            f"(with handler_unchanged True) or {{\"all\": \"<reason a full rebuild is needed>\"}}")
+        elif "all" in entry:
+            if not (isinstance(entry["all"], str) and entry["all"].strip()):
+                problems.append(f"parser step {step}: the \"all\" entry needs a non-empty reason")
+        elif entry.get("handler_unchanged") is not True:
+            problems.append(f"parser step {step}: a scope needs handler_unchanged True (or use {{\"all\": \"<reason>\"}})")
+    return problems
+
+
+def step_all_reason(step: int, scopes: dict | None = None) -> str | None:
+    """Why a step rebuilds every profile, or None when it is a usable scope."""
+    scopes = PARSER_SCOPES if scopes is None else scopes
+    entry = scopes.get(step)
+    if not isinstance(entry, dict):
+        return "no scope declared"
+    if "all" in entry:
+        return str(entry["all"])
+    if entry.get("handler_unchanged") is not True:
+        return "scope lacks handler_unchanged"
+    return None
 
 
 def raw_matches(store, steam_id: str, found: list) -> bool:

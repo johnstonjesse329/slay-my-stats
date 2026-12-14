@@ -298,6 +298,69 @@ class Redeploy(Base):
         self.assertIn("command      git push origin", text)
 
 
+class RebuildPreview(unittest.TestCase):
+    """The plan's profile-rebuild line, from a fake checkout and a fake marker (no AWS)."""
+    SCOPES = {21: {"label": "mod uploads", "handler_unchanged": True}, 22: {"all": "hold removed"}}
+
+    def checkout(self, parser):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        (d / "infra" / "lambda" / "ingest").mkdir(parents=True)
+        (d / "run.py").write_text(f"PARSER_VERSION = {parser}\n")
+        names = ("PICK_SLOTS", "ASC_PICK_VERSION", "ACT_PICK_VERSION", "EVENTS_VERSION", "OFFERS_VERSION",
+                 "SINCE_VERSION", "DERIVATION_VERSION")
+        (d / "infra" / "lambda" / "ingest" / "handler.py").write_text("".join(f"{n} = 1\n" for n in names))
+        return d
+
+    def marker(self, d, **over):
+        import deploy
+        old = deploy.SRC
+        deploy.SRC = d
+        try:
+            m = deploy.profile_rebuild_inputs()
+        finally:
+            deploy.SRC = old
+        return {**m, **over}
+
+    def line(self, d, marker):
+        return ship.rebuild_preview("gamma", d, lambda stage: marker, self.SCOPES)
+
+    def test_a_bump_without_a_scope_says_all_with_the_reason(self):
+        d = self.checkout(22)
+        out = self.line(d, self.marker(d, parser_version=21))
+        self.assertIn("rebuild: all (reason step 22: hold removed)", out)
+        self.assertIn("parser 21 -> 22", out)
+
+    def test_a_declared_scope_says_scoped(self):
+        d = self.checkout(21)
+        out = self.line(d, self.marker(d, parser_version=20))
+        self.assertIn("rebuild: scoped (mod uploads)", out)
+
+    def test_nothing_changed_says_none(self):
+        d = self.checkout(22)
+        self.assertIn("rebuild: none", self.line(d, self.marker(d)))
+
+    def test_known_ids_hash_change_is_shown(self):
+        d = self.checkout(22)
+        out = self.line(d, self.marker(d, known_ids_sha256="abc"))
+        self.assertIn("known IDs hash changes", out)
+        self.assertIn("rebuild: scoped", out)
+
+    def test_an_unreadable_marker_is_unknown_and_never_raises(self):
+        d = self.checkout(22)
+        self.assertIn("rebuild: unknown (marker unreadable)", self.line(d, None))
+        self.assertIn("rebuild: unknown", ship.rebuild_preview("gamma", d, lambda stage: 1 / 0, self.SCOPES))
+
+    def test_a_checkout_without_inputs_is_unknown(self):
+        self.assertIn("rebuild: unknown (inputs unreadable", ship.rebuild_preview("gamma", Path(tempfile.mkdtemp()), lambda s: {}))
+
+    def test_the_dry_run_prints_it(self):
+        r = Repos(Path(tempfile.mkdtemp()))
+        out = io.StringIO()
+        ship.run_ship("gamma", None, redeploy=r.a, rollback=True, repo=r.work, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
+        self.assertIn("rebuild: unknown", out.getvalue())
+
+
 class Rollback(Base):
     def test_redeploy_of_an_older_commit_needs_rollback(self):
         r = self.repos()
