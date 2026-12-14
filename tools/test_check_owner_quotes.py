@@ -34,9 +34,10 @@ class Lines(unittest.TestCase):
 
 class LocalOnly(unittest.TestCase):
     def test_steering_paths(self):
-        for p in ("CLAUDE.md", "AGENTS.md", ".claude/agents/slay-feedback.md", "sub/CLAUDE.md"):
+        for p in ("CLAUDE.md", "AGENTS.md", ".claude/agents/slay-feedback.md", "sub/CLAUDE.md",
+                  "docs/review/x-proof.md"):
             self.assertTrue(c.is_local_only(p), p)
-        for p in (".claude/settings.json", "README.md", "docs/CLAUDE_notes.md"):
+        for p in (".claude/settings.json", "README.md", "docs/CLAUDE_notes.md", "docs/review-board.md"):
             self.assertFalse(c.is_local_only(p), p)
 
 

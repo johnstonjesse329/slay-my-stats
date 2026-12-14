@@ -26,9 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED = ("card_data.json", "relic_data.json", "potion_data.json", "power_data.json",
             "card_variants.json", "enchantments_data.json", "fight_demand.json")
 COPY_ONLY = ("deck_strength.json", "card_game_data.json", "data_provenance.json")
-# Steering files are local-only (gitignored, never public): copied from the main checkout, files only.
+# Steering files and the internal review packets (docs/review) are local-only (gitignored, never public): copied from the main checkout, files only.
 STEERING_FILES = ("CLAUDE.md", "AGENTS.md")
-STEERING_DIRS = (".claude/agents",)
+STEERING_DIRS = (".claude/agents", "docs/review")
 # Art folders linked rather than copied; the same list the deploy export borrows
 # (tools/deploy.py BAKED_ART_DIRS), repeated here so this script needs no deploy imports.
 ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",

@@ -18,7 +18,7 @@ There is no allow list: reword the line instead.
 
 The steering files are local-only (gitignored, copied into worktrees by
 tools/worktree_setup.py) and must never be tracked or staged: CLAUDE.md, AGENTS.md and
-.claude/agents/. The check fails on any of them too.
+.claude/agents/, plus the internal review packets under docs/review/. The check fails on any of them too.
 """
 import re
 import subprocess
@@ -36,7 +36,7 @@ SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".gz"
 
 
 LOCAL_ONLY_FILES = ("CLAUDE.md", "AGENTS.md")
-LOCAL_ONLY_PREFIXES = (".claude/agents/",)
+LOCAL_ONLY_PREFIXES = (".claude/agents/", "docs/review/")
 
 
 def is_local_only(path: str) -> bool:
