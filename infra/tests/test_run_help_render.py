@@ -19,16 +19,16 @@ const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight" }, DATA: {}, document:
   titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => false };
 vm.createContext(ctx);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const src = fs.readFileSync(process.argv[1], "utf8").replace('HELP_COUNTS_VARIANT = "B"', `HELP_COUNTS_VARIANT = "${input.variant}"`) + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags };";
+const src = fs.readFileSync(process.argv[1], "utf8") + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags };";
 vm.runInContext(src, ctx);
 const o = ctx.out;
 console.log(JSON.stringify({ floor: o.floor(input.run, input.floor, input.entries), tags: o.tags(input.run, input.node), panel: o.panel(input.run) }));
 """
 
 
-def render(run, floor, entries, node=None, variant="B"):
+def render(run, floor, entries, node=None):
     out = subprocess.run([NODE, "-e", HARNESS, str(REPO / "js" / "run-help.js")], input=json.dumps(
-        {"run": run, "floor": floor, "entries": entries, "node": node or {"floor": floor - 1}, "variant": variant}),
+        {"run": run, "floor": floor, "entries": entries, "node": node or {"floor": floor - 1}}),
         capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout)
 
@@ -38,18 +38,28 @@ class RunHelpRender(unittest.TestCase):
     CARD = {"kind": "card", "floor": 2, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}],
             "taken": ["CARD.A"], "call": {"src": "bot", "pick": 0}, "followedCall": True}
 
-    def test_one_tag_pill_after_the_shown_option_not_inside_it(self):
-        for src, text in (("bot", "Bot"), ("ours", "Slay My Stats")):
-            html = render({}, 2, [dict(self.CARD, call={"src": src, "pick": 0})])["floor"]
-            self.assertEqual(html.count('class="run-help-src"'), 2, src)  # closed line and open line, same markup
-            self.assertRegex(html, rf'run-help-opt[^>]*>[^<]*<span class="run-help-src">{text}</span></span>')  # inside the pick's pill
-            self.assertNotIn('</span><span class="run-help-src">', html)  # never a pill of its own
-            self.assertNotIn("run-help-src-", html)  # one style for both
+    def test_no_source_label_anywhere_and_both_sources_look_the_same(self):
+        out = {}
+        for src in ("bot", "ours"):
+            r = render({"help": [dict(self.CARD, call={"src": src, "pick": 0})]}, 2, [dict(self.CARD, call={"src": src, "pick": 0})],
+                       node={"floor": 1})
+            for key in ("floor", "tags", "panel"):
+                self.assertNotIn("Bot", r[key], (src, key))
+                self.assertNotIn("Slay My Stats", r[key], (src, key))
+                self.assertNotIn("run-help-src", r[key], (src, key))
+            out[src] = r
+        self.assertEqual(out["bot"], out["ours"])  # the source is not drawn at all
 
-    def test_skip_pick_gets_its_own_tag_pill(self):
+    def test_the_shown_pick_is_drawn_as_a_suggested_green_pick(self):
+        html = render({}, 2, [dict(self.CARD, taken=["CARD.B"], followedCall=False)])["floor"]
+        body = html.split('class="run-help-floor-body"')[1]
+        self.assertRegex(body, r'run-help-opt-green[^>]*>CARD\.A|run-help-opt-green[^>]*>A')
+        self.assertNotRegex(body, r'run-help-opt-green[^>]*>B')
+
+    def test_skip_pick_is_the_green_skip_pill(self):
         entry = dict(self.CARD, skip=True, taken=["CARD.A"], call={"src": "ours", "pick": -1}, followedCall=False)
         html = render({}, 2, [entry])["floor"]
-        self.assertIn('>Skip<span class="run-help-src">Slay My Stats</span></span>', html)
+        self.assertRegex(html, r'run-help-opt-green[^>]*>Skip</span>')
         self.assertIn("Went another way", html)
 
     def test_a_map_option_with_no_known_node_type_is_the_unknown_room_icon(self):
@@ -60,7 +70,6 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotIn("Node", html)  # no word; the option keeps its place as the "?" room icon
         self.assertEqual(html.count("<icon:unknown>"), 1)  # listed on the open line, in position (the closed line holds only what was taken)
         self.assertLess(html.index("<icon:unknown>"), html.rindex("Fight"))  # keeps its position
-        self.assertIn('class="run-help-src">Bot</span></span>', html)
 
     def test_a_screen_is_one_line_with_the_verdict_before_its_options(self):
         body = render({}, 2, [self.CARD])["floor"].split('class="run-help-floor-body"')[1]
@@ -74,15 +83,10 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotIn('class="run-help-src"', html)
         self.assertIn("<bars>", html)
 
-    def test_floor_tile_tag_is_the_same_pill(self):
+    def test_floor_tile_has_only_the_verdict(self):
         tags = render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 1})["tags"]
-        self.assertIn('<span class="run-help-src">Bot</span>', tags)
-        self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 5})["tags"], "")  # another floor
-        run = {"help": [dict(self.CARD, call={"src": "ours", "pick": 0})]}
-        tags = render(run, 2, [], node={"floor": 1})["tags"]
-        self.assertIn('<span class="run-help-src">Slay My Stats</span>', tags)
         self.assertIn("Followed", tags)
-
+        self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 5})["tags"], "")  # another floor
 
     def test_no_kind_label_on_any_line(self):
         entries = [dict(self.CARD), {"kind": "rest", "floor": 2, "options": ["HEAL"], "taken": "HEAL",
@@ -100,10 +104,6 @@ class RunHelpRender(unittest.TestCase):
         b = render(run, 2, [])["panel"]
         self.assertRegex(b, r'deck-group-count">2 · followed 1 of 2 · Not asked 2 · followed 1 of 1<')
         self.assertNotIn("run-help-counts", b)
-        a = render(run, 2, [], variant="A")["panel"]
-        self.assertEqual(a.count('class="run-help-count"'), 3)  # Card, Shop, Path: no Other box
-        self.assertRegex(a, r'deck-group-count">2 · Not asked 2<')
-        self.assertNotIn("Other", a)
 
 
 class OpenFloorSaysOnlyItsNumber(unittest.TestCase):

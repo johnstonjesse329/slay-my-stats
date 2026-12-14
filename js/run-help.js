@@ -16,23 +16,17 @@
 // right after the suggested option's pill: green at 3 bars (sure), gold at 1-2 (best guess), never worded.
 // Entries without a valid call (older mods, map moves) show none.
 //
-// A call with a "src" ("bot" or "ours", the bot-pick log) is the pick that was SHOWN and by whom: its pill carries a small
-// tag, "Bot" or "Slay My Stats", it draws no bars, and "followedCall" (the parser: the taken item is the call's pick, Skip
+// A call with a "src" ("bot" or "ours", the bot-pick log) is the pick that was SHOWN: its pill is the suggested-pick green,
+// the same whoever made the call (src is kept in the data, never drawn), it draws no bars, and "followedCall" (the parser: the taken item is the call's pick, Skip
 // counts) says whether it was followed, for asked and not-asked screens alike. The new kinds (ancient, event, map_pick, rest,
 // reward, treasure) are drawn the same way. An entry with no src keeps its bars and its mark-based verdict exactly as before.
 //
-// This is a count of help asked for, not a score. Card (card rewards and choose-a-card events), Shop and Path are tallied apart. A
+// This is a count of help asked for, not a score. The header holds one total (followed x of y, asked and not asked). A
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
 
 const HELP_STYLE = `
 .run-help { margin: 1.25rem 0; }
 .run-help h2 { margin: 0 0 0.75rem; }
-.run-help-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.75rem; margin-bottom: 1rem; max-width: 56rem; }
-.run-help-count { background: var(--panel-2); border: 1px solid var(--hairline); border-radius: 8px; padding: 0.7rem 0.9rem; }
-.run-help-count b { display: block; font-size: var(--fs-xl); line-height: 1.1; color: var(--gold); font-family: var(--font-head); }
-.run-help-count span, .run-help-count small { font-size: var(--fs-sm); color: var(--text-dim); }
-.run-help-count small { display: block; }
-.run-help-count img { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
 .run-help-opt { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0 0.3rem 0.2rem 0; padding: 0 0.45rem; border: 1px solid var(--hairline); border-radius: 999px; }
 .run-help-opt-green { border-color: var(--win); color: var(--win); }
 .run-help-opt-yellow { border-color: var(--warn); color: var(--warn); }
@@ -74,8 +68,6 @@ const HELP_STYLE = `
 .run-help-entry { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.5rem; }
 .run-help-entry-top { display: flex; align-items: baseline; gap: 0.5rem; }
 .run-help-offer { display: contents; }
-.run-help-opt-shown { box-shadow: 0 0 0 1px var(--gold); }
-.run-help-opt .run-help-src { margin-left: 0.1rem; }
 .run-help-opt .node-icon-img { width: 1.3em; height: 1.3em; }
 /* An open floor says only its number: its screens are listed below. */
 .run-help-floor[open] > summary .run-help-head { display: none; }
@@ -89,18 +81,11 @@ const HELP_STYLE = `
 const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", expandAll: "Expand all", collapseAll: "Collapse all" };
 const helpAsked = e => e.asked !== false;
 
-// Which header the Suggestions section has. "B" (default, awaiting the owner's OK): one total in the header line,
-// "Suggestions N · followed x of y · Not asked M · followed x of y", no boxes. "A": the three count boxes as before,
-// Card counting every screen that is not a shop or a path (card, grid, ancient, event, rest, reward, treasure).
-const HELP_COUNTS_VARIANT = "B";
-const HELP_KINDS = [[["card", "grid", "ancient", "event", "rest", "reward", "treasure"], "Card"], [["shop"], "Shop"],
-  [["map", "map_pick"], "Path"]];
-const HELP_SRC = { bot: "Bot", ours: "Slay My Stats" };
+// The header is one total, no boxes: "Suggestions N · followed x of y · Not asked M · followed x of y".
 
 // What the player did with the shown suggestion: an entry with a call src has the parser's followedCall, every other entry the
 // mark-based "followed" it always had.
 const helpFollowed = e => e.call?.src ? e.followedCall : e.followed;
-const helpSrcTag = src => `<span class="run-help-src">${HELP_SRC[src]}</span>`;
 
 // An option or taken item as a plain string: an id, an object's id / key, a map node as "row,col".
 function helpItemKey(o) {
@@ -161,10 +146,10 @@ const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow
 // One option as a pill whose colour is its mark (green / yellow / red / none); bold and filled when taken.
 // `bars` (the call's confidence image) sits inside the pill, after the label.
 // `card` ({id, upgrade}) makes it open the shared card pop on hover, focus or tap (item-tips.js).
-function helpPill(label, mark, taken, card, bars = "", tag = "", shown = false, icon = "") {
-  const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}${shown ? " run-help-opt-shown" : ""}`;
+function helpPill(label, mark, taken, card, bars = "", icon = "") {
+  const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}`;
   const pop = card ? ` tabindex="0" ${cardPopAttrs(card.id, card.upgrade)}` : "";
-  return `<span class="run-help-opt ${cls}"${pop}>${icon || escapeHtml(label)}${bars}${tag}</span>`;  // the tag is a small badge inside the shown pick's pill
+  return `<span class="run-help-opt ${cls}"${pop}>${icon || escapeHtml(label)}${bars}</span>`;
 }
 
 const helpVerdict = followed => followed == null ? ""
@@ -205,7 +190,7 @@ function helpEntryParts(run, entry) {
     }
   }
   // The call's confidence, drawn inside the pill of the option it suggested (Skip when pick is -1); the other pills get 0 lit.
-  // A call with a src draws no bars: the pick's pill carries the tag of who made it instead.
+  // A call with a src draws no bars; its pick is drawn as a suggested (green) pick below.
   const call = !src && (entry.kind === "card" || entry.kind === "grid") ? entry.call : null;
   const callKey = src ? (entry.call.pick < 0 ? "SKIP" : options[entry.call.pick]?.key)
     : call ? (call.pick < 0 ? "SKIP" : entry.options[call.pick]?.id) : null;
@@ -219,15 +204,15 @@ function helpEntryParts(run, entry) {
     return keepBarsHtml(bars === 3 ? "ahead" : "meeting", 3, label, ` title="${label}"`, bars);
   };
   const isTaken = o => (takenList || []).some(t => same(t, o.key));  // (src maps: both sides are "row,col")
-  const shownPick = o => Boolean(src) && o.key === callKey;
-  const tagFor = o => shownPick(o) ? helpSrcTag(src) : "";
-  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card, barsFor(o), tagFor(o), shownPick(o), unknownIcon(o))).join("");
+  // The shown pick of a call with a src looks like any suggested pick (green), whoever made the call.
+  if (src) options.forEach(o => { if (o.key === callKey && o.mark === "none") o.mark = "green"; });
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card, barsFor(o), unknownIcon(o))).join("");
   let taken;
   if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
   else taken = takenList.map(t => {
     const o = options.find(x => same(x.key, t));
     return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true,
-      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), tagFor(o || { key: t }), shownPick(o || { key: t }), unknownIcon(o));
+      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), unknownIcon(o));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
@@ -263,13 +248,6 @@ const helpDrawn = run => (run.help || []).filter(e => HELP_DRAWN.includes(e.kind
 
 function helpPanelHtml(run) {
   const entries = helpDrawn(run);
-  const boxes = HELP_COUNTS_VARIANT === "A";
-  const counts = !boxes ? "" : HELP_KINDS.map(([kind, label]) => {
-    const t = helpTally(entries, kind);
-    return `<div class="run-help-count"><span><img src="/advice_help.png" alt="">${label}</span><b>${t.asked}</b>
-      <small>${t.judged ? `followed ${t.followed} of ${t.judged}` : "&nbsp;"}</small>
-      ${t.notAsked ? `<small><span class="run-help-unasked-n">${HELP_WORDS.notAsked} ${t.notAsked}</span>${t.unaskedJudged ? ` followed ${t.unaskedFollowed} of ${t.unaskedJudged}` : ""}</small>` : ""}</div>`;
-  }).join("");
   const floors = [];
   for (const e of entries) {
     const last = floors[floors.length - 1];
@@ -278,22 +256,21 @@ function helpPanelHtml(run) {
   }
   const asked = entries.filter(helpAsked).length;
   const total = helpTally(entries, entries.map(e => e.kind));
-  const said = !boxes && total.judged ? ` · followed ${total.followed} of ${total.judged}` : "";
-  const saidUnasked = !boxes && total.unaskedJudged ? ` · followed ${total.unaskedFollowed} of ${total.unaskedJudged}` : "";
+  const said = total.judged ? ` · followed ${total.followed} of ${total.judged}` : "";
+  const saidUnasked = total.unaskedJudged ? ` · followed ${total.unaskedFollowed} of ${total.unaskedJudged}` : "";
   return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title}
       <span class="deck-group-count">${asked}${said}${asked < entries.length ? ` · ${HELP_WORDS.notAsked} ${entries.length - asked}${saidUnasked}` : ""}</span></h2></summary>
-    ${boxes ? `<div class="run-help-counts">${counts}</div>` : ""}
     <div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }
 
-// The shown suggestions of one floor (a timeline node of the run page), for its row: who made each and whether it was
+// The shown suggestions of one floor (a timeline node of the run page), for its row: whether each was
 // followed. Only entries with a call src; the node's floor is the mod's floor (index + 1).
 function helpFloorTags(run, node) {
   const here = (run.help || []).filter(e => e.call?.src && HELP_DRAWN.includes(e.kind)
     && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
   if (!here.length) return "";
-  return `<div class="node-help">${here.map(e => `<span class="node-help-item">${helpSrcTag(e.call.src)}${helpVerdict(e.followedCall)}</span>`).join("")}</div>`;
+  return `<div class="node-help">${here.map(e => `<span class="node-help-item">${helpVerdict(e.followedCall)}</span>`).join("")}</div>`;
 }
 
 function renderRunHelp(run) {
