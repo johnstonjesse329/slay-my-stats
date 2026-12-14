@@ -778,7 +778,9 @@ def parse_run(path: Path) -> dict:
 # v20: the mod's help log is kept whole (run.help): every entry kind (ancient screens too), the grid and
 # shop "values", each call's path/model_pick/model_bars/barred/rule/trigger, a map's hp/band/eliteChecks and
 # every other field the mod writes (HelpLog.cs); see _help_used. Stored runs are re-read from the raw uploads.
-PARSER_VERSION = 20
+# v21: the installed game version is read from the run's top-level "installed_game_version", where the mod
+# writes it (the nested slay_my_stats_mod copy stays as a fallback); stored runs are re-read from the raw uploads.
+PARSER_VERSION = 21
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1002,12 +1004,16 @@ def _mod_text(value) -> str:
 
 def _installed_game_version(data: dict) -> str:
     """
-    The game version the player has installed now, as the slay-my-stats mod reports it
-    ("slay_my_stats_mod"."installed_game_version"), or "". Kept apart from `build`, which is the
+    The game version the player has installed now, as the slay-my-stats mod reports it, or "". The
+    mod writes it at the top level of each uploaded run ("installed_game_version"); the same key
+    inside "slay_my_stats_mod" is read as a fallback. Kept apart from `build`, which is the
     run's own build_id from the save and decides which game data draws the run: a run finished on an
     older patch and uploaded after an update has an installed version newer than its build. It never
     replaces `build`.
     """
+    found = _mod_text(data.get("installed_game_version"))
+    if found:
+        return found
     reported = data.get("slay_my_stats_mod")
     return _mod_text(reported.get("installed_game_version")) if isinstance(reported, dict) else ""
 
