@@ -1198,23 +1198,18 @@ class RatingsMatchTheSite(unittest.TestCase):
 
 
 class BetaBuilds(unittest.TestCase):
-    """Runs on a beta build (tools/game_builds_policy.json) are marked and are not solo_standard."""
+    """Runs on a beta build (tools/game_builds_policy.json) are marked (information only) and count as solo_standard like any other."""
 
     def row(self, **extra):
         out = run_db.parse_run("alice", dict(run_one(), **extra))["runs"][0]
         cols = [c.split()[0] for c in " ".join(run_db.SCHEMA["runs"].split()).split(", ")]
         return dict(zip(cols, out))
 
-    def test_a_beta_build_is_not_solo_standard_by_default(self):
-        with unittest.mock.patch.object(run_db, "_beta_builds", return_value=frozenset({"v0.115.0"})),                 unittest.mock.patch.object(run_db, "INCLUDE_BETA", False):
+    def test_a_beta_build_is_marked_and_still_solo_standard(self):
+        with unittest.mock.patch.object(run_db, "_beta_builds", return_value=frozenset({"v0.115.0"})):
             beta, normal = self.row(build="v0.115.0"), self.row(build="v0.114.0")
-        self.assertEqual((beta["beta"], beta["solo_standard"]), (True, False))
-        self.assertEqual((normal["beta"], normal["solo_standard"]), (False, True))
-
-    def test_include_beta_keeps_them_in(self):
-        with unittest.mock.patch.object(run_db, "_beta_builds", return_value=frozenset({"v0.115.0"})),                 unittest.mock.patch.object(run_db, "INCLUDE_BETA", True):
-            beta = self.row(build="v0.115.0")
         self.assertEqual((beta["beta"], beta["solo_standard"]), (True, True))
+        self.assertEqual((normal["beta"], normal["solo_standard"]), (False, True))
 
     def test_the_installed_game_version_is_kept_apart_from_the_build(self):
         row = self.row(build="v0.114.0", installedGameVersion="v0.115.0")

@@ -81,11 +81,11 @@ function buildBefore(a, b) {
 }
 
 // Whether a run of `build` counts toward a card last changed in `since` (none: every run does): it has a
-// version, is not a beta build and is not older than the change. The same rule as handler.py counts_since(),
+// version and is not older than the change. The same rule as handler.py counts_since(),
 // which counts the all-players totals; a test (tools/test_game_builds.py) pins them together.
 function runCountsSince(build, since) {
   if (!since) return true;
-  return buildNums(build).length > 0 && !betaBuilds.has(build) && !buildBefore(build, since);
+  return buildNums(build).length > 0 && !buildBefore(build, since);
 }
 
 // "v0.113.0 – v0.114.0 · 42 runs": the builds a card's counted runs span and how many runs there are.

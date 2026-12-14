@@ -116,7 +116,7 @@ class _CopyIngestSources:
     def try_bundle(self, output_dir: str, *, image=None, **_kwargs) -> bool:
         for src in sorted(INGEST_DIR.glob("*.py")):  # every module here ships
             shutil.copy(src, output_dir)
-        for src in INGEST_COPIED_REQUIRED:  # run.py, the benchmark, the beta list it leaves out
+        for src in INGEST_COPIED_REQUIRED:  # run.py, the builds policy (information only: no run is left out by it)
             shutil.copy(src, output_dir)
         for src in INGEST_COPIED_OPTIONAL:  # card_versions (the stats' "since last change" tallies),
             if src.exists():  # the mod's advice file, power data: without one the Lambda reads none

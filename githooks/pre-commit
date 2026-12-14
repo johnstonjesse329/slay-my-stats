@@ -41,6 +41,12 @@ if git diff --cached --name-only | grep -qE '^(dashboard\.css|site/.*\.(css|js)|
     "$py" "$root/tools/check_styles.py" || exit 1
 fi
 
+# A beta build is a normal build: no code may read the beta list to leave runs out (see
+# tools/check_beta_not_filtering.py).
+if git diff --cached --name-only | grep -qE '^(js/.*\.js|site/.*\.js|run\.py|build_site\.py|infra/lambda/ingest/.*\.py|tools/.*\.py|tools/game_builds_policy\.json)$'; then
+    "$py" "$root/tools/check_beta_not_filtering.py" || exit 1
+fi
+
 # What's new screenshots stay newer than the page code they show (see
 # tools/check_whatsnew_shots.py): run when a post, a screenshot or a declared source is in the commit.
 staged=$(git diff --cached --name-only)

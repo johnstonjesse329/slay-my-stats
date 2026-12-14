@@ -65,12 +65,11 @@ class SinceRuleParity(unittest.TestCase):
         src = (Path(__file__).resolve().parent.parent / "js" / "cards-page.js").read_text(encoding="utf-8")
         start = src.index("const buildNums")
         end = src.index("// \"v0.113.0")
-        beta = ["v0.115.0"]
-        script = ("const betaBuilds = new Set(%s);\n%s\nconst cases = %s;\n"
+        script = ("%s\nconst cases = %s;\n"
                   "console.log(JSON.stringify(cases.map(([b, s]) => runCountsSince(b, s))));"
-                  % (json.dumps(beta), src[start:end], json.dumps(self.CASES)))
+                  % (src[start:end], json.dumps(self.CASES)))
         out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
-        want = [True if s is None else handler.counts_since(b, s, frozenset(beta)) for b, s in self.CASES]
+        want = [True if s is None else handler.counts_since(b, s) for b, s in self.CASES]
         self.assertEqual(json.loads(out), want)
 
 
