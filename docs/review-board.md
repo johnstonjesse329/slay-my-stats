@@ -2,7 +2,7 @@
 
 A change is done when everyone on the board has signed it off here.
 Everyone on the board reads and writes this file and the per-change files in
-`docs/review/`. Nobody relays another member's findings: you write your own.
+`docs/review/` (local-only, not in the public repo). Nobody relays another member's findings: you write your own.
 
 ## Members
 
@@ -20,20 +20,20 @@ When a rule here and a steering file disagree, the steering file wins. Flag the 
 
 ## How a change goes through
 
-0. **Plan review (bug fixes and infra).** Per this repo's CLAUDE.md, the diagnosis and planned change go to Codex Terra (`gpt-6.1-terra`) before building. Record its review as `docs/review/<change>-terra.md` and what it changed in the log.
+0. **Plan review (bug fixes and infra).** Per the local steering, the diagnosis and planned change go to Codex Terra (`gpt-6.1-terra`) before building. Record its review as `docs/review/<change>-terra.md` and what it changed in the log.
 1. **Kickoff.** The requester adds a change entry below. It holds the request as made, a project-specific brief (anything the steering files don't already cover), and a link to the proof packet `docs/review/<change>-proof.md`. The packet states what changed, the claim, the evidence (real output, screenshots, tests) and the known gaps.
 2. **Independent pass.** Each reviewer writes `docs/review/<change>-r<N>-<member>.md` without reading the other reviewer's file for that round. Start with `VERDICT: sign off` or `VERDICT: don't sign off`, then numbered findings, each with file:line, severity (blocker, should fix, nit), evidence and the fix.
-3. **Reconcile.** After both files exist, each reviewer reads the other's file and appends to the change's log: agree, disagree (with the reason), or new. Anything still disputed goes under "Owner calls".
+3. **Reconcile.** After both files exist, each reviewer reads the other's file and appends to the change's log: agree, disagree (with the reason), or new. Anything still disputed goes under "Settled calls".
 4. **Fix round.** The requester lists each finding with its outcome (fixed, with the commit, or declined, with the reason) in `docs/review/<change>-r<N+1>-fixes.md`. Then the round repeats.
 5. **Sign-off.** The change is done when every member line in its entry reads `signed (round N, commit <sha>)`. A deploy past gamma needs all three signatures plus the owner's OK.
 
 Writing rules: append-only, except for your own sign-off line. Put a date and your member name on every log line. Never paste secrets.
 
-## Owner calls (open)
+## Open calls
 
 (none)
 
-## Owner calls (settled)
+## Settled calls
 
 - 2026-12-08, mod-nobars: red stays on pick-one screens with no bars. `RedOnNoBarRewards` stays true.
 
@@ -51,7 +51,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-look: the owner dropped the Groups and Partners captions ("They already explain themselves..."). No captions there; this replaces the earlier caption approval.
 
-- 2026-12-08, partners-look: the owner removed the most-played character heads beside names ("Remove."). Nothing on the page explained them, and they read as each player's own character.
+- 2026-12-08, partners-look: the Groups and Partners captions are dropped. No captions there; this replaces the earlier caption approval.
 
 - 2026-12-08, partners-look: the most-played character heads beside names are removed. Nothing on the page explained them, and they read as each player's own character.
 
@@ -115,10 +115,10 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
 - **Code:** site repo, branch `partners-groups`, worktree `smst-wt-groups`.
   - Gamma runs `d4682c7` (round 1).
   - Round 2 is being built on top of `b458a98`.
-- **Packet:** [partners-teams-proof.md](review/partners-teams-proof.md)
+- **Packet:** partners-teams-proof.md
 - **Log:**
   - 2026-12-08, Requester: round 1 deployed to gamma `d4682c7`, smoke test passed. Checked on gamma with the 4-player group: no page errors, no page overflow.
-  - 2026-12-08, Codex Sol, round 1: don't sign off. See [partners-teams-r1-sol.md](review/partners-teams-r1-sol.md). Its finding 4 (mark tied leaders) is overruled by the owner's fun-over-competition rule.
+  - 2026-12-08, Codex Sol, round 1: don't sign off. See partners-teams-r1-sol.md. Its finding 4 (mark tied leaders) is overruled by the owner's fun-over-competition rule.
   - 2026-12-08, Opus reviewer, round 1 (relayed by the requester, because the board didn't exist yet): don't sign off.
     - Blockers: tile counts include bigger parties; the Hype count doesn't match between local and gamma.
     - Should fix:
@@ -134,7 +134,7 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
       - unencoded slugs in tile links
       - lineup noise at small samples
       - phone summary link wraps
-  - 2026-12-08, Requester: round 2 fix list at [partners-teams-r2-fixes.md](review/partners-teams-r2-fixes.md). It adds the owner's items: dead space, flat styling, AGENTS.md styling, the `.pill` chips and "Others" renamed to "Also in the run".
+  - 2026-12-08, Requester: round 2 fix list at partners-teams-r2-fixes.md. It adds the owner's items: dead space, flat styling, AGENTS.md styling, the `.pill` chips and "Others" renamed to "Also in the run".
 - **Sign-off:**
   - Requester: open
   - Codex Sol: open
@@ -142,7 +142,7 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
 
   - 2026-12-08, Requester: rounds 3 to 5 reviewed (files r3/r4/r5 -sol and -opus). Round 5 is 56079f3. Deployed to gamma aa2f396 with op-runs-size, with the owner's OK. Smoke test passed.
   - 2026-12-08, Opus reviewer: the gamma Hype check passes. Gamma's live benchmark gives 0 2 0 0 / 0 0 0 0, matching the page, so the local gap was the benchmark alone (see partners-teams-r5-opus.md).
-  - 2026-12-08, Owner on gamma: "Looks good". Asked for ascension info, most lethal enemies for the group, and relic rock-paper-scissors wins. This is a follow-up change, partners-extras.
+  - 2026-12-08, Reviewed on gamma: looks good. Follow-ups requested: ascension info, most lethal enemies for the group, and relic rock-paper-scissors wins. This is a follow-up change, partners-extras.
 - **Sign-off (round 5, 56079f3):**
   - Requester: signed
   - Codex Sol: signed
@@ -153,7 +153,7 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
 - **Request:** fight restarts are recorded for study, never on public profiles, pages or files.
 - **Tier:** full board (privacy, data, parser).
 - **Code:** site branch `restart-attempts-private` merged onto gamma in `ship-restart-private` (worktree `smst-wt-ship-restart`).
-- **Packet:** [restart-private-proof.md](review/restart-private-proof.md)
+- **Packet:** restart-private-proof.md
 - **Log:**
   - 2026-12-09, Requester: Terra plan review done 2026-12-07 (logbook). Round 1 sent to Sol and Opus in parallel.
 - **Sign-off:**
@@ -171,9 +171,9 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
 - **Code:** mod repo, branch `reward-nobars`, worktree `smst-mod-wt-rewardnobars`, off gamma `53f1551`.
   - Round 1 is `a063469`.
   - Round 2 is being built.
-- **Packet:** [mod-nobars-proof.md](review/mod-nobars-proof.md)
+- **Packet:** mod-nobars-proof.md
 - **Log:**
-  - 2026-12-08, Codex Sol, round 1: don't sign off. See [mod-nobars-r1-sol.md](review/mod-nobars-r1-sol.md). Its caller audit found every screen that opens the reward picker.
+  - 2026-12-08, Codex Sol, round 1: don't sign off. See mod-nobars-r1-sol.md. Its caller audit found every screen that opens the reward picker.
   - 2026-12-08, Requester: the Terra plan review required for bug fixes was skipped before round 1. It runs before round 2 lands.
   - 2026-12-08, Opus reviewer, round 1 (relayed by the requester): don't sign off.
     - Brain Leech pick-one grid still outlined.
@@ -198,37 +198,37 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
   - Codex Sol: open
   - Opus reviewer: open
 
-- 2026-12-08, Codex Sol, partners-teams round 4 at 16e8852: don't sign off, including when the Gamma Hype check is deferred. Last elite still undercounts when an outsider finishes it and the run ends later without another elite/boss. All other actionable r3 code findings verified fixed; 32 Partners tests and check_styles pass. See [partners-teams-r4-sol.md](review/partners-teams-r4-sol.md).
+- 2026-12-08, Codex Sol, partners-teams round 4 at 16e8852: don't sign off, including when the Gamma Hype check is deferred. Last elite still undercounts when an outsider finishes it and the run ends later without another elite/boss. All other actionable r3 code findings verified fixed; 32 Partners tests and check_styles pass. See partners-teams-r4-sol.md.
 
-- 2026-12-08, Codex Sol, partners-teams round 5 at 56079f3: sign off except the gamma Hype check. R4 elite undercount fixed; no regression found. 33 Partners tests, check_styles and five targeted timeline probes pass. See [partners-teams-r5-sol.md](review/partners-teams-r5-sol.md).
+- 2026-12-08, Codex Sol, partners-teams round 5 at 56079f3: sign off except the gamma Hype check. R4 elite undercount fixed; no regression found. 33 Partners tests, check_styles and five targeted timeline probes pass. See partners-teams-r5-sol.md.
 
-- 2026-12-08, Codex Sol, op-runs-size round 1 at e516a81: sign off. No blocking code findings; one nit corrects the proof packet's settled board height (about 1476px, not 777px). check_styles passes; local WebKit desktop and named iPhone 16 orientations preserve /op-runs and showcase behavior. See [op-runs-size-r1-sol.md](review/op-runs-size-r1-sol.md). Independent pass only; no reconcile performed.
+- 2026-12-08, Codex Sol, op-runs-size round 1 at e516a81: sign off. No blocking code findings; one nit corrects the proof packet's settled board height (about 1476px, not 777px). check_styles passes; local WebKit desktop and named iPhone 16 orientations preserve /op-runs and showcase behavior. See op-runs-size-r1-sol.md. Independent pass only; no reconcile performed.
 
-- 2026-12-08, Codex Sol, partners-extras round 1 at 5def1d4: don't sign off. Three blockers: ignored HP presence, fallback HP falsely marked known, and conflicting endings counted as boss wins. Two should-fix table issues. Requested suites pass (Partners 46; run_db 12; infra 572 run, 5 skipped; styles OK). Automatic rebuild and independent Gamma data paths verified from code. See [partners-extras-r1-sol.md](review/partners-extras-r1-sol.md). Independent pass only; no reconcile performed.
+- 2026-12-08, Codex Sol, partners-extras round 1 at 5def1d4: don't sign off. Three blockers: ignored HP presence, fallback HP falsely marked known, and conflicting endings counted as boss wins. Two should-fix table issues. Requested suites pass (Partners 46; run_db 12; infra 572 run, 5 skipped; styles OK). Automatic rebuild and independent Gamma data paths verified from code. See partners-extras-r1-sol.md. Independent pass only; no reconcile performed.
 
-- 2026-12-08, Codex Sol, partners-notoggle round 1 at c1cf82f: sign off. No findings; 54 Partners tests and check_styles pass. See [partners-notoggle-r1-sol.md](review/partners-notoggle-r1-sol.md). Independent pass only; no reconcile performed. End 20:55 CST, elapsed under five minutes (exact start not captured).
+- 2026-12-08, Codex Sol, partners-notoggle round 1 at c1cf82f: sign off. No findings; 54 Partners tests and check_styles pass. See partners-notoggle-r1-sol.md. Independent pass only; no reconcile performed. End 20:55 CST, elapsed under five minutes (exact start not captured).
 
-- 2026-12-08 20:56:19 -06:00, Codex Sol, deploy-timing round 1 at fafd80b: don't sign off. Independent review completed; 17 tests pass. Blocker: conditional-PUT body equality can accept another player's same-name slug reservation. Should fix: timing warning can escape and override the deploy result. See [deploy-timing-r1-sol.md](review/deploy-timing-r1-sol.md). Round start: this session's review request; end: 2026-12-08 20:56:19 -06:00. No reconcile performed.
+- 2026-12-08 20:56:19 -06:00, Codex Sol, deploy-timing round 1 at fafd80b: don't sign off. Independent review completed; 17 tests pass. Blocker: conditional-PUT body equality can accept another player's same-name slug reservation. Should fix: timing warning can escape and override the deploy result. See deploy-timing-r1-sol.md. Round start: this session's review request; end: 2026-12-08 20:56:19 -06:00. No reconcile performed.
 
 - 2026-12-08, Requester (restart/srcgate session): mod-nobars merged into mod gamma as v0.0.14-test.6 (advice rev 20) and installed; board sign-offs were still open at that point.
 
 - 2026-12-09, Codex Sol and Opus reviewer, restart-private round 1 at bdf219d: both don't sign off. Sol: 5 blockers (records publish raw fight index that reveals retries; abandoned events decide which supplemental fields a public row gets; restart-marker identity not validated, can leak a fight or hide a final death; private cleaner strips before derivation can recover; deploy doesn't rebuild contaminated months) + 2 should fix. Opus: 1 blocker (fight_demand.py counts abandoned attempts into a public data file) + 1 should fix (stale unreceived hit) + 3 nits. See restart-private-r1-sol.md, -r1-opus.md. Fix round next (requester).
 
-- 2026-12-09, Requester, restart-private round 2 at 2812873: all 11 findings fixed, none declined (Sol 1-7, Opus 8-11; the Opus nits are inside them). infra 689 OK (4 skipped), power_curve 304 OK, run_db and deploy 23 OK, check_docs 0 problems; no-restart logs identical to e6924a0 across 928 local logs. No real deploy or backfill run. See [restart-private-r2-fixes.md](review/restart-private-r2-fixes.md). Sign-offs still open.
+- 2026-12-09, Requester, restart-private round 2 at 2812873: all 11 findings fixed, none declined (Sol 1-7, Opus 8-11; the Opus nits are inside them). infra 689 OK (4 skipped), power_curve 304 OK, run_db and deploy 23 OK, check_docs 0 problems; no-restart logs identical to e6924a0 across 928 local logs. No real deploy or backfill run. See restart-private-r2-fixes.md. Sign-offs still open.
 
-- 2026-12-09, Requester, restart-private round 3: Sol 1-5 fixed, none declined (marker matching over the whole log, pending-hit reset, loader eligibility, conditional private telemetry write, derivation-only backfill that fails loudly). See [restart-private-r3-fixes.md](review/restart-private-r3-fixes.md). Sign-offs still open.
+- 2026-12-09, Requester, restart-private round 3: Sol 1-5 fixed, none declined (marker matching over the whole log, pending-hit reset, loader eligibility, conditional private telemetry write, derivation-only backfill that fails loudly). See restart-private-r3-fixes.md. Sign-offs still open.
 
 - 2026-12-09, Codex Sol, restart-private round 3 at 157b85a: don't sign off. Critical: abandoned attempt leaks via a late marker in a cut attempt (#1); telemetry 503 after month write leaves the summary short on retry (#4). High: deploy reports success after a failed backfill (#5); reparse can overwrite a concurrent upload (#6, pre-existing, to followups). Medium #7, Low #8. See restart-private-r3-sol.md.
 - 2026-12-09, Opus reviewer, round 3 at 157b85a: sign off; 9/12 guards bite, 2 Medium test gaps. See restart-private-r3-opus.md.
-- 2026-12-09, Requester, restart-private round 4 (extra, owner-approved): Sol r3 #1, #4, #5 and Opus r3 Medium #1-#2 fixed (whole-log attempt classification, telemetry written before public state, failed backfill fails the deploy, guard tests; one redundant reset removed). #6 and #7 left to followups. See [restart-private-r4-fixes.md](review/restart-private-r4-fixes.md). Sign-offs still open.
+- 2026-12-09, Requester, restart-private round 4 (extra, owner-approved): Sol r3 #1, #4, #5 and Opus r3 Medium #1-#2 fixed (whole-log attempt classification, telemetry written before public state, failed backfill fails the deploy, guard tests; one redundant reset removed). #6 and #7 left to followups. See restart-private-r4-fixes.md. Sign-offs still open.
 - 2026-12-09, Requester: one bounded extra round approved for Sol #1, #4, #5 plus Opus's two Medium test gaps; #6, #7 to docs/followups.md.
 - 2026-12-09, Codex Sol and Opus reviewer, extra round at 248ed92: both don't sign off. Shared Critical: abandoned/unfinished attempt events reach derive() before filtering and leak cross-fight state into later public fights (Sol probe: removed 9->0; Opus: 2 real no-restart logs change). Sol High: deploy can certify without the backfill (raw reparse failure, marker read AccessDenied). Sol #4 verified fixed. See restart-private-r4-sol.md, -r4-opus.md.
 - 2026-12-09, Requester: one more ~15-min round approved: cut abandoned attempts from the log before any public derivation; deploy fails unless the backfill provably finished.
-- 2026-12-09, Requester, restart-private round 5 (final fix round): Sol r4 #1 and #3, Opus r4 #1 and #3 fixed. Public readers derive from `public_log()` (abandoned/unfinished attempts removed before derive); identity vs e6924a0 over 858 local logs: 0 differences in derived fights, measured, records 0/1, turn_peaks, check. Deploy certifies only when the backfill provably completed (unreadable marker, failed reparse with a log pass pending, unknowable inputs all exit 1, no stamp). See [restart-private-r5-fixes.md](review/restart-private-r5-fixes.md). Sign-offs still open.
+- 2026-12-09, Requester, restart-private round 5 (final fix round): Sol r4 #1 and #3, Opus r4 #1 and #3 fixed. Public readers derive from `public_log()` (abandoned/unfinished attempts removed before derive); identity vs e6924a0 over 858 local logs: 0 differences in derived fights, measured, records 0/1, turn_peaks, check. Deploy certifies only when the backfill provably completed (unreadable marker, failed reparse with a log pass pending, unknowable inputs all exit 1, no stamp). See restart-private-r5-fixes.md. Sign-offs still open.
 - 2026-12-09, Codex Sol, round 5 at f8cb2f5: don't sign off. #1 Critical (requester rates High: no evidence the mod emits it): an event tagged with the abandoned fight's id arriving after the replay's fight0 and before a late marker is still counted (probe removed 10->1010). Deploy guard #3 verified fixed. Low: report lost a restart-before-first-fight warning. See restart-private-r5-sol.md.
 - 2026-12-09, Opus reviewer, round 5 at f8cb2f5: sign off; 972-log identity 0 diffs in every category incl. derived fights. See restart-private-r5-opus.md.
 - 2026-12-09, Requester: full infra suite at f8cb2f5 704 OK (4 skipped).
-- 2026-12-09, Requester, restart-private round 6: Sol r5 #1 (tagged late events dropped from the public log and reported) and Low #3 fixed; both probes are regressions and fail without the tag check; 972-log identity vs e6924a0: 0 differences in every category. See [restart-private-r6-fixes.md](review/restart-private-r6-fixes.md). Sign-offs still open.
+- 2026-12-09, Requester, restart-private round 6: Sol r5 #1 (tagged late events dropped from the public log and reported) and Low #3 fixed; both probes are regressions and fail without the tag check; 972-log identity vs e6924a0: 0 differences in every category. See restart-private-r6-fixes.md. Sign-offs still open.
 - 2026-12-09, Codex Sol, round 6 at 9164124: don't sign off. Critical: a stale fight1 tagged with another fight still affects classification (probe 10->1010). High (regression): cleaner turns a missing f into 0, dropping valid untagged events (removed 10->0). See restart-private-r6-sol.md. Requester: fixing both as approved; ownership decided once in a first pass.
-- 2026-12-09, Requester, restart-private round 7: Sol r6 Critical and High fixed by one ownership pass (`own_events`: foreign-tagged events leave classification and the public log, untagged events belong to the fight they sit in; the cleaner keeps a missing `f` absent). Both probes are regressions and fail with their guard removed; 972-log identity vs e6924a0: 0 differences in every category. See [restart-private-r7-fixes.md](review/restart-private-r7-fixes.md). Sign-offs still open.
+- 2026-12-09, Requester, restart-private round 7: Sol r6 Critical and High fixed by one ownership pass (`own_events`: foreign-tagged events leave classification and the public log, untagged events belong to the fight they sit in; the cleaner keeps a missing `f` absent). Both probes are regressions and fail with their guard removed; 972-log identity vs e6924a0: 0 differences in every category. See restart-private-r7-fixes.md. Sign-offs still open.
 - 2026-12-09, Codex Sol, round 7 at 808b12b: don't sign off. Round-6 stale-fight1 fixed; restart-marker exemption endorsed; fixture retag OK (Low: assert the death survives). High #1 (replay whose events omit f) and Medium #2 (second cleaning turns None into 0) both need untagged events. Requester: shown impossible from the writer: the mod tags every entry with the current fight (slay-my-stats-mod SlayMyStatsCode/EventLog.cs:175, Fight = Math.Max(_fight, 0)) and Restore requires f (EventLog.cs:143). Level dropped to Low per the levels rule (TD-9); shipping as approved. Sign-off: Opus signed (round 5 + identity 972/0 at each later round by the fixer); Sol open on TD-9 only.

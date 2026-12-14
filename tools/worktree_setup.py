@@ -3,6 +3,7 @@ Sets up a new worktree for a local preview: copies the gitignored data files fro
 checkout and junctions its art folders, so `python build_site.py` shows real data.
 
     python tools/worktree_setup.py            # copy missing data files, link missing art folders
+    python tools/worktree_setup.py --steering-only <folder>   # (re)link just the steering files
     python tools/worktree_setup.py --check    # only list what is missing (exit 1 if any)
     python build_site.py --fetch-data         # the same setup, then the build
 
@@ -26,6 +27,11 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED = ("card_data.json", "relic_data.json", "potion_data.json", "power_data.json",
             "card_variants.json", "enchantments_data.json", "fight_demand.json")
 COPY_ONLY = ("deck_strength.json", "card_game_data.json", "data_provenance.json")
+# Steering files are local-only (gitignored, never public). The canonical copies live outside any repo,
+# in this folder, and every worktree gets HARD LINKS to them, so an edit anywhere edits the one file.
+# Layout: CLAUDE.md, AGENTS.md, agents/*.md (linked into .claude/agents/). Override with SMS_STEERING_DIR.
+STEERING_DIR = Path(os.environ.get("SMS_STEERING_DIR") or r"E:\GitHub repos\slay-my-stats-steering")
+STEERING_FILES = ("CLAUDE.md", "AGENTS.md")
 # Art folders linked rather than copied; the same list the deploy export borrows
 # (tools/deploy.py BAKED_ART_DIRS), repeated here so this script needs no deploy imports.
 ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
@@ -71,6 +77,33 @@ def _link_dir(target: Path, link: Path) -> None:
         link.symlink_to(target, target_is_directory=True)
 
 
+def link_steering(root: Path, steering: Path | None = None) -> list[str]:
+    """Hard-link the canonical steering files into root. Never overwrites a file that differs
+    (warns and leaves it, unless it is already the same file). A missing steering folder warns loudly."""
+    steering = Path(steering) if steering else Path(os.environ.get("SMS_STEERING_DIR") or STEERING_DIR)
+    if not steering.is_dir():
+        print(f"WARNING: steering folder {steering} is missing: CLAUDE.md, AGENTS.md and "
+              f".claude/agents were NOT linked into {root}. Set SMS_STEERING_DIR or restore the folder.",
+              file=sys.stderr)
+        return []
+    pairs = [(steering / n, root / n) for n in STEERING_FILES]
+    agents = steering / "agents"
+    pairs += [(a, root / ".claude" / "agents" / a.name) for a in sorted(agents.glob("*.md"))] if agents.is_dir() else []
+    done = []
+    for a, b in pairs:
+        if not a.is_file():
+            print(f"WARNING: steering file {a} is missing; not linked", file=sys.stderr)
+            continue
+        if os.path.lexists(b):
+            if not os.path.samefile(a, b):
+                print(f"WARNING: {b} exists and is not the steering file {a}; left alone", file=sys.stderr)
+            continue
+        b.parent.mkdir(parents=True, exist_ok=True)
+        os.link(a, b)
+        done.append(f"hard-linked {b.relative_to(root).as_posix()}")
+    return done
+
+
 def setup(root: Path = ROOT, src: Path | None = None) -> list[str]:
     """Copy missing data files and link missing art folders from src. Returns what it did."""
     src = src or main_checkout(root)
@@ -83,6 +116,7 @@ def setup(root: Path = ROOT, src: Path | None = None) -> list[str]:
             continue
         shutil.copy2(a, b)
         done.append(f"copied {name}")
+    done += link_steering(root)
     for name in ART_DIRS:
         a, b = src / name, root / name
         if b.exists() or b.is_symlink() or not a.is_dir():
@@ -93,6 +127,14 @@ def setup(root: Path = ROOT, src: Path | None = None) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    if "--steering-only" in argv:
+        rest = [x for x in argv if x != "--steering-only"]
+        if len(rest) != 1 or not Path(rest[0]).is_dir():
+            print("usage: python tools/worktree_setup.py --steering-only <folder>", file=sys.stderr)
+            return 2
+        for line in link_steering(Path(rest[0]).resolve()):
+            print(line)
+        return 0
     missing = missing_data()
     if "--check" in argv:
         print(missing_message(missing) if missing else "all required data files present")

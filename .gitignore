@@ -92,3 +92,9 @@ tools/godot/
 # Per-build game data (tools/game_builds.py): art named by content hash, one catalog snapshot per build.
 game_art/
 game_builds/
+
+# Steering files stay local (see tools/check_owner_quotes.py); tools/worktree_setup.py copies them into worktrees.
+CLAUDE.md
+AGENTS.md
+.claude/agents/
+docs/review/

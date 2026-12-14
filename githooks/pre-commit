@@ -24,6 +24,10 @@ if [ -z "$py" ]; then
 fi
 "$py" "$root/tools/check_secrets.py" --staged || exit 1
 
+# The owner's words stay out of the public repo, and the steering files stay local
+# (see tools/check_owner_quotes.py).
+"$py" "$root/tools/check_owner_quotes.py" --staged || exit 1
+
 # Docs stay in step with the stack: when infra, the diagram or the README is
 # part of the commit, check that the diagram still shows what the stack builds
 # (see tools/check_docs.py).
