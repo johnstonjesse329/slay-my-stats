@@ -782,12 +782,12 @@ function renderDeckLinksHtml(deck, relics, character, only) {
   const tile = item => {
     const card = item.card || deck.find(c => c.id === item.id);
     if (!card && item.id.startsWith("RELIC.")) {
-      // No card face, and the lane has the room: show the relic's art and text whole.
+      // No card face: a card-sized tile with the relic's art and text; on a phone the text is in the inspect view.
       const relic = buildRelicTooltip(item.id);
-      if (relic) return `<div class="synergy-relic">${relic}</div>`;
+      if (relic) return `<button type="button" class="synergy-relic" data-synergy-item="${encodeURIComponent(JSON.stringify({ id: item.id }))}" aria-label="Inspect ${escapeHtml(item.name)}">${relic}</button>`;
     }
     const data = encodeURIComponent(JSON.stringify(card || { id: item.id }));
-    const face = card ? renderCardFace(card.id, card.upgrade || 0, "s", { props: card.props }) : "";
+    const face = card ? renderCardFace(card.id, card.upgrade || 0, "xl", { props: card.props }) : "";
     return `<button type="button" class="synergy-item${face ? " synergy-item-with-face" : ""}${item.id.startsWith("RELIC.") ? " synergy-item-relic" : ""}" data-synergy-item="${data}" aria-label="Inspect ${escapeHtml(item.name)}"><span class="synergy-item-portrait">${image(item)}</span>${face ? `<span class="synergy-item-face">${face}</span>` : ""}<span class="synergy-item-name">${escapeHtml(item.name)}${card?.upgrade > 0 ? " +" : ""}</span></button>`;
   };
   for (const orb of ["lightning", "frost", "dark", "plasma"]) {
@@ -818,6 +818,8 @@ function renderDeckLinksHtml(deck, relics, character, only) {
 let synergyInspectTrigger = null;
 function showSynergyItemTooltip(button) {
   if (!window.matchMedia("(hover: hover)").matches || document.querySelector(".card-lightbox")) return;
+  // No popup over a tile that already shows itself: a card face, or a relic with its text on show.
+  if (button.querySelector(".cardface:not(.is-missing), .rt-desc")?.offsetParent) return;
   const item = JSON.parse(decodeURIComponent(button.dataset.synergyItem));
   const html = item.id.startsWith("RELIC.") ? buildRelicTooltip(item.id)
     : buildCardTooltip(item.id, item.upgrade || 0, item.props, item.enchantment);
