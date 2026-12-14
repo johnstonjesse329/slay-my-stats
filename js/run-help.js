@@ -102,7 +102,7 @@ function helpTakenKeys(t) {
 function helpOtherLabel(o) {
   const key = helpItemKey(o);
   if (key === "SKIP") return "Skip";
-  if (key === "CARD_REMOVAL") return "Remove a card";  // DRAFT wording
+  if (key === "CARD_REMOVAL") return "Card Removal Service";  // the game's own name (MERCHANT.cardRemovalService.title)
   if (o && typeof o === "object" && typeof o.text === "string" && o.text) return o.text;
   if (key.startsWith("RELIC.")) return fmtRelicLabel(key);
   if (key.startsWith("CARD.")) return fmtCardLabel(key);
@@ -184,7 +184,7 @@ function helpEntryParts(run, entry) {
       const botId = entry.kind === "shop" && src === "bot" ? entry.bot?.id : null;
       options.push(/^(CARD_REMOVAL|RELIC\.|POTION\.)/.test(botId || "")
         ? { key: botId, mark: "none", label: helpOtherLabel(botId) }
-        : { key: "SKIP", mark: "none", label: "Skip" });  // a call of Skip carries no mark
+        : { key: "SKIP", mark: "none", label: entry.kind === "shop" && src ? "Proceed" : "Skip" });  // a call of Skip carries no mark; leaving a shop is the game's Proceed button (PROCEED_BUTTON)
     }
     // A shop with a shown call lists every purchase (relics, potions, the removal too), not only the cards.
     takenList = entry.kind === "shop" && src && Array.isArray(entry.modTaken) ? entry.modTaken : entry.taken;

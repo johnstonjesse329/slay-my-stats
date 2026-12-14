@@ -116,7 +116,7 @@ class RunHelpRender(unittest.TestCase):
     def test_shop_lists_every_purchase_and_names_the_advised_card(self):
         html = render({}, 3, [self.SHOP])["floor"]
         self.assertIn("Went another way · B</span>", html)
-        for bought in ("X", "Remove a card"):
+        for bought in ("X", "Card Removal Service"):
             self.assertIn(bought, html)
         old = render({}, 3, [{"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A", "mark": "green"}],
                               "taken": ["CARD.A"], "modTaken": ["CARD.A", "RELIC.X"], "followed": True}])["floor"]
@@ -125,10 +125,11 @@ class RunHelpRender(unittest.TestCase):
     def test_shop_removal_and_relic_picks_are_options_in_their_place(self):
         removal = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "CARD_REMOVAL"}, taken=[], modTaken=["CARD.A"])
         html = render({}, 3, [removal])["floor"]
-        self.assertIn("Went another way · Remove a card</span>", html)
+        self.assertIn("Went another way · Card Removal Service</span>", html)  # the game's own name
         self.assertNotIn(">Skip<", html)  # -1 with a removal id is the removal, not leaving
+        self.assertNotIn(">Proceed<", html)
         leave = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "LEAVE"}, modTaken=["CARD.A"])
-        self.assertIn("Went another way · Skip</span>", render({}, 3, [leave])["floor"])
+        self.assertIn("Went another way · Proceed</span>", render({}, 3, [leave])["floor"])  # the game's leave button
         relic = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "RELIC.X"}, modTaken=["CARD.A"])
         self.assertIn("Went another way · X</span>", render({}, 3, [relic])["floor"])
 
