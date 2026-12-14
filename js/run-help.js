@@ -76,6 +76,7 @@ const HELP_STYLE = `
 .run-help-offer { display: contents; }
 .run-help-opt-shown { box-shadow: 0 0 0 1px var(--gold); }
 .run-help-opt .run-help-src { margin-left: 0.1rem; }
+.run-help-opt .node-icon-img { width: 1.3em; height: 1.3em; }
 /* An open floor says only its number: its screens are listed below. */
 .run-help-floor[open] > summary .run-help-head { display: none; }
 .run-help-unasked, .run-help-floor-unasked .run-help-floor-n { color: var(--text-dim); }
@@ -160,10 +161,10 @@ const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow
 // One option as a pill whose colour is its mark (green / yellow / red / none); bold and filled when taken.
 // `bars` (the call's confidence image) sits inside the pill, after the label.
 // `card` ({id, upgrade}) makes it open the shared card pop on hover, focus or tap (item-tips.js).
-function helpPill(label, mark, taken, card, bars = "", tag = "", shown = false) {
+function helpPill(label, mark, taken, card, bars = "", tag = "", shown = false, icon = "") {
   const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}${shown ? " run-help-opt-shown" : ""}`;
   const pop = card ? ` tabindex="0" ${cardPopAttrs(card.id, card.upgrade)}` : "";
-  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}${bars}${tag}</span>`;  // the tag is a small badge inside the shown pick's pill
+  return `<span class="run-help-opt ${cls}"${pop}>${icon || escapeHtml(label)}${bars}${tag}</span>`;  // the tag is a small badge inside the shown pick's pill
 }
 
 const helpVerdict = followed => followed == null ? ""
@@ -208,7 +209,8 @@ function helpEntryParts(run, entry) {
   const call = !src && (entry.kind === "card" || entry.kind === "grid") ? entry.call : null;
   const callKey = src ? (entry.call.pick < 0 ? "SKIP" : options[entry.call.pick]?.key)
     : call ? (call.pick < 0 ? "SKIP" : entry.options[call.pick]?.id) : null;
-  if (src && isMap) options = options.filter(o => !o.label.startsWith("Node"));  // a node whose type the map does not give says nothing
+  // A node whose type the act map does not give is drawn as the site's unknown-room ("?") icon, in its place.
+  const unknownIcon = o => src && isMap && o && o.label.startsWith("Node") ? nodeIconHtml("unknown", 16) : "";
   const barsFor = o => {
     if (src) return "";
     if (!call) return "";
@@ -219,13 +221,13 @@ function helpEntryParts(run, entry) {
   const isTaken = o => (takenList || []).some(t => same(t, o.key));  // (src maps: both sides are "row,col")
   const shownPick = o => Boolean(src) && o.key === callKey;
   const tagFor = o => shownPick(o) ? helpSrcTag(src) : "";
-  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card, barsFor(o), tagFor(o), shownPick(o))).join("");
+  const offer = options.map(o => helpPill(o.label, o.mark, isTaken(o), o.card, barsFor(o), tagFor(o), shownPick(o), unknownIcon(o))).join("");
   let taken;
   if (takenList == null) taken = `<span class="run-help-none">Not recorded</span>`;
   else taken = takenList.map(t => {
     const o = options.find(x => same(x.key, t));
     return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true,
-      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), tagFor(o || { key: t }), shownPick(o || { key: t }));
+      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), tagFor(o || { key: t }), shownPick(o || { key: t }), unknownIcon(o));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);

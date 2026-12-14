@@ -16,7 +16,7 @@ HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
 const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight" }, DATA: {}, document: {},
   escapeHtml: s => String(s), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id.replace(/^RELIC\./, ""),
-  titleCaseId: id => String(id), cardPopAttrs: () => "", keepBarsHtml: () => "<bars>", isPhone: () => false };
+  titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => false };
 vm.createContext(ctx);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const src = fs.readFileSync(process.argv[1], "utf8").replace('HELP_COUNTS_VARIANT = "B"', `HELP_COUNTS_VARIANT = "${input.variant}"`) + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags };";
@@ -52,12 +52,14 @@ class RunHelpRender(unittest.TestCase):
         self.assertIn('>Skip<span class="run-help-src">Slay My Stats</span></span>', html)
         self.assertIn("Went another way", html)
 
-    def test_a_map_option_with_no_known_node_type_is_not_listed_as_node(self):
+    def test_a_map_option_with_no_known_node_type_is_the_unknown_room_icon(self):
         entry = {"kind": "map_pick", "floor": 3, "act": 0, "asked": False, "options": [[1, 1], [1, 2]], "taken": "1_2",
                  "call": {"src": "bot", "pick": 1}, "followedCall": True}
         run = {"maps": [{"act": 0, "nodes": [[1, 2, "Monster", []]]}]}
         html = render(run, 3, [entry])["floor"]
-        self.assertNotIn("Node", html)
+        self.assertNotIn("Node", html)  # no word; the option keeps its place as the "?" room icon
+        self.assertEqual(html.count("<icon:unknown>"), 1)  # listed on the open line, in position (the closed line holds only what was taken)
+        self.assertLess(html.index("<icon:unknown>"), html.rindex("Fight"))  # keeps its position
         self.assertIn('class="run-help-src">Bot</span></span>', html)
 
     def test_a_screen_is_one_line_with_the_verdict_before_its_options(self):
