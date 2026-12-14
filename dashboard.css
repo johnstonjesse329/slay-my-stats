@@ -658,12 +658,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .asc-readings-who { overflow-wrap: anywhere; }
 .asc-readings-bar { display: flex; gap: 2px; height: 15px; overflow: hidden; border-radius: 6px; background: var(--inset); }
 /* The bars' rating colours a quarter less saturated than the legend's glyphs, so a full-width bar is not a block of colour. */
-.asc-readings-bar > span { min-width: 2px; filter: saturate(0.75); display: flex; align-items: center; justify-content: center; container-type: inline-size; }
-/* The rating's own bar glyph inside a segment wide enough to hold it (about 26px of bars plus a margin), drawn dark like the glyphs in a meter zone. */
-.asc-readings-bar .keep-bars { height: calc(100% - 4px); filter: none; flex: none; }
-.asc-readings-bar .keep-bars i { background: rgba(0, 0, 0, 0.22); }
-.asc-readings-bar .keep-bars i.lit { background: var(--bg-deep); }
-@container (max-width: 33px) { .asc-readings-bar .keep-bars { display: none; } }
+.asc-readings-bar > span { min-width: 2px; filter: saturate(0.75); }
 .asc-reading-bar-rough { background: #c45d68; } .asc-reading-bar-mid { background: #c79c4b; }
 .asc-reading-bar-hype { background: var(--win); } .asc-reading-bar-op { background: var(--op); }
 .asc-reading-bar-unrated { background: #747382; }
