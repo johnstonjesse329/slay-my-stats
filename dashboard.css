@@ -2588,16 +2588,18 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .synergy-lane-label { color: #b9def5; font-size: var(--fs-md); font-weight: 700; line-height: 1.5; margin-bottom: 10px; }
 .synergy-flow > div:last-child .synergy-lane-label { color: #efd6a0; }
 .synergy-items { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
-.synergy-relic { width: min(100%, 240px); }
-.synergy-relic > .relic-tooltip { display: block; position: static; width: 100%; }
-.synergy-relic .rt-art { height: 100px; }
-.synergy-items > .synergy-relic { grid-column: 1 / -1; }
+/* A relic takes a card's footprint; the box grows taller only when its text needs it. */
+.synergy-relic { --synergy-card-width: var(--card-l); display: flex; flex-shrink: 0; width: var(--synergy-card-width); padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.synergy-relic > .relic-tooltip { display: flex; flex-direction: column; justify-content: center; position: static; width: 100%; min-height: calc(var(--synergy-card-width) * 454 / 332); }
+.synergy-relic .rt-art { height: 68px; }
+.synergy-relic .rt-header { flex-direction: column; gap: 0; text-align: center; line-height: 1.25; overflow-wrap: anywhere; }
+.synergy-relic .rt-desc { font-size: var(--fs-xs); line-height: 1.3; text-align: center; padding: 2px 6px 8px; overflow-wrap: anywhere; }
 .synergy-item { display: flex; align-items: center; gap: 5px; text-align: left; max-width: 100%; border: 1px solid var(--panel-border); border-radius: 5px; background: rgba(255,255,255,.04); color: var(--text); padding: 3px 6px 3px 3px; cursor: pointer; font: inherit; font-size: var(--fs-sm); line-height: 1.4; }
 .synergy-item-portrait { display: flex; flex-shrink: 0; }
 .synergy-item-face { display: block; }
 .synergy-item img:not(.cardface) { width: 28px; height: 30px; object-fit: cover; border-radius: 3px; }
 .synergy-item:hover { background: rgba(255,255,255,.1); }
-.synergy-item:focus-visible, .synergy-explorer summary:focus-visible { outline: 2px solid #e4c279; outline-offset: 2px; }
+.synergy-item:focus-visible, .synergy-relic:focus-visible, .synergy-explorer summary:focus-visible { outline: 2px solid #e4c279; outline-offset: 2px; }
 .synergy-inspect-close { position: absolute; top: 18px; right: 18px; padding: 10px 14px; border: 1px solid #777; border-radius: 6px; color: white; background: #222432; cursor: pointer; }
 .synergy-relic-lightbox .relic-tooltip { display: block; position: static; width: min(80vw, 340px); }
 .synergy-items .synergy-item { flex-shrink: 0; }
@@ -2610,22 +2612,18 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   .synergy-flow > div:last-child { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--hairline); }
   .synergy-items { display: grid; grid-template-columns: repeat(auto-fill, var(--card-m)); justify-content: start; gap: 6px; }
   .synergy-item-face .cardface { width: var(--card-m); }
-  .synergy-items > .synergy-relic { width: 100%; }
+  .synergy-relic { --synergy-card-width: var(--card-m); }
+  .synergy-relic .rt-art { height: 40px; padding: 4px; }
+  .synergy-relic .rt-header { padding: 2px 2px 4px; }
+  .synergy-relic .rt-rarity, .synergy-relic .rt-desc { display: none; }
   .synergy-item-relic { flex-direction: column; justify-content: center; text-align: center; padding: 6px; }
   .synergy-item-relic img { width: 48px; height: 48px; object-fit: contain; }
-}
-@media (max-width: 600px) {
-  .synergy-relic .rt-art { height: 48px; }
-}
-@media (min-width: 601px) and (max-width: 899px) {
-  .synergy-relic .rt-art { height: 56px; }
 }
 @media (min-width: 900px) {
   /* The payoff lane is only as wide as its cards (column count set inline by js/card-face.js), plus 8px gaps and the 11px rule and padding. */
   .synergy-flow { grid-template-columns: minmax(0, 1fr) 24px minmax(0, calc(var(--card-l) * var(--synergy-payoff-columns) + (var(--synergy-payoff-columns) - 1) * 8px + 11px)); }
   .synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(var(--synergy-payoff-columns), var(--card-l)); }
-  .synergy-relic { width: min(100%, calc(var(--card-l) * 2 + 8px)); }
-  .synergy-item-relic { flex-direction: column; justify-content: center; width: var(--card-l); text-align: center; padding: 8px; }
+  .synergy-item-relic { flex-direction: column; justify-content: center; width: var(--card-l); min-height: calc(var(--card-l) * 454 / 332); text-align: center; padding: 8px; }
   .synergy-item-relic img { width: 96px; height: 96px; object-fit: contain; }
   /* Beside the run list the explorer can be far narrower than the window: stack the lanes once they no longer fit side by side. */
   @container (max-width: 800px) {

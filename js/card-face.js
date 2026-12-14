@@ -782,9 +782,9 @@ function renderDeckLinksHtml(deck, relics, character, only) {
   const tile = item => {
     const card = item.card || deck.find(c => c.id === item.id);
     if (!card && item.id.startsWith("RELIC.")) {
-      // No card face, and the lane has the room: show the relic's art and text whole.
+      // No card face: a card-sized tile with the relic's art and text; under 900px the text is in the inspect view.
       const relic = buildRelicTooltip(item.id);
-      if (relic) return `<div class="synergy-relic">${relic}</div>`;
+      if (relic) return `<button type="button" class="synergy-relic" data-synergy-item="${encodeURIComponent(JSON.stringify({ id: item.id }))}" aria-label="Inspect ${escapeHtml(item.name)}">${relic}</button>`;
     }
     const data = encodeURIComponent(JSON.stringify(card || { id: item.id }));
     const face = card ? renderCardFace(card.id, card.upgrade || 0, "l", { props: card.props }) : "";
@@ -818,6 +818,8 @@ function renderDeckLinksHtml(deck, relics, character, only) {
 let synergyInspectTrigger = null;
 function showSynergyItemTooltip(button) {
   if (!window.matchMedia("(hover: hover)").matches || document.querySelector(".card-lightbox")) return;
+  // A relic tile already shows its text, except in the narrow layout.
+  if (button.querySelector(".rt-desc")?.offsetParent) return;
   const item = JSON.parse(decodeURIComponent(button.dataset.synergyItem));
   const html = item.id.startsWith("RELIC.") ? buildRelicTooltip(item.id)
     : buildCardTooltip(item.id, item.upgrade || 0, item.props, item.enchantment);
