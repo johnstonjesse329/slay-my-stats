@@ -330,7 +330,7 @@
   // ---- Players roster (/players) ---------------------------------------------
   //
   // Every figure comes from the public player list (users/_index.json.gz): the
-  // ingest Lambda keeps wins, a10, dread, last and chars on each entry (see
+  // ingest Lambda keeps wins, a10, low, dread, last and chars on each entry (see
   // the storage notes in infra/lambda/ingest/handler.py). The OP tile counts a
   // player's rows in users/_op-runs.json.gz, fetched once.
   // The six characters, in the order every card shows them.
@@ -340,7 +340,7 @@
   // ascension won in standard mode or null, 1 if a Dread run was won]}.
   function rosterEntry(p) {
     const out = { slug: p.slug, name: p.name || p.slug, runs: p.runs || 0, wins: p.wins || 0, a10: p.a10 || 0,
-                  low: Math.max(0, (p.wins || 0) - (p.a10 || 0)),
+                  low: p.low,  // Standard-mode wins below A10; undefined on an entry the ingest Lambda hasn't refilled yet
                   dreadWins: p.dread || 0, newest: p.last || 0, bestAsc: {}, dread: {}, played: {}, op: null };
     for (const [id, cell] of Object.entries(p.chars || {})) {
       const c = stripPrefix(id, "CHARACTER.");
@@ -443,18 +443,19 @@
     const input = el("input", { type: "search", className: "finder-input", placeholder: "Search players",
                                autocomplete: "off", spellcheck: false });
     input.setAttribute("aria-label", "Search players");
-    // One choice: who's active (Recent) or who's best (most wins below A10, most A10 wins, most Dread wins, most OP runs),
+    // One choice: who's active (Recent) or who's best (most Standard-mode wins below A10, most A10 wins, most Dread wins, most OP runs),
     // kept in the address (?sort=dread). Sorting, not filtering: everyone stays on the page.
-    // OP runs is offered only when the OP counts loaded.
+    // OP runs is offered only when the OP counts loaded; Wins only when every index entry carries its count.
     const query = new URLSearchParams(location.search);
-    const SORTS = { recent: "Recent", low: "Wins", a10: "A10 wins", dread: "Dread wins", ...(opCounts ? { op: "OP runs" } : {}) };
+    const haveLow = entries.every(e => typeof e.low === "number");
+    const SORTS = { recent: "Recent", ...(haveLow ? { low: "Wins" } : {}), a10: "A10 wins", dread: "Dread wins", ...(opCounts ? { op: "OP runs" } : {}) };
     let sortBy = SORTS[query.get("sort")] ? query.get("sort") : "recent";
     // Pages of ROSTER_PAGE cards, the page kept in the address (?page=2); a new search or sort goes back to the first.
     let page = Math.max(0, (parseInt(query.get("page"), 10) || 1) - 1);
     const sortSeg = segmented(Object.entries(SORTS).map(([v, label]) => [v, [label]]), sortBy,
                               v => { sortBy = v; page = 0; render(); });
     sortSeg.group.setAttribute("aria-label", "Sort");
-    // Ties: Wins (wins below A10) go to more A10 wins, A10 wins go to more Dread wins, Dread wins and OP runs to more A10 wins, then the newest run.
+    // Ties: Wins (Standard-mode wins below A10) go to more A10 wins, A10 wins go to more Dread wins, Dread wins and OP runs to more A10 wins, then the newest run.
     // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
     const order = {
       recent: (a, b) => b.newest - a.newest,
