@@ -27,7 +27,12 @@ pop-up that appears it asserts
   e. INVENTORY (below) says how each box is placed: a box listed as `helper` must carry the stamp
      placePopup leaves (data-placed), and a floating box that opens and is not listed fails as
      "unlisted floating box" (found by name: tip, pop, dropdown, preview, overlay, modal, lightbox,
-     menu, dialog/tooltip/listbox roles, positioned out of the flow).
+     menu, dialog/tooltip/listbox roles, positioned out of the flow);
+  f. it has a size when measured: a box with no content size (or under twice the corner inset) fails
+     as "popup not sized" / "too small" instead of a misleading corner report, and a box that is an
+     <img> must have loaded. A trigger group may pass `expect` (a selector its next sibling must
+     match): that box must become visible within 5 s, else the case FAILS naming why (still
+     loading, failed to load, loaded but hidden) rather than skipping as "no pop-up".
 Rule c is waived only when no spot in the window leaves the whole box clear of the hovered column
 (the window is smaller than the box needs): then it is as unobtrusive as the window allows.
 The default run adds two cases: a 1600x790 window at device scale 1.25 (the owner's 125% zoom) with the
@@ -203,7 +208,20 @@ HELPERS = r"""
       el.style.setProperty("pointer-events", "auto", "important");
       const m = 5, corners = { "top-left": [r.left + m, r.top + m], "top-right": [r.right - m, r.top + m],
         "bottom-left": [r.left + m, r.bottom - m], "bottom-right": [r.right - m, r.bottom - m] };
-      for (const [cn, [x, y]] of Object.entries(corners)) {
+      // A box measured before it got its size (a picture still loading) has inverted corners: say so, do not blame what is on top.
+      let sized = true;
+      if (el.tagName === "IMG") {
+        const src = el.currentSrc || el.src;
+        if (src && el.complete && el.naturalWidth === 0) probs.push(`image failed to load: ${src}`);
+      }
+      if (el.clientWidth <= 0 || el.clientHeight <= 0) {
+        sized = false;
+        probs.push(`popup not sized: box ${rs(r)} has no content size (content ${el.clientWidth}x${el.clientHeight}), measured before it got its size (image not loaded or not opened yet)`);
+      } else if (r.width <= 2 * m || r.height <= 2 * m) {
+        sized = false;
+        probs.push(`popup too small to inspect: box ${rs(r)} is under 2x the corner inset`);
+      }
+      for (const [cn, [x, y]] of Object.entries(sized ? corners : {})) {
         if (x < 0 || y < 0 || x > vw || y > vh) continue;   // off screen: rule a has it
         const top = document.elementsFromPoint(x, y)[0];
         const another = top && [...visible()].some(([, o]) => o !== el && o.contains(top));   // one box over another: both are pop-ups
@@ -219,7 +237,8 @@ HELPERS = r"""
     const t0 = performance.now();
     for (;;) {
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const pending = visible().flatMap(([, e]) => [...e.querySelectorAll("img")]).filter(i => !i.complete);
+      // The box itself may be the picture (the Events page's art preview).
+      const pending = visible().flatMap(([, e]) => [e, ...e.querySelectorAll("img")]).filter(i => i.tagName === "IMG" && !i.complete);
       if (!pending.length || performance.now() - t0 > 500) return;
     }
   }
@@ -245,7 +264,17 @@ HELPERS = r"""
     const r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, rect: [r.left, r.top, r.right, r.bottom], h, label: (el.textContent || el.getAttribute("alt") || "").trim().replace(/\s+/g, " ").slice(0, 28) };
   }
-  window.__pc = { inspect, settle, sample, place, visible, vis, viewport, stickyBottom, snap, unlisted };
+  // The state of the box a trigger should open (its next sibling, matching expSel): ok when it is shown and, if it is a picture, loaded.
+  function expectState(sel, idx, expSel) {
+    const box = document.querySelectorAll(sel)[idx]?.nextElementSibling;
+    if (!box || !box.matches(expSel)) return { ok: false, why: "no expected box next to the trigger" };
+    const img = box.tagName === "IMG";
+    if (img && !box.complete) return { ok: false, why: "popup never shown: image still loading after 5 s" };
+    if (img && box.naturalWidth === 0 && (box.currentSrc || box.src)) return { ok: false, why: `image failed to load: ${box.currentSrc || box.src}` };
+    if (!vis(box)) { const cs = getComputedStyle(box); return { ok: false, why: `image loaded but box stays hidden (display ${cs.display}, visibility ${cs.visibility})` }; }
+    return { ok: true, why: "" };
+  }
+  window.__pc = { expectState, inspect, settle, sample, place, visible, vis, viewport, stickyBottom, snap, unlisted };
 })()
 """
 
@@ -378,8 +407,11 @@ def inspect(page, subject):
     return page.evaluate("async s => { await window.__pc.settle(); return window.__pc.inspect(s); }", subject)
 
 
-def run_element_group(page, rep, size, who, group, sel, within=None, modes=("center",), edge_modes=("center", "top", "bottom"), limit=6):
-    """Hover a sample of the elements matching sel; returns how many showed a pop-up."""
+def run_element_group(page, rep, size, who, group, sel, within=None, modes=("center",), edge_modes=("center", "top", "bottom"), limit=6, expect=None):
+    """Hover a sample of the elements matching sel; returns how many showed a pop-up.
+
+    expect: a selector the trigger's next sibling must match. Then the box must become visible (and
+    loaded) within 5 s; if not, the pick is a FAILED case naming its state, not a silent "no pop-up"."""
     if not rep.wants(group):
         return
     picks = page.evaluate("([s, w]) => window.__pc.sample(s, w)", [sel, within])
@@ -396,14 +428,21 @@ def run_element_group(page, rep, size, who, group, sel, within=None, modes=("cen
             # hover, or it shuts the box just opened and the case passes as "no pop-up".
             page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             hover_at(page, pos["x"], pos["y"])
-            if not appear(page):
+            where = f"{sel} #{pick['rank'] + 1}/{pick['n']} '{pos['label']}' at {mode}"
+            if expect:
+                try:
+                    page.wait_for_function("([s, i, e]) => window.__pc.expectState(s, i, e).ok", arg=[sel, pick["idx"], expect], timeout=5000)
+                except Exception:
+                    why = page.evaluate("([s, i, e]) => window.__pc.expectState(s, i, e).why", [sel, pick["idx"], expect])
+                    rep.case(page, size, who, group, where, [("expect", "", [why])])
+                    continue
+            elif not appear(page):
                 if rep.verbose:
                     print(f"  --- no pop-up: {size[0]}x{size[1]} {who} {group} {sel} #{pick['rank'] + 1}/{pick['n']} at {mode}", file=sys.stderr, flush=True)
                 continue
             shown += 1
             subject = {"pts": [[pos["x"], pos["y"]]], "rects": []}
             res = inspect(page, subject)
-            where = f"{sel} #{pick['rank'] + 1}/{pick['n']} '{pos['label']}' at {mode}"
             rep.case(page, size, who, group, where, [(r["kind"], r["rect"], r["probs"]) for r in res])
     park(page)
     if not shown:
@@ -803,7 +842,7 @@ def check_profile_pages(page, rep, size):
     goto_hash(page, "relics", 1000)
     run_element_group(page, rep, size, who, "favorites", ".fav-item", "#page-relics")
     goto_hash(page, "events", 1000)
-    run_element_group(page, rep, size, who, "event-art", ".event-art-thumbnail", "#page-events")
+    run_element_group(page, rep, size, who, "event-art", ".event-art-thumbnail", "#page-events", expect=".event-art-preview")
     run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-events")
     open_details_check(page, rep, who, "#page-events")
     goto_hash(page, "seeds", 1000)
