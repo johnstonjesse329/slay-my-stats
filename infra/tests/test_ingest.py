@@ -806,6 +806,45 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         entry, = self.helped([{"kind": "rest", "floor": 3, "options": ["HEAL"], "call": {"src": "bot", "pick": 0}}])
         self.assertNotIn("followedCall", entry)  # nothing recorded as taken: no verdict
 
+    def test_help_shop_call_is_judged_against_every_purchase(self):
+        bot = lambda i: {"kind": "shop_entry", "id": i, "slot": 0, "net": "ab", "ms": 4}
+        base = {"kind": "shop", "floor": 3, "asked": False, "options": ["CARD.A", "CARD.B"], "ours": {"pick": 0}}
+        cases = [  # (call pick, bot id, purchases, followed)
+            (1, "CARD.B", ["CARD.B"], True), (1, "CARD.B", ["CARD.A"], False), (1, "CARD.B", [], False),
+            (1, "CARD.B", ["RELIC.X", "CARD.A", "CARD.B"], True),  # one of several purchases
+            (-1, "CARD_REMOVAL", ["CARD_REMOVAL"], True), (-1, "CARD_REMOVAL", ["CARD.A"], False), (-1, "CARD_REMOVAL", [], False),
+            (-1, "RELIC.X", ["CARD.A", "RELIC.X"], True), (-1, "POTION.Y", ["RELIC.X"], False),
+            (-1, "LEAVE", [], True), (-1, "LEAVE", ["CARD.A"], False),  # no card named: it advised leaving
+        ]
+        for pick, bot_id, bought, followed in cases:
+            raw = dict(base, taken=bought, call={"src": "bot", "pick": pick}, bot=bot(bot_id))
+            entry, = self.helped([raw])
+            self.assertIs(entry["followedCall"], followed, (pick, bot_id, bought))
+            self.assertEqual(entry["modTaken"], bought)  # every purchase kept, relics and the removal too
+            self.assertEqual(entry["bot"], raw["bot"])
+            self.assertEqual(entry["ours"], {"pick": 0})
+        entry, = self.helped([dict(base, taken=["CARD.A"], call={"src": "ours", "pick": 0, "model": 5, "conf": 0.5})])
+        self.assertIs(entry["followedCall"], True)
+        entry, = self.helped([dict(base, call={"src": "ours", "pick": 0})])  # nothing recorded as bought yet
+        self.assertNotIn("followedCall", entry)
+
+    def test_help_old_shop_entry_is_unchanged(self):
+        entry, = self.helped([{"kind": "shop", "floor": 3, "options": ["CARD.A", "CARD.B"], "taken": ["CARD.B", "RELIC.X"]}])
+        self.assertNotIn("followedCall", entry)
+        self.assertEqual(entry["taken"], ["CARD.B"])  # the offered cards, as before the purchase list existed
+
+    def test_help_card_select_is_kept_and_judged(self):
+        base = {"kind": "card_select", "floor": 4, "select": "Upgrade", "source": "ENCHANT_X", "asked": False,
+                "options": ["CARD.A", "CARD.B", "CARD.C"], "bot": {"kind": "card_select", "id": "CARD.B", "slot": 1, "net": "ab", "ms": 3}}
+        for pick, taken, followed in ((1, ["CARD.B"], True), (1, ["CARD.A"], False), (1, [], False),
+                                      (0, ["CARD.A", "CARD.C"], True), (-1, ["CARD.A"], None), (-1, [], None)):
+            raw = dict(base, call={"src": "bot", "pick": pick}, taken=taken)
+            entry, = self.helped([raw])
+            self.assertEqual({k: v for k, v in entry.items() if k != "followedCall"}, raw)  # as sent
+            self.assertEqual(entry.get("followedCall"), followed, (pick, taken))
+        entry, = self.helped([dict(base, call={"src": "ours", "pick": 1})])
+        self.assertNotIn("followedCall", entry)  # not taken yet
+
     def test_help_map_call_with_a_src_is_judged_too(self):
         entry, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2], [5, 4]], "taken": [5, 4],
                                "call": {"src": "bot", "pick": 1}}])

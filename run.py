@@ -789,7 +789,11 @@ def parse_run(path: Path) -> dict:
 # taken item is the shown pick; Skip counts) on every kind, and the new kinds (event, map_pick, rest, reward, treasure) are
 # kept whole like "ancient". "slay_my_stats_mod"."bot_health" is kept as the run's "botHealth".
 # v23 affects only: mod uploads whose help log holds a "src"; every other run parses the same.
-PARSER_VERSION = 23
+# v24: a shop entry with a shown call (src) keeps every purchase as "modTaken" (cards, relics, potions, "CARD_REMOVAL") and its
+# "followedCall" is judged against them (a call of -1 is the removal / relic / potion the bot's id names, else leaving);
+# the new kind "card_select" is kept whole and judged (-1 there is "nothing marked": no verdict).
+# v24 affects only: mod uploads whose help log holds a "src"; every other run parses the same.
+PARSER_VERSION = 24
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1143,6 +1147,7 @@ _HELP_RULES_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")  # the upload check refuses
 MAX_HELP_OPTIONS = 12
 MAX_HELP_TEXT = 200  # longest "error" / "askedDiffers" text kept
 _HELP_KEY = re.compile(r"[A-Za-z0-9_]{1,40}")
+_HELP_KEY_ID = re.compile(r"[A-Za-z0-9_.\-]{1,80}")  # an item id the mod sends: card, relic, potion or "CARD_REMOVAL"
 
 
 def _help_coord(value):
@@ -1232,7 +1237,7 @@ HELP_LOG_FIELDS = frozenset({
     "taken", "askedDiffers", "act", "elites", "safe", "shop", "warned", "hp", "maxHp", "band", "eliteChecks",
     "encounter", "suggestion", "weight", "bars", "source", "reason", "belowCut", "missing", "weights",
     "model", "pick", "conf", "take", "margin", "path", "model_pick", "model_bars", "barred", "rule", "trigger", "need",
-    "id", "upgrade", "mark", "marks", "src", "ours", "bot", "slot", "net", "ms"})
+    "id", "upgrade", "mark", "marks", "src", "ours", "bot", "slot", "net", "ms", "select"})
 
 # Fields _help_used reads itself, by kind; any other field of an entry is copied by _help_extras.
 _HELP_HANDLED_MAP = {"kind", "floor", "options", "taken", "rules", "build", "commit", "act", "elites", "safe", "shop",
@@ -1304,11 +1309,30 @@ def _help_followed_call(entry):
     if taken is None:
         return None
     if call["pick"] < 0:
+        if entry.get("kind") == "card_select":
+            return None  # -1 there is "nothing marked" (skip or cancel were no advice), so no verdict
         return HELP_SKIP in taken
     if call["pick"] >= len(options):
         return None
     want = _help_item_key(options[call["pick"]])
     return None if want is None else want in taken
+
+
+def _shop_followed_call(call, bot, ids, purchases):
+    """Whether a shop's shown call was followed, from every purchase made there (card, relic and potion ids, and
+    "CARD_REMOVAL"; None when they are unknown). The call's pick is an index into the card options; -1 names no card:
+    the bot's own id then says what it picked (the card removal, a relic or a potion), and without one it advised leaving
+    (followed when nothing was bought)."""
+    if purchases is None:
+        return None
+    pick = call["pick"]
+    if pick >= 0:
+        return ids[pick] in purchases if pick < len(ids) else None
+    bot_id = bot.get("id") if isinstance(bot, dict) else None
+    if call.get("src") == "bot" and isinstance(bot_id, str) and (
+            bot_id == "CARD_REMOVAL" or bot_id.startswith(("RELIC.", "POTION."))):
+        return bot_id in purchases
+    return not purchases
 
 
 def _bot_health(data):
@@ -1599,7 +1623,10 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                 entry["callRaw"] = kept
         mod_taken = None
         if isinstance(e.get("taken"), list):
-            mod_taken = [t for t in e["taken"][:MAX_HELP_OPTIONS] if isinstance(t, str) and (t in ids or t == HELP_SKIP)]
+            all_purchases = kind == "shop" and isinstance(e.get("call"), dict) and "src" in e["call"]
+            # A shop with a shown call lists every purchase (cards, relics, potions, "CARD_REMOVAL"), kept whole; elsewhere only the offered ids
+            mod_taken = [t for t in e["taken"][:MAX_HELP_OPTIONS] if isinstance(t, str)
+                         and (all_purchases and _HELP_KEY_ID.fullmatch(t) or t in ids or t == HELP_SKIP)]
             mod_taken = list(dict.fromkeys(mod_taken))
             entry["modTaken"] = mod_taken
         taken = source = None
@@ -1616,7 +1643,11 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
             entry["tookRed"] = "red" in took
             if skip or any(o.get("mark") in ("green", "yellow") for o in options):
                 entry["followed"] = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
-            if call:
+            if call and kind == "shop" and "src" in call:
+                done = _shop_followed_call(call, e.get("bot"), ids, mod_taken if mod_taken is not None else taken)
+                if done is not None:
+                    entry["followedCall"] = done
+            elif call:
                 entry["followedCall"] = taken == [HELP_SKIP] if call["pick"] < 0 else ids[call["pick"]] in taken
         _help_extras(e, entry, _HELP_HANDLED)  # party, pick1, values, ...
         out.append(entry)

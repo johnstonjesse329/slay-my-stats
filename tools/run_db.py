@@ -202,7 +202,7 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    party, pick1, build, commit_sha, the call's call_path ('model', 'owner-rule',
                    'barred-fallback'), model_pick / model_bars (the model's own call before barring),
                    barred (JSON [[option index, reason code]]), call_rule ('size-skip', 'late-bar',
-                   'owner-rule'), call_trigger, call_src ('bot' or 'ours': whose call was shown; those calls have no bars) with call_ours (JSON: our own call when the bot's was shown) and call_bot (JSON: the bot's action identity, net, ms), call_raw (a call the ingest could not read, as sent), a shop's
+                   'owner-rule'), call_trigger, call_src ('bot' or 'ours': whose call was shown; those calls have no bars) with call_ours (JSON: our own call when the bot's was shown) and call_bot (JSON: the bot's action identity, net, ms; both sit at the entry's top level, call_ours / call_bot read them there), select_kind (a card_select entry's prompt kind), call_raw (a call the ingest could not read, as sent), a shop's
                    or grid's values_model / values_need / values_take / values_bars (the model's chance and
                    0-2 bars per option), repeats (JSON: the later entries of a shop visit the ingest merged into this one, whole), a map's hp / max_hp / band / elite_checks, and extra: a JSON object
                    of any field with no column (empty or NULL when none), so a field the mod adds is never lost.
@@ -390,7 +390,7 @@ SCHEMA = {
         build VARCHAR, commit_sha VARCHAR, call_path VARCHAR, model_pick INTEGER, model_bars INTEGER, barred VARCHAR,
         call_rule VARCHAR, call_trigger VARCHAR, call_raw VARCHAR, values_model BIGINT, values_need INTEGER,
         values_take VARCHAR, values_bars VARCHAR, hp INTEGER, max_hp INTEGER, band VARCHAR, elite_checks VARCHAR,
-        repeats VARCHAR, call_src VARCHAR, call_ours VARCHAR, call_bot VARCHAR, extra VARCHAR""",
+        repeats VARCHAR, call_src VARCHAR, call_ours VARCHAR, call_bot VARCHAR, select_kind VARCHAR, extra VARCHAR""",
     "advice_ancient": """run_id VARCHAR, event_order INTEGER, floor INTEGER, act INTEGER, encounter VARCHAR, options VARCHAR,
         suggestion VARCHAR, reason VARCHAR, missing VARCHAR, weight DOUBLE, weights VARCHAR, bars INTEGER, source VARCHAR,
         below_cut BOOLEAN, asked BOOLEAN, taken VARCHAR, rules VARCHAR, build VARCHAR, commit_sha VARCHAR,
@@ -534,7 +534,7 @@ def _opt_id(o):
 ADVICE_ENTRY_FIELDS = {"kind", "floor", "act", "options", "skip", "call", "callRaw", "taken", "rules", "build", "commit",
                        "asked", "askedDiffers", "error", "party", "pick1", "values", "elites", "safe", "shop", "warned",
                        "hp", "maxHp", "band", "eliteChecks", "followed", "followedCall", "takenFrom", "tookMarks",
-                       "tookRed", "modTaken", "repeats"}
+                       "tookRed", "modTaken", "repeats", "bot", "ours", "select"}
 ADVICE_ANCIENT_FIELDS = {"kind", "floor", "encounter", "options", "suggestion", "reason", "missing", "weight", "weights",
                          "bars", "source", "belowCut", "asked", "taken", "rules", "build", "commit"}
 ADVICE_CALL_FIELDS = {"model", "pick", "bars", "conf", "take", "skip", "margin", "path", "model_pick", "model_bars",
@@ -603,7 +603,9 @@ def advice_rows(run_id, r, tl, all_mods):
         if call is not None and _int(call.get("pick")) is not None:
             pick = _int(call["pick"])
             if pick < 0:
-                suggested = "SKIP"
+                bot_id = (e.get("bot") or {}).get("id") if isinstance(e.get("bot"), dict) else None
+                # a card_select's -1 is "nothing marked"; a shop's -1 with a bot id is that pick (the removal, a relic, a potion)
+                suggested = None if e.get("kind") == "card_select" else bot_id if e.get("kind") == "shop" and isinstance(bot_id, str) else "SKIP"
             elif isinstance(opts, list) and pick < len(opts):
                 suggested = str(_opt_id(opts[pick]))
         floor = _int(e.get("floor"))
@@ -629,7 +631,8 @@ def advice_rows(run_id, r, tl, all_mods):
             _int(vals.get("model")), _int(vals.get("need")), _j(vals.get("take")), _j(vals.get("bars")),
             _int(e.get("hp")), _int(e.get("maxHp")), e.get("band") if isinstance(e.get("band"), str) else None,
             _j(e.get("eliteChecks")), _j(e.get("repeats")),
-            c.get("src") if isinstance(c.get("src"), str) else None, _j(c.get("ours")), _j(c.get("bot")),
+            c.get("src") if isinstance(c.get("src"), str) else None, _j(e.get("ours", c.get("ours"))), _j(e.get("bot", c.get("bot"))),
+            e.get("select") if isinstance(e.get("select"), str) else None,
             advice_extra(e, ADVICE_ENTRY_FIELDS, call, vals)))
     return rows
 

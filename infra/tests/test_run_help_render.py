@@ -109,6 +109,41 @@ class RunHelpRender(unittest.TestCase):
         tile = render({"help": [missed]}, 2, [], node={"floor": 1})["tags"]
         self.assertIn("Went another way</span>", tile)  # tiles unchanged
 
+    SHOP = {"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}], "taken": ["CARD.A"],
+            "modTaken": ["CARD.A", "RELIC.X", "CARD_REMOVAL"], "call": {"src": "bot", "pick": 1}, "bot": {"id": "CARD.B"},
+            "followedCall": False}
+
+    def test_shop_lists_every_purchase_and_names_the_advised_card(self):
+        html = render({}, 3, [self.SHOP])["floor"]
+        self.assertIn("Went another way · B</span>", html)
+        for bought in ("X", "Remove a card"):
+            self.assertIn(bought, html)
+        old = render({}, 3, [{"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A", "mark": "green"}],
+                              "taken": ["CARD.A"], "modTaken": ["CARD.A", "RELIC.X"], "followed": True}])["floor"]
+        self.assertNotIn("X", old.replace("Remove", ""))  # an old shop keeps listing only what the run file says
+
+    def test_shop_removal_and_relic_picks_are_options_in_their_place(self):
+        removal = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "CARD_REMOVAL"}, taken=[], modTaken=["CARD.A"])
+        html = render({}, 3, [removal])["floor"]
+        self.assertIn("Went another way · Remove a card</span>", html)
+        self.assertNotIn(">Skip<", html)  # -1 with a removal id is the removal, not leaving
+        leave = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "LEAVE"}, modTaken=["CARD.A"])
+        self.assertIn("Went another way · Skip</span>", render({}, 3, [leave])["floor"])
+        relic = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "RELIC.X"}, modTaken=["CARD.A"])
+        self.assertIn("Went another way · X</span>", render({}, 3, [relic])["floor"])
+
+    def test_card_select_is_drawn_and_a_minus_one_names_nothing(self):
+        sel = {"kind": "card_select", "floor": 4, "select": "Upgrade", "asked": False, "options": ["CARD.A", "CARD.B"],
+               "call": {"src": "bot", "pick": 1}, "taken": ["CARD.A"], "followedCall": False}
+        html = render({}, 4, [sel])["floor"]
+        self.assertIn("Went another way · B</span>", html)
+        self.assertRegex(html, r'run-help-opt-green[^>]*>B</span>')
+        nothing = dict(sel, call={"src": "bot", "pick": -1})
+        nothing.pop("followedCall")
+        html = render({}, 4, [nothing])["floor"]
+        self.assertNotIn("Skip", html)
+        self.assertNotIn("run-help-opt-green", html)
+
     def test_no_kind_label_on_any_line(self):
         entries = [dict(self.CARD), {"kind": "rest", "floor": 2, "options": ["HEAL"], "taken": "HEAL",
                                      "call": {"src": "bot", "pick": 0}, "followedCall": True}]

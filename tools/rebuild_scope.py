@@ -65,6 +65,10 @@ PARSER_SCOPES = {
     # handler.py is untouched (git diff bb9a34a -- infra/lambda/ingest/handler.py is empty).
     23: {"label": "mod uploads with bot picks", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"src\"",
          "handler_unchanged": True},
+    # 24: shop calls with a src are judged against every purchase and "card_select" entries are kept and judged; only mod
+    # uploads whose help log holds a "src" can parse differently. handler.py is untouched (git diff 798dd98 -- infra/lambda/ingest/handler.py is empty).
+    24: {"label": "mod uploads with bot picks", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"src\"",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

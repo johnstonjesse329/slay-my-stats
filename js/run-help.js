@@ -102,6 +102,7 @@ function helpTakenKeys(t) {
 function helpOtherLabel(o) {
   const key = helpItemKey(o);
   if (key === "SKIP") return "Skip";
+  if (key === "CARD_REMOVAL") return "Remove a card";  // DRAFT wording
   if (o && typeof o === "object" && typeof o.text === "string" && o.text) return o.text;
   if (key.startsWith("RELIC.")) return fmtRelicLabel(key);
   if (key.startsWith("CARD.")) return fmtCardLabel(key);
@@ -171,15 +172,22 @@ function helpEntryParts(run, entry) {
     const raw = Array.isArray(entry.options) ? entry.options : [];
     name = k => helpOtherLabel(k);
     options = raw.map(o => ({ key: helpItemKey(o), mark: "none", label: helpOtherLabel(o) }));
-    if (entry.call?.pick === -1) options.push({ key: "SKIP", mark: "none", label: "Skip" });
+    if (entry.call?.pick === -1 && entry.kind !== "card_select") options.push({ key: "SKIP", mark: "none", label: "Skip" });  // (-1 on a card_select is "nothing marked")
     takenList = helpTakenKeys(entry.taken);
   } else if (card) {
-    name = id => id === "SKIP" ? "Skip" : fmtCardLabel(id);
+    name = id => id === "SKIP" ? "Skip" : /^CARD\./.test(id) ? fmtCardLabel(id) : helpOtherLabel(id);
     options = entry.options.map(o => ({ key: o.id, mark: o.mark || "none", card: { id: o.id, upgrade: o.upgrade || 0 },
       label: name(o.id) + (o.upgrade ? "+" + (o.upgrade > 1 ? o.upgrade : "") : "") }));
     if (entry.skip) options.push({ key: "SKIP", mark: "green", label: "Skip" });
-    else if (entry.call?.pick === -1) options.push({ key: "SKIP", mark: "none", label: "Skip" });  // a call of Skip carries no mark
-    takenList = entry.taken;
+    else if (entry.call?.pick === -1) {
+      // A shop call of -1 names no card: the bot's own id is its pick (the card removal, a relic, a potion); with none it was leaving.
+      const botId = entry.kind === "shop" && src === "bot" ? entry.bot?.id : null;
+      options.push(/^(CARD_REMOVAL|RELIC\.|POTION\.)/.test(botId || "")
+        ? { key: botId, mark: "none", label: helpOtherLabel(botId) }
+        : { key: "SKIP", mark: "none", label: "Skip" });  // a call of Skip carries no mark
+    }
+    // A shop with a shown call lists every purchase (relics, potions, the removal too), not only the cards.
+    takenList = entry.kind === "shop" && src && Array.isArray(entry.modTaken) ? entry.modTaken : entry.taken;
   } else {
     name = mapName;
     options = entry.options.map(o => ({ key: o, label: mapName(o),
@@ -194,7 +202,7 @@ function helpEntryParts(run, entry) {
   // The call's confidence, drawn inside the pill of the option it suggested (Skip when pick is -1); the other pills get 0 lit.
   // A call with a src draws no bars; its pick is drawn as a suggested (green) pick below.
   const call = !src && (entry.kind === "card" || entry.kind === "grid") ? entry.call : null;
-  const callKey = src ? (entry.call.pick < 0 ? "SKIP" : options[entry.call.pick]?.key)
+  const callKey = src ? (entry.call.pick < 0 ? (entry.kind === "card_select" ? null : options[options.length - 1]?.key) : options[entry.call.pick]?.key)
     : call ? (call.pick < 0 ? "SKIP" : entry.options[call.pick]?.id) : null;
   // A node whose type the act map does not give is drawn as the site's unknown-room ("?") icon, in its place.
   const unknownIcon = o => src && isMap && o && o.label.startsWith("Node") ? nodeIconHtml("unknown", 16) : "";
@@ -214,7 +222,7 @@ function helpEntryParts(run, entry) {
   else taken = takenList.map(t => {
     const o = options.find(x => same(x.key, t));
     return helpPill(o ? o.label : name(t), entry.tookRed ? "red" : (o ? o.mark : "none"), true,
-      o ? o.card : (card && t !== "SKIP" ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), unknownIcon(o));
+      o ? o.card : (card && /^CARD\./.test(t) ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), unknownIcon(o));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
@@ -247,7 +255,7 @@ function helpFloorHtml(run, floor, entries) {
 
 // The parser keeps every entry the mod logged, Neow / Ancient relic screens ("ancient") included, for the owner's study;
 // this panel draws the four kinds it knows and leaves the rest out of the list and every count.
-const HELP_DRAWN = ["card", "shop", "grid", "map", "ancient", "event", "map_pick", "rest", "reward", "treasure"];
+const HELP_DRAWN = ["card", "shop", "grid", "map", "ancient", "event", "map_pick", "rest", "reward", "treasure", "card_select"];
 const helpDrawn = run => (run.help || []).filter(e => HELP_DRAWN.includes(e.kind));
 
 function helpPanelHtml(run) {
