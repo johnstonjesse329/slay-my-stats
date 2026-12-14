@@ -23,5 +23,13 @@ else
     echo "check_secrets: no python found, skipping the secrets check." >&2
 fi
 
+# Git's ref lines are read more than once below: keep them.
+refs=$(cat)
+# The new commits must carry no private text or steering file and no rewritten (superseded) history
+# (see tools/check_pushed_history.py). SKIP_DEPLOY does not skip it.
+if [ -n "$py" ]; then
+    printf '%s\n' "$refs" | "$py" "$root/tools/check_pushed_history.py" "$@" || exit 1
+fi
+
 [ -n "$SKIP_DEPLOY" ] && exit 0
-exec "$py" "$root/tools/deploy.py" --pre-push "$@"
+printf '%s\n' "$refs" | "$py" "$root/tools/deploy.py" --pre-push "$@"

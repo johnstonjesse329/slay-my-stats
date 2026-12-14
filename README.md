@@ -175,7 +175,8 @@ slay-my-stats/
 │   ├── check_styles.py      fails on a font size off the type scale (run by the pre-commit hook)
 │   ├── power_curve/         offline deck-strength tools: the sim, the formula and its fit (see its README)
 │   └── requirements.txt     pipeline requirements
-├── githooks/pre-push        validates a push of main or gamma (tools/deploy.py --pre-push); only ship.py gets past it
+├── githooks/pre-push        validates a push of main or gamma (tools/deploy.py --pre-push); only ship.py gets past it.
+│                            Every push first runs tools/check_pushed_history.py (see below)
 ├── docs/                    architecture diagram source (draw.io)
 └── images/                  README screenshots and the architecture diagram
 ```
@@ -740,6 +741,11 @@ A human pushing by hand is unchanged: the prompt still reads the console. Claude
 `.claude/settings.json` also registers `tools/claude_push_guard.py`, which blocks `git push` to gamma or
 main and direct `tools/deploy.py` deploys unless they go through ship.py. It reads the repo from the command (`git -C`, a preceding `cd`) or the cwd, resolves a bare push through `@{push}` then `@{upstream}`, looks inside `pwsh -c`/`bash -c`/`cmd /c` strings, and only acts on slay-my-stats repos. For sessions started in the parent folder, run `python tools/ship.py --install-guard` once (an owner step): it copies the guard to `~/.claude/hooks/` (ship.py checks that copy on every run: a copy that differs from `tools/claude_push_guard.py` stops it with "run: python tools/ship.py --install-guard", and a missing copy prints a one-line warning) and merges its hook and env from `tools/claude_settings_parent.json` into that folder's `.claude/settings.json`. `ship.py <stage> --redeploy <sha>` deploys a commit already on the branch again without pushing. A commit older than the branch tip prints ROLLBACK and needs `--rollback`. That hook is a guard against
 mistakes, not a lock; the escape hatches (`DEPLOY_SKIP_GAMMA=1`, `SKIP_DEPLOY=1`) are for humans.
+
+Before any of that, every push (any branch or tag, `SKIP_DEPLOY` included) runs `tools/check_pushed_history.py` on
+the new commits only: it refuses one whose message or added lines hold a quoted, dated or attributed remark, one that
+adds a local-only steering file, and one listed in `<git common dir>/superseded-commits.txt` (history that was
+rewritten; move the branch onto its `refs/rewritten/<branch>` twin and push again).
 
 The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` or
 `gamma` run `tools/deploy.py --pre-push`, which validates it (and refuses a push ship.py didn't start); then
