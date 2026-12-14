@@ -1021,7 +1021,7 @@ class ProcessTests(Uploads, unittest.TestCase):
         blob = json.loads(gzip.decompress(self.store.objects["users/mrbean.json.gz"][0]))
         self.assertEqual(blob, {"v": 2, "name": "Mr. Bean!", "parser": run.PARSER_VERSION,
                                 "months": {"2023-11": [1700000001]}, "noRaw": [],
-                                "tally": {"2023-11": {"wins": 1, "a10": 0, "dread": 0, "last": 1700000001,
+                                "tally": {"2023-11": {"wins": 1, "a10": 0, "low": 1, "dread": 0, "last": 1700000001,
                                                       "chars": {"IRONCLAD": [3, 0]}}}})
         month = json.loads(gzip.decompress(self.store.objects["users/mrbean/2023-11.json.gz"][0]))
         self.assertEqual((month["v"], [r["ts"] for r in month["runs"]]), (2, [1700000001]))
@@ -1129,7 +1129,7 @@ class ProcessTests(Uploads, unittest.TestCase):
         self.assertEqual(self.store.slug(), "mrbean")
         self.assertEqual(self.store.index(),
                          [{"slug": "mrbean", "name": "Mr. Bean!", "runs": 1, "updated": int(NOW),
-                           "wins": 1, "a10": 0, "dread": 0, "last": 1700000001,
+                           "wins": 1, "a10": 0, "low": 1, "dread": 0, "last": 1700000001,
                            "chars": {"IRONCLAD": [3, 0]}}])
 
     def test_steam_id_never_public(self):
