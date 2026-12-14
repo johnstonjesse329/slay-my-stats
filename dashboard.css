@@ -95,8 +95,8 @@ html {
   /* Card faces (img.cardface) come in four sizes and no other; a place picks one with
      renderCardFace(id, up, "s"|"m"|"l"|"xl") and a component variable may only alias one
      (--fav-card-w: var(--card-l)). tools/check_styles.py fails on any other width.
-     s: unused. m: Cards table thumbs, what-if lanes, synergy lanes under 900px. l: synergy lanes, Cards favorites, OP boards, the map
-     node's hover box. xl: run deck tiles, Seeds deck preview, the floor box's big card (a cap: a phone
+     s: unused. m: Cards table thumbs, what-if lanes. l: Cards favorites, OP boards, the map
+     node's hover box. xl: run deck tiles and synergy lanes, Seeds deck preview, the floor box's big card (a cap: a phone
      fills its columns, see .deck-tile-row). The hover card pop-up and the phone lightbox are reading
      views and size themselves (READING_VIEWS in the checker). */
   --card-s: 64px;
@@ -2588,10 +2588,10 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .synergy-lane-label { color: #b9def5; font-size: var(--fs-md); font-weight: 700; line-height: 1.5; margin-bottom: 10px; }
 .synergy-flow > div:last-child .synergy-lane-label { color: #efd6a0; }
 .synergy-items { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
-/* A relic takes a card's footprint; the box grows taller only when its text needs it. */
-.synergy-relic { --synergy-card-width: var(--card-l); display: flex; flex-shrink: 0; width: var(--synergy-card-width); padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
-.synergy-relic > .relic-tooltip { display: flex; flex-direction: column; justify-content: center; position: static; width: 100%; min-height: calc(var(--synergy-card-width) * 454 / 332); }
-.synergy-relic .rt-art { height: 68px; }
+/* Cards and relics here are the size of the deck tiles below (.deck-tile-row); a relic box grows taller only when its text needs it. */
+.synergy-relic { display: flex; flex-shrink: 0; width: var(--card-xl); padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.synergy-relic > .relic-tooltip { display: flex; flex-direction: column; justify-content: center; position: static; width: 100%; aspect-ratio: 332 / 454; min-height: min-content; }
+.synergy-relic .rt-art { height: 96px; }
 .synergy-relic .rt-header { flex-direction: column; gap: 0; text-align: center; line-height: 1.25; overflow-wrap: anywhere; }
 .synergy-relic .rt-desc { font-size: var(--fs-xs); line-height: 1.3; text-align: center; padding: 2px 6px 8px; overflow-wrap: anywhere; }
 .synergy-item { display: flex; align-items: center; gap: 5px; text-align: left; max-width: 100%; border: 1px solid var(--panel-border); border-radius: 5px; background: rgba(255,255,255,.04); color: var(--text); padding: 3px 6px 3px 3px; cursor: pointer; font: inherit; font-size: var(--fs-sm); line-height: 1.4; }
@@ -2606,32 +2606,30 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .synergy-item-with-face { padding: 0; border: 0; background: transparent; }
 .synergy-item-with-face .synergy-item-portrait, .synergy-item-with-face .synergy-item-name { display: none; }
 .synergy-item-face img { height: auto; max-width: 100%; aspect-ratio: 332 / 454; object-fit: contain; }
-@media (max-width: 899px) {
+.synergy-item-relic { flex-direction: column; justify-content: center; width: var(--card-xl); aspect-ratio: 332 / 454; text-align: center; padding: 8px; }
+.synergy-item-relic img:not(.cardface) { width: 96px; height: 96px; object-fit: contain; }
+.synergy-flow { grid-template-columns: minmax(0, 1fr) 24px minmax(0, calc(var(--card-xl) * var(--synergy-payoff-columns) + (var(--synergy-payoff-columns) - 1) * 8px + 11px)); }
+/* The payoff lane is only as wide as its cards (column count set inline by js/card-face.js), plus 8px gaps and the 11px rule and padding. */
+.synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(var(--synergy-payoff-columns), var(--card-xl)); }
+/* Beside the run list the explorer can be far narrower than the window: stack the lanes once they no longer fit side by side. */
+@container (max-width: 1150px) {
   .synergy-flow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .synergy-flow-arrow { display: none; }
   .synergy-flow > div:last-child { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--hairline); }
-  .synergy-items { display: grid; grid-template-columns: repeat(auto-fill, var(--card-m)); justify-content: start; gap: 6px; }
-  .synergy-item-face .cardface { width: var(--card-m); }
-  .synergy-relic { --synergy-card-width: var(--card-m); }
+  .synergy-flow > div:last-child .synergy-items { display: flex; }
+}
+/* The same columns as the deck row: the group gives up its side padding and border so both rows are one width. */
+@media (max-width: 560px) {
+  .synergy-group-body { padding: 0; margin: 0 -1px; }
+  .synergy-connection-heading, .synergy-lane-label { padding-inline: 8px; }
+  .synergy-items, .synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 4px; }
+  .synergy-item-with-face .synergy-item-face { width: 100%; }
+  .synergy-item-face .cardface { width: 100%; max-width: var(--card-xl); }
+  .synergy-relic, .synergy-item-relic { width: 100%; }
   .synergy-relic .rt-art { height: 40px; padding: 4px; }
   .synergy-relic .rt-header { padding: 2px 2px 4px; }
   .synergy-relic .rt-rarity, .synergy-relic .rt-desc { display: none; }
-  .synergy-item-relic { flex-direction: column; justify-content: center; text-align: center; padding: 6px; }
-  .synergy-item-relic img { width: 48px; height: 48px; object-fit: contain; }
-}
-@media (min-width: 900px) {
-  /* The payoff lane is only as wide as its cards (column count set inline by js/card-face.js), plus 8px gaps and the 11px rule and padding. */
-  .synergy-flow { grid-template-columns: minmax(0, 1fr) 24px minmax(0, calc(var(--card-l) * var(--synergy-payoff-columns) + (var(--synergy-payoff-columns) - 1) * 8px + 11px)); }
-  .synergy-flow > div:last-child .synergy-items { display: grid; grid-template-columns: repeat(var(--synergy-payoff-columns), var(--card-l)); }
-  .synergy-item-relic { flex-direction: column; justify-content: center; width: var(--card-l); min-height: calc(var(--card-l) * 454 / 332); text-align: center; padding: 8px; }
-  .synergy-item-relic img { width: 96px; height: 96px; object-fit: contain; }
-  /* Beside the run list the explorer can be far narrower than the window: stack the lanes once they no longer fit side by side. */
-  @container (max-width: 800px) {
-    .synergy-flow { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-    .synergy-flow-arrow { display: none; }
-    .synergy-flow > div:last-child { padding: 10px 0 0; border-left: 0; border-top: 1px solid var(--hairline); }
-    .synergy-flow > div:last-child .synergy-items { grid-template-columns: repeat(auto-fill, var(--card-l)); }
-  }
+  .synergy-item-relic img:not(.cardface) { width: 48px; height: 48px; }
 }
 .deck-group-count {
   color: var(--text-dim);

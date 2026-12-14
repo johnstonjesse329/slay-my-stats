@@ -782,12 +782,12 @@ function renderDeckLinksHtml(deck, relics, character, only) {
   const tile = item => {
     const card = item.card || deck.find(c => c.id === item.id);
     if (!card && item.id.startsWith("RELIC.")) {
-      // No card face: a card-sized tile with the relic's art and text; under 900px the text is in the inspect view.
+      // No card face: a card-sized tile with the relic's art and text; on a phone the text is in the inspect view.
       const relic = buildRelicTooltip(item.id);
       if (relic) return `<button type="button" class="synergy-relic" data-synergy-item="${encodeURIComponent(JSON.stringify({ id: item.id }))}" aria-label="Inspect ${escapeHtml(item.name)}">${relic}</button>`;
     }
     const data = encodeURIComponent(JSON.stringify(card || { id: item.id }));
-    const face = card ? renderCardFace(card.id, card.upgrade || 0, "l", { props: card.props }) : "";
+    const face = card ? renderCardFace(card.id, card.upgrade || 0, "xl", { props: card.props }) : "";
     return `<button type="button" class="synergy-item${face ? " synergy-item-with-face" : ""}${item.id.startsWith("RELIC.") ? " synergy-item-relic" : ""}" data-synergy-item="${data}" aria-label="Inspect ${escapeHtml(item.name)}"><span class="synergy-item-portrait">${image(item)}</span>${face ? `<span class="synergy-item-face">${face}</span>` : ""}<span class="synergy-item-name">${escapeHtml(item.name)}${card?.upgrade > 0 ? " +" : ""}</span></button>`;
   };
   for (const orb of ["lightning", "frost", "dark", "plasma"]) {
