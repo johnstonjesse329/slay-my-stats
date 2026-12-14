@@ -608,9 +608,9 @@ PHONE_MQ.addEventListener("change", () => updateMonthlyWinChart(lastMonthlyRuns)
 
 const REST_ACTS = [1, 2, 3];
 const REST_CHOICES = ["HEAL", "SMITH"];
-// Acts get their own palette, not a character's colour: the page's three text tints (--text, --text-dim,
-// --text-faint), told apart by lightness and by the point shapes above.
-const ACT_COLORS = { 1: "#f7f5ff", 2: "#c9c4e2", 3: "#a39dc6" };
+// Acts get their own palette, not a character's colour: blue, amber and red,
+// also told apart by the point shapes above.
+const ACT_COLORS = { 1: "#9ecfff", 2: "#e8a930", 3: "#e05c5c" };
 
 // Sized from the data, like ELITE_TOTAL_X below and for the same reason.
 const REST_ACT_X = Array.from(
