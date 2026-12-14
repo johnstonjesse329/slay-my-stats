@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_popups import ROOT, start_server, stop_server   # noqa: E402
+from preview_server import ROOT, start_server, stop_server   # noqa: E402
 from check_overflow import choose_runs, open_profile, new_context   # noqa: E402
 
 FONT_TOL = 8      # px, hero copy height with the fallback face vs Kreon

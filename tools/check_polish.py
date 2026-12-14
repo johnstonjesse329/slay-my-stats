@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_popups import ROOT, start_server, stop_server   # noqa: E402
+from preview_server import ROOT, start_server, stop_server   # noqa: E402
 from check_overflow import open_profile, candidate_slugs, new_context   # noqa: E402
 
 PHONE = (390, 844, 2, True)

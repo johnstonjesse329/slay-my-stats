@@ -49,7 +49,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_popups import ROOT, start_server, stop_server   # noqa: E402  (the same local-server startup)
+from preview_server import ROOT, start_server, stop_server   # noqa: E402  (the same local-server startup)
 
 DEFAULT_SIZES = "1100x800,1280x720,1600x790@1.25,1920x1080,390x844m"
 PAGES = ["overview", "runs", "solo", "multi", "seeds", "relics", "players", "op-runs"]

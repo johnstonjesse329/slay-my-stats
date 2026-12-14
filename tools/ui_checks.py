@@ -16,7 +16,7 @@ A change runs a check when a page it changed is a page the check visits, and the
 for the files that are not in FILE_PAGES:
 
   SHARED               a change here can break any page: every check runs, on every page (stylesheets, the
-                       build, scripts every page loads, the preview server, the checks' shared modules).
+                       build, scripts every page loads, the preview server).
   NO_UI                a file the browser checks cannot reach (hand-written page bodies, posts, a tool's own
                        page, scripts for pages no check opens). A decision, not a gap: it runs nothing.
   UNMAPPED_ON_PURPOSE  a file nobody has traced yet. It runs everything until someone maps it.
@@ -25,7 +25,9 @@ Any other file that looks like site UI (a stylesheet, a page, a js/ or site/ scr
 lists is a gap: it runs everything and prints "unmapped: <file> (add it to tools/ui_checks.py)". A test
 (infra/tests/test_deploy.py) fails while any tracked such file is in no list. A changed js/ or site/ script
 also runs the bundle smoke check (tools/check_bundle_smoke.py: every page, no script error), a 20 second
-safety net under the narrower checks. A check script's own change runs that check whole.
+safety net under the narrower checks. A check script's own change runs that check whole, and so does a change to
+any tools module a check script imports, directly or through other tools modules (derived from the import lines,
+see importers_of()); a check script is therefore never listed in SHARED.
 
 The unit of work is a job: a check plus the pages and window sizes it is told to do. A check that can take
 --pages and --sizes is split into several jobs once its estimated time passes SPLIT_S (by window size, then
@@ -47,6 +49,7 @@ Playwright) after `python build_site.py`:
     python tools/ui_checks.py --list                     # the table
 """
 import argparse
+import ast
 import fnmatch
 import os
 import subprocess
@@ -166,7 +169,7 @@ SHARED = (
     "dashboard.css", "site/*.css", "site/boot.js", "build_site.py", "run.py", "vendor/*",
     "js/data.js", "js/game-builds.js", "js/page-nav.js", "js/sticky-offsets.js", "js/render-helpers.js", "js/update.js",
     "js/aggregation.js", "js/popup-place.js", "js/tooltip.js", "js/item-tips.js",
-    "tools/serve_site.py", "tools/check_popups.py", "tools/check_overflow.py", "index.html",
+    "tools/serve_site.py", "tools/preview_server.py", "index.html",
 )
 # DEPLOY_SKIP_<this>=1 skips the checks of a group.
 SKIP_VARS = {"overflow": "OVERFLOW", "popups": "POPUPS", "partners": "PARTNERS"}
@@ -182,6 +185,54 @@ UNMAPPED_ON_PURPOSE = ()
 # above is a gap.
 UI_LOOKING = ("*.css", "*.html", "js/*.js", "site/*.js")
 SMOKE_TRIGGERS = ("js/*.js", "site/*.js")
+
+
+_TOOLS = Path(__file__).resolve().parent
+_IMPORTERS: dict = {}     # the table's scripts -> {tools module path: names of the checks that import it}
+
+
+def _tools_imports(script: Path) -> set:
+    """The tools/X.py modules a script imports (import X / from X import ..., anywhere in the file)."""
+    try:
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return set()
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            names = [node.module]
+        else:
+            continue
+        found |= {n.split(".")[0] for n in names if (_TOOLS / (n.split(".")[0] + ".py")).exists()}
+    return found
+
+
+def importers_of(table=CHECKS) -> dict:
+    """tools module path ("tools/X.py") -> names of the checks whose script imports it, directly or through other
+    tools modules. Cached."""
+    key = tuple(c.script for c in table)
+    if key not in _IMPORTERS:
+        graph: dict = {}
+
+        def deps(mod):
+            if mod not in graph:
+                graph[mod] = _tools_imports(_TOOLS / (mod + ".py"))
+            return graph[mod]
+
+        out: dict = {}
+        for c in table:
+            seen, todo = set(), [Path(c.script).stem]
+            while todo:
+                for d in deps(todo.pop()):
+                    if d not in seen:
+                        seen.add(d)
+                        todo.append(d)
+            for m in seen:
+                out.setdefault(f"tools/{m}.py", []).append(c.name)
+        _IMPORTERS[key] = out
+    return _IMPORTERS[key]
 
 
 def matches(path: str, patterns) -> bool:
@@ -233,7 +284,7 @@ def select(changed, table=CHECKS) -> Selection:
             unmapped.append((path, True))
             run_whole([c.name for c in table], path)
             continue
-        own = [c.name for c in table if path == c.own or path in c.own_files]
+        own = [c.name for c in table if path == c.own or path in c.own_files] + importers_of(table).get(path, [])
         run_whole(own, path)
         pages = pages_of(path)
         if pages is not None:

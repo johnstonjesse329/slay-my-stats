@@ -83,7 +83,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-ROOT = Path(__file__).resolve().parents[1]
+from preview_server import ROOT, start_server, stop_server, local_slugs   # noqa: E402,F401  (moved; kept importable here)
 DEFAULT_SIZES = "1600x790,1920x1080,1280x720"   # plus EXTRA_CASES, unless --sizes is given
 
 # THE INVENTORY of floating pop-up roots: kind -> (selector of the box, how it is placed). Mirrors
@@ -291,52 +291,6 @@ def parse_sizes(text):
             sys.exit(f"check_popups: bad size {part!r}; use WIDTHxHEIGHT[@scale]")
         out.append((int(m.group(1)), int(m.group(2)), float(m.group(3) or 1)))
     return out
-
-
-def start_server(env=None):
-    """Start tools/serve_site.py on a port it picks and binds itself (--port 0, read back from a port file), so
-    checks running side by side never share or take over a port. Returns (process, base URL)."""
-    portdir = tempfile.mkdtemp(prefix="smst-port-")
-    portfile = Path(portdir) / "port"
-    errlog = tempfile.TemporaryFile()   # a pipe nobody drains would stall the server on its request log
-    proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / "serve_site.py"), "--port", "0",
-                             "--port-file", str(portfile)],
-                            cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=errlog)
-    deadline = time.time() + 60
-    base = None
-    while time.time() < deadline:
-        if proc.poll() is not None:
-            sys.exit(f"check_popups: the preview server stopped at start: {(errlog.seek(0), errlog.read().decode(errors="replace"))[1][-600:]}")
-        if base is None and portfile.exists():
-            base = f"http://127.0.0.1:{int(portfile.read_text(encoding='utf-8'))}"
-        if base:
-            try:
-                urllib.request.urlopen(base + "/", timeout=1).close()
-                shutil.rmtree(portdir, ignore_errors=True)
-                return proc, base
-            except Exception:
-                pass
-        time.sleep(0.25)
-    proc.terminate()
-    sys.exit("check_popups: the preview server did not answer within 60 s")
-
-
-def stop_server(proc):
-    if proc and proc.poll() is None:
-        proc.terminate()
-        try:
-            proc.wait(10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(10)
-
-
-def local_slugs():
-    path = Path(os.environ.get("SMS_LOCAL_USERS") or ROOT / "local_data" / "users") / "_index.json.gz"
-    try:
-        return [p["slug"] for p in json.load(gzip.open(path))["players"]]
-    except Exception as exc:
-        sys.exit(f"check_popups: cannot read the local profile index {path}: {exc}")
 
 
 class Report:
