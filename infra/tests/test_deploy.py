@@ -393,7 +393,7 @@ class UiSelection(unittest.TestCase):
     def test_a_shared_file_picks_every_check_on_every_page(self):
         every = {c.name for c in self.uc.CHECKS}
         for f in ("dashboard.css", "site/players.css", "site/boot.js", "build_site.py", "js/data.js", "js/render-helpers.js",
-                  "vendor/chart.umd.js", "tools/serve_site.py", "tools/check_popups.py"):
+                  "vendor/chart.umd.js", "tools/serve_site.py", "tools/preview_server.py"):
             sel = self.uc.select([f])
             self.assertEqual(set(sel.picked), every, f)
             self.assertTrue(all(p is None for p in sel.pages.values()), f)
@@ -413,6 +413,30 @@ class UiSelection(unittest.TestCase):
         self.assertIn("overview", pages)
         self.assertIn("op-runs", pages)
         self.assertIn("daily_only", self.names("js/op-board.js"))     # visits only the Overview
+
+    def test_no_check_script_is_in_shared(self):
+        bad = [p for p in self.uc.SHARED if p.startswith("tools/check_")]
+        self.assertEqual(bad, [], "a check script in SHARED runs every check on every edit; rely on import tracking "
+                                  "(importers_of) and put shared helpers in a module like tools/preview_server.py")
+
+    def test_a_check_script_change_picks_only_itself_and_its_importers(self):
+        self.assertEqual(self.names("tools/check_popups.py"), {"popups"})
+        ov = self.names("tools/check_overflow.py")
+        self.assertIn("overflow", ov)
+        self.assertTrue({"numbers", "cls_still", "layout_shift", "polish", "bundle_smoke"} <= ov, ov)
+        self.assertFalse({"popups", "keyboard"} & ov, ov)
+        self.assertEqual(self.names("tools/preview_server.py"), {c.name for c in self.uc.CHECKS})
+
+    def test_a_tools_module_imported_by_a_check_picks_that_check_without_being_mapped(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "check_fake.py").write_text("from helper_a import x\n", encoding="utf-8")
+            (Path(d) / "helper_a.py").write_text("import helper_b\n", encoding="utf-8")
+            (Path(d) / "helper_b.py").write_text("", encoding="utf-8")
+            table = (self.uc.Check("fake", "check_fake.py"),)
+            with mock.patch.object(self.uc, "_TOOLS", Path(d)), mock.patch.object(self.uc, "_IMPORTERS", {}):
+                self.assertEqual(set(self.uc.select(["tools/helper_b.py"], table).picked), {"fake"})
+                self.assertEqual(self.uc.select(["tools/helper_b.py"], table).pages["fake"], None)
 
     def test_a_check_script_picks_itself_whole(self):
         sel = self.uc.select(["tools/check_keyboard.py"])

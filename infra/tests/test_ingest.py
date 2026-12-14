@@ -1879,6 +1879,33 @@ class HoldTests(Uploads, unittest.TestCase):
                          ("v0.99.1", "v0.115.0"))
         self.assertNotIn("installedGameVersion", runs[1700000002])
 
+    def test_the_installed_game_version_the_mod_writes_at_the_top_level_is_stored(self):
+        # the shape the mod sends (Uploader.cs): "installed_game_version" beside the run's own keys
+        res = self.ingest(body_of(minimal_run(1700000001, installed_game_version="v0.115.0"),
+                                  minimal_run(1700000002)))
+        self.assertEqual((res["added"], res["rejected"]), (2, 0))
+        runs = {r["ts"]: r for r in self.store.runs()}
+        self.assertEqual((runs[1700000001]["build"], runs[1700000001]["installedGameVersion"]),
+                         ("v0.99.1", "v0.115.0"))
+        self.assertNotIn("installedGameVersion", runs[1700000002])
+
+    def test_a_real_shaped_mod_upload_line_lands_every_field_where_the_server_keeps_it(self):
+        # Guard against the mod and the server drifting apart: the line is built by hand to match
+        # the mod's Uploader.Enqueue, and every field the mod sends must come out the other side.
+        line = (Path(__file__).resolve().parent / "fixtures" / "mod_upload" / "line.json").read_text(encoding="utf-8")
+        sent = json.loads(line)
+        self.assertEqual(sorted(set(sent) & {"slay_my_stats_mod", "telemetry", "installed_game_version"}),
+                         ["installed_game_version", "slay_my_stats_mod", "telemetry"])
+        res = self.ingest(gzip.compress(line.encode()))
+        self.assertEqual((res["added"], res["rejected"]), (1, 0))
+        stored = self.store.runs()[0]
+        self.assertEqual(stored["installedGameVersion"], sent["installed_game_version"])
+        self.assertEqual(stored["mods"], [{"id": "SlayMyStats", "version": "0.0.12"},
+                                          {"id": "SomeOtherMod", "version": "1.2.3", "gameplay": True}])
+        self.assertTrue(self.store.json(handler.telemetry_key(STEAM_ID, 1700000001)))
+        month = handler.month_key("mrbean", handler.month_of(1700000001))
+        self.assertNotIn("telemetry", json.dumps(self.store.json(month)))
+
     def test_a_built_in_advice_label_is_accepted_and_stored_with_a_dot(self):
         mod = {"help": [{"kind": "card", "floor": 1, "options": ["CARD.A"], "rules": "built-in:123"}]}
         res = self.ingest(body_of(minimal_run(1700000001, slay_my_stats_mod=mod)))

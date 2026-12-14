@@ -1077,10 +1077,10 @@ last two show an "Approximate" tag on the run (a data-only snapshot has exact da
 feeds statistics or advice reads it. The first snapshot is v0.114.0; earlier patches' data was only ever
 kept as JSON (`local_data/game_data/`), without art.
 
-Beta builds (listed in the policy file) are their own build. Their runs start unticked in the build
-filter, so aggregates leave them out until someone ticks them, and `tools/run_db.py` marks them
-`runs.beta` and leaves them out of `solo_standard` unless built with `--include-beta` (a flip needs
-a rebuild). The mod's optional `slay_my_stats_mod.installed_game_version` is stored as
+Beta builds (listed in the policy file) are normal builds: their runs start ticked in the build
+filter and count everywhere (profile, aggregates, benchmark, showcase, `solo_standard`). `tools/run_db.py`
+marks them `runs.beta` as information only; `tools/check_beta_not_filtering.py` fails when code reads the
+beta list to leave runs out. The mod's optional `slay_my_stats_mod.installed_game_version` is stored as
 `installedGameVersion` / `runs.installed_game_version`, apart from the run's own `build`, which it never replaces.
 
 The ingest Lambda holds a run from a build newer than every snapshot in its bundle (`BUILD.<build>` in the

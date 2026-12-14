@@ -87,7 +87,7 @@ function ascColumns() {
 function ascColumnKey(asc) {
   return currentPage !== "overview" && sharedAscGranular ? asc : ASC_BUCKETS.find(b => b.ascs.includes(asc))?.key;
 }
-let sharedActiveBuilds = new Set(defaultBuilds());   // beta builds start unticked (js/game-builds.js)
+let sharedActiveBuilds = new Set(defaultBuilds());   // every build starts ticked, beta ones too (js/game-builds.js)
 // "all" | "solo" | "multi", and the ticked game modes (see modeShowsRun).
 let sharedActivePlayers = "all";
 let sharedActiveModes   = new Set(["standard", "dread"]);
@@ -115,6 +115,7 @@ let sharedTsTo         = TS_NO_UPPER_BOUND;
 // default wiring can possibly call that chain, not just before the
 // buttons that visibly use them render.
 const SHARED_FILTER_STORAGE_KEY = "sts2_filter_prefs";
+const FILTER_STATE_VERSION = 2;   // 2: beta builds start ticked; older saves read back as in savedBuilds() (page-nav.js)
 let sharedFiltersLoaded = false;
 // `modes` are the pick pages' (Cards, Relics, Events): Standard and Dread, the modes their
 // all-players columns count. `runModes` are the run lists' (Runs, Seeds): every mode, so a

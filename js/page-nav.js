@@ -162,7 +162,7 @@ function syncOverviewFilters(page) {
   if (page === "overview" && !pageFilterStash) {
     pageFilterStash = liveSharedFilterState();
     const own = overviewFilterState || SHARED_FILTER_HARDCODED_DEFAULTS;
-    applySharedFilterState({ ...SHARED_FILTER_HARDCODED_DEFAULTS, modes: own.modes, builds: own.builds,
+    applySharedFilterState({ ...SHARED_FILTER_HARDCODED_DEFAULTS, fv: FILTER_STATE_VERSION, modes: own.modes, builds: own.builds,
       allBuilds: own.allBuilds, tsFrom: own.tsFrom, tsTo: own.tsTo }, "overview");
     lastUnlockedChar = pageFilterStash.char;
   } else if (page !== "overview" && pageFilterStash) {
@@ -482,7 +482,7 @@ document.addEventListener("keydown", e => {
 
 DATA.builds.forEach(build => {
   const label = document.createElement("label");
-  const on = !betaBuilds.has(build);
+  const on = true;
   label.className = on ? "checked" : "";
   label.innerHTML = `<input type="checkbox" value="${build}"${on ? " checked" : ""}> ${build}`;
   label.querySelector("input").addEventListener("change", e => {
@@ -657,6 +657,7 @@ function liveSharedFilterState() {
     char:   lastUnlockedChar,
     ascGranular: sharedAscGranular,
     ...(sharedActiveAscs.size !== DATA.ascensions.length && { ascs: [...sharedActiveAscs] }),
+    fv: FILTER_STATE_VERSION,
     builds: [...sharedActiveBuilds],
     allBuilds: sharedActiveBuilds.size === DATA.builds.length,
     players: sharedActivePlayers,
@@ -780,9 +781,16 @@ document.getElementById("shared-filters-reset").addEventListener("click", () => 
 // "All builds" stays all when a new patch appears. A selection from another
 // profile with no matching builds falls back to all; an intentional empty
 // selection stays empty. Legacy saves still carry an explicit builds array.
+// Saves from before FILTER_STATE_VERSION 2 (js/update.js) started with the beta builds unticked: such a save that leaves out
+// only beta builds is the old default, not a choice, so it reads as all builds.
 function savedBuilds(state) {
   if (state.allBuilds || !Array.isArray(state.builds)) return [...DATA.builds];
   const valid = state.builds.filter(b => DATA.builds.includes(b));
+  if (state.fv !== FILTER_STATE_VERSION) {
+    const missing = DATA.builds.filter(b => !valid.includes(b));
+    const flagged = b => DATA.gameBuilds?.builds?.[b]?.beta;   // beta-info-ok: reads an old default back, filters nothing
+    if (valid.length && missing.length && missing.every(flagged)) return [...DATA.builds];
+  }
   return state.builds.length && !valid.length ? [...DATA.builds] : valid;
 }
 

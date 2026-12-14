@@ -23,7 +23,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_popups import start_server   # noqa: E402  (a server on a port it binds itself)
+from preview_server import start_server   # noqa: E402  (a server on a port it binds itself)
 
 
 def write(path, doc):
