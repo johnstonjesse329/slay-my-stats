@@ -639,6 +639,9 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
 - `tools/rebuild_profiles.py` re-parses players' kept uploads after a fix to `run.py`'s parser. Bump
   `run.PARSER_VERSION` with the fix, then `--stale` rebuilds the profiles an older parser built. `--all`
   rebuilds every profile, and brings in held runs the game data now knows (see "Held runs").
+  `--scoped` is what the deploy runs: it rebuilds only the profiles the change can affect (a profile's build stamp,
+  `PARSER_SCOPES` and the known-ID diff in `tools/rebuild_scope.py`), advances the rest without re-parsing, and rebuilds
+  whatever it cannot vouch for. Declare a scope there whenever you bump `PARSER_VERSION`; no entry rebuilds everyone.
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
   is the one way to re-derive them after the reading changes (it also re-reads each run's `records`, and removes
