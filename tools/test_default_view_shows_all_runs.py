@@ -12,7 +12,7 @@ vanilla, standard / dread / daily, on several dates. It then checks, with empty 
   1. every build box is ticked,
   2. the Runs list, read page by page, holds exactly the run ids (ts) in DATA.runsData,
   3. Overview's run count equals the standard and Dread runs in DATA.runsData (the modes it opens on),
-  4. a run tagged unverified (versionStatus) is listed and counted, and its page shows the "Unverified" tag,
+  4. a run tagged unverified (versionStatus) is listed and counted, and its page shows the "Unverified" tag until its version is in the published confirmed list,
   5. a saved filter from before the fix (every build but the beta ones, no version stamp) opens on all builds,
      and an explicit choice saved by the current version stays as chosen.
 
@@ -32,6 +32,7 @@ from playwright.sync_api import sync_playwright
 BASE = os.environ.get("SMS_SITE", "http://127.0.0.1:8000")
 SLUG = os.environ.get("SLUG", "splitswigs")
 BETA = "v0.999.0"
+UNVERIFIED = "v0.998.0"
 DAY = 86400
 
 
@@ -50,6 +51,12 @@ def fixture_runs(runs):
                 r.pop("party", None)
                 r["versionStatus"] = "unverified"  # a run is never hidden for an unconfirmed version
                 out.append(r)
+    # One more, on a build the index does not list and no snapshot covers: stored as unverified.
+    r = copy.deepcopy(runs[0])
+    r.update(ts=base + (n + 1) * DAY * 3, build=UNVERIFIED, mp=False, mode="standard", won=True, versionStatus="unverified")
+    r["mods"] = []
+    r.pop("party", None)
+    out.append(r)
     return out
 
 
@@ -76,6 +83,9 @@ def main():
         newest = sorted(p.name[:7] for p in users.glob("????-??.json.gz"))[-1]
         page.route(re.compile(rf"/users/{SLUG}/{newest}\.json\.gz"), add_runs)
         page.route(re.compile(r"/builds(\.[0-9a-f]+)?\.json"), flag_beta)
+        versions_list = {"confirmed": []}
+        page.route(re.compile(r"/users/_versions\.json\.gz"), lambda route: route.fulfill(
+            status=200, content_type="application/json", body=json.dumps(versions_list)))
 
         def load(clean=True):
             page.goto("about:blank")
@@ -121,15 +131,16 @@ def main():
         assert not missing and not extra, f"Runs list differs from DATA.runsData: hidden {missing[:5]}, not served {extra[:5]}"
 
         # An unverified run is listed (above) and its page carries the "Unverified" tag; a confirmed one does not.
-        bad = page.evaluate("DATA.runsData.find(r => r.versionStatus === 'unverified' && r.mode === 'standard' && !r.mp).ts")
+        bad = page.evaluate("DATA.runsData.find(r => r.build === '%s').ts" % UNVERIFIED)
         good = page.evaluate("DATA.runsData.find(r => r.versionStatus !== 'unverified' && r.mode === 'standard' && !r.mp).ts")
-        for ts, want in ((bad, 1), (good, 0)):
+        for ts, want, confirmed in ((bad, 1, []), (good, 0, []), (bad, 0, [UNVERIFIED])):
+            versions_list["confirmed"] = confirmed   # the published list of confirmed versions
             page.goto("about:blank")
             page.goto(f"{BASE}/u/{SLUG}#detail/{ts}")
             page.wait_for_selector(".detail-run-header-bar", timeout=30000)
             page.wait_for_timeout(800)
             tags = page.eval_on_selector_all(".detail-run-header-bar .run-mode-tag", "els => els.map(e => e.textContent.trim())")
-            assert tags.count("Unverified") == want, f"run {ts}: tags {tags}, wanted {want} Unverified"
+            assert tags.count("Unverified") == want, f"run {ts}: tags {tags}, wanted {want} Unverified (confirmed list {confirmed})"
 
         # A save from before the fix: every build but the beta ones, no version stamp.
         old = page.evaluate("({...currentSharedFilterState(), fv: undefined, allBuilds: false, builds: DATA.builds.filter(b => b !== '%s')})" % BETA)

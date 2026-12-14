@@ -20,6 +20,7 @@ There is no polling: Steam is asked once per new build id (a failed question aga
 hour), from the upload that reported it. A build id already paired with another version is a
 conflict and confirms nothing.
 """
+import functools
 import gzip
 import json
 import re
@@ -27,6 +28,7 @@ import time
 import urllib.request
 
 REGISTRY_KEY = "builds/registry.json"
+PUBLIC_KEY = "users/_versions.json.gz"  # the confirmed versions, readable by the site
 RETRIES = 5
 LOOKUP_RETRY_SECONDS = 3600
 STEAM_APP_INFO = "https://api.steamcmd.net/v1/info/2868840"
@@ -144,6 +146,8 @@ class Registry:
         self.unverified: dict[str, int] = {}   # version -> runs this session published unverified
         self.conflicts: list[dict] = []        # claims refused for a pairing clash, this session
         self.lookups = 0
+        self._branches = None   # Steam's answer, asked at most once per registry (one upload or rebuild)
+        self._asked = False
 
     def _load(self):
         if not self._loaded:
@@ -161,14 +165,7 @@ class Registry:
         """True when the bundle has this build's snapshot or mapping, or has no snapshots to judge by,
         or the build is older than the first snapshot (the game had it then; it draws with the
         earliest data)."""
-        known = self.known
-        if not known:
-            return True
-        builds = [k[len("BUILD."):] for k in known if k.startswith("BUILD.")]
-        if not builds or f"BUILD.{build}" in known:
-            return True
-        key = _key(build)
-        return not key or key < min(_key(b) for b in builds)
+        return not self.known or not has_no_snapshot(build, self.known)
 
     # --- the question -----------------------------------------------------------------------------
 
@@ -206,7 +203,9 @@ class Registry:
         if seen and (seen.get("ok") or now - seen.get("at", 0) < LOOKUP_RETRY_SECONDS):
             return
         self.lookups += 1
-        branches = self.fetch()
+        if not self._asked:
+            self._asked, self._branches = True, self.fetch()
+        branches = self._branches
         self.dirty = True
         match = next((name for name, b in (branches or {}).items() if b == bid), None)
         self.doc["lookups"][bid] = {"ok": bool(match), "at": int(now)}
@@ -229,24 +228,80 @@ class Registry:
 
     def save(self):
         """Merge what this session learned onto the stored registry and write it conditionally,
-        retrying when another writer got in first. A failure here never fails the upload."""
+        retrying when another writer got in first. A failure here never fails the upload, but it is
+        logged as {"registry_save_failed": ...} so the loss is seen."""
         if not self.dirty:
             return
+        why = "retries_exhausted"
         for _ in range(RETRIES):
             try:
                 got = self.store.get(REGISTRY_KEY)
                 stored = _unpack(got[0]) if got else empty()
                 merged = merge(stored, self.doc)
-                if got and merged == stored:
-                    break
-                self.store.put(REGISTRY_KEY, _pack(merged), {}, got[2] if got else None)
+                if not (got and merged == stored):
+                    self.store.put(REGISTRY_KEY, _pack(merged), {}, got[2] if got else None)
                 self.doc = merged
+                self.publish(merged)
+                why = None
                 break
             except self.conflict:
                 continue
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                why = type(exc).__name__
                 break
+        if why:
+            print(json.dumps({"registry_save_failed": why}))
         self.dirty = False
+
+    def publish(self, doc):
+        """Write the public list of confirmed versions (see publish_confirmed)."""
+        publish_confirmed(self.store, doc, self.conflict)
+
+
+def confirmed_versions(doc) -> list[str]:
+    """Versions the registry confirms: any with a Steam-paired build id, or sealed from the files."""
+    return sorted(v for v, e in doc["versions"].items() if e.get("build_ids") or e.get("sealed"))
+
+
+def publish_confirmed(store, doc, conflict=Conflict):
+    """Write users/_versions.json.gz, {"confirmed": [...]}, which the site reads to drop the Unverified
+    tag from runs whose version has been confirmed since they were stored. Grow-only: merged with what
+    is there, conditional put, retried on conflict."""
+    for _ in range(RETRIES):
+        got = store.get(PUBLIC_KEY)
+        have = []
+        if got:
+            try:
+                have = json.loads(gzip.decompress(got[0])).get("confirmed") or []
+            except (OSError, ValueError, AttributeError):
+                have = []
+        merged = sorted(set(v for v in have if isinstance(v, str) and VERSION_RE.match(v)) | set(confirmed_versions(doc)))
+        if got and merged == have:
+            return
+        try:
+            store.put(PUBLIC_KEY, _pack({"confirmed": merged}), {}, got[2] if got else None)
+            return
+        except conflict:
+            continue
+
+
+@functools.lru_cache(maxsize=8)
+def snapshot_info(known) -> tuple:
+    """(set of BUILD.* names, key of the first snapshot or None) for a known-IDs frozenset, computed once
+    per set: callers ask per run, and per offered card in the stats tally."""
+    names = frozenset(k for k in known if k.startswith("BUILD."))
+    keys = [_key(k[len("BUILD."):]) for k in names]
+    return names, (min(keys) if keys else None)
+
+
+def has_no_snapshot(build, known) -> bool:
+    """True when `known` lists game-data snapshots and this build is neither one of them, nor approved,
+    nor older than the first (an older build draws with the earliest data)."""
+    names, first = snapshot_info(known)
+    key = _key(build)
+    if not names or not key or f"BUILD.{build}" in names:
+        return False
+    return key >= first
 
 
 def _key(v) -> tuple:
@@ -274,9 +329,11 @@ def seal(store, builds: dict, now=time.time, conflict=Conflict) -> list[str]:
                                         "source": "files", "first_seen": int(now())}
         merged = merge(stored, add)
         if got and merged == stored:
+            publish_confirmed(store, merged, conflict)
             return warnings
         try:
             store.put(REGISTRY_KEY, _pack(merged), {}, got[2] if got else None)
+            publish_confirmed(store, merged, conflict)
             return warnings
         except conflict:
             continue

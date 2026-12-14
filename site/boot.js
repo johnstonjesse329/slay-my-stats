@@ -285,6 +285,12 @@
   // builds are beta. null when it would not load, and the page then draws every run with the catalog above.
   let buildsPromise = null;
   const fetchBuildsIndex = () => (buildsPromise ||= fetch("/builds.json").then(r => (r.ok ? r.json() : null)).catch(() => null));
+  // The game versions confirmed so far (users/_versions.json.gz, written by the ingest Lambda): a run stored
+  // before its version was confirmed drops its Unverified tag by it. null when it would not load, and a run then keeps
+  // the status it was stored with.
+  let confirmedPromise = null;
+  const fetchConfirmedVersions = () => (confirmedPromise ||= fetch("/users/_versions.json.gz", { cache: "no-cache" })
+    .then(r => (r.ok ? r.json() : null)).then(d => (d && Array.isArray(d.confirmed) ? d.confirmed : null)).catch(() => null));
   let statsPromise = null;
   const fetchStats = () => (statsPromise ||= fetch("/users/_stats.json.gz", { cache: "no-cache" })).then(r => r.clone());
   let showcasePromise = null;
@@ -1330,12 +1336,13 @@
       joinPageTabs();
     });
 
-    let catalogResp, userResp, gameBuilds;
+    let catalogResp, userResp, gameBuilds, confirmedVersions;
     try {
-      [catalogResp, userResp, gameBuilds] = await Promise.all([
+      [catalogResp, userResp, gameBuilds, confirmedVersions] = await Promise.all([
         fetchCatalog(),
         fetch(`/users/${slug}.json.gz`, { cache: "no-cache" }),
         fetchBuildsIndex(),
+        fetchConfirmedVersions(),
       ]);
     } catch (e) {
       showError();
@@ -1392,6 +1399,7 @@
     attachCoopLinks(runs, links, index);
     window.DATA = buildData(catalog, runs);
     window.DATA.gameBuilds = gameBuilds;
+    window.DATA.confirmedVersions = confirmedVersions;
     window.DATA.profile = { slug, name: userDoc.name };
     loadAppScript();
   }

@@ -139,6 +139,50 @@ class Lookup(Base):
         self.assertEqual(set(self.status().values()), {"confirmed"})
 
 
+class Passes(Base):
+    def test_a_history_run_before_the_confirming_run_is_confirmed_too(self):
+        self.ingest(body_of(run_of(1700000001, "v0.115.0"),
+                            run_of(1700000002, "v0.115.0", claim("v0.115.0", 27301894))))
+        self.assertEqual(self.status(), {1700000001: "confirmed", 1700000002: "confirmed"})
+
+    def test_the_published_list_grows_with_the_registry(self):
+        self.ingest(body_of(run_of(1700000001, "v0.115.0", claim("v0.115.0", 27301894))))
+        listed = lambda: json.loads(gzip.decompress(self.store.get(builds.PUBLIC_KEY)[0]))["confirmed"]
+        self.assertEqual(listed(), ["v0.115.0"])
+        self.ingest(body_of(run_of(1700000002, "v0.116.0", claim("v0.116.0", 100, "public"))), now=NOW + 60)
+        self.assertEqual(listed(), ["v0.115.0", "v0.116.0"])
+        builds.seal(self.store, {"v0.114.0": "7"}, conflict=handler.StoreConflict)
+        self.assertEqual(listed(), ["v0.114.0", "v0.115.0", "v0.116.0"])
+
+    def test_one_registry_asks_steam_once_even_for_several_build_ids(self):
+        self.steam.branches = {"public": "1", "public-beta": "2"}
+        self.ingest(body_of(run_of(1700000001, "v0.115.0", claim("v0.115.0", 2)),
+                            run_of(1700000002, "v0.116.0", claim("v0.116.0", 1, "public")),
+                            run_of(1700000003, "v0.117.0", claim("v0.117.0", 3))))
+        self.assertEqual(self.steam.calls, 1)
+        self.assertEqual(self.status(), {1700000001: "confirmed", 1700000002: "confirmed", 1700000003: "unverified"})
+
+    def test_a_registry_that_cannot_save_says_so(self):
+        class Broken(MemStore):
+            def put(self, *a):
+                raise OSError("down")
+        reg = builds.Registry(Broken(), frozenset({"BUILD.v0.114.0"}), fetch=lambda: {"public": "5"}, conflict=handler.StoreConflict)
+        reg.confirmed("v0.115.0", claim("v0.115.0", 5, "public"))
+        with patch("builtins.print") as out:
+            reg.save()
+        self.assertIn({"registry_save_failed": "OSError"}, [json.loads(c.args[0]) for c in out.call_args_list])
+
+    def test_the_snapshot_set_is_worked_out_once_per_known_set(self):
+        known = frozenset({"CARD.A", "BUILD.v0.113.0", "BUILD.v0.114.0"})
+        builds.snapshot_info.cache_clear()
+        handler._known = known
+        for b in ("v0.112.0", "v0.113.0", "v0.115.0") * 50:
+            handler.counts_since(b, "v0.100.0")
+            builds.has_no_snapshot(b, known)
+        info = builds.snapshot_info.cache_info()
+        self.assertEqual((info.misses, info.currsize), (1, 1))
+
+
 class Pairing(Base):
     def test_a_fake_version_on_a_paired_build_id_is_a_conflict_and_stays_unverified(self):
         self.ingest(body_of(run_of(1700000001, "v0.115.0", claim("v0.115.0", 27301894))))

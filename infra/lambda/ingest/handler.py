@@ -688,12 +688,9 @@ def unknown_ids(data: dict, known: frozenset | None = None) -> set[str]:
 
 def _no_snapshot(build, known: frozenset) -> bool:
     """True when the bundle has game-data snapshots and this build is neither one of them, nor
-    approved, nor older than the first (an older build draws with the earliest data)."""
-    builds = [k[len("BUILD."):] for k in known if k.startswith("BUILD.")]
-    key = _version_key(build)
-    if not builds or not key or f"BUILD.{build}" in known:
-        return False
-    return key >= min(_version_key(b) for b in builds)
+    approved, nor older than the first (an older build draws with the earliest data). The snapshot
+    set is worked out once per `known` (builds.snapshot_info)."""
+    return game_builds.has_no_snapshot(build, known)
 
 
 def _gameplay_mod(data: dict) -> bool:
@@ -730,6 +727,18 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
     run's existing record. A run is never held for its game version: a `versions` registry
     (game_builds.Registry), when given, tags each run confirmed or unverified."""
     good, rejected, run_shaped, skipped_early = 0, 0, 0, 0
+    if versions is not None:
+        # Pass one: every run's Steam build claim, before any run is tagged, so a history run that
+        # comes earlier in the file than the run that confirms its version is judged with it.
+        for line in iter_upload_lines(body):
+            if b"steam_build" not in line:
+                continue
+            try:
+                d = json.loads(line, parse_constant=lambda c: None)
+                if isinstance(d, dict):
+                    versions.confirmed(d.get("build_id"), d.get("steam_build"))
+            except (ValueError, TypeError, RecursionError):
+                continue
     for line_number, line in enumerate(iter_upload_lines(body), start=1):
         if line_number > MAX_RUNS_PER_UPLOAD:
             raise IngestError(413, "too_many_runs", f"At most {MAX_RUNS_PER_UPLOAD} runs per upload.")

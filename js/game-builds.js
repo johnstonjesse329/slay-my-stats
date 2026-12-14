@@ -94,10 +94,20 @@ function reapplyRunGameData() {
   if (catalog) { setGameData(catalog); gameDataShown = want; }
 }
 
-// "Unverified" beside a run whose game version could not be confirmed (versionStatus, set at ingest). The run
-// counts everywhere like any other.
+// Whether a run's game version is still unconfirmed, decided when the page reads it: confirmed when the build has
+// a snapshot or mapping (or is older than the first snapshot), or is in the published list of confirmed versions
+// (DATA.confirmedVersions); else the status stored with the run at ingest. A label only: the run counts regardless.
+function runIsUnverified(run) {
+  if (!run) return false;
+  const idx = DATA.gameBuilds;
+  if (idx && idx.latest && buildHasGameData(run.build)) return false;
+  if (Array.isArray(DATA.confirmedVersions) && DATA.confirmedVersions.includes(run.build)) return false;
+  return run.versionStatus === "unverified";  // beta-info-ok: label only, nothing is filtered by it
+}
+
+// "Unverified" beside a run whose game version could not be confirmed. The run counts everywhere like any other.
 function unverifiedTagHtml(run, focusable = false) {
-  if (!run || run.versionStatus !== "unverified") return "";  // beta-info-ok: label only, nothing is filtered by it
+  if (!runIsUnverified(run)) return "";
   return `<span class="run-mode-tag"${focusable ? ` tabindex="0"` : ""}>Unverified</span>`;
 }
 
