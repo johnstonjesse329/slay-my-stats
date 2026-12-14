@@ -1497,13 +1497,12 @@ EVENTS_VERSION = 1
 OFFERS_VERSION = 2
 PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
 # picks[char]["cardsSince"][id]: the same slots as picks[char]["cards"][id], counting only the runs of a build at
-# or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds left out, for
+# or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds included, for
 # the Cards page's "Only runs since each card's last change". Only cards with a recorded change have one; the rest
 # read "cards". It sits among the kinds, so ascension cohorts, acts and merges carry it. A recount is due when
 # SINCE_VERSION or card_versions.json changes (tools/deploy.py).
-SINCE_VERSION = 1
+SINCE_VERSION = 2   # 2: beta builds count
 CARD_VERSIONS_FILE = Path(__file__).with_name("card_versions.json")
-BUILDS_POLICY_FILE = Path(__file__).with_name("game_builds_policy.json")
 _BUILD_RX = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 _since_rules: list = []
 
@@ -1514,12 +1513,12 @@ def _build_key(build):
     return int(m[1]) * 1_000_000 + int(m[2]) * 1000 + int(m[3]) if m else None
 
 
-def counts_since(build, since, beta=()) -> bool:
-    """Whether a run of `build` counts toward a card last changed in `since`: it has a version, is not a beta
-    build and is not older than the change. The Cards page's own-runs rule (js/cards-page.js runCountsSince)
+def counts_since(build, since) -> bool:
+    """Whether a run of `build` counts toward a card last changed in `since`: it has a version and is not
+    older than the change (a beta build counts like any other). The Cards page's own-runs rule (js/cards-page.js runCountsSince)
     is the same; a test pins them together."""
     key, floor = _build_key(build), _build_key(since)
-    return key is not None and build not in beta and floor is not None and key >= floor
+    return key is not None and floor is not None and key >= floor
 
 
 def _repo_copy(name_parts) -> Path | None:
@@ -1530,24 +1529,22 @@ def _repo_copy(name_parts) -> Path | None:
 
 
 def since_rules():
-    """(card id -> build of its last change, beta builds), read once. Bundled next to this module; only when a
+    """(card id -> build of its last change), read once. Bundled next to this module; only when a
     bundled file is missing, and not in Lambda, the repo's own copy (tools, tests). In Lambda a missing or
     unreadable file raises, naming it, rather than quietly giving nothing a since tally."""
     if not _since_rules:
         in_lambda = bool(os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
-        out = []
-        for here, repo_parts in ((CARD_VERSIONS_FILE, ("card_versions.json",)),
-                                 (BUILDS_POLICY_FILE, ("tools", "game_builds_policy.json"))):
-            path = here
-            if not path.exists() and not in_lambda:
-                path = _repo_copy(repo_parts) or here
-            try:
-                out.append(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError) as e:
-                if in_lambda:
-                    raise RuntimeError(f"{here.name} is missing or unreadable in the Lambda bundle ({path}): {e}") from e
-                out.append({})
-        _since_rules.append((out[0], frozenset(out[1].get("beta") or [])))
+        here = CARD_VERSIONS_FILE
+        path = here
+        if not path.exists() and not in_lambda:
+            path = _repo_copy(("card_versions.json",)) or here
+        try:
+            out = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            if in_lambda:
+                raise RuntimeError(f"{here.name} is missing or unreadable in the Lambda bundle ({path}): {e}") from e
+            out = {}
+        _since_rules.append(out)
     return _since_rules[0]
 
 
@@ -1577,10 +1574,10 @@ def _tally_picks(picks: dict, r: dict, won: bool) -> None:
         if kind == "relics":   # a record parsed before v19 lists Touch of Orobas' upgrade as an offered relic
             offered = run.ancient_handed_over(offered, r.get("char"))
         partial = _partial_ancient_offers(offered) if kind == "relics" else ()
-        versions, beta = since_rules() if kind == "cards" else ({}, ())
+        versions = since_rules() if kind == "cards" else {}
         for item_id, locs in offered.items():
             since = by_kind.setdefault("cardsSince", {}) if (
-                item_id in versions and counts_since(r.get("build"), versions[item_id], beta)) else None
+                item_id in versions and counts_since(r.get("build"), versions[item_id])) else None
             for loc in locs:
                 if loc.get("type") == "ancient" and (loc.get("floor"), loc.get("enc")) in partial:
                     continue

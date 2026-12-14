@@ -73,8 +73,9 @@ commit than its snapshot is flagged as a collision for the owner.
 
 ### 4. Beta builds
 
-- [ ] Beta-build runs stay out of the benchmark, showcase, OP runs and pick screens
-      (`BENCHMARK_INCLUDE_BETA=1` to include them).
+- [ ] A beta build is a normal build: its runs count everywhere (profile, filters, benchmark,
+      showcase, OP runs, pick screens, run_db). The beta list in `tools/game_builds_policy.json` is a
+      label only and never leaves runs out; `tools/check_beta_not_filtering.py` guards this.
 - [ ] **Do not copy beta data into the repo folder's top-level ignored files** (`card_data.json`,
       `card_final/`, thumbnails). Deploys borrow those from the repo folder, so every session's next
       deploy would ship beta data to everyone. Only the additive, per-build folders (`game_art/`,

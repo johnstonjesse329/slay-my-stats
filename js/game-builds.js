@@ -13,8 +13,9 @@
   "approximate" (a build with no snapshot and no mapping). A data-only build is exact, no tag. Nothing that feeds statistics or advice
   may read an approximate catalog: it is for drawing the run.
 
-  Beta builds are their own builds. Their runs start unticked in the build filter, so they stay out
-  of the aggregates until someone ticks them.
+  A beta build is a normal build: its runs start ticked in the build filter and count everywhere. The
+  beta flag in builds.json is information only (a label); no filter or count may read it to leave runs out
+  (tools/check_beta_not_filtering.py enforces this).
 */
 
 const GAME_DATA_FIELDS = ["cardData", "relicData", "potionData", "enchantmentData", "cardVariants", "cardImages",
@@ -24,9 +25,8 @@ const gameDataLoads = new Map();   // catalog file -> Promise of the catalog (nu
 const gameDataLoaded = new Map();  // catalog file -> the catalog, once it has loaded
 let gameDataShown = null;          // {build, file, approximate} while a run's catalog is in DATA
 
-// The build filter's starting selection: every build but the beta ones.
-const betaBuilds = new Set(Object.entries(DATA.gameBuilds?.builds || {}).filter(([, b]) => b.beta).map(([k]) => k));
-const defaultBuilds = () => DATA.builds.filter(b => !betaBuilds.has(b));
+// The build filter's starting selection: every build, beta or not.
+const defaultBuilds = () => [...DATA.builds];
 
 // {build, file, approximate} for a run's build, or null when no per-build data is published.
 // The same rule as resolve() in tools/game_builds.py.

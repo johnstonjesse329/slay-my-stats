@@ -76,8 +76,8 @@ FLOOR CONVENTION (follows the reference extract that was checked against the sit
 Tables (all keyed by run_id; idx is list order, 0-based):
   runs             one row per run (profile, ts, character, ascension, tier, won, mode,
                    multiplayer, modded / has_modifiers / has_party, solo_standard, beta (the build is a
-                   beta patch, tools/game_builds_policy.json: such runs are NOT solo_standard unless built
-                   with --include-beta, so a study never mixes them in by accident), installed_game_version
+                   beta patch, tools/game_builds_policy.json: information only, a beta build's runs are
+                   solo_standard like any other), installed_game_version
                    (what the mod said was installed at upload, else the run's own build; never replaces build),
                    deck_aligned, seed, build, floors, last_act, final_deck_size, killed_by,
                    tel_run_key, ...). solo_standard = mode standard, not multiplayer, no
@@ -337,19 +337,16 @@ TOOL_VERSION = 3  # 3: card version hash is of the normalised payload; 2: per-ru
 
 # Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"
-# Beta builds (tools/game_builds_policy.json) are kept out of solo_standard unless this is set; the
-# env var (set by --include-beta) is what the parser's worker processes read.
-INCLUDE_BETA = os.environ.get("SMST_RUN_DB_INCLUDE_BETA") == "1"
 
 
-def is_beta(build) -> bool:
-    return build in _beta_builds()
+def is_beta(build) -> bool:  # beta-info-ok: the runs.beta column
+    return build in _beta_builds()  # beta-info-ok: the runs.beta column
 
 
 @functools.lru_cache(maxsize=1)
-def _beta_builds() -> frozenset:
+def _beta_builds() -> frozenset:  # beta-info-ok: the runs.beta column
     p = Path(__file__).with_name("game_builds_policy.json")
-    return frozenset(json.loads(p.read_text(encoding="utf-8")).get("beta") or []) if p.exists() else frozenset()
+    return frozenset(json.loads(p.read_text(encoding="utf-8")).get("beta") or []) if p.exists() else frozenset()  # beta-info-ok: the runs.beta column
 # Local screenshot copy of the owner's profile "splitswigs": loading it counts every run twice.
 # (from branch run-db-shop-prices: 4148324)
 EXCLUDE_PROFILES = {"rightneow"}
@@ -682,11 +679,9 @@ def parse_run(profile, r):
     # Other mods do not rule a run out: ingestion already parks runs whose mods change characters, cards,
     # relics or potions, so every run that reaches this data is in scope.
     solo_std = r.get("mode") == "standard" and not mp and not modifiers and not party
-    # A beta build's runs are their own game (tools/game_builds_policy.json): out of every study that
-    # filters on solo_standard, unless the build was asked for with --include-beta.
-    beta = is_beta(r.get("build"))
-    if beta and not INCLUDE_BETA:
-        solo_std = False
+    # The beta flag (tools/game_builds_policy.json) is information only: a beta build's runs stay in
+    # solo_standard and every study (tools/check_beta_not_filtering.py).
+    beta = is_beta(r.get("build"))  # beta-info-ok: fills the runs.beta column only
     end = r.get("end") if isinstance(r.get("end"), dict) else None
     killed = None
     if end is not None:
@@ -880,15 +875,15 @@ def refresh_data_build(con, rs):
     con.execute("""CREATE TABLE IF NOT EXISTS data_build (build VARCHAR, outcome VARCHAR, resolved_build VARCHAR,
         mapping VARCHAR, beta BOOLEAN, is_latest BOOLEAN)""")
     con.execute("DELETE FROM data_build")
-    steady = [b for b in rs.builds if not gdr.gb.is_beta(b, rs.policy)]
+    steady = [b for b in rs.builds if not gdr.gb.is_beta(b, rs.policy)]  # beta-info-ok: which snapshot is the latest, not which runs count
     latest = max(steady or rs.builds, key=lambda b: gdr.gb.build_key(b) or 0, default=None)
     rows = []
     for (b,) in con.execute("SELECT DISTINCT build FROM runs").fetchall():
         outcome, resolved, mapping = rs.build_data(b)
-        rows.append((b, outcome, resolved, mapping, gdr.gb.is_beta(b, rs.policy), False))
+        rows.append((b, outcome, resolved, mapping, gdr.gb.is_beta(b, rs.policy), False))  # beta-info-ok: builds.beta column
     for b in rs.builds:  # the snapshot builds themselves, so card_defs always has a row to join to
         if not any(r[0] == b for r in rows):
-            rows.append((b, "exact", b, None, gdr.gb.is_beta(b, rs.policy), False))
+            rows.append((b, "exact", b, None, gdr.gb.is_beta(b, rs.policy), False))  # beta-info-ok: builds.beta column
     rows = [(*r[:5], r[0] == latest) for r in rows]
     if rows:
         con.executemany("INSERT INTO data_build VALUES (?, ?, ?, ?, ?, ?)", rows)
@@ -1392,7 +1387,7 @@ def load_file(path):
 
 def derivation_key():
     """Changes whenever this tool's output for the same input file could change (schema or TOOL_VERSION)."""
-    return hashlib.sha256(json.dumps([TOOL_VERSION, SCHEMA, sorted(_beta_builds()), INCLUDE_BETA],
+    return hashlib.sha256(json.dumps([TOOL_VERSION, SCHEMA, sorted(_beta_builds())],  # beta-info-ok: the column's value is part of the cache key
                                      sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -2360,12 +2355,9 @@ def main(argv=None):
     ap.add_argument("--potions", default=str(DEFAULT_POTIONS), help="potion_data.json (not read for prices any more: rarity comes from the build snapshots)")
     ap.add_argument("--full", action="store_true", help="drop the database and rebuild every file")
     ap.add_argument("--include-beta", action="store_true",
-                    help="count beta builds' runs as solo_standard (default: they are not; see runs.beta)")
+                    help="no effect: beta builds' runs always count (kept so old command lines still work; see the beta column)")
     ap.add_argument("--db", default=str(DEFAULT_DB), help="output DuckDB (updated in place)")
     args = ap.parse_args(argv)
-    if args.include_beta:
-        os.environ["SMST_RUN_DB_INCLUDE_BETA"] = "1"
-        globals()["INCLUDE_BETA"] = True
     if args.save_telemetry:
         save_telemetry(args.db, args.save_telemetry)
         return

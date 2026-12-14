@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest")]
 import handler  # noqa: E402
 
-RULES = ({"CARD.CHANGED": "v0.113.0"}, frozenset({"v0.115.0"}))
+RULES = {"CARD.CHANGED": "v0.113.0"}
 
 
 def run(build, won=True, picked=True, card="CARD.CHANGED", mode_mp=False):
@@ -29,13 +29,13 @@ class SinceTally(unittest.TestCase):
         with patch.object(handler, "_since_rules", [RULES]):
             return handler.tally(list(runs), "slug")
 
-    def test_counts_only_builds_at_or_after_the_change_and_not_beta(self):
+    def test_counts_builds_at_or_after_the_change_beta_included(self):
         s = self.tally(run("v0.112.0"), run("v0.113.0"), run("v0.114.0", won=False, picked=False),
                        run("v0.115.0"), run("UNKNOWN"), run(None))
         p = s["solo"]["picks"]["IRONCLAD"]
-        # all history: every run; since: v0.113.0 and v0.114.0 only
+        # all history: every run; since: v0.113.0, v0.114.0 and the beta v0.115.0 (it counts like any build)
         self.assertEqual(p["cards"]["CARD.CHANGED"], [5, 5, 0, 0, 6, 0, 0])
-        self.assertEqual(p["cardsSince"]["CARD.CHANGED"], [1, 1, 0, 0, 2, 0, 0])
+        self.assertEqual(p["cardsSince"]["CARD.CHANGED"], [2, 2, 0, 0, 3, 0, 0])
 
     def test_card_without_a_recorded_change_has_no_since_tally(self):
         s = self.tally(run("v0.113.0"))
@@ -64,10 +64,9 @@ class SinceTally(unittest.TestCase):
             self.assertLessEqual(n, p["cards"]["CARD.CHANGED"][i])
 
     def test_rule(self):
-        beta = frozenset({"v0.115.0"})
-        for build, want in (("v0.112.9", False), ("v0.113.0", True), ("v0.113.1", True), ("v0.115.0", False),
+        for build, want in (("v0.112.9", False), ("v0.113.0", True), ("v0.113.1", True), ("v0.115.0", True),
                             ("UNKNOWN", False), (None, False), ("v0.200.0", True)):
-            self.assertEqual(handler.counts_since(build, "v0.113.0", beta), want, build)
+            self.assertEqual(handler.counts_since(build, "v0.113.0"), want, build)
 
 
 class LambdaLayout(unittest.TestCase):
@@ -93,32 +92,30 @@ class LambdaLayout(unittest.TestCase):
         spec.loader.exec_module(mod)
         return mod
 
-    def bundle(self, cards=True, policy=True):
+    def bundle(self, cards=True):
         if cards:
             (self.task / "card_versions.json").write_text(json.dumps(self.CARDS), encoding="utf-8")
-        if policy:
-            (self.task / "game_builds_policy.json").write_text(json.dumps(self.POLICY), encoding="utf-8")
 
     def lam(self):
         return patch.dict(os.environ, {"AWS_LAMBDA_FUNCTION_NAME": "ProcessFunction"})
 
-    def test_both_files_bundled_in_lambda(self):
+    def test_the_file_bundled_in_lambda(self):
         self.bundle()
         with self.lam():
             mod = self.load()
-            self.assertEqual(mod.since_rules(), (self.CARDS, frozenset({"v0.115.0"})))
+            self.assertEqual(mod.since_rules(), self.CARDS)
 
-    def test_both_files_bundled_outside_lambda_never_walks_up(self):
+    def test_the_file_bundled_outside_lambda_never_walks_up(self):
         self.bundle()
         with patch.dict(os.environ):
             os.environ.pop("AWS_LAMBDA_FUNCTION_NAME", None)
-            self.assertEqual(self.load().since_rules()[0], self.CARDS)
+            self.assertEqual(self.load().since_rules(), self.CARDS)
 
     def test_a_missing_file_in_lambda_names_it(self):
-        for cards, policy, name in ((False, True, "card_versions.json"), (True, False, "game_builds_policy.json")):
+        for cards, name in ((False, "card_versions.json"),):
             for f in self.task.glob("*.json"):
                 f.unlink()
-            self.bundle(cards, policy)
+            self.bundle(cards)
             with self.lam():
                 mod = self.load()
                 with self.assertRaisesRegex(RuntimeError, name):
@@ -136,15 +133,13 @@ class LambdaLayout(unittest.TestCase):
         with patch.dict(os.environ):
             os.environ.pop("AWS_LAMBDA_FUNCTION_NAME", None)
             with patch.object(handler, "_since_rules", []):  # the repo's handler.py has no bundled copies beside it
-                versions, beta = handler.since_rules()
+                versions = handler.since_rules()
         self.assertEqual(versions, json.loads((REPO / "card_versions.json").read_text(encoding="utf-8")))
-        self.assertEqual(beta, frozenset(json.loads(
-            (REPO / "tools" / "game_builds_policy.json").read_text(encoding="utf-8")).get("beta") or []))
 
     def test_a_shallow_module_without_files_locally_gives_nothing_not_an_error(self):
         with patch.dict(os.environ):
             os.environ.pop("AWS_LAMBDA_FUNCTION_NAME", None)
-            self.assertEqual(self.load().since_rules(), ({}, frozenset()))
+            self.assertEqual(self.load().since_rules(), {})
 
     def test_tally_picks_in_lambda_layout_makes_cards_since(self):
         self.bundle()
