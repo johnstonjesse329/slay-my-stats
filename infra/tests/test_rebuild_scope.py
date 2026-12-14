@@ -133,6 +133,11 @@ class ScopeTableTests(unittest.TestCase):
         self.assertIn(21, rebuild_scope.PARSER_SCOPES)
         self.assertIsNone(rebuild_scope.scopes_between(19, 21))  # 20 is undeclared: everyone
 
+    def test_the_live_table_has_no_entry_for_the_current_step(self):
+        # Step 22 rebuilds everyone (it touches handler.rebuild_profile); an accidental scope for it must fail here.
+        self.assertEqual(run.PARSER_VERSION, 22)
+        self.assertNotIn(22, rebuild_scope.PARSER_SCOPES)
+
     def test_additive_catalog_rules(self):
         add = rebuild_scope.catalog_added
         self.assertEqual(add({"A"}, {"A", "B"}), {"B"})
@@ -147,6 +152,11 @@ class ScopeTableTests(unittest.TestCase):
 class ParserScopeTests(ScopedBase):
     def setUp(self):
         super().setUp()
+        # The mechanism is tested at a fixed step (21), whatever the live PARSER_VERSION/PARSER_SCOPES are.
+        for p in (patch.object(run, "PARSER_VERSION", 21),
+                  patch.dict(rebuild_scope.PARSER_SCOPES, SCOPES, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
         self.ingest_as(A, "Aa", body_of(minimal_run(1700000001)))  # manual upload
         self.ingest_as(B, "Bb", body_of(minimal_run(1700000002)), mod=True)  # mod upload without the key
         self.ingest_as(C, "Cc", body_of(minimal_run(1700000003, installed_game_version="v0.9")), mod=True)

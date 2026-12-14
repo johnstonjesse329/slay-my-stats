@@ -2625,8 +2625,12 @@ class RealHistoryTests(unittest.TestCase):
         expected = sorted((r for r in parsed if r["floor"] >= 3), key=lambda r: r["ts"])
         # Ingest adds multiplayerIdsShared to co-op runs (the mod's upload setting) and the game's win badges, read from
         # the upload at ingest; the local parse reads neither.
-        added = {"multiplayerIdsShared", "badges"}
-        stored = [{k: v for k, v in r.items() if k not in added} for r in store.runs(steam_id)]
+        # It also adds versionStatus (checked separately below).
+        added = {"multiplayerIdsShared", "badges", "versionStatus"}
+        stored_runs = store.runs(steam_id)
+        for r in stored_runs:
+            self.assertIn(r.get("versionStatus"), {"confirmed", "unverified"})
+        stored = [{k: v for k, v in r.items() if k not in added} for r in stored_runs]
         self.assertEqual(stored, json.loads(json.dumps(expected)))
 
     def test_help_invariants_hold_on_every_local_run_with_help(self):
