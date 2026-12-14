@@ -14,7 +14,7 @@ NODE = shutil.which("node")
 
 HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
-const ctx = { console, MAP_TYPE_NAMES: {}, DATA: {}, document: {},
+const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight" }, DATA: {}, document: {},
   escapeHtml: s => String(s), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id.replace(/^RELIC\./, ""),
   titleCaseId: id => String(id), cardPopAttrs: () => "", keepBarsHtml: () => "<bars>", isPhone: () => false };
 vm.createContext(ctx);
@@ -42,15 +42,23 @@ class RunHelpRender(unittest.TestCase):
         for src, text in (("bot", "Bot"), ("ours", "Slay My Stats")):
             html = render({}, 2, [dict(self.CARD, call={"src": src, "pick": 0})])["floor"]
             self.assertEqual(html.count('class="run-help-src"'), 2, src)  # closed line and open line, same markup
-            self.assertIn(f'</span><span class="run-help-src">{text}</span>', html)  # after the option's own pill
-            self.assertNotRegex(html, r'run-help-opt[^>]*>[^<]*<span class="run-help-src"')  # never inside it
+            self.assertRegex(html, rf'run-help-opt[^>]*>[^<]*<span class="run-help-src">{text}</span></span>')  # inside the pick's pill
+            self.assertNotIn('</span><span class="run-help-src">', html)  # never a pill of its own
             self.assertNotIn("run-help-src-", html)  # one style for both
 
     def test_skip_pick_gets_its_own_tag_pill(self):
         entry = dict(self.CARD, skip=True, taken=["CARD.A"], call={"src": "ours", "pick": -1}, followedCall=False)
         html = render({}, 2, [entry])["floor"]
-        self.assertIn('>Skip</span><span class="run-help-src">Slay My Stats</span>', html)
+        self.assertIn('>Skip<span class="run-help-src">Slay My Stats</span></span>', html)
         self.assertIn("Went another way", html)
+
+    def test_a_map_option_with_no_known_node_type_is_not_listed_as_node(self):
+        entry = {"kind": "map_pick", "floor": 3, "act": 0, "asked": False, "options": [[1, 1], [1, 2]], "taken": "1_2",
+                 "call": {"src": "bot", "pick": 1}, "followedCall": True}
+        run = {"maps": [{"act": 0, "nodes": [[1, 2, "Monster", []]]}]}
+        html = render(run, 3, [entry])["floor"]
+        self.assertNotIn("Node", html)
+        self.assertIn('class="run-help-src">Bot</span></span>', html)
 
     def test_a_screen_is_one_line_with_the_verdict_before_its_options(self):
         body = render({}, 2, [self.CARD])["floor"].split('class="run-help-floor-body"')[1]

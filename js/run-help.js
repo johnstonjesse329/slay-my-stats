@@ -75,6 +75,7 @@ const HELP_STYLE = `
 .run-help-entry-top { display: flex; align-items: baseline; gap: 0.5rem; }
 .run-help-offer { display: contents; }
 .run-help-opt-shown { box-shadow: 0 0 0 1px var(--gold); }
+.run-help-opt .run-help-src { margin-left: 0.1rem; }
 /* An open floor says only its number: its screens are listed below. */
 .run-help-floor[open] > summary .run-help-head { display: none; }
 .run-help-unasked, .run-help-floor-unasked .run-help-floor-n { color: var(--text-dim); }
@@ -162,7 +163,7 @@ const HELP_MAP_MARKS = [["elites", "green"], ["safe", "green"], ["shop", "yellow
 function helpPill(label, mark, taken, card, bars = "", tag = "", shown = false) {
   const cls = `run-help-opt-${mark}${taken ? " run-help-opt-taken" : ""}${shown ? " run-help-opt-shown" : ""}`;
   const pop = card ? ` tabindex="0" ${cardPopAttrs(card.id, card.upgrade)}` : "";
-  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}${bars}</span>${tag}`;  // the tag is its own pill, after the option
+  return `<span class="run-help-opt ${cls}"${pop}>${escapeHtml(label)}${bars}${tag}</span>`;  // the tag is a small badge inside the shown pick's pill
 }
 
 const helpVerdict = followed => followed == null ? ""
@@ -207,6 +208,7 @@ function helpEntryParts(run, entry) {
   const call = !src && (entry.kind === "card" || entry.kind === "grid") ? entry.call : null;
   const callKey = src ? (entry.call.pick < 0 ? "SKIP" : options[entry.call.pick]?.key)
     : call ? (call.pick < 0 ? "SKIP" : entry.options[call.pick]?.id) : null;
+  if (src && isMap) options = options.filter(o => !o.label.startsWith("Node"));  // a node whose type the map does not give says nothing
   const barsFor = o => {
     if (src) return "";
     if (!call) return "";
