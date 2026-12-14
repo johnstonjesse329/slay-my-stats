@@ -16,9 +16,10 @@ class BetaGuard(unittest.TestCase):
         cases = {
             "a.py": ['runs = [r for r in runs if r["build"] not in policy["beta"]]',
                      'beta = set(p.get("beta") or [])', "if is_beta(build): continue",
-                     "if excluded_beta(entry): continue", "if not INCLUDE_BETA: drop()"],
+                     "if excluded_beta(entry): continue", "if not INCLUDE_BETA: drop()",
+                     'runs = [r for r in runs if r.get("versionStatus") == "confirmed"]'],
             "a.js": ["const on = !betaBuilds.has(build);", "DATA.builds.filter(b => !DATA.gameBuilds.builds[b].beta)",
-                     "const x = info?.beta;"],
+                     "const x = info?.beta;", 'runs.filter(r => r.versionStatus !== "unverified")'],
         }
         with tempfile.TemporaryDirectory() as t:
             for name, lines in cases.items():

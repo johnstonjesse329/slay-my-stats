@@ -65,12 +65,45 @@ class SinceRuleParity(unittest.TestCase):
         src = (Path(__file__).resolve().parent.parent / "js" / "cards-page.js").read_text(encoding="utf-8")
         start = src.index("const buildNums")
         end = src.index("// \"v0.113.0")
-        script = ("%s\nconst cases = %s;\n"
+        gb_src = (Path(__file__).resolve().parent.parent / "js" / "game-builds.js").read_text(encoding="utf-8")
+        has = gb_src[gb_src.index("function buildHasGameData"):gb_src.index("function loadGameData")]
+        script = ("const DATA = {};\n%s\n%s\nconst cases = %s;\n"
                   "console.log(JSON.stringify(cases.map(([b, s]) => runCountsSince(b, s))));"
-                  % (src[start:end], json.dumps(self.CASES)))
+                  % (src[start:end], has, json.dumps(self.CASES)))
         out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
         want = [True if s is None else handler.counts_since(b, s) for b, s in self.CASES]
         self.assertEqual(json.loads(out), want)
+
+
+    def test_js_and_lambda_skip_builds_without_game_data(self):
+        """A build with no snapshot or mapping, newer than the first snapshot, is not placed against a
+        card's change history: the same in both."""
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "infra" / "lambda" / "ingest"))
+        import handler
+        root = Path(__file__).resolve().parent.parent
+        src = (root / "js" / "cards-page.js").read_text(encoding="utf-8")
+        gb_src = (root / "js" / "game-builds.js").read_text(encoding="utf-8")
+        has = gb_src[gb_src.index("function buildHasGameData"):gb_src.index("function loadGameData")]
+        index = {"latest": "v0.114.0", "first": "v0.113.0", "builds": {"v0.113.0": {}, "v0.114.0": {}},
+                 "mappings": {"v0.113.1": "v0.113.0"}}
+        known = frozenset({"BUILD.v0.113.0", "BUILD.v0.114.0", "BUILD.v0.113.1"})
+        builds = ["v0.112.0", "v0.113.0", "v0.113.1", "v0.114.0", "v0.115.0", "UNKNOWN"]
+        script = ("const DATA = {gameBuilds: %s};\n%s\n%s\nconsole.log(JSON.stringify(%s.map(b => runCountsSince(b, 'v0.100.0'))));"
+                  % (json.dumps(index), src[src.index("const buildNums"):src.index("// \"v0.113.0")], has,
+                     json.dumps(builds)))
+        out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+        handler._known = known
+        try:
+            want = [handler.counts_since(b, "v0.100.0") for b in builds]
+        finally:
+            handler._known = None
+        self.assertEqual(out, want)
+        self.assertEqual(want, [True, True, True, True, False, False])
 
 
 class Blobs(unittest.TestCase):

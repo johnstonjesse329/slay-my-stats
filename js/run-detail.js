@@ -768,7 +768,7 @@ function runHeaderBarHtml(run, owner, party = false) {
       ${run.mode === "dread" ? "" : `<span style="color:var(--text-dim)">A${run.asc}</span>`}
       <span style="color:var(--text-dim)">${run.floor != null ? `Floor ${run.floor}` : "—"}</span>
       <span style="color:var(--text-dim)">${fmtHrsMin(run.mins)}</span>
-      ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}${approxDataTagHtml(run, true)}
+      ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}${approxDataTagHtml(run, true)}${unverifiedTagHtml(run, true)}
       <span class="rh-meta">
         <span class="rh-date">${fmtDate(owner.ts)}</span>
         ${owner.seed ? `<span class="rh-seed"><span class="rh-seed-label">Seed</span>${owner.seed}</span>` : ""}

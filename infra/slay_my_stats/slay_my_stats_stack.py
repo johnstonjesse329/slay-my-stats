@@ -535,6 +535,7 @@ class SlayMyStatsStack(Stack):
         # coop/<seed>.json.gz lists co-op copies by party Steam IDs (behind each
         # profile's public users/<slug>/_coop.json.gz links),
         # limits/ holds the upload rate limits, analytics/ a note per upload,
+        # builds/registry.json the confirmed game versions (ingest/builds.py, grow-only),
         # and raw/<steamid>/ keeps every upload as sent, so profiles can be
         # rebuilt after a parser fix.
         # RETAIN: players' uploads live only here, so tearing the stack down

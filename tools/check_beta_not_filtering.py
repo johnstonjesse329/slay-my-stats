@@ -24,7 +24,10 @@ SKIP_FILES = {"tools/game_builds.py", "tools/refresh_game_data.py", "tools/build
               "tools/deploy.py", "tools/build_known_ids.py"}
 # How the list is read: the policy key, the helper functions, the JS set, a JS field.
 READS = re.compile(r"""\[\s*["']beta["']\s*\]|\.get\(\s*["']beta["']|\bis_beta\s*\(|\bbeta_builds\b|\b_beta_builds\b"""
-                   r"""|\bexcluded_beta\b|\bINCLUDE_BETA\b|\bbetaBuilds\b|\??\.beta\b|\bbeta\s*:\s*true\b""")
+                   r"""|\bexcluded_beta\b|\bINCLUDE_BETA\b|\bbetaBuilds\b|\??\.beta\b|\bbeta\s*:\s*true\b"""
+                   r"""|\bversionStatus\b""")
+# A run's versionStatus ("unverified" until its game version is confirmed) is a label: runs are published
+# and counted either way. A line that writes or draws the label carries `beta-info-ok`.
 FIX = ("a beta build is a normal build: never filter, untick, hold or count runs by the beta list. Show or label it at most; "
        "if the line only reads it for information, add `beta-info-ok` and the reason.")
 

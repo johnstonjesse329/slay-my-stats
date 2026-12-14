@@ -1799,33 +1799,36 @@ class HoldTests(Uploads, unittest.TestCase):
         self.ingest(body_of(runs[5]), now=NOW + 360)
         self.key_of_5 = self.last_key
         handler._known = self.build_known()
-        self.assertEqual(handler.unknown_ids(runs[2]), {"BUILD.v2.0.0"})
+        self.assertEqual(handler.unknown_ids(runs[2]), set())  # a build with no snapshot holds nothing
         self.assertEqual(handler.unknown_ids(runs[1]), set())
 
     def test_a_rebuild_keeps_published_runs_from_a_build_with_no_game_data(self):
+        """Runs on a build between snapshots are published, and a rebuild re-reads them from raw/ into
+        the profile (the runs once held only for their build come in this way)."""
         self.ingest_published_across_builds()
         want = [1700000001, 1700000002, 1700000003, 1700000004, 1700000005]
         self.assertEqual([r["ts"] for r in self.store.runs()], want)
         for dry in (True, False):
             s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW, dry_run=dry)
             self.assertEqual((s["runs"], s["held"], s["heldKept"], s["dropped"], s["proposedDrops"]),
-                             (5, 2, 2, 0, []))
-            self.assertEqual(s["heldIds"], ["BUILD.v2.0.0"])
+                             (5, 0, 0, 0, []))
+            self.assertNotIn("heldIds", s)
             self.assertEqual([r["ts"] for r in self.store.runs()], want)
             self.assertEqual(sorted(sum(self.store.profile()["months"].values(), [])), want)
 
     def test_held_counts_add_up_across_uploads_and_a_duplicate_counts_once(self):
         handler._known = self.build_known()
-        self.ingest(body_of(self.run_with(1700000002, build_id="v2.0.0")))
-        self.ingest(body_of(self.run_with(1700000003, build_id="v2.0.0"),
-                            self.run_with(1700000002, build_id="v2.0.0")), now=NOW + 120)
+        modded = ["CARD.MODDED"]
+        self.ingest(body_of(self.run_with(1700000002, build_id="v1.0.0", cards=modded)))
+        self.ingest(body_of(self.run_with(1700000003, build_id="v1.0.0", cards=modded),
+                            self.run_with(1700000002, build_id="v1.0.0", cards=modded)), now=NOW + 120)
         self.ingest(body_of(self.run_with(1700000001, build_id="v1.0.0")), now=NOW + 240)
         s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW, dry_run=True)
         self.assertEqual((s["runs"], s["held"], s["heldKept"]), (1, 2, 0))
 
     def test_a_held_copy_never_overwrites_a_valid_parse_of_the_same_run(self):
         handler._known = frozenset()
-        self.ingest(body_of(self.run_with(1700000002, build_id="v2.0.0")))
+        self.ingest(body_of(self.run_with(1700000002, build_id="v1.0.0", cards=["CARD.MODDED"])))
         handler._known = self.build_known()
         mid = self.last_key
         self.ingest(body_of(self.run_with(1700000002, build_id="v1.0.0")), now=NOW + 120)  # same ts, valid
@@ -1851,7 +1854,7 @@ class HoldTests(Uploads, unittest.TestCase):
                 handler.rebuild_profile(self.store, STEAM_ID, now=NOW, allow_drop=wrong)
             self.assertEqual(self.store.objects, before)
         s = handler.rebuild_profile(self.store, STEAM_ID, now=NOW, allow_drop={1700000005})
-        self.assertEqual((s["runs"], s["dropped"], s["heldKept"]), (4, 1, 2))
+        self.assertEqual((s["runs"], s["dropped"], s["heldKept"]), (4, 1, 0))
         self.assertEqual([r["ts"] for r in self.store.runs()], [1700000001, 1700000002, 1700000003, 1700000004])
 
     def test_held_runs_count_toward_the_cap(self):
@@ -1957,15 +1960,20 @@ class HoldTests(Uploads, unittest.TestCase):
         ids = build_known_ids.build({}, {}, {}, builds=["v0.114.0", "v0.115.0"])
         self.assertEqual(ids, ["BUILD.v0.114.0", "BUILD.v0.115.0"])
 
-    def test_a_run_from_a_build_without_game_data_is_held_until_it_has_some(self):
+    def test_a_build_without_game_data_holds_nothing_but_unknown_content_there_depends_on_mods(self):
         known = frozenset({"CARD.BASH", "BUILD.v0.114.0"})
-        run = lambda build: {"build_id": build, "players": [{"deck": [{"id": "CARD.BASH"}]}]}
+        run = lambda build, card="CARD.BASH", **extra: {"build_id": build, "players": [{"deck": [{"id": card}]}], **extra}
         self.assertEqual(handler.unknown_ids(run("v0.114.0"), known), set())
-        self.assertEqual(handler.unknown_ids(run("v0.115.0"), known), {"BUILD.v0.115.0"})
-        self.assertEqual(handler.unknown_ids(run("v0.111.1"), known), set())   # older than the first snapshot
+        self.assertEqual(handler.unknown_ids(run("v0.115.0"), known), set())   # no snapshot: not held
+        self.assertEqual(handler.unknown_ids(run("v0.111.1"), known), set())
         self.assertEqual(handler.unknown_ids(run("UNKNOWN"), known), set())
+        # A new card on a build with no snapshot is the new game's own; on a snapshot build it is a mod's.
+        self.assertEqual(handler.unknown_ids(run("v0.115.0", "CARD.NEW"), known), set())
+        self.assertEqual(handler.unknown_ids(run("v0.114.0", "CARD.NEW"), known), {"CARD.NEW"})
+        gameplay = {"slay_my_stats_mod": {"mods": [{"id": "M", "affects_gameplay": True}]}}
+        self.assertEqual(handler.unknown_ids(run("v0.115.0", "CARD.NEW", **gameplay), known), {"CARD.NEW"})
         released = frozenset(known | {"BUILD.v0.115.0"})
-        self.assertEqual(handler.unknown_ids(run("v0.115.0"), released), set())
+        self.assertEqual(handler.unknown_ids(run("v0.115.0", "CARD.NEW"), released), {"CARD.NEW"})
 
     def test_no_build_entries_means_no_build_is_checked(self):
         known = frozenset({"CARD.BASH"})

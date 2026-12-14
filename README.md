@@ -1083,9 +1083,17 @@ marks them `runs.beta` as information only; `tools/check_beta_not_filtering.py` 
 beta list to leave runs out. The mod's optional `slay_my_stats_mod.installed_game_version` is stored as
 `installedGameVersion` / `runs.installed_game_version`, apart from the run's own `build`, which it never replaces.
 
-The ingest Lambda holds a run from a build newer than every snapshot in its bundle (`BUILD.<build>` in the
-held IDs, `tools/build_known_ids.py`), like a run with unknown cards; it joins on the rebuild after a
-deploy that carries the build's snapshot. `python tools/game_builds.py --check` (run by every deploy, before
+A run is never hidden for its game version. A run from a build with no snapshot is published and counted
+like any other; a new card, relic or character on it is kept and drawn as a placeholder (only a run that lists
+a gameplay-changing mod, or a hand upload naming unknown IDs on a build that does have a snapshot, is still
+held for its IDs). Whether the version is real is a label: a run is `versionStatus` "confirmed" when the
+bundle has its snapshot or an approved mapping, when a mod upload reported it with a Steam build id that Steam
+lists as the current build of a public branch (`public` or `public-beta`; asked once per build id, at ingest, from
+`https://api.steamcmd.net/v1/info/2868840`), or when a deploy sealed it from the real game files; otherwise
+the run page shows an "Unverified" tag. The registry behind it is `builds/registry.json` in the data bucket
+(`infra/lambda/ingest/builds.py`, grow-only; a Steam build id already paired with another version is a
+conflict that confirms nothing and shows in the daily digest). Since-change card counts skip a build with no
+snapshot until it deploys. `python tools/game_builds.py --check` (run by every deploy, before
 the build) fails when an approved mapping points at no snapshot, when a snapshot's art file is missing or changed, or when the build the current game data came
 from has no snapshot. It only warns, with run counts, about an ingested build (from the local run database) that has neither a catalog nor a mapping: those builds are left alone and their runs count as `unknown_build`. Draft wording for the "Approximate" tag and its tooltip is in `js/game-builds.js`.
 

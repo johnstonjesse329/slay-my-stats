@@ -14,6 +14,20 @@ because it checks Harmony patch targets, not every game member the mod's code re
 **Lesson:** the build is the real compatibility check; `check_patches.py` is only part of it. Start
 every patch day by detecting the new build on purpose (below), not by tripping over it.
 
+## A new build needs no action to show
+
+Runs from a build we have no snapshot for are published and counted straight away, tagged "Unverified"
+until the version is confirmed: by the snapshot (or an approved mapping) shipping, by a mod upload that
+reports the version with a Steam build id Steam lists as the current build of `public` or `public-beta`
+(one lookup per new build id, made by the ingest Lambda; a failed lookup is retried after an hour at the
+earliest), or by the deploy sealing it from the real game files. Those confirmations are kept in the data
+bucket's `builds/registry.json` (grow-only). A deploy seals every snapshot whose Steam build id build_watch
+recorded (`tools/deploy.py seal_builds`) and prints a loud `WARNING` line when the registry paired that
+version with other build ids. A Steam build id already paired with another version is a conflict: it
+confirms nothing and the daily digest lists it, with the versions still unverified and their run counts.
+Shipping the snapshot recounts the since-change card tallies (the known-IDs hash changes, so the deploy
+rebuilds the profiles).
+
 ## Checklist
 
 ### 1. Detect and back up
@@ -24,7 +38,7 @@ snapshot it copies the .pck, `sts2.dll` and its assemblies to `D:\SlayMyStats\bu
 (`--archive-root` / `SMS_BUILD_ARCHIVE`; complete only with `manifest.json`), compiles the mod's `gamma`
 against it, runs `check_patches.py`, and writes one alert line (`local_data/build_watch/alerts.log`) with the
 data-only snapshot commands. It never runs the asset refresh and never writes the top-level data files.
-The hourly task is local-only and never calls AWS (the deploy already warns about unmatched builds with run counts). `--prod` is a manual check: it also reads the process Lambda's log for held `BUILD.*` runs (players by last 4 of the Steam ID, runs per
+The hourly task is local-only and never calls AWS (the deploy already warns about unmatched builds with run counts). `--prod` is a manual check: it also reads the process Lambda's log for held `BUILD.*` runs (the ingest no longer holds runs for their build, so this finds only holds from before that change) (players by last 4 of the Steam ID, runs per
 build); a build held on prod with no snapshot or mapping is an alert until you clear it with `--resolved <build>`.
 Exit 0 = nothing to do, 2 = action needed, 1 = a check failed (a failed prod scan is never read as zero held).
 Each run's new alert lines (same once-per-build rule as `alerts.log`: a new build with its mod-check result, a collision,

@@ -41,6 +41,16 @@ function gameDataFor(build) {
   return { build: idx.latest, file: idx.builds[idx.latest].catalog, approximate: true };
 }
 
+// Whether a build has game data of its own: a snapshot, an approved mapping, or it is older than the first
+// snapshot (the earliest data covers it). With no index published there is nothing to judge by: true.
+// The same rule as the ingest Lambda's _no_snapshot().
+function buildHasGameData(build) {
+  const idx = DATA.gameBuilds;
+  if (!idx || !idx.latest) return true;
+  if (idx.builds[build] || (idx.mappings?.[build] && idx.builds[idx.mappings[build]])) return true;
+  return !idx.first || buildNums(build).length === 0 || buildBefore(build, idx.first);
+}
+
 function loadGameData(file) {
   if (!gameDataLoads.has(file)) {
     gameDataLoads.set(file, fetch("/" + file).then(r => (r.ok ? r.json() : null)).catch(() => null)
@@ -82,6 +92,13 @@ function reapplyRunGameData() {
   const want = gameDataWanted && gameDataFor(gameDataWanted.build);
   const catalog = want && gameDataLoaded.get(want.file);
   if (catalog) { setGameData(catalog); gameDataShown = want; }
+}
+
+// "Unverified" beside a run whose game version could not be confirmed (versionStatus, set at ingest). The run
+// counts everywhere like any other.
+function unverifiedTagHtml(run, focusable = false) {
+  if (!run || run.versionStatus !== "unverified") return "";  // beta-info-ok: label only, nothing is filtered by it
+  return `<span class="run-mode-tag"${focusable ? ` tabindex="0"` : ""}>Unverified</span>`;
 }
 
 // "Approximate" beside a run whose build has no data of its own.
