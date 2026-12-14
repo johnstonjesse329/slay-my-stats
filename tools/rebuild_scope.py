@@ -1,0 +1,222 @@
+"""
+tools/rebuild_scope.py -- Decide which profiles a deploy's rebuild has to re-parse.
+
+A rebuild re-reads every stored raw upload of a profile. Most parser bumps and game-data
+additions touch only a few of them, so a profile is rebuilt only when it can be affected,
+and is rebuilt whenever this module cannot tell. What each profile was last built with is
+its "built" stamp in the summary (users/<slug>.json.gz) next to "parser":
+
+    {"parser": 21, "built": {"known": <sha256 of the known-ID table>,
+                             "held": [every ID / "BUILD.x" a run was held for], "capped": false}}
+
+The summary is the last thing a rebuild writes for a profile (infra/lambda/ingest/handler.py
+rebuild_profile), so a rebuild that stops part-way leaves the old stamp and is rebuilt again.
+
+Rebuild a profile when:
+  * it has no complete stamp, or no readable summary          -> "stamp"
+  * its parser is older than the target and the steps between (p+1..target) are not all
+    declared in PARSER_SCOPES, or one of its raw objects matches a declared scope  -> "parser"
+  * the known-ID table changed and the change was not purely additive (anything removed, or an
+    added build/event kind that can newly hold runs), or the profile's table is not the one
+    this run knows the contents of                           -> "catalog"
+  * the change was additive and the profile's held IDs meet the added ones (or its held list
+    hit its cap)                                              -> "ids"
+Every other profile is skipped: its stamp is moved to the target (parser, table digest) with
+the same conditional write an upload's summary write races with, so a profile that changed
+since it was read is rebuilt instead. A profile already at the target is left alone.
+
+HOW TO DECLARE A SCOPE when you bump run.PARSER_VERSION: add an entry for the new version to
+PARSER_SCOPES, saying which raw uploads the change can alter. Read the diff of run.py first;
+list only what you proved. No entry means "every profile" (the safe default).
+Also read the diff of infra/lambda/ingest/handler.py: a bump that changes what rebuild_profile
+derives (month files, tallies, held logic) is not limited to the raw uploads run.py reads, so it
+must not be scoped.
+    "handler_unchanged"  True only when you checked that the same bump leaves what the handler
+                    derives alone. Missing or False = the step counts as undeclared: everyone.
+    "label"         the words the deploy line shows
+    "raw_suffix"    only raw objects whose key ends with this (".mod.ndjson.gz": mod uploads);
+                    omit for any raw object
+    "line_contains" only objects with a run line containing this text; omit for any line
+A profile whose raw objects match no declared scope is not re-parsed. A raw object that cannot
+be read counts as a match.
+"""
+
+import json
+from dataclasses import dataclass, field
+
+import handler
+
+PARSER_SCOPES = {
+    # 21: the installed game version is read from the run's top-level "installed_game_version", which only
+    # mod uploads (.mod.ndjson.gz) carry; a run line without that key parses exactly as at 20.
+    # handler.py is untouched in that commit (git diff 3316495^..3316495 -- infra/lambda/ingest/handler.py is empty).
+    21: {"label": "mod uploads", "raw_suffix": ".mod.ndjson.gz", "line_contains": "installed_game_version",
+         "handler_unchanged": True},
+}
+
+SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
+
+
+def scopes_between(old: int, target: int, scopes: dict | None = None):
+    """The scopes covering parser steps old+1..target: [] when there is nothing to do, None when
+    any step is undeclared (every profile)."""
+    scopes = PARSER_SCOPES if scopes is None else scopes
+    found = []
+    for step in range(old + 1, target + 1):
+        if step not in scopes or scopes[step].get("handler_unchanged") is not True:
+            return None
+        found.append(scopes[step])
+    return found
+
+
+def raw_matches(store, steam_id: str, found: list) -> bool:
+    """Whether any raw upload of the player matches any scope (a read or decompress error matches)."""
+    keys = [k for k in sorted(store.list(f"raw/{steam_id}/")) if handler.RAW_KEY_RE.match(k)]
+    for key in keys:
+        wanted = [s for s in found if s.get("raw_suffix") is None or key.endswith(s["raw_suffix"])]
+        if not wanted:
+            continue
+        needles = [s.get("line_contains") for s in wanted]
+        if None in needles:
+            return True
+        try:
+            got = store.get(key)
+            if got is None:
+                continue
+            for line in handler.iter_upload_lines(got[0]):
+                text = line if isinstance(line, bytes) else line.encode()
+                if any(n.encode() in text for n in needles):
+                    return True
+        except Exception:  # noqa: BLE001 -- an unreadable object is treated as affected
+            return True
+    return False
+
+
+def catalog_added(old_ids, new_ids) -> set | None:
+    """The IDs a new known-ID table adds when that is all it does (the old IDs all still there, and
+    nothing added that changes which runs are held beyond the added names themselves); else None.
+    A first BUILD.* entry, a build older than the oldest listed, or a first EVENT.* entry changes how
+    runs are checked (handler.unknown_ids), so those are not additive."""
+    if old_ids is None or new_ids is None:
+        return None
+    old, new = set(old_ids), set(new_ids)
+    if not old <= new:
+        return None
+    added = new - old
+    old_builds = [k[len("BUILD."):] for k in old if k.startswith("BUILD.")]
+    new_builds = [k[len("BUILD."):] for k in added if k.startswith("BUILD.")]
+    if new_builds:
+        if not old_builds or min(map(handler._version_key, new_builds)) < min(map(handler._version_key, old_builds)):
+            return None
+    if any(k.startswith("EVENT.") for k in added) and not any(k.startswith("EVENT.") for k in old):
+        return None
+    return added
+
+
+@dataclass
+class Decision:
+    steam_id: str
+    slug: str | None
+    action: str  # "rebuild" | "skip"
+    reason: str  # stamp | parser | ids | catalog | forced | current
+    etag: str | None = None
+    doc: dict | None = None
+    from_parser: int | None = None
+    labels: tuple = ()
+
+
+@dataclass
+class Context:
+    target_parser: int
+    new_hash: str | None
+    new_ids: frozenset | None
+    old_hash: str | None = None  # the table the sidecar says the stamps last moved to
+    old_ids: frozenset | None = None
+    scopes: dict = field(default_factory=lambda: PARSER_SCOPES)
+
+
+def stamp_of(doc) -> tuple[int, dict] | None:
+    """(parser, built) when the summary carries a complete stamp, else None."""
+    if not isinstance(doc, dict) or doc.get("v", 1) < 2:
+        return None
+    built, parser = doc.get("built"), doc.get("parser")
+    if (not isinstance(parser, int) or isinstance(parser, bool) or not isinstance(built, dict)
+            or not isinstance(built.get("known"), str) or not isinstance(built.get("held"), list)
+            or not isinstance(built.get("capped"), bool)):
+        return None
+    return parser, built
+
+
+def decide(store, steam_id: str, slug: str | None, ctx: Context) -> Decision:
+    """Whether to rebuild one profile. Reads the summary first and the raw objects after, so an upload
+    that lands in between moves the summary's etag and the skip's conditional write fails."""
+    got = store.get(handler.blob_key(slug)) if slug else None
+    doc = handler._unpack(got[0]) if got else None
+    etag = got[2] if got else None
+    stamp = stamp_of(doc)
+    if stamp is None or ctx.new_hash is None:
+        return Decision(steam_id, slug, "rebuild", "stamp", etag, doc)
+    parser, built = stamp
+    base = dict(steam_id=steam_id, slug=slug, etag=etag, doc=doc, from_parser=parser)
+    labels = ()
+    if parser != ctx.target_parser:
+        found = scopes_between(parser, ctx.target_parser, ctx.scopes) if parser < ctx.target_parser else None
+        if found is None:
+            return Decision(action="rebuild", reason="parser", labels=("all",), **base)
+        if found and raw_matches(store, steam_id, found):
+            return Decision(action="rebuild", reason="parser", labels=tuple(s.get("label", "?") for s in found), **base)
+        labels = tuple(s.get("label", "?") for s in found)
+    if built["known"] != ctx.new_hash:
+        added = catalog_added(ctx.old_ids, ctx.new_ids) if built["known"] == ctx.old_hash else None
+        if added is None:
+            return Decision(action="rebuild", reason="catalog", **base)
+        if built["capped"] or added & set(built["held"]):
+            return Decision(action="rebuild", reason="ids", **base)
+    return Decision(action="skip", reason="current" if (parser, built["known"]) == (ctx.target_parser, ctx.new_hash) else "advance",
+                    labels=labels, **base)
+
+
+def advance(store, decision: Decision, ctx: Context) -> bool:
+    """Move a skipped profile's stamp to the target without re-parsing. False when nothing needed writing;
+    raises handler.StoreConflict when the summary changed since it was read (the caller rebuilds it)."""
+    if decision.reason == "current":
+        return False
+    doc = dict(decision.doc)
+    doc["parser"] = ctx.target_parser
+    doc["built"] = {**doc["built"], "known": ctx.new_hash}
+    store.put(handler.blob_key(decision.slug), handler._pack(doc), {}, decision.etag)
+    return True
+
+
+def read_sidecar(store) -> tuple[str | None, frozenset | None]:
+    """(digest, IDs) of the table the stamps last moved to; (None, None) when absent or unreadable."""
+    try:
+        got = store.get(SIDECAR_KEY)
+        doc = handler._unpack(got[0]) if got else None
+        if isinstance(doc, dict) and isinstance(doc.get("digest"), str) and isinstance(doc.get("ids"), list):
+            return doc["digest"], frozenset(doc["ids"])
+    except Exception:  # noqa: BLE001 -- unreadable means unknown, which rebuilds
+        pass
+    return None, None
+
+
+def write_sidecar(store, digest: str, ids) -> None:
+    handler._put_over(store, SIDECAR_KEY, handler._pack({"digest": digest, "ids": sorted(ids)}))
+
+
+def summary_line(decisions: list, target: int) -> str:
+    """`rebuild: N of M profiles (parser 20->21 scope mod uploads: K; new IDs: J; stale/missing stamp: L)`."""
+    rebuild = [d for d in decisions if d.action == "rebuild"]
+    by = lambda reason: sum(1 for d in rebuild if d.reason == reason)  # noqa: E731
+    olds = [d.from_parser for d in decisions if d.from_parser is not None and d.from_parser < target]
+    labels = sorted({label for d in decisions for label in d.labels})
+    parts = []
+    if olds:
+        parts.append(f"parser {min(olds)}->{target} scope {', '.join(labels) or '?'}: {by('parser')}")
+    elif by("parser"):
+        parts.append(f"parser: {by('parser')}")
+    parts.append(f"new IDs: {by('ids')}")
+    if by("catalog"):
+        parts.append(f"catalog changed: {by('catalog')}")
+    parts.append(f"stale/missing stamp: {by('stamp')}")
+    return f"rebuild: {len(rebuild)} of {len(decisions)} profiles ({'; '.join(parts)})"

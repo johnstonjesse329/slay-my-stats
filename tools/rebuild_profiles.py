@@ -22,6 +22,11 @@ Usage:
     python tools/rebuild_profiles.py --all
         Rebuild every profile, and make one for anyone whose runs were all
         held (they named content the game data didn't have yet).
+    python tools/rebuild_profiles.py --scoped
+        What a deploy runs: rebuild only the profiles the parser or game-data change can
+        affect (tools/rebuild_scope.py), move the others' build stamp forward, rebuild
+        any profile it cannot vouch for, and print one line saying how many and why.
+        --all stays the way to force every profile.
     python tools/rebuild_profiles.py --slug mrbean
     python tools/rebuild_profiles.py --steam-id 76561198000000001
         Rebuild one profile.
@@ -48,6 +53,7 @@ Usage:
                          or --slug). Any other removal makes that profile's rebuild refuse
                          and write nothing.
     --strict             Fail if a profile could not be rebuilt.
+    --verbose            With --scoped, list the profiles rebuilt and why.
     --workers <n>        Players rebuilt at once (default 8).
     --bucket <name>      The live data bucket (needs AWS credentials);
                          otherwise local_data/ (the dev server's store).
@@ -60,7 +66,9 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))  # the handler imports run.py
 sys.path.insert(0, str(_REPO_ROOT / "infra" / "lambda" / "ingest"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handler
+import rebuild_scope
 import run
 
 _DATA_DIR = _REPO_ROOT / "local_data"
@@ -165,6 +173,39 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
     return summary
 
 
+def plan_scoped(store, players: dict, targets: list, workers: int, dry_run: bool, verbose: bool) -> list:
+    """The steam ids of `targets` that need a rebuild. Prints the decision line, and moves the stamp of
+    every profile that can be skipped (not on a dry run). A skip whose summary changed since it was read
+    is rebuilt instead, so it is never marked current over an upload that arrived after the scan."""
+    old_hash, old_ids = rebuild_scope.read_sidecar(store)
+    ctx = rebuild_scope.Context(run.PARSER_VERSION, handler.known_ids_digest(), handler.known_ids(), old_hash, old_ids)
+
+    def decide(steam_id):
+        try:
+            return rebuild_scope.decide(store, steam_id, players.get(steam_id), ctx)
+        except Exception:  # noqa: BLE001 -- what cannot be read is rebuilt (and fails loudly there if it must)
+            return rebuild_scope.Decision(steam_id, players.get(steam_id), "rebuild", "stamp")
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        decisions = list(pool.map(decide, targets))
+    todo = []
+    for d in decisions:
+        if d.action == "rebuild":
+            todo.append(d)
+            continue
+        try:
+            if not dry_run:
+                rebuild_scope.advance(store, d, ctx)
+        except handler.StoreConflict:  # an upload landed since the read: do not stamp over it
+            d.action, d.reason = "rebuild", "stamp"
+            todo.append(d)
+    print(rebuild_scope.summary_line(decisions, run.PARSER_VERSION), flush=True)
+    if verbose:
+        for d in todo:
+            print(f"  {d.slug or '(no slug)'}: {d.reason}")
+    return [d.steam_id for d in todo]
+
+
 def main():
     args = sys.argv[1:]
 
@@ -212,7 +253,7 @@ def main():
             sys.exit(f"No profile has the slug {arg('--slug')!r}.")
     elif "--stale" in args:
         targets = sorted(players)
-    elif "--all" in args:
+    elif "--all" in args or "--scoped" in args:
         raw = {k.split("/")[1] for k in store.list("raw/") if handler.RAW_KEY_RE.match(k)}
         targets = sorted(set(players) | raw)
     else:
@@ -257,6 +298,10 @@ def main():
         if problems:
             sys.exit(f"{problems} run(s) or month(s) were not re-read; run this again.")
         return
+
+    scoped = "--scoped" in args and "--all" not in args
+    if scoped:
+        targets = plan_scoped(store, players, targets, workers, dry_run, "--verbose" in args)
 
     def rebuild(steam_id):
         """(steam_id, summary | None, error text | None); a worker never raises: one profile's
@@ -331,6 +376,9 @@ def main():
                     linked += 1
         print(f"{linked} profile(s) had their multiplayer links refreshed.")
 
+    if scoped and not dry_run and not failed:
+        # Every profile now carries the current table: the next deploy compares against it.
+        rebuild_scope.write_sidecar(store, handler.known_ids_digest(), handler.known_ids())
     print(f"{rebuilt} profile(s) {'would be ' if dry_run else ''}rebuilt with parser v{run.PARSER_VERSION}.")
     if rebuilt and not dry_run:
         print("Now run tools/rebuild_stats.py" + (f" --bucket {bucket}" if bucket else "") + " to recount the site stats.")

@@ -2035,9 +2035,40 @@ def _total(doc: dict) -> int:
     return sum(len(ts) for ts in doc.get("months", {}).values())
 
 
-def _summary(name: str, months: dict, no_raw, parser: int, tally: dict | None = None) -> dict:
+def known_ids_digest() -> str | None:
+    """sha256 of the known-ID table as the deploy hashes it (tools/deploy.py profile_rebuild_inputs):
+    the sorted list, compact JSON. None without a table."""
+    known = known_ids()
+    return hashlib.sha256(json.dumps(sorted(known), separators=(",", ":")).encode()).hexdigest() if known else None
+
+
+def build_stamp(held_ids, capped: bool = False) -> dict | None:
+    """What a profile was last built against, written into its summary as "built" together with
+    "parser" (tools/rebuild_scope.py reads it to rebuild only the profiles a change can touch):
+    the known-ID table's digest and every ID or "BUILD.x" a run was held for. `capped` when the
+    held tally hit MAX_HELD_IDS, so the list may be short. None without a table."""
+    digest = known_ids_digest()
+    if digest is None:
+        return None
+    return {"known": digest, "held": sorted(held_ids), "capped": bool(capped)}
+
+
+def _merge_built(built: dict | None, held: dict) -> dict | None:
+    """An upload's held IDs added to a summary's "built" stamp; a profile with no stamp stays
+    without one (its next rebuild makes it)."""
+    if not isinstance(built, dict) or not held.get("ids"):
+        return built
+    ids = held["ids"]
+    return {**built, "held": sorted(set(built.get("held", ())) | set(ids)),
+            "capped": bool(built.get("capped")) or len(ids) >= MAX_HELD_IDS}
+
+
+def _summary(name: str, months: dict, no_raw, parser: int, tally: dict | None = None,
+             built: dict | None = None) -> dict:
     out = {"v": 2, "name": name, "parser": parser, "months": dict(sorted(months.items())),
            "noRaw": sorted(no_raw)}
+    if built:  # see build_stamp; written with the summary, the last write of a rebuild
+        out["built"] = built
     if tally is not None:  # month -> month_tally(), for the index's roster figures
         out["tally"] = dict(sorted(tally.items()))
     return out
@@ -2257,7 +2288,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             # Months this upload didn't touch keep the tally the summary has;
             # only a profile from before tallies reads them (once).
             month_tallies = _tallies_for(store, slug, merged, {**cur.get("tally", {}), **tallied})
-            new = _summary(name, merged, _no_raw(cur) - spool.ts, cur.get("parser", run.PARSER_VERSION), month_tallies)
+            new = _summary(name, merged, _no_raw(cur) - spool.ts, cur.get("parser", run.PARSER_VERSION), month_tallies,
+                           _merge_built(cur.get("built"), held))
             try:
                 store.put(blob_key(slug), _pack(new), {}, got[2])
                 break
@@ -2522,7 +2554,9 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
             _update_coop(store, slug, coop, [*coop_drop, *early_coop])
     with _Clock(timings, "put_summary"):
         try:
-            store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally)), {}, etag)
+            store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, run.PARSER_VERSION, tally,
+                                                     build_stamp(held.get("ids", ()), len(held.get("ids", ())) >= MAX_HELD_IDS))),
+                      {}, etag)
         except StoreConflict:
             raise IngestError(503, "busy", "The profile changed during the rebuild; run it again.")
         # Always, so a rebuild fills the roster figures; "updated" only moves if runs were dropped.
@@ -2756,7 +2790,7 @@ def remove_runs(store, slug: str, ts_list, dry_run: bool = False) -> dict:
     no_raw = set(doc.get("noRaw", [])) - want
     tally = _tallies_for(store, slug, months, tally)
     try:
-        store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, doc.get("parser", 0), tally)), got[3], got[2])
+        store.put(blob_key(slug), _pack(_summary(doc["name"], months, no_raw, doc.get("parser", 0), tally, doc.get("built"))), got[3], got[2])
     except StoreConflict:
         raise IngestError(503, "busy", "The profile changed meanwhile; run it again.")
     _update_index(store, slug, doc["name"], sum(len(ts) for ts in months.values()), time.time(),

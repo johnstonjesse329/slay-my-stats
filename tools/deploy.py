@@ -829,7 +829,10 @@ def rebuild_held_runs(stage: str) -> None:
         print(f"Runs: rebuilding {stage} profiles and stats ({changed})...", flush=True)
         if changed_keys != ["derivation"]:
             with TIMINGS.step("rebuild_profiles", warn_on=carried):
-                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--all", "--strict", "--bucket", bucket], stream=True)
+                # --scoped rebuilds only the profiles the change can affect (tools/rebuild_scope.py) and
+                # prints one decision line; with no earlier marker there is nothing to scope against.
+                mode = "--scoped" if isinstance(previous, dict) else "--all"
+                run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), mode, "--strict", "--bucket", bucket], stream=True)
         else:
             TIMINGS.skipped("rebuild_profiles", "log reading changed only")
         if "derivation" in changed_keys:

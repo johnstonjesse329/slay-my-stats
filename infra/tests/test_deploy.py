@@ -790,7 +790,13 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.marker({**self.inputs, "derivation": 2, "parser_version": 6})
         deploy.rebuild_held_runs("gamma")
         self.assertEqual([Path(c.args[0][1]).name + c.args[0][2] for c in deploy.run.call_args_list],
-                         ["rebuild_profiles.py--all", "rebuild_profiles.py--measured", "rebuild_stats.py--bucket"])
+                         ["rebuild_profiles.py--scoped", "rebuild_profiles.py--measured", "rebuild_stats.py--bucket"])
+
+    def test_a_stage_with_no_marker_rebuilds_every_profile(self):
+        from botocore.exceptions import ClientError
+        self.s3.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        deploy.rebuild_held_runs("gamma")
+        self.assertEqual([c.args[0][2] for c in deploy.run.call_args_list], ["--all", "--measured", "--bucket"])
 
     def test_the_other_inputs_do_not_pay_for_the_log_pass(self):
         self.marker({**self.inputs, "parser_version": 6})
