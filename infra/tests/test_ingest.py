@@ -845,6 +845,21 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         entry, = self.helped([dict(base, call={"src": "ours", "pick": 1})])
         self.assertNotIn("followedCall", entry)  # not taken yet
 
+    def test_help_room_entries_as_the_mod_writes_them(self):
+        """HelpLog.Room: options are ids (a map node "col_row"), pick -1 is the skip / proceed button, taken an id, "SKIP" or "PROCEED"."""
+        bot = {"kind": "map_node", "id": "2_1", "slot": 0, "net": "ab", "ms": 4}
+        cases = [("map_pick", ["2_1", "3_1"], 0, "2_1", True), ("map_pick", ["2_1", "3_1"], 0, "3_1", False),
+                 ("rest", ["HEAL", "SMITH"], -1, "PROCEED", True), ("rest", ["HEAL", "SMITH"], -1, "HEAL", False),
+                 ("reward", ["GOLD", "POTION"], -1, "SKIP", True), ("reward", ["GOLD", "POTION"], -1, "PROCEED", True),
+                 ("reward", ["GOLD", "POTION"], 1, "PROCEED", False), ("treasure", ["RELIC.X"], -1, "SKIP", True),
+                 ("treasure", ["RELIC.X"], 0, "RELIC.X", True)]
+        for kind, options, pick, taken, followed in cases:
+            raw = {"kind": kind, "floor": 3, "asked": False, "options": options, "call": {"src": "bot", "pick": pick},
+                   "bot": bot, "ours": {"pick": 0}, "taken": taken}
+            entry, = self.helped([raw])
+            self.assertEqual({k: v for k, v in entry.items() if k != "followedCall"}, raw)
+            self.assertIs(entry["followedCall"], followed, (kind, pick, taken))
+
     def test_help_map_call_with_a_src_is_judged_too(self):
         entry, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2], [5, 4]], "taken": [5, 4],
                                "call": {"src": "bot", "pick": 1}}])

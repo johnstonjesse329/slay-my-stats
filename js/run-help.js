@@ -124,8 +124,15 @@ function helpTally(entries, kinds) {
 // What a map option is called: its node type from the act's map, and where it sits on the map
 // (left, middle, right; "2nd from left" past three) when another option on the same screen has
 // the same type.
+// A map option as [row, col]: the site's own [row, col], or the mod's "col_row" string (map_pick entries).
+function helpCoord(o) {
+  const m = typeof o === "string" ? /^(\d{1,3})[,_.](\d{1,3})$/.exec(o) : null;
+  return m ? [+m[2], +m[1]] : o;
+}
+
 function helpMapNames(run, entry) {
   const nodes = (run.maps || []).find(m => m.act === entry.act)?.nodes || [];
+  entry = { ...entry, options: entry.options.map(helpCoord) };
   const type = ([r, c]) => MAP_TYPE_NAMES[nodes.find(n => n[0] === r && n[1] === c)?.[2]] || "Node";
   const nth = n => n + ([, "st", "nd", "rd"][(n % 100 >> 3 ^ 1) && n % 10] || "th");
   return at => {
@@ -172,8 +179,10 @@ function helpEntryParts(run, entry) {
     const raw = Array.isArray(entry.options) ? entry.options : [];
     name = k => helpOtherLabel(k);
     options = raw.map(o => ({ key: helpItemKey(o), mark: "none", label: helpOtherLabel(o) }));
-    if (entry.call?.pick === -1 && entry.kind !== "card_select") options.push({ key: "SKIP", mark: "none", label: "Skip" });  // (-1 on a card_select is "nothing marked")
-    takenList = helpTakenKeys(entry.taken);
+    // -1 is the screen's skip or proceed button (-1 on a card_select is "nothing marked"); "PROCEED" taken is that same button.
+    const proceed = entry.kind === "rest" || entry.taken === "PROCEED";
+    if (entry.call?.pick === -1 && entry.kind !== "card_select") options.push({ key: "SKIP", mark: "none", label: proceed ? "Proceed" : "Skip" });
+    takenList = helpTakenKeys(entry.taken)?.map(k => k === "PROCEED" ? "SKIP" : k);
   } else if (card) {
     name = id => id === "SKIP" ? "Skip" : /^CARD\./.test(id) ? fmtCardLabel(id) : helpOtherLabel(id);
     options = entry.options.map(o => ({ key: o.id, mark: o.mark || "none", card: { id: o.id, upgrade: o.upgrade || 0 },
@@ -190,13 +199,13 @@ function helpEntryParts(run, entry) {
     takenList = entry.kind === "shop" && src && Array.isArray(entry.modTaken) ? entry.modTaken : entry.taken;
   } else {
     name = mapName;
-    options = entry.options.map(o => ({ key: o, label: mapName(o),
+    options = entry.options.map(o => ({ key: o, label: mapName(helpCoord(o)),
       mark: (HELP_MAP_MARKS.find(([k]) => entry[k] && same(entry[k], o)) || [0, "none"])[1] }));
     takenList = entry.taken ? [entry.taken] : undefined;
     if (src) {  // the bot-pick log: nodes are compared as "row,col" whatever the mod wrote
       options.forEach(o => { o.raw = o.key; o.key = helpItemKey(o.key); });
       takenList = helpTakenKeys(entry.taken);
-      name = k => mapName(options.find(o => o.key === k)?.raw || [0, 0]);
+      name = k => mapName(helpCoord(options.find(o => o.key === k)?.raw) || [0, 0]);
     }
   }
   // The call's confidence, drawn inside the pill of the option it suggested (Skip when pick is -1); the other pills get 0 lit.

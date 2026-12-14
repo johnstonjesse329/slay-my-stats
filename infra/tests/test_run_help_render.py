@@ -145,6 +145,20 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotIn("Skip", html)
         self.assertNotIn("run-help-opt-green", html)
 
+    def test_room_entries_with_col_row_nodes_and_the_proceed_button(self):
+        run = {"maps": [{"act": 0, "nodes": [[1, 2, "Monster", []]]}]}  # [row, col, type]; the mod's "2_1" is col 2, row 1
+        node = {"kind": "map_pick", "floor": 3, "act": 0, "asked": False, "options": ["2_1", "3_1"], "taken": "3_1",
+                "call": {"src": "bot", "pick": 0}, "followedCall": False}
+        html = render(run, 3, [node])["floor"]
+        self.assertIn("Went another way · Fight</span>", html)  # "2_1" is the Monster node at row 1, col 2
+        self.assertIn("<icon:unknown>", html)  # "3_1" has no type on the map
+        rest = {"kind": "rest", "floor": 4, "asked": False, "options": ["HEAL", "SMITH"], "taken": "PROCEED",
+                "call": {"src": "bot", "pick": -1}, "followedCall": True}
+        html = render({}, 4, [rest])["floor"]
+        self.assertRegex(html, r'run-help-opt-green[^>]*>Proceed</span>')  # the advised -1 and the taken PROCEED are one pill
+        self.assertEqual(html.count("Proceed"), 2)  # open line and closed summary (no Skip pill besides)
+        self.assertNotIn(">Skip<", html)
+
     def test_no_kind_label_on_any_line(self):
         entries = [dict(self.CARD), {"kind": "rest", "floor": 2, "options": ["HEAL"], "taken": "HEAL",
                                      "call": {"src": "bot", "pick": 0}, "followedCall": True}]

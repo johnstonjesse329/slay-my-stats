@@ -1311,7 +1311,7 @@ def _help_followed_call(entry):
     if call["pick"] < 0:
         if entry.get("kind") == "card_select":
             return None  # -1 there is "nothing marked" (skip or cancel were no advice), so no verdict
-        return HELP_SKIP in taken
+        return HELP_SKIP in taken or "PROCEED" in taken  # the room screens' button: "SKIP" or "PROCEED"
     if call["pick"] >= len(options):
         return None
     want = _help_item_key(options[call["pick"]])
