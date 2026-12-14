@@ -12,7 +12,7 @@ outlive the deploy. This is the one command to run (and watch) instead:
 Everything after the script name goes straight to tools/ship.py (same interpreter,
 same environment). ship.py runs detached in its own process group, so killing this
 watcher does not kill the deploy. Its full output goes to
-local_data/deploy-logs/ship-live-<stage>-<time>.log (pid in <log>.pid while it runs);
+local_data/deploy-logs/ship-live-<stage>-<time>.log of the main checkout, like ship.py's (pid in <log>.pid while it runs);
 only the lines worth acting on are printed here. A "[y/N]" prompt with no newline is
 reported as STUCK at once. The exit code is ship.py's. After the watcher itself was
 killed, `--attach <log>` follows the log until that pid ends.
@@ -165,7 +165,7 @@ def attach(log):
 
 def main(argv):
     ship_script = HERE / "ship.py"
-    log_dir = ROOT / "local_data" / "deploy-logs"
+    log_dir = None
     args = list(argv)
     while args and args[0] in ("--ship-script", "--log-dir", "--attach"):
         opt, val = args[0], args[1] if len(args) > 1 else ""
@@ -176,6 +176,11 @@ def main(argv):
         else:
             log_dir = Path(val)
         args = args[2:]
+    if log_dir is None:
+        # same folder ship.py logs to: the main checkout's, which survives worktree removal
+        sys.path.insert(0, str(HERE))
+        from ship import Git
+        log_dir = Git(ROOT).main_checkout() / "local_data" / "deploy-logs"
     return run(args, ship_script, log_dir)
 
 
