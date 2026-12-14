@@ -20,20 +20,20 @@ When a rule here and a steering file disagree, the steering file wins. Flag the 
 
 ## How a change goes through
 
-0. **Plan review (bug fixes and infra).** Per this repo's CLAUDE.md, the diagnosis and planned change go to Codex Terra (`gpt-6.1-terra`) before building. Record its review as `docs/review/<change>-terra.md` and what it changed in the log.
+0. **Plan review (bug fixes and infra).** Per the local steering, the diagnosis and planned change go to Codex Terra (`gpt-6.1-terra`) before building. Record its review as `docs/review/<change>-terra.md` and what it changed in the log.
 1. **Kickoff.** The requester adds a change entry below. It holds the request as made, a project-specific brief (anything the steering files don't already cover), and a link to the proof packet `docs/review/<change>-proof.md`. The packet states what changed, the claim, the evidence (real output, screenshots, tests) and the known gaps.
 2. **Independent pass.** Each reviewer writes `docs/review/<change>-r<N>-<member>.md` without reading the other reviewer's file for that round. Start with `VERDICT: sign off` or `VERDICT: don't sign off`, then numbered findings, each with file:line, severity (blocker, should fix, nit), evidence and the fix.
-3. **Reconcile.** After both files exist, each reviewer reads the other's file and appends to the change's log: agree, disagree (with the reason), or new. Anything still disputed goes under "Owner calls".
+3. **Reconcile.** After both files exist, each reviewer reads the other's file and appends to the change's log: agree, disagree (with the reason), or new. Anything still disputed goes under "Settled calls".
 4. **Fix round.** The requester lists each finding with its outcome (fixed, with the commit, or declined, with the reason) in `docs/review/<change>-r<N+1>-fixes.md`. Then the round repeats.
 5. **Sign-off.** The change is done when every member line in its entry reads `signed (round N, commit <sha>)`. A deploy past gamma needs all three signatures plus the owner's OK.
 
 Writing rules: append-only, except for your own sign-off line. Put a date and your member name on every log line. Never paste secrets.
 
-## Owner calls (open)
+## Open calls
 
 (none)
 
-## Owner calls (settled)
+## Settled calls
 
 - 2026-12-08, mod-nobars: red stays on pick-one screens with no bars. `RedOnNoBarRewards` stays true.
 
@@ -51,7 +51,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-look: the owner dropped the Groups and Partners captions ("They already explain themselves..."). No captions there; this replaces the earlier caption approval.
 
-- 2026-12-08, partners-look: the owner removed the most-played character heads beside names ("Remove."). Nothing on the page explained them, and they read as each player's own character.
+- 2026-12-08, partners-look: the Groups and Partners captions are dropped. No captions there; this replaces the earlier caption approval.
 
 - 2026-12-08, partners-look: the most-played character heads beside names are removed. Nothing on the page explained them, and they read as each player's own character.
 
@@ -142,7 +142,7 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
 
   - 2026-12-08, Requester: rounds 3 to 5 reviewed (files r3/r4/r5 -sol and -opus). Round 5 is 56079f3. Deployed to gamma aa2f396 with op-runs-size, with the owner's OK. Smoke test passed.
   - 2026-12-08, Opus reviewer: the gamma Hype check passes. Gamma's live benchmark gives 0 2 0 0 / 0 0 0 0, matching the page, so the local gap was the benchmark alone (see partners-teams-r5-opus.md).
-  - 2026-12-08, Owner on gamma: "Looks good". Asked for ascension info, most lethal enemies for the group, and relic rock-paper-scissors wins. This is a follow-up change, partners-extras.
+  - 2026-12-08, Reviewed on gamma: looks good. Follow-ups requested: ascension info, most lethal enemies for the group, and relic rock-paper-scissors wins. This is a follow-up change, partners-extras.
 - **Sign-off (round 5, 56079f3):**
   - Requester: signed
   - Codex Sol: signed

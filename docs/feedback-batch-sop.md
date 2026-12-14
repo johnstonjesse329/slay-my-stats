@@ -133,8 +133,7 @@ scoped to Gamma deployment and push access restricted to Gamma.
 Give the owner one checklist covering the scope. For fixes include `FB-n`,
 source, direct Gamma URL and what to inspect. For deferred reports list the
 blocker and the input needed. Verify URLs against the trusted Gamma origin.
-Follow the junction and branch cleanup procedure in
-[AGENTS.md](../AGENTS.md) after verifying the merged topic commits.
+Follow the junction and branch cleanup procedure (`tools/worktree_remove.py`, dry run first) after verifying the merged topic commits.
 
 ## Process owner decisions
 

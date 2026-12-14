@@ -1,6 +1,6 @@
 """A card or tooltip pops only while the pointer is over its own trigger.
 
-Owner rule: it must never stay open after a mouse click once the pointer has left. Keyboard Tab onto
+Rule: it must never stay open after a mouse click once the pointer has left. Keyboard Tab onto
 the trigger still opens it. A phone tap opens it and a tap elsewhere closes it.
 
 This walks every focus-driven opener in the inventory (docs: cardpop-click-repro.md) that the local

@@ -350,7 +350,7 @@ def is_beta(build) -> bool:
 def _beta_builds() -> frozenset:
     p = Path(__file__).with_name("game_builds_policy.json")
     return frozenset(json.loads(p.read_text(encoding="utf-8")).get("beta") or []) if p.exists() else frozenset()
-# Local screenshot copy of the owner's profile "splitswigs": loading it counts every run twice.
+# Local screenshot copy of the profile "splitswigs": loading it counts every run twice.
 # (from branch run-db-shop-prices: 4148324)
 EXCLUDE_PROFILES = {"rightneow"}
 

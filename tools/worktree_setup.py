@@ -26,6 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED = ("card_data.json", "relic_data.json", "potion_data.json", "power_data.json",
             "card_variants.json", "enchantments_data.json", "fight_demand.json")
 COPY_ONLY = ("deck_strength.json", "card_game_data.json", "data_provenance.json")
+# Steering files are local-only (gitignored, never public): copied from the main checkout, files only.
+STEERING_FILES = ("CLAUDE.md", "AGENTS.md")
+STEERING_DIRS = (".claude/agents",)
 # Art folders linked rather than copied; the same list the deploy export borrows
 # (tools/deploy.py BAKED_ART_DIRS), repeated here so this script needs no deploy imports.
 ART_DIRS = ("card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
@@ -83,6 +86,18 @@ def setup(root: Path = ROOT, src: Path | None = None) -> list[str]:
             continue
         shutil.copy2(a, b)
         done.append(f"copied {name}")
+    for name in STEERING_FILES:
+        a, b = src / name, root / name
+        if not b.exists() and a.is_file():
+            shutil.copy2(a, b)
+            done.append(f"copied {name}")
+    for d in STEERING_DIRS:
+        for a in sorted((src / d).glob("*")) if (src / d).is_dir() else ():
+            b = root / d / a.name
+            if a.is_file() and not b.exists():
+                b.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(a, b)
+                done.append(f"copied {d}/{a.name}")
     for name in ART_DIRS:
         a, b = src / name, root / name
         if b.exists() or b.is_symlink() or not a.is_dir():
