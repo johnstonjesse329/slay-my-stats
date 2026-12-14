@@ -125,6 +125,7 @@ import measured
 import records as run_records
 import snapshots
 import views
+import builds as game_builds
 import run
 
 STEAM_OPENID_ENDPOINT = "https://steamcommunity.com/openid/login"
@@ -667,30 +668,38 @@ def unknown_ids(data: dict, known: frozenset | None = None) -> set[str]:
     modded teammate means a modded game. Events are checked only when the known IDs list
     some (a table built without event_catalog.json has none).
 
-    A run from a build newer than the newest game-data snapshot in the bundle is held too, as
-    "BUILD.<build>": the known IDs list "BUILD.<b>" for every build that has its own catalog (or an
-    approved mapping), and a build older than the first of them draws with the latest data. So a
-    beta's runs wait until its catalog is deployed, then join with the next rebuild
-    (tools/rebuild_profiles.py). A table with no BUILD.* entries checks no builds."""
+    A run is never held for its build alone. When its build has no game-data snapshot (newer than
+    the newest, or between two, with no approved mapping) and the run lists no mod that changes
+    gameplay (a hand upload lists no mods at all), its unknown IDs are the new game's own: nothing is
+    held, and the run draws them as placeholders until the snapshot ships. On a build we do
+    have a snapshot for, or with a gameplay mod, unknown IDs hold the run as before (the modded-content
+    filter)."""
     known = known_ids() if known is None else known
     if not known:
         return set()
-    held_build = _unknown_build(data.get("build_id"), known)
     found = set(_GAME_ID_RE.findall(json.dumps(data.get("players") or [])))
     if any(k.startswith("EVENT.") for k in known):
         found |= set(_EVENT_ID_RE.findall(json.dumps(data.get("map_point_history") or [])))
-    return {m for m in found if m not in known} | held_build
-
-
-def _unknown_build(build, known: frozenset) -> set[str]:
-    """{"BUILD.<build>"} when the bundle has game-data snapshots and this build is neither one of
-    them, nor approved, nor older than the first; else the empty set."""
-    builds = [k[len("BUILD."):] for k in known if k.startswith("BUILD.")]
-    key = _version_key(build)
-    if not builds or not key or f"BUILD.{build}" in known:
+    unknown = {m for m in found if m not in known}
+    if unknown and _no_snapshot(data.get("build_id"), known) and not _gameplay_mod(data):
         return set()
-    first = min(_version_key(b) for b in builds)
-    return set() if key < first else {f"BUILD.{build}"}
+    return unknown
+
+
+def _no_snapshot(build, known: frozenset) -> bool:
+    """True when the bundle has game-data snapshots and this build is neither one of them, nor
+    approved, nor older than the first (an older build draws with the earliest data). The snapshot
+    set is worked out once per `known` (builds.snapshot_info)."""
+    return game_builds.has_no_snapshot(build, known)
+
+
+def _gameplay_mod(data: dict) -> bool:
+    """Whether the run lists a mod that says it changes gameplay (the slay-my-stats mod's own
+    report; a hand-uploaded .run file lists none)."""
+    reported = data.get("slay_my_stats_mod")
+    mods = reported.get("mods") if isinstance(reported, dict) else None
+    return isinstance(mods, list) and any(isinstance(m, dict) and m.get("affects_gameplay") is True
+                                          for m in mods)
 
 
 def _ends_before_floor_three(parsed: dict) -> bool:
@@ -701,7 +710,8 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                  held: dict | None = None,
                  keep_telemetry: bool = True,
                  rejected_why: list | None = None,
-                 guarded: set | None = None) -> tuple[int, int, int, int]:
+                 guarded: set | None = None,
+                 versions=None) -> tuple[int, int, int, int]:
     """Parse every run in the upload into the spool; returns (count good,
     count rejected, count that looked like .run files at all -- rejected ones
     included, since a run the parser can't handle yet may be the parser's
@@ -714,8 +724,21 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
     for its measured rows and records, but doesn't store it. A run the parser refuses
     on purpose (no integer `ascension`) is rejected and logged by start time and
     reason; a `guarded` set, when given, gets its start time so a rebuild can keep the
-    run's existing record."""
+    run's existing record. A run is never held for its game version: a `versions` registry
+    (game_builds.Registry), when given, tags each run confirmed or unverified."""
     good, rejected, run_shaped, skipped_early = 0, 0, 0, 0
+    if versions is not None:
+        # Pass one: every run's Steam build claim, before any run is tagged, so a history run that
+        # comes earlier in the file than the run that confirms its version is judged with it.
+        for line in iter_upload_lines(body):
+            if b"steam_build" not in line:
+                continue
+            try:
+                d = json.loads(line, parse_constant=lambda c: None)
+                if isinstance(d, dict):
+                    versions.confirmed(d.get("build_id"), d.get("steam_build"))
+            except (ValueError, TypeError, RecursionError):
+                continue
     for line_number, line in enumerate(iter_upload_lines(body), start=1):
         if line_number > MAX_RUNS_PER_UPLOAD:
             raise IngestError(413, "too_many_runs", f"At most {MAX_RUNS_PER_UPLOAD} runs per upload.")
@@ -773,6 +796,12 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                             ids[i] = ids.get(i, 0) + 1
             continue
         if ok:
+            if versions is not None:
+                if versions.confirmed(parsed.get("build"), data.get("steam_build")):
+                    parsed["versionStatus"] = "confirmed"  # beta-info-ok: a label; the run is kept either way
+                else:
+                    parsed["versionStatus"] = "unverified"  # beta-info-ok: a label; the run is kept either way
+                    versions.note_unverified(parsed.get("build"))
             cleaned = clean_telemetry(telemetry)
             if cleaned:
                 if keep_telemetry:
@@ -1514,11 +1543,17 @@ def _build_key(build):
 
 
 def counts_since(build, since) -> bool:
-    """Whether a run of `build` counts toward a card last changed in `since`: it has a version and is not
-    older than the change (a beta build counts like any other). The Cards page's own-runs rule (js/cards-page.js runCountsSince)
+    """Whether a run of `build` counts toward a card last changed in `since`: it has a version, is not
+    older than the change (a beta build counts like any other) and its build has game data (a snapshot
+    or an approved mapping, or is older than the first snapshot): a build without can't be placed
+    against a card's change history yet, and counts again once its snapshot deploys and the profiles
+    are rebuilt. The Cards page's own-runs rule (js/cards-page.js runCountsSince)
     is the same; a test pins them together."""
     key, floor = _build_key(build), _build_key(since)
-    return key is not None and floor is not None and key >= floor
+    if key is None or floor is None or key < floor:
+        return False
+    known = known_ids()
+    return not (known and _no_snapshot(build, known))
 
 
 def _repo_copy(name_parts) -> Path | None:
@@ -2154,6 +2189,16 @@ def migrate_profile(store, slug: str) -> bool:
     return True
 
 
+steam_branches = game_builds.steam_branches  # the one place Steam's branch list is asked; tests replace it
+
+
+def new_registry(store, now: float | None = None) -> "game_builds.Registry":
+    """The game-version registry for one upload or rebuild (builds.py), reading and writing
+    builds/registry.json in `store`."""
+    return game_builds.Registry(store, known_ids(), fetch=lambda: steam_branches(),
+                                 now=(lambda: now) if now is not None else time.time, conflict=StoreConflict)
+
+
 def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
                    snap_runs: list | None = None) -> dict:
     """Merge one upload into the player's profile. A `snap_runs` list, when given, gets
@@ -2161,8 +2206,10 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
     on, for snapshots.upload_note; nothing of it goes into the result or the profile."""
     with Spool() as spool:
         held, why = {}, []
+        versions = new_registry(store, now)
         good, rejected, run_shaped, skipped_early = spool_upload(body, steam_id, spool, held,
-                                                                 rejected_why=why)
+                                                                 rejected_why=why, versions=versions)
+        versions.save()
         if not run_shaped:
             raise IngestError(400, "no_runs", "None of those files could be read as runs.")
         slug, etag, doc = _read_profile(store, steam_id)
@@ -2175,6 +2222,12 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             result["skippedEarly"] = skipped_early
         if rejected and why:
             result["rejectedWhy"] = sorted(set(why))[:5]  # where check_safe refused; no values
+        if versions.unverified:
+            # Published and counted like any run, tagged Unverified; named here for the digest.
+            result["unverified"] = dict(sorted(versions.unverified.items())[:20])
+            print(json.dumps({"unverified_versions": result["unverified"], "steamId": steam_id}))
+        if versions.conflicts:
+            result["versionConflicts"] = versions.conflicts[:10]
         if held:
             # Held, not refused: raw/ keeps them, and tools/rebuild_profiles.py adds
             # them once the game data has what they name (see known_ids()).
@@ -2460,8 +2513,9 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
     rewrite their profile from it; runs with no raw copy stay as they are.
     Like an upload, it goes a month at a time. Site stats aren't touched:
     run tools/rebuild_stats.py afterwards. Runs still naming content the game
-    data lacks (or from a build with no game data) stay held (counted in "held",
-    their IDs in "heldIds"); one that is already published keeps its published
+    data lacks stay held (counted in "held",
+    their IDs in "heldIds"; a build with no game data holds nothing, see unknown_ids);
+    one that is already published keeps its published
     record, as a run the parser refuses does ("heldKept" of the "held").
     Someone with raw uploads and no profile, because every run was held, gets
     one made, as an upload would.
@@ -2481,13 +2535,17 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
             raise IngestError(404, "no_profile", f"No profile for {steam_id}.")
         return _replay_raw(store, steam_id, time.time() if now is None else now, dry_run, lookup_name, strict)
     unreadable, held, guarded = 0, {}, set()
+    versions = new_registry(store, now)
     with Spool() as spool:
         for key, body in _timed(_raw_uploads(store, steam_id), timings, "read_raw"):  # oldest first: later copies win
             try:
                 with _Clock(timings, "parse"):
-                    spool_upload(body, steam_id, spool, held, keep_telemetry=False, guarded=guarded)
+                    spool_upload(body, steam_id, spool, held, keep_telemetry=False, guarded=guarded,
+                                 versions=versions)
             except IngestError:
                 unreadable += 1
+        if not dry_run:
+            versions.save()
         # A held copy never overwrites a valid parse of the same run from another upload.
         held_ts = held.get("ts", set()) - spool.ts
         no_raw = _no_raw(doc) - spool.ts
@@ -3352,6 +3410,7 @@ def build_digest(store, now: float, tally: dict | None = None,
     players, failed, held_ids, held_unnamed = {}, [], {}, 0
     rejected_unnamed, rejected_why = 0, set()
     builds = {}
+    unverified, conflicts = {}, []
     for key, modified in store.list_modified("users/_uploads/"):
         if not since <= modified < now:  # judged from the listing, so old results are never fetched
             continue
@@ -3373,6 +3432,12 @@ def build_digest(store, now: float, tally: dict | None = None,
                 builds[b] = builds.get(b, 0) + n
         for i in res.get("heldIds", []):
             held_ids[i] = held_ids.get(i, 0) + 1
+        for v, n in (res.get("unverified") or {}).items():
+            if isinstance(n, int):
+                unverified[v] = unverified.get(v, 0) + n
+        for c in res.get("versionConflicts") or []:
+            if isinstance(c, dict) and c not in conflicts:
+                conflicts.append(c)
         rejected_why.update(res.get("rejectedWhy", []))
         if not res.get("slug"):
             # Every run held or rejected, from someone with no profile yet: no page to link.
@@ -3416,6 +3481,13 @@ def build_digest(store, now: float, tally: dict | None = None,
     if newer:
         lines.append(f"\nRuns on a newer game build than our card data ({ours}): "
                      + ", ".join(f"{b} ×{n}" for b, n in newer))
+    if unverified:
+        lines.append("\nPublished as Unverified (version not confirmed by a snapshot or Steam): "
+                     + ", ".join(f"{v} ×{n}" for v, n in sorted(unverified.items(), key=lambda vn: -vn[1])))
+    if conflicts:
+        lines.append("\nVersion conflicts (a Steam build id already paired with another version): "
+                     + ", ".join(f"{c.get('version')} claimed build {c.get('buildId')} "
+                                 f"(paired with {c.get('pairedWith')})" for c in conflicts[:10]))
     if failed:
         lines.append(f"\nFailed uploads: {len(failed)} ({', '.join(sorted(set(failed)))})")
 
@@ -3429,6 +3501,7 @@ def build_digest(store, now: float, tally: dict | None = None,
             "held_unnamed": held_unnamed, "failed": failed, "held_ids": held_ranked,
             "rejected_unnamed": rejected_unnamed, "rejected_why": sorted(rejected_why),
             "newer_builds": newer, "card_data_version": ours,
+            "unverified": sorted(unverified.items(), key=lambda vn: -vn[1]), "version_conflicts": conflicts[:10],
             "players": [{"slug": slug, "name": p["name"], "added": p["added"], "uploads": p["uploads"],
                          "via": "/".join(sorted(p["via"])), "new": p["new"], "held": p["held"],
                          "rejected": p["rejected"]}

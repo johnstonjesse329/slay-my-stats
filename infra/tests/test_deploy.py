@@ -1241,5 +1241,70 @@ class IngestTestGate(unittest.TestCase):
         self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests"})
 
 
+class SealBuildsTests(unittest.TestCase):
+    """The deploy seals snapshot versions in the data bucket's build registry (builds.py)."""
+
+    def setUp(self):
+        sys.path.insert(0, str(REPO / "infra" / "lambda" / "ingest"))
+        self.builds = deploy._build_registry_module()
+
+        class Store:
+            def __init__(self):
+                self.objects, self.n = {}, 0
+
+            def get(self, key):
+                return self.objects.get(key)
+
+            def put(self, key, data, meta, if_match):
+                cur = self.objects.get(key)
+                if (cur[2] if cur else None) != if_match:
+                    raise self_outer.builds.Conflict()
+                self.n += 1
+                self.objects[key] = (data, 0, f"e{self.n}", meta)
+
+        self_outer = self
+        self.store = Store()
+
+    def registry(self):
+        return self.builds._unpack(self.store.get(self.builds.REGISTRY_KEY)[0])
+
+    def test_a_build_id_the_registry_lacks_is_added_with_a_loud_warning(self):
+        self.store.put(self.builds.REGISTRY_KEY, self.builds._pack(
+            {"versions": {"v0.115.0": {"build_ids": ["1"], "source": "steam"}}, "lookups": {}, "conflicts": {}}), {}, None)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            warnings = deploy.seal_builds("gamma", store=self.store, sealed={"v0.115.0": "2", "v0.114.0": "7"})
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("WARNING", out.getvalue())
+        doc = self.registry()
+        self.assertEqual(doc["versions"]["v0.115.0"]["build_ids"], ["1", "2"])
+        self.assertTrue(doc["versions"]["v0.115.0"]["sealed"])
+        self.assertEqual((doc["versions"]["v0.114.0"]["source"], doc["versions"]["v0.114.0"]["build_ids"]), ("files", ["7"]))
+
+    def test_a_matching_build_id_seals_without_a_warning_and_the_deploy_never_fails_on_it(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.seal_builds("gamma", store=self.store, sealed={"v0.115.0": "2"}), [])
+            self.assertEqual(deploy.seal_builds("gamma", store=self.store, sealed={"v0.115.0": "2"}), [])
+
+            class Broken:
+                def get(self, key):
+                    raise OSError("down")
+            self.assertEqual(deploy.seal_builds("gamma", store=Broken(), sealed={"v0.115.0": "2"}), [])
+        self.assertTrue(self.registry()["versions"]["v0.115.0"]["sealed"])
+
+    def test_sealed_builds_reads_only_snapshots_with_a_recorded_steam_build(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            (root / "game_builds").mkdir()
+            (root / "game_builds" / "v0.115.0.json").write_text("{}")
+            (root / "local_data" / "build_watch").mkdir(parents=True)
+            (root / "local_data" / "build_watch" / "state.json").write_text(json.dumps({"seen": {
+                "a": {"version": "v0.115.0", "steam_buildid": "27301894"},
+                "b": {"version": "v0.116.0", "steam_buildid": "5"},      # no snapshot
+                "c": {"version": "v0.115.0"}, "d": "junk"}}))
+            with mock.patch.object(deploy, "LOCAL", root):
+                self.assertEqual(deploy.sealed_builds(), {"v0.115.0": "27301894"})
+
+
 if __name__ == "__main__":
     unittest.main()

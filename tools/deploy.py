@@ -786,6 +786,80 @@ def profile_rebuild_inputs() -> dict:
             "derivation": int(derivation[1]), "known_ids_sha256": known}
 
 
+def _build_registry_module():
+    """infra/lambda/ingest/builds.py, the registry the ingest Lambda keeps in the data bucket."""
+    spec = importlib.util.spec_from_file_location("ingest_builds", SRC / "infra" / "lambda" / "ingest" / "builds.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sealed_builds() -> dict:
+    """{version: Steam build id} for every game-data snapshot whose build_watch record (the local state
+    file, written when the build was seen installed) has the Steam build id."""
+    state = LOCAL / "local_data" / "build_watch" / "state.json"
+    try:
+        seen = json.loads(state.read_text(encoding="utf-8")).get("seen", {})
+    except (OSError, ValueError):
+        return {}
+    snapshots = {p.stem for p in (LOCAL / "game_builds").glob("v*.json")}
+    out = {}
+    for entry in seen.values() if isinstance(seen, dict) else ():
+        if not isinstance(entry, dict):
+            continue
+        version, bid = entry.get("version"), entry.get("steam_buildid")
+        if version in snapshots and isinstance(bid, str) and bid.isdigit():
+            out[version] = bid
+    return out
+
+
+class _RegistryStore:
+    """The data bucket as builds.py's store: get(key) and a conditional put."""
+    def __init__(self, s3, bucket, conflict):
+        self.s3, self.bucket, self.conflict = s3, bucket, conflict
+
+    def get(self, key):
+        try:
+            got = self.s3.get_object(Bucket=self.bucket, Key=key)
+        except self.s3.exceptions.NoSuchKey:
+            return None
+        return got["Body"].read(), got["LastModified"].timestamp(), got["ETag"], got.get("Metadata", {})
+
+    def put(self, key, data, metadata, if_match):
+        cond = {"IfMatch": if_match} if if_match else {"IfNoneMatch": "*"}
+        try:
+            self.s3.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType="application/json",
+                               ContentEncoding="gzip", **cond)
+        except self.s3.exceptions.ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in ("PreconditionFailed", "ConditionalRequestConflict"):
+                raise self.conflict() from exc
+            raise
+
+
+def seal_builds(stage: str, store=None, sealed: dict | None = None) -> list[str]:
+    """Record in the data bucket's build registry that each snapshot version was read from the real game
+    files (sealed, source "files"), with the Steam build id build_watch recorded for it. When the
+    registry pairs a version with other build ids, the files' id is added and a warning line is printed
+    (and returned); the deploy goes on. Never fails the deploy."""
+    try:
+        sealed = sealed_builds() if sealed is None else sealed
+        if not sealed:
+            print("Builds: no sealed build ids to record.")
+            return []
+        mod = _build_registry_module()
+        if store is None:
+            import boto3
+            store = _RegistryStore(boto3.client("s3", config=retry_config()), DATA_BUCKETS[stage], mod.Conflict)
+        warnings = mod.seal(store, sealed, conflict=mod.Conflict)
+        for line in warnings:
+            print("Builds: " + line, flush=True)
+        print(f"Builds: sealed {', '.join(sorted(sealed))} in the registry.")
+        return warnings
+    except Exception as exc:  # noqa: BLE001 -- the registry is bookkeeping; a deploy must not die of it
+        print(f"Builds: WARNING the build registry was not updated ({type(exc).__name__}).", flush=True)
+        return []
+
+
 def rebuild_held_runs(stage: str) -> None:
     """Refresh profiles and stats only for inputs the stage has yet to rebuild."""
     import boto3
@@ -1718,6 +1792,7 @@ def main() -> int:
                     deploy_site(stage, commit, validated=shipped and is_validated(stage, commit))
                     with TIMINGS.step("site smoke"):
                         smoke_test_site()
+                    seal_builds(stage)
                     rebuild_held_runs(stage)
                     if stage == "gamma":
                         record_gamma_ok(commit)

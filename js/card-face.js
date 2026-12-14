@@ -153,7 +153,10 @@ function renderCardTile(c) {
       `<span class="tile-enchant-name">${enchantmentLabel(c, enchMeta)}</span></span>`
     : "";
 
-  if (cardFaceAvailable()) {
+  // A card the game data doesn't have yet (a new patch's, before its snapshot ships) has no baked face: it
+  // takes the text tile below, which names it from its id.
+  const tileFace = cardFaceAvailable() ? renderCardFace(c.id, c.upgrade, "xl", { props: c.props }) : "";
+  if (tileFace) {
     // The face already carries the card's own text, so a face tile needs no
     // tooltip -- except for an enchantment, which the baked canonical face cannot
     // show, and the floor's passed-over offers, which belong to the card that was
@@ -164,7 +167,7 @@ function renderCardTile(c) {
     const tileData = encodeURIComponent(JSON.stringify({ id: c.id, upgrade: c.upgrade, props: c.props, enchantment: c.enchantment }));
     return `<div class="card-tile card-tile-face" data-tile-card="${tileData}">
       <div class="tile-face-art">
-        ${renderCardFace(c.id, c.upgrade, "xl", { props: c.props })}
+        ${tileFace}
         ${(enchLabel || countLabel) ? `<div class="tile-badges">${enchLabel}${countLabel}</div>` : ""}
       </div>
       ${floorLabel}

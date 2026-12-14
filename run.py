@@ -780,7 +780,11 @@ def parse_run(path: Path) -> dict:
 # every other field the mod writes (HelpLog.cs); see _help_used. Stored runs are re-read from the raw uploads.
 # v21: the installed game version is read from the run's top-level "installed_game_version", where the mod
 # writes it (the nested slay_my_stats_mod copy stays as a fallback); stored runs are re-read from the raw uploads.
-PARSER_VERSION = 21
+# v22: a run is never held for its game build and carries "versionStatus" (confirmed or unverified, set at
+# ingest); runs once held only for their build are re-read from the raw uploads and published.
+# v22 affects only: profiles whose raw uploads hold runs once held just for their build (a build with no snapshot);
+# every other run parses the same, apart from the new versionStatus label.
+PARSER_VERSION = 22
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
