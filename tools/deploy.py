@@ -112,6 +112,10 @@ picked each, the jobs, and the checks skipped. The same selection runs by hand:
 `python tools/ui_checks.py --changed origin/gamma`, or `--all` (`--full-cls` adds the 6-minute layout-shift run)
 for a nightly sweep. `DEPLOY_SKIP_POPUPS=1`, `DEPLOY_SKIP_PARTNERS=1` and `DEPLOY_SKIP_OVERFLOW=1` skip the
 pop-up, Partners and all other checks.
+The whole step is skipped ("ui checks skipped: only Lambda/doc/test files changed since <sha>") when gamma has a recorded clean pass on an
+ancestor, only `infra/`, `docs/`, `*.md` and `tools/test_*.py` paths changed since it (moves and deletions count under both names; nothing
+the site build reads is in that list) and the borrowed inputs match the pass's fingerprint. The pass is recorded in `slay-my-stats-ui-baseline`
+in the git directory only after the selected checks all ran and passed (none skipped by DEPLOY_SKIP_*, none unrun), never after a skip or a failure; any doubt runs the checks.
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
@@ -617,6 +621,20 @@ def remove_export(out: Path) -> None:
     shutil.rmtree(out)
 
 
+def _borrowed_candidates(local: Path):
+    """The top-level names of the main checkout's ignored inputs an export borrows (art folders, the game
+    data JSONs, game_builds, infra/cdk.context.json); the export links or copies those that exist."""
+    listed = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", cwd=local)
+    # An older main checkout may lack the commit's ignore rule for a new art folder.
+    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS):
+        if not entry:
+            continue
+        name = entry.rstrip("/")
+        if ("/" in name and name != "infra/cdk.context.json") or name in NOT_INPUTS:
+            continue
+        yield name
+
+
 def export_commit(commit: str) -> Path:
     """
     Write `commit`'s tracked files to LOCAL/EXPORT_DIR and borrow the main checkout's ignored
@@ -634,15 +652,8 @@ def export_commit(commit: str) -> Path:
     with tarfile.open(fileobj=io.BytesIO(tar.stdout)) as t:
         t.extractall(out, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
-    listed = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", cwd=LOCAL)
     borrowed = []
-    # An older main checkout may lack the commit's ignore rule for a new art folder.
-    for entry in (*listed.split("\0"), *BAKED_ART_DIRS, *GAME_DATA_DIRS):
-        if not entry:
-            continue
-        name = entry.rstrip("/")
-        if ("/" in name and name != "infra/cdk.context.json") or name in NOT_INPUTS:
-            continue
+    for name in _borrowed_candidates(LOCAL):
         src, dst = LOCAL / name, out / name
         if dst.exists() or not src.exists():
             continue
@@ -1161,7 +1172,133 @@ def popup_files_changed(commit: str | None, files: tuple[str, ...] = ()) -> list
     return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
 
 
-def check_ui(stage: str, commit: str | None, st: Step | None = None) -> None:
+# ---- skipping the browser checks when the change cannot reach the built site ----
+
+# Paths whose change cannot alter dist/ (checked against build_site.py, run.py, tools/game_builds.py and
+# tools/power_curve, which never read docs/, a .md file or infra/): the Lambda code, the CDK stack and
+# infra tests, docs, Markdown anywhere, and tools/test_*.py. Everything else (run.py, build_site.py, js/,
+# site/, css, other tools/*.py, JSON data) can, so a change to it runs the checks.
+UI_SKIP_PREFIXES = ("infra/", "docs/")
+
+
+def ui_skippable_path(path: str) -> bool:
+    d, _, name = path.rpartition("/")
+    return (path.startswith(UI_SKIP_PREFIXES) or path.endswith(".md")
+            or (d == "tools" and name.startswith("test_") and name.endswith(".py")))
+
+
+def _ui_baseline_file() -> Path:
+    return _git_common() / "slay-my-stats-ui-baseline"
+
+
+def read_ui_baseline(stage: str) -> tuple[str, str] | None:
+    """(commit, borrowed-inputs fingerprint) of the stage's last full UI-check pass, or None."""
+    f = _ui_baseline_file()
+    if not f.exists():
+        return None
+    for line in f.read_text(encoding="utf-8").splitlines():
+        parts = line.split(" ")
+        if len(parts) == 3 and parts[0] == stage:
+            return parts[1], parts[2]
+    return None
+
+
+def record_ui_baseline(stage: str, commit: str, fingerprint: str) -> None:
+    """Remember that the full UI-check suite passed on `commit` with these borrowed inputs (one line per
+    stage). Only a clean pass of the selected checks calls this, never a skip or a failure."""
+    f = _ui_baseline_file()
+    lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    lines = [x for x in lines if x.split(" ")[0] != stage] + [f"{stage} {commit} {fingerprint}"]
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def borrowed_fingerprint(local: Path | None = None, manifest: Path | None = None) -> str | None:
+    """A fingerprint of the ignored inputs an export borrows from the main checkout (_borrowed_candidates):
+    files by content, art folders by tools/art_manifest.json (check_art has just proved the art matches
+    it, so the manifest's bytes stand for the art), other folders (game_builds, game_art ...) by every
+    file's path, size and modified time. None when it can't be told."""
+    local = Path(local or LOCAL)
+    manifest = Path(manifest or SRC / "tools" / "art_manifest.json")
+    try:
+        art_dirs, art_hash = set(), ""
+        if manifest.is_file():
+            spec = importlib.util.spec_from_file_location("art_manifest", Path(__file__).with_name("art_manifest.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            art_dirs, art_hash = set(mod.ART_DIRS), hashlib.sha256(manifest.read_bytes()).hexdigest()
+        h = hashlib.sha256()
+        for name in sorted(set(_borrowed_candidates(local))):
+            p = local / name
+            if not p.exists():
+                continue
+            if p.is_file():
+                h.update(f"file {name} {hashlib.sha256(p.read_bytes()).hexdigest()}\n".encode())
+            elif name in art_dirs:
+                h.update(f"art {name} {art_hash}\n".encode())
+            else:
+                h.update(f"dir {name}\n".encode())
+                for root, dirs, files in os.walk(p):
+                    dirs.sort()
+                    for fn in sorted(files):
+                        fp = Path(root) / fn
+                        s = fp.stat()
+                        h.update(f"{fp.relative_to(p).as_posix()} {s.st_size} {s.st_mtime_ns}\n".encode())
+        return h.hexdigest()
+    except Exception as e:  # any doubt runs the checks
+        print(f"Check: could not fingerprint the borrowed inputs ({e}).")
+        return None
+
+
+def _git_out(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True)
+
+
+def ui_skip_decision(stage: str, commit: str | None, fingerprint: str | None, repo: Path | None = None) -> tuple[bool, str]:
+    """(skip, message): skip the browser checks only when the stage has a recorded clean pass on an ancestor
+    of `commit`, the diff since it lists only ui_skippable_path paths (deletions and moves count under their
+    old and new names; a type change always runs) and the borrowed inputs are unchanged. Any doubt or
+    error runs them. The message is the line to print: why they skip, or why they run."""
+    repo = Path(repo or _HERE)
+    try:
+        if not commit:
+            return False, "no commit (a working tree is deployed as it is)"
+        if not fingerprint:
+            return False, "the borrowed inputs could not be fingerprinted"
+        base = read_ui_baseline(stage)
+        if not base:
+            return False, f"no UI-check pass recorded for {stage}"
+        base_sha, base_fp = base
+        shas = []
+        for ref in (base_sha, commit):
+            r = _git_out(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+            if r.returncode:
+                return False, f"{ref[:7]} is not a commit here"
+            shas.append(r.stdout.decode().strip())
+        if _git_out(repo, "merge-base", "--is-ancestor", shas[0], shas[1]).returncode != 0:
+            return False, f"the recorded pass {base_sha[:7]} is not an ancestor of {commit[:7]}"
+        d = _git_out(repo, "diff", "--name-status", "-z", "--no-renames", shas[0], shas[1])
+        if d.returncode:
+            return False, "the diff since the recorded pass could not be read"
+        tokens = d.stdout.decode("utf-8", errors="replace").split("\0")
+        if tokens and tokens[-1] == "":
+            tokens.pop()
+        if len(tokens) % 2:
+            return False, "the diff since the recorded pass could not be parsed"
+        changes = list(zip(tokens[::2], tokens[1::2]))
+        for status, path in changes:
+            if status not in ("A", "M", "D"):
+                return False, f"{path} changed type or status ({status})"
+            if not ui_skippable_path(path):
+                return False, f"{path} changed ({status}), and it can change the site"
+        if fingerprint != base_fp:
+            return False, "the borrowed inputs (art, game data) changed since the recorded pass"
+        return True, (f"ui checks skipped: only Lambda/doc/test files changed since {base_sha[:7]} "
+                      f"({len(changes)} files); borrowed inputs unchanged")
+    except Exception as e:
+        return False, f"could not decide ({e})"
+
+
+def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     """
     Gamma only, after the build and before the upload: run the browser checks (tools/ui_checks.py) the files
     changed since gamma's last pass can reach, side by side, on the built site, and stop on any failure
@@ -1169,11 +1306,13 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> None:
     no list names runs every check, and says so. A check that can't run (no local profiles, no Playwright, a
     browser that won't start, a timeout) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1,
     DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
+    Returns True only when the selected jobs all ran and passed, with no group skipped by DEPLOY_SKIP_* and
+    no check left unrun; a step that ran nothing returns False.
     """
     st = st or Step({})
     if stage != "gamma":
         st.skip("gamma only")
-        return
+        return False
     skipped_groups = tuple(g for g, var in ui_checks.SKIP_VARS.items() if os.environ.get(f"DEPLOY_SKIP_{var}") == "1")
     for g in skipped_groups:
         print(f"Check: skipping the {g} checks (DEPLOY_SKIP_{ui_checks.SKIP_VARS[g]}=1).")
@@ -1184,12 +1323,12 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> None:
         print("Check: " + ui_checks.describe_jobs(todo), flush=True)
     if not todo:
         st.skip("nothing to run: " + (", ".join(skipped_groups) + " skipped" if skipped_groups else "no covered file changed"))
-        return
+        return False
     users = LOCAL / "local_data" / "users"
     if not (users / "_index.json.gz").exists():
         print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
-        return
+        return False
     print(f"Check: running {len(todo)} UI job(s) in a local browser, {ui_checks.DEFAULT_CAP} slots...", flush=True)
     results = ui_checks.run_checks(todo, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, cwd=SRC, python=sys.executable)
     failed, unrun = ui_checks.report(results)
@@ -1199,6 +1338,9 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> None:
     if failed:
         raise DeployError(f"UI check failed: {', '.join(failed)} (lines above). "
                           "Fix it, or DEPLOY_SKIP_OVERFLOW=1 / DEPLOY_SKIP_POPUPS=1 / DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
+    # The selection covers every file changed since gamma's last pass, so a clean pass of it moves the chain.
+    return not unrun and not skipped_groups
+
 
 def _feedback_ok_file() -> Path:
     return _gamma_ok_file().with_name("slay-my-stats-feedback-ok")
@@ -1392,8 +1534,18 @@ def validate_site(stage: str, commit: str | None = None, validated: bool = False
         if validated:
             print("Check: the push already passed the UI checks for this commit, skipping them.")
             st.skip("validated by the push")
+        elif stage != "gamma":
+            check_ui(stage, commit, st)   # skips itself: gamma only
         else:
-            check_ui(stage, commit, st)
+            fingerprint = borrowed_fingerprint()
+            skip, why = ui_skip_decision(stage, commit, fingerprint)
+            if skip:
+                print(why)
+                st.skip(why)
+            else:
+                print(f"ui checks run: {why}.")
+                if check_ui(stage, commit, st) is True and commit and fingerprint:
+                    record_ui_baseline(stage, commit, fingerprint)
 
 
 def deploy_site(stage: str, commit: str | None = None, validated: bool = False) -> None:

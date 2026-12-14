@@ -7,6 +7,8 @@ silence fails the deploy) and lets production take only the commit gamma last pa
 """
 import contextlib
 import os
+import shutil
+import subprocess
 import io
 import json
 import sys
@@ -205,6 +207,221 @@ class UiCheckGate(unittest.TestCase):
              mock.patch.object(deploy, "_gamma_ok_file", return_value=Path(__file__)):
             deploy.popup_files_changed("b" * 40)
         self.assertIn("--no-renames", ran.call_args.args[0])
+
+
+class UiSkipBaseline(unittest.TestCase):
+    """The browser checks are skipped only when the stage has a clean pass on an ancestor and nothing the
+    build reads changed since (real git repo, real baseline file)."""
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, files=None, delete=(), move=()):
+        for rel, text in (files or {}).items():
+            f = self.repo / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text, encoding="utf-8")
+        for rel in delete:
+            (self.repo / rel).unlink()
+        for old, new in move:
+            (self.repo / new).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / old).rename(self.repo / new)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@example.com")
+        self.git("config", "user.name", "t")
+        self.git("config", "commit.gpgsign", "false")
+        self.base = self.commit({"site/x.html": "x", "js/a.js": "a", "docs/d.md": "d", "infra/lambda/h.py": "h"})
+        self.baseline_file = Path(tmp.name) / "ui-baseline"
+        p = mock.patch.object(deploy, "_ui_baseline_file", return_value=self.baseline_file)
+        p.start()
+        self.addCleanup(p.stop)
+        deploy.record_ui_baseline("gamma", self.base, "fp1")
+
+    def decide(self, commit, fp="fp1", stage="gamma"):
+        return deploy.ui_skip_decision(stage, commit, fp, repo=self.repo)
+
+    def test_only_allowlisted_paths_skip(self):
+        c = self.commit({"infra/lambda/h.py": "h2", "docs/new.md": "n", "README.md": "r", "tools/test_x.py": "t",
+                         "site/pages/README.md": "m"})
+        skip, why = self.decide(c)
+        self.assertTrue(skip, why)
+        self.assertEqual(why, f"ui checks skipped: only Lambda/doc/test files changed since {self.base[:7]} (5 files); "
+                              "borrowed inputs unchanged")
+
+    def test_an_unchanged_commit_skips(self):
+        self.assertTrue(self.decide(self.base)[0])
+
+    def test_a_js_change_runs(self):
+        skip, why = self.decide(self.commit({"js/a.js": "b"}))
+        self.assertFalse(skip)
+        self.assertIn("js/a.js", why)
+
+    def test_a_move_out_of_site_runs_under_both_names(self):
+        skip, why = self.decide(self.commit(move=[("site/x.html", "docs/x.html")]))
+        self.assertFalse(skip)
+        self.assertIn("site/x.html", why)
+
+    def test_a_deleted_site_file_runs(self):
+        self.assertFalse(self.decide(self.commit(delete=["site/x.html"]))[0])
+
+    def test_a_non_test_tool_runs(self):
+        self.assertFalse(self.decide(self.commit({"tools/build_x.py": "1"}))[0])
+
+    def test_mixed_runs(self):
+        self.assertFalse(self.decide(self.commit({"docs/d.md": "2", "dashboard.css": "c"}))[0])
+
+    def test_a_type_change_runs(self):
+        (self.repo / "docs" / "d.md").unlink()
+        try:
+            os.symlink("../site/x.html", self.repo / "docs" / "d.md")
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "t")
+        self.assertFalse(self.decide(self.git("rev-parse", "HEAD"))[0])
+
+    def test_no_baseline_runs(self):
+        self.baseline_file.unlink()
+        skip, why = self.decide(self.base)
+        self.assertFalse(skip)
+        self.assertIn("no UI-check pass", why)
+
+    def test_the_baseline_is_per_stage(self):
+        self.assertFalse(self.decide(self.base, stage="prod")[0])
+
+    def test_a_baseline_that_is_not_an_ancestor_runs(self):
+        self.git("checkout", "-q", "-b", "other", self.base)
+        other = self.commit({"docs/o.md": "o"})
+        self.git("checkout", "-q", "-")
+        main = self.commit({"docs/m.md": "m"})
+        deploy.record_ui_baseline("gamma", other, "fp1")
+        skip, why = self.decide(main)
+        self.assertFalse(skip)
+        self.assertIn("not an ancestor", why)
+
+    def test_an_unknown_baseline_commit_runs(self):
+        deploy.record_ui_baseline("gamma", "f" * 40, "fp1")
+        self.assertFalse(self.decide(self.base)[0])
+
+    def test_changed_borrowed_inputs_run(self):
+        skip, why = self.decide(self.commit({"docs/m.md": "m"}), fp="fp2")
+        self.assertFalse(skip)
+        self.assertIn("borrowed inputs", why)
+
+    def test_no_fingerprint_or_commit_runs(self):
+        self.assertFalse(self.decide(self.base, fp=None)[0])
+        self.assertFalse(self.decide(None)[0])
+
+    def test_fingerprint_follows_the_ignored_inputs(self):
+        local = self.repo / "local"
+        local.mkdir()
+        (local / "game_builds").mkdir()
+        (local / "game_builds" / "v1.json").write_text("{}", encoding="utf-8")
+        (local / "card_data.json").write_text("1", encoding="utf-8")
+        # a local clone whose ignore file names them, as the main checkout's does
+        main = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, main, True)
+        subprocess.run(["git", "init", "-q"], cwd=main, check=True)
+        (main / ".gitignore").write_text("card_data.json\n", encoding="utf-8")
+        (main / "card_data.json").write_text("1", encoding="utf-8")
+        (main / "game_builds").mkdir()
+        (main / "game_builds" / "v1.json").write_text("{}", encoding="utf-8")
+        a = deploy.borrowed_fingerprint(main, manifest=main / "none.json")
+        self.assertEqual(a, deploy.borrowed_fingerprint(main, manifest=main / "none.json"))
+        (main / "card_data.json").write_text("2", encoding="utf-8")
+        self.assertNotEqual(a, deploy.borrowed_fingerprint(main, manifest=main / "none.json"))
+        b = deploy.borrowed_fingerprint(main, manifest=main / "none.json")
+        (main / "game_builds" / "v2.json").write_text("{}", encoding="utf-8")
+        self.assertNotEqual(b, deploy.borrowed_fingerprint(main, manifest=main / "none.json"))
+
+
+class UiBaselineWiring(unittest.TestCase):
+    """validate_site records a baseline only after a clean pass of the selected checks, never after a skip."""
+    SHA = "b" * 40
+
+    def run_validate(self, decision, check_result):
+        with mock.patch.object(deploy, "check_data_inputs"), mock.patch.object(deploy, "run"), \
+             mock.patch.object(deploy, "borrowed_fingerprint", return_value="fp"), \
+             mock.patch.object(deploy, "ui_skip_decision", return_value=decision), \
+             mock.patch.object(deploy, "check_ui", return_value=check_result) as ui, \
+             mock.patch.object(deploy, "record_ui_baseline") as rec, \
+             mock.patch("sys.stdout", io.StringIO()) as out:
+            deploy.validate_site("gamma", self.SHA)
+        return ui, rec, out.getvalue()
+
+    def test_a_skip_runs_nothing_and_records_nothing(self):
+        ui, rec, out = self.run_validate((True, "ui checks skipped: only Lambda/doc/test files changed since abc1234 (1 files); borrowed inputs unchanged"), True)
+        ui.assert_not_called()
+        rec.assert_not_called()
+        self.assertIn("ui checks skipped: only Lambda/doc/test files", out)
+
+    def test_a_full_pass_records_the_baseline(self):
+        ui, rec, out = self.run_validate((False, "no UI-check pass recorded for gamma"), True)
+        ui.assert_called_once()
+        rec.assert_called_once_with("gamma", self.SHA, "fp")
+        self.assertIn("ui checks run: no UI-check pass recorded", out)
+
+    def test_a_partial_run_records_nothing(self):
+        _, rec, _ = self.run_validate((False, "x"), False)
+        rec.assert_not_called()
+
+    def test_the_real_baseline_file_keeps_one_line_per_stage(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(deploy, "_ui_baseline_file", return_value=Path(t) / "b"):
+            deploy.record_ui_baseline("gamma", "1" * 40, "f1")
+            deploy.record_ui_baseline("prod", "2" * 40, "f2")
+            deploy.record_ui_baseline("gamma", "3" * 40, "f3")
+            self.assertEqual(deploy.read_ui_baseline("gamma"), ("3" * 40, "f3"))
+            self.assertEqual(deploy.read_ui_baseline("prod"), ("2" * 40, "f2"))
+
+
+class UiBaselineRecordedByCheckUi(unittest.TestCase):
+    """check_ui's return value: True after a clean pass of the selected jobs only."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "local_data" / "users").mkdir(parents=True)
+        (root / "local_data" / "users" / "_index.json.gz").write_bytes(b"")
+        for target in ("LOCAL", "SRC"):
+            p = mock.patch.object(deploy, target, root)
+            p.start()
+            self.addCleanup(p.stop)
+        for var in ("DEPLOY_SKIP_OVERFLOW", "DEPLOY_SKIP_POPUPS", "DEPLOY_SKIP_PARTNERS"):
+            os.environ.pop(var, None)
+
+    def check(self, changed, code=0, env=None):
+        def fake_run(jobs, **kw):
+            return [deploy.ui_checks.Result(j, code, "", "could not finish\n", 1.0) for j in jobs]
+        with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
+             mock.patch.object(deploy.ui_checks, "run_checks", side_effect=fake_run), \
+             mock.patch.dict(os.environ, env or {}), mock.patch("sys.stdout", io.StringIO()):
+            return deploy.check_ui("gamma", "a" * 40)
+
+    def test_a_selected_subset_passing_counts(self):
+        self.assertIs(self.check(["js/relics-page.js"]), True)
+
+    def test_a_skipped_group_does_not(self):
+        self.assertFalse(self.check(["dashboard.css"], env={"DEPLOY_SKIP_POPUPS": "1"}))
+
+    def test_an_unrun_check_does_not(self):
+        self.assertFalse(self.check(["dashboard.css"], code=2))
+
+    def test_nothing_to_run_does_not(self):
+        self.assertFalse(self.check([]))
+
+    def test_a_failure_raises(self):
+        with self.assertRaises(deploy.DeployError):
+            self.check(["dashboard.css"], code=1)
 
 
 class UiSelection(unittest.TestCase):
@@ -686,12 +903,14 @@ class PushThenDeploy(unittest.TestCase):
             self.cdk.append(list(args))
             return mock.Mock(stdout="Resources\n[~] something changed")
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
-                 "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated") + self.WRITERS
+                 "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated",
+                 "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline") + self.WRITERS
         for name in names:
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
             self.addCleanup(p.stop)
         self.calls.export_commit.return_value = Path("export")
+        self.calls.ui_skip_decision.return_value = (False, "mocked")
         self.calls.upload_changed_dist.return_value = ["index.html"]
         for name, value in (("run", run), ("deploy_lock", mock.MagicMock()), ("use_stage", mock.Mock(return_value="gamma")),
                             ("use_ref", mock.Mock(return_value=self.SHA)), ("is_validated", mock.Mock(return_value=False)),
