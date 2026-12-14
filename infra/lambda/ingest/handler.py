@@ -54,10 +54,12 @@ Storage (the data bucket; CloudFront serves users/* only):
                             parsed runs (UTC start time), sorted by ts.
                             Written before the summary lists them.
     users/_index.json.gz    public player list: {"v":1, "players":[{slug,
-                            name, runs, updated, wins, a10, dread, last,
+                            name, runs, updated, wins, a10, low, dread, last,
                             chars}]}, for search and the Players page.
                             wins: won runs (all modes); a10: won asc-10
-                            runs in standard or dread mode; dread: won
+                            runs in standard or dread mode; low: won
+                            standard-mode runs below asc 10 (the Players
+                            page's Wins sort); dread: won
                             dread runs; last: newest run's ts; chars:
                             {CHARACTER: [highest asc of a won standard
                             run or null, 1 if a dread run was won else 0]}
@@ -1383,7 +1385,7 @@ def _claim_slug(store, steam_id: str, name: str, data: bytes, meta: dict) -> str
 
 def month_tally(runs: list[dict]) -> dict:
     """The roster figures of one month's runs (see run_totals)."""
-    out = {"wins": 0, "a10": 0, "dread": 0, "last": 0, "chars": {}}
+    out = {"wins": 0, "a10": 0, "low": 0, "dread": 0, "last": 0, "chars": {}}
     for r in runs:
         out["last"] = max(out["last"], int(r.get("ts") or 0))
         cell = out["chars"].setdefault(r.get("char"), [None, 0])
@@ -1393,6 +1395,8 @@ def month_tally(runs: list[dict]) -> dict:
         mode = r.get("mode")
         if r.get("asc") == 10 and mode in ("standard", "dread"):
             out["a10"] += 1
+        if mode == "standard" and isinstance(r.get("asc"), int) and r["asc"] < 10:
+            out["low"] += 1
         if mode == "dread":
             out["dread"] += 1
             cell[1] = 1
@@ -1405,11 +1409,11 @@ def month_tally(runs: list[dict]) -> dict:
 def run_totals(tallies) -> dict:
     """A player's roster figures from their per-month tallies (month_tally).
     wins: won runs, all modes; a10: won asc-10 runs, standard or dread;
-    dread: won dread runs; last: newest run's ts; chars: {character: [highest
+    low: won standard-mode runs below asc 10; dread: won dread runs; last: newest run's ts; chars: {character: [highest
     asc of a won standard run or None, 1 if a dread run was won]}."""
-    out = {"wins": 0, "a10": 0, "dread": 0, "last": 0, "chars": {}}
+    out = {"wins": 0, "a10": 0, "low": 0, "dread": 0, "last": 0, "chars": {}}
     for t in tallies:
-        for k in ("wins", "a10", "dread"):
+        for k in ("wins", "a10", "low", "dread"):
             out[k] += t.get(k, 0)
         out["last"] = max(out["last"], t.get("last", 0))
         for c, (asc, dread) in t.get("chars", {}).items():
@@ -1424,10 +1428,11 @@ def run_totals(tallies) -> dict:
 def _tallies_for(store, slug: str, months, known: dict) -> dict:
     """month -> tally for every month in `months`: from `known` where it has
     one, otherwise read from the month file (a profile from before tallies
-    needs this once; the summary written next keeps them)."""
+    needs this once; the summary written next keeps them). A known tally
+    without "low" (written before that figure) counts as missing."""
     out = {}
     for m in months:
-        if m in known:
+        if m in known and "low" in known[m]:
             out[m] = known[m]
         else:
             got = store.get(month_key(slug, m))
@@ -1445,7 +1450,7 @@ def _update_index(store, slug: str, name: str, runs: int, now: float, totals: di
         players, etag = _read_index(store)
         old = next((p for p in players if p["slug"] == slug), {})
         players = [p for p in players if p["slug"] != slug]
-        entry = {k: old[k] for k in ("wins", "a10", "dread", "last", "chars") if k in old}
+        entry = {k: old[k] for k in ("wins", "a10", "low", "dread", "last", "chars") if k in old}
         entry.update(totals or {})
         updated = old["updated"] if keep_updated and "updated" in old else int(now)
         players.append({"slug": slug, "name": name, "runs": runs, "updated": updated, **entry})

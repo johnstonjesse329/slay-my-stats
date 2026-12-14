@@ -1021,7 +1021,7 @@ class ProcessTests(Uploads, unittest.TestCase):
         blob = json.loads(gzip.decompress(self.store.objects["users/mrbean.json.gz"][0]))
         self.assertEqual(blob, {"v": 2, "name": "Mr. Bean!", "parser": run.PARSER_VERSION,
                                 "months": {"2023-11": [1700000001]}, "noRaw": [],
-                                "tally": {"2023-11": {"wins": 1, "a10": 0, "dread": 0, "last": 1700000001,
+                                "tally": {"2023-11": {"wins": 1, "a10": 0, "low": 1, "dread": 0, "last": 1700000001,
                                                       "chars": {"IRONCLAD": [3, 0]}}}})
         month = json.loads(gzip.decompress(self.store.objects["users/mrbean/2023-11.json.gz"][0]))
         self.assertEqual((month["v"], [r["ts"] for r in month["runs"]]), (2, [1700000001]))
@@ -1129,7 +1129,7 @@ class ProcessTests(Uploads, unittest.TestCase):
         self.assertEqual(self.store.slug(), "mrbean")
         self.assertEqual(self.store.index(),
                          [{"slug": "mrbean", "name": "Mr. Bean!", "runs": 1, "updated": int(NOW),
-                           "wins": 1, "a10": 0, "dread": 0, "last": 1700000001,
+                           "wins": 1, "a10": 0, "low": 1, "dread": 0, "last": 1700000001,
                            "chars": {"IRONCLAD": [3, 0]}}])
 
     def test_steam_id_never_public(self):
@@ -3388,6 +3388,49 @@ class RosterTotalsTests(Uploads, unittest.TestCase):
         e = self.entry()
         self.assertEqual((e["wins"], e["dread"], e["a10"], e["last"]), (3, 1, 1, 1700000006))
         self.assertEqual(e["chars"]["IRONCLAD"], [10, 1])
+
+
+class LowWinsTests(Uploads, unittest.TestCase):
+    """The roster's "low" figure: won standard-mode runs below asc 10."""
+
+    def test_month_tally_low_by_mode_and_ascension(self):
+        runs = [{"ts": 1, "won": True, "mode": m, "asc": a, "char": "C"}
+                for m in ("standard", "daily", "blitz", "custom", "dread") for a in (0, 9, 10)]
+        runs.append({"ts": 2, "won": False, "mode": "standard", "asc": 3, "char": "C"})   # lost
+        runs.append({"ts": 3, "won": True, "mode": "standard", "asc": None, "char": "C"})  # no asc
+        runs.append({"ts": 4, "won": True, "mode": "standard", "asc": "5", "char": "C"})   # string asc
+        runs.append({"ts": 5, "won": True, "char": "C"})                                   # no mode
+        t = handler.month_tally(runs)
+        self.assertEqual(t["low"], 2)  # standard asc 0 and 9 only
+        self.assertEqual(handler.month_tally([])["low"], 0)
+
+    def test_run_totals_sums_low(self):
+        self.assertEqual(handler.run_totals([{"low": 2}, {"low": 3}, {}])["low"], 5)
+
+    def test_tallies_for_recomputes_only_tallies_missing_low(self):
+        self.ingest(body_of(minimal_run(1700000001, ascension=3), minimal_run(1710000000, ascension=4)))
+        slug = self.store.index()[0]["slug"]
+        known = {"2023-11": {"wins": 1, "a10": 0, "dread": 0, "last": 1, "chars": {}},   # old: no low
+                 "2024-03": {"wins": 9, "a10": 0, "low": 0, "dread": 0, "last": 1, "chars": {}}}
+        out = handler._tallies_for(self.store, slug, ["2023-11", "2024-03"], known)
+        self.assertEqual(out["2023-11"]["low"], 1)         # recomputed from the month file
+        self.assertIs(out["2024-03"], known["2024-03"])    # cached low: 0 reused
+
+    def test_upload_uses_fresh_tally_for_its_month_and_publishes_low(self):
+        self.ingest(body_of(minimal_run(1700000001, ascension=3), minimal_run(1710000000, ascension=4)))
+        self.assertEqual(self.store.index()[0]["low"], 2)
+        self.assertEqual(self.store.profile()["tally"]["2024-03"]["low"], 1)
+        # Strip low from the stored tallies; an upload into 2024-03 refreshes that month and the
+        # other month (missing low) is recomputed.
+        slug, etag, doc = handler._read_profile(self.store, STEAM_ID)
+        for t in doc["tally"].values():
+            del t["low"]
+        self.store.put(handler.blob_key(slug), handler._pack(doc), {}, etag)
+        self.ingest(body_of(minimal_run(1710000005, ascension=10), minimal_run(1710000006, ascension=0)),
+                    now=NOW + 120)
+        self.assertEqual(self.store.index()[0]["low"], 3)
+        self.assertEqual({m: t["low"] for m, t in self.store.profile()["tally"].items()},
+                         {"2023-11": 1, "2024-03": 2})
 
 
 class CountingStore(MemStore):
