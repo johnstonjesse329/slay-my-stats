@@ -23,12 +23,9 @@ class CardVersions(unittest.TestCase):
     ]
     NAMES = {"CARD.HAVOC": "Havoc", "CARD.IRON_WAVE": "Iron Wave", "CARD.OTHER": "Other"}
 
-    def test_newest_non_fixed_change_wins_and_beta_is_skipped(self):
-        got = bcv.card_versions(self.NEWS, self.NAMES, beta=("v0.115.0",))
-        self.assertEqual(got, {"CARD.HAVOC": "v0.112.0", "CARD.IRON_WAVE": "v0.111.0"})
-
-    def test_without_the_beta_list_the_beta_change_counts(self):
-        self.assertEqual(bcv.card_versions(self.NEWS, self.NAMES)["CARD.HAVOC"], "v0.115.0")
+    def test_newest_non_fixed_change_wins_and_a_beta_patch_counts(self):
+        got = bcv.card_versions(self.NEWS, self.NAMES)
+        self.assertEqual(got, {"CARD.HAVOC": "v0.115.0", "CARD.IRON_WAVE": "v0.111.0"})
 
 
 CARD = {"type": "Attack", "rarity": "Common", "energy": 1, "desc": "Deal 6."}
@@ -60,7 +57,7 @@ class FromSnapshots(unittest.TestCase):
                      item("Patch v0.113.0", 2, "Reworked [b]Gee[/b] card.")]
 
     def stable(self, news=None):
-        return bcv.compute(self.root, news, self.names, policy=self.policy)["stable"]
+        return bcv.compute(self.root, news, self.names, policy=self.policy)["changes"]
 
     def test_diff_derived_change_is_dated_at_the_snapshot_that_shows_it(self):
         self.assertEqual(self.stable()["CARD.D"], [{"build": "v0.113.0", "source": "diff"}])
@@ -70,17 +67,17 @@ class FromSnapshots(unittest.TestCase):
         self.assertEqual(self.stable(self.news)["CARD.N"], [{"build": "v0.112.0", "source": "notes"}])
 
     def test_notes_pinning_a_diff_window_make_it_both(self):
-        self.assertEqual(self.stable(self.news)["CARD.B"], [{"build": "v0.112.0", "source": "both"}])
+        self.assertEqual(self.stable(self.news)["CARD.B"], [{"build": "v0.112.0", "source": "both"},
+                                                           {"build": "v0.115.0", "source": "diff"}])
         self.assertEqual(self.stable(self.news)["CARD.D"], [{"build": "v0.113.0", "source": "diff"}])
 
     def test_notes_for_a_build_with_a_snapshot_are_not_used(self):
         self.assertNotIn("CARD.G", self.stable(self.news))
 
-    def test_beta_diffs_stay_out_of_the_stable_last_change(self):
+    def test_a_beta_diff_is_the_last_change(self):
         got = bcv.compute(self.root, self.news, self.names, policy=self.policy)
-        self.assertEqual(got["beta"]["CARD.B"], [{"build": "v0.115.0", "source": "diff"}])
-        self.assertEqual(bcv.flat(got)["CARD.B"], "v0.112.0")
-        self.assertNotIn("v0.115.0", bcv.flat(got).values())
+        self.assertEqual(got["changes"]["CARD.B"][-1], {"build": "v0.115.0", "source": "diff"})
+        self.assertEqual(bcv.flat(got)["CARD.B"], "v0.115.0")
 
     def test_stale_guard(self):
         got = bcv.compute(self.root, self.news, self.names, policy=self.policy)

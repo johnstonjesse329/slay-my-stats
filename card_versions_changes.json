@@ -1,217 +1,5 @@
 {
- "beta": {
-  "CARD.ANGUISH": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.ARROW_STAB": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.BLIGHT_STRIKE": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.BLOSSOM_SHOT": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.CHO_CHORUS": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.CHO_LIMBS": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.CODA": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.COMPOST": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.DEATH_MARCH": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.DISLIKE_YOU": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.EPIC_RETRIEVAL": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.FEAR": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.GROWTH": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.HARMONIC_SHIELD": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.HOBBLING_SHOT": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.KI_REST": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.KI_VERSE": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.LOCKED_IN": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.LULLABY": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.NAIL": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.OPTIMISM": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.SCULPTING_STRIKE": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.SHOW_OFF": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.SIMPLETON": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.SONG_PATH": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.SOW": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.STEADY_CADENCE": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.TIMBER": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.TRICK_SHOT": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.TUNE": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.TWIN_SHOT": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.VIOLENT_CHORD": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.WAH_BLAST": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.WAH_SYMPHONY": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ],
-  "CARD.YAH": [
-   {
-    "build": "v0.115.0",
-    "source": "diff"
-   }
-  ]
- },
- "stable": {
+ "changes": {
   "CARD.ABRASIVE": [
    {
     "build": "v0.104.0",
@@ -260,6 +48,12 @@
     "source": "diff"
    }
   ],
+  "CARD.ANGUISH": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
   "CARD.ANOINTED": [
    {
     "build": "v0.113.0",
@@ -303,6 +97,10 @@
   "CARD.ARROW_STAB": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -416,6 +214,12 @@
     "source": "notes"
    }
   ],
+  "CARD.BLIGHT_STRIKE": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
   "CARD.BLOODLETTING": [
    {
     "build": "v0.109.0",
@@ -424,6 +228,12 @@
    {
     "build": "v0.111.1",
     "source": "notes"
+   }
+  ],
+  "CARD.BLOSSOM_SHOT": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.BOMBARDMENT": [
@@ -544,11 +354,21 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.CHO_FIRM": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.CHO_LIMBS": [
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -566,6 +386,12 @@
    {
     "build": "v0.101.0",
     "source": "notes"
+   }
+  ],
+  "CARD.CODA": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.COLLISION_COURSE": [
@@ -604,6 +430,12 @@
    {
     "build": "v0.111.1",
     "source": "notes"
+   }
+  ],
+  "CARD.COMPOST": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.CONCOCT": [
@@ -712,6 +544,10 @@
    {
     "build": "v0.107.1",
     "source": "notes"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.DEBILITATE": [
@@ -779,6 +615,12 @@
    },
    {
     "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.DISLIKE_YOU": [
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -884,6 +726,12 @@
     "source": "notes"
    }
   ],
+  "CARD.EPIC_RETRIEVAL": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
   "CARD.ETERNAL_ARMOR": [
    {
     "build": "v0.100.0",
@@ -964,6 +812,12 @@
    {
     "build": "v0.107.1",
     "source": "notes"
+   }
+  ],
+  "CARD.FEAR": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.FERAL": [
@@ -1142,6 +996,10 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.GUARDS": [
@@ -1183,6 +1041,10 @@
   "CARD.HARMONIC_SHIELD": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -1266,6 +1128,12 @@
    {
     "build": "v0.100.0",
     "source": "notes"
+   }
+  ],
+  "CARD.HOBBLING_SHOT": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.HOLOGRAM": [
@@ -1434,11 +1302,19 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.KI_VERSE": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -1480,9 +1356,19 @@
     "source": "notes"
    }
   ],
+  "CARD.LOCKED_IN": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
   "CARD.LULLABY": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -1620,6 +1506,10 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.NEOWS_FURY": [
@@ -1700,6 +1590,12 @@
    {
     "build": "v0.111.1",
     "source": "notes"
+   }
+  ],
+  "CARD.OPTIMISM": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.ORBIT": [
@@ -2082,6 +1978,10 @@
    {
     "build": "v0.100.0",
     "source": "notes"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.SEANCE": [
@@ -2168,6 +2068,10 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.SHROUD": [
@@ -2196,6 +2100,10 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.SKEWER": [
@@ -2213,6 +2121,10 @@
   "CARD.SONG_PATH": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -2239,6 +2151,12 @@
   "CARD.SOVEREIGN_BLADE": [
    {
     "build": "v0.113.0",
+    "source": "diff"
+   }
+  ],
+  "CARD.SOW": [
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -2296,6 +2214,12 @@
    {
     "build": "v0.111.1",
     "source": "notes"
+   }
+  ],
+  "CARD.STEADY_CADENCE": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.STOKE": [
@@ -2520,6 +2444,12 @@
     "source": "notes"
    }
   ],
+  "CARD.TIMBER": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
   "CARD.TIMES_UP": [
    {
     "build": "v0.111.1",
@@ -2576,11 +2506,19 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.TUNE": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -2592,6 +2530,12 @@
    {
     "build": "v0.111.1",
     "source": "notes"
+   }
+  ],
+  "CARD.TWIN_SHOT": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.TWIN_STRIKE": [
@@ -2676,6 +2620,10 @@
    {
     "build": "v0.114.0",
     "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "CARD.VITRIOL": [
@@ -2712,6 +2660,12 @@
     "source": "diff"
    }
   ],
+  "CARD.WAH_BLAST": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
+   }
+  ],
   "CARD.WAH_CHO_KI": [
    {
     "build": "v0.114.0",
@@ -2733,6 +2687,10 @@
   "CARD.WAH_SYMPHONY": [
    {
     "build": "v0.114.0",
+    "source": "diff"
+   },
+   {
+    "build": "v0.115.0",
     "source": "diff"
    }
   ],
@@ -2776,6 +2734,12 @@
    {
     "build": "v0.100.0",
     "source": "notes"
+   }
+  ],
+  "CARD.YAH": [
+   {
+    "build": "v0.115.0",
+    "source": "diff"
    }
   ],
   "RELIC.BRILLIANT_SCARF": [

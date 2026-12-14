@@ -9,8 +9,8 @@ untick a build, hold a run back, or drop a run from a count, a benchmark or a st
 
 This scans the code that handles runs (js/, site/, run.py, the ingest Lambda, build_site.py, and the
 tools that are not game-data tooling) for the ways that list is read. A line that reads it for
-information only carries `beta-info-ok` and says why. tools/game_builds.py, refresh_game_data.py,
-build_watch.py and build_card_versions.py work on game-data snapshots, not runs, and are not scanned.
+information only carries `beta-info-ok` and says why. tools/game_builds.py, refresh_game_data.py
+and build_watch.py work on game-data snapshots, not runs, and are not scanned.
 The browser check (tools/test_default_view_shows_all_runs.py) and the unit tests prove the behaviour;
 this keeps the code from growing a new read of the list.
 """
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_FILES = {"tools/game_builds.py", "tools/refresh_game_data.py", "tools/build_watch.py",
-              "tools/build_card_versions.py", "tools/game_data_resolver.py", "tools/check_beta_not_filtering.py",
+              "tools/game_data_resolver.py", "tools/check_beta_not_filtering.py",
               "tools/deploy.py", "tools/build_known_ids.py"}
 # How the list is read: the policy key, the helper functions, the JS set, a JS field.
 READS = re.compile(r"""\[\s*["']beta["']\s*\]|\.get\(\s*["']beta["']|\bis_beta\s*\(|\bbeta_builds\b|\b_beta_builds\b"""
