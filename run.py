@@ -784,7 +784,12 @@ def parse_run(path: Path) -> dict:
 # ingest); runs once held only for their build are re-read from the raw uploads and published.
 # v22 affects only: profiles whose raw uploads hold runs once held just for their build (a build with no snapshot);
 # every other run parses the same, apart from the new versionStatus label.
-PARSER_VERSION = 22
+# v23: the bot-pick log. A call may be {src: "bot" | "ours", pick, ours, bot, ...} with no bars: it is kept as "call" on a
+# card / shop / grid entry (it used to land in callRaw for want of bars); every call with a src gets "followedCall" (the
+# taken item is the shown pick; Skip counts) on every kind, and the new kinds (event, map_pick, rest, reward, treasure) are
+# kept whole like "ancient". "slay_my_stats_mod"."bot_health" is kept as the run's "botHealth".
+# v23 affects only: mod uploads whose help log holds a "src"; every other run parses the same.
+PARSER_VERSION = 23
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1227,7 +1232,7 @@ HELP_LOG_FIELDS = frozenset({
     "taken", "askedDiffers", "act", "elites", "safe", "shop", "warned", "hp", "maxHp", "band", "eliteChecks",
     "encounter", "suggestion", "weight", "bars", "source", "reason", "belowCut", "missing", "weights",
     "model", "pick", "conf", "take", "margin", "path", "model_pick", "model_bars", "barred", "rule", "trigger", "need",
-    "id", "upgrade", "mark", "marks"})
+    "id", "upgrade", "mark", "marks", "src", "ours", "bot", "slot", "net", "ms"})
 
 # Fields _help_used reads itself, by kind; any other field of an entry is copied by _help_extras.
 _HELP_HANDLED_MAP = {"kind", "floor", "options", "taken", "rules", "build", "commit", "act", "elites", "safe", "shop",
@@ -1243,6 +1248,13 @@ def _help_call(raw, n_options):
     def num(v):
         return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1
     pick, take = raw.get("pick"), raw.get("take")
+    if raw.get("src") in ("bot", "ours"):
+        # The bot-pick log (no bars): the shown pick and who made it; "ours" and "bot" and the rest are kept as sent.
+        if not _help_int(pick, -1, n_options - 1):
+            return None
+        call = {"src": raw["src"], "pick": pick}
+        _help_extras(raw, call, ())
+        return call
     if not (_help_int(raw.get("model"), 0, 2**53) and _help_int(pick, -1, n_options - 1) and _help_int(raw.get("bars"), 1, 3)
             and num(raw.get("conf")) and num(raw.get("skip"))
             and isinstance(take, list) and len(take) == n_options and all(num(t) for t in take)):
@@ -1253,6 +1265,58 @@ def _help_call(raw, n_options):
     # path, model_pick, model_bars, barred, rule, trigger and whatever the mod adds: kept as sent
     _help_extras(raw, call, ())
     return call
+
+
+def _help_item_key(o):
+    """What one option or taken item is, as a plain string: a bare id, an object's id / key / text key, or a map node
+    ([x, y] or "x,y"; the upload check refuses a comma in a string, so "x_y" and "x.y" are read the same way)."""
+    if isinstance(o, str):
+        m = re.fullmatch(r"(\d{1,3})[,_.](\d{1,3})", o)
+        return f"{m.group(1)},{m.group(2)}" if m else o
+    if isinstance(o, (list, tuple)) and len(o) == 2 and all(_help_int(v, 0, 999) for v in o):
+        return f"{o[0]},{o[1]}"
+    if isinstance(o, dict):
+        for k in ("id", "key", "textKey", "text_key", "option"):
+            if isinstance(o.get(k), (str, int)) and not isinstance(o.get(k), bool):
+                return _help_item_key(o[k]) if isinstance(o[k], str) else str(o[k])
+    return None
+
+
+def _help_taken_keys(taken):
+    """The items an entry's "taken" names, as strings; None when it is missing or unreadable."""
+    if taken is None:
+        return None
+    if isinstance(taken, list) and not (len(taken) == 2 and all(_help_int(v, 0, 999) for v in taken)):
+        keys = [_help_item_key(t) for t in taken]
+        return [k for k in keys if k is not None]
+    key = _help_item_key(taken)
+    return None if key is None else [key]
+
+
+def _help_followed_call(entry):
+    """Whether the taken item is the shown call's pick (Skip counts), or None when there is no call with a src, no
+    "taken", or the pick names no option."""
+    call, options = entry.get("call"), entry.get("options")
+    if not (isinstance(call, dict) and call.get("src") in ("bot", "ours") and _help_int(call.get("pick"), -1, 999)
+            and isinstance(options, list)):
+        return None
+    taken = _help_taken_keys(entry.get("taken"))
+    if taken is None:
+        return None
+    if call["pick"] < 0:
+        return HELP_SKIP in taken
+    if call["pick"] >= len(options):
+        return None
+    want = _help_item_key(options[call["pick"]])
+    return None if want is None else want in taken
+
+
+def _bot_health(data):
+    """The run's bot counts ("slay_my_stats_mod"."bot_health"), kept as sent; None when absent."""
+    reported = data.get("slay_my_stats_mod")
+    raw = reported.get("bot_health") if isinstance(reported, dict) else None
+    ok, kept = _help_json(raw) if isinstance(raw, dict) else (False, None)
+    return kept if ok and kept else None
 
 
 def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
@@ -1494,11 +1558,18 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                 entry["tookRed"] = any(w[2] == "red" and [w[0], w[1]] in path for w in warned)
                 entry["tookMarks"] += ["red"] if entry["tookRed"] else []
             _help_extras(e, entry, _HELP_HANDLED_MAP)  # hp, maxHp, band, eliteChecks, ...
+            if "call" in entry and "taken" in entry:
+                done = _help_followed_call(entry)
+                if done is not None:
+                    entry["followedCall"] = done
             out.append(entry)
             continue
         if kind not in ("card", "shop", "grid"):
             # any other kind ("ancient" is the Neow / Ancient relic screen): kept whole, nothing read into it
             _help_extras(e, entry, {"kind", "floor", "rules", "build", "commit"})
+            done = _help_followed_call(entry)
+            if done is not None:
+                entry["followedCall"] = done
             out.append(entry)
             continue
         options = _help_card_options(raw)
@@ -1519,7 +1590,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         if skip:
             entry["skip"] = True
         ids = [o["id"] for o in options]
-        call = _help_call(e.get("call"), len(options)) if kind == "card" and len(options) == len(raw[:MAX_HELP_OPTIONS]) else None
+        call = _help_call(e.get("call"), len(options)) if (kind == "card" or (kind in ("shop", "grid") and isinstance(e.get("call"), dict) and "src" in e["call"])) and len(options) == len(raw[:MAX_HELP_OPTIONS]) else None
         if call:
             entry["call"] = call
         elif "call" in e:  # a call that fails the checks (or on a shop/grid): kept as sent, apart, never read
@@ -1813,6 +1884,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     modifiers = _run_modifiers(data)
     maps = _act_maps(data)
     help_used = _help_used(data, cards_offered, maps)
+    bot_health = _bot_health(data)
     for problem in help_violations(help_used):
         logging.getLogger("run").error("run.help invariant broken: %s", problem)
 
@@ -1855,6 +1927,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **({"modifiers": modifiers} if modifiers else {}),
         **({"maps": maps} if maps else {}),
         **({"help": help_used} if help_used else {}),
+        **({"botHealth": bot_health} if bot_health else {}),
     }
 
 

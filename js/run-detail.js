@@ -2353,6 +2353,7 @@ function renderDetailTimeline(run) {
         <div class="node-icon">${icon}</div>
         <div class="${hpClass}">${hpText}</div>
         <div class="node-indicators">${indicators.join("")}</div>
+        ${helpFloorTags(run, node)}
         <div class="node-tooltip">${tooltip}</div>
       </div>`;
     }).join("");

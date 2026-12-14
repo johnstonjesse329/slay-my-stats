@@ -188,7 +188,7 @@ Tables (all keyed by run_id; idx is list order, 0-based):
   measured_removed run_id, floor, removed: the record's `measured` rows that say HP removed in a fight
                    (the evidence the site uses to spot Fur Coat-marked fights; only that field).
   advice_asked     one row per click of the mod's question mark (the record's "help" list): run_id,
-                   event_order, kind (card, shop, grid, map), floor, act, options (JSON as logged),
+                   event_order, kind (card, shop, grid, map, and the bot-pick kinds event, map_pick, rest, reward, treasure), floor, act, options (JSON as logged),
                    suggested (card id, 'SKIP', NULL without a call), skip_flag, bars, conf, take
                    (JSON), skip_chance, margin, model_built, rules, mod_version (the SlayMyStats
                    entry in the run's mods, NULL if absent), taken (JSON), resolution ('chosen' when
@@ -202,7 +202,7 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    party, pick1, build, commit_sha, the call's call_path ('model', 'owner-rule',
                    'barred-fallback'), model_pick / model_bars (the model's own call before barring),
                    barred (JSON [[option index, reason code]]), call_rule ('size-skip', 'late-bar',
-                   'owner-rule'), call_trigger, call_raw (a call the ingest could not read, as sent), a shop's
+                   'owner-rule'), call_trigger, call_src ('bot' or 'ours': whose call was shown; those calls have no bars) with call_ours (JSON: our own call when the bot's was shown) and call_bot (JSON: the bot's action identity, net, ms), call_raw (a call the ingest could not read, as sent), a shop's
                    or grid's values_model / values_need / values_take / values_bars (the model's chance and
                    0-2 bars per option), repeats (JSON: the later entries of a shop visit the ingest merged into this one, whole), a map's hp / max_hp / band / elite_checks, and extra: a JSON object
                    of any field with no column (empty or NULL when none), so a field the mod adds is never lost.
@@ -390,7 +390,7 @@ SCHEMA = {
         build VARCHAR, commit_sha VARCHAR, call_path VARCHAR, model_pick INTEGER, model_bars INTEGER, barred VARCHAR,
         call_rule VARCHAR, call_trigger VARCHAR, call_raw VARCHAR, values_model BIGINT, values_need INTEGER,
         values_take VARCHAR, values_bars VARCHAR, hp INTEGER, max_hp INTEGER, band VARCHAR, elite_checks VARCHAR,
-        repeats VARCHAR, extra VARCHAR""",
+        repeats VARCHAR, call_src VARCHAR, call_ours VARCHAR, call_bot VARCHAR, extra VARCHAR""",
     "advice_ancient": """run_id VARCHAR, event_order INTEGER, floor INTEGER, act INTEGER, encounter VARCHAR, options VARCHAR,
         suggestion VARCHAR, reason VARCHAR, missing VARCHAR, weight DOUBLE, weights VARCHAR, bars INTEGER, source VARCHAR,
         below_cut BOOLEAN, asked BOOLEAN, taken VARCHAR, rules VARCHAR, build VARCHAR, commit_sha VARCHAR,
@@ -538,7 +538,7 @@ ADVICE_ENTRY_FIELDS = {"kind", "floor", "act", "options", "skip", "call", "callR
 ADVICE_ANCIENT_FIELDS = {"kind", "floor", "encounter", "options", "suggestion", "reason", "missing", "weight", "weights",
                          "bars", "source", "belowCut", "asked", "taken", "rules", "build", "commit"}
 ADVICE_CALL_FIELDS = {"model", "pick", "bars", "conf", "take", "skip", "margin", "path", "model_pick", "model_bars",
-                      "barred", "rule", "trigger"}
+                      "barred", "rule", "trigger", "src", "ours", "bot", "slot", "net", "ms"}
 ADVICE_VALUES_FIELDS = {"model", "need", "take", "bars"}
 
 
@@ -629,6 +629,7 @@ def advice_rows(run_id, r, tl, all_mods):
             _int(vals.get("model")), _int(vals.get("need")), _j(vals.get("take")), _j(vals.get("bars")),
             _int(e.get("hp")), _int(e.get("maxHp")), e.get("band") if isinstance(e.get("band"), str) else None,
             _j(e.get("eliteChecks")), _j(e.get("repeats")),
+            c.get("src") if isinstance(c.get("src"), str) else None, _j(c.get("ours")), _j(c.get("bot")),
             advice_extra(e, ADVICE_ENTRY_FIELDS, call, vals)))
     return rows
 

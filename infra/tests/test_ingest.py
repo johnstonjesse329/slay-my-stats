@@ -751,6 +751,104 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
             entry, = self.helped([dict(base, commit=commit)])
             self.assertEqual(entry, plain, commit)
 
+    # --- the bot-pick log: a call with a src (no bars), the new kinds, bot_health ---
+
+    def test_help_bot_call_without_bars_is_kept_as_call_with_ours_and_bot(self):
+        ours = {"model": 1764800000, "pick": 0, "bars": 2, "conf": 0.5, "take": [0.5, 0.2], "skip": 0.3}
+        bot = {"kind": "card", "id": "CARD.B", "slot": 1, "net": "abcdef012345", "ms": 120}
+        call = {"src": "bot", "pick": 1, "ours": ours, "bot": bot}
+        floors = [[("CARD.A", False), ("CARD.B", True)]]
+        entry, = self.helped([{"kind": "card", "floor": 1, "asked": False, "options": ["CARD.A", "CARD.B"], "call": call}],
+                             floors=floors)
+        self.assertEqual(entry["call"], call)
+        self.assertNotIn("callRaw", entry)
+        self.assertIs(entry["followedCall"], True)
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": dict(call, pick=0)}],
+                             floors=floors)
+        self.assertIs(entry["followedCall"], False)
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": {"src": "ours", "pick": -1}}],
+                             floors=[[("CARD.A", False), ("CARD.B", False)]])
+        self.assertIs(entry["followedCall"], True)  # Skip counts
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": {"src": "ours", "pick": -1}}],
+                             floors=floors)
+        self.assertIs(entry["followedCall"], False)
+        for bad in ({"src": "bot", "pick": 5}, {"src": "bot", "pick": "x"}, {"src": "bot"}):  # no readable pick: kept apart
+            entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A", "CARD.B"], "call": bad}])
+            self.assertNotIn("call", entry)
+            self.assertEqual(entry["callRaw"], bad)
+
+    def test_help_new_kinds_are_kept_whole_and_judged_against_taken(self):
+        cases = [
+            ("ancient", ["RELIC.A", "RELIC.B"], "RELIC.B", 1, True),
+            ("ancient", ["RELIC.A", "RELIC.B"], "RELIC.A", 1, False),
+            ("event", [{"id": "EVENT.X.options.A", "text": "a"}, "EVENT.X.options.B"], "EVENT.X.options.A", 0, True),
+            ("event", ["EVENT.X.options.A", "EVENT.X.options.B"], "EVENT.X.options.A", 1, False),
+            ("map_pick", [[1, 1], [1, 2]], "1_2", 1, True),
+            ("map_pick", [[1, 1], [1, 2]], [1, 1], 1, False),
+            ("rest", ["HEAL", "SMITH"], "SMITH", 1, True),
+            ("rest", ["HEAL", "SMITH"], "HEAL", 1, False),
+            ("reward", ["GOLD", "POTION"], ["GOLD"], 0, True),
+            ("reward", ["GOLD", "POTION"], ["POTION"], 0, False),
+            ("treasure", ["RELIC.Z"], "RELIC.Z", 0, True),
+            ("treasure", ["RELIC.Z"], "RELIC.Y", 0, False),
+        ]
+        for kind, options, taken, pick, followed in cases:
+            for src in ("bot", "ours"):
+                for asked in (True, False):
+                    raw = {"kind": kind, "floor": 3, "asked": asked, "options": options, "taken": taken,
+                           "call": {"src": src, "pick": pick, "bot": {"kind": "x", "id": "y", "slot": 0, "net": "ab", "ms": 5}}}
+                    entry, = self.helped([raw])
+                    label = (kind, taken, src, asked)
+                    self.assertIs(entry["followedCall"], followed, label)
+                    self.assertEqual({k: v for k, v in entry.items() if k != "followedCall"}, raw, label)  # as sent
+        entry, = self.helped([{"kind": "reward", "floor": 3, "options": ["GOLD"], "call": {"src": "bot", "pick": -1}, "taken": ["SKIP"]}])
+        self.assertIs(entry["followedCall"], True)
+        entry, = self.helped([{"kind": "rest", "floor": 3, "options": ["HEAL"], "call": {"src": "bot", "pick": 0}}])
+        self.assertNotIn("followedCall", entry)  # nothing recorded as taken: no verdict
+
+    def test_help_map_call_with_a_src_is_judged_too(self):
+        entry, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2], [5, 4]], "taken": [5, 4],
+                               "call": {"src": "bot", "pick": 1}}])
+        self.assertIs(entry["followedCall"], True)
+        entry, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2], [5, 4]], "taken": [5, 4],
+                               "call": {"src": "ours", "pick": 0}}])
+        self.assertIs(entry["followedCall"], False)
+
+    def test_help_old_entries_without_a_src_parse_as_before(self):
+        call = {"model": 5, "pick": 0, "bars": 1, "conf": 0.4, "take": [0.4], "skip": 0.2}
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"], "taken": ["CARD.A"], "call": call}])
+        self.assertEqual(entry["call"], call)
+        self.assertIs(entry["followedCall"], True)
+        entry, = self.helped([{"kind": "ancient", "floor": 0, "options": ["RELIC.A"], "taken": "RELIC.A", "bars": 2}])
+        self.assertNotIn("followedCall", entry)
+        entry, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2]], "taken": [5, 2]}])
+        self.assertNotIn("followedCall", entry)
+
+    def test_bot_health_is_kept_on_the_run_and_absent_without_it(self):
+        health = {"covered": 9, "bot_shown": 7, "ours": {"late": 1, "failed": 0}, "none": 0, "uncovered_ours": 2}
+        base = minimal_run(1700000002, slay_my_stats_mod={"help": [], "bot_health": health})
+        self.assertEqual(handler.run.parse_run_data(base, steam_id=STEAM_ID)["botHealth"], health)
+        base = minimal_run(1700000002, slay_my_stats_mod={"help": [], "bot_health": "x"})
+        self.assertNotIn("botHealth", handler.run.parse_run_data(base, steam_id=STEAM_ID))
+        self.assertNotIn("botHealth", handler.run.parse_run_data(minimal_run(1700000002), steam_id=STEAM_ID))
+
+    def test_help_a_bot_log_survives_ingest_but_a_comma_in_a_string_is_refused(self):
+        """The upload check takes only [A-Za-z0-9_.-] in a string: a map node must be sent as "x_y", not "x,y"."""
+        good = {"help": [{"kind": "map_pick", "floor": 2, "act": 0, "options": [[1, 1]], "taken": "1_1",
+                          "call": {"src": "bot", "pick": 0, "bot": {"kind": "map_node", "id": "1_1", "slot": 0, "net": "ab", "ms": 3}}}],
+                "bot_health": {"covered": 1, "bot_shown": 1}}
+        self.assertIsNone(handler.unsafe_path(minimal_run(1700000002, slay_my_stats_mod=good)))
+        bad = json.loads(json.dumps(good).replace('"1_1"', '"1,1"'))
+        self.assertEqual(handler.unsafe_path(minimal_run(1700000002, slay_my_stats_mod=bad)) is None, False)
+
+    def test_help_coop_run_keeps_only_the_uploaders_entries(self):
+        data = minimal_run(1700000002, slay_my_stats_mod={"help": [{"kind": "rest", "floor": 1, "options": ["HEAL"], "taken": "HEAL",
+                                                                   "call": {"src": "bot", "pick": 0}}]})
+        data["players"] = [data["players"][0], dict(data["players"][0], id=2)]
+        parsed = handler.run.parse_run_data(data, steam_id=STEAM_ID)
+        self.assertEqual([e["kind"] for e in parsed["help"]], ["rest"])
+        self.assertTrue(all("help" not in (s or {}) for s in parsed.get("partySeats", [])))
+
     def test_help_each_kind_is_parsed(self):
         got = self.helped([
             {"kind": "card", "floor": 1, "options": ["CARD.A"], "taken": ["CARD.A"]},
