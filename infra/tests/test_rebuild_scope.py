@@ -133,10 +133,23 @@ class ScopeTableTests(unittest.TestCase):
         self.assertIn(21, rebuild_scope.PARSER_SCOPES)
         self.assertIsNone(rebuild_scope.scopes_between(19, 21))  # 20 is undeclared: everyone
 
-    def test_the_live_table_has_no_entry_for_the_current_step(self):
-        # Step 22 rebuilds everyone (it touches handler.rebuild_profile); an accidental scope for it must fail here.
-        self.assertEqual(run.PARSER_VERSION, 22)
-        self.assertNotIn(22, rebuild_scope.PARSER_SCOPES)
+    def test_every_parser_step_is_declared(self):
+        problems = rebuild_scope.undeclared_steps(run.PARSER_VERSION)
+        self.assertEqual(problems, [], "declare a scope or an {'all': reason} for the new parser step in "
+                                      "tools/rebuild_scope.py PARSER_SCOPES: " + "; ".join(problems))
+
+    def test_the_declaration_check_catches_gaps(self):
+        ok = {"label": "x", "handler_unchanged": True}
+        self.assertEqual(rebuild_scope.undeclared_steps(22, {21: ok, 22: {"all": "why"}}), [])
+        self.assertEqual(len(rebuild_scope.undeclared_steps(22, {21: ok})), 1)  # missing
+        self.assertEqual(len(rebuild_scope.undeclared_steps(22, {21: ok, 22: {"all": " "}})), 1)  # empty reason
+        self.assertEqual(len(rebuild_scope.undeclared_steps(22, {21: ok, 22: {"label": "y"}})), 1)  # no handler flag
+
+    def test_an_all_entry_rebuilds_everyone(self):
+        table = {21: {"label": "x", "handler_unchanged": True}, 22: {"all": "why"}}
+        self.assertIsNone(rebuild_scope.scopes_between(21, 22, table))
+        self.assertEqual(rebuild_scope.step_all_reason(22, table), "why")
+        self.assertIsNone(rebuild_scope.step_all_reason(21, table))
 
     def test_additive_catalog_rules(self):
         add = rebuild_scope.catalog_added

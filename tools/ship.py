@@ -333,9 +333,79 @@ def landed(plan: Plan, g: Git) -> str:
     return g.out("ls-remote", "origin", f"refs/heads/{plan.branch}").split("	")[0].strip()
 
 
+def read_rebuild_marker(stage: str, env=None) -> dict | None:
+    """The stage's deploy marker (analytics/deploy/profile-rebuild.json): one S3 GET through the aws CLI
+    with the deploy profile. None when it is absent or unreadable."""
+    sys.path.insert(0, str(REPO / "tools"))
+    try:
+        import deploy
+        cenv = dict(os.environ if env is None else env)
+        cenv.setdefault("AWS_PROFILE", DEPLOY_PROFILE)
+        res = subprocess.run(["aws", "s3", "cp", f"s3://{deploy.DATA_BUCKETS[stage]}/{deploy.PROFILE_REBUILD_KEY}", "-"],
+                             capture_output=True, text=True, timeout=20, env=cenv)
+        doc = json.loads(res.stdout) if res.returncode == 0 else None
+        return doc if isinstance(doc, dict) else None
+    except Exception:  # noqa: BLE001 -- the preview never blocks a ship
+        return None
+    finally:
+        sys.path.remove(str(REPO / "tools"))
+
+
+def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None) -> str:
+    """The profile rebuild the deploy to `stage` will do, from the checkout's inputs and the stage's marker.
+    Never raises: anything unreadable prints as unknown."""
+    try:
+        for p in (REPO / "tools", REPO / "infra" / "lambda" / "ingest"):
+            if str(p) not in sys.path:
+                sys.path.insert(0, str(p))
+        import deploy
+        import rebuild_scope
+        scopes = rebuild_scope.PARSER_SCOPES if scopes is None else scopes
+        old_src = deploy.SRC
+        deploy.SRC = Path(repo)
+        try:
+            inputs = deploy.profile_rebuild_inputs()
+        finally:
+            deploy.SRC = old_src
+    except Exception as e:  # noqa: BLE001
+        return f"  rebuild: unknown (inputs unreadable: {type(e).__name__})"
+    try:
+        marker = (read_marker or read_rebuild_marker)(stage)
+    except Exception:  # noqa: BLE001
+        marker = None
+    if not isinstance(marker, dict):
+        return "  rebuild: unknown (marker unreadable)"
+    new_p, old_p = inputs["parser_version"], marker.get("parser_version")
+    known_changed = marker.get("known_ids_sha256") != inputs["known_ids_sha256"]
+    facts = [f"parser {old_p} -> {new_p}" if old_p != new_p else f"parser {new_p} (unchanged)",
+             "known IDs hash changes" if known_changed else "known IDs hash unchanged"]
+    changed = [k for k in inputs if marker.get(k) != inputs[k]]
+    if not changed:
+        verdict = "rebuild: none"
+    elif changed == ["derivation"]:
+        verdict = "rebuild: none (profiles; log reading backfill only)"
+    elif changed == ["stats_layout"]:
+        verdict = "rebuild: none (profiles; stats recount only)"
+    else:
+        verdict = "rebuild: scoped (known IDs: only profiles held for added IDs, all if any removed)"
+        if isinstance(old_p, int) and old_p < new_p:
+            found = rebuild_scope.scopes_between(old_p, new_p, scopes)
+            if found is None:
+                why = "; ".join(f"step {n}: {r}" for n in range(old_p + 1, new_p + 1)
+                                if (r := rebuild_scope.step_all_reason(n, scopes)))
+                verdict = f"rebuild: all (reason {why})"
+            elif found:
+                verdict = "rebuild: scoped (" + ", ".join(s.get("label", "?") for s in found) + ")"
+        elif old_p != new_p:
+            verdict = "rebuild: all (parser version moved backwards or is unreadable)"
+        elif "known_ids_sha256" not in changed:
+            verdict = "rebuild: none (profiles; stats recount only)"
+    return "  " + verdict + f"   [{'; '.join(facts)}]"
+
+
 def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
              data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None, deploy_cmd=None,
-             clock=time.monotonic, tick: float = 0.05) -> int:
+             clock=time.monotonic, tick: float = 0.05, read_marker=None) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
@@ -344,6 +414,7 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
         print(f"ship: refused. {e}", file=out)
         return 1
     print(plan.text(), file=out)
+    print(rebuild_preview(stage, repo, read_marker), file=out)
     if dry_run:
         return 0
     if stage == "prod":
