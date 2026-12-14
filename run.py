@@ -782,6 +782,8 @@ def parse_run(path: Path) -> dict:
 # writes it (the nested slay_my_stats_mod copy stays as a fallback); stored runs are re-read from the raw uploads.
 # v22: a run is never held for its game build and carries "versionStatus" (confirmed or unverified, set at
 # ingest); runs once held only for their build are re-read from the raw uploads and published.
+# v22 affects only: profiles whose raw uploads hold runs once held just for their build (a build with no snapshot);
+# every other run parses the same, apart from the new versionStatus label.
 PARSER_VERSION = 22
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).

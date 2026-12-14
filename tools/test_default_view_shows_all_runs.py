@@ -12,7 +12,8 @@ vanilla, standard / dread / daily, on several dates. It then checks, with empty 
   1. every build box is ticked,
   2. the Runs list, read page by page, holds exactly the run ids (ts) in DATA.runsData,
   3. Overview's run count equals the standard and Dread runs in DATA.runsData (the modes it opens on),
-  4. a saved filter from before the fix (every build but the beta ones, no version stamp) opens on all builds,
+  4. a run tagged unverified (versionStatus) is listed and counted, and its page shows the "Unverified" tag,
+  5. a saved filter from before the fix (every build but the beta ones, no version stamp) opens on all builds,
      and an explicit choice saved by the current version stays as chosen.
 
     infra/.venv/Scripts/python tools/test_default_view_shows_all_runs.py
@@ -47,6 +48,7 @@ def fixture_runs(runs):
                 r.update(ts=base + n * DAY * 3, build=BETA, mp=mp, mode=mode, won=bool(n % 2))
                 r["mods"] = [{"id": "OtherMod", "version": "1"}] if modded else []
                 r.pop("party", None)
+                r["versionStatus"] = "unverified"  # a run is never hidden for an unconfirmed version
                 out.append(r)
     return out
 
@@ -117,6 +119,17 @@ def main():
         assert len(listed) == len(set(listed)), "a run is listed twice"
         missing, extra = sorted(set(served) - set(listed)), sorted(set(listed) - set(served))
         assert not missing and not extra, f"Runs list differs from DATA.runsData: hidden {missing[:5]}, not served {extra[:5]}"
+
+        # An unverified run is listed (above) and its page carries the "Unverified" tag; a confirmed one does not.
+        bad = page.evaluate("DATA.runsData.find(r => r.versionStatus === 'unverified' && r.mode === 'standard' && !r.mp).ts")
+        good = page.evaluate("DATA.runsData.find(r => r.versionStatus !== 'unverified' && r.mode === 'standard' && !r.mp).ts")
+        for ts, want in ((bad, 1), (good, 0)):
+            page.goto("about:blank")
+            page.goto(f"{BASE}/u/{SLUG}#detail/{ts}")
+            page.wait_for_selector(".detail-run-header-bar", timeout=30000)
+            page.wait_for_timeout(800)
+            tags = page.eval_on_selector_all(".detail-run-header-bar .run-mode-tag", "els => els.map(e => e.textContent.trim())")
+            assert tags.count("Unverified") == want, f"run {ts}: tags {tags}, wanted {want} Unverified"
 
         # A save from before the fix: every build but the beta ones, no version stamp.
         old = page.evaluate("({...currentSharedFilterState(), fv: undefined, allBuilds: false, builds: DATA.builds.filter(b => b !== '%s')})" % BETA)
