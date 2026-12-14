@@ -818,8 +818,8 @@ function renderDeckLinksHtml(deck, relics, character, only) {
 let synergyInspectTrigger = null;
 function showSynergyItemTooltip(button) {
   if (!window.matchMedia("(hover: hover)").matches || document.querySelector(".card-lightbox")) return;
-  // A relic tile already shows its text, except in the narrow layout.
-  if (button.querySelector(".rt-desc")?.offsetParent) return;
+  // No popup over a tile that already shows itself: a card face, or a relic with its text on show.
+  if (button.querySelector(".cardface:not(.is-missing), .rt-desc")?.offsetParent) return;
   const item = JSON.parse(decodeURIComponent(button.dataset.synergyItem));
   const html = item.id.startsWith("RELIC.") ? buildRelicTooltip(item.id)
     : buildCardTooltip(item.id, item.upgrade || 0, item.props, item.enchantment);
