@@ -210,7 +210,7 @@ class UiCheckGate(unittest.TestCase):
 
 
 class UiSkipBaseline(unittest.TestCase):
-    """The browser checks are skipped only when the stage has a full pass on an ancestor and nothing the
+    """The browser checks are skipped only when the stage has a clean pass on an ancestor and nothing the
     build reads changed since (real git repo, real baseline file)."""
 
     def git(self, *args):
@@ -345,7 +345,7 @@ class UiSkipBaseline(unittest.TestCase):
 
 
 class UiBaselineWiring(unittest.TestCase):
-    """validate_site records a baseline only after a full pass, never after a skip or a partial run."""
+    """validate_site records a baseline only after a clean pass of the selected checks, never after a skip."""
     SHA = "b" * 40
 
     def run_validate(self, decision, check_result):
@@ -381,6 +381,47 @@ class UiBaselineWiring(unittest.TestCase):
             deploy.record_ui_baseline("gamma", "3" * 40, "f3")
             self.assertEqual(deploy.read_ui_baseline("gamma"), ("3" * 40, "f3"))
             self.assertEqual(deploy.read_ui_baseline("prod"), ("2" * 40, "f2"))
+
+
+class UiBaselineRecordedByCheckUi(unittest.TestCase):
+    """check_ui's return value: True after a clean pass of the selected jobs only."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "local_data" / "users").mkdir(parents=True)
+        (root / "local_data" / "users" / "_index.json.gz").write_bytes(b"")
+        for target in ("LOCAL", "SRC"):
+            p = mock.patch.object(deploy, target, root)
+            p.start()
+            self.addCleanup(p.stop)
+        for var in ("DEPLOY_SKIP_OVERFLOW", "DEPLOY_SKIP_POPUPS", "DEPLOY_SKIP_PARTNERS"):
+            os.environ.pop(var, None)
+
+    def check(self, changed, code=0, env=None):
+        def fake_run(jobs, **kw):
+            return [deploy.ui_checks.Result(j, code, "", "could not finish\n", 1.0) for j in jobs]
+        with mock.patch.object(deploy, "popup_files_changed", return_value=changed), \
+             mock.patch.object(deploy.ui_checks, "run_checks", side_effect=fake_run), \
+             mock.patch.dict(os.environ, env or {}), mock.patch("sys.stdout", io.StringIO()):
+            return deploy.check_ui("gamma", "a" * 40)
+
+    def test_a_selected_subset_passing_counts(self):
+        self.assertIs(self.check(["js/relics-page.js"]), True)
+
+    def test_a_skipped_group_does_not(self):
+        self.assertFalse(self.check(["dashboard.css"], env={"DEPLOY_SKIP_POPUPS": "1"}))
+
+    def test_an_unrun_check_does_not(self):
+        self.assertFalse(self.check(["dashboard.css"], code=2))
+
+    def test_nothing_to_run_does_not(self):
+        self.assertFalse(self.check([]))
+
+    def test_a_failure_raises(self):
+        with self.assertRaises(deploy.DeployError):
+            self.check(["dashboard.css"], code=1)
 
 
 class UiSelection(unittest.TestCase):

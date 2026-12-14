@@ -112,10 +112,10 @@ picked each, the jobs, and the checks skipped. The same selection runs by hand:
 `python tools/ui_checks.py --changed origin/gamma`, or `--all` (`--full-cls` adds the 6-minute layout-shift run)
 for a nightly sweep. `DEPLOY_SKIP_POPUPS=1`, `DEPLOY_SKIP_PARTNERS=1` and `DEPLOY_SKIP_OVERFLOW=1` skip the
 pop-up, Partners and all other checks.
-The whole step is skipped ("ui checks skipped: only Lambda/doc/test files changed since <sha>") when gamma has a recorded full pass on an
+The whole step is skipped ("ui checks skipped: only Lambda/doc/test files changed since <sha>") when gamma has a recorded clean pass on an
 ancestor, only `infra/`, `docs/`, `*.md` and `tools/test_*.py` paths changed since it (moves and deletions count under both names; nothing
 the site build reads is in that list) and the borrowed inputs match the pass's fingerprint. The pass is recorded in `slay-my-stats-ui-baseline`
-in the git directory only after every check ran on every page and passed, never after a skip or a partial run; any doubt runs the checks.
+in the git directory only after the selected checks all ran and passed (none skipped by DEPLOY_SKIP_*, none unrun), never after a skip or a failure; any doubt runs the checks.
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
@@ -1205,7 +1205,7 @@ def read_ui_baseline(stage: str) -> tuple[str, str] | None:
 
 def record_ui_baseline(stage: str, commit: str, fingerprint: str) -> None:
     """Remember that the full UI-check suite passed on `commit` with these borrowed inputs (one line per
-    stage). Only a complete pass calls this, never a skip or a partial run."""
+    stage). Only a clean pass of the selected checks calls this, never a skip or a failure."""
     f = _ui_baseline_file()
     lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
     lines = [x for x in lines if x.split(" ")[0] != stage] + [f"{stage} {commit} {fingerprint}"]
@@ -1254,7 +1254,7 @@ def _git_out(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def ui_skip_decision(stage: str, commit: str | None, fingerprint: str | None, repo: Path | None = None) -> tuple[bool, str]:
-    """(skip, message): skip the browser checks only when the stage has a recorded full pass on an ancestor
+    """(skip, message): skip the browser checks only when the stage has a recorded clean pass on an ancestor
     of `commit`, the diff since it lists only ui_skippable_path paths (deletions and moves count under their
     old and new names; a type change always runs) and the borrowed inputs are unchanged. Any doubt or
     error runs them. The message is the line to print: why they skip, or why they run."""
@@ -1306,7 +1306,8 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     no list names runs every check, and says so. A check that can't run (no local profiles, no Playwright, a
     browser that won't start, a timeout) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1,
     DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
-    Returns True only when the whole suite (every check, every page and size) ran and passed.
+    Returns True only when the selected jobs all ran and passed, with no group skipped by DEPLOY_SKIP_* and
+    no check left unrun; a step that ran nothing returns False.
     """
     st = st or Step({})
     if stage != "gamma":
@@ -1337,9 +1338,8 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     if failed:
         raise DeployError(f"UI check failed: {', '.join(failed)} (lines above). "
                           "Fix it, or DEPLOY_SKIP_OVERFLOW=1 / DEPLOY_SKIP_POPUPS=1 / DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
-    full = ui_checks.plan_jobs(ui_checks.select(None))
-    return (not unrun and not skipped_groups
-            and {(j.check.name, j.extra) for j in todo} == {(j.check.name, j.extra) for j in full})
+    # The selection covers every file changed since gamma's last pass, so a clean pass of it moves the chain.
+    return not unrun and not skipped_groups
 
 
 def _feedback_ok_file() -> Path:
