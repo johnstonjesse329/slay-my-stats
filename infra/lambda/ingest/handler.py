@@ -3353,11 +3353,11 @@ def rebuild_handler(event, context):
 
 def _alert(subject: str, message: str) -> None:
     """Email the site owner, through the SNS topic the stack names (the dev
-    server has none)."""
+    server has none). SNS wants a subject under 100 characters."""
     topic = os.environ.get("ALERT_TOPIC_ARN")
     if topic:
         import boto3  # only on Lambda
-        boto3.client("sns").publish(TopicArn=topic, Subject=subject[:100], Message=message)
+        boto3.client("sns").publish(TopicArn=topic, Subject=subject[:99], Message=message)
 
 
 def failure_handler(event, context):
@@ -3647,9 +3647,10 @@ def _finite(v) -> bool:
 
 
 def _cutoffs_problem(doc) -> str | None:
-    """Why the browser would not use this cutoff file, or None when it would. Mirrors
-    loadFightBenchmark in site/boot.js, which takes a document with truthy `encounters` and
-    `cuts`, and the shapes js/run-detail.js (fightReadings, actReadings, keepActCut, runReading)
+    """Why this cutoff file is unusable, or None. The browser itself (loadFightBenchmark in
+    site/boot.js) only rejects a document without truthy `encounters` and `cuts`, falling back
+    to the bundled cutoffs; anything else it accepts, even if malformed, and the page may then
+    misread it. So this also flags the shapes js/run-detail.js (fightReadings, actReadings, keepActCut, runReading)
     and js/render-helpers.js (the ratings mix) then read from it: encounters[id].pool is
     [base, Tough] numbers, cuts.run and each of cuts.acts hold guard and pace as two
     numbers, ratings is character -> tier -> counts. Numbers must be finite and not booleans."""
@@ -3713,9 +3714,11 @@ def last_cutoffs_refresh(now: float) -> float:
 
 def cutoffs_alert(store, now: float) -> str | None:
     """The owner-only alert line for the nightly rating-cutoff file, or None when the latest
-    scheduled refresh wrote it and the browser would take it. Missing, unreadable or stale,
-    the site quietly falls back to the cutoffs bundled at the last deploy, so nothing else
-    would say so. A storage error other than a missing key raises."""
+    scheduled refresh wrote it and the file is usable. Missing, the site falls back to the
+    cutoffs bundled at the last deploy; so it does for a file the browser rejects (no
+    encounters or cuts). A stale file is still used live, with no fallback, and a malformed
+    one the browser doesn't reject may be too: nothing else would say so. A storage error
+    other than a missing key raises."""
     got = store.get(CUTOFFS_KEY)
     if got is None:
         return "RATING CUTOFFS MISSING: site is using cutoffs from the last deploy."
@@ -3724,9 +3727,9 @@ def cutoffs_alert(store, now: float) -> str | None:
     except Exception as e:  # noqa: BLE001
         problem = f"cannot be unpacked ({type(e).__name__})"
     if problem:
-        return f"RATING CUTOFFS UNREADABLE: {problem}. Site is using cutoffs from the last deploy."
+        return f"RATING CUTOFFS UNREADABLE: {problem}."
     if got[1] < last_cutoffs_refresh(now):
-        return f"RATING CUTOFFS STALE: 4:30 AM Chicago refresh missed. Last written {round((now - got[1]) / 3600)} h ago."
+        return f"RATING CUTOFFS STALE: no cutoff file written since the scheduled 4:30 AM Chicago refresh. Last written {round((now - got[1]) / 3600)} h ago."
     return None
 
 
@@ -3787,10 +3790,13 @@ def digest_handler(event, context):
     if snap_text:
         body += f"\n\n{snap_text[0]}\n{'-' * len(snap_text[0])}\n{snap_text[1]}"
     alerts = []
-    alert = snapshots.alert_line(snap)
+    try:
+        alert = snapshots.alert_line(snap)
+    except Exception as e:  # noqa: BLE001
+        alert = f"MOD SNAPSHOT CHECK FAILED: {type(e).__name__}"
     if alert:  # first lines, and in the subject: never buried in the totals
         alerts.append(alert)
-        subject += " | mod snapshot mismatch"
+        subject += " | mod snapshot " + ("check failed" if alert.startswith("MOD SNAPSHOT CHECK FAILED") else "mismatch")
     try:  # owner-only: the nightly rating-cutoff file (cutoffs_alert)
         cutoffs = cutoffs_alert(store, now)
     except Exception as e:  # noqa: BLE001
