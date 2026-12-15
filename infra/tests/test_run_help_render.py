@@ -107,7 +107,7 @@ class RunHelpRender(unittest.TestCase):
                               "followed": False}])["floor"]
         self.assertNotIn("Went another way ·", old)  # old entries are unchanged
         tile = render({"help": [missed]}, 2, [], node={"floor": 1})["tags"]
-        self.assertIn("Card: B instead</span>", tile)  # labelled, names what was taken
+        self.assertIn("Card ✗</span>", tile)  # labelled, no taken name
 
     SHOP = {"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}], "taken": ["CARD.A"],
             "modTaken": ["CARD.A", "RELIC.X", "CARD_REMOVAL"], "call": {"src": "bot", "pick": 1}, "bot": {"id": "CARD.B"},

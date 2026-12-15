@@ -244,10 +244,8 @@ function helpEntryParts(run, entry) {
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
-  // What was taken, as plain names (the labels of the pills above), for the Timeline tile's row.
-  const takenNames = (takenList || []).map(t => { const o = options.find(x => same(x.key, t)); return o ? o.label : name(t); });
   return {
-    asked, takenNames,
+    asked,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${followed}</div>
       <div class="run-help-offer">${offer}</div></div>`,
@@ -299,28 +297,19 @@ function helpFloorTags(run, node) {
     && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
   if (!here.length) return "";
   const item = (text, followed) => `<span class="node-help-item ${followed ? "run-help-yes" : "run-help-no"}">${escapeHtml(text)}</span>`;
-  const items = [];
-  let shops = [];
-  const flushShops = () => {
-    if (!shops.length) return;
-    const n = shops.filter(e => e.followedCall).length;
-    items.push({ html: shops.length === 1 ? single(shops[0]) : item(`Shop ✓ ${n}/${shops.length}`, n === shops.length) });
-    shops = [];
-  };
-  function single(e) {
-    const label = HELP_TILE_LABELS[e.kind];
-    if (e.followedCall) return item(`${label} ✓`, true);
-    const took = helpEntryParts(run, e).takenNames.join(", ");
-    return item(`${label}: ${took ? took + " instead" : "skipped"}`, false);
-  }
+  // One item per kind: a lone decision is "<Label> ✓" or "<Label> ✗", several are "<Label> n/m" (followed of judged).
+  const groups = [];
   for (const e of here) {
-    if (e.kind === "shop") { shops.push(e); continue; }
-    flushShops();
-    items.push({ route: HELP_MAP_KINDS.includes(e.kind), html: single(e) });
+    let g = groups.find(x => x.label === HELP_TILE_LABELS[e.kind]);
+    if (!g) groups.push(g = { label: HELP_TILE_LABELS[e.kind], route: HELP_MAP_KINDS.includes(e.kind), list: [] });
+    g.list.push(e);
   }
-  flushShops();
-  items.sort((a, b) => !!b.route - !!a.route);  // Route first, the rest keep log order
-  return `<div class="node-help">${items.map(i => i.html).join(" · ")}</div>`;
+  groups.sort((a, b) => b.route - a.route);  // Route first, the rest keep log order
+  const html = groups.map(g => {
+    const n = g.list.filter(e => e.followedCall).length, m = g.list.length;
+    return m === 1 ? item(`${g.label} ${n ? "✓" : "✗"}`, !!n) : item(`${g.label} ${n}/${m}`, n === m);
+  });
+  return `<div class="node-help">${html.join(" · ")}</div>`;
 }
 
 function renderRunHelp(run) {
