@@ -627,6 +627,17 @@ class UiRunner(unittest.TestCase):
         self.assertIn("FAIL page broke", text)
         self.assertIn("no browser", text)
 
+    def test_each_job_gets_its_own_temp_folder_and_it_is_removed_afterwards(self):
+        seen = self.root / "temps"
+        (self.root / "tools" / "temp.py").write_text(
+            "import os, tempfile\n"
+            f"open({str(seen)!r}, 'a').write(tempfile.gettempdir() + '\\n')\n"
+            "open(os.path.join(tempfile.gettempdir(), 'mine'), 'w').close()\n", encoding="utf-8")
+        self.run_checks([("t1", "temp.py", 1), ("t2", "temp.py", 1)])
+        folders = seen.read_text(encoding="utf-8").split()
+        self.assertEqual(len(set(folders)), 2)
+        self.assertFalse([f for f in folders if Path(f).exists()])
+
     def test_the_slot_cap_limits_how_many_run_at_once(self):
         """Each fake check marks itself running, then waits (up to 20 s) until two are running at once, so the peak
         is reached however loaded the machine is; a third check starting while two still run would show as 3."""
@@ -972,6 +983,30 @@ class PushThenDeploy(unittest.TestCase):
         self.assertEqual(self.main(["--pre-push"], {"SHIP_ORCHESTRATED": "1"}), 1)
         self.calls.record_validated.assert_not_called()
         self.assertNoLiveWrite()
+
+    def test_a_failing_infra_lane_lets_the_site_lane_finish_and_records_nothing(self):
+        self.calls.check_tests.side_effect = deploy.DeployError("tests broke")
+        self.assertEqual(self.main(["--pre-push"], {"SHIP_ORCHESTRATED": "1"}), 1)
+        self.calls.check_art.assert_called_once()   # the site lane ran to the end
+        self.calls.check_ui.assert_called_once()
+        self.calls.record_validated.assert_not_called()
+        self.assertIn("infra lane: tests broke", self.err.getvalue())
+        self.assertNoLiveWrite()
+
+    def test_a_failing_site_lane_lets_cdk_diff_finish_and_records_nothing(self):
+        self.calls.check_ui.side_effect = deploy.DeployError("UI check failed: overflow")
+        self.assertEqual(self.main(["--pre-push"], {"SHIP_ORCHESTRATED": "1"}), 1)
+        self.assertTrue([c for c in self.cdk if c[:2] == ["cdk", "diff"]])
+        self.calls.record_validated.assert_not_called()
+        self.assertIn("site lane: UI check failed: overflow", self.err.getvalue())
+
+    def test_validation_output_marks_each_lane_and_keeps_step_lines_bare(self):
+        self.assertEqual(self.main(["--pre-push"], {"SHIP_ORCHESTRATED": "1", "DEPLOY_YES": "1"}), 0)
+        lines = self.output().splitlines()
+        self.assertIn("::step cdk_diff start", lines)
+        self.assertIn("::step site_build start", lines)
+        self.assertTrue([l for l in lines if l.startswith("[infra] phase cdk diff start, elapsed ")], lines)
+        self.assertFalse([l for l in lines if "::step" in l and not l.startswith("::step")])
 
     def test_stale_tip_writes_nothing(self):
         other = "b" * 40

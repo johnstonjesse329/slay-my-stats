@@ -119,7 +119,15 @@ in the git directory only after the selected checks all ran and passed (none ski
 Every step is timed. The end of a deploy, failed or not, prints a table of steps (status ok, failed,
 warned or skipped, and seconds) and appends one JSON line to `local_data/deploy-timings.jsonl` in the
 main checkout: stage, commit, source (commit export, clean working tree or dirty working tree), total, failed step, each step and
-the skipped ones. A problem writing it only warns; it never changes the deploy's result.
+the skipped ones, with one row per browser-check job under "ui checks". A problem writing it only warns; it
+never changes the deploy's result. Every step edge also prints `phase <step> start|end <status>, elapsed m:ss`
+(time since the deploy began), and one line at 5:00 says which steps are still running.
+The push validation runs the export and the page check first, then two lanes side by side, their output
+prefixed `[infra] ` and `[site] ` (`::step` lines stay unprefixed): infra (ingest tests, the gates, `cdk diff`)
+and site (art check, site build, browser checks). The lanes share no written file (cdk writes cdk.out and its
+bundle folders, the build writes dist/, which cdk never reads). A failure in one lets the other finish, then
+the validation fails naming both; it is recorded as validated only when both pass. `--help` prints this text
+and exits before touching anything.
 
 `SKIP_DEPLOY=1 git push` (or `git push --no-verify`) still pushes with no validation and no deploy
 (the hook only runs the secrets check): the way to land a branch without deploying it.
@@ -142,6 +150,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -259,12 +268,22 @@ def fmt_duration(seconds: float) -> str:
     return f"{int(minutes)}m{rest:04.1f}s"
 
 
-def step_event(name: str, edge: str, status: str = "") -> None:
+def fmt_clock(seconds: float) -> str:
+    """m:ss, for elapsed time in progress lines."""
+    minutes, rest = divmod(int(seconds), 60)
+    return f"{minutes}:{rest:02d}"
+
+
+def step_event(name: str, edge: str, status: str = "", elapsed: float | None = None) -> None:
     """Print a `::step <name> start` or `::step <name> end <status>` line, which tools/ship.py reads to
-    know which step a deploy is in. Names have no spaces in the line: they are joined with underscores."""
+    know which step a deploy is in. Names have no spaces in the line: they are joined with underscores.
+    With `elapsed` (seconds since the deploy began) a `phase <name> start|end <status>, elapsed m:ss` line
+    follows, for a person reading the log."""
     line = f"::step {name.replace(' ', '_')} {edge}" + (f" {status}" if status else "")
     with contextlib.suppress(Exception):  # a closed stdout must not fail a deploy
         print(line, flush=True)
+        if elapsed is not None:
+            print(f"phase {name} {edge}" + (f" {status}" if status else "") + f", elapsed {fmt_clock(elapsed)}", flush=True)
 
 
 class Step:
@@ -289,21 +308,28 @@ class Step:
 
 class Timings:
     """Times each deploy step with a monotonic clock. Rows are flat, in the order steps began;
-    a row's status is ok, failed, warned or skipped."""
+    a row's status is ok, failed, warned or skipped. Safe to use from the validation's two lane threads."""
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
         self._start = clock()
+        self._lock = threading.RLock()
         self.rows: list[dict] = []
+        self.active: list[str] = []   # the steps begun and not yet ended, in the order they began
+
+    def elapsed(self) -> float:
+        return self._clock() - self._start
 
     @contextlib.contextmanager
     def step(self, name: str, *, warn_on: tuple = ()):
         """Time the block. An exception marks it failed, or warned when it is one of `warn_on`:
         the types the caller carries on past, as the profile rebuild does. It always propagates."""
         row = {"step": name, "status": "ok", "seconds": 0.0, "note": ""}
-        self.rows.append(row)
+        with self._lock:
+            self.rows.append(row)
+            self.active.append(name)
         began = self._clock()
-        step_event(name, "start")
+        step_event(name, "start", elapsed=self.elapsed())
         try:
             yield Step(row)
         except BaseException:
@@ -311,39 +337,48 @@ class Timings:
             raise
         finally:
             row["seconds"] = round(self._clock() - began, 3)
-            step_event(name, "end", row["status"])
+            with self._lock:
+                self.active.remove(name)
+            step_event(name, "end", row["status"], elapsed=self.elapsed())
 
-    def add(self, name: str, seconds: float, *, within: str, note: str = "") -> None:
+    def add(self, name: str, seconds: float, *, within: str, note: str = "", status: str = "ok") -> None:
         """A figure read from a tool's own output, already counted in the step `within`."""
-        self.rows.append({"step": name, "status": "ok", "seconds": round(seconds, 3), "note": note, "within": within})
+        with self._lock:
+            self.rows.append({"step": name, "status": status, "seconds": round(seconds, 3), "note": note, "within": within})
 
     def skipped(self, name: str, note: str = "") -> None:
         """A step that did not run, so the table and the record say so."""
-        self.rows.append({"step": name, "status": "skipped", "seconds": 0.0, "note": note})
+        with self._lock:
+            self.rows.append({"step": name, "status": "skipped", "seconds": 0.0, "note": note})
 
     def total(self) -> float:
         return round(self._clock() - self._start, 3)
 
     def failed_step(self) -> str | None:
-        return next((r["step"] for r in self.rows if r["status"] == "failed"), None)
+        with self._lock:
+            return next((r["step"] for r in self.rows if r["status"] == "failed"), None)
 
     def table(self, title: str = "") -> str:
-        width = max([len(r["step"]) + (3 if r.get("within") else 0) for r in self.rows] + [5])
+        with self._lock:
+            rows = [dict(r) for r in self.rows]
+        width = max([len(r["step"]) + (3 if r.get("within") else 0) for r in rows] + [5])
         lines = [title] if title else []
         lines.append(f"{'step':<{width}}  {'status':<8}  {'time':>9}  note")
-        for r in self.rows:
+        for r in rows:
             name = ("  - " + r["step"]) if r.get("within") else r["step"]
             lines.append(f"{name:<{width}}  {r['status']:<8}  {fmt_duration(r['seconds']):>9}  {r['note']}".rstrip())
         lines.append(f"{'total':<{width}}  {'':<8}  {fmt_duration(self.total()):>9}")
         return "\n".join(lines)
 
     def record(self, stage: str, commit: str | None, source: str) -> dict:
+        with self._lock:
+            rows = [dict(r) for r in self.rows]
         return {
             "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "stage": stage, "commit": commit, "source": source,
             "total_s": self.total(), "failed_step": self.failed_step(),
-            "steps": [dict(r) for r in self.rows],
-            "skipped": [r["step"] for r in self.rows if r["status"] == "skipped"],
+            "steps": rows,
+            "skipped": [r["step"] for r in rows if r["status"] == "skipped"],
         }
 
 
@@ -363,6 +398,133 @@ def report_timings(timings: Timings, stage: str, commit: str | None, source: str
     except Exception as e:  # noqa: BLE001 -- a logging failure is only a warning
         with contextlib.suppress(Exception):  # the warning itself must not raise either (closed or broken stderr)
             print(f"Warning: could not record deploy timings ({type(e).__name__}).", file=sys.stderr)
+
+
+# ---- the validation's two lanes ----
+
+_lane = threading.local()   # .name is the lane the current thread runs, unset elsewhere
+
+
+def current_lane() -> str | None:
+    return getattr(_lane, "name", None)
+
+
+class LanePrefixer:
+    """Wraps a text stream while lanes run. A line written from a lane thread gets a `[lane] ` prefix and is
+    written whole, so two lanes never mix within a line. A `::step` line stays unprefixed at the start of its
+    line, since tools/ship.py reads it from there. Other threads write straight through."""
+
+    def __init__(self, base, lock: threading.Lock | None = None):
+        self._base = base
+        self._lock = lock or threading.Lock()
+        self._pending = threading.local()   # a lane thread's unfinished line
+
+    def write(self, text: str) -> int:
+        lane = current_lane()
+        if lane is None:
+            with self._lock:
+                return self._base.write(text)
+        buf = getattr(self._pending, "text", "") + text
+        *lines, rest = buf.split("\n")
+        self._pending.text = rest
+        if lines:
+            with self._lock:
+                for line in lines:
+                    self._base.write((line if line.startswith("::step ") else f"[{lane}] {line}") + "\n")
+        return len(text)
+
+    def flush(self) -> None:
+        with self._lock:
+            self._base.flush()
+
+    def finish_line(self) -> None:
+        """Write a lane thread's unfinished last line (a prompt, a progress dot) with its newline."""
+        rest = getattr(self._pending, "text", "")
+        if rest:
+            self._pending.text = ""
+            with self._lock:
+                self._base.write(f"[{current_lane()}] {rest}\n")
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
+
+
+def run_lanes(lanes: dict) -> None:
+    """Run each lane (name -> function) in its own thread, output prefixed with its name, and wait for all of
+    them: a lane that fails never stops another half way (a killed `cdk diff` is no verdict). Afterwards a
+    failure raises DeployError naming every failed lane; a SystemExit (a prompt nobody can answer) or an
+    unexpected error from a lane is re-raised as it was."""
+    outcomes: dict = {}
+    real_out, real_err = sys.stdout, sys.stderr
+    out, err = LanePrefixer(real_out), LanePrefixer(real_err)
+    sys.stdout, sys.stderr = out, err
+
+    def work(name, fn):
+        _lane.name = name
+        try:
+            fn()
+            outcomes[name] = None
+        except BaseException as e:  # noqa: BLE001 -- reported below, once every lane has finished
+            outcomes[name] = e
+        finally:
+            for stream in (out, err):
+                stream.finish_line()
+            _lane.name = None
+
+    threads = [threading.Thread(target=work, args=(name, fn), name=f"lane-{name}") for name, fn in lanes.items()]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        sys.stdout, sys.stderr = real_out, real_err
+    failed = {name: e for name, e in outcomes.items() if e is not None}
+    if not failed:
+        return
+    for e in failed.values():
+        if isinstance(e, SystemExit):
+            raise e
+    for e in failed.values():
+        if not isinstance(e, DeployError):
+            for name, other in failed.items():
+                if other is not e:
+                    print(f"Lane {name} failed too: {other}", file=sys.stderr, flush=True)
+            raise e
+    raise DeployError("; ".join(f"{name} lane: {e}" for name, e in failed.items()))
+
+
+class FiveMinuteMark:
+    """Once, at five minutes of elapsed time, say what is still running. `check()` is the whole logic, so a
+    test drives it with a fake clock; `start()` runs it on a daemon thread that polls once a second."""
+
+    AT_S = 300
+
+    def __init__(self, timings: Timings, at: float = AT_S, poll: float = 1.0):
+        self._timings, self._at, self._poll = timings, at, poll
+        self._done = threading.Event()
+        self.said = False
+
+    def check(self) -> bool:
+        """Print the line if the mark has passed and it has not been printed yet. True once printed."""
+        if self.said or self._timings.elapsed() < self._at:
+            return self.said
+        self.said = True
+        with self._timings._lock:
+            running = list(self._timings.active)
+        print(f"{int(self._at // 60)}-minute mark: running {', '.join(running) or 'no step (between steps)'}, "
+              f"elapsed {fmt_clock(self._at)}", flush=True)
+        return True
+
+    def start(self) -> None:
+        def watch():
+            while not self._done.wait(self._poll):
+                if self.check():
+                    return
+        threading.Thread(target=watch, name="five-minute-mark", daemon=True).start()
+
+    def stop(self) -> None:
+        self._done.set()
 
 
 class DeployError(Exception):
@@ -395,7 +557,11 @@ def run(args, *, cwd=None, env=None, capture=False, stream=False) -> subprocess.
     stream: print output live as it arrives and also collect it, for slow
     steps whose output the caller still needs (such as cdk diff), so the
     push doesn't sit silent for minutes.
+    In a validation lane every command streams (a child writing straight to the console could not carry
+    the lane's prefix), except a captured one, which prints only on failure.
     """
+    if current_lane() and not capture:
+        stream = True
     cwd = SRC if cwd is None else cwd
     exe = shutil.which(args[0])
     if exe is None:
@@ -1408,6 +1574,9 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
         return False
     print(f"Check: running {len(todo)} UI job(s) in a local browser, {ui_checks.DEFAULT_CAP} slots...", flush=True)
     results = ui_checks.run_checks(todo, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, cwd=SRC, python=sys.executable)
+    for r in results:   # one row per job, so a slow check shows in the timings record, not only in the console
+        TIMINGS.add(f"ui check {r.job.label or r.check.name}", getattr(r, "seconds", 0.0), within="ui checks",
+                    status={"ok": "ok", "FAILED": "failed"}.get(r.status, "warned"), note=r.status)
     failed, unrun = ui_checks.report(results)
     if unrun:
         st.warn("could not run: " + ", ".join(unrun))
@@ -1709,9 +1878,12 @@ def check_site_pages() -> None:
 
 def main() -> int:
     global SRC, LOCAL, TIMINGS, CURRENT_COMMIT
-    TIMINGS = Timings()
     # The cdk diff echoed below has ✨ and └─; a cp1252 console can't print them.
     sys.stdout.reconfigure(errors="replace")
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)   # before anything with a side effect: no checkout lookup, lock, network or git
+        return 0
+    TIMINGS = Timings()
     pre_push = "--pre-push" in sys.argv
     try:
         if "--lock-status" in sys.argv or "--break-lock" in sys.argv:
@@ -1734,7 +1906,8 @@ def main() -> int:
             if pushed is None:
                 return 0
             if os.environ.get("SHIP_ORCHESTRATED") != "1":
-                print("use: python tools/ship.py gamma|prod", file=sys.stderr)
+                from ship import SHIP_USAGE   # tools/ is on sys.path; ship.py has no import-time effects
+                print("use: " + SHIP_USAGE, file=sys.stderr)
                 return 1
             stage, commit = pushed
             set_stage(stage)
@@ -1768,24 +1941,35 @@ def main() -> int:
                     print(f"stale: {branch} is now {tip or 'missing'}; that push deploys it")
                     return 0
             timings_commit = commit or git("rev-parse", "HEAD")
+            mark = FiveMinuteMark(TIMINGS)
+            mark.start()
             try:
                 if "--ref" in sys.argv or pre_push:
                     with TIMINGS.step("export"):
                         SRC = export = export_commit(commit)
                 with TIMINGS.step("page check"):
                     check_site_pages()
-                with TIMINGS.step("ingest tests") as st:
-                    check_tests(commit, st)
-                require_feedback_table(commit)
-                if stage == "prod":
-                    require_gamma_ok(commit)
                 if pre_push:
                     # Validation only: nothing live is written, so git can still reject the push
-                    # without a stage ever serving a commit that did not land.
-                    deploy_infra(apply=False)
-                    validate_site(stage, commit)
+                    # without a stage ever serving a commit that did not land. Two lanes side by side:
+                    # infra (tests, gates, cdk diff) and site (art check, build, browser checks). They share
+                    # no written file: cdk reads the sources and writes only its own cdk.out and bundle
+                    # folders, and the build writes only dist/, which cdk never reads.
+                    def infra_lane():
+                        with TIMINGS.step("ingest tests") as st:
+                            check_tests(commit, st)
+                        require_feedback_table(commit)
+                        if stage == "prod":
+                            require_gamma_ok(commit)
+                        deploy_infra(apply=False)
+                    run_lanes({"infra": infra_lane, "site": lambda: validate_site(stage, commit)})
                     record_validated(stage, commit)
                 else:
+                    with TIMINGS.step("ingest tests") as st:
+                        check_tests(commit, st)
+                    require_feedback_table(commit)
+                    if stage == "prod":
+                        require_gamma_ok(commit)
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):
                         smoke_test_ingest(ingest_function_url())
@@ -1797,6 +1981,7 @@ def main() -> int:
                     if stage == "gamma":
                         record_gamma_ok(commit)
             finally:
+                mark.stop()
                 # In finally, so a failed deploy still says where its time went.
                 report_timings(TIMINGS, stage, timings_commit, "validation" if pre_push else source, LOCAL / TIMINGS_FILE)
                 if export:

@@ -186,7 +186,7 @@ class StepLines(unittest.TestCase):
             with self.assertRaises(ValueError):
                 with t.step("site smoke"):
                     raise ValueError("x")
-        lines = out.getvalue().splitlines()
+        lines = [l for l in out.getvalue().splitlines() if l.startswith("::step ")]   # phase lines are for people
         self.assertEqual(lines, ["::step page_check start", "::step page_check end ok",
                                  "::step cdk_deploy start", "::step cdk_deploy end skipped",
                                  "::step site_smoke start", "::step site_smoke end failed"])
@@ -614,6 +614,19 @@ class Watchdog(Base):
         self.assertRegex(out, r"ship: still in slow, \d+s")
         self.assertNotIn("still in", log.read_text())  # heartbeats are console-only
         self.assertFalse(alert.exists())
+
+    def test_two_steps_at_once_are_both_watched_and_listed(self):
+        code = ("import time\n"
+                "print('::step ingest_tests start',flush=True)\n"
+                "print('::step site_build start',flush=True)\n"
+                "time.sleep(0.2)\n"
+                "print('::step site_build end ok',flush=True)\n"
+                "time.sleep(1.2)\n"
+                "print('::step ingest_tests end ok',flush=True)\n")
+        res, out, *_ = self.go(code, lambda n: 0.7 if n == "ingest_tests" else 99, heartbeat=0.1)
+        self.assertEqual([a[0] for a in res.alerts], ["ingest_tests"])   # a later step ending did not hide it
+        self.assertRegex(out, r"still in ingest_tests, \d+s, site_build, \d+s")
+        self.assertRegex(out, r"still in ingest_tests, \d+s \(run")   # after site_build ended
 
     def test_a_quiet_step_within_budget_never_alerts(self):
         res, out, log, alert = self.go(SLOW_STEP.format(sleep=1.0, rc=0), lambda n: 300)

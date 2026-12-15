@@ -52,8 +52,10 @@ import argparse
 import ast
 import fnmatch
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -447,22 +449,29 @@ def kill_tree(proc) -> None:
 
 
 def run_one(job: Job, env, cwd, python, timeout=None) -> Result:
+    """Run one job as a subprocess in its own temp folder (TEMP, TMP and TMPDIR point at it, removed after), so
+    nothing a job or its browser and preview server write to temp is shared with a job running beside it."""
     started = time.time()
+    scratch = tempfile.mkdtemp(prefix="smst-ui-job-")
+    env = {**(os.environ if env is None else env), "TEMP": scratch, "TMP": scratch, "TMPDIR": scratch}
     argv = [python, str(Path(cwd) / "tools" / job.check.script), *job.argv]
     kw = {} if sys.platform == "win32" else {"start_new_session": True}
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **kw)
-    limit = job.timeout if timeout is None else timeout
     try:
-        out, err = proc.communicate(timeout=limit)
-        return Result(job, proc.returncode, out, err, time.time() - started)
-    except subprocess.TimeoutExpired:
-        kill_tree(proc)
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **kw)
+        limit = job.timeout if timeout is None else timeout
         try:
-            out, err = proc.communicate(timeout=15)
-        except Exception:
-            out, err = "", ""
-        return Result(job, None, out or "", err or "", time.time() - started, timed_out=True)
+            out, err = proc.communicate(timeout=limit)
+            return Result(job, proc.returncode, out, err, time.time() - started)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            try:
+                out, err = proc.communicate(timeout=15)
+            except Exception:
+                out, err = "", ""
+            return Result(job, None, out or "", err or "", time.time() - started, timed_out=True)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def run_checks(jobs, env=None, cwd=ROOT, cap=None, python=None, timeouts=None) -> list:

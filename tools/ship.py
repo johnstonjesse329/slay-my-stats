@@ -17,7 +17,7 @@ What it does, in order:
    SHIP_ORCHESTRATED=1), then runs `git push origin <sha>:refs/heads/<branch>
    --force-with-lease=<branch>:<pinned tip>`. The pre-push hook (githooks/pre-push -> tools/deploy.py
    --pre-push) only validates: it writes nothing live, and it refuses any push not started here
-   (SHIP_ORCHESTRATED unset) with `use: python tools/ship.py gamma|prod`.
+   (SHIP_ORCHESTRATED unset) with `use: python tools/ship.py gamma|prod` (SHIP_USAGE).
 3b. Once git has taken the push, `git ls-remote origin refs/heads/<branch>` must equal the pushed sha
    (else "push did not land", nothing deployed). Then `tools/deploy.py --stage <stage> --ref <sha>
    --shipped` takes the deploy lock, checks the branch still points at the sha (if it moved on:
@@ -26,7 +26,8 @@ What it does, in order:
    the remote refused.
 4. Stays attached until both exit. Output goes to the console and in full to
    local_data/deploy-logs/<stage>-<sha7>-<time>.log (the main checkout's). Every 30 s it prints
-   "still in <step>, <elapsed>", from the `::step` lines deploy.py prints.
+   "still in <step>, <elapsed>", from the `::step` lines deploy.py prints (every step running at once is
+   listed: the push validation runs an infra lane and a site lane side by side).
 5. A step over its budget (2x the p90 of that step's successful runs on the same stage, floor 120 s,
    or 300 s with fewer than 3 runs) is an alert, not an exit: a STALLED line goes to the log and console
    and a one-line local_data/deploy-logs/ALERT file is written. The deploy keeps running and holds the
@@ -51,6 +52,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+# The command to run to ship; deploy.py's pre-push refusal prints it as `use: <this>`.
+SHIP_USAGE = "python tools/ship.py gamma|prod"
 BRANCH = {"gamma": "gamma", "prod": "main"}
 GAMMA_OK_FILE = "slay-my-stats-gamma-ok"
 HEARTBEAT_S = 30.0
@@ -259,7 +262,7 @@ def supervise(cmd, env, cwd, log_path: Path, alert_path: Path, budget, *, stage:
     out = sys.stdout if out is None else out
     log_path.parent.mkdir(parents=True, exist_ok=True)
     wlock = threading.Lock()
-    state = {"step": None, "since": 0.0, "alerted": set()}
+    state = {"steps": {}, "alerted": set()}   # step name -> when it began: the validation runs two lanes at once
     alerts: list[tuple[str, float]] = []
     began = clock()
     logf = open(log_path, "ab")
@@ -287,9 +290,9 @@ def supervise(cmd, env, cwd, log_path: Path, alert_path: Path, budget, *, stage:
                 name, edge = m.group(1), m.group(2)
                 with wlock:
                     if edge == "start":
-                        state["step"], state["since"] = name, clock()
-                    elif state["step"] == name:
-                        state["step"] = None
+                        state["steps"][name] = clock()
+                    else:
+                        state["steps"].pop(name, None)
 
     t = threading.Thread(target=reader, daemon=True)
     t.start()
@@ -299,23 +302,25 @@ def supervise(cmd, env, cwd, log_path: Path, alert_path: Path, budget, *, stage:
             time.sleep(tick)
             now = clock()
             with wlock:
-                step, since = state["step"], state["since"]
-            if step and step not in state["alerted"] and now - since > budget(step):
-                state["alerted"].add(step)
-                el = now - since
-                alerts.append((step, el))
-                emit(f"STALLED: step '{step}' has run {el:.0f}s, over its {budget(step):.0f}s budget. "
-                     f"The deploy is still running and holds the lock; ship.py stays attached. Log: {log_path}")
-                try:
-                    alert_path.write_text(
-                        f"{datetime.datetime.now().isoformat(timespec='seconds')} STALLED {stage} step={step} "
-                        f"elapsed={el:.0f}s budget={budget(step):.0f}s log={log_path}\n", encoding="utf-8")
-                except OSError as e:
-                    emit(f"(could not write the ALERT file: {e})")
+                steps = dict(state["steps"])
+            for step, since in steps.items():
+                if step not in state["alerted"] and now - since > budget(step):
+                    state["alerted"].add(step)
+                    el = now - since
+                    alerts.append((step, el))
+                    emit(f"STALLED: step '{step}' has run {el:.0f}s, over its {budget(step):.0f}s budget. "
+                         f"The deploy is still running and holds the lock; ship.py stays attached. Log: {log_path}")
+                    try:
+                        alert_path.write_text(
+                            f"{datetime.datetime.now().isoformat(timespec='seconds')} STALLED {stage} step={step} "
+                            f"elapsed={el:.0f}s budget={budget(step):.0f}s log={log_path}\n", encoding="utf-8")
+                    except OSError as e:
+                        emit(f"(could not write the ALERT file: {e})")
             if now - last_beat >= heartbeat:
                 last_beat = now
-                if step:
-                    emit(f"ship: still in {step}, {now - since:.0f}s (run total {now - began:.0f}s)", to_log=False)
+                if steps:
+                    where = ", ".join(f"{step}, {now - since:.0f}s" for step, since in steps.items())
+                    emit(f"ship: still in {where} (run total {now - began:.0f}s)", to_log=False)
                 else:
                     emit(f"ship: still running, between steps (run total {now - began:.0f}s)", to_log=False)
         t.join()
@@ -536,7 +541,8 @@ def default_aws_profile(env) -> str | None:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Plan, pin, push, then deploy what git accepted, and watch it.")
+    ap = argparse.ArgumentParser(description="Plan, pin, push, then deploy what git accepted, and watch it.",
+                                 epilog=f"use: {SHIP_USAGE}")
     ap.add_argument("stage", nargs="?", choices=sorted(BRANCH))
     ap.add_argument("--confirm-prod", metavar="SHA7", help="the 7-character commit the owner approved for prod")
     ap.add_argument("--redeploy", metavar="SHA", help="deploy this commit (already on the branch) again, without pushing")
