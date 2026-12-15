@@ -1298,6 +1298,16 @@ def _help_taken_keys(taken):
     return None if key is None else [key]
 
 
+def _help_call_judged(entry) -> bool:
+    """A shown call with a src is judged (followedCall kept) only when it was a real choice: more than one
+    option on the screen (a pick of -1, Skip, is a real choice there). js/run-help.js (helpJudged) applies the same rule."""
+    call = entry.get("call")
+    options = entry.get("options")
+    if not isinstance(call, dict) or not call.get("src"):
+        return True  # an older call without a src is judged as it always was
+    return isinstance(options, list) and len(options) > 1
+
+
 def _help_followed_call(entry):
     """Whether the taken item is the shown call's pick (Skip counts), or None when there is no call with a src, no
     "taken", or the pick names no option."""
@@ -1651,6 +1661,9 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                 entry["followedCall"] = taken == [HELP_SKIP] if call["pick"] < 0 else ids[call["pick"]] in taken
         _help_extras(e, entry, _HELP_HANDLED)  # party, pick1, values, ...
         out.append(entry)
+    for entry in out:
+        if "followedCall" in entry and not _help_call_judged(entry):
+            del entry["followedCall"]
     return out
 
 

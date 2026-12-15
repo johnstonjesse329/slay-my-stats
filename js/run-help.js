@@ -85,7 +85,10 @@ const helpAsked = e => e.asked !== false;
 
 // What the player did with the shown suggestion: an entry with a call src has the parser's followedCall, every other entry the
 // mark-based "followed" it always had.
-const helpFollowed = e => e.call?.src ? e.followedCall : e.followed;
+// A shown call is judged only when it was a real choice: a call with a src, a pick of an option (not -1) and more than one
+// option on the screen (run.py _help_call_judged). The one place that says so: the tile, the tooltip and every tally use it.
+const helpJudged = e => !!e.call?.src && e.followedCall != null && Array.isArray(e.options) && e.options.length > 1;
+const helpFollowed = e => e.call?.src ? (helpJudged(e) ? e.followedCall : null) : e.followed;
 
 // An option or taken item as a plain string: an id, an object's id / key, a map node as "row,col".
 function helpItemKey(o) {
@@ -115,7 +118,7 @@ function helpTally(entries, kinds) {
   const judged = asked.filter(e => helpFollowed(e) != null);
   // Not-asked screens with a shown call are judged the same way (old not-asked entries never were).
   const unasked = rows.filter(e => !helpAsked(e));
-  const unaskedJudged = unasked.filter(e => e.call?.src && e.followedCall != null);
+  const unaskedJudged = unasked.filter(e => helpJudged(e));
   return { asked: asked.length, notAsked: rows.length - asked.length, judged: judged.length,
     followed: judged.filter(e => helpFollowed(e)).length, unaskedJudged: unaskedJudged.length,
     unaskedFollowed: unaskedJudged.filter(e => e.followedCall).length };
@@ -131,8 +134,11 @@ function helpCoord(o) {
 }
 
 function helpMapNames(run, entry) {
-  const nodes = (run.maps || []).find(m => m.act === entry.act)?.nodes || [];
   entry = { ...entry, options: entry.options.map(helpCoord) };
+  // The act's map: the entry's act when it names one, else the act whose map holds every option (the mod's map_pick has no act).
+  const has = (m, [r, c]) => (m.nodes || []).some(n => n[0] === r && n[1] === c);
+  const maps = run.maps || [];
+  const nodes = (maps.find(m => m.act === entry.act) || maps.find(m => entry.options.every(o => has(m, o))))?.nodes || [];
   const type = ([r, c]) => MAP_TYPE_NAMES[nodes.find(n => n[0] === r && n[1] === c)?.[2]] || "Node";
   const nth = n => n + ([, "st", "nd", "rd"][(n % 100 >> 3 ^ 1) && n % 10] || "th");
   return at => {
@@ -235,17 +241,21 @@ function helpEntryParts(run, entry) {
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
-  const advisedOpt = src && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
+  const advisedOpt = src && helpJudged(entry) && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
   const advised = advisedOpt ? (unknownIcon(advisedOpt) || escapeHtml(advisedOpt.label)) : "";
-  const followed = src ? helpVerdict(entry.followedCall, advised)
+  const followed = src ? helpVerdict(helpJudged(entry) ? entry.followedCall : null, advised)
     : !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
+  // For the Timeline tile and its tooltip: the shown pick's key and name, and what was taken, as plain names.
+  const nameOf = t => { const o = options.find(x => same(x.key, t)); return o ? o.label : name(t); };
+  const suggested = src ? options.find(o => o.key === callKey)?.label || "" : "";
+  const takenNames = (takenList || []).map(nameOf);
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
   return {
-    asked,
+    asked, callKey, suggested, takenNames,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${followed}</div>
       <div class="run-help-offer">${offer}</div></div>`,
@@ -265,7 +275,53 @@ function helpFloorHtml(run, floor, entries) {
 // The parser keeps every entry the mod logged, Neow / Ancient relic screens ("ancient") included, for the owner's study;
 // this panel draws the four kinds it knows and leaves the rest out of the list and every count.
 const HELP_DRAWN = ["card", "shop", "grid", "map", "ancient", "event", "map_pick", "rest", "reward", "treasure", "card_select"];
-const helpDrawn = run => (run.help || []).filter(e => HELP_DRAWN.includes(e.kind));
+
+// The entries of a run as decisions, shared by the panel, the Timeline tile and its tooltip so all three agree:
+//  d) a call with a src on a screen of one option or none (the Proceed after a rest, a single map node) is no choice: not drawn;
+//  c) a screen of a new kind (reward, event, rest, ...) with no call and no verdict is a bare pill: not drawn;
+//  b) in a solo run a reward screen is a pickup order, not a decision: it stays only when the call's pick is Skip / Proceed
+//     or a potion, and is dropped otherwise (the card screen that follows carries the decision);
+//  a) a screen asked again after each pickup (consecutive entries of one kind on one floor, each one's options within the
+//     previous one's) is ONE decision: the first ask's options and call, judged followed if its pick was taken during the visit.
+const HELP_PLAIN_KINDS = ["card", "shop", "grid", "map", "ancient"];
+const helpKeys = o => (Array.isArray(o) && !(o.length === 2 && o.every(Number.isInteger)) ? o : [o]).filter(x => x != null).map(helpItemKey);
+const helpPickKey = e => e.call.pick < 0 ? "SKIP" : helpItemKey((e.options || [])[e.call.pick]);
+function helpNormalize(run) {
+  // A map move is logged on the floor it was made from; its taken node is the room of the next floor, so it is listed there.
+  const moved = e => HELP_MAP_KINDS.includes(e.kind) && Number.isInteger(e.floor) ? { ...e, floor: e.floor + 1 } : e;
+  const kept = (run.help || []).filter(e => HELP_DRAWN.includes(e.kind)).map(moved).filter(e => {
+    if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1)) return false;  // a src call with no choice
+    if (!HELP_PLAIN_KINDS.includes(e.kind) && !e.call?.src && e.followed == null && e.followedCall == null) return false;
+    if (e.kind === "reward" && !run.mp && e.call?.src && e.call.pick >= 0 && !/POTION/.test(helpPickKey(e))) return false;
+    return true;
+  });
+  const out = [];
+  let group = null;
+  const close = () => {
+    if (!group || group.length < 2) { group = null; return; }
+    const first = group[0], union = f => [...new Set(group.flatMap(e => helpKeys(e[f] ?? [])))];
+    const taken = union("taken");
+    const merged = { ...first, taken };
+    if (group.some(e => Array.isArray(e.modTaken))) merged.modTaken = union("modTaken");
+    if (first.call?.src && first.followedCall != null) {
+      merged.followedCall = first.call.pick < 0 ? (taken.includes("SKIP") || taken.includes("PROCEED") || !!first.followedCall)
+        : taken.includes(helpPickKey(first));
+    }
+    out.splice(out.length - group.length, group.length, merged);
+    group = null;
+  };
+  for (const e of kept) {
+    const prev = group ? group[group.length - 1] : out[out.length - 1];
+    const within = prev && prev.kind === e.kind && prev.floor === e.floor && Array.isArray(prev.options) && Array.isArray(e.options)
+      && e.options.length > 0 && e.options.every(o => prev.options.some(p => helpItemKey(p) === helpItemKey(o)));
+    if (within) { if (!group) group = [prev]; group.push(e); out.push(e); }
+    else { close(); out.push(e); }
+  }
+  close();
+  return out;
+}
+const helpNormalized = new WeakMap();
+const helpDrawn = run => { if (!helpNormalized.has(run)) helpNormalized.set(run, helpNormalize(run)); return helpNormalized.get(run); };
 
 function helpPanelHtml(run) {
   const entries = helpDrawn(run);
@@ -285,13 +341,65 @@ function helpPanelHtml(run) {
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }
 
-// The shown suggestions of one floor (a timeline node of the run page), for its row: whether each was
-// followed. Only entries with a call src; the node's floor is the mod's floor (index + 1).
-function helpFloorTags(run, node) {
-  const here = (run.help || []).filter(e => e.call?.src && HELP_DRAWN.includes(e.kind)
+// The Timeline tile's label for each kind of screen (reward is left to the detail panel). A grid is the deck screen
+// (remove, upgrade or transform a card), so it reads "Deck".
+const HELP_TILE_LABELS = { map: "Route", map_pick: "Route", card: "Card", shop: "Shop", event: "Event", rest: "Rest",
+  treasure: "Relic", card_select: "Remove", ancient: "Ancient", grid: "Deck" };
+
+// The shown suggestions of one floor (a timeline node of the run page): entries with a call src, on the floor
+// the tile sits on (the mod's floor is index + 1; the Ancient screen is floor 0).
+function helpFloorEntries(run, node) {
+  return helpDrawn(run).filter(e => HELP_TILE_LABELS[e.kind] && helpJudged(e)
     && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
+}
+
+// The node tooltip's "Suggested by Slay My Stats" section: one row per judged decision of the floor (the tile's set), Route
+// first: "<Label> · <suggested>" then "✓ Followed" or "✗ Player took <taken>" (one unit, so it wraps below on a phone).
+function helpTipHtml(run, node) {
+  const rows = helpFloorEntries(run, node).map(e => ({ e, route: HELP_MAP_KINDS.includes(e.kind) }))
+    .sort((a, b) => b.route - a.route)  // stable: the rest keep log order
+    .map(({ e }) => {
+      const parts = helpEntryParts(run, e);
+      // A map pick is named by its room type; the position ("2nd from left") only tells two nodes of one type apart, and
+      // stays when an act map is missing (the type reads "Node").
+      if (HELP_MAP_KINDS.includes(e.kind) && !parts.suggested.startsWith("Node")) {
+        const room = n => n.replace(/ \(.*\)$/, "").replace(/^\?/, "Event");
+        const took = parts.takenNames;
+        if (e.followedCall) parts.suggested = room(parts.suggested);
+        else if (took.length === 1 && !took[0].startsWith("Node")) {
+          const same = room(parts.suggested) === room(took[0]);
+          parts.suggested = same ? parts.suggested.replace(/^\?/, "Event") : room(parts.suggested);
+          parts.takenNames = [same ? took[0].replace(/^\?/, "Event") : room(took[0])];
+        }
+      }
+      const head = [HELP_TILE_LABELS[e.kind], parts.suggested].filter(Boolean).join(" · ");
+      const verdict = e.followedCall ? `<span class="nt-help-verdict run-help-yes">✓ Followed</span>`
+        : `<span class="nt-help-verdict run-help-no">✗ Player took ${parts.takenNames.length ? escapeHtml(parts.takenNames.join(", ")) : "nothing"}</span>`;
+      return `<div class="nt-help-line">${escapeHtml(head)} ${verdict}</div>`;
+    });
+  return rows.length ? `<div class="nt-section">${HELP_TIP_TITLE}</div>${rows.join("")}` : "";
+}
+const HELP_TIP_TITLE = "Suggested by Slay My Stats";
+
+// The shown suggestions of one floor (a timeline node of the run page), for its row: one labelled item per decision,
+// in log order (Route first), joined by " · ". Only entries with a call src; the node's floor is the mod's floor (index + 1).
+function helpFloorTags(run, node) {
+  const here = helpFloorEntries(run, node);
   if (!here.length) return "";
-  return `<div class="node-help">${here.map(e => `<span class="node-help-item">${helpVerdict(e.followedCall)}</span>`).join("")}</div>`;
+  const item = (text, followed) => `<span class="node-help-item ${followed ? "run-help-yes" : "run-help-no"}">${escapeHtml(text)}</span>`;
+  // One item per kind: a lone decision is "<Label> ✓" or "<Label> ✗", several are "<Label> n/m" (followed of judged).
+  const groups = [];
+  for (const e of here) {
+    let g = groups.find(x => x.label === HELP_TILE_LABELS[e.kind]);
+    if (!g) groups.push(g = { label: HELP_TILE_LABELS[e.kind], route: HELP_MAP_KINDS.includes(e.kind), list: [] });
+    g.list.push(e);
+  }
+  groups.sort((a, b) => b.route - a.route);  // Route first, the rest keep log order
+  const html = groups.map(g => {
+    const n = g.list.filter(e => e.followedCall).length, m = g.list.length;
+    return m === 1 ? item(`${g.label} ${n ? "✓" : "✗"}`, !!n) : item(`${g.label} ${n}/${m}`, n === m);
+  });
+  return `<div class="node-help">${html.join(" · ")}</div>`;
 }
 
 function renderRunHelp(run) {

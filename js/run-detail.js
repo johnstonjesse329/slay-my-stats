@@ -1909,7 +1909,7 @@ function nodeCardRow(ids, dim = false, bought = [], selected = null) {
   return `<div class="nt-cardrow">${bought.map(id => face(id, false, true, selected || undefined)).join("")}${ids.map(id => face(id, dim, false, !dim && selected || undefined)).join("")}</div>`;
 }
 
-function buildNodeTooltip(node) {
+function buildNodeTooltip(node, run = {}) {
   // Small art beside each named item, so a floor's rewards read at a glance
   // instead of as a wall of text. Cards get the real card face; relics and
   // potions get their own icons.
@@ -2003,7 +2003,7 @@ function buildNodeTooltip(node) {
       lines.push(`<div class="nt-section">Rewards:</div>`);
       lines.push(nodeCardRow(cardsRewarded));
       lines.push(itemRow([
-        ...relicsRewarded.map(id  => relicChip("nt-reward-relic", id)),
+        ...relicsRewarded.map(id => relicChip("nt-reward-relic", id)),
         ...potionsRewarded.map(id => potionChip("nt-reward-card", id)),
       ]));
     }
@@ -2014,6 +2014,7 @@ function buildNodeTooltip(node) {
   }
 
   if (!isShop) pushRemoved();
+  lines.push(helpTipHtml(run, node));
 
   return lines.join("");
 }
@@ -2346,7 +2347,7 @@ function renderDetailTimeline(run) {
         indicators.push(`<span class="node-ind card-ind" data-tip="Card: ${fmtCardLabel(node.cardPicked)}">[C]</span>`);
       if (node.relicPicked) indicators.push(`<span class="node-ind relic-ind" data-tip="Relic: ${fmtRelicLabel(node.relicPicked)}">[R]</span>`);
 
-      const tooltip = buildNodeTooltip(node);
+      const tooltip = buildNodeTooltip(node, run);
 
       return `<div class="node-card node-type-${node.type}" tabindex="0">
         <div class="node-floor">F${node.floor + 1}</div>
