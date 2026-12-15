@@ -4689,7 +4689,7 @@ function runActMarksHtml(run, party = null) {
 }
 
 // The Everyone view's grid at the top of the run card: the party's average, then each player,
-// by run and act, with the net damage each took. An act a row has no reading for (not reached,
+// by run and act, with the damage taken each had. An act a row has no reading for (not reached,
 // too few fights) is a dash, never a default verdict.
 function partyRatingGridHtml(full, players) {
   const cell = x => {
@@ -4704,7 +4704,7 @@ function partyRatingGridHtml(full, players) {
     const acts = actReadings(p.run, p.run.timeline || [], null);
     return row(`${partyChartSwatch(p)}<span class="party-name">${escapeHtml(p.label)}</span>`, acts, runReading(acts));
   });
-  return `<table class="party-rating"><thead><tr><th scope="col">Player</th><th scope="col">Run</th><th scope="col">Act 1</th><th scope="col">Act 2</th><th scope="col">Act 3</th><th scope="col">Net damage</th></tr></thead>` +
+  return `<table class="party-rating"><thead><tr><th scope="col">Player</th><th scope="col">Run</th><th scope="col">Act 1</th><th scope="col">Act 2</th><th scope="col">Act 3</th><th scope="col">Damage taken</th></tr></thead>` +
     `<tbody>${row("Party average", full.acts, full.reading)}${rows.join("")}</tbody></table>`;
 }
 
