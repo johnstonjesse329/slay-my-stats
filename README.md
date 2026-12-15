@@ -140,6 +140,9 @@ slay-my-stats/
 │   └── requirements.txt     CDK, boto3
 ├── tools/
 │   ├── serve_site.py        local dev server emulating CloudFront + the Lambda
+│   ├── preview.py           build + restart the local preview and prove it serves the fresh build (worktree-safe)
+│   ├── test_preview.py      preview.py's port ownership and hash proof, with fakes
+│   ├── test_command_contract.py  `--help` of ship/preview/deploy has no side effect, from a clean checkout
 │   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
@@ -678,6 +681,11 @@ infra\.venv\Scripts\python.exe build_site.py                   # builds dist/
 infra\.venv\Scripts\python.exe tools/build_user_blob.py        # your runs -> local_data/ (optional)
 infra\.venv\Scripts\python.exe tools/serve_site.py --port 8123 # http://127.0.0.1:8123/
 ```
+
+`tools/preview.py` is the safe way to preview, in a worktree especially: it builds, restarts the server it owns
+(never one it did not start) and prints the URL only after the served `app.<hash>.js` and `dashboard.<hash>.css`
+match the files just built. It reads the main checkout's ignored art and profiles by path, never through links
+(`python tools/preview.py --port 8090 --path /u/<slug>`; `--stop` stops it).
 
 `tools/serve_site.py` emulates the CloudFront routing. It also stands in for the upload path, running the real
 Lambda code against `local_data/` (the same layout as the bucket): `/auth/*` is the ingest Lambda's sign-in (signed

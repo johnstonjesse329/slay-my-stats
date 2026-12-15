@@ -49,6 +49,12 @@ Usage:
     python tools/serve_site.py
     python tools/serve_site.py --port 8080
     python tools/serve_site.py --port 0 --port-file p.txt   # a free port, written to p.txt (browser checks)
+    python tools/serve_site.py --fallback-root <main checkout>   # art folders missing here come from there
+
+--fallback-root serves a request for an ignored art folder (card_final/, thumbs/, ...) that has no file under
+this checkout from the same path under that folder; code and dist/ are never read from it. Profiles come from
+$SMS_LOCAL_USERS (default local_data/users). Every HTML response is Cache-Control: no-store; hashed assets
+stay immutable. tools/preview.py builds, starts this server and checks it serves the fresh build.
 """
 
 import email.parser
@@ -84,11 +90,17 @@ _DATA_DIR = _USERS_DIR.parent
 # be: what the presigned POST's signature pins down on real S3.
 _issued_keys: dict[str, int] = {}
 _issued_lock = threading.Lock()
+_index_lock = threading.Lock()
 
 # Committed game-art folders, served straight from the repo root — these
 # mirror the root-absolute paths the real site bucket serves them at.
 _ART_DIRS = {"card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
              "event_images", "ui_icons", "thumbs", "encounter_art", "game_art"}
+
+# Art folders git tracks: always read from this checkout, never from the fallback root.
+_TRACKED_ART_DIRS = {"encounter_art"}
+# --fallback-root: another checkout whose ignored art folders stand in for the ones missing here.
+_FALLBACK_ROOT: Path | None = None
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -144,7 +156,12 @@ class Handler(BaseHTTPRequestHandler):
         if (not parts or parts == ["index.html"] or parts[0] == "u"
                 or (len(parts) == 1 and (build_site.PAGES_DIR / f"{parts[0]}.html").is_file())
                 or (len(parts) == 2 and parts[0] == build_site.POSTS_PAGE)):
-            self._send_body(build_site.build_index_html().encode("utf-8"), _CONTENT_TYPES[".html"])
+            with _index_lock:
+                # build_site caches dist/asset-manifest.json at first use; read it afresh so a rebuild
+                # shows without restarting the server.
+                build_site.HASHED.clear()
+                body = build_site.build_index_html().encode("utf-8")
+            self._send_body(body, _CONTENT_TYPES[".html"])
             return
 
         # Hand-written page bodies, read from site/ rather than dist/.
@@ -172,10 +189,16 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_file(user_path, content_type="application/json", content_encoding="gzip")
             return
 
-        # Committed game-art folders, served from the repo root (not dist/ —
-        # build_site.py never copies these in).
+        # Game-art folders, served from the repo root (not dist/ — build_site.py never
+        # copies these in). A file missing there comes from the same path under
+        # --fallback-root, for the ignored folders only (a worktree reads the main
+        # checkout's art by path instead of through junctions).
         if parts and parts[0] in _ART_DIRS:
-            self._serve_file(_safe_join(_REPO_ROOT, parts))
+            target = _safe_join(_REPO_ROOT, parts)
+            if (_FALLBACK_ROOT and parts[0] not in _TRACKED_ART_DIRS
+                    and (target is None or not target.is_file())):
+                target = _safe_join(_FALLBACK_ROOT, parts)
+            self._serve_file(target)
             return
 
         # Everything else comes from dist/.
@@ -319,6 +342,9 @@ class Handler(BaseHTTPRequestHandler):
         if re.search(r"\.[0-9a-f]{10}\.(js|css|json)$", urlsplit(self.path).path):
             # A content-hashed build file: the name changes when the content does.
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        elif content_type.startswith("text/html"):
+            # The index, router pages and page-*.html name the current hashed files: never cached.
+            self.send_header("Cache-Control", "no-store")
         elif "?v=" in self.path and "/users/" in self.path:
             # A month file at its versioned URL: the real bucket lets browsers keep it.
             self.send_header("Cache-Control", "public, max-age=31536000")
@@ -450,9 +476,15 @@ def main():
     port_file = Path(args[args.index("--port-file") + 1]) if "--port-file" in args else None
     # The preview shows what a deploy of this checkout would: refuse art that isn't the
     # set tools/art_manifest.json pins (a stale or partial bake, or no art copied in).
+    # With --fallback-root the art comes from that checkout (a worktree holds none of its own).
+    global _FALLBACK_ROOT
+    if "--fallback-root" in args:
+        _FALLBACK_ROOT = Path(args[args.index("--fallback-root") + 1]).resolve()
+        if not _FALLBACK_ROOT.is_dir():
+            raise SystemExit(f"--fallback-root {_FALLBACK_ROOT} is not a folder")
     sys.path.insert(0, str(_REPO_ROOT / "tools"))
     import art_manifest
-    art_manifest.require_match(_REPO_ROOT, what="the preview")
+    art_manifest.require_match(_FALLBACK_ROOT or _REPO_ROOT, what="the preview")
 
     killed = _take_port_over(port) if port else False
     try:
