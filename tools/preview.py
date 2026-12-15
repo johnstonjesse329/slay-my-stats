@@ -85,6 +85,10 @@ class PreviewError(Exception):
     pass
 
 
+class LookupFailed(Exception):
+    """A process lookup that could not be answered (not the same as "no such process")."""
+
+
 # ---- the operating system, behind one seam so the decisions can be tested with fakes ----
 
 class System:
@@ -107,17 +111,35 @@ class System:
                 pids.append(int(line.strip()))
         return sorted(set(pids))
 
-    def proc_info(self, pid: int):
-        """(create time, command line) of a live process, else None."""
+    def parent_pid(self, pid: int):
+        """The parent's pid, or None when unknown."""
         if sys.platform == "win32":
-            query = (f'$p = Get-CimInstance Win32_Process -Filter "ProcessId={int(pid)}"; if ($p) '
-                     '{ $p.CreationDate.ToUniversalTime().ToString("o") + "|" + $p.CommandLine }')
+            query = f'(Get-CimInstance Win32_Process -Filter "ProcessId={int(pid)}").ParentProcessId'
             try:
                 out = subprocess.run(["powershell", "-NoProfile", "-Command", query],
                                      capture_output=True, text=True, timeout=30).stdout.strip()
             except (OSError, subprocess.SubprocessError):
                 return None
-            created, sep, cmdline = out.partition("|")
+            return int(out) if out.isdigit() else None
+        try:
+            return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def proc_info(self, pid: int):
+        """(create time, command line) of a live process; None when there is no such process. Raises
+        LookupFailed when the lookup itself failed (the answer is unknown, not "gone")."""
+        if sys.platform == "win32":
+            query = (f'$p = Get-CimInstance Win32_Process -Filter "ProcessId={int(pid)}"; if ($p) '
+                     '{ $p.CreationDate.ToUniversalTime().ToString("o") + "|" + $p.CommandLine }')
+            try:
+                r = subprocess.run(["powershell", "-NoProfile", "-Command", query],
+                                   capture_output=True, text=True, timeout=30)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise LookupFailed(str(e))
+            if r.returncode:
+                raise LookupFailed(r.stderr.strip()[:200])
+            created, sep, cmdline = r.stdout.strip().partition("|")
             return (created, cmdline) if sep else None
         try:
             stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
@@ -140,7 +162,10 @@ def is_recorded(system, record: dict | None, pid: int) -> bool:
     has a different one)."""
     if not record or record.get("pid") != pid:
         return False
-    info = system.proc_info(pid)
+    try:
+        info = system.proc_info(pid)
+    except LookupFailed:
+        return False   # unknown is never "ours": nothing is killed or adopted on a guess
     return bool(info) and info[0] == record.get("create_time")
 
 
@@ -152,7 +177,10 @@ def decide(system, port: int, record: dict | None) -> dict:
         if is_recorded(system, record, pid):
             stop.append(pid)
             continue
-        info = system.proc_info(pid)
+        try:
+            info = system.proc_info(pid)
+        except LookupFailed:
+            info = None
         return {"stop": [], "refuse": (pid, info[1] if info else "(command line unreadable)")}
     if record and record.get("port") != port and is_recorded(system, record, record.get("pid")):
         stop.append(record["pid"])
@@ -219,22 +247,45 @@ class Lock:
     def __init__(self, system, path: Path = LOCK_FILE):
         self.system, self.path = system, path
 
+    def _holder_alive(self, held: dict) -> bool:
+        """True unless the holder is definitely gone: an unreadable lock or a failed lookup counts as alive."""
+        pid = held.get("pid")
+        if not isinstance(pid, int):
+            try:   # being written, or damaged: only an old one is taken over
+                return time.time() - self.path.stat().st_mtime < 60
+            except OSError:
+                return False
+        try:
+            info = self.system.proc_info(pid)
+        except LookupFailed:
+            return True
+        if info is None:
+            return False
+        return held.get("create_time") is None or info[0] == held.get("create_time")
+
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        for _ in range(2):
-            try:
-                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                held = read_json(self.path) or {}
-                if is_recorded(self.system, held, held.get("pid")):
-                    raise PreviewError(f"another tools/preview.py is running here (pid {held['pid']})")
-                self.path.unlink(missing_ok=True)   # its owner died
-                continue
+        try:
             info = self.system.proc_info(os.getpid())
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump({"pid": os.getpid(), "create_time": info[0] if info else None}, f)
-            return self
-        raise PreviewError(f"could not take {self.path}")
+        except LookupFailed:
+            info = None
+        # The whole record is written to a private file first and linked into place, so the lock never
+        # exists half-written: a second run sees either no lock or a complete one.
+        mine = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
+        mine.write_text(json.dumps({"pid": os.getpid(), "create_time": info[0] if info else None}), encoding="utf-8")
+        try:
+            for _ in range(3):
+                try:
+                    os.link(mine, self.path)
+                    return self
+                except FileExistsError:
+                    held = read_json(self.path) or {}
+                    if self._holder_alive(held):
+                        raise PreviewError(f"another tools/preview.py is running here (pid {held.get('pid', '?')})")
+                    self.path.unlink(missing_ok=True)   # its owner is gone
+            raise PreviewError(f"could not take {self.path}")
+        finally:
+            mine.unlink(missing_ok=True)
 
     def __exit__(self, *exc):
         self.path.unlink(missing_ok=True)
@@ -252,14 +303,30 @@ def borrowed_names(main: Path):
     return files, art
 
 
-def sync_inputs(main: Path, root: Path, files: list[str], record_file: Path = BORROWED_FILE) -> list[str]:
+def git_ignored(root: Path, names: list[str]) -> set[str]:
+    """The names (relative to root) that root's own ignore rules cover."""
+    if not names:
+        return set()
+    r = subprocess.run(["git", "check-ignore", "-z", "--stdin"], cwd=root, input="\0".join(names) + "\0",
+                       capture_output=True, text=True)
+    return {n for n in r.stdout.split("\0") if n}
+
+
+def sync_inputs(main: Path, root: Path, files: list[str], record_file: Path = BORROWED_FILE,
+                ignored=git_ignored) -> list[str]:
     """Copy the data files and game_builds/ into root when missing, and refresh a copy this tool made once
-    the main checkout's file changes. A file that differs and is not this tool's copy is left alone."""
+    the main checkout's file changes. A file that differs and is not this tool's copy is left alone. Only
+    files this checkout's own ignore rules cover are copied, so `git add -A` can never pick one up."""
     recorded = read_json(record_file) or {}
     pairs = [(n, main / n, root / n) for n in files]
     builds = main / "game_builds"
     if builds.is_dir():
         pairs += [(f"game_builds/{p.name}", p, root / "game_builds" / p.name) for p in sorted(builds.glob("*.json"))]
+    covered = ignored(root, [key for key, _, _ in pairs])
+    for key, _, dst in pairs:
+        if key not in covered and not dst.exists():
+            print(f"note: {key} is not ignored by this checkout's .gitignore; not copied")
+    pairs = [(k, s, d) for k, s, d in pairs if k in covered]
     notes = []
     for key, src, dst in pairs:
         want = sha256(src.read_bytes())
@@ -307,9 +374,20 @@ def start_server(python: str, main: Path, port: int, env: dict) -> subprocess.Po
         kwargs["creationflags"] = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    cmd = [python, str(ROOT / "tools" / "serve_site.py"), "--port", str(port), "--fallback-root", str(main)]
+    # --no-takeover: a bound port fails loudly instead of the server killing whoever holds it.
+    cmd = [python, str(ROOT / "tools" / "serve_site.py"), "--port", str(port), "--no-takeover",
+           "--fallback-root", str(main)]
     return subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                             close_fds=True, **kwargs)
+
+
+def our_listener(system, started_pid: int, pids: list[int]):
+    """The listener that is the process this run started or its child (the venv's python.exe launcher starts
+    the real interpreter as a child); any other listener is somebody else's and is never adopted."""
+    for pid in pids:
+        if pid == started_pid or system.parent_pid(pid) == started_pid:
+            return pid
+    return None
 
 
 def wait_for_listener(system, proc, port: int, seconds: float) -> int:
@@ -317,10 +395,11 @@ def wait_for_listener(system, proc, port: int, seconds: float) -> int:
     while time.monotonic() < end:
         if proc.poll() is not None:
             tail = LOG_FILE.read_text(encoding="utf-8", errors="replace")[-800:] if LOG_FILE.exists() else ""
-            raise PreviewError(f"the server exited ({proc.returncode}) before listening; {LOG_FILE}:\n{tail}")
-        pids = system.listening_pids(port)
-        if pids:
-            return pids[0]
+            raise PreviewError(f"the server exited ({proc.returncode}) before listening (the port may have been "
+                               f"taken meanwhile; nothing was killed); {LOG_FILE}:\n{tail}")
+        pid = our_listener(system, proc.pid, system.listening_pids(port))
+        if pid is not None:
+            return pid
         time.sleep(0.5)
     raise PreviewError(f"nothing listened on port {port} within {seconds:.0f} s; see {LOG_FILE}")
 
@@ -390,6 +469,14 @@ def run(argv: list[str], system=None) -> int:
         if not manifest or "app.js" not in manifest:
             raise PreviewError("dist/asset-manifest.json is missing or has no app.js after the build")
 
+        # The build took a while: decide again from what is on the port now, right before starting.
+        record = read_json(SERVER_FILE)
+        decision = decide(system, port, record)
+        if decision["refuse"]:
+            pid, cmdline = decision["refuse"]
+            print(f"preview: port {port} was taken meanwhile by pid {pid}: {cmdline}\n"
+                  "preview: not ours; not touching it. Use another --port.", file=sys.stderr)
+            return 1
         if decision["stop"]:
             stop_pids(system, decision["stop"], port if record and record.get("port") == port else 0)
             # a restart: the old process must be gone from the port before the new one binds it
@@ -397,13 +484,18 @@ def run(argv: list[str], system=None) -> int:
             while system.listening_pids(port) and time.monotonic() < end:
                 time.sleep(0.3)
             SERVER_FILE.unlink(missing_ok=True)
+        if system.listening_pids(port):
+            raise PreviewError(f"port {port} is still held after stopping our server; not starting")
 
         env = dict(os.environ)
         if main != ROOT and not env.get("SMS_LOCAL_USERS") and not (ROOT / "local_data" / "users").is_dir():
             env["SMS_LOCAL_USERS"] = str(main / "local_data" / "users")
         proc = start_server(python, main, port, env)
         pid = wait_for_listener(system, proc, port, 120)
-        info = system.proc_info(pid) or (None, "")
+        try:
+            info = system.proc_info(pid) or (None, "")
+        except LookupFailed as e:
+            raise PreviewError(f"could not read the server's process info ({e}); not recording it")
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         SERVER_FILE.write_text(json.dumps({"pid": pid, "port": port, "create_time": info[0], "cmdline": info[1]}),
                                encoding="utf-8")

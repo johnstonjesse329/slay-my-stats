@@ -54,7 +54,9 @@ Usage:
 --fallback-root serves a request for an ignored art folder (card_final/, thumbs/, ...) that has no file under
 this checkout from the same path under that folder; code and dist/ are never read from it. Profiles come from
 $SMS_LOCAL_USERS (default local_data/users). Every HTML response is Cache-Control: no-store; hashed assets
-stay immutable. tools/preview.py builds, starts this server and checks it serves the fresh build.
+stay immutable. By default a start takes the port over from an earlier serve_site.py on it; --no-takeover
+makes a held port a bind failure instead (what tools/preview.py passes, so it never kills a server it does not own).
+tools/preview.py builds, starts this server and checks it serves the fresh build.
 """
 
 import email.parser
@@ -97,7 +99,8 @@ _index_lock = threading.Lock()
 _ART_DIRS = {"card_final", "card_portraits", "node_icons", "relic_images", "potion_images",
              "event_images", "ui_icons", "thumbs", "encounter_art", "game_art"}
 
-# Art folders git tracks: always read from this checkout, never from the fallback root.
+# Art folders git tracks: always read from this checkout, never from the fallback root
+# (tools/test_preview.py checks this equals deploy.COMMITTED_ART_DIRS).
 _TRACKED_ART_DIRS = {"encounter_art"}
 # --fallback-root: another checkout whose ignored art folders stand in for the ones missing here.
 _FALLBACK_ROOT: Path | None = None
@@ -486,7 +489,8 @@ def main():
     import art_manifest
     art_manifest.require_match(_FALLBACK_ROOT or _REPO_ROOT, what="the preview")
 
-    killed = _take_port_over(port) if port else False
+    # --no-takeover: never kill the process holding the port; a taken port is a loud bind failure.
+    killed = _take_port_over(port) if port and "--no-takeover" not in args else False
     try:
         server = _bind(port, 3.0 if killed else 0.0)
     except OSError as exc:
