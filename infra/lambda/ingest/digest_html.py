@@ -229,11 +229,12 @@ def _snapshots(data: dict, domain: str) -> str:
 
 
 def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
-           snapshots: dict | None = None) -> str:
+           snapshots: dict | None = None, alerts: list[str] | None = None) -> str:
     """The whole email. `up` is build_digest's data, `feedback` each site's report_data,
     `views` (today, earlier) as views_section counted them, or None when that failed,
-    `snapshots` snapshots.report_data's counts (or None). Stale, bad or override runs get a
-    banner above the tiles."""
+    `snapshots` snapshots.report_data's counts (or None), `alerts` further owner-only lines (each in the
+    same red banner as the snapshot one). Stale, bad or override runs get a banner above the
+    tiles."""
     day = datetime.strptime(up["day"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
     when = f"{day:%A} {day.day} {day:%b %Y}"
     if feedback and feedback[0]["period"] == "weekly":
@@ -252,8 +253,9 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
         tiles.append(("Page views", _n(views[0]["views"]), f"{_n(views[0]['visitors'])} visitors", INK))
     import snapshots as snap_mod
     alert = snap_mod.alert_line(snapshots)
-    banner = (_block(f'<div style="background:#fbe3e3;color:#a12a2a;padding:8px 10px;border-radius:6px;'
-                     f'font-size:13px;margin-top:16px">{escape(alert)}</div>') if alert else "")
+    banner = "".join(_block(f'<div style="background:#fbe3e3;color:#a12a2a;padding:8px 10px;border-radius:6px;'
+                            f'font-size:13px;margin-top:16px">{escape(line)}</div>')
+                     for line in ([alert] if alert else []) + list(alerts or []))
     body = (banner + f'<tr><td style="padding:20px 24px 10px"><div style="font-size:12px;color:{MUTED}">'
             f'<a href="https://{domain}/" style="color:{MUTED};text-decoration:none">{escape(domain)}</a>'
             f' · {escape(when)}</div><div style="font-size:22px;font-weight:600;margin-top:4px">'

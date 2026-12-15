@@ -116,7 +116,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from datetime import datetime, timezone
+from datetime import date, datetime, time as clock_time, timedelta, timezone
 from itertools import islice
 from pathlib import Path
 
@@ -3633,11 +3633,114 @@ def views_section(store, day: str, logs=None, log_prefix: str | None = None,
     return views.format_views(today, earlier, SITE_DOMAIN)
 
 
+# The nightly rating-cutoff file benchmark.refresh writes (benchmark.BENCHMARK_KEY; a test keeps the
+# two equal: benchmark imports this module, so this one can't import it).
+CUTOFFS_KEY = "users/_fight-demand.json.gz"
+# When that refresh is scheduled. Must match BenchmarkSchedule in
+# infra/slay_my_stats/slay_my_stats_stack.py (a test reads the stack source and compares).
+CUTOFFS_REFRESH_AT = clock_time(4, 30)
+CUTOFFS_REFRESH_TZ = "America/Chicago"
+
+
+def _finite(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _cutoffs_problem(doc) -> str | None:
+    """Why the browser would not use this cutoff file, or None when it would. Mirrors
+    loadFightBenchmark in site/boot.js, which takes a document with truthy `encounters` and
+    `cuts`, and the shapes js/run-detail.js (fightReadings, actReadings, keepActCut, runReading)
+    and js/render-helpers.js (the ratings mix) then read from it: encounters[id].pool is
+    [base, Tough] numbers, cuts.run and each of cuts.acts hold guard and pace as two
+    numbers, ratings is character -> tier -> counts. Numbers must be finite and not booleans."""
+    if not isinstance(doc, dict):
+        return "not an object"
+    enc, cuts, ratings = doc.get("encounters"), doc.get("cuts"), doc.get("ratings")
+    if not isinstance(enc, dict) or not enc:
+        return "no encounters"
+    if not isinstance(cuts, dict):
+        return "no cuts"
+    for name, e in enc.items():
+        pool = e.get("pool") if isinstance(e, dict) else None
+        if not (isinstance(pool, list) and len(pool) == 2 and all(_finite(n) for n in pool)):
+            return f"encounter {str(name)[:40]} has no usable pool"
+    acts = cuts.get("acts")
+    if not isinstance(acts, list):
+        return "cuts.acts is not a list"
+    for label, cut in [("run", cuts.get("run"))] + [(f"acts[{i}]", c) for i, c in enumerate(acts)]:
+        if not isinstance(cut, dict):
+            return f"cuts.{label} missing"
+        for key in ("guard", "pace"):
+            edges = cut.get(key)
+            if not (isinstance(edges, list) and len(edges) == 2 and all(_finite(n) for n in edges)):
+                return f"cuts.{label}.{key} is not two numbers"
+    if ratings is not None:
+        if not isinstance(ratings, dict):
+            return "ratings is not an object"
+        for char, tiers in ratings.items():
+            if not isinstance(tiers, dict):
+                return f"ratings.{str(char)[:40]} is not an object"
+            for tier, counts in tiers.items():
+                if not (isinstance(counts, list) and all(_finite(n) for n in counts)):
+                    return f"ratings.{str(char)[:40]}.{str(tier)[:10]} is not a list of numbers"
+    return None
+
+
+def _nth_sunday(year: int, month: int, n: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(6 - first.weekday()) % 7 + 7 * (n - 1))
+
+
+def _chicago_offset_hours(day: date) -> int:
+    """UTC offset of America/Chicago at 04:30 on `day`: CDT (-5) from the 2nd Sunday of March
+    02:00 local to the 1st Sunday of November 02:00 local, CST (-6) otherwise. This encodes the
+    post-2007 US rule by hand so the Lambda needs no timezone database; 04:30 is never inside
+    a switch hour, so the date alone decides."""
+    return -5 if _nth_sunday(day.year, 3, 2) <= day < _nth_sunday(day.year, 11, 1) else -6
+
+
+def last_cutoffs_refresh(now: float) -> float:
+    """The latest scheduled refresh (CUTOFFS_REFRESH_AT Chicago time, DST per
+    _chicago_offset_hours) at or before `now`, as a timestamp."""
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    times = []
+    for back in (-1, 0, 1):
+        day = today + timedelta(days=back)
+        local = datetime.combine(day, CUTOFFS_REFRESH_AT, tzinfo=timezone.utc)
+        times.append((local - timedelta(hours=_chicago_offset_hours(day))).timestamp())
+    return max(t for t in times if t <= now)
+
+
+def cutoffs_alert(store, now: float) -> str | None:
+    """The owner-only alert line for the nightly rating-cutoff file, or None when the latest
+    scheduled refresh wrote it and the browser would take it. Missing, unreadable or stale,
+    the site quietly falls back to the cutoffs bundled at the last deploy, so nothing else
+    would say so. A storage error other than a missing key raises."""
+    got = store.get(CUTOFFS_KEY)
+    if got is None:
+        return ("RATING CUTOFFS MISSING: no cutoff file in storage; the site is using the cutoffs "
+                "bundled at the last deploy.")
+    try:
+        problem = _cutoffs_problem(_unpack(got[0]))
+    except Exception as e:  # noqa: BLE001
+        problem = f"cannot be unpacked ({type(e).__name__})"
+    if problem:
+        return f"RATING CUTOFFS UNREADABLE: {problem}; the site is using the cutoffs bundled at the last deploy."
+    if got[1] < last_cutoffs_refresh(now):
+        written = datetime.fromtimestamp(got[1], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        return (f"RATING CUTOFFS STALE: last written {round((now - got[1]) / 3600)} h ago ({written}); "
+                "no cutoff file written since the 4:30 AM Chicago refresh.")
+    return None
+
+
 def digest_handler(event, context):
     """Run by EventBridge Scheduler each morning (prod only): yesterday's uploads, then the
     feedback from both sites, then the page views, in one email (SES, HTML from digest_html with
     the text beside it; SNS text if that fails); and the day's adoption
-    numbers and page views, kept (the totals also as dashboard metrics).
+    numbers and page views, kept (the totals also as dashboard metrics). Alert lines (the
+    mod snapshot check, then the rating-cutoff file check, cutoffs_alert) lead the text and
+    the HTML and add to the subject; each check is independent, and a check that itself
+    fails is reported as an alert, never skipped.
     Invoked by hand with {"adoptionBackfill": n}, it instead records the n days before
     yesterday (at most 6: upload results are kept a week), sends no email, and leaves out
     the site totals, which are only known for today."""
@@ -3686,15 +3789,28 @@ def digest_handler(event, context):
         body += "".join(f"\n\n{headline}\n{'-' * len(headline)}\n{text}" for headline, text in sections)
     if snap_text:
         body += f"\n\n{snap_text[0]}\n{'-' * len(snap_text[0])}\n{snap_text[1]}"
+    alerts = []
     alert = snapshots.alert_line(snap)
-    if alert:  # first line, and in the subject: never buried in the totals
+    if alert:  # first lines, and in the subject: never buried in the totals
+        alerts.append(alert)
         subject += " | mod snapshot mismatch"
-        body = alert + "\n\n" + body
+    try:  # owner-only: the nightly rating-cutoff file (cutoffs_alert)
+        cutoffs = cutoffs_alert(store, now)
+    except Exception as e:  # noqa: BLE001
+        cutoffs = f"RATING CUTOFFS CHECK FAILED: {type(e).__name__}"
+    print(json.dumps({"cutoffs_alert": cutoffs}))
+    if cutoffs:
+        alerts.append(cutoffs)
+        word = cutoffs.split(":", 1)[0].removeprefix("RATING CUTOFFS ").lower()
+        subject += f" | rating cutoffs {word}"
+    if alerts:
+        body = "\n\n".join(alerts) + "\n\n" + body
     # Page views go last and stay out of the subject.
     body += views_part
     print(json.dumps({"digest": subject}))
     try:
-        html = digest_html.render(uploads, sites, tuple(counted) if counted else None, SITE_DOMAIN, snap)
+        html = digest_html.render(uploads, sites, tuple(counted) if counted else None, SITE_DOMAIN, snap,
+                                 alerts=[cutoffs] if cutoffs else None)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"digest_html_failed": type(e).__name__, "detail": str(e)[:200]}))
         html = None
