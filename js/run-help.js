@@ -287,7 +287,9 @@ const HELP_PLAIN_KINDS = ["card", "shop", "grid", "map", "ancient"];
 const helpKeys = o => (Array.isArray(o) && !(o.length === 2 && o.every(Number.isInteger)) ? o : [o]).filter(x => x != null).map(helpItemKey);
 const helpPickKey = e => e.call.pick < 0 ? "SKIP" : helpItemKey((e.options || [])[e.call.pick]);
 function helpNormalize(run) {
-  const kept = (run.help || []).filter(e => HELP_DRAWN.includes(e.kind)).filter(e => {
+  // A map move is logged on the floor it was made from; its taken node is the room of the next floor, so it is listed there.
+  const moved = e => HELP_MAP_KINDS.includes(e.kind) && Number.isInteger(e.floor) ? { ...e, floor: e.floor + 1 } : e;
+  const kept = (run.help || []).filter(e => HELP_DRAWN.includes(e.kind)).map(moved).filter(e => {
     if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1)) return false;  // a src call with no choice
     if (!HELP_PLAIN_KINDS.includes(e.kind) && !e.call?.src && e.followed == null && e.followedCall == null) return false;
     if (e.kind === "reward" && !run.mp && e.call?.src && e.call.pick >= 0 && !/POTION/.test(helpPickKey(e))) return false;
