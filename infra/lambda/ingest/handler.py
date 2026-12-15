@@ -3718,18 +3718,15 @@ def cutoffs_alert(store, now: float) -> str | None:
     would say so. A storage error other than a missing key raises."""
     got = store.get(CUTOFFS_KEY)
     if got is None:
-        return ("RATING CUTOFFS MISSING: no cutoff file in storage; the site is using the cutoffs "
-                "bundled at the last deploy.")
+        return "RATING CUTOFFS MISSING: site is using cutoffs from the last deploy."
     try:
         problem = _cutoffs_problem(_unpack(got[0]))
     except Exception as e:  # noqa: BLE001
         problem = f"cannot be unpacked ({type(e).__name__})"
     if problem:
-        return f"RATING CUTOFFS UNREADABLE: {problem}; the site is using the cutoffs bundled at the last deploy."
+        return f"RATING CUTOFFS UNREADABLE: {problem}. Site is using cutoffs from the last deploy."
     if got[1] < last_cutoffs_refresh(now):
-        written = datetime.fromtimestamp(got[1], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        return (f"RATING CUTOFFS STALE: last written {round((now - got[1]) / 3600)} h ago ({written}); "
-                "no cutoff file written since the 4:30 AM Chicago refresh.")
+        return f"RATING CUTOFFS STALE: 4:30 AM Chicago refresh missed. Last written {round((now - got[1]) / 3600)} h ago."
     return None
 
 

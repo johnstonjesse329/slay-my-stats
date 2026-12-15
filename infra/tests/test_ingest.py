@@ -2623,8 +2623,8 @@ class CutoffsAlertTests(unittest.TestCase):
     def test_last_nights_late_write_is_stale_at_the_morning_digest(self):
         now = self.at(2026, 12, 15, 8, 0)
         line = handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 12, 14, 4, 35)), now)
-        self.assertTrue(line.startswith("RATING CUTOFFS STALE: last written 27 h ago (2026-12-14 10:35 UTC)"), line)
-        self.assertIn("no cutoff file written since the 4:30 AM Chicago refresh.", line)
+        self.assertEqual(line,
+                         "RATING CUTOFFS STALE: 4:30 AM Chicago refresh missed. Last written 27 h ago.")
 
     def test_before_the_refresh_yesterdays_counts(self):
         now = self.at(2026, 12, 15, 4, 10)
@@ -2661,7 +2661,7 @@ class CutoffsAlertTests(unittest.TestCase):
     def test_missing(self):
         line = handler.cutoffs_alert(MemStore(), self.at(2026, 12, 15, 8, 0))
         self.assertTrue(line.startswith("RATING CUTOFFS MISSING:"))
-        self.assertIn("bundled at the last deploy", line)
+        self.assertEqual(line, "RATING CUTOFFS MISSING: site is using cutoffs from the last deploy.")
 
     def test_garbage_and_browser_rejected_shapes_are_unreadable(self):
         now, fresh = self.at(2026, 12, 15, 8, 0), self.at(2026, 12, 15, 5, 0)
