@@ -789,8 +789,8 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
             ("rest", ["HEAL", "SMITH"], "HEAL", 1, False),
             ("reward", ["GOLD", "POTION"], ["GOLD"], 0, True),
             ("reward", ["GOLD", "POTION"], ["POTION"], 0, False),
-            ("treasure", ["RELIC.Z"], "RELIC.Z", 0, True),
-            ("treasure", ["RELIC.Z"], "RELIC.Y", 0, False),
+            ("treasure", ["RELIC.Z", "RELIC.W"], "RELIC.Z", 0, True),
+            ("treasure", ["RELIC.Z", "RELIC.W"], "RELIC.Y", 0, False),
         ]
         for kind, options, taken, pick, followed in cases:
             for src in ("bot", "ours"):
@@ -801,7 +801,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                     label = (kind, taken, src, asked)
                     self.assertIs(entry["followedCall"], followed, label)
                     self.assertEqual({k: v for k, v in entry.items() if k != "followedCall"}, raw, label)  # as sent
-        entry, = self.helped([{"kind": "reward", "floor": 3, "options": ["GOLD"], "call": {"src": "bot", "pick": -1}, "taken": ["SKIP"]}])
+        entry, = self.helped([{"kind": "reward", "floor": 3, "options": ["GOLD", "POTION"], "call": {"src": "bot", "pick": -1}, "taken": ["SKIP"]}])
         self.assertIs(entry["followedCall"], True)
         entry, = self.helped([{"kind": "rest", "floor": 3, "options": ["HEAL"], "call": {"src": "bot", "pick": 0}}])
         self.assertNotIn("followedCall", entry)  # nothing recorded as taken: no verdict
@@ -851,14 +851,21 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         cases = [("map_pick", ["2_1", "3_1"], 0, "2_1", True), ("map_pick", ["2_1", "3_1"], 0, "3_1", False),
                  ("rest", ["HEAL", "SMITH"], -1, "PROCEED", True), ("rest", ["HEAL", "SMITH"], -1, "HEAL", False),
                  ("reward", ["GOLD", "POTION"], -1, "SKIP", True), ("reward", ["GOLD", "POTION"], -1, "PROCEED", True),
-                 ("reward", ["GOLD", "POTION"], 1, "PROCEED", False), ("treasure", ["RELIC.X"], -1, "SKIP", True),
-                 ("treasure", ["RELIC.X"], 0, "RELIC.X", True)]
+                 ("reward", ["GOLD", "POTION"], 1, "PROCEED", False), ("treasure", ["RELIC.X", "RELIC.Y"], -1, "SKIP", True),
+                 ("treasure", ["RELIC.X", "RELIC.Y"], 0, "RELIC.X", True)]
         for kind, options, pick, taken, followed in cases:
             raw = {"kind": kind, "floor": 3, "asked": False, "options": options, "call": {"src": "bot", "pick": pick},
                    "bot": bot, "ours": {"pick": 0}, "taken": taken}
             entry, = self.helped([raw])
             self.assertEqual({k: v for k, v in entry.items() if k != "followedCall"}, raw)
             self.assertIs(entry["followedCall"], followed, (kind, pick, taken))
+
+    def test_help_call_with_no_choice_is_not_judged(self):
+        for raw in ({"kind": "rest", "floor": 3, "options": [], "call": {"src": "bot", "pick": -1}, "taken": "PROCEED"},
+                    {"kind": "map_pick", "floor": 3, "options": ["3_16"], "call": {"src": "bot", "pick": 0}, "taken": "3_16"}):
+            entry, = self.helped([raw])
+            self.assertNotIn("followedCall", entry)
+            self.assertEqual(entry["call"], raw["call"])  # the call itself is kept
 
     def test_help_map_call_with_a_src_is_judged_too(self):
         entry, = self.helped([{"kind": "map", "floor": 3, "act": 0, "options": [[5, 2], [5, 4]], "taken": [5, 4],

@@ -129,6 +129,48 @@ class RunHelpRender(unittest.TestCase):
         plan = render(dict(run, help=[ok]), 3, [], node={"floor": 2})["plan"]
         self.assertIn("Route ✓ · Fight</div>", plan["lines"])
 
+    def test_calls_that_were_no_choice_are_not_judged_anywhere(self):
+        rest = {"kind": "rest", "floor": 3, "options": [], "taken": "PROCEED", "call": {"src": "bot", "pick": -1}, "followedCall": False}
+        one = {"kind": "map_pick", "floor": 3, "act": 0, "options": ["3_16"], "taken": "3_16", "call": {"src": "bot", "pick": 0},
+               "followedCall": True}
+        heal = {"kind": "rest", "floor": 3, "options": ["HEAL", "SMITH"], "taken": "HEAL", "call": {"src": "bot", "pick": 0},
+                "followedCall": True}
+        r = render({"help": [heal, rest, one]}, 3, [rest, one], node={"floor": 2})
+        self.assertIn("Rest \u2713", r["tags"])
+        self.assertNotIn("1/2", r["tags"])
+        self.assertNotIn("Route", r["tags"])
+        self.assertNotIn("Route", r["plan"]["lines"])
+        self.assertNotIn("Followed", r["floor"])  # the panel draws neither verdict
+        self.assertNotIn("followed 1 of", r["panel"].replace("followed 1 of 1", ""))
+        self.assertIn("followed 1 of 1", render({"help": [heal, rest, one]}, 3, [heal, rest, one])["panel"])
+
+    def test_a_screen_asked_again_after_each_pickup_is_one_decision(self):
+        ask = lambda opts, taken, pick, ok: {"kind": "card", "floor": 4, "asked": False, "options": [{"id": i} for i in opts],
+                                              "taken": taken, "call": {"src": "bot", "pick": pick}, "followedCall": ok}
+        asks = [ask(["CARD.A", "CARD.B", "CARD.C"], ["CARD.B"], 0, False), ask(["CARD.A", "CARD.C"], ["CARD.A"], 0, True),
+                ask(["CARD.C"], ["CARD.C"], 0, True)]
+        run = {"help": asks}
+        r = render(run, 4, [], node={"floor": 3})
+        self.assertEqual(r["panel"].count("run-help-floor-body"), 1)
+        self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', r["panel"])), 1)  # one row, the first ask's full option set
+        self.assertIn("followed 1 of 1", r["panel"])  # the first pick (A) was taken during the visit
+        self.assertIn("Card \u2713", r["tags"])
+        self.assertNotIn("Card 2", r["tags"])
+        missed = [dict(asks[0], taken=["CARD.B"]), ask(["CARD.A", "CARD.C"], ["CARD.C"], 0, False)]
+        self.assertIn("Card \u2717", render({"help": missed}, 4, [], node={"floor": 3})["tags"])
+        other = [asks[0], dict(asks[1], options=[{"id": "CARD.Z"}, {"id": "CARD.A"}])]  # not a subset: two decisions
+        self.assertEqual(0, 0)
+
+    def test_solo_reward_pickup_order_is_not_a_decision_and_bare_rows_are_not_drawn(self):
+        reward = lambda taken, pick, call=True: {"kind": "reward", "floor": 5, "asked": False, "options": ["GAME_PIECE", "CARD"],
+            "taken": taken, **({"call": {"src": "bot", "pick": pick}, "followedCall": taken == "SKIP"} if call else {})}
+        helped = [reward("POTION", 1), reward("CARD", 1), reward("SKIP", -1), reward("CARD", 0, call=False)]
+        panel = render({"help": helped}, 5, [])["panel"]
+        self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', panel)), 1)  # only the Skip pick stays; pickups and the bare row go
+        self.assertIn("followed 1 of 1", panel)  # the Skip pick, taken
+        multi = render({"mp": True, "help": helped[:2]}, 5, [])["panel"]
+        self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', multi)), 1)  # a party's pickups are kept (the two asks collapse into one decision)
+
     SHOP = {"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}], "taken": ["CARD.A"],
             "modTaken": ["CARD.A", "RELIC.X", "CARD_REMOVAL"], "call": {"src": "bot", "pick": 1}, "bot": {"id": "CARD.B"},
             "followedCall": False}

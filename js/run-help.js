@@ -85,7 +85,10 @@ const helpAsked = e => e.asked !== false;
 
 // What the player did with the shown suggestion: an entry with a call src has the parser's followedCall, every other entry the
 // mark-based "followed" it always had.
-const helpFollowed = e => e.call?.src ? e.followedCall : e.followed;
+// A shown call is judged only when it was a real choice: a call with a src, a pick of an option (not -1) and more than one
+// option on the screen (run.py _help_call_judged). The one place that says so: the tile, the tooltip and every tally use it.
+const helpJudged = e => !!e.call?.src && e.followedCall != null && Array.isArray(e.options) && e.options.length > 1;
+const helpFollowed = e => e.call?.src ? (helpJudged(e) ? e.followedCall : null) : e.followed;
 
 // An option or taken item as a plain string: an id, an object's id / key, a map node as "row,col".
 function helpItemKey(o) {
@@ -115,7 +118,7 @@ function helpTally(entries, kinds) {
   const judged = asked.filter(e => helpFollowed(e) != null);
   // Not-asked screens with a shown call are judged the same way (old not-asked entries never were).
   const unasked = rows.filter(e => !helpAsked(e));
-  const unaskedJudged = unasked.filter(e => e.call?.src && e.followedCall != null);
+  const unaskedJudged = unasked.filter(e => helpJudged(e));
   return { asked: asked.length, notAsked: rows.length - asked.length, judged: judged.length,
     followed: judged.filter(e => helpFollowed(e)).length, unaskedJudged: unaskedJudged.length,
     unaskedFollowed: unaskedJudged.filter(e => e.followedCall).length };
@@ -235,9 +238,9 @@ function helpEntryParts(run, entry) {
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const asked = helpAsked(entry);
-  const advisedOpt = src && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
+  const advisedOpt = src && helpJudged(entry) && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
   const advised = advisedOpt ? (unknownIcon(advisedOpt) || escapeHtml(advisedOpt.label)) : "";
-  const followed = src ? helpVerdict(entry.followedCall, advised)
+  const followed = src ? helpVerdict(helpJudged(entry) ? entry.followedCall : null, advised)
     : !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
@@ -269,7 +272,49 @@ function helpFloorHtml(run, floor, entries) {
 // The parser keeps every entry the mod logged, Neow / Ancient relic screens ("ancient") included, for the owner's study;
 // this panel draws the four kinds it knows and leaves the rest out of the list and every count.
 const HELP_DRAWN = ["card", "shop", "grid", "map", "ancient", "event", "map_pick", "rest", "reward", "treasure", "card_select"];
-const helpDrawn = run => (run.help || []).filter(e => HELP_DRAWN.includes(e.kind));
+
+// The entries of a run as decisions, shared by the panel, the Timeline tile and its tooltip so all three agree:
+//  c) a screen of a new kind (reward, event, rest, ...) with no call and no verdict is a bare pill: not drawn;
+//  b) in a solo run a reward screen is a pickup order, not a decision: it stays only when the call's pick is Skip / Proceed
+//     or a potion, and is dropped otherwise (the card screen that follows carries the decision);
+//  a) a screen asked again after each pickup (consecutive entries of one kind on one floor, each one's options within the
+//     previous one's) is ONE decision: the first ask's options and call, judged followed if its pick was taken during the visit.
+const HELP_PLAIN_KINDS = ["card", "shop", "grid", "map", "ancient"];
+const helpKeys = o => (Array.isArray(o) && !(o.length === 2 && o.every(Number.isInteger)) ? o : [o]).filter(x => x != null).map(helpItemKey);
+const helpPickKey = e => e.call.pick < 0 ? "SKIP" : helpItemKey((e.options || [])[e.call.pick]);
+function helpNormalize(run) {
+  const kept = (run.help || []).filter(e => HELP_DRAWN.includes(e.kind)).filter(e => {
+    if (!HELP_PLAIN_KINDS.includes(e.kind) && !e.call?.src && e.followed == null && e.followedCall == null) return false;
+    if (e.kind === "reward" && !run.mp && e.call?.src && e.call.pick >= 0 && !/POTION/.test(helpPickKey(e))) return false;
+    return true;
+  });
+  const out = [];
+  let group = null;
+  const close = () => {
+    if (!group || group.length < 2) { group = null; return; }
+    const first = group[0], union = f => [...new Set(group.flatMap(e => helpKeys(e[f] ?? [])))];
+    const taken = union("taken");
+    const merged = { ...first, taken };
+    if (group.some(e => Array.isArray(e.modTaken))) merged.modTaken = union("modTaken");
+    if (first.call?.src && first.followedCall != null) {
+      merged.followedCall = first.call.pick < 0 ? (taken.includes("SKIP") || taken.includes("PROCEED") || !!first.followedCall)
+        : taken.includes(helpPickKey(first));
+    }
+    out.splice(out.length - group.length, group.length, merged);
+    group = null;
+  };
+  for (const e of kept) {
+    const prev = group ? group[group.length - 1] : out[out.length - 1];
+    const within = prev && prev.kind === e.kind && prev.floor === e.floor && Array.isArray(prev.options) && Array.isArray(e.options)
+      && e.options.length > 0 && e.options.every(o => prev.options.some(p => helpItemKey(p) === helpItemKey(o)));
+    if (within) { if (!group) group = [prev]; group.push(e); out.push(e); }
+    else { close(); out.push(e); }
+  }
+  close();
+  return out;
+}
+const helpNormalized = new WeakMap();
+const helpDrawn = run => { if (!helpNormalized.has(run)) helpNormalized.set(run, helpNormalize(run)); return helpNormalized.get(run); };
 
 function helpPanelHtml(run) {
   const entries = helpDrawn(run);
@@ -297,7 +342,7 @@ const HELP_TILE_LABELS = { map: "Route", map_pick: "Route", card: "Card", shop: 
 // The shown suggestions of one floor (a timeline node of the run page): entries with a call src, on the floor
 // the tile sits on (the mod's floor is index + 1; the Ancient screen is floor 0).
 function helpFloorEntries(run, node) {
-  return (run.help || []).filter(e => e.call?.src && HELP_TILE_LABELS[e.kind] && e.followedCall != null
+  return helpDrawn(run).filter(e => HELP_TILE_LABELS[e.kind] && helpJudged(e)
     && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
 }
 
