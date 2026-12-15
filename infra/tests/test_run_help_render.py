@@ -141,6 +141,8 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotIn("Route", r["tags"])
         self.assertNotIn("Route", r["plan"]["lines"])
         self.assertNotIn("Followed", r["floor"])  # the panel draws neither verdict
+        self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', r["panel"])), 1)  # the Heal; the Proceed and the single node are not drawn at all
+        self.assertNotIn("Proceed", r["panel"])
         self.assertNotIn("followed 1 of", r["panel"].replace("followed 1 of 1", ""))
         self.assertIn("followed 1 of 1", render({"help": [heal, rest, one]}, 3, [heal, rest, one])["panel"])
 
