@@ -14,7 +14,7 @@ NODE = shutil.which("node")
 
 HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
-const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight", Elite: "Elite" }, DATA: {}, document: {},
+const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight", Elite: "Elite", Unknown: "?" }, DATA: {}, document: {},
   escapeHtml: s => String(s).replace(/</g, "&lt;"), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id.replace(/^RELIC\./, ""),
   titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => false };
 vm.createContext(ctx);
@@ -132,6 +132,19 @@ class RunHelpRender(unittest.TestCase):
         self.assertLess(html.index("Route"), html.index("Card"))  # Route first
         ok = dict(node_entry, taken="1_2", followedCall=True)
         self.assertIn("Route \u00b7 Fight <span", render(dict(run, help=[ok]), 3, [], node={"floor": 2})["plan"])
+
+    def test_tooltip_names_route_nodes_by_room_type(self):
+        nodes = [[1, 1, "Elite", []], [1, 2, "Monster", []], [1, 3, "Monster", []], [1, 4, "Unknown", []]]
+        entry = lambda pick, taken, ok: {"kind": "map_pick", "floor": 3, "options": ["1_1", "2_1", "3_1", "4_1"], "taken": taken,
+                                         "call": {"src": "bot", "pick": pick}, "followedCall": ok}  # no act on the entry
+        run = lambda e, maps=[{"act": 0, "nodes": nodes}]: {"maps": maps, "help": [e]}
+        got = lambda e, **kw: render(run(e, **kw), 3, [], node={"floor": 2})["plan"]
+        self.assertIn("Route \u00b7 Elite <span", got(entry(0, "4_1", False)))
+        self.assertIn("\u2717 Player took Event</span>", got(entry(0, "4_1", False)))
+        self.assertIn("Route \u00b7 Fight (left) <span", got(entry(1, "3_1", False)))  # same type: position tells them apart
+        self.assertIn("\u2717 Player took Fight (right)</span>", got(entry(1, "3_1", False)))
+        self.assertIn("Route \u00b7 Fight <span", got(entry(1, "2_1", True)))  # followed: the type only
+        self.assertIn("Route \u00b7 Node", got(entry(1, "3_1", False), maps=[]))  # no act map: today's text
 
     def test_calls_that_were_no_choice_are_not_judged_anywhere(self):
         rest = {"kind": "rest", "floor": 3, "options": [], "taken": "PROCEED", "call": {"src": "bot", "pick": -1}, "followedCall": False}

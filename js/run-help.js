@@ -134,8 +134,11 @@ function helpCoord(o) {
 }
 
 function helpMapNames(run, entry) {
-  const nodes = (run.maps || []).find(m => m.act === entry.act)?.nodes || [];
   entry = { ...entry, options: entry.options.map(helpCoord) };
+  // The act's map: the entry's act when it names one, else the act whose map holds every option (the mod's map_pick has no act).
+  const has = (m, [r, c]) => (m.nodes || []).some(n => n[0] === r && n[1] === c);
+  const maps = run.maps || [];
+  const nodes = (maps.find(m => m.act === entry.act) || maps.find(m => entry.options.every(o => has(m, o))))?.nodes || [];
   const type = ([r, c]) => MAP_TYPE_NAMES[nodes.find(n => n[0] === r && n[1] === c)?.[2]] || "Node";
   const nth = n => n + ([, "st", "nd", "rd"][(n % 100 >> 3 ^ 1) && n % 10] || "th");
   return at => {
@@ -355,6 +358,18 @@ function helpTipHtml(run, node) {
     .sort((a, b) => b.route - a.route)  // stable: the rest keep log order
     .map(({ e }) => {
       const parts = helpEntryParts(run, e);
+      // A map pick is named by its room type; the position ("2nd from left") only tells two nodes of one type apart, and
+      // stays when an act map is missing (the type reads "Node").
+      if (HELP_MAP_KINDS.includes(e.kind) && !parts.suggested.startsWith("Node")) {
+        const room = n => n.replace(/ \(.*\)$/, "").replace(/^\?/, "Event");
+        const took = parts.takenNames;
+        if (e.followedCall) parts.suggested = room(parts.suggested);
+        else if (took.length === 1 && !took[0].startsWith("Node")) {
+          const same = room(parts.suggested) === room(took[0]);
+          parts.suggested = same ? parts.suggested.replace(/^\?/, "Event") : room(parts.suggested);
+          parts.takenNames = [same ? took[0].replace(/^\?/, "Event") : room(took[0])];
+        }
+      }
       const head = [HELP_TILE_LABELS[e.kind], parts.suggested].filter(Boolean).join(" · ");
       const verdict = e.followedCall ? `<span class="nt-help-verdict run-help-yes">✓ Followed</span>`
         : `<span class="nt-help-verdict run-help-no">✗ Player took ${parts.takenNames.length ? escapeHtml(parts.takenNames.join(", ")) : "nothing"}</span>`;
