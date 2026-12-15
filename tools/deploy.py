@@ -21,6 +21,9 @@ Steps:
   0. Check site/pages/ file names, since the stack routes a URL per page.
   1. `cdk diff`. If the stack changed, print the diff and ask y/N before
      `cdk deploy`. No changes -> skip straight to the site.
+  1b. Before the build: tools/refresh_fight_demand.py pulls the live rating cutoffs into the main checkout's
+     fight_demand.json (the build's fallback copy). A failed refresh warns if that file is under 3 days old,
+     else stops the deploy; build_site.py itself refuses a file older than 3 days.
   2. `build_site.py`, then upload only changed site files and art. Site files are compared
      with top-level S3 objects. Art is compared with the stage's content manifest.
   3. Prod only: CloudFront invalidation of the uploaded paths that keep their
@@ -1923,6 +1926,16 @@ def check_site_pages() -> None:
         raise DeployError(str(e))
 
 
+def refresh_cutoffs() -> None:
+    """Pull the live rating cutoffs into the main checkout's fight_demand.json, which the build embeds as its
+    fallback: a failed refresh is a warning while the old file is under 3 days old, an error otherwise."""
+    import refresh_fight_demand
+    try:
+        refresh_fight_demand.refresh_or_keep(LOCAL / "fight_demand.json")
+    except SystemExit as e:
+        raise DeployError(str(e.code))
+
+
 def main() -> int:
     global SRC, LOCAL, TIMINGS, CURRENT_COMMIT
     # The cdk diff echoed below has ✨ and └─; a cp1252 console can't print them.
@@ -1988,6 +2001,8 @@ def main() -> int:
                     print(f"stale: {branch} is now {tip or 'missing'}; that push deploys it")
                     return 0
             timings_commit = commit or git("rev-parse", "HEAD")
+            with TIMINGS.step("cutoffs refresh"):
+                refresh_cutoffs()
             mark = FiveMinuteMark(TIMINGS)
             mark.start()
             try:

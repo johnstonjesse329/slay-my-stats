@@ -1409,15 +1409,19 @@
 
   async function loadFightBenchmark() {
     if (!["slay-my-stats.com", "gamma.slay-my-stats.com"].includes(location.hostname)) return null;
+    const bundled = (why) => {
+      console.warn(`Live rating cutoffs unavailable (${why}); using the cutoffs bundled at build time.`);
+      return null;
+    };
     try {
       const response = await fetch("/users/_fight-demand.json.gz", {
         cache: "no-cache", signal: AbortSignal.timeout(1500),
       });
-      if (!response.ok) return null;
+      if (!response.ok) return bundled(`HTTP ${response.status}`);
       const benchmark = await response.json();
-      return benchmark?.encounters && benchmark?.cuts ? benchmark : null;
-    } catch {
-      return null;
+      return benchmark?.encounters && benchmark?.cuts ? benchmark : bundled("unexpected shape");
+    } catch (e) {
+      return bundled(e?.name || "fetch failed");
     }
   }
 
