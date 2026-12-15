@@ -11,6 +11,9 @@ What it does, in order:
      game_builds/ are copied in (and refreshed while the copy is still the one this tool made); the art folders
      are read in place by the build and served by tools/serve_site.py --fallback-root; profiles come from
      $SMS_LOCAL_USERS (default: the main checkout's local_data/users when this checkout has none).
+     fight_demand.json (the rating cutoffs the build embeds) is first refreshed from the live S3 copy
+     (tools/refresh_fight_demand.py, read-only). If that fails and the file is under 3 days old, it warns and
+     carries on; otherwise this exits 1. build_site.py also refuses a file older than 3 days.
   2. Runs build_site.py with the infra venv's python (non-zero exit: this exits 1).
   3. Restarts the server on --port. The server is owned through .preview/server.json (pid, port, process
      create time, command line) under a per-checkout lock (.preview/lock). A listener on the port that is not
@@ -349,6 +352,23 @@ def venv_python(main: Path) -> str:
     return str(py) if py.is_file() else sys.executable
 
 
+def refresh_cutoffs(python: str, main: Path) -> None:
+    """Pull the live rating cutoffs into the main checkout's fight_demand.json before it is borrowed (the
+    infra venv has boto3). A failed refresh is a warning when the file is still fresh, an error when not."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    import refresh_fight_demand
+    tool = ROOT / "tools" / "refresh_fight_demand.py"
+    r = subprocess.run([python, str(tool)], cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if r.returncode == 0:
+        print("preview: " + r.stdout.strip(), flush=True)
+        return
+    why = (r.stderr.strip().splitlines() or ["refresh failed"])[-1]
+    fresh, message = refresh_fight_demand.freshness(main / "fight_demand.json")
+    if not fresh:
+        raise PreviewError(f"{why}; {message}")
+    print(f"preview: warning: {why}; keeping the existing file ({message})", file=sys.stderr)
+
+
 def build(python: str, main: Path, art: list[str]) -> None:
     print("preview: building (build_site.py)...", flush=True)
     r = subprocess.run([python, "-c", BUILD_BOOT, str(main), "local_data", *art], cwd=ROOT, stdin=subprocess.DEVNULL)
@@ -459,6 +479,7 @@ def run(argv: list[str], system=None) -> int:
             return 1
 
         python = venv_python(main)
+        refresh_cutoffs(python, main)
         files, art = borrowed_names(main) if main != ROOT else ([], [])
         if main != ROOT:
             copied = sync_inputs(main, ROOT, files)

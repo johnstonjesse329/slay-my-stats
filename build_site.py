@@ -850,12 +850,29 @@ def write_build_catalogs(write_hashed) -> dict:
     return index
 
 
+def check_cutoffs_fresh():
+    """Exit 1 unless fight_demand.json is fresh (tools/refresh_fight_demand.py); SMS_ALLOW_STALE_CUTOFFS=1
+    builds anyway with a loud warning. Imported here, not at the top: the ingest bundle imports this module
+    without tools/."""
+    import os
+    from tools import refresh_fight_demand
+    fresh, message = refresh_fight_demand.freshness(run._FIGHT_DEMAND_FILE)
+    if fresh:
+        return
+    if os.environ.get("SMS_ALLOW_STALE_CUTOFFS") == "1":
+        print(f"WARNING: BUILDING WITH STALE OR UNTRUSTED RATING CUTOFFS (SMS_ALLOW_STALE_CUTOFFS=1): {message}",
+              file=sys.stderr)
+        return
+    sys.exit(f"ERROR: {message}\nSet SMS_ALLOW_STALE_CUTOFFS=1 to build anyway (emergency deploys only).")
+
+
 def main():
     if "--fetch-data" in sys.argv[1:]:
         from tools import worktree_setup
         for line in worktree_setup.setup(_HERE):
             print(line)
     check_data()
+    check_cutoffs_fresh()
     try:
         for name, f, _ in site_pages():
             page_body(name, f)

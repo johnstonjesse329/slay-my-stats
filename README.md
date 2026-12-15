@@ -1140,8 +1140,8 @@ Gamma can preview the same aggregate at that path in its own data bucket. Its be
 stays at the last preview until it is refreshed manually. `python tools/build_mod_pack.py --gamma`
 publishes gamma's mod snapshot from its own data.
 
-The site build also carries a fallback benchmark, made after the game-data refresh:
-`python tools/power_curve/fight_demand.py` (writes `fight_demand.json`), which also reads the runs in
+The site build also carries a fallback benchmark (`fight_demand.json`). Pull the live one with `python tools/refresh_fight_demand.py` (read-only S3; `tools/preview.py` and `tools/deploy.py` do it for you, and `build_site.py` refuses a copy older than 3 days unless `SMS_ALLOW_STALE_CUTOFFS=1`). To recompute it from the runs instead, after the game-data refresh:
+`python tools/power_curve/fight_demand.py` (writes `fight_demand.json` without the `fetched` stamp, so the build then needs `SMS_ALLOW_STALE_CUTOFFS=1`), which also reads the runs in
 `tools/power_curve/gamma_raw/`. Without it the charts are hidden. It also records how many enemies each
 encounter fields, from the opening line-up the run files list, which the charts show as a two-icon depth stack (the
 icon with a smaller, fainter copy behind it; bosses keep one icon) on a fight's floor, and the hover box names ("3 enemies"). Their energy and cards chart also needs
