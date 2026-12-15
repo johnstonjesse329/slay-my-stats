@@ -16,6 +16,7 @@ import urllib.parse
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools"), str(REPO / "tools" / "power_curve")]
@@ -2592,6 +2593,168 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
             with patch.object(handler, "_alert", side_effect=lambda *a: alerts.append(a)):
                 handler._send_digest("Subj", "text", "<p>html</p>")  # not configured: SNS text
         self.assertEqual(alerts, [("Subj", "text")] * 3)
+
+
+class CutoffsAlertTests(unittest.TestCase):
+    """The owner-only digest alert for the nightly rating-cutoff file."""
+    CHI = ZoneInfo("America/Chicago")
+
+    def at(self, y, mo, d, h, mi):
+        return datetime(y, mo, d, h, mi, tzinfo=self.CHI).timestamp()
+
+    GOOD = {"encounters": {"ENCOUNTER.A": {"pool": [100, 120], "many": False, "count": 1, "tiers": []}},
+            "cuts": {"acts": [{"guard": [0.9, 1.2], "pace": [0.8, 1.1]}], "run": {"guard": [0.9, 1.2], "pace": [0.8, 1.1]}},
+            "ratings": {"IRONCLAD": {"0": [1, 2, 3, 4]}}}
+
+    def store(self, doc=None, written=0.0, raw=None):
+        store = MemStore()
+        store.objects[handler.CUTOFFS_KEY] = (raw if raw is not None else handler._pack(doc), written, "e", {})
+        return store
+
+    def test_a_file_written_after_todays_refresh_is_fine(self):
+        now = self.at(2026, 12, 15, 8, 0)
+        self.assertIsNone(handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 12, 15, 4, 33)), now))
+
+    def test_last_nights_late_write_is_stale_at_the_morning_digest(self):
+        now = self.at(2026, 12, 15, 8, 0)
+        line = handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 12, 14, 4, 35)), now)
+        self.assertTrue(line.startswith("RATING CUTOFFS STALE: last written 27 h ago (2026-12-14 10:35 UTC)"), line)
+        self.assertIn("no cutoff file written since the 4:30 AM Chicago refresh.", line)
+
+    def test_before_the_refresh_yesterdays_counts(self):
+        now = self.at(2026, 12, 15, 4, 10)
+        self.assertIsNone(handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 12, 14, 4, 33)), now))
+
+    def test_the_refresh_time_follows_daylight_saving(self):
+        for day, offset in ((self.at(2026, 7, 10, 12, 0), 5), (self.at(2026, 1, 10, 12, 0), 6)):
+            expected = datetime.fromtimestamp(handler.last_cutoffs_refresh(day), timezone.utc)
+            self.assertEqual((expected.hour, expected.minute), (4 + offset, 30))
+        # The day clocks go forward (2026-03-08) and back (2026-11-01): still 04:30 local.
+        for now in (self.at(2026, 3, 8, 9, 0), self.at(2026, 11, 1, 9, 0)):
+            local = datetime.fromtimestamp(handler.last_cutoffs_refresh(now), self.CHI)
+            self.assertEqual((local.hour, local.minute), (4, 30))
+        self.assertIsNone(handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 7, 10, 4, 31)), self.at(2026, 7, 10, 8, 0)))
+        self.assertIn("STALE", handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 7, 10, 4, 29)), self.at(2026, 7, 10, 8, 0)))
+
+    def test_missing(self):
+        line = handler.cutoffs_alert(MemStore(), self.at(2026, 12, 15, 8, 0))
+        self.assertTrue(line.startswith("RATING CUTOFFS MISSING:"))
+        self.assertIn("bundled at the last deploy", line)
+
+    def test_garbage_and_browser_rejected_shapes_are_unreadable(self):
+        now, fresh = self.at(2026, 12, 15, 8, 0), self.at(2026, 12, 15, 5, 0)
+
+        def change(**edits):
+            doc = json.loads(json.dumps(self.GOOD))
+            for path, value in edits.items():
+                node = doc
+                *head, last = path.split("__")
+                for part in head:
+                    node = node[int(part)] if isinstance(node, list) else node[part]
+                node[int(last) if isinstance(node, list) else last] = value
+            return doc
+        bad = [change(encounters={}), change(cuts=None), change(cuts=[1]), change(cuts__acts="x"),
+               change(cuts__run=None), change(cuts__run__guard=[1]), change(cuts__run__pace=[True, 1]),
+               change(cuts__acts__0__guard=[float("nan"), 1]), change(cuts__run__guard=[1, float("inf")]),
+               {**self.GOOD, "encounters": {"E": 1}}, {**self.GOOD, "encounters": {"E": {"pool": [1, True]}}},
+               change(ratings=[]), change(ratings__IRONCLAD__0="x"), [], "text", 5]
+        for doc in bad:
+            line = handler.cutoffs_alert(self.store(doc, fresh), now)
+            self.assertTrue(line and line.startswith("RATING CUTOFFS UNREADABLE:"), (doc, line))
+        for raw in (b"not gzip", gzip.compress(b"not json"), b""):
+            line = handler.cutoffs_alert(self.store(raw=raw, written=fresh), now)
+            self.assertTrue(line.startswith("RATING CUTOFFS UNREADABLE:"), line)
+
+    def test_a_storage_error_raises(self):
+        class Broken(MemStore):
+            def get(self, key):
+                raise OSError("denied")
+        with self.assertRaises(OSError):
+            handler.cutoffs_alert(Broken(), 0.0)
+
+    def test_the_key_and_schedule_match_their_owners(self):
+        import benchmark
+        self.assertEqual(handler.CUTOFFS_KEY, benchmark.BENCHMARK_KEY)
+        source = (REPO / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").read_text(encoding="utf-8")
+        block = source[source.index('"BenchmarkSchedule"'):]
+        cron = re.search(r"cron\((.*?)\)", block, re.S)[1]
+        self.assertEqual(re.search(r'minute="(\d+)"', cron)[1], str(handler.CUTOFFS_REFRESH_AT.minute))
+        self.assertEqual(re.search(r'hour="(\d+)"', cron)[1], str(handler.CUTOFFS_REFRESH_AT.hour))
+        self.assertIn("TimeZone.AMERICA_CHICAGO", cron)
+        self.assertEqual(handler.CUTOFFS_REFRESH_TZ, "America/Chicago")
+
+
+class CutoffsDigestTests(Uploads, unittest.TestCase):
+    CHI = CutoffsAlertTests.CHI
+
+    def run_digest(self, cutoffs_store=None, *, check=None, snapshot_fails=False):
+        now = datetime(2026, 12, 15, 8, 0, tzinfo=self.CHI).timestamp()
+        self.store.clock = now
+        sent = []
+        patches = [patch.object(handler, "_get_store", return_value=self.store),
+                   patch.object(handler.time, "time", return_value=now),
+                   patch.object(handler, "record_adoption"),
+                   patch.object(handler, "feedback_sections", return_value=[]),
+                   patch.object(handler, "_send_digest", lambda s, t, h: sent.append((s, t, h)))]
+        if check:
+            patches.append(patch.object(handler, "cutoffs_alert", side_effect=check))
+        if snapshot_fails:
+            patches.append(patch.object(handler.snapshots, "report_data", side_effect=RuntimeError("x")))
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ACCESS_LOG_BUCKET", None)
+            os.environ.pop("ADOPTION_TABLE", None)
+            for p in patches:
+                p.start()
+            try:
+                handler.digest_handler({}, None)
+            finally:
+                for p in reversed(patches):
+                    p.stop()
+        [mail] = sent
+        return mail
+
+    def test_a_missing_file_on_a_day_with_no_uploads_still_sends_the_alert_first(self):
+        subject, text, html = self.run_digest()
+        self.assertTrue(text.startswith("RATING CUTOFFS MISSING:"))
+        self.assertTrue(subject.endswith(" | rating cutoffs missing"))
+        self.assertIn("RATING CUTOFFS MISSING:", html)
+        self.assertIn("background:#fbe3e3", html)
+
+    def test_stale_unreadable_and_failed_checks_name_themselves_in_the_subject(self):
+        stale = datetime(2026, 12, 14, 4, 35, tzinfo=self.CHI).timestamp()
+        good = CutoffsAlertTests.GOOD
+        self.store.objects[handler.CUTOFFS_KEY] = (handler._pack(good), stale, "e", {})
+        self.assertTrue(self.run_digest()[0].endswith(" | rating cutoffs stale"))
+        self.store.objects[handler.CUTOFFS_KEY] = (b"junk", stale, "e", {})
+        self.assertTrue(self.run_digest()[0].endswith(" | rating cutoffs unreadable"))
+        subject, text, html = self.run_digest(check=RuntimeError("boom"))
+        self.assertTrue(subject.endswith(" | rating cutoffs check failed"))
+        self.assertTrue(text.startswith("RATING CUTOFFS CHECK FAILED: RuntimeError"))
+        self.assertNotIn("boom", text)
+        self.assertIn("RATING CUTOFFS CHECK FAILED", html)
+
+    def test_a_fresh_file_adds_nothing(self):
+        fresh = datetime(2026, 12, 15, 4, 40, tzinfo=self.CHI).timestamp()
+        self.store.objects[handler.CUTOFFS_KEY] = (handler._pack(CutoffsAlertTests.GOOD), fresh, "e", {})
+        subject, text, html = self.run_digest()
+        self.assertNotIn("RATING CUTOFFS", subject + text + html)
+
+    def test_a_failing_snapshot_report_does_not_stop_the_cutoffs_alert(self):
+        subject, text, _ = self.run_digest(snapshot_fails=True)
+        self.assertTrue(text.startswith("RATING CUTOFFS MISSING:"))
+
+    def test_snapshot_alert_comes_before_the_cutoffs_alert(self):
+        with patch.object(handler.snapshots, "alert_line", return_value="MOD SNAPSHOT MISMATCH: 1 stale"):
+            subject, text, _ = self.run_digest()
+        lines = text.split("\n\n")
+        self.assertTrue(lines[0].startswith("MOD SNAPSHOT MISMATCH") and lines[1].startswith("RATING CUTOFFS MISSING"))
+        self.assertIn("| mod snapshot mismatch | rating cutoffs missing", subject)
+
+    def test_the_html_banner_is_optional(self):
+        data = {}
+        handler.build_digest(self.store, NOW + 3600, data=data)
+        self.assertNotIn("RATING", digest_html.render(data, [], None, "slay.test"))
+        self.assertIn("RATING <b>", digest_html.render(data, [], None, "slay.test", alerts=["RATING <b>"]).replace("&lt;", "<").replace("&gt;", ">"))
 
 
 class KeepTelemetryRaceTests(unittest.TestCase):
