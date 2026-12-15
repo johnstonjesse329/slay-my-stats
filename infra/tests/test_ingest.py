@@ -629,6 +629,55 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         with self.assertLogs("run", "ERROR"):
             self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 2)
 
+    # Older mods (v0.0.12, v0.0.13) write "taken": [] on every entry; the run file is the authority on what was bought.
+
+    def old_shop_entries(self, marks):
+        """Two snapshots of one visit as an old mod wrote them: the stock shrank, "taken" is [] on both."""
+        full = ["CARD.A", "CARD.B", "CARD.C", "CARD.D"]
+        mk = lambda ids: [{"id": i, "mark": "yellow"} if marks and i in ("CARD.A", "CARD.D") else i for i in ids]
+        return [{"kind": "shop", "floor": 1, "options": mk(full), "taken": [], "rules": "built-in.7"},
+                {"kind": "shop", "floor": 1, "options": mk(full[1:3]), "taken": [], "rules": "built-in.7"}]
+
+    def test_old_shop_entry_with_empty_taken_and_run_showing_no_buy_invents_nothing(self):
+        for marks in (True, False):
+            with self.subTest(marks=marks), self.assertNoLogs("run", "ERROR"):
+                shelf = [("CARD.A", False), ("CARD.B", False), ("CARD.C", False), ("CARD.D", False)]
+                entry, = self.helped(self.old_shop_entries(marks), floors=[shelf])
+                self.assertEqual((entry["taken"], entry["takenFrom"], entry["modTaken"]), ([], "run", []))
+                self.assertEqual(entry["tookMarks"], [])
+                self.assertEqual(handler.run.help_violations([entry]), [])
+                self.assertNotIn("followedCall", entry)
+                if not marks:
+                    self.assertNotIn("followed", entry)
+
+    def test_old_shop_stock_shrink_still_counts_when_the_run_file_cannot_say(self):
+        entry, = self.helped(self.old_shop_entries(True))  # no shop on that floor in the run file
+        self.assertEqual((entry["taken"], entry["takenFrom"]), (["CARD.A", "CARD.D"], "mod"))
+
+    def test_old_grid_entry_with_empty_taken_has_no_verdict(self):
+        opts = [{"id": "CARD.A", "mark": "yellow"}, "CARD.B", {"id": "CARD.C", "mark": "yellow"}]
+        with self.assertNoLogs("run", "ERROR"):
+            entry, = self.helped([{"kind": "grid", "floor": 1, "options": opts, "taken": [], "party": 1,
+                                   "rules": "built-in.18"}])
+        self.assertEqual((entry["taken"], entry["modTaken"], entry["party"]), ([], [], 1))
+        self.assertNotIn("followed", entry)
+        self.assertNotIn("followedCall", entry)
+
+    def test_help_card_with_empty_taken_has_no_verdict(self):
+        entry, = self.helped([{"kind": "card", "floor": 1, "options": [{"id": "CARD.A", "mark": "green"}, "CARD.B"],
+                               "taken": []}])
+        self.assertNotIn("followed", entry)
+
+    def test_help_violation_line_names_the_run(self):
+        raw = minimal_run(1700000002, seed="SEED123", slay_my_stats_mod={"help": [
+            {"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 2})
+        with self.assertLogs("run", "ERROR") as logs:
+            handler.run.parse_run_data(raw, steam_id=STEAM_ID)
+        line = logs.records[0].getMessage()
+        self.assertIn(f"steam_id={STEAM_ID}", line)
+        self.assertIn("seed='SEED123'", line)
+        self.assertIn(f"start_time={raw.get('start_time')!r}", line)
+
     def test_help_shop_inside_a_question_mark_room_counts_its_buys(self):
         """The shape of a real file: map_point_type "unknown", rooms[0].room_type "shop", the buys in cards_gained."""
         shelf = ["CARD.A", "CARD.B", "CARD.C"]

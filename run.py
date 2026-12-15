@@ -793,7 +793,10 @@ def parse_run(path: Path) -> dict:
 # "followedCall" is judged against them (a call of -1 is the removal / relic / potion the bot's id names, else leaving);
 # the new kind "card_select" is kept whole and judged (-1 there is "nothing marked": no verdict).
 # v24 affects only: mod uploads whose help log holds a "src"; every other run parses the same.
-PARSER_VERSION = 24
+# v25: a merged shop visit's "taken" is the mod's own lists when the run file lists that shop's cards (no guess from the stock
+# shrinking), and a card or grid screen whose "taken" is empty has no "followed" / "followedCall"; the invariant log line names the run.
+# v25 affects only: mod uploads with a help log; every other run parses the same.
+PARSER_VERSION = 25
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1376,7 +1379,7 @@ def _help_raw_ids(e):
     return [i for i in ids if isinstance(i, str)]
 
 
-def _merge_shop_repeats(entries):
+def _merge_shop_repeats(entries, run_floors=()):
     """
     The mod logs a new "shop" entry each time the stock changes after a purchase,
     so one visit arrives as several entries on one floor. Collapse a run of
@@ -1385,6 +1388,9 @@ def _merge_shop_repeats(entries):
     = the ids that left the stock between snapshots, in order, plus any id in an
     entry's own "taken" (no repeats); "asked" false only if every entry says false.
     The later entries are kept whole, as sent, in "repeats" (their "values" differ from the first's: fewer options).
+    The ids that left the stock are only a guess at purchases (the stock also shrinks when an older mod hides what the
+    player can no longer afford), so on a floor in `run_floors` (the run file lists that shop's cards and is the
+    authority there) "taken" is the entries' own lists alone.
     Other kinds and anything not matching are passed on untouched.
     """
     out, i = [], 0
@@ -1405,6 +1411,8 @@ def _merge_shop_repeats(entries):
             continue
         taken = []
         for a, b in zip(group, group[1:]):
+            if e["floor"] in run_floors:
+                break
             gone = set(_help_raw_ids(a)) - set(_help_raw_ids(b))
             taken += [x for x in _help_raw_ids(a) if x in gone]
         for g in group:
@@ -1415,6 +1423,11 @@ def _merge_shop_repeats(entries):
             merged["asked"] = True
         out.append(merged)
     return out
+
+
+def help_run_name(data, steam_id=None):
+    """Which run a log line is about: the Steam id when known, the run's seed and start time."""
+    return f"steam_id={steam_id or 'unknown'} seed={data.get('seed')!r} start_time={data.get('start_time')!r}"
 
 
 def help_violations(help_used):
@@ -1534,7 +1547,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     offered_at, picked_at = _help_run_picks(cards_offered or {})
     paths = {m["act"]: m["path"] for m in (maps or []) if isinstance(m, dict) and m.get("path")}
     out = []
-    for e in _merge_shop_repeats(entries)[:MAX_HELP]:
+    for e in _merge_shop_repeats(entries, set(offered_at))[:MAX_HELP]:
         if not isinstance(e, dict) or not (isinstance(e.get("kind"), str) and _HELP_KEY.fullmatch(e["kind"])):
             continue
         floor = e.get("floor")
@@ -1651,13 +1664,15 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
             took = ["skip" if t == HELP_SKIP else marks.get(t, "none") for t in taken]
             entry["tookMarks"] = list(dict.fromkeys(took))
             entry["tookRed"] = "red" in took
-            if skip or any(o.get("mark") in ("green", "yellow") for o in options):
+            # an empty list on a card or grid screen is no choice to judge; only a shop's empty list means "bought nothing"
+            judged = bool(taken) or kind == "shop"
+            if judged and (skip or any(o.get("mark") in ("green", "yellow") for o in options)):
                 entry["followed"] = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
             if call and kind == "shop" and "src" in call:
                 done = _shop_followed_call(call, e.get("bot"), ids, mod_taken if mod_taken is not None else taken)
                 if done is not None:
                     entry["followedCall"] = done
-            elif call:
+            elif call and judged:
                 entry["followedCall"] = taken == [HELP_SKIP] if call["pick"] < 0 else ids[call["pick"]] in taken
         _help_extras(e, entry, _HELP_HANDLED)  # party, pick1, values, ...
         out.append(entry)
@@ -1930,7 +1945,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     help_used = _help_used(data, cards_offered, maps)
     bot_health = _bot_health(data)
     for problem in help_violations(help_used):
-        logging.getLogger("run").error("run.help invariant broken: %s", problem)
+        logging.getLogger("run").error("run.help invariant broken (%s): %s", help_run_name(data, steam_id), problem)
 
     return {
         "char":          char,

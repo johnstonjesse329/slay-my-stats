@@ -69,6 +69,11 @@ PARSER_SCOPES = {
     # uploads whose help log holds a "src" can parse differently. handler.py is untouched (git diff 798dd98 -- infra/lambda/ingest/handler.py is empty).
     24: {"label": "mod uploads with bot picks", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"src\"",
          "handler_unchanged": True},
+    # 25: a merged shop visit's "taken" no longer guesses purchases from the stock shrinking when the run file lists that
+    # shop's cards, and a card / grid screen with an empty "taken" gets no "followed" verdict; only mod uploads with a help
+    # log can parse differently. handler.py is untouched in this commit.
+    25: {"label": "mod uploads with a help log", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"help\"",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
