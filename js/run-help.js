@@ -348,39 +348,21 @@ function helpFloorEntries(run, node) {
     && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
 }
 
-// Where a decision's shown pick can be found among the images of the node tooltip (node arrays, searched in this
-// order: what was taken first for a followed call, what was passed over first for one that was not).
-const HELP_TIP_ZONES = {
-  card: [["cardsRewarded", "cardsSkipped"], ["cardsSkipped", "cardsRewarded"]],
-  shop: [["cardsBought", "relicsBought", "potionsBought"], ["cardsSkipped", "relicsForSale", "potionsForSale"]],
-  treasure: [["relicsRewarded"], ["relicsRewarded"]],
-  ancient: [["relicsRewarded"], ["relicsRewarded"]],
-  card_select: [["cardsRemoved"], ["cardsRemoved"]],
-  grid: [["cardsRemoved"], ["cardsRemoved"]],
-};
-
-// The node tooltip's help: `glow` (zone -> Set of indexes into that node array) for the images to outline, one per
-// decision (the first copy not yet outlined, so a card offered twice outlines the copy of its own decision when the
-// taken / passed-over split tells them apart, else the first), and `lines` (html) for each decision with no image to
-// outline: "Route ✓ · Fight" or "Route ✗ · suggested Fight · took Elite".
-function helpTipPlan(run, node) {
-  const glow = {}, lines = [];
-  for (const e of helpFloorEntries(run, node)) {
-    const label = HELP_TILE_LABELS[e.kind];
-    const parts = helpEntryParts(run, e);
-    let hit = false;
-    for (const zone of (HELP_TIP_ZONES[e.kind]?.[e.followedCall ? 0 : 1] || [])) {
-      const i = (node[zone] || []).findIndex((id, k) => id === parts.callKey && !glow[zone]?.has(k));
-      if (i >= 0) { (glow[zone] ||= new Set()).add(i); hit = true; break; }
-    }
-    if (hit) continue;
-    const text = (e.followedCall ? [`${label} ✓`, parts.suggested]
-      : [`${label} ✗`, parts.suggested && `suggested ${parts.suggested}`, parts.takenNames.length && `took ${parts.takenNames.join(", ")}`])
-      .filter(Boolean).join(" · ");
-    lines.push(`<div class="nt-help-line ${e.followedCall ? "run-help-yes" : "run-help-no"}">${escapeHtml(text)}</div>`);
-  }
-  return { glow, lines: lines.join("") };
+// The node tooltip's "Suggested by Slay My Stats" section: one row per judged decision of the floor (the tile's set), Route
+// first: "<Label> · <suggested>" then "✓ Followed" or "✗ Player took <taken>" (one unit, so it wraps below on a phone).
+function helpTipHtml(run, node) {
+  const rows = helpFloorEntries(run, node).map(e => ({ e, route: HELP_MAP_KINDS.includes(e.kind) }))
+    .sort((a, b) => b.route - a.route)  // stable: the rest keep log order
+    .map(({ e }) => {
+      const parts = helpEntryParts(run, e);
+      const head = [HELP_TILE_LABELS[e.kind], parts.suggested].filter(Boolean).join(" · ");
+      const verdict = e.followedCall ? `<span class="nt-help-verdict run-help-yes">✓ Followed</span>`
+        : `<span class="nt-help-verdict run-help-no">✗ Player took ${parts.takenNames.length ? escapeHtml(parts.takenNames.join(", ")) : "nothing"}</span>`;
+      return `<div class="nt-help-line">${escapeHtml(head)} ${verdict}</div>`;
+    });
+  return rows.length ? `<div class="nt-section">${HELP_TIP_TITLE}</div>${rows.join("")}` : "";
 }
+const HELP_TIP_TITLE = "Suggested by Slay My Stats";
 
 // The shown suggestions of one floor (a timeline node of the run page), for its row: one labelled item per decision,
 // in log order (Route first), joined by " · ". Only entries with a call src; the node's floor is the mod's floor (index + 1).

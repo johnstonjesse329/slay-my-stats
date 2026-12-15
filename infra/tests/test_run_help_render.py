@@ -19,10 +19,10 @@ const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight", Elite: "Elite" }, DAT
   titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => false };
 vm.createContext(ctx);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const src = fs.readFileSync(process.argv[1], "utf8") + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags, plan: helpTipPlan };";
+const src = fs.readFileSync(process.argv[1], "utf8") + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags, plan: helpTipHtml };";
 vm.runInContext(src, ctx);
 const o = ctx.out;
-console.log(JSON.stringify({ floor: o.floor(input.run, input.floor, input.entries), tags: o.tags(input.run, input.node), plan: (p => ({ lines: p.lines, glow: Object.fromEntries(Object.entries(p.glow).map(([k, v]) => [k, [...v]])) }))(o.plan(input.run, input.node)), panel: o.panel(input.run) }));
+console.log(JSON.stringify({ floor: o.floor(input.run, input.floor, input.entries), tags: o.tags(input.run, input.node), plan: o.plan(input.run, input.node), panel: o.panel(input.run) }));
 """
 
 
@@ -109,25 +109,29 @@ class RunHelpRender(unittest.TestCase):
         tile = render({"help": [missed]}, 2, [], node={"floor": 1})["tags"]
         self.assertIn("Card ✗</span>", tile)  # labelled, no taken name
 
-    def test_tooltip_outlines_the_copy_of_its_own_decision(self):
+    def test_tooltip_section_lists_each_judged_decision_route_first(self):
         missed = dict(self.CARD, taken=["CARD.B"], followedCall=False)  # advised A, took B
-        node = {"floor": 1, "cardsRewarded": ["CARD.B"], "cardsSkipped": ["CARD.A", "CARD.A"]}
-        plan = render({"help": [missed]}, 2, [], node=node)["plan"]
-        self.assertEqual(plan["glow"], {"cardsSkipped": [0]})  # the first unmatched copy, in the passed-over row
-        self.assertEqual(plan["lines"], "")  # an outlined decision has no text line
-        node = {"floor": 1, "cardsRewarded": ["CARD.A"], "cardsSkipped": ["CARD.B"]}
-        self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node=node)["plan"]["glow"], {"cardsRewarded": [0]})
+        node = {"floor": 1}
+        html = render({"help": [missed]}, 2, [], node=node)["plan"]
+        self.assertIn("Suggested by Slay My Stats", html)
+        self.assertIn('Card \u00b7 A <span class="nt-help-verdict run-help-no">\u2717 Player took B</span>', html)
+        self.assertNotIn("nt-glow", html)
+        self.assertIn('\u2713 Followed</span>', render({"help": [dict(self.CARD)]}, 2, [], node=node)["plan"])
+        skipped = dict(self.CARD, taken=[], followedCall=False)
+        self.assertIn("\u2717 Player took nothing", render({"help": [skipped]}, 2, [], node=node)["plan"])
+        self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 5})["plan"], "")  # no judged decision: no section
 
-    def test_tooltip_text_line_for_a_decision_with_no_image(self):
+    def test_tooltip_section_names_the_route_and_what_was_taken(self):
         node_entry = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
                       "call": {"src": "bot", "pick": 1}, "followedCall": False}
-        run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}], "help": [node_entry]}
-        plan = render(run, 3, [], node={"floor": 2})["plan"]
-        self.assertEqual(plan["glow"], {})
-        self.assertIn("Route ✗ · suggested Fight · took Elite</div>", plan["lines"])
+        card = dict(self.CARD, floor=3)
+        run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}], "help": [card, node_entry]}
+        html = render(run, 3, [], node={"floor": 2})["plan"]
+        self.assertIn("Route \u00b7 Fight <span", html)
+        self.assertIn("\u2717 Player took Elite</span>", html)
+        self.assertLess(html.index("Route"), html.index("Card"))  # Route first
         ok = dict(node_entry, taken="1_2", followedCall=True)
-        plan = render(dict(run, help=[ok]), 3, [], node={"floor": 2})["plan"]
-        self.assertIn("Route ✓ · Fight</div>", plan["lines"])
+        self.assertIn("Route \u00b7 Fight <span", render(dict(run, help=[ok]), 3, [], node={"floor": 2})["plan"])
 
     def test_calls_that_were_no_choice_are_not_judged_anywhere(self):
         rest = {"kind": "rest", "floor": 3, "options": [], "taken": "PROCEED", "call": {"src": "bot", "pick": -1}, "followedCall": False}
@@ -139,7 +143,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertIn("Rest \u2713", r["tags"])
         self.assertNotIn("1/2", r["tags"])
         self.assertNotIn("Route", r["tags"])
-        self.assertNotIn("Route", r["plan"]["lines"])
+        self.assertNotIn("Route", r["plan"])
         self.assertNotIn("Followed", r["floor"])  # the panel draws neither verdict
         self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', r["panel"])), 1)  # the Heal; the Proceed and the single node are not drawn at all
         self.assertNotIn("Proceed", r["panel"])
