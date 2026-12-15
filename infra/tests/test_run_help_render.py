@@ -85,7 +85,7 @@ class RunHelpRender(unittest.TestCase):
 
     def test_floor_tile_has_only_the_verdict(self):
         tags = render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 1})["tags"]
-        self.assertIn("Followed", tags)
+        self.assertIn("Card ✓", tags)
         self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 5})["tags"], "")  # another floor
 
     def test_went_another_way_names_the_advised_option_and_followed_does_not(self):
@@ -107,7 +107,7 @@ class RunHelpRender(unittest.TestCase):
                               "followed": False}])["floor"]
         self.assertNotIn("Went another way ·", old)  # old entries are unchanged
         tile = render({"help": [missed]}, 2, [], node={"floor": 1})["tags"]
-        self.assertIn("Went another way</span>", tile)  # tiles unchanged
+        self.assertIn("Card: B instead</span>", tile)  # labelled, names what was taken
 
     SHOP = {"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}], "taken": ["CARD.A"],
             "modTaken": ["CARD.A", "RELIC.X", "CARD_REMOVAL"], "call": {"src": "bot", "pick": 1}, "bot": {"id": "CARD.B"},

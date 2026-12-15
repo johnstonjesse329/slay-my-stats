@@ -2369,8 +2369,8 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   cursor: default;
   line-height: 1;
 }
-.node-help { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-top: 3px; text-align: center; line-height: 1.15; }
-.node-help-item { display: flex; flex-direction: column; align-items: center; }
+.node-help { text-align: center; line-height: 1.3; margin-top: 3px; }
+.node-help-item { white-space: nowrap; }
 .node-help .run-help-yes { color: var(--win); }
 .node-help .run-help-no { color: var(--text-dim); }
 .card-ind  { color: #9ecfff; }

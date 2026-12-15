@@ -244,8 +244,10 @@ function helpEntryParts(run, entry) {
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
+  // What was taken, as plain names (the labels of the pills above), for the Timeline tile's row.
+  const takenNames = (takenList || []).map(t => { const o = options.find(x => same(x.key, t)); return o ? o.label : name(t); });
   return {
-    asked,
+    asked, takenNames,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${followed}</div>
       <div class="run-help-offer">${offer}</div></div>`,
@@ -285,13 +287,40 @@ function helpPanelHtml(run) {
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }
 
-// The shown suggestions of one floor (a timeline node of the run page), for its row: whether each was
-// followed. Only entries with a call src; the node's floor is the mod's floor (index + 1).
+// The Timeline tile's label for each kind of screen (reward is left to the detail panel). A grid is the deck screen
+// (remove, upgrade or transform a card), so it reads "Deck".
+const HELP_TILE_LABELS = { map: "Route", map_pick: "Route", card: "Card", shop: "Shop", event: "Event", rest: "Rest",
+  treasure: "Relic", card_select: "Remove", ancient: "Ancient", grid: "Deck" };
+
+// The shown suggestions of one floor (a timeline node of the run page), for its row: one labelled item per decision,
+// in log order (Route first), joined by " · ". Only entries with a call src; the node's floor is the mod's floor (index + 1).
 function helpFloorTags(run, node) {
-  const here = (run.help || []).filter(e => e.call?.src && HELP_DRAWN.includes(e.kind)
+  const here = (run.help || []).filter(e => e.call?.src && HELP_TILE_LABELS[e.kind] && e.followedCall != null
     && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
   if (!here.length) return "";
-  return `<div class="node-help">${here.map(e => `<span class="node-help-item">${helpVerdict(e.followedCall)}</span>`).join("")}</div>`;
+  const item = (text, followed) => `<span class="node-help-item ${followed ? "run-help-yes" : "run-help-no"}">${escapeHtml(text)}</span>`;
+  const items = [];
+  let shops = [];
+  const flushShops = () => {
+    if (!shops.length) return;
+    const n = shops.filter(e => e.followedCall).length;
+    items.push({ html: shops.length === 1 ? single(shops[0]) : item(`Shop ✓ ${n}/${shops.length}`, n === shops.length) });
+    shops = [];
+  };
+  function single(e) {
+    const label = HELP_TILE_LABELS[e.kind];
+    if (e.followedCall) return item(`${label} ✓`, true);
+    const took = helpEntryParts(run, e).takenNames.join(", ");
+    return item(`${label}: ${took ? took + " instead" : "skipped"}`, false);
+  }
+  for (const e of here) {
+    if (e.kind === "shop") { shops.push(e); continue; }
+    flushShops();
+    items.push({ route: HELP_MAP_KINDS.includes(e.kind), html: single(e) });
+  }
+  flushShops();
+  items.sort((a, b) => !!b.route - !!a.route);  // Route first, the rest keep log order
+  return `<div class="node-help">${items.map(i => i.html).join(" · ")}</div>`;
 }
 
 function renderRunHelp(run) {
