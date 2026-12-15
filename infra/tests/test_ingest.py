@@ -2623,8 +2623,8 @@ class CutoffsAlertTests(unittest.TestCase):
     def test_last_nights_late_write_is_stale_at_the_morning_digest(self):
         now = self.at(2026, 12, 15, 8, 0)
         line = handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 12, 14, 4, 35)), now)
-        self.assertTrue(line.startswith("RATING CUTOFFS STALE: last written 27 h ago (2026-12-14 10:35 UTC)"), line)
-        self.assertIn("no cutoff file written since the 4:30 AM Chicago refresh.", line)
+        self.assertEqual(line,
+                         "RATING CUTOFFS STALE: no cutoff file written since the scheduled 4:30 AM Chicago refresh. Last written 27 h ago.")
 
     def test_before_the_refresh_yesterdays_counts(self):
         now = self.at(2026, 12, 15, 4, 10)
@@ -2661,7 +2661,7 @@ class CutoffsAlertTests(unittest.TestCase):
     def test_missing(self):
         line = handler.cutoffs_alert(MemStore(), self.at(2026, 12, 15, 8, 0))
         self.assertTrue(line.startswith("RATING CUTOFFS MISSING:"))
-        self.assertIn("bundled at the last deploy", line)
+        self.assertEqual(line, "RATING CUTOFFS MISSING: site is using cutoffs from the last deploy.")
 
     def test_garbage_and_browser_rejected_shapes_are_unreadable(self):
         now, fresh = self.at(2026, 12, 15, 8, 0), self.at(2026, 12, 15, 5, 0)
@@ -2754,6 +2754,20 @@ class CutoffsDigestTests(Uploads, unittest.TestCase):
         self.assertTrue(text.startswith("RATING CUTOFFS CHECK FAILED: RuntimeError"))
         self.assertNotIn("boom", text)
         self.assertIn("RATING CUTOFFS CHECK FAILED", html)
+
+    def test_a_failing_snapshot_alert_check_is_reported_and_does_not_stop_the_rest(self):
+        with patch.object(handler.snapshots, "alert_line", side_effect=ValueError("x")):
+            subject, text, html = self.run_digest()
+        lines = text.split("\n\n")
+        self.assertEqual(lines[0], "MOD SNAPSHOT CHECK FAILED: ValueError")
+        self.assertTrue(lines[1].startswith("RATING CUTOFFS MISSING"))
+        self.assertIn("| mod snapshot check failed | rating cutoffs missing", subject)
+
+    def test_the_sns_subject_stays_under_100_characters(self):
+        client = MagicMock()
+        with patch.dict(os.environ, {"ALERT_TOPIC_ARN": "arn:x"}), patch("boto3.client", return_value=client):
+            handler._alert("s" * 150, "m")
+        self.assertEqual(len(client.publish.call_args.kwargs["Subject"]), 99)
 
     def test_a_fresh_file_adds_nothing(self):
         fresh = datetime(2026, 12, 15, 4, 40, tzinfo=CHICAGO).timestamp()
