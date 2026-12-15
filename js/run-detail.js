@@ -4506,6 +4506,9 @@ function actReadings(run, nodes, measured, partyCosts = null) {
   const rated = [...acts.values()].filter(a => a.fights >= KEEP_ACT_MIN);
   // An act whose marked fights leave too few to rate still says what was left out.
   const unrated = [...omitted].filter(([act]) => !rated.some(a => a.act === act)).map(([act, n]) => ({ act, n }));
+  // A party's average damage is read in whole points, so the act cards, their verdicts and the
+  // run total are the same integers and the total is the sum of the acts shown.
+  if (partyCosts) rated.forEach(a => { a.taken = Math.round(a.taken); a.healed = Math.round(a.healed); });
   const readings = rated.map(a => {
     const pace = a.winTurns / a.turns, guard = (a.winTaken + 1) / (a.taken + 1), each = guard / pace;
     const cut = keepActCut(a.act);
@@ -4682,7 +4685,7 @@ function runActMarksHtml(run, party = null) {
     return `<span class="ram-run">${name}${keepBarsHtml(tone, 4, `${name}: ${word}`)}<b class="ram-word ${tone}">${word}</b></span>`;
   };
   if (!party) return `<span class="run-act-marks">${actHtml}${mark("Run", r)}</span>`;
-  return `<span class="run-act-marks">${actHtml}${mark("Party", party.reading)}${mark(you, r)}</span>`;
+  return `<span class="run-act-marks ram-multi">${actHtml}${mark("Party", party.reading)}${mark(you, r)}</span>`;
 }
 
 // The Everyone view's grid at the top of the run card: the party's average, then each player,
@@ -4699,7 +4702,7 @@ function partyRatingGridHtml(full, players) {
     `<td class="pr-net">${reading ? Math.round(reading.taken) : "—"}</td></tr>`;
   const rows = players.map(p => {
     const acts = actReadings(p.run, p.run.timeline || [], null);
-    return row(`${partyChartSwatch(p)}<span class="party-name">${escapeHtml(p.label)}${p.self ? " (you)" : ""}</span>`, acts, runReading(acts));
+    return row(`${partyChartSwatch(p)}<span class="party-name">${escapeHtml(p.label)}</span>`, acts, runReading(acts));
   });
   return `<table class="party-rating"><thead><tr><th scope="col">Player</th><th scope="col">Run</th><th scope="col">Act 1</th><th scope="col">Act 2</th><th scope="col">Act 3</th><th scope="col">Net damage</th></tr></thead>` +
     `<tbody>${row("Party average", full.acts, full.reading)}${rows.join("")}</tbody></table>`;
@@ -4784,7 +4787,7 @@ function renderKeepActs(run, nodes, measured) {
   const whole = runReading(acts);
   const wholeCard = whole ? `<div class="keep-run keep-act"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run, { reading: whole })}</h3>` +
     (full ? partyRatingGridHtml(full, party) : "") +
-    `<p class="kr-desc">Damage taken and fight turns from every act added up${party ? " (the party's average in the Everyone view)" : ""}, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game.</p>` +
+    `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game.</p>` +
     `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");

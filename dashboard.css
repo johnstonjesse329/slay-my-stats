@@ -1913,6 +1913,12 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   .rh-banner.rh-has-portrait { padding-left: 112px; min-height: 150px; }
   .rh-portrait { left: 14px; top: 14px; width: 80px; height: 118px; }
   .rh-outcome { font-size: var(--fs-xl); }
+  /* The party's marks are five chips: tighter, and out under the share button's padding, so the two pills share a line and the acts follow. */
+  .rh-result:has(.ram-multi) { margin-right: -2.6rem; }
+  .ram-multi { gap: 4px; margin-bottom: 4px; }
+  .ram-multi .ram-act, .ram-multi .ram-run { padding: 5px 5px; gap: 0.15rem; font-size: var(--fs-sm); }
+  .ram-multi .keep-bars { height: 14px; }
+  .ram-multi .ram-run .keep-bars { display: none; }
   .detail-run-header-stats .run-headline-label { white-space: normal; }
   .rh-stats-phone { padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
   .detail-run-header-bar { gap: 0.4rem 0.6rem; padding-top: 0.5rem; }
@@ -3673,6 +3679,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 /* The run's reading under its header: the same two meters as the hover. */
 .run-act-marks { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 8px; }
 .ram-act { display: inline-flex; align-items: center; gap: 0.35rem; }
+/* With the party's pill too the marks take the header's width, so the two pills sit on one line and the acts under them. */
+.run-act-marks.ram-multi { width: 100%; }
 /* The run reading leads the act readings; each is a dark chip. */
 .ram-act, .ram-run { background: var(--inset); border-radius: var(--r-inset); padding: 8px 14px; }
 .ram-run { order: -1; display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-fig); }
@@ -3725,12 +3733,13 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .pr-v.ahead b { color: var(--win); }
 .pr-v.op b { color: var(--op-text); }
 .pr-none { color: var(--text-dim); }
-@media (max-width: 640px) {
-  .party-rating { table-layout: fixed; }
-  .party-rating th, .party-rating td { padding: 4px 2px; font-size: var(--fs-xs); }
-  .party-rating tbody th { overflow-wrap: anywhere; }
-  .party-rating thead th:first-child { width: 20%; }
-  .party-rating tbody th .fl-swatch { display: block; width: 14px; margin: 0 0 3px; }
+@media (max-width: 700px) {
+  /* Each row's name takes a line to itself, the five values under it, so nothing breaks mid-word. */
+  .party-rating, .party-rating thead, .party-rating tbody { display: block; }
+  .party-rating tr { display: grid; grid-template-columns: repeat(4, 1fr) 1.3fr; column-gap: 8px; align-items: baseline; padding: 4px 0; }
+  .party-rating th, .party-rating td { padding: 2px 0; text-align: center; font-size: var(--fs-xs); }
+  .party-rating tbody th { grid-column: 1 / -1; text-align: left; }
+  .party-rating thead th:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .party-rating .keep-bars { display: none; }
 }
 
