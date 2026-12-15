@@ -2595,12 +2595,17 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
         self.assertEqual(alerts, [("Subj", "text")] * 3)
 
 
+try:
+    CHICAGO = ZoneInfo("America/Chicago")  # tests only: handler.py carries its own rule
+except Exception:  # noqa: BLE001  no tz database here
+    CHICAGO = None
+
+
+@unittest.skipIf(CHICAGO is None, "no zoneinfo data")
 class CutoffsAlertTests(unittest.TestCase):
     """The owner-only digest alert for the nightly rating-cutoff file."""
-    CHI = ZoneInfo("America/Chicago")
-
     def at(self, y, mo, d, h, mi):
-        return datetime(y, mo, d, h, mi, tzinfo=self.CHI).timestamp()
+        return datetime(y, mo, d, h, mi, tzinfo=CHICAGO).timestamp()
 
     GOOD = {"encounters": {"ENCOUNTER.A": {"pool": [100, 120], "many": False, "count": 1, "tiers": []}},
             "cuts": {"acts": [{"guard": [0.9, 1.2], "pace": [0.8, 1.1]}], "run": {"guard": [0.9, 1.2], "pace": [0.8, 1.1]}},
@@ -2631,10 +2636,27 @@ class CutoffsAlertTests(unittest.TestCase):
             self.assertEqual((expected.hour, expected.minute), (4 + offset, 30))
         # The day clocks go forward (2026-03-08) and back (2026-11-01): still 04:30 local.
         for now in (self.at(2026, 3, 8, 9, 0), self.at(2026, 11, 1, 9, 0)):
-            local = datetime.fromtimestamp(handler.last_cutoffs_refresh(now), self.CHI)
+            local = datetime.fromtimestamp(handler.last_cutoffs_refresh(now), CHICAGO)
             self.assertEqual((local.hour, local.minute), (4, 30))
         self.assertIsNone(handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 7, 10, 4, 31)), self.at(2026, 7, 10, 8, 0)))
         self.assertIn("STALE", handler.cutoffs_alert(self.store(self.GOOD, self.at(2026, 7, 10, 4, 29)), self.at(2026, 7, 10, 8, 0)))
+
+    def test_the_hand_made_chicago_rule_matches_the_tz_database(self):
+        try:
+            zone = ZoneInfo("America/Chicago")
+        except Exception:  # no tz database in this environment
+            self.skipTest("no zoneinfo data")
+        from datetime import date, timedelta
+        day, end = date(2025, 1, 1), date(2031, 1, 1)
+        while day < end:
+            for h, m in ((0, 0), (1, 59), (2, 30), (3, 0), (4, 29), (4, 30), (4, 31), (9, 0), (23, 59)):
+                now = datetime(day.year, day.month, day.day, h, m, tzinfo=zone).timestamp()
+                at = datetime.fromtimestamp(now, zone)
+                want = datetime.combine(at.date(), handler.CUTOFFS_REFRESH_AT, tzinfo=zone)
+                if want > at:
+                    want = datetime.combine(at.date() - timedelta(days=1), handler.CUTOFFS_REFRESH_AT, tzinfo=zone)
+                self.assertEqual(handler.last_cutoffs_refresh(now), want.timestamp(), (day, h, m))
+            day += timedelta(days=1)
 
     def test_missing(self):
         line = handler.cutoffs_alert(MemStore(), self.at(2026, 12, 15, 8, 0))
@@ -2684,11 +2706,11 @@ class CutoffsAlertTests(unittest.TestCase):
         self.assertEqual(handler.CUTOFFS_REFRESH_TZ, "America/Chicago")
 
 
+@unittest.skipIf(CHICAGO is None, "no zoneinfo data")
 class CutoffsDigestTests(Uploads, unittest.TestCase):
-    CHI = CutoffsAlertTests.CHI
 
     def run_digest(self, cutoffs_store=None, *, check=None, snapshot_fails=False):
-        now = datetime(2026, 12, 15, 8, 0, tzinfo=self.CHI).timestamp()
+        now = datetime(2026, 12, 15, 8, 0, tzinfo=CHICAGO).timestamp()
         self.store.clock = now
         sent = []
         patches = [patch.object(handler, "_get_store", return_value=self.store),
@@ -2721,7 +2743,7 @@ class CutoffsDigestTests(Uploads, unittest.TestCase):
         self.assertIn("background:#fbe3e3", html)
 
     def test_stale_unreadable_and_failed_checks_name_themselves_in_the_subject(self):
-        stale = datetime(2026, 12, 14, 4, 35, tzinfo=self.CHI).timestamp()
+        stale = datetime(2026, 12, 14, 4, 35, tzinfo=CHICAGO).timestamp()
         good = CutoffsAlertTests.GOOD
         self.store.objects[handler.CUTOFFS_KEY] = (handler._pack(good), stale, "e", {})
         self.assertTrue(self.run_digest()[0].endswith(" | rating cutoffs stale"))
@@ -2734,7 +2756,7 @@ class CutoffsDigestTests(Uploads, unittest.TestCase):
         self.assertIn("RATING CUTOFFS CHECK FAILED", html)
 
     def test_a_fresh_file_adds_nothing(self):
-        fresh = datetime(2026, 12, 15, 4, 40, tzinfo=self.CHI).timestamp()
+        fresh = datetime(2026, 12, 15, 4, 40, tzinfo=CHICAGO).timestamp()
         self.store.objects[handler.CUTOFFS_KEY] = (handler._pack(CutoffsAlertTests.GOOD), fresh, "e", {})
         subject, text, html = self.run_digest()
         self.assertNotIn("RATING CUTOFFS", subject + text + html)

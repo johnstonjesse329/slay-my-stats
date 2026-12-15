@@ -116,10 +116,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
-from datetime import datetime, time as clock_time, timedelta, timezone
+from datetime import date, datetime, time as clock_time, timedelta, timezone
 from itertools import islice
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 # Bundled next to this file in the Lambda asset (see the stack's bundling);
 # on the dev server the repo root is on sys.path instead.
@@ -3687,16 +3686,29 @@ def _cutoffs_problem(doc) -> str | None:
     return None
 
 
+def _nth_sunday(year: int, month: int, n: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(6 - first.weekday()) % 7 + 7 * (n - 1))
+
+
+def _chicago_offset_hours(day: date) -> int:
+    """UTC offset of America/Chicago at 04:30 on `day`: CDT (-5) from the 2nd Sunday of March
+    02:00 local to the 1st Sunday of November 02:00 local, CST (-6) otherwise. This encodes the
+    post-2007 US rule by hand so the Lambda needs no timezone database; 04:30 is never inside
+    a switch hour, so the date alone decides."""
+    return -5 if _nth_sunday(day.year, 3, 2) <= day < _nth_sunday(day.year, 11, 1) else -6
+
+
 def last_cutoffs_refresh(now: float) -> float:
-    """The latest scheduled refresh (CUTOFFS_REFRESH_AT in CUTOFFS_REFRESH_TZ, DST-correct)
-    at or before `now`, as a timestamp."""
-    zone = ZoneInfo(CUTOFFS_REFRESH_TZ)
-    local = datetime.fromtimestamp(now, zone)
-    day = local.date()
-    at = datetime.combine(day, CUTOFFS_REFRESH_AT, tzinfo=zone)
-    if at > local:
-        at = datetime.combine(day - timedelta(days=1), CUTOFFS_REFRESH_AT, tzinfo=zone)
-    return at.timestamp()
+    """The latest scheduled refresh (CUTOFFS_REFRESH_AT Chicago time, DST per
+    _chicago_offset_hours) at or before `now`, as a timestamp."""
+    today = datetime.fromtimestamp(now, timezone.utc).date()
+    times = []
+    for back in (-1, 0, 1):
+        day = today + timedelta(days=back)
+        local = datetime.combine(day, CUTOFFS_REFRESH_AT, tzinfo=timezone.utc)
+        times.append((local - timedelta(hours=_chicago_offset_hours(day))).timestamp())
+    return max(t for t in times if t <= now)
 
 
 def cutoffs_alert(store, now: float) -> str | None:
