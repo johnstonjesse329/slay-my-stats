@@ -241,11 +241,15 @@ function helpEntryParts(run, entry) {
     : !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
+  // For the Timeline tile and its tooltip: the shown pick's key and name, and what was taken, as plain names.
+  const nameOf = t => { const o = options.find(x => same(x.key, t)); return o ? o.label : name(t); };
+  const suggested = src ? options.find(o => o.key === callKey)?.label || "" : "";
+  const takenNames = (takenList || []).map(nameOf);
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
   return {
-    asked,
+    asked, callKey, suggested, takenNames,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${followed}</div>
       <div class="run-help-offer">${offer}</div></div>`,
@@ -290,11 +294,51 @@ function helpPanelHtml(run) {
 const HELP_TILE_LABELS = { map: "Route", map_pick: "Route", card: "Card", shop: "Shop", event: "Event", rest: "Rest",
   treasure: "Relic", card_select: "Remove", ancient: "Ancient", grid: "Deck" };
 
+// The shown suggestions of one floor (a timeline node of the run page): entries with a call src, on the floor
+// the tile sits on (the mod's floor is index + 1; the Ancient screen is floor 0).
+function helpFloorEntries(run, node) {
+  return (run.help || []).filter(e => e.call?.src && HELP_TILE_LABELS[e.kind] && e.followedCall != null
+    && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
+}
+
+// Where a decision's shown pick can be found among the images of the node tooltip (node arrays, searched in this
+// order: what was taken first for a followed call, what was passed over first for one that was not).
+const HELP_TIP_ZONES = {
+  card: [["cardsRewarded", "cardsSkipped"], ["cardsSkipped", "cardsRewarded"]],
+  shop: [["cardsBought", "relicsBought", "potionsBought"], ["cardsSkipped", "relicsForSale", "potionsForSale"]],
+  treasure: [["relicsRewarded"], ["relicsRewarded"]],
+  ancient: [["relicsRewarded"], ["relicsRewarded"]],
+  card_select: [["cardsRemoved"], ["cardsRemoved"]],
+  grid: [["cardsRemoved"], ["cardsRemoved"]],
+};
+
+// The node tooltip's help: `glow` (zone -> Set of indexes into that node array) for the images to outline, one per
+// decision (the first copy not yet outlined, so a card offered twice outlines the copy of its own decision when the
+// taken / passed-over split tells them apart, else the first), and `lines` (html) for each decision with no image to
+// outline: "Route ✓ · Fight" or "Route ✗ · suggested Fight · took Elite".
+function helpTipPlan(run, node) {
+  const glow = {}, lines = [];
+  for (const e of helpFloorEntries(run, node)) {
+    const label = HELP_TILE_LABELS[e.kind];
+    const parts = helpEntryParts(run, e);
+    let hit = false;
+    for (const zone of (HELP_TIP_ZONES[e.kind]?.[e.followedCall ? 0 : 1] || [])) {
+      const i = (node[zone] || []).findIndex((id, k) => id === parts.callKey && !glow[zone]?.has(k));
+      if (i >= 0) { (glow[zone] ||= new Set()).add(i); hit = true; break; }
+    }
+    if (hit) continue;
+    const text = (e.followedCall ? [`${label} ✓`, parts.suggested]
+      : [`${label} ✗`, parts.suggested && `suggested ${parts.suggested}`, parts.takenNames.length && `took ${parts.takenNames.join(", ")}`])
+      .filter(Boolean).join(" · ");
+    lines.push(`<div class="nt-help-line ${e.followedCall ? "run-help-yes" : "run-help-no"}">${escapeHtml(text)}</div>`);
+  }
+  return { glow, lines: lines.join("") };
+}
+
 // The shown suggestions of one floor (a timeline node of the run page), for its row: one labelled item per decision,
 // in log order (Route first), joined by " · ". Only entries with a call src; the node's floor is the mod's floor (index + 1).
 function helpFloorTags(run, node) {
-  const here = (run.help || []).filter(e => e.call?.src && HELP_TILE_LABELS[e.kind] && e.followedCall != null
-    && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
+  const here = helpFloorEntries(run, node);
   if (!here.length) return "";
   const item = (text, followed) => `<span class="node-help-item ${followed ? "run-help-yes" : "run-help-no"}">${escapeHtml(text)}</span>`;
   // One item per kind: a lone decision is "<Label> ✓" or "<Label> ✗", several are "<Label> n/m" (followed of judged).

@@ -14,15 +14,15 @@ NODE = shutil.which("node")
 
 HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
-const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight" }, DATA: {}, document: {},
-  escapeHtml: s => String(s), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id.replace(/^RELIC\./, ""),
+const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight", Elite: "Elite" }, DATA: {}, document: {},
+  escapeHtml: s => String(s).replace(/</g, "&lt;"), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id.replace(/^RELIC\./, ""),
   titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => false };
 vm.createContext(ctx);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const src = fs.readFileSync(process.argv[1], "utf8") + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags };";
+const src = fs.readFileSync(process.argv[1], "utf8") + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags, plan: helpTipPlan };";
 vm.runInContext(src, ctx);
 const o = ctx.out;
-console.log(JSON.stringify({ floor: o.floor(input.run, input.floor, input.entries), tags: o.tags(input.run, input.node), panel: o.panel(input.run) }));
+console.log(JSON.stringify({ floor: o.floor(input.run, input.floor, input.entries), tags: o.tags(input.run, input.node), plan: (p => ({ lines: p.lines, glow: Object.fromEntries(Object.entries(p.glow).map(([k, v]) => [k, [...v]])) }))(o.plan(input.run, input.node)), panel: o.panel(input.run) }));
 """
 
 
@@ -108,6 +108,26 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotIn("Went another way ·", old)  # old entries are unchanged
         tile = render({"help": [missed]}, 2, [], node={"floor": 1})["tags"]
         self.assertIn("Card ✗</span>", tile)  # labelled, no taken name
+
+    def test_tooltip_outlines_the_copy_of_its_own_decision(self):
+        missed = dict(self.CARD, taken=["CARD.B"], followedCall=False)  # advised A, took B
+        node = {"floor": 1, "cardsRewarded": ["CARD.B"], "cardsSkipped": ["CARD.A", "CARD.A"]}
+        plan = render({"help": [missed]}, 2, [], node=node)["plan"]
+        self.assertEqual(plan["glow"], {"cardsSkipped": [0]})  # the first unmatched copy, in the passed-over row
+        self.assertEqual(plan["lines"], "")  # an outlined decision has no text line
+        node = {"floor": 1, "cardsRewarded": ["CARD.A"], "cardsSkipped": ["CARD.B"]}
+        self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node=node)["plan"]["glow"], {"cardsRewarded": [0]})
+
+    def test_tooltip_text_line_for_a_decision_with_no_image(self):
+        node_entry = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+                      "call": {"src": "bot", "pick": 1}, "followedCall": False}
+        run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}], "help": [node_entry]}
+        plan = render(run, 3, [], node={"floor": 2})["plan"]
+        self.assertEqual(plan["glow"], {})
+        self.assertIn("Route ✗ · suggested Fight · took Elite</div>", plan["lines"])
+        ok = dict(node_entry, taken="1_2", followedCall=True)
+        plan = render(dict(run, help=[ok]), 3, [], node={"floor": 2})["plan"]
+        self.assertIn("Route ✓ · Fight</div>", plan["lines"])
 
     SHOP = {"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}], "taken": ["CARD.A"],
             "modTaken": ["CARD.A", "RELIC.X", "CARD_REMOVAL"], "call": {"src": "bot", "pick": 1}, "bot": {"id": "CARD.B"},

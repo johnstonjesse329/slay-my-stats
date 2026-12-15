@@ -1896,20 +1896,22 @@ document.addEventListener("mouseout", e => {
 });
 
 // Shared by the map and the final-deck choice preview.
-function nodeCardRow(ids, dim = false, bought = [], selected = null) {
-  const face = (id, dimmed, purchased, card = {}) => {
+// `glow` ({bought, ids}: Sets of indexes into those lists) outlines the cards the mod suggested.
+function nodeCardRow(ids, dim = false, bought = [], selected = null, glow = {}) {
+  const face = (id, dimmed, purchased, card = {}, lit = false) => {
     const { upgrade = 0, props } = card;
     const art = renderCardFace(id, upgrade, "l", { props, deferred: !!selected });
     if (art) {
-      return `<div class="nt-cardface${dimmed ? " nt-cardface-dim" : ""}${purchased ? " nt-cardface-bought" : ""}" data-card="${id}" ${cardPopAttrs(id, upgrade, props)}${selected ? ' tabindex="0"' : ""}>${art}</div>`;
+      return `<div class="nt-cardface${dimmed ? " nt-cardface-dim" : ""}${purchased ? " nt-cardface-bought" : ""}${lit ? " nt-glow" : ""}" data-card="${id}" ${cardPopAttrs(id, upgrade, props)}${selected ? ' tabindex="0"' : ""}>${art}</div>`;
     }
-    return `<div class="${dimmed ? "nt-skipped" : "nt-reward-card"}"${selected ? ` tabindex="0" ${cardPopAttrs(id, upgrade, props)}` : ""}>${fmtCardLabel(id)}${purchased ? ` <span class="nt-bought-tag">bought</span>` : ""}</div>`;
+    return `<div class="${dimmed ? "nt-skipped" : "nt-reward-card"}${lit ? " nt-glow" : ""}"${selected ? ` tabindex="0" ${cardPopAttrs(id, upgrade, props)}` : ""}>${fmtCardLabel(id)}${purchased ? ` <span class="nt-bought-tag">bought</span>` : ""}</div>`;
   };
   if (!ids.length && !bought.length) return "";
-  return `<div class="nt-cardrow">${bought.map(id => face(id, false, true, selected || undefined)).join("")}${ids.map(id => face(id, dim, false, !dim && selected || undefined)).join("")}</div>`;
+  return `<div class="nt-cardrow">${bought.map((id, k) => face(id, false, true, selected || undefined, glow.bought?.has(k))).join("")}${ids.map((id, k) => face(id, dim, false, !dim && selected || undefined, glow.ids?.has(k))).join("")}</div>`;
 }
 
-function buildNodeTooltip(node) {
+function buildNodeTooltip(node, run = {}) {
+  const plan = helpTipPlan(run, node), lit = (zone, k) => plan.glow[zone]?.has(k);
   // Small art beside each named item, so a floor's rewards read at a glance
   // instead of as a wall of text. Cards get the real card face; relics and
   // potions get their own icons.
@@ -1918,8 +1920,8 @@ function buildNodeTooltip(node) {
   // full tooltip, as it does elsewhere (see the mouseover listener above).
   const iconRow = (cls, src, label, extra = "", pick = "") =>
     `<div class="${cls} nt-item"${pick ? ` data-pick="${pick}"` : ""}>${src ? `<img loading="lazy" class="nt-item-icon" src="${thumbSrc(src)}" alt="">` : ""}<span>${label}</span>${extra}</div>`;
-  const relicChip  = (cls, id) => iconRow(cls, relicImgSrc(id),  fmtRelicLabel(id), "", `relic:${id}`);
-  const potionChip = (cls, id) => iconRow(cls, potionImgSrc(id), fmtPotion(id),      "", `potion:${id}`);
+  const relicChip  = (cls, id, glow) => iconRow(cls + (glow ? " nt-glow" : ""), relicImgSrc(id),  fmtRelicLabel(id), "", `relic:${id}`);
+  const potionChip = (cls, id, glow) => iconRow(cls + (glow ? " nt-glow" : ""), potionImgSrc(id), fmtPotion(id),      "", `potion:${id}`);
   // Relics and potions share one wrapping row (it wraps at the width the cards
   // or text set, never widening the tooltip) instead of one line apiece.
   const itemRow = chips => chips.length ? `<div class="nt-itemrow">${chips.join("")}</div>` : "";
@@ -1962,7 +1964,7 @@ function buildNodeTooltip(node) {
   const pushRemoved = () => {
     if (!removed.length) return;
     lines.push(`<div class="nt-section">${removed.length > 1 ? "Cards" : "Card"} removed:</div>`);
-    lines.push(nodeCardRow(removed));
+    lines.push(nodeCardRow(removed, false, [], null, { ids: plan.glow.cardsRemoved }));
   };
 
   if (isShop) {
@@ -1971,19 +1973,19 @@ function buildNodeTooltip(node) {
     const cardsForSale = node.cardsSkipped || [];
     if (cardsBought.length + cardsForSale.length > 0) {
       lines.push(`<div class="nt-section">Cards offered:</div>`);
-      lines.push(nodeCardRow(cardsForSale, true, cardsBought));
+      lines.push(nodeCardRow(cardsForSale, true, cardsBought, null, { bought: plan.glow.cardsBought, ids: plan.glow.cardsSkipped }));
     }
     // The removal is the shop's other card purchase, so it sits right under the offers.
     pushRemoved();
     // Relics, then potions: bought + for sale. Same reading as the cards
     // above: purchases glow, what was only on offer is dimmed.
     const relicChips = [
-      ...(node.relicsBought  || []).map(id => relicChip("nt-reward-relic nt-item-bought", id)),
-      ...(node.relicsForSale || []).map(id => relicChip("nt-skipped nt-item-dim", id)),
+      ...(node.relicsBought  || []).map((id, k) => relicChip("nt-reward-relic nt-item-bought", id, lit("relicsBought", k))),
+      ...(node.relicsForSale || []).map((id, k) => relicChip("nt-skipped nt-item-dim", id, lit("relicsForSale", k))),
     ];
     const potionChips = [
-      ...(node.potionsBought  || []).map(id => potionChip("nt-reward-card nt-item-bought", id)),
-      ...(node.potionsForSale || []).map(id => potionChip("nt-skipped nt-item-dim", id)),
+      ...(node.potionsBought  || []).map((id, k) => potionChip("nt-reward-card nt-item-bought", id, lit("potionsBought", k))),
+      ...(node.potionsForSale || []).map((id, k) => potionChip("nt-skipped nt-item-dim", id, lit("potionsForSale", k))),
     ];
     if (relicChips.length) {
       lines.push(`<div class="nt-section">Relics:</div>`);
@@ -2001,19 +2003,20 @@ function buildNodeTooltip(node) {
     const hasSkipped = node.cardsSkipped && node.cardsSkipped.length > 0;
     if (hasRewards) {
       lines.push(`<div class="nt-section">Rewards:</div>`);
-      lines.push(nodeCardRow(cardsRewarded));
+      lines.push(nodeCardRow(cardsRewarded, false, [], null, { ids: plan.glow.cardsRewarded }));
       lines.push(itemRow([
-        ...relicsRewarded.map(id  => relicChip("nt-reward-relic", id)),
-        ...potionsRewarded.map(id => potionChip("nt-reward-card", id)),
+        ...relicsRewarded.map((id, k)  => relicChip("nt-reward-relic", id, lit("relicsRewarded", k))),
+        ...potionsRewarded.map((id, k) => potionChip("nt-reward-card", id, lit("potionsRewarded", k))),
       ]));
     }
     if (hasSkipped) {
       lines.push(`<div class="nt-section">Skipped:</div>`);
-      lines.push(nodeCardRow(node.cardsSkipped, true));
+      lines.push(nodeCardRow(node.cardsSkipped, true, [], null, { ids: plan.glow.cardsSkipped }));
     }
   }
 
   if (!isShop) pushRemoved();
+  lines.push(plan.lines);
 
   return lines.join("");
 }
@@ -2346,7 +2349,7 @@ function renderDetailTimeline(run) {
         indicators.push(`<span class="node-ind card-ind" data-tip="Card: ${fmtCardLabel(node.cardPicked)}">[C]</span>`);
       if (node.relicPicked) indicators.push(`<span class="node-ind relic-ind" data-tip="Relic: ${fmtRelicLabel(node.relicPicked)}">[R]</span>`);
 
-      const tooltip = buildNodeTooltip(node);
+      const tooltip = buildNodeTooltip(node, run);
 
       return `<div class="node-card node-type-${node.type}" tabindex="0">
         <div class="node-floor">F${node.floor + 1}</div>

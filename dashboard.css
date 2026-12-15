@@ -3405,6 +3405,9 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .nt-cardface-dim { opacity: 0.55; }
 /* A shop purchase: full brightness (the rest are dimmed) and a green glow in
    the "bought" tag's colour. No text over the card. */
+.nt-glow { outline: 2px solid #7FFF00; outline-offset: 1px; border-radius: 6px; opacity: 1; }  /* the game's green (StsColors.green), the outline the mod draws on its pick */
+.nt-help-line { margin-top: 4px; font-size: 0.85em; white-space: normal; }
+.nt-help-line.run-help-no { color: var(--text-dim); }
 .nt-cardface-bought { filter: drop-shadow(0 0 4px var(--win)) drop-shadow(0 0 1px var(--win)); }
 
 /* Visually hidden: screen-reader-only text that takes no layout space. Used to
