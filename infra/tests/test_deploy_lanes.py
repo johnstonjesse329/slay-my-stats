@@ -18,6 +18,7 @@ sys.path[:0] = [str(REPO / "tools")]
 
 import deploy  # noqa: E402
 import ship  # noqa: E402
+import bench_prepush  # noqa: E402
 
 
 class FakeClock:
@@ -269,6 +270,22 @@ class HelpAndUsage(unittest.TestCase):
                            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(r.returncode, 0)
         self.assertIn("use: " + ship.SHIP_USAGE, r.stdout)
+
+
+class BenchOutput(unittest.TestCase):
+    def test_a_sparkle_line_does_not_crash_a_cp1252_console(self):
+        raw = io.BytesIO()
+        console = io.TextIOWrapper(raw, encoding="cp1252", errors="strict", write_through=True)
+        log = io.StringIO()
+        bench_prepush.pump(iter(["Stack \u2728 diff\n", "plain\n"]), log, console)
+        self.assertIn("Stack \u2728 diff", log.getvalue())      # the log keeps the real text
+        self.assertEqual(raw.getvalue().decode("cp1252").splitlines()[1], "plain")
+        self.assertIn(b"Stack ", raw.getvalue())
+
+    def test_kill_tree_ends_a_running_child(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        bench_prepush.kill_tree(p)
+        self.assertIsNotNone(p.wait(10))
 
 
 if __name__ == "__main__":

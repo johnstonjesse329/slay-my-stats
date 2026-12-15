@@ -114,6 +114,29 @@ def resolve(code: Path, rev: str) -> str:
     return sha
 
 
+def pump(stream, log, out=None) -> None:
+    """Copy the child's lines to the log (utf-8) and the console. A character the console's code page cannot
+    print (cdk's sparkles) is replaced, never raised: the benchmark must not die on its own output."""
+    out = out or sys.stdout
+    for line in stream:
+        log.write(line)
+        try:
+            out.write(line)
+        except UnicodeEncodeError:
+            enc = getattr(out, "encoding", None) or "ascii"
+            out.write(line.encode(enc, "replace").decode(enc))
+        out.flush()
+
+
+def kill_tree(proc) -> None:
+    """End the child and everything it started."""
+    if proc.poll() is None:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            proc.kill()
+
+
 def step_table(record: dict) -> str:
     rows = record.get("steps", [])
     width = max([len(r["step"]) + (4 if r.get("within") else 0) for r in rows] + [5])
@@ -125,6 +148,9 @@ def step_table(record: dict) -> str:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")   # a redirected stdout is cp1252 on Windows
     ap = argparse.ArgumentParser(description="Time one checkout's pre-push validation on a fixed workload.")
     ap.add_argument("--code", required=True, type=Path, help="the checkout whose tools/deploy.py is timed")
     ap.add_argument("--commit", help="the commit to validate (default: that checkout's HEAD)")
@@ -164,11 +190,12 @@ def main(argv=None) -> int:
         proc = subprocess.Popen([sys.executable, "-c", RUNNER, str(code), commit, base], cwd=code, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace")
-        with log_path.open("w", encoding="utf-8") as log:
-            for line in proc.stdout:
-                log.write(line)
-                print(line, end="", flush=True)
-        code_rc = proc.wait()
+        try:
+            with log_path.open("w", encoding="utf-8") as log:
+                pump(proc.stdout, log)
+            code_rc = proc.wait()
+        finally:
+            kill_tree(proc)   # a crash or Ctrl+C here must not orphan the validation
         wall = time.monotonic() - began
         rec_file = Path(tmp) / "record.json"
         record = json.loads(rec_file.read_text(encoding="utf-8")) if rec_file.exists() else {}
