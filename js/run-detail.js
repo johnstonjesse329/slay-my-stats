@@ -775,7 +775,7 @@ function runHeaderBarHtml(run, owner, party = false) {
         ${attemptLineHtml(owner)}
         ${navigator.clipboard ? `<button type="button" class="run-copy-link">Copy link</button>` : ""}
       </span>
-      <div class="rh-result"><span class="rh-outcome ${won ? "won" : "lost"}">${won ? "Victory" : "Defeat"}</span>${party ? "" : runActMarksHtml(run)}</div>
+      <div class="rh-result"><span class="rh-outcome ${won ? "won" : "lost"}">${won ? "Victory" : "Defeat"}</span>${party ? "" : runActMarksHtml(run, partyRunReading(owner, detailParty))}</div>
     </div>`;
 }
 
@@ -4608,9 +4608,10 @@ const keepWhy = x => (held, speed) => {
   return "Damage in the middle of wins.";
 };
 
-// A run's reading in the header or rating card, or just its mark in the run list.
-function runReadingHtml(run, { short = false } = {}) {
-  const r = runReadingOf(run);
+// A run's reading in the header or rating card, or just its mark in the run list. `reading`
+// is another reading of the same run to show instead of the run's own: the party's.
+function runReadingHtml(run, { short = false, reading = runReadingOf(run) } = {}) {
+  const r = reading;
   if (!r) return "";
   const word = KEEP_WORDS[r.verdict];
   // keepReadingTip and the note below escape their text, so the bars go in unescaped here.
@@ -4645,27 +4646,71 @@ function keepTipBars(tone, rungs, label) {
   return keepBarsHtml(tone, rungs, label, ` aria-hidden="true"`).replace(/"/g, "&quot;");
 }
 
+// The party's reading of a co-op run, or null unless every player with an uploaded copy is
+// here: a reading missing someone's damage isn't the party's. The header and the rating
+// grid both read it, so they can't disagree. It follows from the profile's own timeline and
+// the copies, whichever tab is showing: { acts, reading, roster }.
+function partyRunReading(owner, players) {
+  if (!owner?.mp || !players?.length) return null;
+  const roster = partyRoster(owner);
+  const covered = roster.filter(p => p.self || p.slug).every(p => players.some(q => q.slot === p.slot && (q.self || q.run?.ts)));
+  if (!covered) return null;
+  const nodes = owner.timeline || [];
+  const acts = actReadings(owner, nodes, measuredStrengthByNode(owner, nodes), partyFightCosts(players, nodes));
+  const reading = runReading(acts);
+  return reading ? { acts, reading, roster } : null;
+}
+
 // Each act's bars, then the run's, in the header bar, so where the rating comes from shows
-// (OP is Acts 2 and 3 both Hype). Every act the run fought in gets bars, rated or not.
-function runActMarksHtml(run) {
+// (OP is Acts 2 and 3 both Hype). Every act the run fought in gets bars, rated or not. On the
+// Everyone view `party` (partyRunReading) adds the party's pill first, and the profile's own
+// are named for their player.
+function runActMarksHtml(run, party = null) {
   const tl = run.timeline || [];
   const acts = actReadings(run, tl, null);
   const r = runReading(acts);
   if (!r) return "";
   const reached = [...new Set(tl.filter(keepFight).map(n => n.act))].sort((a, b) => a - b);
+  const you = party && escapeHtml(party.roster.find(p => p.self)?.label || "You");
   const actHtml = reached.map(act => {
     const a = acts.find(x => x.act === act);
-    const label = a ? `Act ${act}: ${KEEP_WORDS[a.verdict]}` : `Act ${act}: too few fights to rate`;
+    const label = `${you ? `${you}, ` : ""}Act ${act}: ${a ? KEEP_WORDS[a.verdict] : "too few fights to rate"}`;
     return `<span class="ram-act">Act ${act}${keepBarsHtml(a?.verdict, 3, label)}</span>`;
   }).join("");
-  const tone = r.op ? "op" : r.verdict, word = r.op ? "OP" : KEEP_WORDS[r.verdict];
-  return `<span class="run-act-marks">${actHtml}<span class="ram-run">Run${keepBarsHtml(tone, 4, `Run: ${word}`)}<b class="ram-word ${tone}">${word}</b></span></span>`;
+  const mark = (name, x) => {
+    const tone = x.op ? "op" : x.verdict, word = x.op ? "OP" : KEEP_WORDS[x.verdict];
+    return `<span class="ram-run">${name}${keepBarsHtml(tone, 4, `${name}: ${word}`)}<b class="ram-word ${tone}">${word}</b></span>`;
+  };
+  if (!party) return `<span class="run-act-marks">${actHtml}${mark("Run", r)}</span>`;
+  return `<span class="run-act-marks">${actHtml}${mark("Party", party.reading)}${mark(you, r)}</span>`;
+}
+
+// The Everyone view's grid at the top of the run card: the party's average, then each player,
+// by run and act, with the net damage each took. An act a row has no reading for (not reached,
+// too few fights) is a dash, never a default verdict.
+function partyRatingGridHtml(full, players) {
+  const cell = x => {
+    if (!x) return `<td class="pr-none">—</td>`;
+    const tone = x.op ? "op" : x.verdict, word = x.op ? "OP" : KEEP_WORDS[x.verdict];
+    return `<td><span class="pr-v ${tone}">${keepBarsHtml(tone, x.op || x.act === undefined ? 4 : 3, word, ` aria-hidden="true"`)}<b>${word}</b></span></td>`;
+  };
+  const row = (name, acts, reading) => `<tr><th scope="row">${name}</th>${cell(reading)}` +
+    [1, 2, 3].map(n => cell(acts.find(a => a.act === n))).join("") +
+    `<td class="pr-net">${reading ? Math.round(reading.taken) : "—"}</td></tr>`;
+  const rows = players.map(p => {
+    const acts = actReadings(p.run, p.run.timeline || [], null);
+    return row(`${partyChartSwatch(p)}<span class="party-name">${escapeHtml(p.label)}${p.self ? " (you)" : ""}</span>`, acts, runReading(acts));
+  });
+  return `<table class="party-rating"><thead><tr><th scope="col">Player</th><th scope="col">Run</th><th scope="col">Act 1</th><th scope="col">Act 2</th><th scope="col">Act 3</th><th scope="col">Net damage</th></tr></thead>` +
+    `<tbody>${row("Party average", full.acts, full.reading)}${rows.join("")}</tbody></table>`;
 }
 
 function renderKeepActs(run, nodes, measured) {
   const box = document.getElementById("detail-keep-acts");
   const party = detailParty?.length ? detailParty : null;
-  const acts = actReadings(run, nodes, measured, party && partyFightCosts(party, nodes));
+  // The party's acts and the run card's reading come from the same call as the header's pill.
+  const full = party && partyRunReading(detailOwnerRun || run, party);
+  const acts = full ? full.acts : actReadings(run, nodes, measured, party && partyFightCosts(party, nodes));
   const coverage = document.getElementById("detail-keep-party-coverage");
   coverage.hidden = !party || !acts.length;
   coverage.textContent = party ? "Party average" : "";
@@ -4736,9 +4781,10 @@ function renderKeepActs(run, nodes, measured) {
       meter(taken, cuts.hype >= 0 ? cuts.hype + 1 : 0, cuts.low, `Damage taken ${taken}: ${KEEP_WORDS[held]}. ${keepRule(x.winTaken, x.cut)}`)];
   };
   // The run's rating first, across the grid: its totals on the act cards' meters, and how it is read.
-  const whole = runReadingOf(run);
-  const wholeCard = whole ? `<div class="keep-run keep-act"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run)}</h3>` +
-    `<p class="kr-desc">Damage taken and fight turns from every act added up, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game.</p>` +
+  const whole = runReading(acts);
+  const wholeCard = whole ? `<div class="keep-run keep-act"><h3><span class="ka-title">Run rating</span>${runReadingHtml(run, { reading: whole })}</h3>` +
+    (full ? partyRatingGridHtml(full, party) : "") +
+    `<p class="kr-desc">Damage taken and fight turns from every act added up${party ? " (the party's average in the Everyone view)" : ""}, against the average win on the same fights. OP means Acts ${KEEP_OP_ACTS.join(" and ")} each rated Hype on their own, which signals a consistently strong deck through mid and late game.</p>` +
     `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
