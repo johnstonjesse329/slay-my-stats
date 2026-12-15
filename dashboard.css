@@ -3727,10 +3727,9 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .pr-none { color: var(--text-dim); }
 @media (max-width: 640px) {
   .party-rating { table-layout: fixed; }
-  .party-rating th, .party-rating td { padding: 4px 3px; font-size: var(--fs-xs); }
+  .party-rating th, .party-rating td { padding: 4px 2px; font-size: var(--fs-xs); }
   .party-rating tbody th { overflow-wrap: anywhere; }
-  .party-rating thead th:first-child { width: 22%; }
-  .party-rating .pr-v { font-size: 0.8125rem; }
+  .party-rating thead th:first-child { width: 20%; }
   .party-rating tbody th .fl-swatch { display: block; width: 14px; margin: 0 0 3px; }
   .party-rating .keep-bars { display: none; }
 }
