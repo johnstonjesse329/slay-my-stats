@@ -448,18 +448,38 @@ def kill_tree(proc) -> None:
             proc.kill()
 
 
+CANCEL = threading.Event()   # set by tools/deploy.py when it is interrupted: no new job starts
+_LIVE: set = set()           # the job processes running now
+_LIVE_LOCK = threading.Lock()
+
+
+def kill_all() -> None:
+    """End every job running now, with its whole process tree."""
+    with _LIVE_LOCK:
+        procs = list(_LIVE)
+    for proc in procs:
+        kill_tree(proc)
+
+
 def run_one(job: Job, env, cwd, python, timeout=None) -> Result:
     """Run one job as a subprocess in its own temp folder (TEMP, TMP and TMPDIR point at it, removed after), so
     nothing a job or its browser and preview server write to temp is shared with a job running beside it."""
     started = time.time()
+    if CANCEL.is_set():
+        return Result(job, -1, "", "cancelled", 0.0)
     scratch = tempfile.mkdtemp(prefix="smst-ui-job-")
     env = {**(os.environ if env is None else env), "TEMP": scratch, "TMP": scratch, "TMPDIR": scratch}
     argv = [python, str(Path(cwd) / "tools" / job.check.script), *job.argv]
     kw = {} if sys.platform == "win32" else {"start_new_session": True}
+    proc = None
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", **kw)
         limit = job.timeout if timeout is None else timeout
+        with _LIVE_LOCK:
+            _LIVE.add(proc)
+        if CANCEL.is_set():   # the interrupt came while it started
+            kill_tree(proc)
         try:
             out, err = proc.communicate(timeout=limit)
             return Result(job, proc.returncode, out, err, time.time() - started)
@@ -471,6 +491,8 @@ def run_one(job: Job, env, cwd, python, timeout=None) -> Result:
                 out, err = "", ""
             return Result(job, None, out or "", err or "", time.time() - started, timed_out=True)
     finally:
+        with _LIVE_LOCK:
+            _LIVE.discard(proc)
         shutil.rmtree(scratch, ignore_errors=True)
 
 

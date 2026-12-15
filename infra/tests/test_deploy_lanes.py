@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "tools")]
@@ -139,6 +140,50 @@ class LaneRunner(unittest.TestCase):
             deploy.run_lanes({"site": lambda: deploy.run([sys.executable, "-c", "raise SystemExit(3)"], cwd=REPO)})
 
 
+class LaneSafety(unittest.TestCase):
+    def test_stdout_and_stderr_share_one_lock(self):
+        seen = []
+        with captured():
+            deploy.run_lanes({"site": lambda: seen.append((sys.stdout._lock, sys.stderr._lock))})
+        self.assertIs(seen[0][0], seen[0][1])
+
+    def test_every_failed_lane_is_printed_before_a_systemexit_is_raised(self):
+        with captured() as (_, err), self.assertRaises(SystemExit):
+            deploy.run_lanes({"infra": lambda: (_ for _ in ()).throw(deploy.DeployError("cdk said no")),
+                              "site": lambda: (_ for _ in ()).throw(SystemExit(2))})
+        self.assertIn("Lane infra failed too: cdk said no", err.getvalue())
+
+    def test_ctrl_c_kills_the_running_commands_and_waits_for_the_lanes(self):
+        started = threading.Event()
+        order = []
+
+        def lane():
+            try:
+                deploy.run([sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)"], cwd=REPO)
+            except deploy.DeployError:
+                order.append("lane ended")
+
+        real_join = deploy._join_all
+
+        def interrupt(threads):
+            deadline = threading.Event()
+            for _ in range(100):   # until the child is running
+                with deploy._children_lock:
+                    if deploy._children:
+                        break
+                deadline.wait(0.1)
+            deploy._join_all = real_join
+            raise KeyboardInterrupt
+
+        with captured(), mock.patch.object(deploy, "_join_all", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                deploy.run_lanes({"site": lane})
+            order.append("raised")
+        self.assertEqual(order, ["lane ended", "raised"])   # the lane had stopped before the interrupt propagated
+        self.assertEqual(deploy._children, set())
+        self.assertFalse(deploy.CANCEL.is_set())
+
+
 class TimingsThreads(unittest.TestCase):
     def test_steps_from_two_threads_all_land_and_nothing_stays_active(self):
         clock = FakeClock()
@@ -230,6 +275,24 @@ class FiveMinuteMark(unittest.TestCase):
             clock.advance(120)
             mark.check()
         self.assertEqual(out.getvalue(), "")
+
+    def test_the_line_is_one_write_ending_in_a_newline(self):
+        clock = FakeClock()
+        t = deploy.Timings(clock=clock)
+        clock.advance(300)
+        writes = []
+
+        class Spy:
+            def write(self, text):
+                writes.append(text)
+
+            def flush(self):
+                pass
+
+        with mock.patch.object(sys, "stdout", Spy()):
+            deploy.FiveMinuteMark(t).check()
+        self.assertEqual(len(writes), 1)
+        self.assertTrue(writes[0].endswith("\n"))
 
     def test_between_steps_is_said_too(self):
         clock = FakeClock()

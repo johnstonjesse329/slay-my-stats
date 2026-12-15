@@ -1008,6 +1008,15 @@ class PushThenDeploy(unittest.TestCase):
         self.assertTrue([l for l in lines if l.startswith("[infra] phase cdk diff start, elapsed ")], lines)
         self.assertFalse([l for l in lines if "::step" in l and not l.startswith("::step")])
 
+    def test_a_refusing_gate_stops_before_either_lane_starts(self):
+        self.calls.require_feedback_table.side_effect = deploy.DeployError("feedback table not deployed")
+        self.assertEqual(self.main(["--pre-push"], {"SHIP_ORCHESTRATED": "1"}), 1)
+        self.calls.check_tests.assert_not_called()
+        self.calls.check_art.assert_not_called()
+        self.calls.check_ui.assert_not_called()
+        self.assertEqual(self.cdk, [])
+        self.assertIn("feedback table not deployed", self.err.getvalue())
+
     def test_stale_tip_writes_nothing(self):
         other = "b" * 40
         code = self.main(["--stage", "gamma", "--ref", self.SHA, "--shipped"], {"SHIP_ORCHESTRATED": "1"}, tip=other)

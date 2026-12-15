@@ -123,7 +123,7 @@ the skipped ones, with one row per browser-check job under "ui checks". A proble
 never changes the deploy's result. Every step edge also prints `phase <step> start|end <status>, elapsed m:ss`
 (time since the deploy began), and one line at 5:00 says which steps are still running.
 The push validation runs the export and the page check first, then two lanes side by side, their output
-prefixed `[infra] ` and `[site] ` (`::step` lines stay unprefixed): infra (ingest tests, the gates, `cdk diff`)
+prefixed `[infra] ` and `[site] ` (`::step` lines stay unprefixed): infra (ingest tests, `cdk diff`; the feedback-table and gamma gates run before both lanes)
 and site (art check, site build, browser checks). The lanes share no written file (cdk writes cdk.out and its
 bundle folders, the build writes dist/, which cdk never reads). A failure in one lets the other finish, then
 the validation fails naming both; it is recorded as validated only when both pass. `--help` prints this text
@@ -403,6 +403,18 @@ def report_timings(timings: Timings, stage: str, commit: str | None, source: str
 # ---- the validation's two lanes ----
 
 _lane = threading.local()   # .name is the lane the current thread runs, unset elsewhere
+CANCEL = threading.Event()  # set when the validation is interrupted: no new child starts
+_children: set = set()      # the commands run() has started and not seen finish
+_children_lock = threading.Lock()
+
+
+def kill_children() -> None:
+    """End every command a lane has running, with what each started: the browser checks' jobs too."""
+    with _children_lock:
+        procs = list(_children)
+    for proc in procs:
+        ui_checks.kill_tree(proc)
+    ui_checks.kill_all()
 
 
 def current_lane() -> str | None:
@@ -449,15 +461,26 @@ class LanePrefixer:
         return getattr(self._base, name)
 
 
+def _join_all(threads) -> None:
+    """Wait for the threads in short turns, so the main thread can take a Ctrl+C."""
+    while any(t.is_alive() for t in threads):
+        for t in threads:
+            t.join(0.2)
+
+
 def run_lanes(lanes: dict) -> None:
     """Run each lane (name -> function) in its own thread, output prefixed with its name, and wait for all of
-    them: a lane that fails never stops another half way (a killed `cdk diff` is no verdict). Afterwards a
-    failure raises DeployError naming every failed lane; a SystemExit (a prompt nobody can answer) or an
-    unexpected error from a lane is re-raised as it was."""
+    them: a lane that fails never stops another half way (a killed `cdk diff` is no verdict). Afterwards every
+    lane's failure is printed and a DeployError names them all; a SystemExit (a prompt nobody can answer) or an
+    unexpected error from a lane is re-raised as it was, after the others are printed. A Ctrl+C ends every
+    running command and waits for the lanes to stop before it propagates, so the export and the lock outlive them."""
     outcomes: dict = {}
     real_out, real_err = sys.stdout, sys.stderr
-    out, err = LanePrefixer(real_out), LanePrefixer(real_err)
+    out = LanePrefixer(real_out)
+    err = LanePrefixer(real_err, out._lock)   # one lock: a line from either stream is never split by the other
     sys.stdout, sys.stderr = out, err
+    CANCEL.clear()
+    ui_checks.CANCEL.clear()
 
     def work(name, fn):
         _lane.name = name
@@ -475,22 +498,31 @@ def run_lanes(lanes: dict) -> None:
     try:
         for t in threads:
             t.start()
-        for t in threads:
-            t.join()
+        try:
+            _join_all(threads)
+        except KeyboardInterrupt:
+            CANCEL.set()
+            ui_checks.CANCEL.set()
+            kill_children()
+            while any(t.is_alive() for t in threads):
+                kill_children()   # one a lane started just before the flag was seen
+                for t in threads:
+                    t.join(0.2)
+            raise
     finally:
         sys.stdout, sys.stderr = real_out, real_err
+        CANCEL.clear()
+        ui_checks.CANCEL.clear()
     failed = {name: e for name, e in outcomes.items() if e is not None}
     if not failed:
         return
-    for e in failed.values():
-        if isinstance(e, SystemExit):
-            raise e
-    for e in failed.values():
-        if not isinstance(e, DeployError):
-            for name, other in failed.items():
-                if other is not e:
-                    print(f"Lane {name} failed too: {other}", file=sys.stderr, flush=True)
-            raise e
+    raised = next((e for e in failed.values() if isinstance(e, SystemExit)), None) \
+        or next((e for e in failed.values() if not isinstance(e, DeployError)), None)
+    if raised is not None:
+        for name, other in failed.items():
+            if other is not raised:
+                print(f"Lane {name} failed too: {other}", file=sys.stderr, flush=True)
+        raise raised
     raise DeployError("; ".join(f"{name} lane: {e}" for name, e in failed.items()))
 
 
@@ -512,8 +544,10 @@ class FiveMinuteMark:
         self.said = True
         with self._timings._lock:
             running = list(self._timings.active)
-        print(f"{int(self._at // 60)}-minute mark: running {', '.join(running) or 'no step (between steps)'}, "
-              f"elapsed {fmt_clock(self._at)}", flush=True)
+        # One write ending in a newline: a `::step` line from a lane cannot land inside it.
+        sys.stdout.write(f"{int(self._at // 60)}-minute mark: running {', '.join(running) or 'no step (between steps)'}, "
+                         f"elapsed {fmt_clock(self._at)}\n")
+        sys.stdout.flush()
         return True
 
     def start(self) -> None:
@@ -560,24 +594,37 @@ def run(args, *, cwd=None, env=None, capture=False, stream=False) -> subprocess.
     In a validation lane every command streams (a child writing straight to the console could not carry
     the lane's prefix), except a captured one, which prints only on failure.
     """
-    if current_lane() and not capture:
+    in_lane = current_lane() is not None
+    if in_lane and not capture:
         stream = True
     cwd = SRC if cwd is None else cwd
     exe = shutil.which(args[0])
     if exe is None:
         raise DeployError(f"'{args[0]}' is not on PATH")
     print("$", " ".join(args), flush=True)
-    if stream:
+    if stream or in_lane:
+        if CANCEL.is_set():
+            raise DeployError("cancelled")
+        kw = {} if sys.platform == "win32" else {"start_new_session": True}
         proc = subprocess.Popen(
             [exe, *args[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace",
+            text=True, encoding="utf-8", errors="replace", **kw,
         )
-        lines = []
-        for line in proc.stdout:
-            print(line, end="", flush=True)
-            lines.append(line)
-        result = subprocess.CompletedProcess(proc.args, proc.wait(), "".join(lines), "")
+        with _children_lock:
+            _children.add(proc)
+        try:
+            if CANCEL.is_set():   # the interrupt came between the check and the start
+                ui_checks.kill_tree(proc)
+            lines = []
+            for line in proc.stdout:
+                if stream:
+                    print(line, end="", flush=True)
+                lines.append(line)
+            result = subprocess.CompletedProcess(proc.args, proc.wait(), "".join(lines), "")
+        finally:
+            with _children_lock:
+                _children.discard(proc)
     else:
         result = subprocess.run(
             [exe, *args[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -1955,12 +2002,14 @@ def main() -> int:
                     # infra (tests, gates, cdk diff) and site (art check, build, browser checks). They share
                     # no written file: cdk reads the sources and writes only its own cdk.out and bundle
                     # folders, and the build writes only dist/, which cdk never reads.
+                    # The gates are instant file and git reads: a refusal costs nothing, not a whole site lane.
+                    require_feedback_table(commit)
+                    if stage == "prod":
+                        require_gamma_ok(commit)
+
                     def infra_lane():
                         with TIMINGS.step("ingest tests") as st:
                             check_tests(commit, st)
-                        require_feedback_table(commit)
-                        if stage == "prod":
-                            require_gamma_ok(commit)
                         deploy_infra(apply=False)
                     run_lanes({"infra": infra_lane, "site": lambda: validate_site(stage, commit)})
                     record_validated(stage, commit)
