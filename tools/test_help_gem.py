@@ -3,7 +3,7 @@ holding two charts side by side (Time played, Cards & relics) has one expand but
 
 The highest-ascension plot has no gem on its axis (its labels are A0.. A10 only). A character with no Dread win
 tops out at A10 and draws no gem; one with a Dread win draws the gem once, centred on the upper corner of the
-step at its first Dread win (x of that run, y of the Dread level) with room above it inside the canvas. Each
+step at its first Dread win (x of that run, y of the Dread level, labelled "Dread" on the axis) with room above it inside the canvas. Each
 character's cell has an expand button that opens its three plots large, and the same gem rule holds there.
 
 Run with infra/.venv/Scripts/python tools/test_help_gem.py [--base URL] [--slugs a,b,...]
@@ -38,25 +38,38 @@ STATE = """(id) => {
   const dread = pts.some(p => p.asc === 11);
   const meta = chart.getDatasetMeta(0).data;
   const at = firstDread ? meta[pts.indexOf(firstDread)] : null;
-  return { gems, dread, hasPoint: !!firstDread, ptX: at && at.x, ptY: at && at.y,
+  // Each rise is drawn at the run of the win: the step line rises at its point's x (stepped "before"), and that x
+  // is the number of the first run that won at that level.
+  const char = DATA.characters.find(c => id.includes("-" + c.toLowerCase() + "-"));
+  const hist = helpHistory[char];
+  const riseWrong = pts.filter(p => !p.end).filter(p => {
+    const run = hist.runs.find(r => r.won && runAsc(r) === p.asc);
+    return !run || hist.no.get(run) !== p.x || meta[pts.indexOf(p)].x !== chart.scales.x.getPixelForValue(hist.no.get(run));
+  }).map(p => p.asc);
+  const yScale = chart.scales.y;
+  return { yMin: yScale.min, dreadY: yScale.getPixelForValue(14), riseWrong, stepped: chart.data.datasets[0].stepped, gems, dread, hasPoint: !!firstDread, ptX: at && at.x, ptY: at && at.y,
            yMax: y.max, areaLeft: area.left, areaTop: area.top, ticks: y.ticks.map(t => y.options.ticks.callback(t.value)) };
 }"""
 
 
 def judge(name, st, errors):
     where = f"{name}: "
+    if st["stepped"] != "before":
+        errors.append(where + f"line is stepped {st['stepped']!r}: a rise would be drawn before the win's run")
+    if st["riseWrong"]:
+        errors.append(where + f"rise to {st['riseWrong']} is not at the run of its first win")
     if any(g["cx"] < st["areaLeft"] for g in st["gems"]):
         errors.append(where + "a gem is drawn on the y axis")
-    if any(t not in ("A0", "A10") for t in st["ticks"]):
-        errors.append(where + f"y labels {st['ticks']}")
+    if st["ticks"] != (["A0", "A10", "Dread"] if st["dread"] else ["A0", "A10"]):
+        errors.append(where + f"y labels {st['ticks']}: Dread only for a character with a Dread win, else A0 and A10")
     if not st["dread"]:
         if st["gems"]:
             errors.append(where + "gem drawn for a character with no Dread win")
         if st["yMax"] >= 11:
             errors.append(where + f"scale tops at {st['yMax']}, not A10")
         return "no-dread"
-    if st["yMax"] != 11:
-        errors.append(where + f"Dread scale max {st['yMax']}, not 11")
+    if st["yMax"] != 16 or st["yMin"] != 0:
+        errors.append(where + f"Dread scale {st['yMin']}..{st['yMax']}, not 0..16")
     if not st["hasPoint"]:
         if st["gems"]:
             errors.append(where + "gem drawn though the first Dread win is before the plotted range")
@@ -65,12 +78,12 @@ def judge(name, st, errors):
         errors.append(where + f"{len(st['gems'])} gems, not 1")
         return "dread"
     g = st["gems"][0]
-    if abs(g["cx"] - st["ptX"]) > 0.5 or abs(g["y"] + g["h"] / 2 - st["ptY"]) > 0.5:
+    if abs(g["cx"] - st["ptX"]) > 0.5 or abs(g["y"] + g["h"] / 2 - st["ptY"]) > 0.5 or abs(st["ptY"] - st["dreadY"]) > 0.5:
         errors.append(where + f"gem not centred on the step corner ({g['cx']:.1f},{g['y'] + g['h'] / 2:.1f}) vs ({st['ptX']:.1f},{st['ptY']:.1f})")
-    if g["h"] != 14:
-        errors.append(where + f"gem is {g['h']}px, not 14")
-    if st["ptY"] - 8 < 0:
-        errors.append(where + "less than 8px above the gem centre inside the canvas")
+    if g["h"] != 20:
+        errors.append(where + f"gem is {g['h']}px, not 20")
+    if st["ptY"] - 10 < 0:
+        errors.append(where + "the gem's top is cut off by the canvas")
     return "dread"
 
 

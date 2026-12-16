@@ -1,4 +1,4 @@
-"""The command contract of tools/ship.py, tools/preview.py and tools/deploy.py, from a clean checkout.
+"""The command contract of tools/ship.py, tools/preview.py, tools/deploy.py and tools/worktree_setup.py, from a clean checkout.
 
     python tools/test_command_contract.py
 
@@ -91,6 +91,13 @@ class CommandContract(unittest.TestCase):
     def test_preview_help(self):
         out = self.help("preview")
         self.assertIn("tools/preview.py", out)
+
+    def test_worktree_setup_help(self):
+        """worktree_setup.py copies data and junctions art folders when run, so --help must not reach that."""
+        before = {p.name for p in self.clean.iterdir()}
+        out = self.help("worktree_setup")
+        self.assertIn("worktree_setup.py", out)
+        self.assertEqual({p.name for p in self.clean.iterdir()}, before, "--help created files or links")
 
     def test_deploy_help(self):
         out = self.help("deploy")
