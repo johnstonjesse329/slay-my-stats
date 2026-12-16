@@ -149,7 +149,7 @@ def _tips_chain_end(tips_by_id: dict, tip: dict, where: str) -> str:
 
 def tips_data(path: Path | None = None) -> dict:
     """site/tips/tips.json as {"topics": [...], "tips": [...]}, or PageError naming the first bad tip:
-    empty text, no creator or video, a video without a gameBuild, a status that is not active, outdated or
+    empty text, no creator or video, a video without a gameBuild or with a malformed publicBuild, a status that is not active, outdated or
     retired, an outdated or retired tip with no statusReason, a bad supersededBy chain, mechanics that are
     not a list of strings, a time that is not a whole number of seconds >= 0, an unknown
     character, act or topic, a repeated id, or a topic list that is not TIPS_TOPICS in order. Every
@@ -162,6 +162,9 @@ def tips_data(path: Path | None = None) -> dict:
         b = info.get("gameBuild") if isinstance(info, dict) else None
         if not isinstance(b, str) or not b.strip():
             raise PageError(f"{f.name}: video {vid!r} has no gameBuild")
+        pb = info.get("publicBuild")
+        if pb is not None and not (isinstance(pb, str) and re.fullmatch(r"v\d+\.\d+\.\d+", pb)):
+            raise PageError(f"{f.name}: video {vid!r} publicBuild must be a string like v0.1.2")
     seen = set()
     for i, tip in enumerate(doc.get("tips", [])):
         where = f"{f.name}: tip {i} ({tip.get('id')!r})"
@@ -209,7 +212,7 @@ def tips_data(path: Path | None = None) -> dict:
 
 def tips_page_doc(doc: dict) -> dict:
     """The tips doc as the page gets it: retired tips are dropped, and no statusReason (private review notes),
-    reviewedBuild or mechanics goes out. An outdated tip keeps its status and supersededBy, resolved to the id
+    reviewedBuild, mechanics or video publicBuild goes out. An outdated tip keeps its status and supersededBy, resolved to the id
     of the active tip its chain ends at (null when nothing replaces it)."""
     by_id = {t["id"]: t for t in doc["tips"]}
     tips = []
@@ -224,6 +227,8 @@ def tips_page_doc(doc: dict) -> dict:
         tips.append(out)
     page = {k: v for k, v in doc.items() if k != "tips"}
     page["tips"] = tips
+    if isinstance(page.get("videos"), dict):  # publicBuild is for the review tooling; the page shows gameBuild
+        page["videos"] = {v: {k: x for k, x in i.items() if k != "publicBuild"} for v, i in page["videos"].items()}
     return page
 
 

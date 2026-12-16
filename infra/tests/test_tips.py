@@ -118,6 +118,36 @@ class TipsDataTest(unittest.TestCase):
         self.fails(lambda ts, d: d["videos"][ts[0]["video"]].pop("gameBuild"), "gameBuild")
         self.fails(lambda ts, d: d["videos"][ts[0]["video"]].update(gameBuild=" "), "gameBuild")
 
+    def test_public_build_guard(self):
+        for info in DOC["videos"].values():
+            self.assertRegex(info["publicBuild"], r"^v\d+\.\d+\.\d+$")
+        self.fails(lambda ts, d: d["videos"][ts[0]["video"]].update(publicBuild="0.1"), "publicBuild")
+        self.fails(lambda ts, d: d["videos"][ts[0]["video"]].update(publicBuild=5), "publicBuild")
+        self.lifecycle(lambda ts, d: d["videos"][ts[0]["video"]].pop("publicBuild"))
+
+    def test_game_build_dates_file(self):
+        doc = json.loads((ROOT / "tools" / "game_build_dates.json").read_text(encoding="utf-8"))
+        rows = doc["builds"]
+        self.assertIn("_note", doc)
+        dates = [datetime.datetime.strptime(r["date"], "%Y-%m-%dT%H:%MZ") for r in rows]
+        self.assertEqual(dates, sorted(dates, reverse=True))          # newest first
+        ids = [r["buildId"] for r in rows]
+        self.assertEqual(len(ids), len(set(ids)))
+        for r in rows:
+            self.assertIsInstance(r["public"], bool)
+            self.assertTrue(r["version"] is None or __import__("re").fullmatch(r"v\d+\.\d+\.\d+", r["version"]))
+        versioned = [r for r in rows if r["version"]]
+        for vid, info in DOC["videos"].items():
+            end = datetime.datetime.strptime(info["date"], "%Y-%m-%d") + datetime.timedelta(days=1)
+            def newest(public_only):
+                for r, d in zip(rows, dates):
+                    if r["version"] and d < end and (r["public"] or not public_only):
+                        return r["version"]
+            self.assertIn(info["gameBuild"], {r["version"] for r in versioned}, vid)
+            self.assertIn(info["publicBuild"], {r["version"] for r in versioned if r["public"]}, vid)
+            self.assertEqual(info["gameBuild"], newest(False), vid)
+            self.assertEqual(info["publicBuild"], newest(True), vid)
+
     def test_status_guards(self):
         self.fails(lambda ts, d: ts[0].update(status="old"), "unknown status")
         self.fails(lambda ts, d: ts[0].update(status="outdated"), "statusReason")
@@ -177,7 +207,7 @@ class TipsDataTest(unittest.TestCase):
         self.assertNotIn("SECRET", text)
         for key in ("statusReason", "reviewedBuild", "mechanics"):
             self.assertNotIn(f'"{key}":', text)
-        self.assertTrue(all("gameBuild" in v for v in page["videos"].values()))
+        self.assertTrue(all("gameBuild" in v and "publicBuild" not in v for v in page["videos"].values()))
 
     def test_site_data_is_built_from_the_page_doc(self):
         out = json.loads(build_site.tips_site_data())
