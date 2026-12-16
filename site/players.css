@@ -247,7 +247,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
     grid-template-areas: "brand brand right" "browse browse browse";
     align-items: center; column-gap: 0.9rem; row-gap: 0.6rem;
   }
-  .site-brand { grid-area: brand; }
+  .site-brand { grid-area: brand; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .site-links { grid-area: right; gap: 0.9rem; }
   .site-browse { grid-area: browse; margin: 0; gap: 1rem; }
   /* The profile's tabs get a row of their own, scrolling sideways if they don't fit. */
@@ -284,6 +284,21 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 }
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) {
   .site-nav { --gutter: 14px; margin-bottom: 1.25rem; }
+}
+/* Small phones: the right-hand links (More, Upload runs, GitHub) are as wide as the name, so they
+   tighten up and the name gives way (ellipsis) rather than running under More. */
+@media (max-width: 420px) {
+  .site-nav { column-gap: 0.4rem; }
+  .site-links { gap: 0.2rem; }
+  .site-more-btn, .site-links > .site-link { padding-left: 0.5rem; padding-right: 0.5rem; }
+  .site-github { margin-left: 0.2rem; }
+}
+/* Phones under 400px: no room for the name beside the three links, so the links take a row of their
+   own under it (kept at the right, where they sit on wider screens). */
+@media (max-width: 400px) {
+  .site-nav { grid-template-areas: "brand brand brand" "right right right" "browse browse browse"; row-gap: 0.4rem; }
+  .site-nav.has-tabs { grid-template-areas: "brand brand brand" "right right right" "browse browse browse" "tabs tabs tabs"; }
+  .site-links { justify-self: end; }
 }
 
 /* Whose page this is. Every number below depends on it, and a shared link
