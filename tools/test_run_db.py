@@ -277,9 +277,46 @@ class Build(unittest.TestCase):
             # The newest change by version, not by date, and never a Fixed line: v0.113.0 beats the later v0.111.1.
             self.assertEqual(con.execute("select build, verb from card_last_change where card = ?", [S]).fetchone(),
                              ("v0.113.0", "Reworked"))
-            self.assertEqual(con.execute("select count(*) from builds").fetchone()[0], 2)
+            self.assertEqual(con.execute("select count(*) from builds where title is not null").fetchone()[0], 2)
             self.assertEqual(con.execute("select build_key from runs order by build_key nulls last").fetchall(),
                              [(113001,), (None,)])
+            con.close()
+
+    def test_builds_gain_steam_dates(self):
+        import duckdb
+        dates = {"builds": [
+            {"buildId": 9, "date": "2026-12-11T00:54Z", "version": None, "public": False},
+            {"buildId": 5, "date": "2026-11-20T10:00Z", "version": "v0.113.0", "public": False},
+            {"buildId": 4, "date": "2026-11-10T08:30Z", "version": "v0.111.1", "public": True},
+            {"buildId": 3, "date": "2026-11-12T08:30Z", "version": "v0.111.1", "public": False},
+            {"buildId": 2, "date": "2026-10-01T00:00Z", "version": "v0.110.0", "public": True}]}
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [dict(run_one(), build="v0.200.0")]}, fh)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"},
+                                                        "CARD.A": {"title": "A", "type": "Attack", "rarity": "Common"}}))
+            (tmp / "news.json").write_text(json.dumps({"appnews": {"newsitems": NEWS}}))
+            root = tmp / "root"
+            write_game_root(root, {"v0.200.0": {"cardData": {"CARD.A": {"title": "A", "type": "Attack", "rarity": "Common", "pool": "IRONCLAD"}},
+                                         "relicData": {"RELIC.R": {"rarity": "Shop"}}, "potionData": {"POTION.P": {"rarity": "Rare"}}}})
+            (tmp / "shop.json").write_text(json.dumps({"cards": {"CARD.A": {"price": 50, "n": 3}}}))
+            (root / "tools" / "game_build_dates.json").write_text(json.dumps(dates))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": str(tmp / "news.json"), "db": str(db), "game_root": str(root),
+                                        "shop": str(tmp / "shop.json")}))
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select count(*) from steam_builds").fetchone()[0], 5)
+            self.assertEqual(con.execute("select count(*) from steam_builds where version is null").fetchone()[0], 1)
+            rows = {r[0]: r[1:] for r in con.execute(
+                "select build, steam_build_id, strftime(uploaded, '%Y-%m-%d %H:%M'), public_build, channel, title is null, released is null "
+                "from builds").fetchall()}
+            self.assertEqual(rows["v0.111.1"], (3 + 1, "2026-11-10 08:30", True, "main", False, False))  # earliest upload, any public row
+            self.assertEqual(rows["v0.113.0"], (5, "2026-11-20 10:00", False, "beta", False, False))
+            self.assertEqual(rows["v0.110.0"], (2, "2026-10-01 00:00", True, "main", True, True))  # no patch notes, still a row
+            self.assertEqual(len(rows), 3)
             con.close()
 
     def test_jobs_tables_and_deck_view(self):

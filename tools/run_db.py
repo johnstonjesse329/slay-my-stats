@@ -55,7 +55,7 @@ RuntimeError naming it and rolls everything back. `--full` accepts a loss on pur
 
 Patch notes are the game's public Steam announcements, kept in local_data/patch_notes/steam_news.json.
 `--fetch-notes` replaces that file before building; without it the build reads the copy on disk, and
-with no copy (or `--notes none`) `builds` and `changes` are empty.
+with no copy (or `--notes none`) `changes` is empty and `builds` holds only the Steam-dated versions.
 
 `run_id` = "<profile>-<ts>" is the key of every per-run table. A run that cannot be parsed is
 counted in `meta` under skipped:<reason> and left out; the build never stops on one bad run.
@@ -171,12 +171,21 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    runs.tel_run_key = tel_runs.run_key. Linked like the telemetry builder:
                    ids/<steam id> gives the profile for a 'steam_id' match, and a 'ts_unique'
                    match is the one non-multiplayer run at that ts with that character.
-  builds           one row per game version with patch notes: build, build_key, released (date of
-                   its first notes), channel ('beta' or 'main'), title, url. runs.build_key is the
+  builds           one row per game version with patch notes or a Steam build date: build, build_key,
+                   released (date of its first notes; NULL for a version with no notes), channel ('beta'
+                   or 'main'; for a version without notes, 'main' when a public Steam build exists),
+                   title, url (both NULL without notes), steam_build_id (BIGINT) and uploaded (TIMESTAMP,
+                   exact UTC of the version's first Steam upload; both from its earliest Steam build,
+                   NULL when tools/game_build_dates.json has no row for it) and public_build (BOOLEAN:
+                   true when some public Steam build exists for the version, NULL without a row). runs.build_key is the
                    same sortable number (v0.113.1 -> 113001), so `runs.build_key >= x` means
                    "played on that version or a later one". The main branch runs behind the beta
                    one, so compare versions, never dates: a v0.111.1 run played after v0.113.0
                    came out still has the v0.111 cards.
+  steam_builds     one row per Steam build in tools/game_build_dates.json (SteamDB, all rows, also
+                   those with no version): steam_build_id, uploaded (UTC TIMESTAMP), version (NULL when
+                   Steam gave none), public (BOOLEAN, false = beta branch only). `builds` is derived
+                   from it. Missing file under --game-root: empty. Rebuilt with the other reference tables.
   changes          one row per patch-note line that names something in bold: build, build_key,
                    released, channel, verb (Buffed, Nerfed, Reworked, Changed, Added, Fixed, ...),
                    kind (card, relic, potion, event, ...), name, card (the id, when the name is a
@@ -1062,7 +1071,8 @@ def load_shop(con, args, only=None):
         for kind, table, roll in (("relic", "relic_defs", 1.15), ("potion", "potion_defs", 1.05)):
             for item, r in con.execute(f"SELECT {kind}, rarity FROM {table} WHERE build = ?", [rb]).fetchall():
                 rows.append((b, kind, item, r, shop_base(kind, r, item), roll))
-    con.executemany("INSERT INTO _base VALUES (?, ?, ?, ?, ?, ?)", rows)
+    if rows:
+        con.executemany("INSERT INTO _base VALUES (?, ?, ?, ?, ?, ?)", rows)
     con.execute("""CREATE TEMP TABLE _shop AS
         SELECT t.run_id, t.floor, t.act, t.gold AS gold_after, r.ascension, t.entry_gold, coalesce(t.gold_gained, 0) AS gg
         FROM (SELECT *, lag(gold) OVER (PARTITION BY run_id ORDER BY idx) AS entry_gold FROM timeline WHERE run_id IN (SELECT run_id FROM _only)) t
@@ -1207,6 +1217,35 @@ def fetch_notes(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw)
+
+
+def steam_build_rows(path):
+    """steam_builds rows (steam_build_id, uploaded, version, public) from tools/game_build_dates.json; none if absent."""
+    path = Path(path)
+    if not path.exists():
+        return []
+    rows = json.load(open(path, encoding="utf-8")).get("builds") or []
+    return [(int(r["buildId"]), datetime.datetime.strptime(r["date"], "%Y-%m-%dT%H:%MZ"), r.get("version"), bool(r.get("public")))
+            for r in rows]
+
+
+def merge_builds(note_builds, steam_rows):
+    """builds rows: patch-note rows (unchanged) plus one per Steam-dated version, with the Steam columns added.
+    A version's Steam columns come from its earliest Steam build; public_build is true if any of its rows is public."""
+    first, public = {}, {}
+    for sid, up, ver, pub in sorted(steam_rows, key=lambda r: r[1]):
+        if ver:
+            first.setdefault(ver, (sid, up))
+            public[ver] = public.get(ver, False) or pub
+    out = []
+    for b, key, day, channel, title, url in note_builds:
+        sid, up = first.get(b, (None, None))
+        out.append((b, key, day, channel, title, url, sid, up, public.get(b)))
+    have = {r[0] for r in out}
+    for v, (sid, up) in first.items():
+        if v not in have:
+            out.append((v, build_key(v), None, "main" if public[v] else "beta", None, None, sid, up, public[v]))
+    return out
 
 
 def note_rows(news, card_ids):
@@ -1400,7 +1439,7 @@ FILES_DDL = """CREATE TABLE files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_
 DERIVED_COLUMNS = ("build_key", "rating")
 DERIVED_VIEWS = ("act3_boss_runs", "deck_jobs_at_fight", "card_last_change")
 DERIVED_TABLES = ("meta",)
-INPUT_TABLES = ("cards", "builds", "changes", "card_jobs", "relic_jobs", "card_defs", "relic_defs", "potion_defs")  # rebuilt when their input files change
+INPUT_TABLES = ("cards", "builds", "steam_builds", "changes", "card_jobs", "relic_jobs", "card_defs", "relic_defs", "potion_defs")  # rebuilt when their input files change
 # Not file-derived and not rebuilt from nothing: kept across incremental builds, topped up from the telemetry file.
 KEPT_TEL = tuple(f"tel_{t}" for t in TEL_TABLES if t != "card_play_rate")  # all rebuilt from logs or kept
 SHRINK_EXEMPT = ("meta", "tel_card_play_rate")  # rebuilt from other tables each build
@@ -2124,7 +2163,8 @@ def _build(args, holder):
         if jobs_arg and str(jobs_arg).lower() != "none" else []
     game_root = Path(getattr(args, "game_root", None) or GAME_ROOT)
     snap_files = [*gdr.gb.snapshots(game_root).values(), game_root / "tools" / "game_builds_policy.json"]
-    fp_ref = stat_fp(args.cards, notes, *job_files, *snap_files) + f"|fetch={bool(getattr(args, 'fetch_notes', False))}"
+    dates_file = game_root / "tools" / "game_build_dates.json"
+    fp_ref = stat_fp(args.cards, notes, dates_file, *job_files, *snap_files) + f"|fetch={bool(getattr(args, 'fetch_notes', False))}"
     rs = gdr.Resolver(game_root)
     refresh_data_build(con, rs)
     ref_same = (not full_build and not getattr(args, "fetch_notes", False) and state_get(con, "reference_inputs") == fp_ref
@@ -2141,10 +2181,15 @@ def _build(args, holder):
         con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
         con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
         con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
-                    "title VARCHAR, url VARCHAR)")
+                    "title VARCHAR, url VARCHAR, steam_build_id BIGINT, uploaded TIMESTAMP, public_build BOOLEAN)")
+        con.execute("CREATE TABLE steam_builds (steam_build_id BIGINT, uploaded TIMESTAMP, version VARCHAR, public BOOLEAN)")
         con.execute("CREATE TABLE changes (build VARCHAR, build_key INTEGER, released DATE, channel VARCHAR, "
                     "verb VARCHAR, kind VARCHAR, name VARCHAR, card VARCHAR, text VARCHAR)")
         notes_note = "patch notes skipped"
+        steam_rows = steam_build_rows(dates_file)
+        if steam_rows:
+            con.executemany("INSERT INTO steam_builds VALUES (?, ?, ?, ?)", steam_rows)
+        b_rows, c_rows = [], []
         if notes and getattr(args, "fetch_notes", False):
             fetch_notes(notes)
         if notes and notes.exists():
@@ -2153,13 +2198,14 @@ def _build(args, holder):
             ids = {n.lower(): c for c, n in con.execute("SELECT card, name FROM cards").fetchall()
                    if n and names[n.lower()] == 1}
             b_rows, c_rows = note_rows(news, ids)
-            if b_rows:
-                con.executemany("INSERT INTO builds VALUES (?, ?, ?, ?, ?, ?)", b_rows)
             if c_rows:
                 con.executemany("INSERT INTO changes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", c_rows)
             stamp = datetime.datetime.fromtimestamp(notes.stat().st_mtime, datetime.timezone.utc)
             notes_note = f"{notes} fetched {stamp:%Y-%m-%d}, newest {max((b[0] for b in b_rows), key=build_key, default=None)}"
-        elif notes:
+        merged = merge_builds(b_rows, steam_rows)
+        if merged:
+            con.executemany("INSERT INTO builds VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", merged)
+        if notes and not notes.exists():
             notes_note = f"patch notes skipped: {notes} not found (run with --fetch-notes)"
             print("WARNING:", notes_note, file=sys.stderr)
         con.execute("""CREATE VIEW card_last_change AS
