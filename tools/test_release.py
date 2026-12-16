@@ -545,6 +545,56 @@ class Ship(Env):
         release.cmd_status(self.work, say=self.sayfn)
         self.assertIn("whats_at.py", self.out())
 
+    def status_live(self, stage, served=None, exc=None, mod=False):
+        wt, c = self.built()
+        if stage == "gamma":
+            release.mark_shipped(self.work, "gamma", c["tip"], say=self.sayfn)
+        elif stage == "prod":
+            release.mark_shipped(self.work, "prod", c["tip"], say=self.sayfn)
+        stamp = mock.Mock(side_effect=exc) if exc else mock.Mock(return_value={"commit": served or c["tip"]})
+        fake = mock.Mock(read_stamp=stamp)
+        extra = [mock.patch.object(release, "settings", return_value=release.MOD)] if mod else []
+        with mock.patch.dict(sys.modules, {"whats_at": fake}):
+            for m in extra:
+                m.start()
+            try:
+                release.cmd_status(self.work, say=self.sayfn)
+            finally:
+                for m in extra:
+                    m.stop()
+        return c, stamp
+
+    def test_status_live_yes_for_a_deployed_candidate(self):
+        c, stamp = self.status_live("prod")
+        self.assertIn(f"live: yes (serves {c['tip'][:7]})", self.out())
+        stamp.assert_called_once_with("prod")
+
+    def test_status_live_checks_gamma_after_a_gamma_deploy(self):
+        c, stamp = self.status_live("gamma")
+        self.assertIn(f"live: yes (serves {c['tip'][:7]})", self.out())
+        stamp.assert_called_once_with("gamma")
+
+    def test_status_live_no_when_another_sha_is_served(self):
+        self.status_live("prod", served="e" * 40)
+        self.assertIn("live: NO, serves eeeeeee", self.out())
+
+    def test_status_live_unknown_on_a_network_error_and_never_fails(self):
+        wt, c = self.built()
+        release.mark_shipped(self.work, "prod", c["tip"], say=self.sayfn)
+        with mock.patch.dict(sys.modules, {"whats_at": mock.Mock(read_stamp=mock.Mock(side_effect=OSError("boom")))}):
+            self.assertEqual(release.cmd_status(self.work, say=self.sayfn), 0)
+        self.assertIn("live: unknown (boom)", self.out())
+
+    def test_status_live_skipped_before_any_deploy(self):
+        c, stamp = self.status_live(None)
+        stamp.assert_not_called()
+        self.assertNotIn("live:", self.out())
+
+    def test_status_live_for_the_mod_is_not_available(self):
+        c, stamp = self.status_live("prod", mod=True)
+        self.assertIn("live check: not available for mod test builds (use install_local --verify-loaded)", self.out())
+        stamp.assert_not_called()
+
     def test_mark_shipped_ignores_a_non_candidate_sha(self):
         wt, c = self.built()
         self.assertEqual(release.mark_shipped(self.work, "prod", "f" * 40, say=self.sayfn), 1)

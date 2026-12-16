@@ -370,8 +370,42 @@ def cmd_status(repo, say=print) -> int:
             say(f"  member {b} {s[:7]}")
         for b, why in c.get("bounced", {}).items():
             say(f"  bounced {b}: {why}")
-    say("(deployed = ship succeeded; confirm live with tools/whats_at.py live)")
+    stage = None
+    if c and c["state"] == "deployed":
+        stage = "prod"
+    elif c and c["state"] == "active" and c.get("gamma_deployed_at"):
+        stage = "gamma"
+    if stage:
+        say(live_line(repo, stage, c["tip"]))
+    else:
+        say("(deployed = ship succeeded; confirm live with tools/whats_at.py live)")
     return 0
+
+
+def served_sha(repo, stage: str) -> str:
+    """The commit the stage serves right now, read in-process from tools/whats_at.py (the site's `live --stage`).
+    Raises Refused when it cannot be read or does not apply (the mod's Workshop check matches release tags)."""
+    if settings(repo) is not SITE:
+        raise Refused("not available for mod test builds (use install_local --verify-loaded)")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import whats_at
+        return whats_at.read_stamp(stage)["commit"]
+    except Exception as e:  # network, cookie, unreadable stamp: status never fails because of it
+        raise Refused(str(e) or type(e).__name__)
+    finally:
+        sys.path.pop(0)
+
+
+def live_line(repo, stage: str, tip: str) -> str:
+    try:
+        served = served_sha(repo, stage)
+    except Refused as e:
+        if "not available" in str(e):
+            return f"live check: {e}"
+        return f"live: unknown ({e})"
+    ok = served == tip or git(repo, "merge-base", "--is-ancestor", tip, served, check=False).returncode == 0
+    return f"live: yes (serves {served[:7]})" if ok else f"live: NO, serves {served[:7]}"
 
 
 # ---- train ----
