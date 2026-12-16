@@ -869,7 +869,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .multiples-month .multiple-plot { height: calc(var(--strip, 8px) + 210px); }
 .multiples-asc .multiple-plot { height: 250px; }
 .multiple-plot canvas { touch-action: pan-y; }
-/* Wins and drafting help: three plots stacked in a cell (win %, first-win ticks, draft screens asked). */
+/* Wins and drafting help: three plots stacked in a cell (win %, first-win labels, draft screens asked). */
 .multiple-stack { height: auto; display: flex; flex-direction: column; }
 .multiple-panel { position: relative; min-width: 0; }
 .panel-label { display: block; margin: 0.35rem 0 0.1rem; font-size: var(--fs-xs); color: var(--text-faint); }

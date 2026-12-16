@@ -386,7 +386,8 @@ function updateAscWinChart(filteredRuns) {
 // Wins and drafting help (per character): three plots on one run-number axis, each character's own
 // runs counted from its first (all of its history, before any filter, so a run keeps its number):
 //  - win % over the last HELP_WINDOW runs the filters let through, from the window's first full run on;
-//  - between them, a tick at the run of the first win at each ascension (the ascensions the filter shows);
+//  - between them, each ascension's label at the run of its first win (the ascensions the filter shows), stacked
+//    in one column where labels would overlap;
 //  - the share of draft screens (card rewards, shops, card grids) the player asked the mod's "?" for over
 //    the same window. Only runs the mod logged every draft screen for count (run.helpEvery): on an older
 //    mod's run the stored "asked" is a default, not a click. A window with any other run has no point.
@@ -416,45 +417,80 @@ const helpHistory = (() => {
 const helpPlural = (n, one, many) => `${fmtInt(n)} ${n === 1 ? one : many}`;
 const helpWinsText = (wins, runs) => `${helpPlural(wins, "win", "wins")} in ${helpPlural(runs, "run", "runs")}`;
 
-// The first-win ticks: a short line at each run, its ascension under it ("A5"; Dread as the gem). A label
-// that would run into the one before it stays hidden until its tick is hovered or tapped.
+// The first-win labels: each ascension's label ("A5"; Dread as the gem) sits at the run of its first win, on
+// the same x scale as the plots above and below, in the character's colour. Labels that would run into each
+// other form one column (lowest ascension on top) centred on the median of their runs, so none is hidden. Hovering or tapping one names its run.
+const FIRST_ROW_H = 18, FIRST_TOP = 22, FIRST_BOTTOM = 2, FIRST_GEM = 16;
+function firstWinLayout(chart) {
+  const ctx = chart.ctx, x = chart.scales.x;
+  ctx.save();
+  ctx.font = `14px ${Chart.defaults.font.family}`;
+  // Each first win starts as its own column; columns that would overlap merge into one, centred at the
+  // median of its runs' positions, until none overlap. A column lists its ascensions lowest first.
+  let cols = chart.data.datasets[0].data.map(d => {
+    const w = d.asc === DREAD_ASC ? FIRST_GEM * (DREAD_GEM.naturalWidth || FIRST_GEM) / (DREAD_GEM.naturalHeight || FIRST_GEM) : ctx.measureText(ascLabel(d.asc)).width;
+    return { w, xs: [x.getPixelForValue(d.x)], items: [d] };
+  });
+  ctx.restore();
+  const centre = c => { const v = [...c.xs].sort((p, q) => p - q), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+  for (let merged = true; merged;) {
+    merged = false;
+    cols.forEach(c => { c.cx = centre(c); });
+    cols.sort((p, q) => p.cx - q.cx);
+    for (let i = 0; i + 1 < cols.length; i++) {
+      const p = cols[i], q = cols[i + 1];
+      if (q.cx - q.w / 2 > p.cx + p.w / 2 + 4) continue;
+      cols.splice(i, 2, { w: Math.max(p.w, q.w), xs: [...p.xs, ...q.xs], items: [...p.items, ...q.items] });
+      merged = true;
+      break;
+    }
+  }
+  const boxes = [];
+  cols.forEach(c => c.items.sort((p, q) => p.asc - q.asc).forEach((d, row) => boxes.push({ d, cx: c.cx, w: c.w, row })));
+  return { rows: Math.max(0, ...cols.map(c => c.items.length)), boxes };
+}
 const firstWinStrip = {
   id: "firstWinStrip",
+  afterEvent(chart, args) {
+    const e = args.event, was = chart._firstHot;
+    if (e.type === "mouseout") chart._firstHot = null;
+    else if (e.type === "mousemove" || e.type === "click" || e.type === "mousedown") {
+      const top = chart.chartArea.top;
+      chart._firstHot = (chart._firstBoxes || []).find(b => Math.abs(e.x - b.cx) <= b.w / 2 + 3 && e.y >= top + b.row * FIRST_ROW_H && e.y < top + (b.row + 1) * FIRST_ROW_H) || null;
+    } else return;
+    if (chart._firstHot !== was) args.changed = true;
+  },
   afterDatasetsDraw(chart) {
-    const { ctx, chartArea: area } = chart, set = chart.data.datasets[0], points = chart.getDatasetMeta(0).data;
-    const active = chart.getActiveElements()[0]?.index;
-    const bg = getComputedStyle(chart.canvas.closest(".chart-box") || document.body).backgroundColor;
+    const { ctx, chartArea: area } = chart, set = chart.data.datasets[0];
+    const { boxes } = firstWinLayout(chart), hot = chart._firstHot;
+    chart._firstBoxes = boxes;
     ctx.save();
     ctx.font = `14px ${Chart.defaults.font.family}`;
     ctx.textBaseline = "top";
     ctx.textAlign = "left";
     ctx.fillStyle = CHART_UI.faint;
     ctx.fillText("First recorded wins", 0, 0);
-    const mid = (area.top + area.bottom) / 2, gem = 16;
-    const widthOf = d => d.asc === DREAD_ASC ? gem * (DREAD_GEM.naturalWidth || gem) / (DREAD_GEM.naturalHeight || gem) : ctx.measureText(ascLabel(d.asc)).width;
-    let edge = -Infinity;
-    points.forEach((pt, i) => {
-      const d = set.data[i], hot = i === active;
-      ctx.strokeStyle = hot ? CHART_UI.ring : set.borderColor;
-      ctx.lineWidth = hot ? 4 : 3;
-      ctx.beginPath();
-      ctx.moveTo(pt.x, mid - 9);
-      ctx.lineTo(pt.x, mid + 9);
-      ctx.stroke();
-      const w = widthOf(d), cx = Math.min(Math.max(pt.x, w / 2), chart.width - w / 2);
-      const clear = cx - w / 2 > edge + 4;
-      if (clear) edge = cx + w / 2;
-      if (!clear && !hot) return;
-      if (!clear) { ctx.fillStyle = bg; ctx.fillRect(cx - w / 2 - 3, area.bottom + 1, w + 6, 20); }
-      if (d.asc === DREAD_ASC) {
-        if (DREAD_GEM.naturalWidth) drawDreadGem(ctx, cx, area.bottom + 3, gem);
+    ctx.textAlign = "center";
+    boxes.forEach(b => {
+      const on = hot && hot.d === b.d, y = area.top + b.row * FIRST_ROW_H + 1;
+      if (b.d.asc === DREAD_ASC) {
+        if (DREAD_GEM.naturalWidth) drawDreadGem(ctx, b.cx, y, FIRST_GEM);
       } else {
-        ctx.fillStyle = hot ? CHART_UI.ring : CHART_UI.text;
-        ctx.textAlign = "center";
-        ctx.fillText(ascLabel(d.asc), cx, area.bottom + 3);
-        ctx.textAlign = "left";
+        ctx.fillStyle = on ? CHART_UI.ring : set.borderColor;
+        ctx.fillText(ascLabel(b.d.asc), b.cx, y);
       }
     });
+    if (hot) {
+      const text = `First won on run ${hot.d.x}`, w = ctx.measureText(text).width + 14;
+      const left = Math.min(Math.max(hot.cx - w / 2, 0), chart.width - w), y = area.top + (hot.row + 1) * FIRST_ROW_H + 2;
+      ctx.fillStyle = "rgba(20, 16, 40, 0.95)";
+      ctx.strokeStyle = CHART_UI.grid;
+      ctx.fillRect(left, y, w, 24);
+      ctx.strokeRect(left + 0.5, y + 0.5, w - 1, 23);
+      ctx.fillStyle = CHART_UI.text;
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, left + w / 2, y + 12.5);
+    }
     ctx.restore();
   },
 };
@@ -498,12 +534,9 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
     data: { datasets: [{ data: [], borderColor: color, backgroundColor: color, pointRadius: 0, hitRadius: 12, hoverRadius: 0 }] },
     options: {
       responsive: true, maintainAspectRatio: false,
-      layout: { padding: { top: 20, bottom: 24, right: 20 } },
-      interaction: { mode: "nearest", axis: "x", intersect: true },
-      plugins: {
-        legend: { display: false },
-        tooltip: { callbacks: { title: items => ascLabel(items[0].raw.asc), label: ctx => ` Run ${ctx.raw.x}` } },
-      },
+      layout: { padding: { top: FIRST_TOP, bottom: FIRST_BOTTOM, right: 20 } },
+      events: ["mousemove", "mouseout", "click", "touchstart", "touchmove"],
+      plugins: { legend: { display: false }, tooltip: { enabled: false } },
       scales: {
         x: { ...helpXAxis(false), display: false },
         y: { min: 0, max: 1, grid: { display: false }, ticks: { display: false }, afterFit: axis => { axis.width = HELP_AXIS_W; } },
@@ -512,6 +545,26 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
   });
   return { win: makeHelpLine(canvases.win, color, true, false), first, asked: makeHelpLine(canvases.asked, color, false, true), count, cell };
 });
+
+// The strip is as tall as the tallest column among the characters on its screen row (one row of the grid
+// on desktop, each character alone on a phone). Run again once the canvases have their final width.
+function sizeFirstStrips() {
+  const lines = new Map(), tops = helpCharts.map(c => Math.round(c.cell.getBoundingClientRect().top));
+  helpCharts.forEach((c, i) => lines.set(tops[i], Math.max(lines.get(tops[i]) || 1, firstWinLayout(c.first).rows)));
+  helpCharts.forEach((c, i) => {
+    const rows = lines.get(tops[i]);
+    c.first.canvas.closest(".panel-canvas").style.height = `${FIRST_TOP + FIRST_BOTTOM + rows * FIRST_ROW_H}px`;
+    c.first.resize();
+  });
+}
+// The canvases settle on their width after the first update and again when the page is resized.
+let firstStripWidth = 0;
+new ResizeObserver(() => {
+  const w = document.getElementById("helpWinGrid").clientWidth;
+  if (w === firstStripWidth) return;
+  firstStripWidth = w;
+  requestAnimationFrame(() => requestAnimationFrame(sizeFirstStrips));
+}).observe(document.getElementById("helpWinGrid"));
 
 function updateHelpWinCharts(filteredRuns) {
   const passing = new Set(filteredRuns), shown = [];
@@ -542,9 +595,9 @@ function updateHelpWinCharts(filteredRuns) {
     count.hidden = !short;
     cell.querySelector(".multiple-panel-win .panel-canvas").hidden = short;
     if (short) count.textContent = helpWinsText(match.filter(run => run.won).length, match.length);
-    const ticks = history.firstWins.filter(f => sharedActiveAscs.has(f.asc)).map(f => ({ x: f.at, y: 0.5, asc: f.asc }));
+    const firsts = history.firstWins.filter(f => sharedActiveAscs.has(f.asc)).map(f => ({ x: f.at, y: 0.5, asc: f.asc }));
     const max = Math.max(history.runs.length, 2);
-    [[win, winPts], [first, ticks], [asked, askedPts]].forEach(([chart, data]) => {
+    [[win, winPts], [first, firsts], [asked, askedPts]].forEach(([chart, data]) => {
       chart.data.datasets[0].data = data;
       chart.options.scales.x.max = max;
     });
@@ -561,6 +614,8 @@ function updateHelpWinCharts(filteredRuns) {
     c.first.update();
     if (shown[i]) c.asked.update();
   });
+  sizeFirstStrips();
+  requestAnimationFrame(sizeFirstStrips);
 }
 
 // -------------------------------------------------------------------------
