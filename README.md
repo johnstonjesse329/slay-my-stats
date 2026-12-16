@@ -252,7 +252,7 @@ the site-wide running totals (see [Site-wide stats](#site-wide-stats)).
 
 **Server-side code** is just the upload Lambdas (one checks the Steam sign-in and hands out an upload URL, one
 adds each upload to its profile), the budget kill switch, and a morning email of the day's uploads. Viewing a page runs no Lambda,
-apart from the What's new page asking the ingest Lambda for its reaction counts; the only other code involved is a small
+apart from the What's new page asking the ingest Lambda for its reaction counts and who reacted; the only other code involved is a small
 CloudFront Function that sends every `/u/<name>` address to `index.html`.
 
 ## The website
@@ -882,7 +882,7 @@ both stages' new notes, and on Mondays the weekly counts. Signed-in players can 
 **Feedback** page (`/feedback`, in the site bar between About and What's new), switch between Everyone and Mine,
 and reply to a note (the admin can hide a reply, and any player can report one). The admin's notes and replies
 carry a **Maintainer** tag, and a note waiting on its author's answer is tagged **Needs info**. A count on the site bar's
-Feedback link and a red badge on the button show followed notes with new replies or a status change. See
+Feedback link and a red badge on the button show followed notes with new replies or a status change; clicking either opens them under New for you. See
 [docs/gamma-feedback.md](docs/gamma-feedback.md).
 
 ### Publishing gamma to production
