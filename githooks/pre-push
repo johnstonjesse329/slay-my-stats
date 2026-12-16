@@ -4,9 +4,18 @@
 # (see tools/check_secrets.py). It writes nothing live. Only tools/ship.py sets SHIP_ORCHESTRATED, and a push
 # to main or gamma without it is refused: `use: python tools/ship.py gamma|prod`. ship.py pushes, confirms git
 # took the ref, then deploys that exact commit, so a stage never serves a commit the remote rejected.
-# Enable once per clone:  git config core.hooksPath githooks
+# Set up once per clone (and again after main changes):  python tools/install_shared_hooks.py
 # Push without validating or deploying, once:  SKIP_DEPLOY=1 git push   (or git push --no-verify)
 # SKIP_DEPLOY still runs the secrets check: the point is not to publish a leak.
+# The shared-hooks wrappers export SHARED_HOOKS=1; without it git ran this file directly (core.hooksPath
+# points at githooks), so the pushed-history guard and the pull-main hook are bypassed.
+if [ -z "$SHARED_HOOKS" ]; then
+    {
+        echo "SHARED HOOKS NOT ACTIVE: core.hooksPath is $(git config core.hooksPath 2>/dev/null || echo "(unset)"); the pushed-history guard and the pull-main hook are not running here."
+        echo "Fix: python tools/install_shared_hooks.py"
+    } >&2
+    exit 1
+fi
 root=$(git rev-parse --show-toplevel)
 # A worktree has no venv of its own; fall back to the main checkout's.
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")

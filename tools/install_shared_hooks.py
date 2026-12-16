@@ -27,6 +27,10 @@ Wrappers:
                  delegate post-checkout runs afterwards unless it carries the same pull logic.
   anything else  runs the delegate's hook with the same arguments and stdin; absent means success.
 
+Every wrapper exports SHARED_HOOKS=1 before it calls a branch hook. A branch hook run without it (git ran
+githooks/ directly because core.hooksPath points there) prints "SHARED HOOKS NOT ACTIVE" with the fix; a
+branch pre-push also refuses.
+
 --uninstall restores the core.hooksPath value recorded at install (or unsets it) and leaves shared-hooks/ on disk.
 Re-run after main changes the guard.
 """
@@ -110,6 +114,8 @@ run_delegate() {{
     [ -n "$delegate" ] && [ -f "$h" ] || return 0
     if [ -x "$h" ]; then "$h" "$@"; else sh "$h" "$@"; fi
 }}
+# Tells the branch hooks they were started by the shared hooks (they warn, or refuse a push, without it).
+export SHARED_HOOKS=1
 """
 
 GENERIC = PRELUDE + """run_delegate "{name}" "$@"

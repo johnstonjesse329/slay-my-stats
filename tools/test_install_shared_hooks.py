@@ -136,6 +136,25 @@ class Shared(unittest.TestCase):
         self.assertFalse(self.origin_has("work"))
 
     # (e)
+    def test_e2_wrapper_exports_shared_hooks_var(self):
+        (self.delegate / "pre-commit").write_bytes(b'#!/bin/sh\necho "SHARED_HOOKS=$SHARED_HOOKS" >&2\n')
+        self.commit(self.wt, "q.txt", "q\n", "q")
+        r = self.g(self.wt, "commit", "-q", "--allow-empty", "-m", "again")
+        self.assertIn("SHARED_HOOKS=1", r.stderr)
+
+    def test_e3_raw_pre_push_refuses_and_names_the_fix(self):
+        # git ran githooks/pre-push directly (core.hooksPath = githooks): the shared hooks are bypassed.
+        env = {k: v for k, v in ENV.items() if k != "SHARED_HOOKS"}
+        repo = self.root / "raw"
+        repo.mkdir()
+        run(repo, "git", "init", "-q")
+        run(repo, "git", "config", "core.hooksPath", "githooks")
+        got = subprocess.run(["sh", str(REPO / "githooks" / "pre-push"), "origin", "x"], cwd=repo, env=env,
+                             capture_output=True, text=True, input="")
+        self.assertEqual(got.returncode, 1, got.stderr)
+        self.assertIn("SHARED HOOKS NOT ACTIVE: core.hooksPath is githooks", got.stderr)
+        self.assertIn("Fix: python tools/install_shared_hooks.py", got.stderr)
+
     def test_e_delegate_pre_commit_still_runs(self):
         (self.wt / "n.txt").write_text("n\n")
         self.g(self.wt, "add", "n.txt")
