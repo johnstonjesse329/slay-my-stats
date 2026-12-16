@@ -141,6 +141,20 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
 .react-count { font-variant-numeric: tabular-nums; }
 .react-count:empty { display: none; }
 .react-status { color: var(--text-faint); font-size: var(--fs-xs); }
+.react-who-btn {
+  min-height: 32px; padding: 0.1rem 0.5rem; border: 0; background: transparent; color: var(--text-dim);
+  font: inherit; font-size: var(--fs-sm); text-decoration: underline; cursor: pointer;
+}
+.react-who-btn:hover { color: #fff; }
+.react-who-btn[hidden] { display: none; }
+.react-note { color: var(--text-faint); font-size: var(--fs-xs); }
+.react-who { flex-basis: 100%; min-width: 0; margin-top: 0.25rem; }
+.react-who[hidden] { display: none; }
+.react-who-row { display: flex; align-items: baseline; gap: 0.5rem; margin: 0.35rem 0; font-size: var(--fs-sm); color: var(--text-dim); }
+.react-who-row img { width: 22px; height: 22px; object-fit: contain; align-self: center; flex: none; }
+.react-who-count { font-weight: 600; font-variant-numeric: tabular-nums; flex: none; }
+.react-who-names { min-width: 0; overflow-wrap: anywhere; }
+.react-who-msg { margin: 0.35rem 0; color: var(--text-faint); font-size: var(--fs-sm); }
 /* The site bar's dot by What's new: a post this browser hasn't opened the page since. */
 .new-dot { display: inline-block; width: 7px; height: 7px; margin-left: 0.3rem; border-radius: 50%;
   background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); vertical-align: 0.35em; }
