@@ -286,7 +286,7 @@ class CatalogTests(ScopedBase):
 
     def test_all_forces_every_profile(self):
         with patch.object(handler, "DirStore", lambda root: self.store), \
-                patch.object(sys, "argv", ["rebuild_profiles.py", "--all", "--strict"]), \
+                patch.object(sys, "argv", ["rebuild_profiles.py", "--all", "--strict", "--workers", "1"]), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             rebuild_profiles.main()
         self.assertNotIn("rebuild: ", out.getvalue())
