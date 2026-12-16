@@ -3,6 +3,13 @@
 // separate badge says how many notes and replies you have not read. The same inbox also
 // fills the Feedback page (placeFeedbackBoard), with every note site-wide, an Everyone / Mine
 // toggle, replies on each note and an unread count in the site bar.
+// While the unread count is above zero, the launcher and the board page open on "New for you" (an option
+// of the status filter, status 'new'): this player's unread followed notes of every status, newest
+// activity first, fetched by id (?unread=1&notes=1) because an unread note can be old and resolved, so no
+// page of a normal list holds it. That view ignores the kind, source, author and search filters and the
+// scope for the visit (they keep their values for when it is left). A note seen there stays in the list
+// until the view is left or reloaded, so reaching zero never switches the view mid-read. With nothing
+// unread both entry points open as before.
 // Signed out (prod; gamma's gate always has a session), it leads to the Steam sign-in.
 (() => {
   const host = document.createElement('div');
@@ -14,7 +21,7 @@
   const TEXT = {
     everyone: 'Everyone', mine: 'Mine',
     oneReply: '1 reply', manyReplies: n => `${n} replies`, reply: 'Reply',
-    placeholder: 'Write a reply', send: 'Send', isNew: 'New',
+    placeholder: 'Write a reply', send: 'Send', isNew: 'New', newForYou: 'New for you',
     hidden: 'Hidden by the admin', hide: 'Hide', unhide: 'Unhide',
     signedOut: 'Sign in through Steam to read and reply.',
     openBoard: 'Open the feedback board',
@@ -34,7 +41,7 @@
     const env = `<select id="filter-env" aria-label="Environment" hidden></select>`;
     const who = `<input id="filter-author" type="search" list="author-names" placeholder="Anyone" aria-label="Author" autocomplete="off"><datalist id="author-names"></datalist>`;
     const controls = `<div id="scope" role="group" aria-label="Inbox scope">${scopes}</div>
-      <div id="filters"><select id="filter-status" aria-label="Status"><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select>${source}${env}${board ? who : ''}</div>
+      <div id="filters"><select id="filter-status" aria-label="Status"><option value="new">${TEXT.newForYou}</option><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select>${source}${env}${board ? who : ''}</div>
       <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>${board ? '<button id="filters-toggle" type="button" aria-expanded="false" aria-controls="filters">Filters</button>' : ''}`;
     return `<div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
       ${board ? `<div id="controls">${controls}</div>` : controls}
@@ -528,6 +535,7 @@
     try { sessionStorage.removeItem(UNREAD_KEY); } catch {}
     showUnread();
   }
+  let unreadReady = Promise.resolve();  // settles when the count is known (the board waits for it to pick its first view)
   async function refreshUnread() {
     let cached = null;
     try { cached = JSON.parse(sessionStorage.getItem(UNREAD_KEY)); } catch {}
@@ -988,7 +996,7 @@
     return details;
   }
   const searchable=note=>[note.comment,note.close_note,note.target?.text,note.mod_version,note.target?.fight?.encounter,note.target?.fight?.lastCard,note.path,author(note),author(note,'resolved_by')].filter(Boolean).join(' ').toLowerCase();
-  const shown=()=>notes.filter(note=>(scope!=='mine'||matchesFilter(note))&&(!filterAuthor||author(note).toLowerCase().includes(filterAuthor))&&(!query||searchable(note).includes(query)));
+  const shown=()=>status==='new'?notes:notes.filter(note=>(scope!=='mine'||matchesFilter(note))&&(!filterAuthor||author(note).toLowerCase().includes(filterAuthor))&&(!query||searchable(note).includes(query)));
   function renderInbox() {
     if(loading) return;
     const active=root.activeElement;
@@ -1067,6 +1075,12 @@
       $('notes').replaceChildren();$('load-more').hidden=true;syncToggleAll();
     }
     try {
+      if(status==='new'){  // by id, all statuses, no paging
+        const data=await api(null,{unread:'1',notes:'1'});
+        if(mine!==loadId) return;
+        notes=data.notes||[];nextCursor=null;loading=false;renderInbox();
+        return;
+      }
       const params={scope,status};
       if(filterKind) params.category=filterKind;
       if(filterSource) params.source=filterSource;
@@ -1144,7 +1158,14 @@
   if($('scope-page')) $('scope-page').onclick=()=>{if(scope!=='page'){scope='page';load(true);}};
   if($('scope-mine')) $('scope-mine').onclick=()=>{if(scope!=='mine'){scope='mine';load(true);}};
   $('scope-site').onclick=()=>{if(scope!=='site'){scope='site';load(true);}};
-  $('filter-status').onchange=e=>{status=e.target.value;load(true);};
+  // The New for you view lists by recent activity whatever the sort was; leaving it puts the sort back.
+  let sortBeforeNew=null;
+  function setStatus(value){
+    if(value==='new'&&status!=='new'){sortBeforeNew=sort;sort='activity';}
+    else if(value!=='new'&&status==='new'&&sortBeforeNew){sort=sortBeforeNew;sortBeforeNew=null;}
+    status=value;
+  }
+  $('filter-status').onchange=e=>{setStatus(e.target.value);load(true);};
   $('filter-kind').onchange=e=>{filterKind=e.target.value;load(true);};
   $('filter-source').onchange=e=>{filterSource=e.target.value;load(true);};
   $('filter-env').onchange=e=>{envFilter=e.target.value===writeEnv?'':e.target.value;load(true);};
@@ -1155,6 +1176,8 @@
   inboxes.push({syncEnvSelect});
   if(envs.length) syncEnvSelect();
   return {load, say, syncEnvSelect, scope:()=>scope,
+    showNew(){setStatus('new');},
+    leaveNew(){if(status==='new')setStatus('open');},
     focusOn(id,toScope){status='all';scope=toScope;focusId=id;},
     setEnv(value){envFilter=value;syncEnvSelect();},
     showBothEnvs(){if(!envFilter){envFilter='both';syncEnvSelect();load(true);}}};
@@ -1216,7 +1239,7 @@
     e.preventDefault();
     dockTo(dockRatio(dockPx() + (e.key === 'ArrowUp' ? -24 : 24)), true);
   });
-  launcher.onclick=()=>{if(dockMoved)return;signedOut?signIn():openPanel();};
+  launcher.onclick=()=>{if(dockMoved)return;if(signedOut){signIn();return;}if(unreadCount>0){inbox.showNew();view='inbox';}else inbox.leaveNew();openPanel();};
   // On a phone the launcher steps aside while the page scrolls (CSS only applies it there) and returns when the scrolling stops.
   let scrollIdle = 0;
   addEventListener('scroll', () => {
@@ -1277,7 +1300,7 @@
     // before it is written again. A failure leaves the plain launcher.
     refreshPageNotes().catch(()=>{});
   }
-  refreshUnread();
+  unreadReady = refreshUnread();
   // The Feedback page (site/pages/feedback.html; boot.js calls this once the page is in): the same inbox,
   // site-wide, in a shadow root of its own. /feedback?feedback=<id> opens on that note.
   window.placeFeedbackBoard = container => {
@@ -1325,7 +1348,7 @@
     <div id="board-body">${inboxHtml(true)}</div></div>`;
     board.getElementById('board-sign-in').onclick = signIn;
     const box = makeInbox(board, true), wanted = new URLSearchParams(location.search).get('feedback');
-    if (!wanted) { box.load(true); return; }
+    if (!wanted) { unreadReady.then(() => { if (unreadCount > 0) box.showNew(); box.load(true); }); return; }
     box.focusOn(wanted, 'site');
     api(null, {id: wanted}).then(data => {
       const note = data.notes?.[0];
