@@ -1,8 +1,7 @@
 """Check the Overview's "Wins and drafting help" plots (the Dread gem and the large view) and that a card
 holding two charts side by side (Time played, Cards & relics) has one expand button per chart.
 
-The highest-ascension plot's labels are A0 and A10; a character with no Dread win tops out at A10 and draws no
-gem. One with a Dread win has the scale 0..16 and the gem drawn once, as the label of the Dread level (at the axis
+The highest-ascension plot's scale is 0..16 for every character, with the labels A0, A10 and the gem drawn once, as the label of the Dread level (at the axis
 tick, the tick's text empty, never on the line); its first Dread win is a plain point at that level. Each
 character's cell has an expand button that opens its three plots large, and the same rule holds there.
 
@@ -58,19 +57,13 @@ def judge(name, st, errors):
         errors.append(where + f"line is stepped {st['stepped']!r}: a rise would be drawn before the win's run")
     if st["riseWrong"]:
         errors.append(where + f"rise to {st['riseWrong']} is not at the run of its first win")
-    if st["ticks"] != (["A0", "A10", ""] if st["dread"] else ["A0", "A10"]):
-        errors.append(where + f"y labels {st['ticks']}: the Dread level's label is the gem (empty text), only for a Dread-win character")
-    if not st["dread"]:
-        if st["gems"]:
-            errors.append(where + "gem drawn for a character with no Dread win")
-        if st["yMax"] >= 11:
-            errors.append(where + f"scale tops at {st['yMax']}, not A10")
-        return "no-dread"
+    if st["ticks"] != ["A0", "A10", ""]:
+        errors.append(where + f"y labels {st['ticks']}: A0, A10 and the Dread level, whose label is the gem (empty text), for every character")
     if st["yMax"] != 16 or st["yMin"] != 0:
         errors.append(where + f"Dread scale {st['yMin']}..{st['yMax']}, not 0..16")
     if len(st["gems"]) != 1:
         errors.append(where + f"{len(st['gems'])} gems, not 1")
-        return "dread" if st["hasPoint"] else "dread-carried"
+        return "dread" if st["dread"] else "no-dread"
     g = st["gems"][0]
     if g["cx"] >= st["areaLeft"]:
         errors.append(where + "the gem is drawn on the line, not at the axis tick")
@@ -82,7 +75,7 @@ def judge(name, st, errors):
         errors.append(where + "the gem's top is cut off by the canvas")
     if st["hasPoint"] and st["ptY"] is not None and abs(st["ptY"] - st["dreadY"]) > 0.5:
         errors.append(where + "the first Dread win is not at the Dread level")
-    return "dread" if st["hasPoint"] else "dread-carried"
+    return "dread" if st["dread"] else "no-dread"
 
 
 LANE_CARDS = {"time-lanes": ["Hours", "Median run length"], "run-end-lanes": ["Cards", "Relics"]}

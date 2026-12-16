@@ -448,9 +448,10 @@ const helpHistory = (() => {
 const helpPlural = (n, one, many) => `${fmtInt(n)} ${n === 1 ? one : many}`;
 const helpWinsText = (wins, runs) => `${helpPlural(wins, "win", "wins")} in ${helpPlural(runs, "run", "runs")}`;
 
-// Highest ascension won: a step line on the same run-number scale as the plots above and below. A character with no
-// Dread win tops out at A10 (labels A0, A10). One with a Dread win has the line step up to HELP_DREAD_LEVEL, well
-// above A10 so it never reads as A10, on a scale of 0 to HELP_DREAD_TOP. That level's label is the game's gem
+// Highest ascension won: a step line on the same run-number scale as the plots above and below, always 0 to
+// HELP_DREAD_TOP with the labels A0, A10 and the Dread level (HELP_DREAD_LEVEL, well above A10 so it never reads as
+// A10): the gem is shown for every character as the next step up, and the line only reaches it after a Dread win.
+// That level's label is the game's gem
 // (js: drawDreadGem, as the ascension axes do, the tick's text left empty), lit as the summary lights a Dread win;
 // the first Dread win is a normal point marker like the other rises (helpGemTick).
 const HELP_GEM_H = 18;
@@ -459,7 +460,7 @@ const helpGemTick = {
   id: "helpGemTick",
   afterDraw(chart) {
     const y = chart.scales.y;
-    if (!DREAD_GEM.naturalWidth || y.max < HELP_DREAD_LEVEL) return;
+    if (!DREAD_GEM.naturalWidth) return;
     const ctx = chart.ctx;
     ctx.save();
     ctx.shadowColor = "rgba(80, 230, 220, 0.7)";   // .asc-dread-won
@@ -468,13 +469,7 @@ const helpGemTick = {
     ctx.restore();
   },
 };
-// The highest-ascension plot's scale: A10 at the top (with a little room so its line isn't clipped), or 0 to
-// HELP_DREAD_TOP for a character with a Dread win.
-function helpFirstScale(chart, hasDread) {
-  chart.options.scales.y.min = hasDread ? 0 : -0.5;
-  chart.options.scales.y.max = hasDread ? HELP_DREAD_TOP : 10.7;
-}
-const helpFirstTicks = axis => { axis.ticks = [0, 10, ...(axis.max >= HELP_DREAD_LEVEL ? [HELP_DREAD_LEVEL] : [])].map(value => ({ value })); };
+const helpFirstTicks = axis => { axis.ticks = [0, 10, HELP_DREAD_LEVEL].map(value => ({ value })); };
 
 const helpYAxis = () => ({ min: 0, max: 100, ticks: { stepSize: 50 }, afterFit: axis => { axis.width = HELP_AXIS_W; } });
 const helpXAxis = shown => ({
@@ -568,7 +563,7 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
       scales: {
         x: helpXAxis(true),
         y: {
-          type: "linear", min: -0.5, max: 10.7, grid: { color: CHART_UI.grid },
+          type: "linear", min: 0, max: HELP_DREAD_TOP, grid: { color: CHART_UI.grid },
           afterBuildTicks: helpFirstTicks,
           ticks: {
             callback: v => v === HELP_DREAD_LEVEL ? "" : `A${v}`,
@@ -634,7 +629,6 @@ function updateHelpWinCharts(filteredRuns) {
       chart.options.scales.x.min = min;
       chart.options.scales.x.max = max;
     });
-    helpFirstScale(c.first, plan.rises.some(r => r.asc === DREAD_ASC));
     c.asked.data.datasets[1].data = plan.askedAvg;
     c.asked.options.scales.y.max = nice.max;
     c.asked.options.scales.y.ticks.stepSize = nice.step;

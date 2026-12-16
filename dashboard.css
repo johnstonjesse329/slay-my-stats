@@ -878,7 +878,7 @@ html { -webkit-tap-highlight-color: transparent; }
 /* Wins and drafting help: three plots stacked in a cell (win %, highest ascension won, suggestions asked). */
 .multiple-stack { height: auto; display: flex; flex-direction: column; }
 .multiple-panel { position: relative; min-width: 0; }
-.panel-label { display: block; margin: 0.35rem 0 0.1rem; font-size: var(--fs-xs); color: var(--text-faint); }
+.panel-label { display: block; margin: 0.6rem 0 0.2rem; font-size: var(--fs-md); font-weight: 600; color: var(--text); }
 .multiple-panel .panel-canvas { position: relative; height: 110px; }
 .multiple-panel-first .panel-canvas { height: 150px; }   /* room for the Dread gem above the A10 label */
 .multiple-panel-asked .panel-canvas { height: 190px; }
