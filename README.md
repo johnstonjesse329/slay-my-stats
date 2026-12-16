@@ -147,6 +147,7 @@ slay-my-stats/
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
 │   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
+│   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
 │   ├── test_whatif.py       Run Detail's "What if" panel, desktop and the iPhone 16 presets
 │   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
@@ -755,6 +756,13 @@ Before any of that, every push (any branch or tag, `SKIP_DEPLOY` included) runs 
 the new commits only: it refuses one whose message or added lines hold a quoted, dated or attributed remark, one that
 adds a local-only steering file, and one listed in `<git common dir>/superseded-commits.txt` (history that was
 rewritten; move the branch onto its `refs/rewritten/<branch>` twin and push again).
+
+Every worktree shares one `core.hooksPath`, which can point at a checkout sitting on an old branch. `python
+tools/install_shared_hooks.py` (run it again after main changes the guard; `--offline` uses the cached `origin/main`,
+`--uninstall` undoes it) copies the pushed-history guard and the pull-main logic from `origin/main` into
+`<git common dir>/shared-hooks/` and points `core.hooksPath` there. The branch-specific hooks keep running from the
+folder `core.hooksPath` held before (the delegate), so a pre-push there may repeat the history check. It needs
+`<git common dir>/old-history-shas.txt`.
 
 The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` or
 `gamma` run `tools/deploy.py --pre-push`, which validates it (and refuses a push ship.py didn't start); then
