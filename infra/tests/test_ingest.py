@@ -1808,6 +1808,16 @@ class RebuildTests(Uploads, unittest.TestCase):
         self.assertEqual(self.store.landed, 1)
         self.assertEqual([r["ts"] for r in self.store.runs()], [1690000000, 1690000101, 1700000000])
 
+    def test_rebuild_replaces_an_unlisted_month_file(self):
+        self.ingest(body_of(minimal_run(1700000000)))
+        auth = self.authorize(now=NOW + 120)
+        self.store.put(auth["fields"]["key"], body_of(minimal_run(1690000000)), {}, None)
+        slug = self.store.slug()
+        orphan = handler.month_key(slug, "2023-07")
+        self.store.put(orphan, handler._pack({"v": 2, "runs": [{"ts": 1690000555}]}), {}, None)
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 99999)
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1690000000, 1700000000])
+
     def test_rebuild_gives_up_busy_when_a_month_moves_every_time(self):
         self.store = self._racing_store(None)
         self.ingest(body_of(minimal_run(1700000000)))

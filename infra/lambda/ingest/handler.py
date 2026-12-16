@@ -2589,7 +2589,9 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
             for m, old in _timed(stored_months(store, slug, doc, etags), timings, "read_months"):
                 fresh.discard(m)
                 yield m, old
-            for m in sorted(fresh):
+            for m in sorted(fresh):  # not in the summary: its content counts as empty, but note any file there
+                if etags is not None:
+                    etags[m] = store.etag(month_key(slug, m))
                 yield m, []
 
         # First pass, nothing written: the final run set of every month, and what would go.
@@ -2635,14 +2637,13 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
         reread = {}
         for m, old in every_month(reread):
             runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
-            tracked = m in snap  # False: a month the summary doesn't list yet (all of them on a v1 profile)
-            if tracked and reread.get(m) != snap[m]:
+            if reread.get(m) != snap.get(m):
                 raise _MonthMoved()
             with _Clock(timings, "write_months"):
                 try:
-                    if runs:  # an untracked month has no file we know of: create-only
-                        store.put(month_key(slug, m), _pack({"v": 2, "runs": runs}), {}, snap[m] if tracked else None)
-                    elif tracked:
+                    if runs:  # snap[m] None: create-only; an unlisted file that hasn't moved is replaced
+                        store.put(month_key(slug, m), _pack({"v": 2, "runs": runs}), {}, snap[m])
+                    elif snap[m] is not None:
                         store.delete(month_key(slug, m), snap[m])
                 except StoreConflict:
                     raise _MonthMoved() from None
