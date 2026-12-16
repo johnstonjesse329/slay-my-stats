@@ -602,6 +602,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 /* Tips (site/tips.js): character tabs in the OP runs look, topic chips (a select on phones), a creator select,
    then the tips under their topic headings in a centered reading column. */
 #tips { max-width: 64rem; margin: 0 auto; }
+.site-page p.tips-intro { max-width: 84ch; text-wrap: pretty; }
 .tips-controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 1rem; }
 .tips-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
 .tips-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; min-width: 0; }
