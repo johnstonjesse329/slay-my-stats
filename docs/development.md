@@ -1,0 +1,342 @@
+# Development
+
+Part of the [README](../README.md) docs.
+
+```sh
+python -m venv infra/.venv
+infra\.venv\Scripts\pip install -r infra/requirements.txt      # CDK and boto3 (infra, deploy, live stats recount)
+
+infra\.venv\Scripts\python.exe build_site.py                   # builds dist/
+infra\.venv\Scripts\python.exe tools/build_user_blob.py        # your runs -> local_data/ (optional)
+infra\.venv\Scripts\python.exe tools/serve_site.py --port 8123 # http://127.0.0.1:8123/
+```
+
+`tools/preview.py` is the safe way to preview, in a worktree especially: it builds, restarts the server it owns
+(never one it did not start) and prints the URL only after the served `app.<hash>.js` and `dashboard.<hash>.css`
+match the files just built. It reads the main checkout's ignored art and profiles by path, never through links
+(`python tools/preview.py --port 8090 --path /u/<slug>`; `--stop` stops it).
+
+`tools/serve_site.py` emulates the CloudFront routing. It also stands in for the upload path, running the real
+Lambda code against `local_data/` (the same layout as the bucket): `/auth/*` is the ingest Lambda's sign-in (signed
+with a key made up each time the server starts, so a restart signs you out) and `POST /auth/upload` its upload URL; the
+upload URL it hands out is the server's own `/api/raw-upload`, which stores the file under `local_data/raw/` and
+processes it on the spot, in place of S3 and its event. So the upload flow, including a real Steam sign-in, works
+locally. Locally the Steam name comes from the public profile XML, unless
+you set `STEAM_API_KEY`. `POST /api/ingest/mod` is the mod's door (the mod Function URL's `/mod`); its ticket check is real, so it needs `STEAM_API_KEY`.
+
+```mermaid
+flowchart LR
+    subgraph local["tools/serve_site.py (127.0.0.1)"]
+        dist["dist/<br/>(build_site.py)"]
+        users[("local_data/<br/>users/, ids/, raw/")]
+        ingest["/auth/*<br/>session.handle()"]
+        rawup["/api/raw-upload<br/>handler.process_upload()"]
+    end
+    b["Browser"] --> dist
+    b -- "/users/* only" --> users
+    b -- "sign-in" --> ingest
+    b -- "POST runs" --> rawup
+    ingest --> users
+    rawup --> users
+    ingest -- "check_authentication" --> steam["Steam OpenID"]
+```
+
+Ingest tests:
+
+```sh
+infra\.venv\Scripts\python.exe -m unittest discover infra/tests
+```
+
+These tests stub Steam and S3. They include a round trip of your real local history, if you have one, which
+must match `run.py`'s output exactly, and `tools/validate_parser.py` over that same history, which checks the
+parse against the game's own labels.
+
+### Deploying
+
+**Deploy with `tools/ship.py`**, not a hand-typed `git push`:
+
+    infra\.venv\Scripts\python.exe tools/ship.py gamma
+    infra\.venv\Scripts\python.exe tools/ship.py prod                    # prints the plan, exits 2
+    infra\.venv\Scripts\python.exe tools/ship.py prod --confirm-prod <sha7>
+
+It fetches, pins full commit IDs, and prints the commit and the merges riding along. gamma ships the
+current HEAD. prod ships `origin/gamma` as a fast-forward of `origin/main` (it refuses when main has
+commits gamma lacks, or when gamma hasn't passed that commit) and only runs with `--confirm-prod <sha7>`
+matching the planned commit, so a stale approval can't ship a different commit. It sets the deploy flags
+itself (`DEPLOY_YES`, `DEPLOY_NONINTERACTIVE=1`) and pushes `<sha>:refs/heads/<branch>` with
+`--force-with-lease` on the pinned tip. A gamma ship whose commit lacks something already on `origin/gamma`
+is refused, listing the commits it would drop; rebuild on the current `origin/gamma`, or pass `--allow-rewrite`
+if dropping them is intended. The pre-push hook only validates (nothing goes live); once
+`git ls-remote` shows the branch at that sha, ship.py runs `tools/deploy.py --shipped` on exactly that commit
+(under the deploy lock; if the branch moved on it prints `stale: ...` and writes nothing). The full output goes to `local_data/deploy-logs/<stage>-<sha7>-<time>.log`
+in the main checkout; every 30 s it prints which step it is in. A step over its budget (2x the p90 of its
+successful runs on that stage, at least 120 s, or 300 s with under three runs) prints STALLED and writes
+the one-line `local_data/deploy-logs/ALERT`; the deploy keeps going and ship.py stays attached. The exit
+code is the push's, or the deploy's once the push landed. A push git rejects deploys nothing.
+
+Under `DEPLOY_NONINTERACTIVE=1` (ship.py sets it) or `CLAUDECODE=1` (Claude Code sets it in every command it runs, wherever the session started) every y/N in
+`tools/deploy.py` exits 2 at once and prints the command that answers it, instead of waiting on a console.
+A human pushing by hand is unchanged: the prompt still reads the console. Claude's
+`.claude/settings.json` also registers `tools/claude_push_guard.py`, which blocks `git push` to gamma or
+main and direct `tools/deploy.py` deploys unless they go through ship.py. It reads the repo from the command (`git -C`, a preceding `cd`) or the cwd, resolves a bare push through `@{push}` then `@{upstream}`, looks inside `pwsh -c`/`bash -c`/`cmd /c` strings, and only acts on slay-my-stats repos. For sessions started in the parent folder, run `python tools/ship.py --install-guard` once (an owner step): it copies the guard to `~/.claude/hooks/` (ship.py checks that copy on every run: a copy that differs from `tools/claude_push_guard.py` stops it with "run: python tools/ship.py --install-guard", and a missing copy prints a one-line warning) and merges its hook and env from `tools/claude_settings_parent.json` into that folder's `.claude/settings.json`. `ship.py <stage> --redeploy <sha>` deploys a commit already on the branch again without pushing. A commit older than the branch tip prints ROLLBACK and needs `--rollback`. That hook is a guard against
+mistakes, not a lock; the escape hatches (`DEPLOY_SKIP_GAMMA=1`, `SKIP_DEPLOY=1`) are for humans.
+
+Before any of that, every push (any branch or tag, `SKIP_DEPLOY` included) runs `tools/check_pushed_history.py` on
+the new commits only: it refuses one whose message or added lines hold a quoted, dated or attributed remark, one that
+adds a local-only steering file, and one listed in `<git common dir>/superseded-commits.txt` (history that was
+rewritten; move the branch onto its `refs/rewritten/<branch>` twin and push again).
+
+Every worktree shares one `core.hooksPath`, which can point at a checkout sitting on an old branch. `python
+tools/install_shared_hooks.py` (run it again after main changes the guard; `--offline` uses the cached `origin/main`,
+`--uninstall` undoes it) copies the pushed-history guard and the pull-main logic from `origin/main` into
+`<git common dir>/shared-hooks/` and points `core.hooksPath` there. The branch-specific hooks keep running from the
+folder `core.hooksPath` held before (the delegate), so a pre-push there may repeat the history check. It needs
+`<git common dir>/old-history-shas.txt`. Pointing `core.hooksPath` at `githooks` by hand bypasses the shared hooks:
+the branch hooks then print `SHARED HOOKS NOT ACTIVE` and a push is refused. The wrappers set `SHARED_HOOKS=1` for
+the branch hooks they run.
+
+The mechanism underneath: `python tools/install_shared_hooks.py` (once per clone) makes every push of `main` or
+`gamma` run `tools/deploy.py --pre-push`, which validates it (and refuses a push ship.py didn't start); then
+ship.py runs the same tool on the accepted commit to deploy it ([gamma](#gamma) for `gamma`). The chart is the
+whole sequence: the validation steps up to "validated", then the live ones:
+
+```mermaid
+flowchart TB
+    push["tools/ship.py: git push (main or gamma)"] --> hook["githooks/pre-push<br/>(validation only)"]
+    hook --> check{"fast-forward (main)?<br/>no other deploy holding the lock?"}
+    check -- no --> abort["push aborted"]
+    check -- yes --> export["export the pushed commit<br/>to local_data/deploy-build/"] --> diff["cdk diff"]
+    diff -- "changes" --> ask{"Deploy these<br/>infra changes? y/N<br/>(asked after the push landed)"}
+    ask -- N --> abort2["deploy declined"]
+    ask -- y --> deploy["cdk deploy"] --> smoke
+    diff -- "no differences" --> smoke
+    smoke{"ingest function answers an<br/>empty POST below 500?"} -- no --> abort3["push aborted"]
+    smoke -- yes --> build
+    build["build_site.py<br/>(ingest URL from stack outputs)"] --> upload["Write build.json (commit, time, stage, dirty),<br/>then upload changed site files and art<br/>using top-level S3 ETags<br/>and the stage's art manifest"]
+    upload --> inval["prod: CloudFront invalidation of the changed<br/>files that keep their name (/* past 10)"]
+    inval --> visit{"tools/smoke_site.py: the site loads<br/>for a visitor, fast, with other hosts hanging?"}
+    visit -- no --> abort4["deploy fails"]
+    visit -- yes --> done["Deployed &lt;sha7&gt;."]
+```
+
+Any change to `run.py` or the handler shows up in `cdk diff` as new code for the Lambdas, since they bundle
+both, along with `measured.py`, `tools/power_curve/derive_telemetry.py`, a card-cost table cut from your local
+`card_data.json`, and the known IDs cut from it and `relic_data.json` (so synth needs the game data; without it
+the energy chart's Card cost line is flat and no run is held). To push without validating or deploying, use `SKIP_DEPLOY=1 git push`.
+
+After the stack step, the deploy sends the ingest Function URL an empty POST. The function answers 404 (nothing
+is served at its root), and anything under 500 passes; a 5xx, or no answer, stops the deploy before the site goes up.
+That is what a bundle that crashes on import looks like (a 502 for every upload from the mod), and the
+tests alone can't see it, since they import the code from the repo rather than from the Lambda's flat layout.
+After the site goes up, `tools/smoke_site.py` loads it as a visitor would, retrying for four minutes while
+CloudFront finishes invalidating (prod only; gamma caches nothing, and content-hashed files are new names, so
+neither needs one; the first 1,000 invalidated paths a month are free across both stages): the pages answer, every script and stylesheet is served with the right type,
+nothing that blocks rendering comes from another host, and `catalog.json` parses. With Playwright installed
+(`pip install playwright`, `playwright install chromium`) it also opens the home page in Chromium with every
+request to another host left hanging and fails unless content is on screen within two seconds; that is what a
+slow CDN script looked like when Chart.js still came from jsdelivr. Without Playwright that step is skipped with
+a note. Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
+Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
+warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
+in the main checkout: stage, commit, whether it came from a "commit export", a "clean working tree" or a "dirty working tree", the total,
+the failed step and each step's seconds. The cdk synthesis time (which includes bundling the Lambda layers) is
+listed under the cdk step that ran it. The rebuild gate says why a profile rebuild did or didn't run. A problem
+writing the log only warns. A profile rebuild (`rebuild_profiles.py`) names any profile that still failed by
+slug, never by Steam ID; S3 clients retry InternalError and SlowDown with backoff (eight attempts) first.
+
+Production only deploys a commit that gamma has already deployed and passed: a successful gamma deploy of a
+commit records it inside the git directory, and a prod deploy of any other commit stops and says to push to
+gamma first. `DEPLOY_SKIP_GAMMA=1` overrides it for a hotfix.
+
+A push builds the pushed commit, not the checkout it is pushed from: `git archive` exports it to the main
+checkout's `local_data/deploy-build/`, which borrows that checkout's ignored inputs (the infra venv,
+`infra/cdk.context.json`, the art folders and game data) and is deleted afterwards. So you can push from any
+worktree, and no checkout needs to be clean or on that commit. By hand, `tools/deploy.py --stage gamma --ref
+origin/gamma` does the same; without `--ref` it deploys the working tree as it is.
+
+One deploy runs at a time, of either stage or any stack, across every checkout and worktree: each takes
+`slay-my-stats-deploy.lock` in the git directory, and a second one stops and names the holder, its commit and
+when it started. `tools/deploy.py --lock-status` shows it. A deploy killed part-way (a closed terminal) leaves
+the lock behind; once nothing is still deploying, `tools/deploy.py --break-lock` clears it.
+
+Set up once, outside CDK:
+
+- the Route 53 hosted zone and the ACM certificate in us-east-1, with their IDs in `infra/cdk.context.json`
+  (ignored by git), next to the address failed uploads are emailed to:
+  `{"certificateArn": "arn:aws:acm:us-east-1:…", "hostedZoneId": "Z…", "alertEmail": "you@example.com"}`.
+  After the first deploy with it, click the confirmation link AWS emails there;
+- `"originVerifySecret"` in the same file, a random 64-character hex string. CloudFront sends it to the
+  ingest Lambda, which only trusts the viewer address CloudFront reports when the secret matches;
+- the Steam Web API key: `aws ssm put-parameter --name /slay-my-stats/steam-api-key --type SecureString`;
+- the session key, a random 64-character hex string: `aws ssm put-parameter --name /slay-my-stats/session-key --type SecureString`;
+- `cdk bootstrap` for the account and region.
+
+### Release train
+
+Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
+`origin/main`); it never touches gamma or prod. One release session runs `python tools/release.py train`, which builds
+one candidate (`train/<id>`, each ready branch merged onto `origin/main`, conflicting or failing ones bounced with a
+reason), then ships it with `ship.py gamma` from the candidate's worktree. `ship.py` refuses anything that is not the
+active candidate's tip; for prod the owner approves that exact sha (`--confirm-prod <sha7>`), and a subset is a new
+candidate. The queue lives in the git common dir (`release-queue.json`), never in a commit. `python tools/release.py
+--help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
+
+### Gamma
+
+`tools/deploy.py --stage gamma` deploys the same checkout to gamma.slay-my-stats.com: a second copy of the
+stack, with its own buckets and upload function, for checking a change against real CloudFront before
+production gets it. `python tools/ship.py gamma` pushes the `gamma` branch (leased; a push that would drop commits other sessions put on `origin/gamma` is refused unless `--allow-rewrite` is given) and deploys what git took; `ship.py prod` always deploys
+production. `DEPLOY_YES=1` in the environment answers gamma's "Deploy these infra changes?" up front;
+production only takes `DEPLOY_YES=prod` (anything else, `1` included, still asks, and the prompt reads the
+console, so a push with nobody at it stalls there). It needs its own
+certificate (for `gamma.slay-my-stats.com`, in us-east-1) and the hosted zone that subdomain is delegated to,
+as `"gammaCertificateArn"` and `"gammaHostedZoneId"` in `infra/cdk.context.json`. Without those two the gamma
+stack isn't built at all.
+
+Gamma requires Steam sign-in. Only SteamID64 strings listed in `"gammaAllowedSteamIds"` in
+`infra/cdk.context.json` can enter, for example `["76561198000000001"]`. Set `"gammaSessionSecret"`
+to a cryptographically random secret (at least 64 characters; `python -c "import secrets; print(secrets.token_hex(32))"`).
+Set `"ownerSteamId"` to your own id from that list: only it can resolve, reopen or backlog feedback notes.
+Keep this ignored configuration and generated CDK templates private: the signing key is deployed in the
+CloudFront function and login Lambda. Rotating it invalidates existing sessions.
+
+Signed out, only page addresses are redirected to sign-in. A request for a file (`/app.js`,
+`/wp-config.php`) or for anything under a dot-name (`/.git/config`, `/.env`) gets a 404 from
+CloudFront itself, so a scanner's burst never reaches the login Lambda.
+
+Visitors are redirected through Steam; a verified, allowed account receives a Secure, HttpOnly,
+host-only cookie valid for 30 days. Site updates reuse the session while the cookie is valid and
+the signing key and reviewer access are unchanged. CloudFront checks its signature, expiry and current
+allowlist before serving pages, assets or profile data, including cached files. Upload endpoints independently
+check the Steam account in the session or the mod's ticket, including direct Function URL calls.
+Removing an account and redeploying revokes its access. Production stays public, with its own 30-day sign-in.
+Gamma deploy smoke checks use a short-lived signed session from the same private configuration.
+
+Signed-in reviewers get a **Feedback** button in the lower right, carrying the number of notes open on
+the page. It opens one panel with a **New note** view — pin an element or region, or comment on the page,
+with the exact page URL and the earlier notes for that target in front of you — and an **Inbox** view that
+switches between This page and Whole site, groups notes into one bucket per page and per pinned element or
+region, loads them 25 at a time, and offers search, an author filter, a +1 per person, resolve, reopen and a copy-ready report. Notes live
+in the feedback table as `env=gamma`, reached through `/auth/feedback`. Production shows the same button to
+everyone; signed out, it leads to the Steam sign-in, and its notes are `env=prod`. The 8 AM digest email carries
+both stages' new notes, and on Mondays the weekly counts. Signed-in players can also read every note on the
+**Feedback** page (`/feedback`, in the site bar between About and What's new), switch between Everyone and Mine,
+and reply to a note (the admin can hide a reply, and any player can report one). The admin's notes and replies
+carry a **Maintainer** tag, and a note waiting on its author's answer is tagged **Needs info**. A count on the site bar's
+Feedback link and a red badge on the button show followed notes with new replies or a status change; clicking either opens them under New for you. See
+[docs/gamma-feedback.md](docs/gamma-feedback.md).
+
+### Publishing gamma to production
+
+Run these in order, from the repo root. Each step says what you should see before going on.
+
+1. **Sign in to AWS** (the deploy uses your session):
+
+   ```sh
+   aws login
+   ```
+
+2. **Check gamma is the build you looked at.** It should be clean, and the same as what is on gamma.slay-my-stats.com:
+
+   ```sh
+   git checkout gamma
+   git status                        # nothing to commit (untracked notes are fine)
+   git fetch origin
+   git status -sb                    # "## gamma...origin/gamma", with no ahead or behind
+   ```
+
+   If it says ahead, push gamma first (`git push origin gamma`) and look at it again.
+
+3. **See what is going out:**
+
+   ```sh
+   git log --oneline origin/main..gamma
+   ```
+
+   That is the list of changes production will get. If it is empty, there is nothing to publish.
+
+4. **Run the tests:**
+
+   ```sh
+   infra\.venv\Scripts\python.exe -m unittest discover infra/tests
+   ```
+
+   It must end in `OK`.
+
+5. **Bring `main` up to gamma.** This only moves forward:
+
+   ```sh
+   git checkout main
+   git pull
+   git merge --ff-only gamma
+   ```
+
+   If the merge refuses, `main` has a commit gamma doesn't. Go back (`git checkout gamma`), run
+   `git merge main`, redeploy gamma, look at it again, and start over from step 2.
+
+6. **Ship `main`.** The push is validated by the hook, then ship.py deploys it:
+
+   ```sh
+   infra\.venv\Scripts\python.exe tools/ship.py prod --confirm-prod <sha7>
+   ```
+
+   - If the stack changed it prints the `cdk diff` and asks *Deploy these infra changes? y/N*. Read the diff,
+     then answer `y` (production always asks). Any change to `run.py` or the handler shows as new Lambda code;
+     that is normal.
+   - It ends with `Deployed.`. If it stops earlier, the push did not happen: fix what it said and run the
+     command again.
+
+7. **Look at https://slay-my-stats.com.** Hard-refresh (the stylesheets can be up to 5 minutes old). Check
+   the page you changed, and that the browser console has no errors.
+
+8. **Go back to gamma** for the next change: `git checkout gamma`.
+
+To take a change back, `git revert <commit>` on `gamma`, then run these steps again. A deploy never touches
+stored runs (`users/` and `raw/` in the data bucket), only the stack, the site files and the art.
+
+### Rolling a change out by hand
+
+From a change to gamma, with the commands to type. Production comes after, once you have looked at gamma.
+
+1. Start from `gamma`, on a branch of its own:
+
+   ```sh
+   git checkout gamma && git pull
+   git checkout -b my-change
+   ```
+
+2. Make the change, then check it locally:
+
+   ```sh
+   infra\.venv\Scripts\python.exe build_site.py                   # builds dist/
+   infra\.venv\Scripts\python.exe -m unittest discover infra/tests # must end in OK
+   infra\.venv\Scripts\python.exe tools/serve_site.py --port 8123 # http://127.0.0.1:8123/
+   ```
+
+   Start `serve_site.py` fresh each time; a long-running one can serve an older build.
+
+3. Commit, merge into `gamma` and ship it. ship.py pushes, then deploys what git took:
+
+   ```sh
+   git commit -am "What changed and why"
+   git checkout gamma
+   git merge --no-ff my-change
+   infra\.venv\Scripts\python.exe tools/ship.py gamma
+   ```
+
+   The hook stops the push if there are uncommitted changes to tracked files, or if `gamma` isn't what is
+   checked out. If the stack changed it shows the `cdk diff` and asks y/N (any change to `run.py` or the
+   handler counts, as new Lambda code). It ends with `Deployed.`
+
+4. Look at https://gamma.slay-my-stats.com after signing in with an account in `gammaAllowedSteamIds`. `app.js` and `index.html` are
+   invalidated by the deploy; the stylesheets can be up to 5 minutes old, so hard-refresh if a style looks
+   wrong.
+
+5. Production: follow [Publishing gamma to production](#publishing-gamma-to-production).
+
+To deploy without pushing, run the same tool directly. It deploys the working tree as it is, committed or not:
+
+```sh
+infra\.venv\Scripts\python.exe tools/deploy.py --stage gamma    # gamma
+infra\.venv\Scripts\python.exe tools/deploy.py                  # production
+```

@@ -1,0 +1,455 @@
+# How it fits together
+
+Part of the [README](../README.md) docs.
+
+```mermaid
+flowchart TB
+    game["Slay the Spire 2"] -- "saves after every run" --> runs[("history/*.run")]
+
+    subgraph online["Online"]
+        direction LR
+        upload["Browser<br/>(Steam sign-in)"] --> lambda["Ingest Lambda<br/>(runs run.py)"]
+        lambda --> s3[("S3<br/>player profiles")]
+        s3 --> cf["CloudFront<br/>slay-my-stats.com<br/>/u/#lt;name#gt;"]
+    end
+
+    runs --> online
+```
+
+**The site is static.** Every page is the same `index.html` and `app.js`, stored in S3 and served by CloudFront
+from its edge locations worldwide. No server builds pages: visiting `/u/<name>` loads that player's runs (a small summary,
+`users/<slug>.json.gz`, then a file per month of runs), and the dashboard code computes every stat in the browser.
+
+**Uploads appear on the next page load.** The browser sends new runs straight to S3, and a Lambda parses them with
+`run.py` and writes them into the player's month files; there's no build step. The profile summary is never cached by
+CloudFront, and the browser checks for a newer copy on every visit, so a new upload shows up right away. If nothing changed, that check returns a few
+hundred bytes. Month files are fetched at a URL that carries the month's run count and newest run (`?v=`), so the
+browser keeps them for a year and only a month that changed is downloaded again. The built files (`app`, `catalog`, `boot`,
+the CSS and the other scripts) carry a hash of their content in the name (`app.5d4c14bd6b.js`) and are cached for a year too;
+`index.html`, which names them, is checked on every visit, so a deploy reaches everyone at once.
+
+**The home page** reads two small files the Lambda also updates on each upload: the player list for its recent uploads, and
+the site-wide running totals (see [Site-wide stats](#site-wide-stats)).
+
+**Server-side code** is just the upload Lambdas (one checks the Steam sign-in and hands out an upload URL, one
+adds each upload to its profile), the budget kill switch, and a morning email of the day's uploads. Viewing a page runs no Lambda,
+apart from the What's new page asking the ingest Lambda for its reaction counts and who reacted; the only other code involved is a small
+CloudFront Function that sends every `/u/<name>` address to `index.html`.
+
+## The website
+
+The site is static: an S3 bucket behind CloudFront. The only server-side code is the Lambdas that handle
+uploads. For each player they store gzip'd JSON, a summary with their Steam name and their parsed runs a month per
+file, which the browser downloads and renders. There are no accounts, sessions, cookies or database.
+
+### Architecture
+
+![AWS architecture: Route 53 and CloudFront in front of two S3 buckets; an ingest Lambda that verifies the Steam sign-in and hands out upload URLs; a process Lambda that merges uploads, with a failure Lambda behind it; a budget kill switch; and a daily digest Lambda](../images/aws-architecture.png)
+
+The diagram's source is [docs/slay-my-stats-architecture.drawio](docs/slay-my-stats-architecture.drawio); open it in
+[draw.io](https://app.diagrams.net/) to edit, then re-export the PNG.
+`python tools/check_docs.py` fails if the stack builds something the diagram doesn't show (or the reverse); the
+pre-commit hook runs it when infra, docs or the README change.
+
+### AWS resources
+
+Everything is one CDK stack per stage, `SlayMyStatsStack` (`infra/slay_my_stats/slay_my_stats_stack.py`),
+deployed to the CLI's default account and region (us-west-2 today), plus the feedback table in a stack of its
+own, `SlayMyStatsFeedbackStack` (`infra/slay_my_stats/feedback_stack.py`), which only
+`tools/deploy.py --feedback-table` deploys.
+
+| Resource | Configuration | Why |
+|----------|---------------|-----|
+| **Site bucket** `slay-my-stats-site` | Private (CloudFront OAC only). Destroyed with the stack. | The built `dist/` plus game art. Rebuildable from the repo at any time. |
+| **Data bucket** `slay-my-stats-data` | Private (CloudFront OAC for `users/*` and `mod/*` only). **Retained** if the stack is deleted (gamma too, and gamma's is versioned; old versions outside `feedback/` expire after 30 days). CORS for `https://slay-my-stats.com` POSTs, since uploads go straight here. Upload results expire after 7 days. | Players' uploads live only here. Standing the stack up again needs the old bucket imported, or emptied and deleted by hand, first. |
+| **CloudFront distribution** | `slay-my-stats.com`, HTTP redirects to HTTPS, default root `index.html`. Behaviors below; `auth/*` goes to the ingest Lambda's Function URL. | One domain for the site, the profile data and the sign-in, so the browser needs no CORS and the session cookie stays on the site. |
+| **CloudFront Function** (`ProfileUrlRewriteFunction`) | Viewer request, JS 2.0. Sets the URI to `/index.html`. | Page URLs like `/u/<slug>` have no S3 object. Rewriting at the edge keeps the shareable URL in the address bar. Attached only to page behaviors, so asset requests never pay for it. |
+| **Route 53 A record** | Alias to the distribution, in an existing hosted zone. | The domain. The hosted zone is created outside CDK. |
+| **ACM certificate** | Imported by ARN, us-east-1. | CloudFront only reads certificates from us-east-1. Created outside CDK. |
+| **Ingest Lambda** | Python 3.12, 256 MB, 15 s timeout, one-week log retention. Function URL with no CORS, reached through CloudFront's `auth/*`. | The Steam sign-in and its 30-day session cookie, feedback, What's new reactions, and the upload URL: it checks the session and the rate limits, then hands out a presigned POST for one upload. No API Gateway, and it never sees the upload, so it stays small. |
+| **Mod Lambda** | Python 3.12, 256 MB, 15 s timeout, one-week log retention. Same code as the ingest Lambda, answering only `/mod` and `/mod/runs`. Public Function URL, no CORS. | The game mod's door (see "Mod uploads"). Its own function so it can be shut off alone. |
+| **Process Lambda** | Python 3.12, 1024 MB, 5 min timeout, one-week log retention. Invoked by S3 for each new `raw/` object, retried twice. | Parses an upload and merges it into the profile a month at a time, so it costs the same however big the profile is. A 20,000-run upload took ~50 s locally; only one that big runs long. |
+| **Failure Lambda** | Python 3.12, 128 MB, 15 s timeout, one-month log retention. The process Lambda's on-failure destination; can only write `users/_uploads/*` and publish to the alert SNS topic, which has one email subscription. | When an upload has failed every retry, writes a failed result so the uploader's page says so instead of waiting, logs it, and emails you the raw key and the error. Lambda calls it directly, with no queue to poll, so it costs nothing unless something fails (SNS's first 1,000 emails a month are free). |
+| **Digest Lambda** + schedule | Python 3.12, 256 MB, 60 s timeout, one-month log retention. Production only. An EventBridge Scheduler cron at 8 AM America/Chicago invokes it; it can read `users/*` and `analytics/*`, write `analytics/views/*`, read the access-log bucket's `site/*`, send email through SES, publish to the alert SNS topic, write the adoption table and put metrics in the `slay-my-stats` namespace. | A daily summary of uploads, feedback and page views, reported for trends (see [Page views](#page-views)). |
+| **SES identities** | Production only. The domain, verified by DKIM records CDK adds to the hosted zone, and the alert email, verified once by a link SES sends to it (the account is in the SES sandbox, which can only send to verified addresses). | The digest goes out as HTML tables with a plain-text copy beside it. If SES refuses, the plain text goes through the alert SNS topic instead. A daily email stays well inside SES's free sends. |
+| **Adoption table** `slay-my-stats-adoption` | DynamoDB, provisioned at 1 read and 1 write (inside the always-free 25), deletion protection, **retained**. Production only. One row a day, keyed by date. | The day's player, run and feedback counts, kept for trends. The digest also sends six of them, plus the day's page views and visitors, as CloudWatch metrics for the dashboard; CloudWatch keeps those 15 months, the table keeps them for good. |
+| **Feedback table** `slay-my-stats-feedback` | DynamoDB, on-demand, point-in-time recovery, deletion protection, **retained**. Partition key `env` (`gamma`, `prod`), four indexes for the inbox's filters, TTL on the hourly throttle counters only. Its own stack, shared by both stages; IAM holds each Lambda to the `env` values it may read or write. | The feedback notes, their +1s, replies (`reply#`) and who follows each note (`follow#`), the FB-n counter, and the reactions on What's new posts (`react#`/`rcount#` items beside the notes, which every note query skips). One table so a note keeps its number and history wherever it is read from. |
+| **SSM parameter** `/slay-my-stats/session-key` | SecureString, imported by name, production only; the ingest Lambda gets read and `kms:Decrypt`. | Signs the session cookie. Kept out of the template and the Lambda's settings, since anyone holding it could sign in as anyone. Rotating it signs everyone out. |
+| **SSM parameter** `/slay-my-stats/steam-api-key` | SecureString, imported by name; the process and mod Lambdas get read and `kms:Decrypt`. | Steam Web API key for display names, and for confirming a mod's Steam ticket. CloudFormation can't create a SecureString with a real value, so it's created with the AWS CLI. |
+| **Metric filters + alarms** `ModRequests`, `ModRefusals` | Production only. Counted from the mod Lambda's log lines marked `"via": "mod"`. Alarm at 30 requests in 5 minutes, or 10 refusals in 15; both notify the alert SNS topic. | A mod stuck sending in a loop, or someone poking at the mod path, emails you. A handful of requests a day is normal. |
+| **Alarms** `LambdaErrors`, `LambdaThrottles`, `FeedbackWriteThrottles`, `FeedbackReadThrottles`, `DataBucketSize` | Production only. Lambda's region-wide Errors and Throttles (every function, gamma's too) and the feedback table's read and write throttles, 1 or more in 5 minutes; the data bucket past 1 GB, checked daily. All notify the alert SNS topic. One metric per alarm, since CloudWatch bills metric-math alarms per metric: with the two above and the two edge alarms, nine of the 10 free. | Any function failing (sign-in, uploads, feedback, processing, the digest, the kill switch), the site being throttled, feedback not saving, or the bucket filling up emails you. |
+| **Dashboard** `slay-my-stats` | Production only, last two weeks by default. | Every alarm's state in both regions; players, total players, runs added and feedback filed per day (from the digest); Lambda invocations; DynamoDB capacity used by both tables; the data bucket's size and object count. |
+| **Edge alarms** (`SlayMyStatsEdgeAlarmsStack`) | Its own stack in us-east-1, where CloudFront's metrics are; production's distribution only. An alarm on any 5xx in 5 minutes, and one on 20,000 requests in an hour; both notify that stack's own SNS topic, with the same email subscription. Deployed by hand: `infra\.venv\Scripts\python.exe tools/deploy.py --edge-alarms`. | The site erroring, or traffic far past anything seen so far, emails you. No 4xx alarm: a signed-out visit's `/auth/me` is a 401. |
+| **Budget** `slay-my-stats-kill-switch` | A small monthly limit on actual cost, filtered to Lambda, CloudWatch and S3. Notifies SNS. | All of these stay inside the free tier at normal traffic, so spend past the limit means abuse. Route 53's fixed zone fee is left out so it can't trip it. |
+| **SNS topic + kill-switch Lambda** | Python 3.12, 128 MB. Only permission: `lambda:PutFunctionConcurrency` on the ingest, mod and process functions. | Sets their reserved concurrency to 0. Budgets evaluate a few times a day, so this bounds a sustained attack rather than stopping it instantly. Undo by putting each function's cap back (`aws lambda put-function-concurrency --function-name <fn> --reserved-concurrent-executions <cap>`), not with `delete-function-concurrency`, which would drop the cost cap too. A later deploy only resets it if the cap in the template changes. Standing caps: process 10, mod 20, ingest 20, rebuild worker 60, rebuild coordinator 1. |
+
+When `LambdaErrors` fires, `infra\.venv\Scripts\python.exe tools/lambda_errors.py --at <alarm time, UTC>` names the failing function and the first error per request (read-only; run it with the `sms-claude` profile).
+
+Stack outputs: `SiteBucketName`, `DataBucketName`, `DistributionDomainName`, `IngestFunctionUrl` (which
+`tools/deploy.py` reads when building the site) and `ModIngestFunctionUrl` (which the mod's install and Workshop
+scripts read).
+
+### Routing
+
+| Path | CloudFront behavior | Origin | Caching |
+|------|---------------------|--------|---------|
+| `/u/*` | rewrite to `/index.html` | site bucket | optimized (`/index.html`'s cache entry) |
+| `/<page>`, `/<page>/` (one pair per `site/pages/` file) | rewrite to `/index.html` | site bucket | optimized |
+| `/feedback` (the feedback board, one of the pairs above) | rewrite to `/index.html` | site bucket | optimized |
+| `/whats-new/*` (a What's new post's own link) | rewrite to `/index.html` | site bucket | optimized |
+| `/users/*` | none | data bucket | **disabled**, so a profile shows an upload straight away |
+| `/mod/*` | none | data bucket | optimized, for as long as each file's `Cache-Control` says |
+| everything else (`/`, `/app.<hash>.js`, `/catalog.<hash>.json`, art) | none | site bucket | optimized |
+
+`ids/*` in the data bucket has no behavior, so it's unreachable from outside.
+
+That is production. Gamma caches nothing at the edge: every behavior is **disabled**, so a deploy shows there
+at once with no invalidation.
+
+Inside the page, `site/boot.js` decides what to draw from `location.pathname`: the player finder and
+site-wide stats on `/`, a hand-written page on `/<page>` (fetched from `/page-<page>.html`; on `/whats-new/<id>`,
+What's new scrolled to that post), or a
+profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>.json`), the profile summary
+`/users/<slug>.json.gz` and then all its month files at once, joining them into `window.DATA` and then loading
+`/app.<hash>.js`.
+
+### Stored data
+
+| Key | Served | Contents |
+|-----|--------|----------|
+| `users/<slug>.json.gz` | yes | profile summary: `{"v":2, "name", "parser", "months": {"YYYY-MM": [start times]}, "noRaw"}` |
+| `users/<slug>/<YYYY-MM>.json.gz` | yes | that month's parsed runs: `{"v":2, "runs"}` |
+| `users/<slug>/_seeds.json.gz` | yes | each run's seed, result and the cards and relics it offered, compact, for the Seeds page's All players toggle |
+| `users/_index.json.gz` | yes | every player's slug, name, run count and last upload, plus the totals the Players page shows (wins, A10 wins, Dread wins, newest run, best ascension and Dread win per character), for the home page's recent uploads and the Players page |
+| `users/_stats.json.gz` | yes | site-wide running totals for the home page (see below) |
+| `users/_stats_acts.json.gz` | yes | the card and relic pick tallies split by act, kept apart so the home page does not fetch them |
+| `users/_uploads/<id>.json.gz` | yes | one upload's result (counts, or why it failed), which the page that sent it polls. The id is random; expires after 7 days. |
+| `users/<slug>/_coop.json.gz` | yes | the profile's co-op runs that other profiles have a copy of: `{"v":1, "runs": {"<ts>": {"i", "with": [{"slug", "ts", "i"}]}}}`, `i` being the party slot (see [Co-op links](#co-op-links)) |
+| `mod/v1/pack.json.gz` | yes, at `/mod/` | the mod's daily stats snapshot: fight lines, card and relic win and pick totals and event choice totals; kept an hour |
+| `cache/pick-models/<built>.json.gz` | no | a private copy of each published pick model, so a suggestion the mod recorded (with that `built`) can be re-scored with the exact model |
+| `mod/v1/pack.meta.json.gz` | yes, at `/mod/` | `{"built", "id"}` of the snapshot above (both already in it), so the ingest can check an uploaded run's snapshot without downloading the pack |
+| `analytics/snapshots/<upload id>.json.gz` | no | per mod upload, which snapshot its runs were rated on; reported for trends |
+| `mod/v1/synergy.<hash>.json` | yes, at `/mod/` | the synergy tables the snapshot names; named by content, kept a year |
+| `mod/v1/advice.<hash>.json` | yes, at `/mod/` | the mod's card-suggestion data the snapshot names (`mod_advice.json` at the repo root); named by content, kept a year, never deleted |
+| `mod/v1/picks.json.gz` | yes, at `/mod/` | the mod's pick model: decision trees trained daily on winning OP, Hype and Mid runs' card rewards; kept an hour |
+| `cache/pick-screens.json.gz` | no | those runs' reward screens (deck, offer, what was taken), handed from the benchmark to the pick model Lambda |
+| `ids/<steamid>.json.gz` | no | `{"slug"}`, so an upload finds its profile |
+| `coop/<seed>.json.gz` | no | every uploaded copy of a co-op game on that seed whose uploader shared the party's Steam IDs: `{"slug", "ts", "party", "i", "ids"}` |
+| `raw/<steamid>/<time>-<id>.ndjson.gz` | no | every upload exactly as sent, so profiles can be rebuilt after a parser fix |
+| `limits/` | no | when upload URLs were last handed out, per Steam account and per IP address |
+| `analytics/views/<day>.json.gz` | no | one day's page views (see [Page views](#page-views)): views by page, player-page tab, player and run, visitors, and page loads by source. Counts only. |
+
+A profile is split by month so an upload only reads and writes the months it adds to, and costs the same however
+big the profile gets. The page fetches every month and joins them, so it still reads as one history. `noRaw`
+lists runs uploaded before raw uploads were kept; the page sends those again so they get a raw copy.
+
+Steam IDs are never public. The Lambda gets the display name from Steam's `GetPlayerSummaries` API using the
+key in SSM, and falls back to the public profile XML if the API call fails.
+
+### Player addresses
+
+A profile's address is its Steam name reduced to lowercase `a-z0-9`: "Mr. Bean!" becomes `/u/mrbean`. The
+address is set on the first upload and never changes. A later player with the same name gets `mrbean-2`, then
+`mrbean-3`, and so on. A name with nothing usable left, such as one written entirely in Japanese, becomes
+`player`, `player-2`, and so on. Renaming on Steam updates the name shown on the profile, not the address.
+
+### What an upload does
+
+```mermaid
+sequenceDiagram
+    actor P as Player
+    participant B as Browser (upload.js)
+    participant S as Steam
+    participant L as Ingest Lambda
+    participant D as Data bucket
+    participant R as Process Lambda
+
+    P->>B: Upload runs
+    B->>L: /auth/login
+    L-->>B: redirect to Steam
+    B->>S: OpenID checkid_setup
+    S-->>B: redirect to /auth/callback with signed openid.* params
+    B->>L: /auth/callback
+    L->>S: check_authentication
+    S-->>L: is_valid
+    L-->>B: session cookie, redirect to /upload
+    P->>B: picks the history folder
+    Note over B: reads .run files locally, drops runs<br/>the profile already has, gzips NDJSON
+    B->>L: POST /auth/upload (session cookie)
+    Note over L: per-IP limit, cooldown
+    L-->>B: presigned POST for one raw/ object, upload id
+    B->>D: POST the gzip'd runs
+    D->>R: object created (raw/)
+    Note over R: parse with run.py, validate,<br/>sort by month, dedupe by start time
+    R->>S: display name (Web API, else profile XML)
+    R->>D: conditional writes: month files, summary, index, stats
+    R->>D: users/_uploads/<id> (the result)
+    B->>D: polls users/_uploads/<id>
+    B-->>P: result + link to /u/<slug>
+```
+
+1. **Sign in.** "Upload runs" in the site bar (or the home page's button) opens the Upload page, and its button
+   sends you through `/auth/login` to Steam's OpenID login. Steam redirects back to `/auth/callback` with signed
+   `openid.*` parameters, which the ingest Lambda checks with Steam once. It then sets a signed, HttpOnly session
+   cookie good for 30 days, the same one feedback uses. The Upload page is the same page signed in or out: signed
+   in, the upload panel takes the sign-in button's place (`site/upload.js`), and the note about the Workshop mod
+   stays above it either way.
+2. **Pick the folder.** The browser reads the `.run` files locally and drops runs your profile already has. It
+   knows your profile from an earlier upload in this browser, or else from the ingest Lambda's answer. It gzips
+   the rest as NDJSON (one run per line).
+3. **Get an upload URL.** The ingest Lambda checks the per-IP limit (on the address CloudFront saw, so a direct call can't fake it), checks the session cookie and that the request came from the site, and enforces a 60-second cooldown per
+   Steam account. It answers with a presigned POST, good for 10 minutes, for one new `raw/` object of up to
+   100 MB, plus the upload's id. It never sees your runs.
+4. **Send.** The browser POSTs the file straight to S3.
+5. **Process.** S3 invokes the process Lambda, which:
+   - stream-decompresses the upload and parses each run with `run.py`;
+   - rejects any run containing a string outside `[A-Za-z0-9_.-]`, because profiles are rendered in other
+     people's browsers;
+   - sorts the runs by month on local disk, then merges each month into its file by start time with a
+     conditional S3 write, so two simultaneous uploads can't lose each other's runs. Only the months the upload
+     touches are read or written;
+   - looks up your current Steam name; on a first upload, it claims your address with a must-not-exist write,
+     so two new players with the same name can't both get it;
+   - writes the profile summary, updates the home page's player list, and adds the new runs, and only those,
+     to the site-wide stats;
+   - writes the upload's result.
+
+   An upload with no runs in it at all is deleted. Every other upload is kept, so profiles can be rebuilt after
+   a parser fix.
+6. **Result.** The page polls for the result and shows the counts and a link to your profile. If processing
+   fails, Lambda retries it twice; after that the failure Lambda writes a failed result, so the page says so.
+   The browser remembers your address for next time.
+
+Upload limits, from the top of `handler.py`:
+
+| Limit | Value |
+|-------|-------|
+| Sign-in age | 30 minutes (±5 minutes clock skew) |
+| Upload URLs | 5 per IP address (per /64 for IPv6) per hour, and 60 seconds apart per Steam account |
+| Upload URL lifetime | 10 minutes |
+| Upload size | 100 MB gzip'd (~35,000 runs), enforced by S3 |
+| Decompressed upload | 2 GB |
+| Runs / months per upload | 20,000 / 240 |
+| Runs per profile | no cap (stored a month at a time) |
+| Strings in a run | `[A-Za-z0-9_.-]`, up to 80 characters |
+
+### Mod uploads
+
+Any Steam account can upload through a game mod instead (its own repo, [slay-my-stats-mod](https://github.com/johnstonjesse329/slay-my-stats-mod)), which
+sends each run as it ends. The mod POSTs to the mod function's `/mod` path for a presigned S3 upload
+with a 5 MiB compressed limit.
+
+- **Who is playing.** Instead of the browser sign-in, the mod asks the Steam client the game is running under
+  for a Web API ticket and sends it with the player's Steam ID. The mod Lambda has Steam confirm the ticket (`ISteamUserAuth/AuthenticateUserTicket`, with the same
+  key as display names) and requires that the ticket is that player's. A ticket is only good for Slay the
+  Spire 2 and for the name `slay-my-stats`, which the mod and the Lambda agree on.
+- **The cord.** The mod has its own Lambda so it can be cut without touching the site. Stop it, and undo:
+
+  ```sh
+  aws lambda put-function-concurrency --function-name <ModIngestFunction> --reserved-concurrent-executions 0
+  aws lambda put-function-concurrency --function-name <ModIngestFunction> --reserved-concurrent-executions 20
+  ```
+
+  The mod keeps its runs queued and tries again next launch. The budget kill switch sets it to 0 too. Undo with the second command: it puts the cap of 20 back, where deleting the setting would remove the cap.
+- **Backfill.** At each launch the mod POSTs the same ticket to `/mod/runs` and gets back the `ts` of every
+  run on the player's profile, read from the profile summary. It then uploads the runs from the game's normal
+  (unmodded) history that aren't there, through `/mod` as usual, a batch at a time until the site has them all.
+  `/mod/runs` hands out no upload and counts against no limit,
+  but it's logged and alarmed like the rest of the path.
+- **Limits** are looser, since the mod sends runs as they end, but still there in case a mod goes wrong. They're
+  counted apart from the site's, so the mod never uses up an upload from the page.
+- **Alarms** (production only). Every request on this path is logged with `"via": "mod"`. Two metric filters count them, and an
+  alarm emails the alert address at 30 mod requests in 5 minutes, or 10 refused ones (a 401 or 403) in 15
+  minutes. The budget kill switch still sits behind all of it.
+
+| Limit | Value |
+|-------|-------|
+| Upload URLs | 5 seconds apart and 50 a day per Steam account; no per-IP limit |
+| Upload size | 1 MB gzip'd (about 250 older runs) |
+| Request body | 8 KB |
+| Everything after the upload | the same as above |
+
+Each run the mod sends carries one extra top-level key, `slay_my_stats_mod`: the mod's version and every mod
+the game had loaded (`{"version", "mods": [{"id", "name", "version", "affects_gameplay"}]}`), since the game's
+own run file says nothing about mods. The parser keeps each mod's id, version and whether it says it changes
+gameplay, cut down to plain characters, as `mods` on the run. The run's header shows a "Modded" tag on those runs, with the mod
+list on hover, and the shared filter bar has a Mods filter (All / Unmodded / Modded). A run uploaded from files has no such key, so a
+run without the tag isn't known to be unmodded.
+
+The same key can carry `help`: one entry for each card pick, shop, grid (remove, upgrade, transform) or map move the mod made a suggestion call for (`{"kind": "card", "shop", "grid" or "map", "floor", "options", ...}`, plus `act` on a map move). A card, shop or grid entry has `asked`: true when the player clicked the question mark on that screen, false when the mod only logged what it would have said (a missing `asked`, from older mods, means true; the parser keeps it on every such entry). A run whose raw card, shop or grid entries carry an explicit `asked` (the mod logged every draft screen when it opened, not only the clicked ones) gets `helpEvery: true`; the Overview's drafting-help chart counts those runs only, since on an older mod's run the default `asked: true` is not a click. It may also carry `call` (the model's suggestion: `pick`, an index into `options` or -1 for Skip, and `bars` 1 to 3), drawn as confidence bars after the suggested option, and `askedDiffers` (object) and `error` (string), kept and not shown. A card-like `options` entry is a card id, or `{"id", "upgrade", "mark"}` with `mark` green, yellow (a soft recommendation) or red (said not to); `skip: true` is a suggestion to skip. A map move lists `[row, col]` options, the next node of each shown route (`elites`, `safe`), the way to the nearest shop (`shop`) and the elites it warned about (`warned`). The parser keeps the marks as sent, and adds what was taken (from the run file where it can be joined, else the mod's own `taken`, kept as `modTaken`), `tookMarks`, `tookRed` and `followed` when something was recommended and the choice is known. The run's page lists them under **Suggestions** (open on desktop, closed on a phone), each option drawn in its mark's colour, with one total in the header (followed x of y for asked screens, and the same for not asked); screens the player did not ask about are listed too, muted with dashed edges, and counted apart. The counts and `followed` tallies cover asked screens only. It is a count of help asked for, not a score. The parser keeps every field the mod writes, as sent and whatever the kind (`run.HELP_LOG_FIELDS` lists them; `HelpLog.cs` in the mod repo is the source): the screens of kind `ancient` (the Neow or Ancient relic choice: `encounter`, `suggestion`, `weight`, `weights`, `bars`, `source`, `taken`, ...), a shop's or grid's `values` (the model's chance and 0-2 bars per option), every `call` field (`path`, `model_pick`, `model_bars`, `barred`, `rule`, `trigger`, ...), and a map's `hp`, `maxHp`, `band` and `eliteChecks`. A call with `src` ("bot" or "ours") is the pick that was shown and by whom: it has no `bars`, may carry `ours` (our own call when the bot's was shown) and `bot` (`kind`, `id`, `slot`, `net`, `ms`), and the parser adds `followedCall` (the taken item is the shown pick, Skip counts) to it on every kind, asked or not; the page shows that verdict and the shown pick as a suggested pick (the source is kept in the data, never drawn), and the same verdict on the floor's tile of the Timeline. The kinds `event`, `map_pick`, `rest`, `reward`, `treasure` and `card_select` (an out-of-combat card selection: `select`, `source`, `options`, `taken`) are kept whole like `ancient`; `bot` and `ours` sit at the entry's top level; a shop entry's `taken` lists every purchase (cards, relics, potions, `CARD_REMOVAL`) and its call is followed when the pick (or, at -1, the bot's `id`: the removal, a relic or a potion; otherwise leaving) is among them, and the mod's top-level `bot_health` counts are kept as the run's `botHealth`. Strings in an upload may hold only A-Z a-z 0-9 _ . - (a map node is sent as `x_y`, not `x,y`). The Suggestions panel draws card, shop, grid, map, ancient and those kinds; the rest is the owner's study data, read from the run database (`advice_asked`, and `advice_ancient` for the relic screens; a field with no column of its own lands in their `extra` column). A call the parser cannot read is kept as `callRaw`. Tests run real raw uploads (`infra/tests/fixtures/help_log`) through ingest and the database, and fail when `HelpLog.cs` writes a field the parser or the database does not know. The released mod does not send `help` yet.
+
+A Custom Run (the game's `game_mode` of `custom`) carries `modifiers`, the ids of its rule changes (Sealed Deck, Hoarder, ...), kept as plain ids. Its header shows a gold "Custom" tag listing them on hover, and the shared filter bar's Modes checkboxes (Standard, Daily, Blitz, Dread, Custom) have a Custom box, unticked by default like Blitz; a box shows only once you have a run in that mode, and the Players buttons (All / Solo / Multi) split by party size. Saved filters from before the split map onto the new pair. Dread is on by default beside Standard, and a Dread run shows the game's Dread gem in the run list's Asc column in place of "A10", and the run header spells it out with a Dread tag instead. In the Ascension filter and the per-ascension tables Dread is its own rung after A10 (the gem beside its checkbox), so A10 no longer includes Dread runs. Custom runs stay on their own page of the run list and out of every site-wide pool (the home-page totals and the fight-demand cuts), since their rules make them poor comparisons to normal games.
+
+#### Upload config (what the mod uploads)
+
+The mod keeps its settings in `config.json` in `%APPDATA%\SlayTheSpire2\SlayMyStats` (the same file that holds `carry_progress`). The mod creates it with
+the defaults below if it's missing, and re-reads it before every upload batch, so a change applies without restarting the game.
+
+- `uploadsEnabled` (default `true`): `false` stops all uploads. Turn it back on and the mod uploads whatever it skipped.
+- `profiles` (default `"all"`): `"all"`, or a list of profiles; only runs from these upload.
+- `shareMultiplayerIds` (default `true`): `false` strips multiplayer partners' Steam IDs from a run before it's sent (your own stays, so the site can tell which player you are) and sends `multiplayerIdsShared: false` with it.
+
+```json
+{
+  "uploadsEnabled": true,
+  "profiles": ["profile1"],
+  "shareMultiplayerIds": true
+}
+```
+
+A run the config skips isn't marked as uploaded, so the next backfill sends it once the config allows it. If the file doesn't parse, **nothing uploads** until
+it does: the mod shows a main-menu notice (where it can show UI), writes the exact error to `slay-my-stats-config-error.txt` next to the config (deleted
+once the config parses), and logs it.
+
+The site keeps each multiplayer run's `multiplayerIdsShared` (`true` when the upload doesn't say, as with a `.run` file from the Upload page) on the run itself,
+and links a co-op run to the other players' copies only where both shared their IDs (below).
+
+#### Co-op links
+
+Everyone in a co-op game saves their own copy of it. The copies share the seed, and since the party shares one map,
+the same characters in the same order, ascension, mode, result and floor. Each one's start time is that player's own
+PC clock, so they start seconds apart when the clocks agree (up to about 30 seen so far) and by anything when one is
+off. What ties them together for certain is the party's Steam IDs, which a copy carries only when its uploader shared them.
+
+- **At upload** the process Lambda lists each co-op run whose IDs were shared in the private `coop/<seed>.json.gz`,
+  with the party's Steam IDs (as compared after rounding through a float64, which some game builds write them as), the
+  uploader's party slot and the shared fields above. Copies with the same Steam IDs, seed and shared fields are one game
+  when each player has one such copy, whatever their clocks say (within six hours). Another group on the same daily seed,
+  or the same friends on different characters, don't match.
+- **The same group on the same seed more than once.** Different results already tell those attempts apart. Ones that
+  ended the same way are paired by start time, corrected by how far apart the two players' clocks have been on their
+  other linked games (the median), and each pair has to be the nearest for both copies by at least a minute over the
+  runner-up. Anything less clear stays unlinked: a missing link is better than one to the wrong attempt.
+- It then rewrites the public `users/<slug>/_coop.json.gz` of everyone in those games, so whoever uploads last links
+  every copy, and it doesn't matter who uploads first or whether the others had a profile yet. The public file names
+  profiles and party slots only, never a Steam ID.
+- **No link without both.** A copy whose uploader turned `shareMultiplayerIds` off isn't listed (and one sent again with
+  it off is taken off), so neither side shows a link to it.
+- `tools/rebuild_profiles.py`, `remove_runs.py` and `remove_profile.py` keep the index and the links in step; a run
+  or profile taken off the site takes its links with it.
+- **On the page**, `site/boot.js` fetches the links file with the profile (revalidated every visit, since a partner's
+  upload changes it) and the player list for the partners' current names. The run's header shows a Party line:
+  a tab for the profile's own player and one for each partner. A partner's tab fetches that partner's
+  copy (their profile summary, then the month file holding it) and shows it in place, with a link to
+  `/u/<partner>#detail/<their ts>`. The tab goes in the address (`#detail/<ts>/<partner>` or `#detail/<ts>/all`), so a
+  copied link or a reload keeps it. **Played with** above the
+  run list (Runs page only, like the archetype tags) keeps the runs that every picked player is linked to; filtering is
+  by name, since Steam IDs are never public.
+
+### Held runs
+
+A reference for investigated missing IDs is kept in [tools/held-run-sources.md](../tools/held-run-sources.md).
+
+A run that names a character, card, relic or event the game data doesn't have is held: it's left out of the profile
+and the stats, but kept in `raw/` like every upload. That helps remove modded characters and runs with
+content that materially alter the stats for the site.
+
+The list of what's known is cut from `card_data.json` and `relic_data.json` when the Lambda is bundled
+(`tools/build_known_ids.py`), with the events in `event_catalog.json` and the Ancients, plus `tools/retired_ids.json`: content the game has since removed, which older
+runs still carry. Only add to that file what the game's own files (`sts2.dll` at the game data's build) no
+longer have; not seeing something in runs proves nothing. A bundle made without the game data holds nothing.
+The check is a lookup of each ID in the run against that list, so it adds next to nothing to processing.
+
+The upload's result counts the held runs and names the top IDs; the page tells the player, and they're
+reported for trends. `tools/find_unknown_ids.py --bucket slay-my-stats-data` lists every one in `raw/`, with
+the players and builds. After a patch, refresh the game data and deploy. If the parser version, the stats layout (`PICK_SLOTS` and its siblings in the ingest handler), the log reading
+(`DERIVATION_VERSION`, bumped when `derive_telemetry.py`, `measured.py` or `records.py` change what a run publishes; a test
+pins their text) or the accepted ID
+list changed, the deploy runs `tools/rebuild_profiles.py --all` and `tools/rebuild_stats.py`; a changed log reading also
+runs `tools/rebuild_profiles.py --measured --all` first, which re-reads every stored log and replaces (or removes) each
+run's per-floor numbers and records. Each stage records
+its own last successful rebuild in its private data bucket. The first deploy without a record rebuilds once.
+A failed rebuild leaves the previous record in place so the next deploy can retry. Runs that the updated list
+accepts become visible, including when a player had no profile because every run was held.
+
+### Site-wide stats
+
+The home page shows stats across every player's runs, solo and multiplayer side by side (solo leaves out
+daily, Blitz and Custom runs; Dread counts, since it is standard rules at a higher difficulty. Matches the dashboard's default Modes with Players set to Solo): win rate for each and by character; the uncommon and
+rarer cards and the relics with the best win rates (at least 10 runs each); and the fights that end the most
+runs. A card, relic or fight carries a Solo lane and a striped Multi lane under its name -- the two are
+judged apart, since what a card or relic is worth differs between them -- while its place in the list is
+the two modes together. It shows everybody's totals only, never one player's record. The rankings are drawn
+as the same bar lanes as a player's Overview.
+
+Every figure is a running total: `[runs, wins]` pairs, counts, minutes, and best-so-far records. The process
+Lambda tallies just the runs an upload added and adds that onto `users/_stats.json.gz` with a conditional
+write. No one's history is ever reread, and a duplicate run is never counted twice. The file holds raw
+counts for every card and relic, around 11 KB for 660 runs, so the page does the ranking and its thresholds
+can change without recounting. It also counts each character's card and relic picks, and how many were shop
+buys, for the All players favorites on the Cards and Relics pages, plus how often each was offered and how often a skipped
+offer went on to win, for the "All" columns of the card and relic pick rate tables (the file's `pickSlots` says which layout
+it has; a file counted before offers were kept has none, and the page then leaves those columns out until
+`tools/rebuild_stats.py` recounts it). The same file holds each event's visits and options taken (`picks[char].events`, with
+`eventsVersion`), for the Events page's All players column, hidden until a recount.
+An Ancient node a profile lists as only the relic taken (profiles from before parser v8, whose runs have no raw copy) is
+left out of those offer, pick and skip counts, on the site and in the player's own table: counted, it would read as a pick every time
+and a skip never. Changing that rule bumps `OFFERS_VERSION`, which makes the next deploy recount.
+A relic an Ancient's pick hands over (a Capsule's contents, and Touch of Orobas' upgraded starter relic) is a pick
+with no offer: marked `granted`, counted as obtained but never as offered or skipped (`run.ancient_handed_over` is the one rule, with
+`ancientHandedOver` in `js/data.js` as its page twin for profiles parsed before parser v19; the seed files carry the flag).
+
+The Seeds page's All players toggle searches every player's seeds. Each player's `_seeds.json.gz` (about 480 bytes
+a run) is added to by their uploads and fetched only when the toggle is switched on; opening another player's
+seed then loads their month file for the final deck.
+
+The update is best effort, like the player list. `tools/rebuild_stats.py` recounts everything from the
+profiles: run it by hand after adding a new figure, removing or rebuilding a profile, or if an update was
+missed.
+
+### Page views
+
+Each page, tab and run the site shows asks for `/seen.txt` once, its query naming what was shown:
+`?p=/u/<slug>&t=cards`, or `&t=detail&r=<run ts>` on Run Detail (`noteView` in `site/boot.js`, called from
+`showPage` and `syncRunHash`). Nothing reads the reply and the browser keeps nothing; the request is only there so
+CloudFront's access logs record it. The 8 AM digest then counts the day's requests
+(`infra/lambda/ingest/views.py`), keeps the counts in `analytics/views/<day>.json.gz`, and adds a **Page views**
+section to its email: views by page and by tab, yesterday and over the last week, the top player pages and runs,
+and where page loads came from. The paths and tab names come from the requests themselves, so a new page in
+`site/pages/` or a new tab in `PAGES` is counted from the day it ships; anything that doesn't look like a path or
+a name is dropped. No addresses or user agents are kept, and the owner's own visits count like anyone's.
+
+It costs nothing beyond what was already running: the pings are cached at the edge and the logs were already kept.
+The day's total views and visitors also go to CloudWatch as two metrics (eight of the free ten) and show on the
+dashboard's **Page views and visitors** graph; the per-page and per-tab counts stay in the files. The numbers are a day old, and standard logs are best-effort, so a few requests
+can be missing. `tools/visit_sources.py` reads the same logs by hand, for page-load sources over a longer span.
+
+### Maintenance tools
+
+`python tools/rebuild.py --env gamma|prod` rebuilds every profile and recounts the stats in AWS, in the rebuild
+Lambda. A second pass only refreshes every player's multiplayer links (nothing is re-parsed): the links of games with
+ambiguous copies use the clock gaps learned from the games the first pass linked (`--passes 1` skips it) (60 players at a time, the rebuild worker's own cap, so uploads keep theirs; the stats recount is also split across the workers, one player each, and merged in the coordinator; it prints the five slowest players with their per-step timings); `--steam-id <id>` limits it
+to one player, `--stats-only` skips the rebuild, `--dry-run` writes nothing. It runs the code deployed on that stage.
+The tools below are the offline fallback: they work on `local_data/` (the dev server's store), or on the live bucket
+with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`.
+
+- `tools/rebuild_profiles.py` re-parses players' kept uploads after a fix to `run.py`'s parser. Bump
+  `run.PARSER_VERSION` with the fix, then `--stale` rebuilds the profiles an older parser built. `--all`
+  rebuilds every profile, and brings in held runs the game data now knows (see "Held runs").
+  `--scoped` is what the deploy runs: it rebuilds only the profiles the change can affect (a profile's build stamp,
+  `PARSER_SCOPES` and the known-ID diff in `tools/rebuild_scope.py`), advances the rest without re-parsing, and rebuilds
+  whatever it cannot vouch for. Declare a scope there whenever you bump `PARSER_VERSION`; no entry rebuilds everyone.
+- `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
+  onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
+  is the one way to re-derive them after the reading changes (it also re-reads each run's `records`, and removes
+  `measured` and `records` a log no longer gives). In a co-op fight with support recorded, each row also
+  carries `turnPeakBySlot` (per directed pair, the most damage and block one player added for another within one turn,
+  with that turn) and `cardsGivenBySlot` (cards a seat
+  generated into or handed to another seat, each card once); a turn is the number the `turn0` events carry. Old
+  logs have none of these keys. A full rebuild (`tools/rebuild.py`) re-reads each raw upload's own log; runs with no
+  raw copy need `--measured --all` to pick them up from the stored telemetry.
+- Run records (`run.records`, peaks from the mod's event log) and win badges (`run.badges`, from the .run file) are
+  worked out at upload by `infra/lambda/ingest/records.py` for every player whose mod sends its log. Runs from before
+  that get them on the next `tools/rebuild_profiles.py --all` (the kept upload has both). The badge art and text are
+  baked by `tools/bake_badge_art.py` (`ui_icons/badges/`, `badge_catalog.json`).
+- `tools/remove_profile.py --slug <slug>` takes a profile off the site. The player's next upload starts a fresh
+  one. Add `--raw` to delete their kept uploads too.
+- `tools/remove_runs.py --slug <slug> --ts <ts> [--ts ...]` takes single runs off a profile (mod test runs, say):
+  month files, kept raw uploads and telemetry, so a rebuild can't bring them back. `--dry-run` lists first. Delete the
+  `.run` file from the game's history folder too, or the next upload sends it again.
+- `tools/rebuild_stats.py` recounts the site-wide stats and rewrites every player's seed file. Run it after any of the above
+  (`tools/rebuild.py` does, unless `--dry-run`).
+- `tools/seed_gamma.py` copies prod's run data into gamma's bucket as prod built it (adds only, never deletes). The
+  process Lambda fires on uploads only, so the copied raw uploads aren't processed again. `--rebuild` then rebuilds
+  gamma's profiles and stats with the code deployed on gamma (`--local` runs the checkout's own instead), so a change can be checked on gamma against real data;
+  `--no-copy` only rebuilds.
