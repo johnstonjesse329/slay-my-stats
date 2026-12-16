@@ -45,6 +45,6 @@ the next deploy.
 ## Crediting players
 
 When an item came from a player, say so on that item, not in the post's header: wrap it in
-`<span class="credit">Idea from Atkins.</span>`. If the player's feedback note exists, add it as `FB-n`
-(`Idea from Atkins (FB-12).`); if it was given outside the site, just credit the player.
+`<span class="credit">Inspired by Atkins.</span>`. If the player's feedback note exists, add it as `FB-n`
+(`Inspired by Atkins (FB-12).`); if it was given outside the site, just credit the player.
 Don't state who reacted to a post is public; the Who reacted list speaks for itself.
