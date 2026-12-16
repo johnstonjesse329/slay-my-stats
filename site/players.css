@@ -619,6 +619,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .tips-act { padding: 0 0.45rem; border: 1px solid var(--line); border-radius: var(--r-ctl); font-size: var(--fs-xs); }
 .site-page a.tips-link { color: var(--text-dim); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; }
 .site-page a.tips-link:hover { color: #fff; }
+.tips-meta time { white-space: nowrap; }
 .tips-more { margin-top: 0.6rem; }
 .tips-none { padding: 2rem 0; text-align: center; color: var(--text-dim); }
 /* From 1400px the page takes the full content width and the topic groups run in two columns (a group stays whole in one). */

@@ -115,7 +115,7 @@ slay-my-stats/
 ├── site/                    Site-only code
 │   ├── boot.js              router: player finder + site stats on /, profiles on /u/<slug>, pages
 │   ├── pages/               hand-written pages: <name>.html is served at /<name> (see its README)
-│   ├── tips/tips.json       the Tips page's tips (checked on every build); drawn by tips.js
+│   ├── tips/tips.json       the Tips page's tips and each video's upload date (checked on every build); drawn by tips.js
 │   ├── whats-new/           What's new posts, one HTML file each, shown on pages/whats-new.html (see its README)
 │   ├── home-intro.html      the home page's hero: title, upload button, preview picture
 │   ├── home-preview.webp    that picture, and og-preview.png (the link preview): shots of a made-up player,

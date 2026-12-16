@@ -19,7 +19,7 @@ The home page's hero, the band at the top above the site stats, is `site/home-in
 own classes (`players.css`). Every other page's `<h1>` is shown in the slim band above the page (the page itself
 starts after it), so write the title once, as the `<h1>`.
 
-Tips (`tips.html`) is a data page: its tips are `site/tips/tips.json` (checked on every build by `build_site.tips_data()`, tested by `infra/tests/test_tips.py`), drawn by `site/tips.js`, with every word of its own in that file's `TEXT`.
+Tips (`tips.html`) is a data page: its tips, and each source video's upload date under `videos`, are `site/tips/tips.json` (checked on every build by `build_site.tips_data()`, tested by `infra/tests/test_tips.py`), drawn by `site/tips.js`, with every word of its own in that file's `TEXT`.
 
 Preview: `python tools/serve_site.py`, then open `http://localhost:8000/about`. Edits, and new pages, show
 up when you refresh. On the live site a new page also changes the CloudFront setup, which the push asks you

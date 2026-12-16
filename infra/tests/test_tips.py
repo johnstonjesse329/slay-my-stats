@@ -4,6 +4,7 @@ site/tips.js's filtering, counts, spread pick and address logic (run in node).
     infra\\.venv\\Scripts\\python.exe -m unittest infra.tests.test_tips
 """
 import copy
+import datetime
 import json
 import shutil
 import subprocess
@@ -40,6 +41,25 @@ class TipsDataTest(unittest.TestCase):
         self.assertGreater(len(doc["tips"]), 0)
         # every tip is in exactly one topic group
         self.assertEqual(sum(len([t for t in doc["tips"] if t["topic"] == k]) for k in doc["topics"]), len(doc["tips"]))
+
+    def test_every_video_has_a_valid_upload_date_and_none_is_unused(self):
+        videos = DOC.get("videos")
+        self.assertIsInstance(videos, dict, "tips.json has no 'videos' object")
+        today = datetime.date.today()
+        used = {t["video"] for t in DOC["tips"]}
+        for vid in sorted(used - set(videos)):
+            self.fail(f"video {vid} has tips but no entry in 'videos'")
+        for vid in sorted(set(videos) - used):
+            self.fail(f"video {vid} is in 'videos' but has no tips")
+        for vid, info in videos.items():
+            raw = info.get("date") if isinstance(info, dict) else None
+            self.assertIsInstance(raw, str, f"video {vid}: date missing")
+            self.assertRegex(raw, r"^\d{4}-\d{2}-\d{2}$", f"video {vid}: date {raw!r} is not YYYY-MM-DD")
+            try:
+                day = datetime.date.fromisoformat(raw)
+            except ValueError:
+                self.fail(f"video {vid}: date {raw!r} is not a real date")
+            self.assertLessEqual(day, today, f"video {vid}: date {raw} is in the future")
 
     def test_empty_text(self):
         self.bad(lambda t: t.update(text="  "), "text")
@@ -129,6 +149,18 @@ class TipsLogicTest(unittest.TestCase):
           console.log(JSON.stringify([g.map(x => [x.topic, x.tips.length, x.shown.map(t => t.t)]), open[1].shown.length, one.length, one[0].shown.length]));
         """)
         self.assertEqual(out, [[["pathing", 2, [6, 7]], ["elites", 5, [1, 4, 5]]], 5, 1, 5])
+
+    def test_groups_list_newest_video_first_and_preview_draws_newest_per_creator(self):
+        doc = {"topics": ["pathing"], "videos": {"old": {"date": "2026-01-02"}, "new": {"date": "2026-03-04"}}, "tips": [
+            {**tip("A", "pathing", n=1), "video": "old"}, {**tip("A", "pathing", n=2), "video": "new"},
+            {**tip("B", "pathing", n=3), "video": "old"}, {**tip("B", "pathing", n=4), "video": "old"},
+            {**tip("C", "pathing", n=5), "video": "new"}]}
+        out = TipsDataTest.node("""
+          const S = require(process.argv[1]), doc = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+          const g = S.groups(doc, { char: "all", topic: "all", creator: "all" }, new Set())[0];
+          console.log(JSON.stringify([g.tips.map(t => t.t), g.shown.map(t => t.t), S.fmtDate("2026-03-08").includes("2026")]));
+        """, doc)
+        self.assertEqual(out, [[2, 5, 1, 3, 4], [2, 5, 3], True])
 
     def test_address_round_trip_drops_defaults_and_ignores_unknowns(self):
         out = self.run_js("""
