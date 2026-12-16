@@ -389,7 +389,7 @@ function updateAscWinChart(filteredRuns) {
 //    over the whole history, then cropped to the plotted range);
 //  - between them, a step line of the highest ascension won so far (all of its history, before any filter);
 //  - the number of suggestions the player asked the mod for in each run (every screen kind the mod logs), a dot
-//    per run and a line of the average over the last HELP_ASKED_RUNS such runs. Only runs uploaded by a mod
+//    per run and a line of the average over the last HELP_ASKED_RUNS such runs (from the third run on). Only runs uploaded by a mod
 //    version that offers suggestions count (helpCounted), with 0 when they hold no ask; other runs are gaps.
 // Only a character with a counted run is shown, over the range from its first to its last counted run; the
 // suggestions plot comes first and is the tallest, and all characters share its y scale.
@@ -568,13 +568,15 @@ function updateHelpWinCharts(filteredRuns) {
       const wins = group.filter(run => run.won).length;
       winPts.push({ x: to, y: winPctNum(wins, HELP_WINDOW), from, to, text: helpWinsText(wins, HELP_WINDOW) });
     }
-    // Suggestions asked: a dot per counted run, and the average of the last HELP_ASKED_RUNS counted runs (the filtered
-    // ones, whatever runs lie between) from the tenth on, placed at the last run of the group.
+    // Suggestions asked: a dot per counted run, and from the third counted run on the average of the last
+    // HELP_ASKED_RUNS counted runs (fewer until that many exist; the filtered ones, whatever runs lie between),
+    // placed at the last run of the group.
     counted.forEach((run, j) => askedPts.push({ x: history.no.get(run), y: asks[j], text: `Run ${history.no.get(run)}: ${fmtInt(asks[j])} asked` }));
-    for (let j = HELP_ASKED_RUNS - 1; j < counted.length; j++) {
-      const avg = asks.slice(j - HELP_ASKED_RUNS + 1, j + 1).reduce((t, n) => t + n, 0) / HELP_ASKED_RUNS;
-      const from = history.no.get(counted[j - HELP_ASKED_RUNS + 1]), to = history.no.get(counted[j]);
-      askedAvg.push({ x: to, y: avg, text: `Runs ${from}–${to}: ${avg.toFixed(1)} asked per run (avg of ${HELP_ASKED_RUNS})` });
+    for (let j = 2; j < counted.length; j++) {
+      const n = Math.min(j + 1, HELP_ASKED_RUNS);
+      const avg = asks.slice(j - n + 1, j + 1).reduce((t, v) => t + v, 0) / n;
+      const from = history.no.get(counted[j - n + 1]), to = history.no.get(counted[j]);
+      askedAvg.push({ x: to, y: avg, text: `Runs ${from}–${to}: ${avg.toFixed(1)} asked per run (avg of ${n})` });
     }
     // Highest ascension won: the level reached before the range carries into its left edge, and the line holds
     // its last level to the right edge. Only the rises inside the range carry a point.
