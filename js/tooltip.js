@@ -127,7 +127,7 @@ function chartTooltipHandler({ chart, tooltip }) {
   placePopup(el, {
     left: canvasRect.left + l - pad, right: canvasRect.left + r + pad,
     top: canvasRect.top + t - pad, bottom: canvasRect.top + b + pad,
-  }, { sides: ["right", "left", "above", "below"], gap: 12 });
+  }, { sides: ["right", "left", "above", "below"], gap: 12, keepOut: floatingWidgetRects() });
 }
 
 Chart.defaults.plugins.tooltip.enabled = false;

@@ -386,8 +386,7 @@ function updateAscWinChart(filteredRuns) {
 // Wins and drafting help (per character): three plots on one run-number axis, each character's own
 // runs counted from its first (all of its history, before any filter, so a run keeps its number):
 //  - win % over the last HELP_WINDOW runs the filters let through, from the window's first full run on;
-//  - between them, each ascension's label at the run of its first win (the ascensions the filter shows), stacked
-//    in one column where labels would overlap;
+//  - between them, a step line of the highest ascension won so far (all of its history, before any filter);
 //  - the share of draft screens (card rewards, shops, card grids) the player asked the mod's "?" for over
 //    the same window. Only runs the mod logged every draft screen for count (run.helpEvery): on an older
 //    mod's run the stored "asked" is a default, not a click. A window with any other run has no point.
@@ -395,21 +394,27 @@ function updateAscWinChart(filteredRuns) {
 const HELP_WINDOW = 20;
 const HELP_ASKED_RUNS = 10;
 const HELP_DRAFT_KINDS = ["card", "shop", "grid"];
-const HELP_PANELS = [{ key: "win", label: "Win %" }, { key: "first", label: "" }, { key: "asked", label: "Draft screens asked (%)" }];
+const HELP_PANELS = [{ key: "win", label: "Win %" }, { key: "first", label: "Highest ascension won" }, { key: "asked", label: "Draft screens asked (%)" }];
 const HELP_AXIS_W = 44;        // the y axes are one width in all three plots, so their x axes line up
 
-// Per character: its runs oldest first, each run's number (1-based), and the first win at each ascension.
+// The step line's level for an ascension: Dread sits above A10 with a gap, for the gem.
+const helpLevel = asc => asc === DREAD_ASC ? 12.5 : asc;
+
+// Per character: its runs oldest first, each run's number (1-based), and the highest ascension won so far at each run.
 const helpHistory = (() => {
   const byChar = {};
   [...DATA.runsData].sort((a, b) => a.ts - b.ts).forEach(run => { (byChar[run.char] ??= []).push(run); });
   const out = {};
   DATA.characters.forEach(char => {
-    const runs = byChar[char] || [], no = new Map(), first = new Map();
+    const runs = byChar[char] || [], no = new Map(), rises = [];
+    let best = -1;
     runs.forEach((run, i) => {
       no.set(run, i + 1);
-      if (run.won && !first.has(runAsc(run))) first.set(runAsc(run), i + 1);
+      if (run.won && runAsc(run) > best) { best = runAsc(run); rises.push({ x: i + 1, y: helpLevel(best), asc: best }); }
     });
-    out[char] = { runs, no, firstWins: [...first].map(([asc, at]) => ({ asc, at })).sort((a, b) => a.at - b.at) };
+    // The line holds its level to the character's last run.
+    if (rises.length && rises[rises.length - 1].x < runs.length) rises.push({ x: runs.length, y: helpLevel(best), asc: best, end: true });
+    out[char] = { runs, no, rises };
   });
   return out;
 })();
@@ -417,81 +422,18 @@ const helpHistory = (() => {
 const helpPlural = (n, one, many) => `${fmtInt(n)} ${n === 1 ? one : many}`;
 const helpWinsText = (wins, runs) => `${helpPlural(wins, "win", "wins")} in ${helpPlural(runs, "run", "runs")}`;
 
-// The first-win labels: each ascension's label ("A5"; Dread as the gem) sits at the run of its first win, on
-// the same x scale as the plots above and below, in the character's colour. Labels that would run into each
-// other form one column (lowest ascension on top) centred on the median of their runs, so none is hidden. Hovering or tapping one names its run.
-const FIRST_ROW_H = 18, FIRST_TOP = 22, FIRST_BOTTOM = 2, FIRST_GEM = 16;
-function firstWinLayout(chart) {
-  const ctx = chart.ctx, x = chart.scales.x;
-  ctx.save();
-  ctx.font = `14px ${Chart.defaults.font.family}`;
-  // Each first win starts as its own column; columns that would overlap merge into one, centred at the
-  // median of its runs' positions, until none overlap. A column lists its ascensions lowest first.
-  let cols = chart.data.datasets[0].data.map(d => {
-    const w = d.asc === DREAD_ASC ? FIRST_GEM * (DREAD_GEM.naturalWidth || FIRST_GEM) / (DREAD_GEM.naturalHeight || FIRST_GEM) : ctx.measureText(ascLabel(d.asc)).width;
-    return { w, xs: [x.getPixelForValue(d.x)], items: [d] };
-  });
-  ctx.restore();
-  const centre = c => { const v = [...c.xs].sort((p, q) => p - q), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
-  for (let merged = true; merged;) {
-    merged = false;
-    cols.forEach(c => { c.cx = centre(c); });
-    cols.sort((p, q) => p.cx - q.cx);
-    for (let i = 0; i + 1 < cols.length; i++) {
-      const p = cols[i], q = cols[i + 1];
-      if (q.cx - q.w / 2 > p.cx + p.w / 2 + 4) continue;
-      cols.splice(i, 2, { w: Math.max(p.w, q.w), xs: [...p.xs, ...q.xs], items: [...p.items, ...q.items] });
-      merged = true;
-      break;
-    }
-  }
-  const boxes = [];
-  cols.forEach(c => c.items.sort((p, q) => p.asc - q.asc).forEach((d, row) => boxes.push({ d, cx: c.cx, w: c.w, row })));
-  return { rows: Math.max(0, ...cols.map(c => c.items.length)), boxes };
-}
-const firstWinStrip = {
-  id: "firstWinStrip",
-  afterEvent(chart, args) {
-    const e = args.event, was = chart._firstHot;
-    if (e.type === "mouseout") chart._firstHot = null;
-    else if (e.type === "mousemove" || e.type === "click" || e.type === "mousedown") {
-      const top = chart.chartArea.top;
-      chart._firstHot = (chart._firstBoxes || []).find(b => Math.abs(e.x - b.cx) <= b.w / 2 + 3 && e.y >= top + b.row * FIRST_ROW_H && e.y < top + (b.row + 1) * FIRST_ROW_H) || null;
-    } else return;
-    if (chart._firstHot !== was) args.changed = true;
-  },
+// Highest ascension won: a step line on the same run-number scale as the plots above and below. Dread is the level
+// above A10 and is drawn as the game's gem (js: drawDreadGem), as on the ascension axes.
+const HELP_TOP_LEVEL = 12.5;
+const helpGemPoints = {
+  id: "helpGemPoints",
   afterDatasetsDraw(chart) {
-    const { ctx, chartArea: area } = chart, set = chart.data.datasets[0];
-    const { boxes } = firstWinLayout(chart), hot = chart._firstHot;
-    chart._firstBoxes = boxes;
-    ctx.save();
-    ctx.font = `14px ${Chart.defaults.font.family}`;
-    ctx.textBaseline = "top";
-    ctx.textAlign = "left";
-    ctx.fillStyle = CHART_UI.faint;
-    ctx.fillText("First recorded wins", 0, 0);
-    ctx.textAlign = "center";
-    boxes.forEach(b => {
-      const on = hot && hot.d === b.d, y = area.top + b.row * FIRST_ROW_H + 1;
-      if (b.d.asc === DREAD_ASC) {
-        if (DREAD_GEM.naturalWidth) drawDreadGem(ctx, b.cx, y, FIRST_GEM);
-      } else {
-        ctx.fillStyle = on ? CHART_UI.ring : set.borderColor;
-        ctx.fillText(ascLabel(b.d.asc), b.cx, y);
-      }
+    if (!DREAD_GEM.naturalWidth) return;
+    chart.getDatasetMeta(0).data.forEach((pt, i) => {
+      if (chart.data.datasets[0].data[i].asc === DREAD_ASC && !chart.data.datasets[0].data[i].end) drawDreadGem(chart.ctx, pt.x, pt.y - 7, 14);
     });
-    if (hot) {
-      const text = `First won on run ${hot.d.x}`, w = ctx.measureText(text).width + 14;
-      const left = Math.min(Math.max(hot.cx - w / 2, 0), chart.width - w), y = area.top + (hot.row + 1) * FIRST_ROW_H + 2;
-      ctx.fillStyle = "rgba(20, 16, 40, 0.95)";
-      ctx.strokeStyle = CHART_UI.grid;
-      ctx.fillRect(left, y, w, 24);
-      ctx.strokeRect(left + 0.5, y + 0.5, w - 1, 23);
-      ctx.fillStyle = CHART_UI.text;
-      ctx.textBaseline = "middle";
-      ctx.fillText(text, left + w / 2, y + 12.5);
-    }
-    ctx.restore();
+    const y = chart.scales.y;
+    drawDreadGem(chart.ctx, chart.chartArea.left - 14, y.getPixelForValue(HELP_TOP_LEVEL) - 7, 14);
   },
 };
 
@@ -529,42 +471,38 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
   count.hidden = true;
   cell.querySelector(".multiple-panel-win").appendChild(count);
   const first = new Chart(canvases.first, {
-    type: "scatter",
-    plugins: [firstWinStrip],
-    data: { datasets: [{ data: [], borderColor: color, backgroundColor: color, pointRadius: 0, hitRadius: 12, hoverRadius: 0 }] },
+    type: "line",
+    plugins: [helpGemPoints],
+    data: { datasets: [{
+      data: [], borderColor: color, backgroundColor: color, borderWidth: 2, stepped: "after", fill: false, spanGaps: false,
+      pointRadius: ctx => ctx.raw && !ctx.raw.end && ctx.raw.asc !== DREAD_ASC ? 3 : 0,
+      pointHoverRadius: ctx => ctx.raw && !ctx.raw.end && ctx.raw.asc !== DREAD_ASC ? 5 : 0,
+      pointHitRadius: 10, clip: false,
+    }] },
     options: {
       responsive: true, maintainAspectRatio: false,
-      layout: { padding: { top: FIRST_TOP, bottom: FIRST_BOTTOM, right: 20 } },
-      events: ["mousemove", "mouseout", "click", "touchstart", "touchmove"],
-      plugins: { legend: { display: false }, tooltip: { enabled: false } },
+      layout: { padding: { top: 10, right: 20 } },
+      interaction: { mode: "nearest", axis: "x", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          filter: item => !item.raw.end,
+          callbacks: { title: () => "", label: ctx => ` ${ascLabel(ctx.raw.asc)} first won on run ${ctx.raw.x}` },
+        },
+      },
       scales: {
         x: { ...helpXAxis(false), display: false },
-        y: { min: 0, max: 1, grid: { display: false }, ticks: { display: false }, afterFit: axis => { axis.width = HELP_AXIS_W; } },
+        y: {
+          type: "linear", min: -0.5, max: HELP_TOP_LEVEL + 0.7, grid: { color: CHART_UI.grid },
+          afterBuildTicks: axis => { axis.ticks = [0, 5, 10, HELP_TOP_LEVEL].map(value => ({ value })); },
+          ticks: { callback: v => v === HELP_TOP_LEVEL ? "" : `A${v}` },
+          afterFit: axis => { axis.width = HELP_AXIS_W; },
+        },
       },
     },
   });
   return { win: makeHelpLine(canvases.win, color, true, false), first, asked: makeHelpLine(canvases.asked, color, false, true), count, cell };
 });
-
-// The strip is as tall as the tallest column among the characters on its screen row (one row of the grid
-// on desktop, each character alone on a phone). Run again once the canvases have their final width.
-function sizeFirstStrips() {
-  const lines = new Map(), tops = helpCharts.map(c => Math.round(c.cell.getBoundingClientRect().top));
-  helpCharts.forEach((c, i) => lines.set(tops[i], Math.max(lines.get(tops[i]) || 1, firstWinLayout(c.first).rows)));
-  helpCharts.forEach((c, i) => {
-    const rows = lines.get(tops[i]);
-    c.first.canvas.closest(".panel-canvas").style.height = `${FIRST_TOP + FIRST_BOTTOM + rows * FIRST_ROW_H}px`;
-    c.first.resize();
-  });
-}
-// The canvases settle on their width after the first update and again when the page is resized.
-let firstStripWidth = 0;
-new ResizeObserver(() => {
-  const w = document.getElementById("helpWinGrid").clientWidth;
-  if (w === firstStripWidth) return;
-  firstStripWidth = w;
-  requestAnimationFrame(() => requestAnimationFrame(sizeFirstStrips));
-}).observe(document.getElementById("helpWinGrid"));
 
 function updateHelpWinCharts(filteredRuns) {
   const passing = new Set(filteredRuns), shown = [];
@@ -595,9 +533,8 @@ function updateHelpWinCharts(filteredRuns) {
     count.hidden = !short;
     cell.querySelector(".multiple-panel-win .panel-canvas").hidden = short;
     if (short) count.textContent = helpWinsText(match.filter(run => run.won).length, match.length);
-    const firsts = history.firstWins.filter(f => sharedActiveAscs.has(f.asc)).map(f => ({ x: f.at, y: 0.5, asc: f.asc }));
     const max = Math.max(history.runs.length, 2);
-    [[win, winPts], [first, firsts], [asked, askedPts]].forEach(([chart, data]) => {
+    [[win, winPts], [first, history.rises], [asked, askedPts]].forEach(([chart, data]) => {
       chart.data.datasets[0].data = data;
       chart.options.scales.x.max = max;
     });
@@ -614,8 +551,6 @@ function updateHelpWinCharts(filteredRuns) {
     c.first.update();
     if (shown[i]) c.asked.update();
   });
-  sizeFirstStrips();
-  requestAnimationFrame(sizeFirstStrips);
 }
 
 // -------------------------------------------------------------------------
