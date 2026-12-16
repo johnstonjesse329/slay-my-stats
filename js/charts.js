@@ -515,7 +515,7 @@ function makeAskedChart(canvas, color) {
     options: {
       responsive: true, maintainAspectRatio: false,
       layout: { padding: { top: 6, right: 20 } },
-      interaction: { mode: "nearest", intersect: true },
+      interaction: { mode: "nearest", axis: "x", intersect: false },   // the run under the pointer: its dot and the average there (like the sibling plots)
       plugins: { legend: { display: false }, tooltip: { callbacks: { title: () => "", label: ctx => ` ${ctx.raw.text}` } } },
       scales: { x: helpXAxis(false), y: { ...helpYAxis(), max: 4, ticks: { stepSize: 1 } } },
     },

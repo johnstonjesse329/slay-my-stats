@@ -3,7 +3,8 @@
 // overlay rather than rebuilt, so the legend toggles and the chart's state come with them; a
 // placeholder of the same size holds their place in the page, and they go back on close.
 // Every graph is registered through addChartExpand, on the page's title row. The lane cards (Time played, Cards &
-// relics) hold two charts side by side, each with its own button, added when renderCharLanes draws them.
+// relics; Fight win %, HP entering fight, Damage taken) hold several charts side by side, each with its own button,
+// added when renderCharLanes / renderFightLanes draw them.
 const CHART_EXPAND_ICON = `<svg class="chart-expand-zoom" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5 18 18M6 8.5h5M8.5 6v5"/></svg>`;
 let chartExpand = null;   // the open overlay: { ov, panel, moved: [{ node, ph }], opener, charts }
 const chartExpandButtons = [];
@@ -195,9 +196,6 @@ function initChartExpand() {
   const graphs = [
     // [an element in the graph's panel, the nodes that show it]
     ["eliteCheckpointChart", () => [document.getElementById("eliteCheckpointChart")?.closest(".chart-wrap")]],
-    ["win-lanes", byId("win-lanes")],
-    ["hp-lanes", byId("hp-lanes")],
-    ["dmg-lanes", byId("dmg-lanes")],
   ];
   for (const [anchor, nodes] of graphs) {
     const heading = document.getElementById(anchor)?.closest(".chart-box")?.querySelector(":scope > h2, :scope > h3");

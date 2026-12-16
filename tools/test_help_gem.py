@@ -115,6 +115,29 @@ def check_lane_cards(page, errors):
                 errors.append(f"{host}/{name}: closing did not put the chart back")
 
 
+def check_fight_cards(page, errors):
+    """Fight win %, HP entering fight, Damage taken: each section (an act's elites or bosses) is its own chart."""
+    for host in ("win-lanes", "hp-lanes", "dmg-lanes"):
+        card = page.locator(f"#{host}")
+        sections = card.locator(".fl-groups > div")
+        n = sections.count()
+        if not n:
+            continue
+        if card.locator("button.chart-expand").count() != n:
+            errors.append(f"{host}: {n} sections but {card.locator('button.chart-expand').count()} expand buttons")
+            continue
+        button = sections.nth(0).locator("button.chart-expand")
+        button.scroll_into_view_if_needed()
+        button.click()
+        page.wait_for_timeout(300)
+        if page.locator(".chart-expand-overlay .chart-expand-body .fl-rows").count() != 1:
+            errors.append(f"{host}: the large view does not hold exactly one section")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(200)
+        if card.locator(".fl-rows").count() != n:
+            errors.append(f"{host}: closing did not put the section back")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base", default=BASE)
@@ -130,6 +153,7 @@ def main():
                 page.close()
                 continue
             check_lane_cards(page, errors)
+            check_fight_cards(page, errors)
             page.evaluate(HOOK)
             page.wait_for_function("window.__gems !== undefined")
             cells = page.locator("#helpWinGrid > .multiple:not([hidden])")

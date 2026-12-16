@@ -8,6 +8,10 @@ profile's Overview, a solo run and a multiplayer run, and fails when:
   patch labels overlap     two build labels in the same row overlap
   patch labels dropped     a monthly chart draws fewer build labels than the builds it has dashed lines for
                            (the spec shows every version; narrow charts stagger them into more rows)
+  chart without expand     a chart on the page (a canvas, or a lane chart: .re-rows, .fl-rows) has no visible expand button
+                           that opens it large (CHART_NOT_EXPANDABLE lists the deliberate exceptions, each with its reason)
+  chart without tooltip    on the Overview, hovering the middle of a chart's plot opens no tooltip (CHART_NO_TOOLTIP: the
+                           exceptions, each with its reason)
   act picker ignored       on a phone, choosing another act does not move the Deck, Gold and Relics charts
                            (they must show one act's floors, like HP and Keeping Up)
 
@@ -27,10 +31,53 @@ from preview_server import start_server, stop_server   # noqa: E402
 import check_overflow as co                            # noqa: E402
 
 MIN_PLOT = 160
+# Charts that are deliberately not expandable: canvas id (or .class of the wrapper when it has no id) -> why.
+CHART_NOT_EXPANDABLE = {
+}
+# Overview charts that deliberately show no tooltip on a hover of their middle: canvas id -> why.
+CHART_NO_TOOLTIP = {
+}
 DEFAULT_SIZES = "1920x1080,390x844m"
 
 NAMES_JS = """() => [...document.querySelectorAll('canvas')].filter(c => window.Chart && Chart.getChart(c)).map(c => ({
   id: c.id || c.parentElement.className, role: c.getAttribute('role'), label: (c.getAttribute('aria-label') || '').trim() }))"""
+
+# Every chart on the page and whether a visible expand button opens it (chart-expand.js keeps the buttons and the
+# nodes each one moves into the overlay). A chart is a canvas with a Chart instance, or a lane chart (.re-rows,
+# .fl-rows). Canvases in an open overlay are not on the page.
+EXPAND_JS = """() => {
+  const specs = chartExpandButtons.filter(s => s.button.isConnected && !s.button.hidden && s.button.getClientRects().length);
+  const nodes = specs.map(s => { try { return s.nodes().filter(Boolean); } catch (e) { return []; } });
+  const els = [...document.querySelectorAll('canvas')].filter(c => window.Chart && Chart.getChart(c)).concat(
+    [...document.querySelectorAll('.re-rows, .fl-rows')]);
+  return els.filter(el => el.getClientRects().length && !el.closest('.chart-expand-overlay')).map(el => ({
+    id: el.id || el.className || el.parentElement.className,
+    // A lane chart needs a button of its own: one button over several lane charts (a card's two lanes, or its
+    // eight sections) is the miss. A canvas may share one with its cell's other plots.
+    expand: nodes.some(ns => ns.some(n => n === el || n.contains(el))
+      && (!el.matches('.re-rows, .fl-rows') || ns.reduce((k, n) => k + (n.matches('.re-rows, .fl-rows') ? 1 : n.querySelectorAll('.re-rows, .fl-rows').length), 0) === 1)),
+  }));
+}"""
+
+# Where to hover each visible chart of the page: in the column of the data nearest the plot's middle, 24px below
+# its point (a bar: inside the bar), so a chart that only answers right on a dot or line fails. A chart with
+# nothing plotted is skipped. The site's tooltips are the shared floating element (js/tooltip.js), not Chart.js's own.
+HOVER_JS = """() => [...document.querySelectorAll('canvas')].filter(c => window.Chart && Chart.getChart(c) && c.getClientRects().length
+    && !c.closest('.chart-expand-overlay') && c.id).map(c => c.id)"""
+HOVER_POS_JS = """(id) => {
+  const c = document.getElementById(id), ch = Chart.getChart(c), a = ch.chartArea, mid = (a.left + a.right) / 2;
+  let best = null;
+  ch.data.datasets.forEach((d, i) => ch.getDatasetMeta(i).data.forEach(el => {
+    if (!isFinite(el.x) || !isFinite(el.y) || el.skip || (ch.config.type === 'bar' && Math.abs((el.base ?? a.bottom) - el.y) < 2)) return;
+    if (!best || Math.abs(el.x - mid) < Math.abs(best.x - mid)) best = el;
+  }));
+  if (!best) return null;
+  c.scrollIntoView({ block: 'center' });
+  const r = c.getBoundingClientRect();
+  const y = ch.config.type === 'bar' ? (best.y + (best.base ?? a.bottom)) / 2 : Math.min(best.y + 24, a.bottom);
+  return { x: r.left + best.x, y: r.top + y };
+}"""
+HOVER_STATE_JS = """() => parseFloat(getFloatingTooltipEl().style.opacity) > 0"""
 
 PLAYER_JS = """() => [...document.querySelectorAll('.party-floor-player canvas')].filter(c => c.offsetParent && Chart.getChart(c)).map(c => {
   const a = Chart.getChart(c).chartArea; return { id: c.closest('.party-floor-player').dataset.player, plot: Math.round(a.bottom - a.top) }; })"""
@@ -74,6 +121,27 @@ def run_size(base, slug, runs, size, verbose):
                         if c["role"] != "img" or not c["label"]:
                             fails.append((name, "unnamed chart", f"{c['id']} (role={c['role']!r}, label={c['label']!r})"))
                     notes.append(f"{name}: charts checked")
+                    charts = page.evaluate(EXPAND_JS)
+                    for c in charts:
+                        if not c["expand"] and c["id"] not in CHART_NOT_EXPANDABLE:
+                            fails.append((name, "chart without expand", c["id"]))
+                    notes.append(f"{name}: {len(charts)} charts, {sum(c['expand'] for c in charts)} with an expand button")
+                    if name == "overview":
+                        missing = []
+                        for cid in page.evaluate(HOVER_JS):
+                            if cid in CHART_NO_TOOLTIP:
+                                continue
+                            pos = page.evaluate(HOVER_POS_JS, cid)
+                            if not pos:
+                                continue   # nothing plotted
+                            page.mouse.move(2, 2)
+                            page.wait_for_timeout(60)
+                            page.mouse.move(pos["x"], pos["y"], steps=3)
+                            page.wait_for_timeout(150)
+                            if not page.evaluate(HOVER_STATE_JS):
+                                missing.append(cid)
+                        if missing:
+                            fails.append((name, "chart without tooltip", ", ".join(missing)))
                     if name == "overview":
                         for c in page.evaluate(PATCH_JS):
                             if c["drawn"] != c["total"]:
