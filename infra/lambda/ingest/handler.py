@@ -2114,10 +2114,12 @@ def _summary(name: str, months: dict, no_raw, parser: int, tally: dict | None = 
     return out
 
 
-def stored_months(store, slug: str, doc: dict):
+def stored_months(store, slug: str, doc: dict, etags: dict | None = None):
     """Yield (month, runs) for every month on a profile, oldest first, one
     month in memory at a time. Reads a profile from before month files
-    (v1, every run in the one file) too."""
+    (v1, every run in the one file) too. Pass a dict as `etags` to have it
+    filled with each month file's ETag as read (None when the file is
+    missing); a v1 profile has no month files, so nothing is recorded."""
     if doc.get("v", 1) < 2:
         by_month = {}
         for r in doc.get("runs", []):
@@ -2126,6 +2128,8 @@ def stored_months(store, slug: str, doc: dict):
         return
     for m in sorted(doc.get("months", {})):
         got = store.get(month_key(slug, m))
+        if etags is not None:
+            etags[m] = got[2] if got else None
         yield m, _unpack(got[0])["runs"] if got else []
 
 
@@ -2510,6 +2514,10 @@ class _Clock:
             self.timings[self.step] = self.timings.get(self.step, 0.0) + time.perf_counter() - self.t
 
 
+class _MonthMoved(Exception):
+    """A month file changed between a rebuild's first pass and its write."""
+
+
 def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: bool = False,
                     lookup_name=None, *, strict: bool = False, timings: dict | None = None,
                     allow_drop: set | None = None) -> dict:
@@ -2532,7 +2540,23 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
     Pass a dict as `timings` to have it filled with the seconds each step took:
     read_summary, read_raw (store reads of the raw uploads), parse, read_months,
     write_months, coop and put_summary (the summary and the player list).
+    Each month write or delete is conditional on the month file the first pass read; if an
+    upload changed one meanwhile, the rebuild starts over, and gives up with "busy" after
+    MERGE_RETRIES tries.
     """
+    for _ in range(MERGE_RETRIES):
+        try:
+            return _rebuild_profile_once(store, steam_id, now, dry_run, lookup_name, strict=strict,
+                                         timings=timings, allow_drop=allow_drop)
+        except _MonthMoved:
+            continue
+    raise IngestError(503, "busy", "The profile is busy. Run the rebuild again.")
+
+
+def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_run: bool = False,
+                          lookup_name=None, *, strict: bool = False, timings: dict | None = None,
+                          allow_drop: set | None = None) -> dict:
+    """One attempt of rebuild_profile; raises _MonthMoved when a month changed under it."""
     with _Clock(timings, "read_summary"):
         slug, etag, doc = _read_profile(store, steam_id)
     if doc is None:
@@ -2560,9 +2584,9 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
         keep = no_raw | ((guarded | held_ts) - spool.ts)
         fresh_months = set(spool.months())
 
-        def every_month():
+        def every_month(etags=None):
             fresh = set(fresh_months)
-            for m, old in _timed(stored_months(store, slug, doc), timings, "read_months"):
+            for m, old in _timed(stored_months(store, slug, doc, etags), timings, "read_months"):
                 fresh.discard(m)
                 yield m, old
             for m in sorted(fresh):
@@ -2571,7 +2595,8 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
         # First pass, nothing written: the final run set of every month, and what would go.
         months, dropped, early_coop, tally = {}, 0, [], {}
         published, proposed = set(), {}
-        for m, old in every_month():
+        snap = {}  # month -> ETag the first pass read; the second pass writes only over that
+        for m, old in every_month(snap):
             early = [r for r in old if _ends_before_floor_three(r)]
             no_raw.difference_update(r["ts"] for r in early)
             keep.difference_update(r["ts"] for r in early)
@@ -2605,13 +2630,27 @@ def rebuild_profile(store, steam_id: str, now: float | None = None, dry_run: boo
                               + "; ".join(f"{ts} ({why})" for ts, why in sorted(refused.items()))
                               + ". Pass exactly those start times as allow_drop to let them go.")
         # Second pass: write. no_raw and keep already have the early runs taken out.
-        for m, old in every_month():
+        # Every write is conditional on the file the first pass read: an upload that landed in
+        # between moves the month, and the whole rebuild runs again (_MonthMoved).
+        reread = {}
+        for m, old in every_month(reread):
             runs = merge_runs([r for r in old if r["ts"] in keep or r["ts"] in no_raw], spool.runs(m))[0]
+            tracked = m in snap  # a month the summary doesn't list (or a v1 profile) has no snapshot
+            if tracked and reread.get(m) != snap[m]:
+                raise _MonthMoved()
             with _Clock(timings, "write_months"):
-                if runs:
-                    _put_over(store, month_key(slug, m), _pack({"v": 2, "runs": runs}))
-                else:
-                    store.delete(month_key(slug, m))
+                try:
+                    if not tracked:
+                        if runs:
+                            _put_over(store, month_key(slug, m), _pack({"v": 2, "runs": runs}))
+                        else:
+                            store.delete(month_key(slug, m))
+                    elif runs:
+                        store.put(month_key(slug, m), _pack({"v": 2, "runs": runs}), {}, snap[m])
+                    else:
+                        store.delete(month_key(slug, m), snap[m])
+                except StoreConflict:
+                    raise _MonthMoved() from None
         with _Clock(timings, "coop"):
             coop, coop_drop = spool.coop()
             _update_coop(store, slug, coop, [*coop_drop, *early_coop])
@@ -2932,8 +2971,15 @@ class S3Store:
                 return None
             raise
 
-    def delete(self, key):
-        self._s3.delete_object(Bucket=self._bucket, Key=key)
+    def delete(self, key, if_match=None):
+        """Remove the object; with `if_match`, only if it still has that ETag (else StoreConflict)."""
+        cond = {"IfMatch": if_match} if if_match else {}
+        try:
+            self._s3.delete_object(Bucket=self._bucket, Key=key, **cond)
+        except self._s3.exceptions.ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("PreconditionFailed", "ConditionalRequestConflict"):
+                raise StoreConflict() from e
+            raise
 
     def list(self, prefix):
         return [key for key, _ in self.list_modified(prefix)]
@@ -3002,8 +3048,10 @@ class DirStore:
         st = p.stat()
         return f"{st.st_mtime_ns}-{st.st_size}"
 
-    def delete(self, key):
+    def delete(self, key, if_match=None):
         p = self._path(key)
+        if if_match is not None and self.etag(key) != if_match:
+            raise StoreConflict()
         for f in (p, p.with_name(p.name + ".meta.json")):
             f.unlink(missing_ok=True)
 
