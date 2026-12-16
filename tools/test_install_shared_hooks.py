@@ -37,9 +37,19 @@ def run(cwd, *args, check=True, input=None):
     return subprocess.run(args, cwd=cwd, check=check, env=ENV, capture_output=True, text=True, input=input)
 
 
-class Shared(unittest.TestCase):
+class SharedCases:
+    # None: MSYS_NO_PATHCONV unset in the hook environment; "1": set, as the deploy runbook requires.
+    MSYS_NO_PATHCONV = None
+
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
+        # The hooks run with ENV; the wrappers must work with and without Git Bash's path conversion.
+        if self.MSYS_NO_PATHCONV is None:
+            ENV.pop("MSYS_NO_PATHCONV", None)
+        else:
+            ENV["MSYS_NO_PATHCONV"] = self.MSYS_NO_PATHCONV
+        self.addCleanup(ENV.pop, "MSYS_NO_PATHCONV", None)
+        # The temp repos live under a folder whose name contains a space, like "E:/GitHub repos".
+        self._tmp = tempfile.TemporaryDirectory(prefix="smst hooks ")
         root = Path(self._tmp.name)
         self.root = root
         self.bare = root / "origin.git"
@@ -221,6 +231,14 @@ class Shared(unittest.TestCase):
         self.assertTrue({"pre-push", "post-checkout", "pre-commit"} <= names)
         for n in ("pre-push", "post-checkout", "pre-commit"):
             self.assertNotIn(b"\r", (self.common / "shared-hooks" / n).read_bytes())
+
+
+class PathConvUnset(SharedCases, unittest.TestCase):
+    MSYS_NO_PATHCONV = None
+
+
+class NoPathConv(SharedCases, unittest.TestCase):
+    MSYS_NO_PATHCONV = "1"
 
 
 if __name__ == "__main__":

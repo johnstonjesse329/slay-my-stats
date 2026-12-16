@@ -106,7 +106,9 @@ def sibling_modules(sha: str, path: str, seen: dict[str, bytes]) -> None:
 
 PRELUDE = """#!/bin/sh
 # Shared hook '{name}' (installed by tools/install_shared_hooks.py; do not edit, re-run the installer).
-here=$(cd "$(dirname "$0")" && pwd) || {{ echo "shared hook {name}: cannot locate its folder" >&2; exit 1; }}
+# Every path handed to a native program (python.exe) must be a Windows mixed path (E:/dir with spaces):
+# Git Bash's /e/dir form is only converted for native programs when MSYS_NO_PATHCONV is unset.
+here=$(cd "$(dirname "$0")" && {{ pwd -W 2>/dev/null || cygpath -m "$PWD" 2>/dev/null || pwd; }}) || {{ echo "shared hook {name}: cannot locate its folder" >&2; exit 1; }}
 delegate=$(cat "$here/delegate-dir" 2>/dev/null)
 run_delegate() {{
     h="$delegate/$1"
