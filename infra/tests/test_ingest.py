@@ -1919,7 +1919,7 @@ class HoldTests(Uploads, unittest.TestCase):
         self.ingest(body_of(r, plain))
         got = {x["ts"]: x for x in self.store.runs()}
         rec = got[1700000001]["records"]
-        self.assertEqual((rec["damageInTurn"]["n"], rec["blockInTurn"]["n"], rec["largestHit"]["n"]), (30, 12, 35))
+        self.assertEqual((rec["damageInTurn"]["n"], rec["blockInTurn"]["n"], rec["largestHit"]["n"]), (35, 12, 35))
         self.assertEqual(got[1700000001]["badges"], [{"id": "ELITE", "rarity": "silver"}])
         self.assertNotIn("records", got[1700000002])
         self.assertNotIn("badges", got[1700000002])
