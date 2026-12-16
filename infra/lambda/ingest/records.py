@@ -40,7 +40,9 @@ def records(log, slot):
             encounters[e["f"]] = (e["a"].get("enc") or "").replace("ENCOUNTER.", "")
 
     plays = defaultdict(set)      # (fight, turn) -> card instances played by hand
-    dmg = defaultdict(int)
+    dmg = defaultdict(int)        # (fight, turn) -> dealt + overkill
+    dealt = defaultdict(int)
+    ovk = defaultdict(int)
     blk = defaultdict(int)
     start = {}                    # (fight, turn) -> energy the turn opened with
     cards = defaultdict(int)      # (fight, turn) -> energy gained by cards and relics
@@ -57,7 +59,12 @@ def records(log, slot):
                 and _slot(a) == slot and a.get("t") not in ("Osty", "Byrdpip"):
             n = a.get("total") or 0
             over = a.get("ovk") or 0
-            dmg[key] += n          # damage dealt: overkill is never in it
+            # A turn's damage is what its hits swung for: dealt (capped by an enemy's HP left) plus
+            # overkill, the same way the largest hit counts. Without overkill a one-shot turn would
+            # be capped by the enemies' HP.
+            dmg[key] += n + over
+            dealt[key] += n
+            ovk[key] += over
             # A card's hit only: what a power, orb or Osty hits for is not a card. The hit is
             # what the card swung for, overkill included; `dealt` is what it actually took off.
             if a.get("card") and (best_hit is None or n + over > best_hit["n"]):
@@ -95,7 +102,7 @@ def records(log, slot):
                                    "enc": encounters.get(by_cards[0])}
     return {
         "cardsInTurn": top({k: len(v) for k, v in plays.items()}),
-        "damageInTurn": top(dmg),
+        "damageInTurn": top(dmg, (lambda k: {"dealt": dealt[k], "overkill": ovk[k]}) if has_ovk else None),
         "blockInTurn": top(blk),
         "blockTotal": blk_total if blk else None,
         "largestHit": best_hit if has_card_hits else None,
