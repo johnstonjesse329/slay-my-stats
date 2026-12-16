@@ -3819,6 +3819,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .chart-expand-zoom { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; }
 html.chart-expanded { overflow: hidden; }
 @media (pointer: coarse) { .chart-expand { width: 44px; height: 44px; margin-block: -10px; } }
+/* A fight column's button rides on its first label; in the overlay that label is just a heading. */
+.chart-expand-body .fl-section .chart-expand { display: none; }
 .chart-expand-panel { display: flex; flex-direction: column; box-sizing: border-box; width: min(1600px, 96vw); max-height: 96vh; background: var(--panel-2, #211e36); border: 1px solid var(--border, #3a3560); border-radius: 10px; overflow: hidden; }
 .chart-expand-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
 .chart-expand-head h2 { margin: 0; font-size: var(--fs-lg); font-weight: 600; color: var(--text); }

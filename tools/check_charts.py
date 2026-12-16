@@ -52,10 +52,13 @@ EXPAND_JS = """() => {
     [...document.querySelectorAll('.re-rows, .fl-rows')]);
   return els.filter(el => el.getClientRects().length && !el.closest('.chart-expand-overlay')).map(el => ({
     id: el.id || el.className || el.parentElement.className,
-    // A lane chart needs a button of its own: one button over several lane charts (a card's two lanes, or its
-    // eight sections) is the miss. A canvas may share one with its cell's other plots.
+    // A Time played / Cards & relics lane chart needs a button of its own: one button over several of them (a
+    // card's two lanes) is the miss. A canvas may share one with its cell's other plots. A fight lane chart
+    // (.fl-rows) is one act's section of a column: its button may open the whole column (every act's Elites, or
+    // Bosses), so it counts when that button's nodes are all fight-lane sections.
     expand: nodes.some(ns => ns.some(n => n === el || n.contains(el))
-      && (!el.matches('.re-rows, .fl-rows') || ns.reduce((k, n) => k + (n.matches('.re-rows, .fl-rows') ? 1 : n.querySelectorAll('.re-rows, .fl-rows').length), 0) === 1)),
+      && (el.matches('.fl-rows') ? ns.every(n => n.matches('.fl-groups > div'))
+        : !el.matches('.re-rows') || ns.reduce((k, n) => k + (n.matches('.re-rows') ? 1 : n.querySelectorAll('.re-rows').length), 0) === 1)),
   }));
 }"""
 

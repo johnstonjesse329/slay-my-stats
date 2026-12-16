@@ -235,13 +235,16 @@ function renderFightLanes(elId, encGroups, fightData, opts) {
   });
   const host = document.getElementById(elId);
   host.innerHTML = html + `</div>`;
-  // Each section (an act's elites or bosses, with its own axis) is its own chart with its own expand button.
+  // The elites column and the bosses column each have one expand button, on the column's first
+  // label; it opens every act of that column, stacked, in one overlay.
   const heading = host.closest(".chart-box")?.querySelector(":scope > h2, :scope > h3");
   if (!heading) return;
   const group = chartExpandTitle(heading);
-  host.querySelectorAll(".fl-groups > div").forEach(section => {
-    const label = section.querySelector(":scope > .fl-section");
-    addChartExpand(label, `${group} — ${chartExpandTitle(label)}`, () => [section.querySelector(".fl-rows")],
+  const sections = [...host.querySelectorAll(".fl-groups > div")];
+  [["Elites", /Elites$/], ["Bosses", /Bosses$/]].forEach(([kind, re]) => {
+    const column = sections.filter(sec => re.test(chartExpandTitle(sec.querySelector(":scope > .fl-section"))));
+    if (!column.length) return;
+    addChartExpand(column[0].querySelector(":scope > .fl-section"), `${group} \u2014 ${kind}`, () => column,
       () => host.firstElementChild?.classList.contains("fl-groups") ? null : host.firstElementChild);   // the card's key goes with it
   });
 }
