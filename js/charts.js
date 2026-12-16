@@ -385,16 +385,46 @@ function updateAscWinChart(filteredRuns) {
 // -------------------------------------------------------------------------
 // Wins and drafting help (per character): three plots on one run-number axis, each character's own
 // runs counted from its first (all of its history, before any filter, so a run keeps its number):
-//  - win % over the last HELP_WINDOW runs the filters let through, from the window's first full run on;
+//  - win % over the last HELP_WINDOW runs the filters let through, from the window's first full run on (worked out
+//    over the whole history, then cropped to the plotted range);
 //  - between them, a step line of the highest ascension won so far (all of its history, before any filter);
-//  - the share of draft screens (card rewards, shops, card grids) the player asked the mod's "?" for over
-//    the same window. Only runs the mod logged every draft screen for count (run.helpEvery): on an older
-//    mod's run the stored "asked" is a default, not a click. A window with any other run has no point.
+//  - the number of suggestions the player asked the mod for in each run (every screen kind the mod logs), a dot
+//    per run and a line of the average over the last HELP_ASKED_RUNS such runs (from the third run on). Only runs uploaded by a mod
+//    version that offers suggestions count (helpCounted), with 0 when they hold no ask; other runs are gaps.
+// Only a character with a counted run is shown, over the range from its first to its last counted run; the
+// suggestions plot comes first and is the tallest, and all characters share its y scale.
 // -------------------------------------------------------------------------
 const HELP_WINDOW = 20;
 const HELP_ASKED_RUNS = 10;
-const HELP_DRAFT_KINDS = ["card", "shop", "grid"];
-const HELP_PANELS = [{ key: "win", label: "Win %" }, { key: "first", label: "Highest ascension won" }, { key: "asked", label: "Draft screens asked (%)" }];
+const HELP_PANELS = [{ key: "asked", label: "Suggestions asked" }, { key: "win", label: "Win %" }, { key: "first", label: "Highest ascension won" }];
+// The first mod release that offers suggestions; a pre-release of it counts only when it logged help.
+const HELP_FIRST_VERSION = [0, 0, 9];
+
+// Whether the run came from the mod with suggestions available: it logged help, or the mod's version (run.mods)
+// is the first suggestion release or later. A run without the mod (or from a mod before suggestions) is no count.
+function helpCounted(run) {
+  if (run.help && run.help.length) return true;
+  const mod = (run.mods || []).find(m => m.id === "SlayMyStats");
+  const parts = mod && /^v?(\d+)\.(\d+)\.(\d+)(-.*)?$/.exec(String(mod.version));
+  if (!parts) return false;
+  for (let i = 0; i < 3; i++) {
+    const v = +parts[i + 1];
+    if (v !== HELP_FIRST_VERSION[i]) return v > HELP_FIRST_VERSION[i];
+  }
+  return !parts[4];
+}
+
+// Suggestions asked in a run: its help entries of any kind that are asks (asked true or absent; asked false was only
+// logged when the screen opened). A merged shop visit is one entry already.
+const helpAsks = run => (run.help || []).filter(e => e.asked !== false).length;
+
+// A y axis from 0 to a round maximum with at most four steps.
+function helpNiceMax(top) {
+  for (let m = 1; ; m *= 10) {
+    const step = [1, 2, 5].map(f => f * m).find(st => top <= 4 * st);
+    if (step) return { step, max: Math.max(Math.ceil(top / step), 1) * step };
+  }
+}
 const HELP_AXIS_W = 44;        // the y axes are one width in all three plots, so their x axes line up
 
 // The step line's level for an ascension: Dread sits above A10 with a gap, for the gem.
@@ -412,8 +442,6 @@ const helpHistory = (() => {
       no.set(run, i + 1);
       if (run.won && runAsc(run) > best) { best = runAsc(run); rises.push({ x: i + 1, y: helpLevel(best), asc: best }); }
     });
-    // The line holds its level to the character's last run.
-    if (rises.length && rises[rises.length - 1].x < runs.length) rises.push({ x: runs.length, y: helpLevel(best), asc: best, end: true });
     out[char] = { runs, no, rises };
   });
   return out;
@@ -441,6 +469,8 @@ const helpYAxis = () => ({ min: 0, max: 100, ticks: { stepSize: 50 }, afterFit: 
 const helpXAxis = shown => ({
   type: "linear", min: 1, max: 2, grid: { display: false },
   ticks: shown ? { maxRotation: 0, precision: 0, maxTicksLimit: 6, padding: 6 } : { display: false },
+  // A tick close to either end of a short range would print over the end's own label.
+  afterBuildTicks: axis => { const gap = (axis.max - axis.min) * 0.1; axis.ticks = axis.ticks.filter(t => t.value === axis.min || t.value === axis.max || (t.value - axis.min >= gap && axis.max - t.value >= gap)); },
   title: shown ? { display: true, text: "Run number" } : { display: false },
 });
 
@@ -464,6 +494,24 @@ function makeHelpLine(canvas, color, spanGaps, shownX) {
   });
 }
 
+function makeAskedChart(canvas, color) {
+  return new Chart(canvas, {
+    type: "line",
+    data: { datasets: [
+      { data: [], showLine: false, borderColor: color, backgroundColor: color, pointRadius: 3.5, pointHoverRadius: 5, pointHitRadius: 8, clip: false },
+      { data: [], borderColor: color, backgroundColor: color, borderWidth: 3.5, pointStyle: "line", pointRadius: ctx => ctx.dataset.data.length === 1 ? 7 : 0, pointHoverRadius: 7, pointHitRadius: 8, clip: false },
+    ] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 6, right: 20 } },
+      interaction: { mode: "nearest", intersect: true },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { title: () => "", label: ctx => ` ${ctx.raw.text}` } } },
+      scales: { x: helpXAxis(false), y: { ...helpYAxis(), max: 4, ticks: { stepSize: 1 } } },
+    },
+  });
+}
+
+const helpBox = document.getElementById("helpWinBox");
 const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWinChart", HELP_PANELS).map(({ char, cell, canvases }) => {
   const color = charColor(char);
   const count = document.createElement("p");
@@ -491,7 +539,7 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
         },
       },
       scales: {
-        x: { ...helpXAxis(false), display: false },
+        x: helpXAxis(true),
         y: {
           type: "linear", min: -0.5, max: HELP_TOP_LEVEL + 0.7, grid: { color: CHART_UI.grid },
           afterBuildTicks: axis => { axis.ticks = [0, 5, 10, HELP_TOP_LEVEL].map(value => ({ value })); },
@@ -501,55 +549,67 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
       },
     },
   });
-  return { win: makeHelpLine(canvases.win, color, true, false), first, asked: makeHelpLine(canvases.asked, color, false, true), count, cell };
+  return { win: makeHelpLine(canvases.win, color, true, false), first, asked: makeAskedChart(canvases.asked, color), count, cell };
 });
 
 function updateHelpWinCharts(filteredRuns) {
-  const passing = new Set(filteredRuns), shown = [];
-  DATA.characters.forEach((char, i) => {
-    const { win, first, asked, count, cell } = helpCharts[i];
+  const passing = new Set(filteredRuns), plans = [];
+  DATA.characters.forEach(char => {
     const history = helpHistory[char], match = history.runs.filter(run => passing.has(run));
-    const winPts = [], askedPts = [];
+    const counted = match.filter(helpCounted), asks = counted.map(helpAsks);
+    if (!counted.length) { plans.push(null); return; }
+    // The plotted range: the character's first to last counted run, with its real run numbers.
+    const lo = history.no.get(counted[0]), hi = history.no.get(counted[counted.length - 1]);
+    const winPts = [], askedPts = [], askedAvg = [];
     for (let j = HELP_WINDOW - 1; j < match.length; j++) {
       const group = match.slice(j - HELP_WINDOW + 1, j + 1);
       const from = history.no.get(group[0]), to = history.no.get(group[HELP_WINDOW - 1]);
+      if (to < lo || to > hi) continue;
       const wins = group.filter(run => run.won).length;
       winPts.push({ x: to, y: winPctNum(wins, HELP_WINDOW), from, to, text: helpWinsText(wins, HELP_WINDOW) });
     }
-    // Draft screens asked: the last HELP_ASKED_RUNS runs the mod logged every draft screen for, whatever
-    // runs lie between them (unflagged runs are skipped, not gaps), placed at the window's last run.
-    const complete = match.filter(run => run.helpEvery);
-    for (let j = HELP_ASKED_RUNS - 1; j < complete.length; j++) {
-      const group = complete.slice(j - HELP_ASKED_RUNS + 1, j + 1);
-      let ask = 0, total = 0;
-      group.forEach(run => (run.help || []).forEach(e => { if (HELP_DRAFT_KINDS.includes(e.kind)) { total++; if (e.asked) ask++; } }));
-      if (!total) continue;
-      const from = history.no.get(group[0]), to = history.no.get(group[HELP_ASKED_RUNS - 1]);
-      askedPts.push({ x: to, y: winPctNum(ask, total), from, to,
-        text: `${HELP_ASKED_RUNS} complete runs · ${fmtInt(ask)} of ${fmtInt(total)} draft screens asked` });
+    // Suggestions asked: a dot per counted run, and from the third counted run on the average of the last
+    // HELP_ASKED_RUNS counted runs (fewer until that many exist; the filtered ones, whatever runs lie between),
+    // placed at the last run of the group.
+    counted.forEach((run, j) => askedPts.push({ x: history.no.get(run), y: asks[j], text: `Run ${history.no.get(run)}: ${fmtInt(asks[j])} asked` }));
+    for (let j = 2; j < counted.length; j++) {
+      const n = Math.min(j + 1, HELP_ASKED_RUNS);
+      const avg = asks.slice(j - n + 1, j + 1).reduce((t, v) => t + v, 0) / n;
+      const from = history.no.get(counted[j - n + 1]), to = history.no.get(counted[j]);
+      askedAvg.push({ x: to, y: avg, text: `Runs ${from}–${to}: ${avg.toFixed(1)} asked per run (avg of ${n})` });
     }
+    // Highest ascension won: the level reached before the range carries into its left edge, and the line holds
+    // its last level to the right edge. Only the rises inside the range carry a point.
+    const rises = history.rises.filter(r => r.x >= lo && r.x <= hi);
+    const before = history.rises.filter(r => r.x < lo).pop();
+    if (before && (!rises.length || rises[0].x > lo)) rises.unshift({ x: lo, y: before.y, asc: before.asc, end: true });
+    const last = rises[rises.length - 1];
+    if (last && last.x < hi) rises.push({ x: hi, y: last.y, asc: last.asc, end: true });
+    plans.push({ lo, hi, winPts, rises, askedPts, askedAvg, short: match.length > 0 && match.length < HELP_WINDOW, match });
+  });
+  // One y scale for the suggestions plots of every character shown.
+  const nice = helpNiceMax(Math.max(0, ...plans.flatMap(p => p ? p.askedPts.map(pt => pt.y) : [])));
+  helpBox.hidden = !plans.some(Boolean);
+  helpCharts.forEach((c, i) => {
+    const plan = plans[i];
+    c.cell.hidden = !plan;
+    if (!plan) return;
     // Under a full window there is no line to draw: the plain count says it.
-    const short = match.length > 0 && match.length < HELP_WINDOW;
-    count.hidden = !short;
-    cell.querySelector(".multiple-panel-win .panel-canvas").hidden = short;
-    if (short) count.textContent = helpWinsText(match.filter(run => run.won).length, match.length);
-    const max = Math.max(history.runs.length, 2);
-    [[win, winPts], [first, history.rises], [asked, askedPts]].forEach(([chart, data]) => {
+    c.count.hidden = !plan.short;
+    c.cell.querySelector(".multiple-panel-win .panel-canvas").hidden = plan.short;
+    if (plan.short) c.count.textContent = helpWinsText(plan.match.filter(run => run.won).length, plan.match.length);
+    const [min, max] = plan.lo === plan.hi ? [plan.lo - 1, plan.hi + 1] : [plan.lo, plan.hi];
+    [[c.win, plan.winPts], [c.first, plan.rises], [c.asked, plan.askedPts]].forEach(([chart, data]) => {
       chart.data.datasets[0].data = data;
+      chart.options.scales.x.min = min;
       chart.options.scales.x.max = max;
     });
-    // A character's bottom panel (and its label) shows once it has a point; without one the run number
-    // axis sits under the win % plot, so with no point anywhere the whole bottom row is gone.
-    cell.querySelector(".multiple-panel-asked").hidden = !askedPts.length;
-    shown.push(askedPts.length > 0);
-  });
-  helpCharts.forEach((c, i) => {
-    const x = c.win.options.scales.x, axis = helpXAxis(!shown[i]);
-    x.ticks = axis.ticks;
-    x.title = axis.title;
+    c.asked.data.datasets[1].data = plan.askedAvg;
+    c.asked.options.scales.y.max = nice.max;
+    c.asked.options.scales.y.ticks.stepSize = nice.step;
     c.win.update();
     c.first.update();
-    if (shown[i]) c.asked.update();
+    c.asked.update();
   });
 }
 
