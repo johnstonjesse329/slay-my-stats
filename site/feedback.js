@@ -9,7 +9,8 @@
 // page of a normal list holds it. That view ignores the kind, source, author and search filters and the
 // scope for the visit (they keep their values for when it is left). A note seen there stays in the list
 // until the view is left or reloaded, so reaching zero never switches the view mid-read. With nothing
-// unread both entry points open as before.
+// unread both entry points open as before. The count that read returns replaces the cached one; if the
+// badge opened the view and it comes back empty (the notes were read elsewhere), the Open view shows instead.
 // Signed out (prod; gamma's gate always has a session), it leads to the Steam sign-in.
 (() => {
   const host = document.createElement('div');
@@ -536,6 +537,12 @@
     showUnread();
   }
   let unreadReady = Promise.resolve();  // settles when the count is known (the board waits for it to pick its first view)
+  // A read that returns the notes also returns the true count: it replaces the cached one, in both badges.
+  function setUnread(n) {
+    unreadCount = Math.max(0, Number(n) || 0);
+    try { sessionStorage.setItem(UNREAD_KEY, JSON.stringify({count: unreadCount, at: Date.now()})); } catch {}
+    showUnread();
+  }
   async function refreshUnread() {
     let cached = null;
     try { cached = JSON.parse(sessionStorage.getItem(UNREAD_KEY)); } catch {}
@@ -1078,8 +1085,13 @@
       if(status==='new'){  // by id, all statuses, no paging
         const data=await api(null,{unread:'1',notes:'1'});
         if(mine!==loadId) return;
-        notes=data.notes||[];nextCursor=null;loading=false;renderInbox();
-        return;
+        setUnread(data.unread);
+        if(!(data.notes||[]).length&&autoNew){  // opened by the badge and nothing is unread after all: the usual view
+          autoNew=false;setStatus('open');
+        } else {
+          notes=data.notes||[];nextCursor=null;loading=false;renderInbox();
+          return;
+        }
       }
       const params={scope,status};
       if(filterKind) params.category=filterKind;
@@ -1159,13 +1171,13 @@
   if($('scope-mine')) $('scope-mine').onclick=()=>{if(scope!=='mine'){scope='mine';load(true);}};
   $('scope-site').onclick=()=>{if(scope!=='site'){scope='site';load(true);}};
   // The New for you view lists by recent activity whatever the sort was; leaving it puts the sort back.
-  let sortBeforeNew=null;
+  let sortBeforeNew=null,autoNew=false;  // autoNew: New for you was opened by the badge, not picked by the player
   function setStatus(value){
     if(value==='new'&&status!=='new'){sortBeforeNew=sort;sort='activity';}
     else if(value!=='new'&&status==='new'&&sortBeforeNew){sort=sortBeforeNew;sortBeforeNew=null;}
     status=value;
   }
-  $('filter-status').onchange=e=>{setStatus(e.target.value);load(true);};
+  $('filter-status').onchange=e=>{autoNew=false;setStatus(e.target.value);load(true);};
   $('filter-kind').onchange=e=>{filterKind=e.target.value;load(true);};
   $('filter-source').onchange=e=>{filterSource=e.target.value;load(true);};
   $('filter-env').onchange=e=>{envFilter=e.target.value===writeEnv?'':e.target.value;load(true);};
@@ -1176,8 +1188,8 @@
   inboxes.push({syncEnvSelect});
   if(envs.length) syncEnvSelect();
   return {load, say, syncEnvSelect, scope:()=>scope,
-    showNew(){setStatus('new');},
-    leaveNew(){if(status==='new')setStatus('open');},
+    showNew(){autoNew=true;setStatus('new');},
+    leaveNew(){if(status==='new'){autoNew=false;setStatus('open');}},
     focusOn(id,toScope){status='all';scope=toScope;focusId=id;},
     setEnv(value){envFilter=value;syncEnvSelect();},
     showBothEnvs(){if(!envFilter){envFilter='both';syncEnvSelect();load(true);}}};
