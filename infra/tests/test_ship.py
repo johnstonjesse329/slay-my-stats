@@ -501,8 +501,11 @@ class Confirm(Base):
     def run_ship(self, r, stage, confirm=None, **kw):
         out = io.StringIO()
         kw.setdefault("deploy_cmd", lambda p: py("pass"))  # the live half is deploy.py's; tested in test_deploy
-        rc = ship.run_ship(stage, confirm, repo=r.work, data_dir=self.root / "data", out=out, heartbeat=60,
-                           env={**os.environ, "SHIP_TEST": "1"}, **kw)
+        repo = kw.pop("repo", r.work)
+        # These tests are about planning and pushing; the release train gate has its own class below.
+        extra = kw.pop("env_extra", {"SHIP_ALLOW_ADHOC": "1"})
+        rc = ship.run_ship(stage, confirm, repo=repo, data_dir=self.root / "data", out=out, heartbeat=60,
+                           env={**os.environ, "SHIP_TEST": "1", **extra}, **kw)
         return rc, out.getvalue()
 
     def ready_prod(self):
@@ -618,6 +621,170 @@ class Confirm(Base):
         rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("import sys;print('Deploy failed: x');sys.exit(1)"))
         self.assertEqual(rc, 1)
         self.assertNotIn("PUSH REJECTED", out)
+
+
+class ReleaseGate(Base):
+    """ship.py asks tools/release.py: only the active candidate's tip ships; a human hatch skips it, loudly."""
+
+    run_ship = Confirm.run_ship
+
+    def setUp(self):
+        super().setUp()
+        import release
+        self.release = release
+        p = mock.patch.dict(release.MOD, {"ENTRY_CHECK": [sys.executable, "-c", "pass"]})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def candidate(self, r):
+        git(r.work, "checkout", "-b", "feat", "origin/main")
+        sha = commit(r.work, "feat.txt")
+        git(r.work, "push", "origin", "feat")
+        self.release.cmd_ready(r.work, "feat", "a feature", [], say=lambda m: None)
+        wt = self.root / "train-wt"
+        self.assertEqual(self.release.cmd_train(r.work, wt, say=lambda m: None), 0)
+        return wt, self.release.read_state(r.work)["candidate"]
+
+    def test_gamma_refuses_a_head_that_is_not_the_candidate(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        ran = []
+        rc, out = self.run_ship(r, "gamma", env_extra={}, build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual((rc, ran), (1, []))
+        self.assertIn("release.py ready", out)
+        self.assertIn("release.py train", out)
+        self.assertEqual(r.remote("gamma"), r.a)
+
+    def test_the_candidate_ships_to_gamma_then_prod_and_is_marked(self):
+        r = self.repos()
+        wt, c = self.candidate(r)
+        deployed = lambda p: py("print('Deployed ' + %r + '.')" % p.sha7)  # noqa: E731
+        rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=deployed)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(r.remote("gamma"), c["tip"])
+        self.assertIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+        r.marker(c["tip"])
+        rc, out = self.run_ship(r, "prod", "deadbee", env_extra={}, repo=wt, deploy_cmd=deployed)
+        self.assertEqual(rc, 1)
+        self.assertEqual(r.remote("main"), r.a)
+        rc, out = self.run_ship(r, "prod", c["tip"][:7], env_extra={}, repo=wt, deploy_cmd=deployed)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(r.remote("main"), c["tip"])
+        s = self.release.read_state(r.work)
+        self.assertEqual(s["candidate"]["state"], "deployed")
+        self.assertEqual(s["entries"], {})
+
+    def test_a_candidate_ship_may_drop_gamma_commits_without_the_flag_but_lists_them(self):
+        r = self.repos()
+        r.move_remote("gamma", "theirs")      # gamma carries a commit the candidate lacks
+        wt, c = self.candidate(r)
+        out = io.StringIO()
+        rc = ship.run_ship("gamma", None, repo=wt, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
+        self.assertEqual(rc, 0)
+        self.assertIn("release candidate", out.getvalue())
+        self.assertIn("add theirs", out.getvalue())
+        rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("REWRITES it (release candidate), dropping:", out)
+        self.assertIn("add theirs", out)
+        self.assertEqual(r.remote("gamma"), c["tip"])
+        log = next((self.root / "data" / "deploy-logs").glob("gamma-*.log")).read_text()
+        self.assertIn("dropping 1 commit(s)", log)
+        self.assertIn("add theirs", log)
+
+    def test_an_adhoc_ship_that_drops_gamma_commits_is_refused_without_the_flag(self):
+        r = self.repos()
+        wt, c = self.candidate(r)
+        r.move_remote("gamma", "theirs")
+        ran = []
+        rc, out = self.run_ship(r, "gamma", repo=wt, build_cmd=lambda p: ran.append(p) or py("pass"))   # hatch set
+        self.assertEqual((rc, ran), (1, []))
+        self.assertIn("--allow-rewrite", out)
+        self.assertIn("add theirs", out)
+        rc, out = self.run_ship(r, "gamma", repo=wt, allow_rewrite=True)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("--allow-rewrite), dropping:", out)
+
+    def test_a_hold_between_the_plan_and_the_push_refuses_and_pushes_nothing(self):
+        r = self.repos()
+        wt, c = self.candidate(r)
+        real = ship.release_gate
+
+        def gate_then_hold(*a, **k):
+            res = real(*a, **k)          # the plan-time check passed...
+            self.release.cmd_set_state(r.work, "feat", "held", "maintainer", say=lambda m: None)   # ...then a hold lands
+            return res
+        ran = []
+        with mock.patch.object(ship, "release_gate", gate_then_hold):
+            rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual((rc, ran), (1, []))
+        self.assertIn("changed since the plan", out)
+        self.assertEqual(r.remote("gamma"), r.a)
+
+    def test_a_hold_during_the_deploy_is_flagged_loudly_and_records_nothing(self):
+        r = self.repos()
+        wt, c = self.candidate(r)
+
+        def deploy_then_hold(p):
+            self.release.cmd_set_state(r.work, "feat", "held", "maintainer", say=lambda m: None)
+            return py("print('Deployed ' + %r + '.')" % p.sha7)
+        rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=deploy_then_hold)
+        self.assertEqual(rc, 0, out)      # ship's exit stays the deploy's
+        self.assertIn(f"{c['tip'][:7]} was deployed to gamma but the candidate was invalidated", out)
+        self.assertIn("tell the maintainer", out)
+        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+
+    def test_prod_dry_run_never_records_the_approval(self):
+        r = self.repos()
+        wt, c = self.candidate(r)
+        deployed = lambda p: py("print('Deployed ' + %r + '.')" % p.sha7)  # noqa: E731
+        self.assertEqual(self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=deployed)[0], 0)
+        r.marker(c["tip"])
+        out = io.StringIO()
+        rc = ship.run_ship("prod", None, repo=wt, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
+        self.assertEqual(rc, 0)
+        self.assertIn("release train check: ok", out.getvalue())
+        self.assertIsNone(self.release.read_state(r.work)["candidate"]["approved"])
+
+    def test_a_failed_deploy_marks_nothing(self):
+        r = self.repos()
+        wt, c = self.candidate(r)
+        rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=lambda p: py("import sys;sys.exit(1)"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+
+    def test_a_deploy_without_the_deployed_line_marks_nothing(self):
+        r = self.repos()
+        wt, c = self.candidate(r)
+        rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+
+    def test_the_hatch_bypasses_with_a_loud_warning_in_console_and_log(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        rc, out = self.run_ship(r, "gamma")   # the default test env sets the hatch
+        self.assertEqual(rc, 0, out)
+        self.assertIn("WARNING: SHIP_ALLOW_ADHOC=1", out)
+        log = next((self.root / "data" / "deploy-logs").glob("gamma-*.log")).read_text()
+        self.assertIn("WARNING: SHIP_ALLOW_ADHOC=1", log)
+
+    def test_dry_run_prints_the_verdict_and_does_not_fail(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        out = io.StringIO()
+        rc = ship.run_ship("gamma", None, repo=r.work, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
+        self.assertEqual(rc, 0)
+        self.assertIn("WOULD REFUSE", out.getvalue())
+
+    def test_redeploy_is_not_gated(self):
+        r = self.repos()
+        rc, out = self.run_ship(r, "gamma", env_extra={}, redeploy=r.a, rollback=True)
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("release candidate", out)
 
 
 class Watchdog(Base):
