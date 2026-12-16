@@ -66,6 +66,10 @@ def drag(page, canvas_id, from_floor, to_floor):
         [canvas_id, from_floor, to_floor])
     y = box["y"] + 60
     page.mouse.move(box["x"] + xs[0], y)
+    # The press has to reach the chart: a pop-up left over the plot would take it instead.
+    hit = page.evaluate("([x, y]) => { const e = document.elementFromPoint(x, y); return e.tagName + '#' + e.id + '.' + e.className; }",
+                        [box["x"] + xs[0], y])
+    assert hit == f"CANVAS#{canvas_id}.", f"something covers the drag's start on {canvas_id}: {hit}"
     page.mouse.down()
     page.mouse.move(box["x"] + xs[1], y, steps=10)
     page.mouse.up()
@@ -111,6 +115,26 @@ def main():
         assert "drag" in page.locator(".drag-hint").inner_text().lower()
         assert el.evaluate("el => getComputedStyle(el).cursor") == "crosshair"
 
+        # On a floor with no point the chart shows the nearest floor's box (index mode); the box keeps
+        # clear of the pointer, not just of its own floor's column, so it never sits under the pointer.
+        gap = page.evaluate("""() => {
+          const c = Chart.getChart(document.getElementById('detail-keep-damage-chart'));
+          const d = c.data.datasets[0].data, m = c.getDatasetMeta(0);
+          for (let i = 1; i < d.length - 1; i++)
+            if (d[i] == null && d[i - 1] != null) return {i, x: m.data[i].x, y: (c.chartArea.top + c.chartArea.bottom) / 2};
+          return null;
+        }""")
+        assert gap, "the damage chart should have an empty floor beside a fight"
+        page.mouse.move(box["x"] + gap["x"], box["y"] + gap["y"])
+        page.wait_for_timeout(400)
+        tip = page.evaluate("""() => floorTip && floorTip.style.display === 'block'
+          ? (b => ({left: b.left, right: b.right, top: b.top, bottom: b.bottom}))(floorTip.getBoundingClientRect()) : null""")
+        px, py = box["x"] + gap["x"], box["y"] + gap["y"]
+        assert tip, "hovering an empty floor beside a fight should show the fight's box"
+        assert not (tip["left"] <= px <= tip["right"] and tip["top"] <= py <= tip["bottom"]), ("the box sits under the pointer", gap, tip)
+        page.mouse.move(5, 5)
+        page.wait_for_timeout(600)
+
         drag(page, "detail-keep-damage-chart", FROM, TO)
         assert page.locator(".drag-hint").count() == 0, "the pill goes once the chart is dragged"
 
@@ -131,6 +155,10 @@ def main():
                               (".range-chip[data-range-tip^='relic:']", ".relic-tooltip-wrap, .relic-tooltip")):
             chip = panel.locator(sel).first
             if chip.count():
+                # Scroll first, then hover: a scroll holds hover tooltips back until the mouse next
+                # moves (card-face.js), and hover() alone can scroll after its own move.
+                chip.scroll_into_view_if_needed()
+                page.wait_for_timeout(200)
                 chip.hover()
                 page.wait_for_timeout(300)
                 shown = page.locator(".chart-tooltip-rich.tip-live")
@@ -156,6 +184,50 @@ def main():
         page.mouse.click(30, 30)
         page.wait_for_timeout(300)
         assert page.locator("#detail-range-panel").count() == 0, "a click should clear the span"
+
+        # In the large view the summary docks beside the chart (stacked under it when narrow): the
+        # overlay body never scrolls and the chart's top (legend, y axis) stays on screen. Esc closes
+        # the summary first, the next Esc the overlay.
+        def expanded_state():
+            return page.evaluate("""() => {
+              const b = document.querySelector('.chart-expand-body');
+              const c = b.querySelector('canvas').getBoundingClientRect();
+              const head = document.querySelector('.chart-expand-head').getBoundingClientRect();
+              const s = b.querySelector('.range-panel')?.getBoundingClientRect();
+              return { scroll: b.scrollHeight - b.clientHeight, top: c.top, bottom: c.bottom, headBottom: head.bottom,
+                       vh: innerHeight, cls: b.className, sumW: s && s.width, sumLeft: s && s.left, canvasRight: c.right };
+            }""")
+        page.locator('button.chart-expand[aria-label="Expand HP by floor"]').scroll_into_view_if_needed()
+        page.locator('button.chart-expand[aria-label="Expand HP by floor"]').click()
+        page.wait_for_timeout(600)
+        before = expanded_state()
+        drag(page, "detail-hp-chart", FROM, TO)
+        page.mouse.move(2, 2)
+        page.wait_for_timeout(400)
+        wide = expanded_state()
+        assert "range-wide" in wide["cls"], wide
+        assert wide["scroll"] <= 1, ("the overlay body scrolls with the summary open", wide)
+        assert wide["headBottom"] - 1 <= wide["top"] and wide["bottom"] <= wide["vh"], ("the chart is cut off", wide)
+        assert abs(wide["sumW"] - 420) <= 1 and wide["sumLeft"] >= wide["canvasRight"], ("the summary isn't docked to the right", wide)
+        assert page.locator(".chart-expand-body .range-panel").count() == 1
+        band = page.evaluate("""() => { const c = detailHpChart; const x = c.scales.x; return [x.left, x.right, c.chartArea.right <= c.canvas.getBoundingClientRect().width]; }""")
+        assert band[2], "the chart wasn't redrawn to its resized canvas"
+        page.set_viewport_size({"width": 800, "height": 900})
+        page.wait_for_timeout(600)
+        narrow = expanded_state()
+        assert "range-stacked" in narrow["cls"] and narrow["scroll"] <= 1, narrow
+        assert narrow["headBottom"] - 1 <= narrow["top"] and narrow["bottom"] <= narrow["vh"], narrow
+        page.set_viewport_size({"width": 1920, "height": 1080})
+        page.wait_for_timeout(600)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(400)
+        assert page.locator(".chart-expand-body .range-panel").count() == 0, "Esc should close the summary first"
+        assert page.locator(".chart-expand-overlay").count() == 1, "...and leave the overlay open"
+        after = expanded_state()
+        assert "with-range" not in after["cls"] and abs(after["bottom"] - after["top"] - (before["bottom"] - before["top"])) <= 2, ("the chart didn't get its size back", before, after)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        assert page.locator(".chart-expand-overlay").count() == 0, "a second Esc should close the overlay"
 
         assert not errors, errors
         print(f"range select: floors {FROM}-{TO}, {want['cards_in']} cards in, "

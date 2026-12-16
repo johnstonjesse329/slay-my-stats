@@ -654,7 +654,23 @@ const buildChangeVlinePlugin = {
     ctx.restore();
     // The chart's real width is known only once it has been sized, so the strip is fitted to the rows this
     // layout needs (both ways: grown or shrunk) after the draw; widths don't change with the strip, so it settles.
-    if (chart === monthlyWinCharts[0] && patchStripFor(rows) !== patchStrip) requestAnimationFrame(() => fitPatchStrip(rows));
+    // A chart opened large is far wider than its page copy, so it needs fewer rows: it fits its own strip,
+    // and the page's strip (and the other charts) stay as they were.
+    const needed = patchStripFor(rows);
+    if (chart.canvas.closest(".chart-expand-panel")) {
+      if (chart.options.layout.padding.top !== needed) requestAnimationFrame(() => {
+        if (!chart.canvas?.isConnected) return;
+        chart.options.layout.padding.top = needed;
+        chart.update("none");
+      });
+      return;
+    }
+    if (chart.options.layout.padding.top !== patchStrip) requestAnimationFrame(() => {   // back from the large view
+      if (!chart.canvas?.isConnected) return;
+      chart.options.layout.padding.top = patchStrip;
+      chart.update("none");
+    });
+    if (chart === monthlyWinCharts[0] && needed !== patchStrip) requestAnimationFrame(() => fitPatchStrip(rows));
   },
 };
 

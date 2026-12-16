@@ -81,7 +81,12 @@ function openChartExpand(spec) {
   const charts = chartExpandCharts(nodes);
   chartExpandClearHover(charts);
   const onKey = e => {
-    if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); closeChartExpand(); return; }
+    if (e.key === "Escape") {
+      e.stopPropagation(); e.preventDefault();
+      // A span summary open in the overlay goes first (as on the page); the next Esc closes the overlay.
+      if (body.querySelector(".range-panel")) clearRange(); else closeChartExpand();
+      return;
+    }
     if (e.key !== "Tab") return;
     const items = [...panel.querySelectorAll("button, a[href], input, select, textarea, [tabindex]")]
       .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
@@ -92,9 +97,15 @@ function openChartExpand(spec) {
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
   };
   window.addEventListener("keydown", onKey, true);
-  ov.addEventListener("click", e => { if (e.target === ov) closeChartExpand(); });
+  // A click beside the panel closes the summary if one is open (the page's own pointerdown clears it
+  // first), and only the next click closes the overlay.
+  let hadSummary = false;
+  ov.addEventListener("pointerdown", e => { hadSummary = e.target === ov && !!body.querySelector(".range-panel"); }, true);
+  ov.addEventListener("click", e => { if (e.target === ov && !hadSummary) closeChartExpand(); hadSummary = false; });
   panel.querySelector(".chart-expand-close").addEventListener("click", closeChartExpand);
-  chartExpand = { ov, panel, moved, opener: spec.button, charts, onKey };
+  const onResize = () => chartExpandRangeLayout(true);
+  window.addEventListener("resize", onResize);
+  chartExpand = { ov, panel, body, moved, opener: spec.button, charts, onKey, onResize };
   document.body.append(ov);
   document.documentElement.classList.add("chart-expanded");
   charts.forEach(chart => chart.resize());
@@ -108,6 +119,7 @@ function closeChartExpand() {
   if (!open) return;
   chartExpand = null;
   window.removeEventListener("keydown", open.onKey, true);
+  window.removeEventListener("resize", open.onResize);
   chartExpandClearHover(open.charts);
   for (const { node, ph } of open.moved) {
     if (ph.isConnected) ph.replaceWith(node);
@@ -119,6 +131,43 @@ function closeChartExpand() {
   // A chosen span of floors has its list under each chart; the one that sat in the overlay is back in the page.
   if (rangeSel) showRange(rangeSel.from, rangeSel.to);
   if (open.opener.isConnected && open.opener.getClientRects().length) open.opener.focus({ preventScroll: true });
+}
+
+// The span summary of a floor chart opened large (the "Floors 18–25" box). The overlay body never
+// scrolls with it open: wide, it docks to the right of the chart at full chart height; narrow, it sits
+// under the chart, capped at 40% of the body, and the chart takes the rest. Either way the summary
+// scrolls inside itself with its header pinned, and the charts are resized so the span's band is redrawn.
+// Called after every change to the summary; relayout = true re-measures (a window resize).
+const CHART_EXPAND_DOCK = 420, CHART_EXPAND_MIN_CHART = 1000, CHART_EXPAND_PAD = 14;
+function chartExpandRangeLayout(relayout = false) {
+  const open = chartExpand;
+  if (!open) return;
+  const { body, panel, charts } = open;
+  const cls = body.classList;
+  const sum = body.querySelector(".range-panel");
+  const docked = cls.contains("with-range");
+  const resizeAll = () => charts.forEach(chart => { if (chart.canvas?.isConnected) chart.resize(); });
+  const undock = () => {
+    cls.remove("with-range", "range-wide", "range-stacked", "range-pending");
+    panel.style.height = "";
+    body.style.removeProperty("--range-max");
+  };
+  if (!sum) {
+    if (docked || cls.contains("range-pending")) { undock(); resizeAll(); }
+    return;
+  }
+  if (docked && !relayout) return;   // a new span only changes the summary's text
+  // A drag in progress would move the chart under the pointer: the summary waits for the release.
+  if (rangeDrag && !docked) { cls.add("range-pending"); return; }
+  if (docked) undock();
+  // The panel keeps the height it had; the summary takes room inside it.
+  cls.add("range-pending");
+  panel.style.height = `${panel.offsetHeight}px`;
+  const wide = body.clientWidth - 2 * CHART_EXPAND_PAD >= CHART_EXPAND_DOCK + CHART_EXPAND_PAD + CHART_EXPAND_MIN_CHART;
+  cls.remove("range-pending");
+  cls.add("with-range", wide ? "range-wide" : "range-stacked");
+  body.style.setProperty("--range-max", `${Math.round(body.clientHeight * 0.4)}px`);
+  resizeAll();
 }
 
 // A button shows only while its graph does (a run without per-turn data has no such chart).
@@ -144,10 +193,7 @@ function initChartExpand() {
   };
   const graphs = [
     // [an element in the graph's panel, the nodes that show it]
-    ["monthlyWinGrid", () => [document.getElementById("monthlyWinGrid"), document.getElementById("monthlyWinMore")]],
-    ["ascWinGrid", byId("ascWinGrid")],
     ["eliteCheckpointChart", () => [document.getElementById("eliteCheckpointChart")?.closest(".chart-wrap")]],
-    ["restHealChart", () => [document.querySelector(".rest-act-pair")]],
     ["time-lanes", byId("time-lanes")],
     ["run-end-lanes", byId("run-end-lanes")],
     ["win-lanes", byId("win-lanes")],
@@ -158,6 +204,28 @@ function initChartExpand() {
     const heading = document.getElementById(anchor)?.closest(".chart-box")?.querySelector(":scope > h2, :scope > h3");
     if (!heading) continue;
     addChartExpand(heading, chartExpandTitle(heading), nodes, captionOf(heading, () => nodes().find(Boolean)));
+  }
+  // Panels that hold several small charts side by side: no button on the panel, one beside each
+  // chart's label that opens just that chart. The title keeps the panel's name; the caption goes with
+  // it only where it explains how to read the chart (keepCaption).
+  const groups = [
+    // [an element in the panel, the cells (label + plot), keep the panel's caption]
+    ["monthlyWinGrid", () => [...document.querySelectorAll("#monthlyWinGrid > .multiple")].map(cell =>
+      ({ label: cell.querySelector(":scope > h4"), plot: () => cell.querySelector(".multiple-plot") })), true],
+    ["ascWinGrid", () => [...document.querySelectorAll("#ascWinGrid > .multiple")].map(cell =>
+      ({ label: cell.querySelector(":scope > h4"), plot: () => cell.querySelector(".multiple-plot") })), false],
+    ["restHealChart", () => [...document.querySelectorAll(".rest-act-pair > div")].map(cell =>
+      ({ label: cell.querySelector(":scope > h3"), plot: () => cell.querySelector(".chart-wrap") })), true],
+  ];
+  for (const [anchor, cells, keepCaption] of groups) {
+    const heading = document.getElementById(anchor)?.closest(".chart-box")?.querySelector(":scope > h2, :scope > h3");
+    if (!heading) continue;
+    const group = chartExpandTitle(heading);
+    for (const { label, plot } of cells()) {
+      if (!label) continue;
+      addChartExpand(label, `${group} — ${chartExpandTitle(label)}`, () => [plot()],
+        keepCaption ? () => heading.parentElement.querySelector(":scope > .chart-caption") : null);
+    }
   }
   // The run page's charts: a legend row and its chart.
   const runGraphs = [

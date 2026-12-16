@@ -852,6 +852,9 @@ html { -webkit-tap-highlight-color: transparent; }
    once the Heal/Smith labels are added. Stacked on phones (below). */
 .rest-act-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; }
 .rest-act-pair h3 { font-size: var(--fs-sm); color: var(--text-dim); text-align: center; margin-bottom: 0.3rem; }
+/* The expand button sits right beside the centred label. */
+.rest-act-pair h3.chart-expand-head-row { justify-content: center; }
+.rest-act-pair h3 .chart-expand { margin-left: 0; }
 /* A single chart's plot is at least 300px: the canvas also holds its legend and axis title. */
 .chart-wrap-lg { height: 420px; }
 
@@ -3801,39 +3804,44 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 /* Every graph opens large (js/chart-expand.js): a button at the right end of its title row, and a
    modal like the act map's that holds the graph's own nodes while it is open. */
 .chart-expand-head-row { display: flex; align-items: center; gap: 0.5rem; }
-.chart-expand { flex: none; display: inline-flex; align-items: center; justify-content: center; margin-left: auto; min-width: 32px; min-height: 32px; padding: 0; font-size: var(--fs-md); color: var(--text-dim); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.chart-expand { flex: none; display: inline-grid; place-items: center; box-sizing: border-box; width: 36px; height: 36px; margin-left: auto; margin-block: -2px; padding: 0; font-size: var(--fs-md); color: color-mix(in srgb, var(--gold) 80%, var(--text-dim)); background: #332e4b; border: 1px solid #514a6b; border-radius: 8px; cursor: pointer; }
 .chart-expand[hidden] { display: none; }
-.chart-expand:hover { color: var(--gold, #e8c46a); }
+.chart-expand:active { color: var(--gold); background: #3b3345; border-color: #897447; }
+@media (hover: hover) and (pointer: fine) { .chart-expand:hover { color: var(--gold); background: #3b3345; border-color: #897447; } }
 .chart-expand:focus-visible, .chart-expand-close:focus-visible { outline: 2px solid var(--gold, #e8c46a); outline-offset: 2px; }
-.chart-expand-zoom { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.chart-expand-zoom { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; }
 html.chart-expanded { overflow: hidden; }
+@media (pointer: coarse) { .chart-expand { width: 44px; height: 44px; margin-block: -10px; } }
 .chart-expand-panel { display: flex; flex-direction: column; box-sizing: border-box; width: min(1600px, 96vw); max-height: 96vh; background: var(--panel-2, #211e36); border: 1px solid var(--border, #3a3560); border-radius: 10px; overflow: hidden; }
 .chart-expand-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
 .chart-expand-head h2 { margin: 0; font-size: var(--fs-lg); font-weight: 600; color: var(--text); }
 .chart-expand-close { flex: none; margin-left: auto; min-width: 44px; min-height: 44px; font-size: 1.6rem; line-height: 1; color: inherit; background: none; border: 0; border-radius: 6px; cursor: pointer; }
 .chart-expand-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 14px 14px; }
 /* The chart takes the height the screen gives it; the placeholder keeps the page's own height. */
-.chart-expand-panel .chart-expand-body .chart-wrap { height: calc(100vh - 14rem); min-height: 320px; }
-.chart-expand-panel .chart-expand-body .rest-act-pair .chart-wrap { height: calc(100vh - 17rem); }
-.chart-expand-panel .chart-expand-body .multiples { gap: 1.25rem 2rem; }
-.chart-expand-panel .chart-expand-body .multiples-month, .chart-expand-panel .chart-expand-body .multiples-asc { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.chart-expand-panel .chart-expand-body .multiples-month .multiple-plot { height: calc(var(--strip, 8px) + clamp(200px, 30vh, 360px)); }
-.chart-expand-panel .chart-expand-body .multiples-asc .multiple-plot { height: clamp(200px, 32vh, 380px); }
+.chart-expand-panel .chart-expand-body .chart-wrap, .chart-expand-panel .chart-expand-body .multiple-plot { height: calc(100vh - 14rem); min-height: 320px; }
+/* A floor chart's span summary in the large view: the body never scrolls. Wide, the summary docks to the
+   right at the chart's full height; narrow, it sits under the chart (40% at most) and the chart takes the
+   rest. It scrolls inside itself, its "Floors x-y" row pinned (js/chart-expand.js, chartExpandRangeLayout). */
+.chart-expand-body.range-pending .range-panel { display: none; }
+.chart-expand-body.with-range { display: flex; flex-direction: column; position: relative; overflow: hidden; }
+.chart-expand-body.with-range > * { flex: none; }
+.chart-expand-panel .chart-expand-body.with-range .chart-wrap { flex: 1 1 0; height: auto; min-height: 120px; overflow: hidden; }
+.chart-expand-body.with-range > .range-panel { box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; padding-top: 0; }
+.chart-expand-body.with-range .range-top { position: sticky; top: 0; z-index: 1; padding: 10px 0 6px; background: #16142a; }
+.chart-expand-body.range-wide { padding-right: calc(28px + 420px); }
+.chart-expand-body.range-wide > .range-panel { position: absolute; top: 0; right: 14px; bottom: 14px; width: 420px; margin: 0; }
+.chart-expand-body.range-stacked > .range-panel { max-height: var(--range-max, 40%); }
 html.chart-expanded .floor-tip { z-index: 1000; }
 @media (max-width: 700px) {
-  .chart-expand { min-width: 44px; min-height: 44px; margin-block: -10px; margin-right: -10px; }
+  .chart-expand { width: 44px; height: 44px; margin-block: -10px; margin-right: -10px; }
   .chart-expand-overlay { align-items: stretch; }
   .chart-expand-panel { width: 100vw; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
-  .chart-expand-panel .chart-expand-body .chart-wrap { height: calc(100dvh - 11rem); min-height: 260px; }
-  .chart-expand-panel .chart-expand-body .rest-act-pair .chart-wrap { height: 60dvh; min-height: 260px; }
-  .chart-expand-panel .chart-expand-body .multiples-month, .chart-expand-panel .chart-expand-body .multiples-asc { grid-template-columns: minmax(0, 1fr); }
-  .chart-expand-panel .chart-expand-body .multiples-month .multiple-plot { height: calc(var(--strip, 8px) + 240px); }
-  .chart-expand-panel .chart-expand-body .multiples-asc .multiple-plot { height: 260px; }
+  .chart-expand-panel .chart-expand-body .chart-wrap, .chart-expand-panel .chart-expand-body .multiple-plot { height: calc(100dvh - 11rem); min-height: 260px; }
   /* A docked box at the top of a phone leaves the close row showing. */
   html.chart-expanded .floor-tip.docked.docked-top { top: calc(64px + env(safe-area-inset-top)); }
 }
 @media (max-height: 430px) and (orientation: landscape) {
-  .chart-expand-panel .chart-expand-body .chart-wrap { height: calc(100dvh - 7rem); min-height: 200px; }
+  .chart-expand-panel .chart-expand-body .chart-wrap, .chart-expand-panel .chart-expand-body .multiple-plot { height: calc(100dvh - 7rem); min-height: 200px; }
 }
 /* An ancient boon's name beside its icon, so the icons read without hovering. */
 .run-boon-wrap { display: inline-flex; align-items: center; gap: 6px; }

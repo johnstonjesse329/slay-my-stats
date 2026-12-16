@@ -3295,7 +3295,7 @@ function showFloorTip(context, html) {
   // What the box keeps off: the plot, and the chart's HTML key (the row of swatches beneath the canvas);
   // the Feedback widget that floats over the page's edge is slid clear of. The box goes below the plot,
   // else above it, else clear of the chart to its left or right (the nearer one first), else beside the
-  // hovered column over the plot; the column itself it never covers. A box taller than the free window scrolls.
+  // hovered column over the plot; the column itself, and the pointer, it never covers. A box taller than the free window scrolls.
   const area = context.chart.chartArea;
   const plot = { left: r.left + (area?.left ?? 0), right: r.left + (area?.right ?? r.width),
     top: r.top + (area?.top ?? 0), bottom: r.top + (area?.bottom ?? r.height) };
@@ -3313,8 +3313,12 @@ function showFloorTip(context, html) {
   // pointer between two columns is never under it.
   const keepOff = context.chart.canvas.closest(".chart-expand-panel")
     ? Math.max(3, Math.abs(context.chart.scales.x.getPixelForValue(1) - context.chart.scales.x.getPixelForValue(0)) / 2 + 2) : 3;
+  // The pointer can sit off the box's floor: on a floor with no point the chart shows the nearest one
+  // (index mode). The box keeps clear of the pointer too, or it lands under it, and a press meant to
+  // start a drag lands in the box.
+  const ptrX = floorTipPointer.x >= plot.left && floorTipPointer.x <= plot.right ? floorTipPointer.x : px;
   const placeBox = first => {
-    const res = placePopup(floorTip, { left: px - keepOff, right: px + keepOff, top: plot.top, bottom: plot.bottom }, {
+    const res = placePopup(floorTip, { left: Math.min(px, ptrX) - keepOff, right: Math.max(px, ptrX) + keepOff, top: plot.top, bottom: plot.bottom }, {
       center: { y: py },
       sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: panel, within: panel, scrollable: true });
     // The hover's first side is what stays kept: a floor whose box does not fit there takes another side
@@ -3613,6 +3617,7 @@ function bindRangeSelect(chart, nodes) {
     rangeDrag = null;
     if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
     if (wasClick) clearRange();
+    else chartExpandRangeLayout();   // in the large view the summary docks once the drag is over
   };
   canvas.addEventListener("pointerup", end);
   canvas.addEventListener("pointercancel", end);
@@ -3636,6 +3641,7 @@ function showRange(from, to) {
   });
   rangePanels.slice(hosts.length).forEach(p => p.remove());
   rangePanels.length = hosts.length;
+  chartExpandRangeLayout();   // in the large view the summary docks beside or under the chart
 }
 
 function makeRangePanel() {
@@ -3665,6 +3671,7 @@ function clearRange() {
   rangePanels.forEach(p => p.remove());
   rangePanels = [];
   drawFloorCharts();
+  chartExpandRangeLayout();   // the large view gives the chart its full size back
 }
 
 document.addEventListener("keydown", e => { if (e.key === "Escape" && rangeSel) clearRange(); });
