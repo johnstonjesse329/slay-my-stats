@@ -2425,6 +2425,12 @@ function nodePoints(nodes, getChart, highlight, size = nodePointSize(), keyOf = 
     clip: iconClip(),
   };
 }
+// The floor icon a dataset draws at index i, or null: nodePoints marks an icon floor by an Image
+// in pointStyle (every other floor is the plain dot), so that is what icon-aware code reads.
+const pointIcon = (ds, i) => {
+  const style = Array.isArray(ds.pointStyle) ? ds.pointStyle[i] : null;
+  return style instanceof HTMLImageElement ? style : null;
+};
 const NODE_POINT = 20;
 const FIGHT_POINT = 20;
 // A phone shows one act at a time, so the floors are close together: the desktop's icons would
@@ -2451,8 +2457,7 @@ function iconAxis(extra = {}) {
       // floor axis and legend is close enough.
       const pad = (nodePointSize() / 2 + 3) / Math.max(100, scale.chart.height - ACT_BAND - 80);
       const range = (scale.max - scale.min) || 1, grow = range * pad / (1 - pad);
-      const icons = scale.chart.data.datasets.flatMap(ds =>
-        Array.isArray(ds.pointRadius) ? ds.data.filter((_, i) => ds.pointRadius[i] > 0) : []);
+      const icons = scale.chart.data.datasets.flatMap(ds => ds.data.filter((_, i) => pointIcon(ds, i)));
       scale.max += grow;
       if (icons.some(v => v < scale.min + range * pad)) scale.min -= grow;
     },
@@ -3375,18 +3380,22 @@ const nodeEnemyCount = n => {
 // draws fight icons: the marker in front, full size and opaque, and behind it one copy per extra
 // enemy (capped at one copy, so two icons in all), smaller and fainter and stepped up and to the
 // right, like an enemy receding into the distance. Drawn under the line. Bosses keep the single icon.
+// chart.$manyIconsDrawn lists the floors that got a stack on the last draw, so a test can see
+// the stacks are drawn rather than only that the data asks for them.
 function makeManyIconPlugin(nodes) {
   return {
     id: "manyIcons",
     beforeDatasetsDraw(chart) {
       const { ctx, scales: { x, y } } = chart;
+      const drawn = [];
       ctx.save();
       chart.data.datasets.forEach((ds, di) => {
-        if (!Array.isArray(ds.pointRadius)) return;
+        if (!Array.isArray(ds.pointStyle)) return;
         const meta = chart.getDatasetMeta(di);
-        ds.pointRadius.forEach((radius, i) => {
-          const img = ds.pointStyle && ds.pointStyle[i];
-          if (!(radius > 0) || !(img instanceof HTMLImageElement) || !img.complete || !img.naturalWidth) return;
+        ds.pointStyle.forEach((_, i) => {
+          const img = pointIcon(ds, i);
+          if (!img || !img.complete || !img.naturalWidth) return;
+          const radius = img.width / 2;
           const node = nodes[i];
           const count = node && node.type !== "boss" ? nodeEnemyCount(node) : 1;
           if (count < 2 || i < x.min || i > x.max) return;
@@ -3415,9 +3424,11 @@ function makeManyIconPlugin(nodes) {
             ctx.globalAlpha = 1 - 0.25 * k;
             ctx.drawImage(img, cx + k * dx - w / 2, cy - k * dy - h / 2, w, h);
           }
+          drawn.push(i);
         });
       });
       ctx.restore();
+      chart.$manyIconsDrawn = drawn;
     },
   };
 }
