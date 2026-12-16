@@ -103,6 +103,7 @@ slay-my-stats/
 │   ├── partners.js          Partners page: the group and partner list and the team view (records, lineups, favorite cards)
 │   ├── seeds.js             Seeds page
 │   ├── charts.js            Chart.js setup
+│   ├── chart-expand.js      the button on every graph's title row that opens it large (Esc, ×, or a click outside closes it)
 │   ├── card-face.js         card rendering
 │   ├── whatif.js            Run Detail's "What if": the other decks a run's recorded offers could have built
 │   ├── render-helpers.js    shared markup builders, and fillTableProgressively (long tables build a chunk at a time)

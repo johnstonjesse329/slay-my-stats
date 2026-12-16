@@ -2013,6 +2013,7 @@ _JS_MODULES = [
     "tooltip.js",
     "item-tips.js",
     "charts.js",
+    "chart-expand.js",
     "aggregation.js",
     "render-helpers.js",
     "fight-tables.js",

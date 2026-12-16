@@ -3786,6 +3786,43 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
 .act-map-large .act-map-styles { margin-top: 0; }
 .act-map-large-head button { margin-left: auto; font-size: 1.4rem; line-height: 1; color: inherit; background: none; border: 0; cursor: pointer; }
 .act-map-large svg { display: block; margin: 0 auto; border-radius: 8px; height: calc(100vh - 6rem); width: auto; max-width: 92vw; }
+/* Every graph opens large (js/chart-expand.js): a button at the right end of its title row, and a
+   modal like the act map's that holds the graph's own nodes while it is open. */
+.chart-expand-head-row { display: flex; align-items: center; gap: 0.5rem; }
+.chart-expand { flex: none; display: inline-flex; align-items: center; justify-content: center; margin-left: auto; min-width: 32px; min-height: 32px; padding: 0; font-size: var(--fs-md); color: var(--text-dim); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.chart-expand[hidden] { display: none; }
+.chart-expand:hover { color: var(--gold, #e8c46a); }
+.chart-expand:focus-visible, .chart-expand-close:focus-visible { outline: 2px solid var(--gold, #e8c46a); outline-offset: 2px; }
+.chart-expand-zoom { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+html.chart-expanded { overflow: hidden; }
+.chart-expand-panel { display: flex; flex-direction: column; box-sizing: border-box; width: min(1600px, 96vw); max-height: 96vh; background: var(--panel-2, #211e36); border: 1px solid var(--border, #3a3560); border-radius: 10px; overflow: hidden; }
+.chart-expand-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.chart-expand-head h2 { margin: 0; font-size: var(--fs-lg); font-weight: 600; color: var(--text); }
+.chart-expand-close { flex: none; margin-left: auto; min-width: 44px; min-height: 44px; font-size: 1.6rem; line-height: 1; color: inherit; background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.chart-expand-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 14px 14px; }
+/* The chart takes the height the screen gives it; the placeholder keeps the page's own height. */
+.chart-expand-panel .chart-expand-body .chart-wrap { height: calc(100vh - 14rem); min-height: 320px; }
+.chart-expand-panel .chart-expand-body .rest-act-pair .chart-wrap { height: calc(100vh - 17rem); }
+.chart-expand-panel .chart-expand-body .multiples { gap: 1.25rem 2rem; }
+.chart-expand-panel .chart-expand-body .multiples-month, .chart-expand-panel .chart-expand-body .multiples-asc { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.chart-expand-panel .chart-expand-body .multiples-month .multiple-plot { height: calc(var(--strip, 8px) + clamp(200px, 30vh, 360px)); }
+.chart-expand-panel .chart-expand-body .multiples-asc .multiple-plot { height: clamp(200px, 32vh, 380px); }
+html.chart-expanded .floor-tip { z-index: 1000; }
+@media (max-width: 700px) {
+  .chart-expand { min-width: 44px; min-height: 44px; margin-block: -10px; margin-right: -10px; }
+  .chart-expand-overlay { align-items: stretch; }
+  .chart-expand-panel { width: 100vw; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+  .chart-expand-panel .chart-expand-body .chart-wrap { height: calc(100dvh - 11rem); min-height: 260px; }
+  .chart-expand-panel .chart-expand-body .rest-act-pair .chart-wrap { height: 60dvh; min-height: 260px; }
+  .chart-expand-panel .chart-expand-body .multiples-month, .chart-expand-panel .chart-expand-body .multiples-asc { grid-template-columns: minmax(0, 1fr); }
+  .chart-expand-panel .chart-expand-body .multiples-month .multiple-plot { height: calc(var(--strip, 8px) + 240px); }
+  .chart-expand-panel .chart-expand-body .multiples-asc .multiple-plot { height: 260px; }
+  /* A docked box at the top of a phone leaves the close row showing. */
+  html.chart-expanded .floor-tip.docked.docked-top { top: calc(64px + env(safe-area-inset-top)); }
+}
+@media (max-height: 430px) and (orientation: landscape) {
+  .chart-expand-panel .chart-expand-body .chart-wrap { height: calc(100dvh - 7rem); min-height: 200px; }
+}
 /* An ancient boon's name beside its icon, so the icons read without hovering. */
 .run-boon-wrap { display: inline-flex; align-items: center; gap: 6px; }
 .run-boon-name { font-size: var(--fs-sm); color: var(--text, #e8e4ff); white-space: nowrap; }

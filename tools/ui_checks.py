@@ -164,6 +164,7 @@ FILE_PAGES = {
     "js/run-records.js": ("overview", "partners", "op-runs") + RUN_PAGES,
     "js/seeds.js": ("overview", "partners", "op-runs", "seeds") + RUN_PAGES,
     "js/card-face.js": PROFILE_PAGES + ("op-runs",),
+    "js/chart-expand.js": PROFILE_PAGES,                              # the Overview's and the run page's graphs open large
     "js/run-detail.js": PROFILE_PAGES + ("op-runs",),
     "site/home-intro.html": ("home",),
 }
