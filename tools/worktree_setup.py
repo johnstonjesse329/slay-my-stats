@@ -127,6 +127,13 @@ def setup(root: Path = ROOT, src: Path | None = None) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    if "--help" in argv or "-h" in argv:   # before anything touches the disk: setup() copies data and links art
+        print(__doc__.strip())
+        return 0
+    unknown = [x for x in argv if x.startswith("-") and x not in ("--steering-only", "--check")]
+    if unknown:
+        print(f"unknown option {unknown[0]}; see --help", file=sys.stderr)
+        return 2
     if "--steering-only" in argv:
         rest = [x for x in argv if x != "--steering-only"]
         if len(rest) != 1 or not Path(rest[0]).is_dir():

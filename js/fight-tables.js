@@ -233,7 +233,17 @@ function renderFightLanes(elId, encGroups, fightData, opts) {
     });
     html += `${axis}</div></div>`;
   });
-  document.getElementById(elId).innerHTML = html + `</div>`;
+  const host = document.getElementById(elId);
+  host.innerHTML = html + `</div>`;
+  // Each section (an act's elites or bosses, with its own axis) is its own chart with its own expand button.
+  const heading = host.closest(".chart-box")?.querySelector(":scope > h2, :scope > h3");
+  if (!heading) return;
+  const group = chartExpandTitle(heading);
+  host.querySelectorAll(".fl-groups > div").forEach(section => {
+    const label = section.querySelector(":scope > .fl-section");
+    addChartExpand(label, `${group} — ${chartExpandTitle(label)}`, () => [section.querySelector(".fl-rows")],
+      () => host.firstElementChild?.classList.contains("fl-groups") ? null : host.firstElementChild);   // the card's key goes with it
+  });
 }
 
 const WON_LOST_LEGEND = `<div class="fl-legend"><i class="fl-won"></i>won<i class="fl-lost"></i>lost</div>`;

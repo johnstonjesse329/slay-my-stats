@@ -680,14 +680,21 @@ const LOST_WON_LEGEND = `<div class="fl-legend">${LOST_WON_KEY}</div>`;
 // headers: the two lane titles; lanes(s, color): the two lanes of a row;
 // axes: the two axis rows; legend: shown above both lanes, for a section
 // where the ring and dot are in both.
+// Each lane is its own chart (a header over a grid of the characters' rows), side by side, with its own expand button.
 function renderCharLanes(elId, pivotData, headers, lanes, axes, legend = "") {
   const stats = DATA.characters.map(char => [char, charAllStat(pivotData, char)]);
-  let html = `${legend}<div class="re-rows"><span></span>${headers.map(h => `<div class="fl-section">${h}</div>`).join("")}`;
-  stats.forEach(([char, s]) => {
-    const color = charColor(char);
-    html += `<div>${charLabelHtml(char)}</div>${lanes(s, color).join("")}`;
+  const rows = stats.map(([char, s]) => { const color = charColor(char); return lanes(s, color); });
+  const host = document.getElementById(elId);
+  host.innerHTML = `${legend}<div class="re-pair">${headers.map((h, i) =>
+    `<div class="re-block"><div class="fl-section">${h}</div><div class="re-rows">${
+      stats.map(([char], r) => `<div>${charLabelHtml(char)}</div>${rows[r][i]}`).join("")}<span></span>${axes[i]}</div></div>`).join("")}</div>`;
+  const heading = host.closest(".chart-box")?.querySelector(":scope > h2, :scope > h3");
+  if (!heading) return;
+  const group = chartExpandTitle(heading);
+  host.querySelectorAll(".re-block").forEach(block => {
+    const label = block.querySelector(".fl-section");
+    addChartExpand(label, `${group} — ${chartExpandTitle(label)}`, () => [block.querySelector(".re-rows")], () => block.querySelector(".fl-legend"));   // the key goes with the chart
   });
-  document.getElementById(elId).innerHTML = html + `<span></span>${axes.join("")}</div>`;
 }
 
 // Every character in the roster, played or not: a character with no runs still gets its row.
