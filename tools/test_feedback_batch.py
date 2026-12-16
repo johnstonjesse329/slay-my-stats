@@ -292,6 +292,13 @@ class ResolveEnvTest(FeedbackBatchTest):
         self.assertIn("FB-1 [prod] -> done", out)
         self.assertEqual(batch._load()["entries"][0]["status"], "approved")
 
+    def test_dry_run_hint_names_env_and_ids(self):
+        self.approve()
+        batch.resolve(False, ["FB-1"], env="prod")
+        self.assertIn("rerun with --env prod --id FB-1 --apply", self.out.getvalue())
+        batch.resolve(False)
+        self.assertIn("rerun with --env gamma --apply", self.out.getvalue())
+
     def test_steam_id_never_printed(self):
         self.approve()
         batch.resolve(True, env="prod")

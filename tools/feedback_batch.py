@@ -366,7 +366,8 @@ def resolve(apply, tags=(), env=ENV, admin=None):
         closed += 1
     if apply:
         _save(batch)
-    print(f"{closed} {'closed' if apply else 'would close (rerun with --apply)'}")
+    rerun = " ".join(["--env", env] + [f"--id {t}" for t in tags] + ["--apply"])
+    print(f"{closed} {'closed' if apply else f'would close (rerun with {rerun})'}")
 
 
 def _on_ref(sha, ref):
