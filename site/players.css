@@ -89,11 +89,11 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
   max-width: 1200px; margin: 14px 0 0; padding: 28px 36px;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel);
 }
-.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#feedback-board) {
+.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#feedback-board), .site-page:has(#tips) {
   max-width: none; padding: 0; background: none; border: 0;
 }
 .site-page:has(#feedback-board) { max-width: 1200px; }
-.site-page:has(#players-roster), .site-page:has(#op-runs) { margin-top: 0; }
+.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#tips) { margin-top: 0; }
 #feedback-board { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 26px 28px; }
 .site-page .chart-box { padding: 0; background: none; border: 0; }
 .site-page a.opb-player { color: #fff; }
@@ -582,4 +582,37 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .hero-actions { gap: 0.5rem; }
   .hero-actions > a { flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 14px; font-size: var(--fs-md); white-space: nowrap; box-sizing: border-box; text-align: center; }
   .player-head.band-hero p { margin-bottom: 1.1rem; }
+}
+
+/* Tips (site/tips.js): character tabs in the OP runs look, topic chips (a select on phones), a creator select,
+   then the tips under their topic headings in a centered reading column. */
+#tips { max-width: 64rem; margin: 0 auto; }
+.tips-controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 1rem; }
+.tips-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
+.tips-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; min-width: 0; }
+.tips-chips { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.tips-chip { gap: 0.4rem; }
+.tips-topic-select { display: none; }
+.tips-creator-select { max-width: 100%; }
+.tips-group { margin-bottom: 1.4rem; }
+.site-page .tips-group h2 { margin: 0 0 0.5rem; }
+.tips-group ul { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
+.site-page .tips-row { max-width: none; padding: 12px 16px; border-bottom: 1px solid var(--hairline); line-height: 1.5; overflow-wrap: anywhere; }
+.site-page .tips-row:last-child { border-bottom: 0; }
+.tips-meta { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-left: 0.4rem; font-size: var(--fs-sm); color: var(--text-dim); white-space: normal; vertical-align: baseline; }
+.tips-meta .char-icon { width: 1.25rem; height: 1.25rem; vertical-align: middle; }
+.tips-act { padding: 0 0.45rem; border: 1px solid var(--line); border-radius: var(--r-ctl); font-size: var(--fs-xs); }
+.site-page a.tips-link { color: var(--text-dim); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; }
+.site-page a.tips-link:hover { color: #fff; }
+.tips-more { margin-top: 0.6rem; }
+.tips-none { padding: 2rem 0; text-align: center; color: var(--text-dim); }
+@media (max-width: 700px) {
+  .tips-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.4rem; }
+  .tips-tab-all { grid-column: 1 / -1; }
+  .tips-tabs .opb-tab { min-height: 44px; min-width: 0; }
+  .tips-chips { display: none; }
+  .tips-topic-select { display: block; width: 100%; }
+  .tips-top { flex-direction: column; align-items: stretch; }
+  .tips-creator-select { width: 100%; }
+  .site-page .tips-row { padding: 12px; }
 }

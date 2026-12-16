@@ -664,6 +664,20 @@
     render();
   }
 
+  // ---- Tips (/tips) -----------------------------------------------------------
+  //
+  // The tips and their controls: site/tips.js (loaded here, on this page only) draws them from
+  // /tips.json, which build_site.tips_site_data() writes.
+  function placeTips(host) {
+    if (!host) return;
+    const script = document.createElement("script");
+    script.src = "/tips.js";
+    script.onload = () => {
+      fetch("/tips.json").then(r => (r.ok ? r.json() : null)).then(doc => { if (doc) window.SmsTips.place(host, doc); }).catch(() => {});
+    };
+    document.body.appendChild(script);
+  }
+
   // ---- The root page: hero, stat tiles, recent uploads, showcase, stat charts ----------------
   async function showFinder() {
     // The dashboard's markup, which the bundle wires up at load (the showcase's OP tiles load it).
@@ -1272,6 +1286,8 @@
     if (name === "players") placeRoster(section.querySelector("#players-roster"));
     // OP runs: every OP win of every player (see placeOpRuns).
     if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"), dashboard);
+    // Tips: curated advice from videos, filtered by character, topic and creator (see placeTips).
+    if (name === "tips") placeTips(section.querySelector("#tips"));
     // Feedback: the board of every note (site/feedback.js).
     if (name === "feedback" && window.placeFeedbackBoard) window.placeFeedbackBoard(section.querySelector("#feedback-board"));
   }

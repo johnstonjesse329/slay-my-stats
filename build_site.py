@@ -118,6 +118,61 @@ def nav_group(f: Path) -> str:
     return (label.group(2) or "") if label else ""
 
 
+# Tips page (site/pages/tips.html): the committed tips, validated by tips_data() on every build.
+TIPS_FILE = _HERE / "site" / "tips" / "tips.json"
+TIPS_TOPICS = ("pathing", "elites", "deckbuilding", "card-picks", "shops", "rest-sites", "relics-potions",
+               "combat", "mindset", "character-plan", "co-op")
+TIPS_CHARACTERS = ("any", "Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
+TIPS_ACTS = ("any", "1", "2", "3")
+
+
+def tips_data(path: Path | None = None) -> dict:
+    """site/tips/tips.json as {"topics": [...], "tips": [...]}, or PageError naming the first bad tip:
+    empty text, no creator or video, a time that is not a whole number of seconds >= 0, an unknown
+    character, act or topic, a repeated id, or a topic list that is not TIPS_TOPICS in order. Every
+    tip has exactly one topic, so it lands in exactly one group."""
+    f = path or TIPS_FILE
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    if tuple(doc.get("topics", ())) != TIPS_TOPICS:
+        raise PageError(f"{f.name}: topics must be {list(TIPS_TOPICS)} in that order")
+    seen = set()
+    for i, tip in enumerate(doc.get("tips", [])):
+        where = f"{f.name}: tip {i} ({tip.get('id')!r})"
+        if not isinstance(tip.get("text"), str) or not tip["text"].strip() or tip["text"] != tip["text"].strip():
+            raise PageError(f"{where}: empty or untrimmed text")
+        for key in ("creator", "video", "id"):
+            if not isinstance(tip.get(key), str) or not tip[key].strip():
+                raise PageError(f"{where}: missing {key}")
+        t = tip.get("t")
+        if not isinstance(t, int) or isinstance(t, bool) or t < 0:
+            raise PageError(f"{where}: t must be a whole number of seconds, 0 or more")
+        if tip.get("character") not in TIPS_CHARACTERS:
+            raise PageError(f"{where}: unknown character {tip.get('character')!r}")
+        if tip.get("act") not in TIPS_ACTS:
+            raise PageError(f"{where}: unknown act {tip.get('act')!r}")
+        if tip.get("topic") not in TIPS_TOPICS:
+            raise PageError(f"{where}: unknown topic {tip.get('topic')!r}")
+        if tip["id"] in seen:
+            raise PageError(f"{where}: repeated id")
+        seen.add(tip["id"])
+    if not seen:
+        raise PageError(f"{f.name}: no tips")
+    groups = {k: [t for t in doc["tips"] if t["topic"] == k] for k in TIPS_TOPICS}
+    if sum(len(g) for g in groups.values()) != len(doc["tips"]):
+        raise PageError(f"{f.name}: a tip is not in exactly one topic group")
+    return doc
+
+
+def tips_site_data() -> str:
+    """What the page fetches: the tips plus each character's colour and head (the OP runs tabs' look),
+    so the page does not need the whole catalog."""
+    doc = tips_data()
+    icons = run.build_char_icons(url_for=repo_url)
+    doc["chars"] = {c.upper(): {"color": run.CHAR_COLORS.get(c.upper()), "icon": (icons.get(c.upper()) or {}).get("icon")}
+                    for c in sorted({t["character"] for t in doc["tips"]} - {"any"})}
+    return json.dumps(doc, separators=(",", ":"), ensure_ascii=False)
+
+
 def posts() -> list[dict]:
     """Every What's new post, newest first: {id, date, title, fixes, body}.
 
@@ -905,11 +960,13 @@ def main():
         write_hashed(name, (_HERE / "js" / name).read_text(encoding="utf-8"))
     write_hashed("dashboard.css", (_HERE / "dashboard.css").read_text(encoding="utf-8"))
     write_hashed("catalog.json", json.dumps(build_catalog(), separators=(",", ":")))
+    write_hashed("tips.json", tips_site_data())
+    write_hashed("tips.js", (_HERE / "site" / "tips.js").read_text(encoding="utf-8"))
     write_build_catalogs(write_hashed)
 
     if _SITE_BOOT_JS.exists():
         boot = _SITE_BOOT_JS.read_text(encoding="utf-8")
-        for plain in ("app.js", "catalog.json", "builds.json"):
+        for plain in ("app.js", "catalog.json", "builds.json", "tips.js", "tips.json"):
             assert f'"/{plain}"' in boot, plain
             boot = boot.replace(f'"/{plain}"', f'"/{HASHED[plain]}"')
         write_hashed("boot.js", boot)

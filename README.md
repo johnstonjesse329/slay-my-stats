@@ -115,6 +115,7 @@ slay-my-stats/
 ├── site/                    Site-only code
 │   ├── boot.js              router: player finder + site stats on /, profiles on /u/<slug>, pages
 │   ├── pages/               hand-written pages: <name>.html is served at /<name> (see its README)
+│   ├── tips/tips.json       the Tips page's tips (checked on every build); drawn by tips.js
 │   ├── whats-new/           What's new posts, one HTML file each, shown on pages/whats-new.html (see its README)
 │   ├── home-intro.html      the home page's hero: title, upload button, preview picture
 │   ├── home-preview.webp    that picture, and og-preview.png (the link preview): shots of a made-up player,
@@ -124,6 +125,7 @@ slay-my-stats/
 │   ├── upload.js            Steam sign-in and the upload panel
 │   ├── upload.css
 │   ├── feedback.js          feedback panel on every page (talks to /auth/feedback)
+│   ├── tips.js              Tips page: filters, counts, address state (loaded on /tips only)
 │   └── whats-new.js         What's new reactions and requests, and the site bar's new-post dot (talks to /auth/reactions)
 ├── infra/                   CDK app
 │   ├── app.py
