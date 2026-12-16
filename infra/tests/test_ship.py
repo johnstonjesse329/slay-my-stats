@@ -502,7 +502,7 @@ class Confirm(Base):
         out = io.StringIO()
         kw.setdefault("deploy_cmd", lambda p: py("pass"))  # the live half is deploy.py's; tested in test_deploy
         repo = kw.pop("repo", r.work)
-        # These tests are about planning and pushing; the release train gate has its own class below.
+        # These tests are about planning and pushing; the release gate has its own class below.
         extra = kw.pop("env_extra", {"SHIP_ALLOW_ADHOC": "1"})
         rc = ship.run_ship(stage, confirm, repo=repo, data_dir=self.root / "data", out=out, heartbeat=60,
                            env={**os.environ, "SHIP_TEST": "1", **extra}, **kw)
@@ -624,7 +624,7 @@ class Confirm(Base):
 
 
 class ReleaseGate(Base):
-    """ship.py asks tools/release.py: only the active candidate's tip ships; a human hatch skips it, loudly."""
+    """ship.py asks tools/release.py: only the active release's tip ships; a human hatch skips it, loudly."""
 
     run_ship = Confirm.run_ship
 
@@ -636,16 +636,16 @@ class ReleaseGate(Base):
         p.start()
         self.addCleanup(p.stop)
 
-    def candidate(self, r):
+    def release_built(self, r):
         git(r.work, "checkout", "-b", "feat", "origin/main")
         sha = commit(r.work, "feat.txt")
         git(r.work, "push", "origin", "feat")
         self.release.cmd_ready(r.work, "feat", "a feature", [], say=lambda m: None)
-        wt = self.root / "train-wt"
-        self.assertEqual(self.release.cmd_train(r.work, wt, say=lambda m: None), 0)
-        return wt, self.release.read_state(r.work)["candidate"]
+        wt = self.root / "release-wt"
+        self.assertEqual(self.release.cmd_merge(r.work, wt, say=lambda m: None), 0)
+        return wt, self.release.read_state(r.work)["release"]
 
-    def test_gamma_refuses_a_head_that_is_not_the_candidate(self):
+    def test_gamma_refuses_a_head_that_is_not_the_release(self):
         r = self.repos()
         git(r.work, "checkout", "gamma")
         commit(r.work, "g1")
@@ -653,17 +653,17 @@ class ReleaseGate(Base):
         rc, out = self.run_ship(r, "gamma", env_extra={}, build_cmd=lambda p: ran.append(p) or py("pass"))
         self.assertEqual((rc, ran), (1, []))
         self.assertIn("release.py ready", out)
-        self.assertIn("release.py train", out)
+        self.assertIn("release.py merge", out)
         self.assertEqual(r.remote("gamma"), r.a)
 
-    def test_the_candidate_ships_to_gamma_then_prod_and_is_marked(self):
+    def test_the_release_ships_to_gamma_then_prod_and_is_marked(self):
         r = self.repos()
-        wt, c = self.candidate(r)
+        wt, c = self.release_built(r)
         deployed = lambda p: py("print('Deployed ' + %r + '.')" % p.sha7)  # noqa: E731
         rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=deployed)
         self.assertEqual(rc, 0, out)
         self.assertEqual(r.remote("gamma"), c["tip"])
-        self.assertIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+        self.assertIn("gamma_deployed_at", self.release.read_state(r.work)["release"])
         r.marker(c["tip"])
         rc, out = self.run_ship(r, "prod", "deadbee", env_extra={}, repo=wt, deploy_cmd=deployed)
         self.assertEqual(rc, 1)
@@ -672,30 +672,30 @@ class ReleaseGate(Base):
         self.assertEqual(rc, 0, out)
         self.assertEqual(r.remote("main"), c["tip"])
         s = self.release.read_state(r.work)
-        self.assertEqual(s["candidate"]["state"], "deployed")
+        self.assertEqual(s["release"]["state"], "deployed")
         self.assertEqual(s["entries"], {})
 
-    def test_a_candidate_ship_may_drop_gamma_commits_without_the_flag_but_lists_them(self):
+    def test_a_release_on_a_moved_gamma_is_a_plain_fast_forward(self):
         r = self.repos()
-        r.move_remote("gamma", "theirs")      # gamma carries a commit the candidate lacks
-        wt, c = self.candidate(r)
-        out = io.StringIO()
-        rc = ship.run_ship("gamma", None, repo=wt, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
-        self.assertEqual(rc, 0)
-        self.assertIn("release candidate", out.getvalue())
-        self.assertIn("add theirs", out.getvalue())
+        r.move_remote("gamma", "theirs")      # gamma carries a commit; the release is merged on top of it
+        wt, c = self.release_built(r)
         rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt)
         self.assertEqual(rc, 0, out)
-        self.assertIn("REWRITES it (release candidate), dropping:", out)
-        self.assertIn("add theirs", out)
+        self.assertNotIn("REWRITES", out)
         self.assertEqual(r.remote("gamma"), c["tip"])
-        log = next((self.root / "data" / "deploy-logs").glob("gamma-*.log")).read_text()
-        self.assertIn("dropping 1 commit(s)", log)
-        self.assertIn("add theirs", log)
+
+    def test_a_release_is_refused_when_gamma_moved_after_the_merge(self):
+        r = self.repos()
+        wt, c = self.release_built(r)
+        r.move_remote("gamma", "theirs")
+        ran = []
+        rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, build_cmd=lambda p: ran.append(p) or py("pass"))
+        self.assertEqual((rc, ran), (1, []))
+        self.assertIn("--allow-rewrite", out)      # the plan refuses the rewrite, as for any ad-hoc ship
 
     def test_an_adhoc_ship_that_drops_gamma_commits_is_refused_without_the_flag(self):
         r = self.repos()
-        wt, c = self.candidate(r)
+        wt, c = self.release_built(r)
         r.move_remote("gamma", "theirs")
         ran = []
         rc, out = self.run_ship(r, "gamma", repo=wt, build_cmd=lambda p: ran.append(p) or py("pass"))   # hatch set
@@ -708,7 +708,7 @@ class ReleaseGate(Base):
 
     def test_a_hold_between_the_plan_and_the_push_refuses_and_pushes_nothing(self):
         r = self.repos()
-        wt, c = self.candidate(r)
+        wt, c = self.release_built(r)
         real = ship.release_gate
 
         def gate_then_hold(*a, **k):
@@ -724,42 +724,42 @@ class ReleaseGate(Base):
 
     def test_a_hold_during_the_deploy_is_flagged_loudly_and_records_nothing(self):
         r = self.repos()
-        wt, c = self.candidate(r)
+        wt, c = self.release_built(r)
 
         def deploy_then_hold(p):
             self.release.cmd_set_state(r.work, "feat", "held", "maintainer", say=lambda m: None)
             return py("print('Deployed ' + %r + '.')" % p.sha7)
         rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=deploy_then_hold)
         self.assertEqual(rc, 0, out)      # ship's exit stays the deploy's
-        self.assertIn(f"{c['tip'][:7]} was deployed to gamma but the candidate was invalidated", out)
+        self.assertIn(f"{c['tip'][:7]} was deployed to gamma but the release was invalidated", out)
         self.assertIn("tell the maintainer", out)
-        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["release"])
 
     def test_prod_dry_run_never_records_the_approval(self):
         r = self.repos()
-        wt, c = self.candidate(r)
+        wt, c = self.release_built(r)
         deployed = lambda p: py("print('Deployed ' + %r + '.')" % p.sha7)  # noqa: E731
         self.assertEqual(self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=deployed)[0], 0)
         r.marker(c["tip"])
         out = io.StringIO()
         rc = ship.run_ship("prod", None, repo=wt, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
         self.assertEqual(rc, 0)
-        self.assertIn("release train check: ok", out.getvalue())
-        self.assertIsNone(self.release.read_state(r.work)["candidate"]["approved"])
+        self.assertIn("release check: ok", out.getvalue())
+        self.assertIsNone(self.release.read_state(r.work)["release"]["approved"])
 
     def test_a_failed_deploy_marks_nothing(self):
         r = self.repos()
-        wt, c = self.candidate(r)
+        wt, c = self.release_built(r)
         rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt, deploy_cmd=lambda p: py("import sys;sys.exit(1)"))
         self.assertEqual(rc, 1)
-        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["release"])
 
     def test_a_deploy_without_the_deployed_line_marks_nothing(self):
         r = self.repos()
-        wt, c = self.candidate(r)
+        wt, c = self.release_built(r)
         rc, out = self.run_ship(r, "gamma", env_extra={}, repo=wt)
         self.assertEqual(rc, 0)
-        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["candidate"])
+        self.assertNotIn("gamma_deployed_at", self.release.read_state(r.work)["release"])
 
     def test_the_hatch_bypasses_with_a_loud_warning_in_console_and_log(self):
         r = self.repos()
@@ -784,7 +784,6 @@ class ReleaseGate(Base):
         r = self.repos()
         rc, out = self.run_ship(r, "gamma", env_extra={}, redeploy=r.a, rollback=True)
         self.assertEqual(rc, 0, out)
-        self.assertNotIn("release candidate", out)
 
 
 class Watchdog(Base):

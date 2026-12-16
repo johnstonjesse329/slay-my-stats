@@ -1,4 +1,4 @@
-"""tools/release.py (ready queue, candidate train, ship gate) against throwaway git repos with a bare origin.
+"""tools/release.py (ready queue, merge onto gamma, ship gate) against throwaway git repos with a bare origin.
 
     python -m unittest tools.test_release      (or: python tools/test_release.py)
 
@@ -80,16 +80,16 @@ class Env(unittest.TestCase):
     def sayfn(self, msg=""):
         self.say.write(str(msg) + "\n")
 
-    def train(self):
-        wt = self.root / "train-wt"
-        rc = release.cmd_train(self.work, wt, say=self.sayfn)
+    def merge(self):
+        wt = self.root / "release-wt"
+        rc = release.cmd_merge(self.work, wt, say=self.sayfn)
         return rc, wt
 
     def state(self):
         return release.read_state(self.work)
 
-    def candidate(self):
-        return self.state()["candidate"]
+    def rel(self):
+        return self.state()["release"]
 
 
 class Ready(Env):
@@ -116,9 +116,9 @@ class Ready(Env):
         self.ready("b", with_=["a"])
         e = self.state()["entries"]
         self.assertEqual(e["b"]["with"], ["a"])
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
-        self.assertEqual(set(self.candidate()["members"]), {"a", "b"})
+        self.assertEqual(set(self.rel()["members"]), {"a", "b"})
 
     def test_refuses_a_branch_containing_a_gamma_merge(self):
         self.branch("old", {"old.txt": "o"})
@@ -144,14 +144,14 @@ class Ready(Env):
         sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge " + with_merge, "origin/" + with_merge)
         sh(self.work, "git", "push", "-q", "-f", "origin", "combo")
 
-    def test_a_merge_of_a_declared_partner_is_accepted_and_the_group_trains(self):
+    def test_a_merge_of_a_declared_partner_is_accepted_and_the_group_merges(self):
         self.combined("a")
         self.ready("a")
         self.ready("b")
         self.ready("combo", with_=["a", "b"])
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
-        self.assertEqual(set(self.candidate()["members"]), {"a", "b", "combo"})
+        self.assertEqual(set(self.rel()["members"]), {"a", "b", "combo"})
         self.assertTrue((wt / "a.txt").exists() and (wt / "b.txt").exists() and (wt / "c.txt").exists())
 
     def test_a_merge_of_an_undeclared_branch_is_still_refused(self):
@@ -160,14 +160,14 @@ class Ready(Env):
         with self.assertRaisesRegex(release.Refused, "merge"):
             self.ready("combo", with_=["b"])
 
-    def test_a_group_where_one_member_contains_the_others_trains_cleanly(self):
+    def test_a_group_where_one_member_contains_the_others_merges_cleanly(self):
         self.combined("a")
         self.ready("combo", with_=["a"])
         self.ready("a", with_=["combo"])
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
-        self.assertEqual(set(self.candidate()["members"]), {"a", "combo"})
-        self.assertEqual(self.candidate()["bounced"], {})
+        self.assertEqual(set(self.rel()["members"]), {"a", "combo"})
+        self.assertEqual(self.rel()["bounced"], {})
 
     def test_a_merge_of_main_is_fine(self):
         self.branch("feat", {"f.txt": "f"})
@@ -197,29 +197,29 @@ class Ready(Env):
     def test_re_ready_of_a_member_with_a_new_sha_invalidates(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
-        self.assertEqual(self.train()[0], 0)
-        self.assertEqual(self.candidate()["state"], "active")
+        self.assertEqual(self.merge()[0], 0)
+        self.assertEqual(self.rel()["state"], "active")
         self.branch("a", {"a.txt": "a", "a2.txt": "a2"})
         self.ready("a")
-        self.assertEqual(self.candidate()["state"], "invalid")
+        self.assertEqual(self.rel()["state"], "invalid")
 
     def test_re_ready_of_a_member_with_a_changed_with_set_invalidates(self):
         self.branch("a", {"a.txt": "a"})
         self.branch("b", {"b.txt": "b"})
         self.ready("a")
         self.ready("b")
-        self.assertEqual(self.train()[0], 0)
-        self.assertEqual(self.candidate()["state"], "active")
+        self.assertEqual(self.merge()[0], 0)
+        self.assertEqual(self.rel()["state"], "active")
         self.ready("a", with_=["b"])        # same sha, different --with set
-        self.assertEqual(self.candidate()["state"], "invalid")
-        self.assertIn("--with", self.candidate()["invalid_reason"])
+        self.assertEqual(self.rel()["state"], "invalid")
+        self.assertIn("--with", self.rel()["invalid_reason"])
 
-    def test_the_same_with_set_again_keeps_the_candidate(self):
+    def test_the_same_with_set_again_keeps_the_release(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
-        self.assertEqual(self.train()[0], 0)
+        self.assertEqual(self.merge()[0], 0)
         self.ready("a")
-        self.assertEqual(self.candidate()["state"], "active")
+        self.assertEqual(self.rel()["state"], "active")
 
     def test_a_branch_cut_from_pushed_but_unqueued_work_is_refused(self):
         self.branch("a", {"a.txt": "a"})                      # pushed, never queued
@@ -245,28 +245,28 @@ class Ready(Env):
         sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge old into gamma", "origin/old")
         sh(self.work, "git", "push", "-q", "origin", "gamma")
         self.ready("old")
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
 
-    def test_a_fix_to_a_branch_already_on_gamma_through_a_candidate_is_accepted(self):
+    def test_a_fix_to_a_branch_already_on_gamma_through_a_release_is_accepted(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
-        rc, wt = self.train()
+        rc, wt = self.merge()
         sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/gamma", "-f")
         self.branch("a", {"fix.txt": "fix"}, frm="origin/a")
         self.ready("a")
 
 
-class Train(Env):
+class Merge(Env):
     def test_stale_entry_is_skipped_with_a_reason(self):
         self.branch("a", {"a.txt": "a"})
         self.branch("b", {"b.txt": "b"})
         self.ready("a")
         self.ready("b")
         self.branch("a", {"a.txt": "a", "more.txt": "m"})   # moves past the pinned sha
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
-        self.assertEqual(set(self.candidate()["members"]), {"b"})
+        self.assertEqual(set(self.rel()["members"]), {"b"})
         self.assertIn("stale", self.out())
         self.assertFalse((wt / "a.txt").exists())
         self.assertEqual(self.state()["entries"]["a"]["state"], "ready")   # skipped, not bounced
@@ -277,9 +277,9 @@ class Train(Env):
         self.ready("a")
         self.ready("b")
         sh(self.work, "git", "push", "-q", "origin", "--delete", "a")
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
-        self.assertEqual(set(self.candidate()["members"]), {"b"})
+        self.assertEqual(set(self.rel()["members"]), {"b"})
         self.assertIn("deleted on origin", self.out())
         self.assertFalse((wt / "a.txt").exists())
 
@@ -288,9 +288,9 @@ class Train(Env):
         self.branch("b", {"shared.txt": "line1\nB\nline3\n", "b_only.txt": "b"})
         self.ready("a")
         self.ready("b")
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
-        c = self.candidate()
+        c = self.rel()
         self.assertEqual(set(c["members"]), {"a"})
         self.assertIn("merge conflict", c["bounced"]["b"])
         self.assertFalse((wt / "b_only.txt").exists())
@@ -303,8 +303,8 @@ class Train(Env):
         self.branch("b", {"bad.py": "def (:\n", "b_ok.txt": "b"})
         self.ready("a")
         self.ready("b")
-        rc, wt = self.train()
-        c = self.candidate()
+        rc, wt = self.merge()
+        c = self.rel()
         self.assertEqual(set(c["members"]), {"a"})
         self.assertIn("entry check failed", c["bounced"]["b"])
         self.assertFalse((wt / "bad.py").exists())
@@ -318,14 +318,14 @@ class Train(Env):
         self.branch("c", {"c.txt": "c"})      # pushed, never made ready
         self.ready("a")
         self.ready("b")
-        rc, wt = self.train()
-        self.assertEqual(set(self.candidate()["members"]), {"a", "b"})
+        rc, wt = self.merge()
+        self.assertEqual(set(self.rel()["members"]), {"a", "b"})
         self.assertFalse((wt / "c.txt").exists())
-        first = self.candidate()["id"]
+        first = self.rel()["id"]
         release.cmd_set_state(self.work, "b", "held", "maintainer", say=self.sayfn)
-        self.assertEqual(self.candidate()["state"], "invalid")
-        rc, wt = self.train()
-        c = self.candidate()
+        self.assertEqual(self.rel()["state"], "invalid")
+        rc, wt = self.merge()
+        c = self.rel()
         self.assertNotEqual(c["id"], first)
         self.assertEqual(set(c["members"]), {"a"})
         self.assertFalse((wt / "b.txt").exists())
@@ -334,31 +334,75 @@ class Train(Env):
     def test_drop_of_a_member_invalidates(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
-        self.train()
+        self.merge()
         release.cmd_set_state(self.work, "a", "dropped", "dropped", say=self.sayfn)
-        self.assertEqual(self.candidate()["state"], "invalid")
+        self.assertEqual(self.rel()["state"], "invalid")
 
-    def test_a_new_train_supersedes_the_previous_candidate(self):
+    def test_a_new_merge_supersedes_the_previous_release(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
-        self.train()
-        first = self.candidate()["id"]
-        self.train()
-        self.assertNotEqual(self.candidate()["id"], first)
+        self.merge()
+        first = self.rel()["id"]
+        self.merge()
+        self.assertNotEqual(self.rel()["id"], first)
         self.assertEqual(self.state()["history"][-1]["state"], "invalid")
         self.assertIn("superseded", self.state()["history"][-1]["invalid_reason"])
 
-    def test_a_second_train_while_one_runs_is_refused(self):
+    def test_a_second_merge_while_one_runs_is_refused(self):
         cd = release.common_dir(self.work)
-        with release.FileLock(cd / release.TRAIN_LOCK, wait=0):
-            (cd / release.TRAIN_HOLDER).write_text("pid 1 since then")
-            with self.assertRaisesRegex(release.Refused, "pid 1"):
-                release.cmd_train(self.work, self.root / "wt2", say=self.sayfn)
+        with release.FileLock(cd / release.SHIPPER_LOCK, wait=0):
+            (cd / release.SHIPPER_HOLDER).write_text("pid 1 since then")
+            with self.assertRaisesRegex(release.Refused, r"another release merge is running \(holder: pid 1"):
+                release.cmd_merge(self.work, self.root / "wt2", say=self.sayfn)
+
+    def test_the_release_is_a_detached_fast_forward_of_gamma(self):
+        sh(self.work, "git", "checkout", "-q", "gamma")
+        self.write("g.txt", "g")
+        self.commit("already on gamma")
+        sh(self.work, "git", "push", "-q", "origin", "gamma")
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"})
+        self.ready("a")
+        self.ready("b")
+        rc, wt = self.merge()
+        self.assertEqual(rc, 0, self.out())
+        c = self.rel()
+        gamma = sh(self.work, "git", "rev-parse", "origin/gamma")
+        self.assertEqual(c["base"], gamma)
+        self.assertEqual(set(c["members"]), {"a", "b"})
+        sh(self.work, "git", "merge-base", "--is-ancestor", gamma, c["tip"])   # fast-forward of gamma
+        self.assertTrue((wt / "g.txt").exists())
+        self.assertEqual(sh(wt, "git", "branch", "--show-current"), "")        # detached HEAD
+        self.assertEqual(sh(self.work, "git", "branch", "--list", "train/*", "release/*"), "")
+        self.assertIn(f"Merge a ({c['members']['a'][:7]}) into gamma", sh(wt, "git", "log", "--format=%s", f"{gamma}..HEAD"))
+        self.assertIn("worktree", self.out())
+
+    def test_a_second_merge_reuses_the_worktree(self):
+        self.branch("a", {"a.txt": "a"})
+        self.ready("a")
+        self.merge()
+        rc, wt = self.merge()
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(sh(wt, "git", "branch", "--show-current"), "")
+
+    def test_an_old_state_file_with_a_candidate_key_is_read_as_release(self):
+        self.branch("a", {"a.txt": "a"})
+        self.ready("a")
+        self.merge()
+        f = release.common_dir(self.work) / release.QUEUE_FILE
+        data = json.loads(f.read_text())
+        data["candidate"] = data.pop("release")
+        f.write_text(json.dumps(data))
+        s = self.state()
+        self.assertNotIn("candidate", s)
+        self.assertEqual(s["release"]["state"], "active")
+        ok, why = release.check_ship(self.work, "gamma", s["release"]["tip"])
+        self.assertTrue(ok, why)
 
     def test_infra_change_is_flagged_and_next_command_printed(self):
         self.branch("a", {"infra/stack.py": "x = 1\n"})
         self.ready("a")
-        self.train()
+        self.merge()
         self.assertIn("infra changed: show the maintainer every [-] line", self.out())
         self.assertIn("tools/ship.py gamma", self.out())
 
@@ -368,27 +412,27 @@ class Train(Env):
         self.ready("a")
         self.ready("b", with_=["a"])
         release.cmd_set_state(self.work, "a", "held", "maintainer", say=self.sayfn)
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 1)
-        self.assertEqual(self.candidate()["members"], {})
+        self.assertEqual(self.rel()["members"], {})
         self.assertIn("incomplete", self.out())
         self.assertFalse((wt / "b.txt").exists())
 
 
-class MidTrain(Env):
-    """A ready/drop/hold that lands while the train is building (ENTRY_CHECK can take minutes) is neither
-    blocked nor lost: the candidate it touches is written invalid, with that reason."""
+class MidMerge(Env):
+    """A ready/drop/hold that lands while the merge is building (ENTRY_CHECK can take minutes) is neither
+    blocked nor lost: the release it touches is written invalid, with that reason."""
 
-    def train_with(self, during):
+    def merge_with(self, during):
         real = release.entry_check
 
         def check(*a, **k):
             if not getattr(check, "done", False):
                 check.done = True
-                during()          # runs with the train lock held and the queue lock free
+                during()          # runs with the shipper lock held and the queue lock free
             return real(*a, **k)
         with mock.patch.object(release, "entry_check", check):
-            return release.cmd_train(self.work, worktree=str(self.root / "train-wt"), say=self.sayfn)
+            return release.cmd_merge(self.work, worktree=str(self.root / "release-wt"), say=self.sayfn)
 
     def setUp(self):
         super().setUp()
@@ -397,56 +441,56 @@ class MidTrain(Env):
         self.ready("a")
         self.ready("b")
 
-    def candidate(self):
-        return self.state()["candidate"]
+    def rel(self):
+        return self.state()["release"]
 
     def state(self):
         return release.read_state(self.work)
 
-    def test_a_drop_mid_train_makes_the_candidate_invalid(self):
-        rc = self.train_with(lambda: release.cmd_set_state(self.work, "b", "dropped", "dropped", say=self.sayfn))
-        c = self.candidate()
+    def test_a_drop_mid_merge_makes_the_release_invalid(self):
+        rc = self.merge_with(lambda: release.cmd_set_state(self.work, "b", "dropped", "dropped", say=self.sayfn))
+        c = self.rel()
         self.assertEqual(rc, 1, self.out())
         self.assertEqual(c["state"], "invalid")
         self.assertIn("b was dropped", c["invalid_reason"])
         self.assertEqual(self.state()["entries"]["b"]["state"], "dropped")   # the drop was not lost
 
-    def test_a_hold_mid_train_makes_the_candidate_invalid(self):
-        self.train_with(lambda: release.cmd_set_state(self.work, "a", "held", "maintainer", say=self.sayfn))
-        c = self.candidate()
+    def test_a_hold_mid_merge_makes_the_release_invalid(self):
+        self.merge_with(lambda: release.cmd_set_state(self.work, "a", "held", "maintainer", say=self.sayfn))
+        c = self.rel()
         self.assertEqual(c["state"], "invalid")
         self.assertIn("a was held", c["invalid_reason"])
         self.assertEqual(self.state()["entries"]["a"]["state"], "held")
 
-    def test_a_new_sha_mid_train_makes_the_candidate_invalid(self):
+    def test_a_new_sha_mid_merge_makes_the_release_invalid(self):
         def move():
             self.branch("a", {"a.txt": "a", "more.txt": "m"})
             self.ready("a")
-        self.train_with(move)
-        c = self.candidate()
+        self.merge_with(move)
+        c = self.rel()
         self.assertEqual(c["state"], "invalid")
         self.assertIn("a moved to", c["invalid_reason"])
         self.assertEqual(self.state()["entries"]["a"]["state"], "ready")
 
-    def test_a_new_entry_mid_train_is_kept_and_does_not_invalidate(self):
+    def test_a_new_entry_mid_merge_is_kept_and_does_not_invalidate(self):
         def add():
             self.branch("c", {"c.txt": "c"})
             self.ready("c")
-        rc = self.train_with(add)
+        rc = self.merge_with(add)
         self.assertEqual(rc, 0, self.out())
-        self.assertEqual(self.candidate()["state"], "active")
-        self.assertEqual(set(self.candidate()["members"]), {"a", "b"})
+        self.assertEqual(self.rel()["state"], "active")
+        self.assertEqual(set(self.rel()["members"]), {"a", "b"})
         self.assertEqual(self.state()["entries"]["c"]["state"], "ready")
 
-    def test_a_changed_with_set_mid_train_makes_the_candidate_invalid(self):
-        self.train_with(lambda: self.ready("a", with_=["b"]))
-        c = self.candidate()
+    def test_a_changed_with_set_mid_merge_makes_the_release_invalid(self):
+        self.merge_with(lambda: self.ready("a", with_=["b"]))
+        c = self.rel()
         self.assertEqual(c["state"], "invalid")
         self.assertIn("--with set changed", c["invalid_reason"])
 
-    def test_an_unchanged_train_stays_active(self):
-        self.assertEqual(self.train_with(lambda: None), 0, self.out())
-        self.assertEqual(self.candidate()["state"], "active")
+    def test_an_unchanged_merge_stays_active(self):
+        self.assertEqual(self.merge_with(lambda: None), 0, self.out())
+        self.assertEqual(self.rel()["state"], "active")
 
 
 class Settings(Env):
@@ -463,9 +507,9 @@ class Ship(Env):
     def built(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
-        rc, wt = self.train()
+        rc, wt = self.merge()
         self.assertEqual(rc, 0, self.out())
-        return wt, self.candidate()
+        return wt, self.rel()
 
     def test_gamma_ok_only_for_the_active_tip(self):
         wt, c = self.built()
@@ -475,7 +519,7 @@ class Ship(Env):
         self.assertIn("release.py", why)
         self.assertFalse(release.check_ship(self.work, "gamma", "0" * 40)[0])
 
-    def test_gamma_refuses_with_no_candidate(self):
+    def test_gamma_refuses_with_no_release(self):
         ok, why = release.check_ship(self.work, "gamma", "a" * 40)
         self.assertFalse(ok)
         self.assertIn("release.py ready", why)
@@ -491,11 +535,11 @@ class Ship(Env):
         ok, why = release.check_ship(self.work, "prod", tip, "deadbee")
         self.assertFalse(ok)
         self.assertIn("deadbee", why)
-        self.assertIsNone(self.candidate()["approved"])
+        self.assertIsNone(self.rel()["approved"])
         self.assertTrue(release.check_ship(self.work, "prod", tip, tip[:7])[0])
-        self.assertEqual(self.candidate()["approved"], tip)
+        self.assertEqual(self.rel()["approved"], tip)
 
-    def test_prod_refuses_an_invalidated_candidate(self):
+    def test_prod_refuses_an_invalidated_release(self):
         wt, c = self.built()
         self.on_gamma(wt)
         release.cmd_set_state(self.work, "a", "held", "maintainer", say=self.sayfn)
@@ -503,73 +547,69 @@ class Ship(Env):
         self.assertFalse(ok)
         self.assertIn("invalid", why)
 
-    def test_prod_refuses_when_main_moved(self):
+    def test_prod_ignores_main_moving(self):
+        """Prod fast-forwards main to gamma; ship.py's own plan refuses a main that gamma lacks, not this gate."""
         wt, c = self.built()
+        self.on_gamma(wt)
         sh(self.work, "git", "checkout", "-q", "main")
         self.write("moved.txt", "m")
         self.commit("main moves")
         sh(self.work, "git", "push", "-q", "origin", "main")
         ok, why = release.check_ship(self.work, "prod", c["tip"], c["tip"][:7])
+        self.assertTrue(ok, why)
+
+    def test_gamma_refuses_when_gamma_moved_since_the_merge(self):
+        wt, c = self.built()
+        self.write("g.txt", "g")
+        sh(self.work, "git", "checkout", "-q", "gamma")
+        self.write("g.txt", "g")
+        self.commit("someone else lands on gamma")
+        sh(self.work, "git", "push", "-q", "origin", "gamma")
+        ok, why = release.check_ship(self.work, "gamma", c["tip"])
         self.assertFalse(ok)
-        self.assertIn("moved", why)
+        self.assertIn("gamma moved since the release was merged", why)
+        self.assertIn("release.py merge", why)
+        self.assertNotIn("train", why)
 
     def test_mark_shipped_prod_clears_the_members(self):
         wt, c = self.built()
         self.branch("keep", {"keep.txt": "k"})
         self.ready("keep")
         self.assertEqual(release.mark_shipped(self.work, "gamma", c["tip"], say=self.sayfn), 0)
-        self.assertIn("gamma_deployed_at", self.candidate())
+        self.assertIn("gamma_deployed_at", self.rel())
         self.assertEqual(release.mark_shipped(self.work, "prod", c["tip"], say=self.sayfn), 0)
         s = self.state()
-        self.assertEqual(s["candidate"]["state"], "deployed")
+        self.assertEqual(s["release"]["state"], "deployed")
         self.assertNotIn("a", s["entries"])
         self.assertIn("keep", s["entries"])
         self.assertFalse(release.check_ship(self.work, "gamma", c["tip"])[0])
 
-    def test_prod_refuses_when_main_moved_even_if_the_candidate_contains_the_new_main(self):
-        wt, c = self.built()
-        self.on_gamma(wt)
-        sh(self.work, "git", "checkout", "-q", "main")
-        self.write("moved.txt", "m")
-        self.commit("main moves")
-        sh(self.work, "git", "push", "-q", "origin", "main")
-        sh(wt, "git", "merge", "-q", "--no-edit", "origin/main")   # a tip that has the new main as an ancestor
-        c = self.candidate()
-        c["tip"] = sh(wt, "git", "rev-parse", "HEAD")
-        data = self.state()
-        data["candidate"] = c
-        (release.common_dir(self.work) / release.QUEUE_FILE).write_text(json.dumps(data))
-        self.on_gamma(wt)
-        ok, why = release.check_ship(self.work, "prod", c["tip"], c["tip"][:7])
-        self.assertFalse(ok)
-        self.assertIn("moved", why)
-
-    def test_prod_refuses_when_gamma_moved_off_the_candidate(self):
+    def test_prod_refuses_when_gamma_moved_off_the_release(self):
         wt, c = self.built()
         sh(self.work, "git", "push", "-q", "-f", "origin", "origin/main:refs/heads/gamma")   # gamma is not at the tip
         ok, why = release.check_ship(self.work, "prod", c["tip"], c["tip"][:7])
         self.assertFalse(ok)
         self.assertIn("gamma moved", why)
-        self.assertIsNone(self.candidate()["approved"])
+        self.assertIsNone(self.rel()["approved"])
 
     def test_a_read_only_check_never_records_the_approval(self):
         wt, c = self.built()
         self.on_gamma(wt)
         ok, why = release.check_ship(self.work, "prod", c["tip"], c["tip"][:7], record=False)
         self.assertTrue(ok, why)
-        self.assertIsNone(self.candidate()["approved"])
+        self.assertIsNone(self.rel()["approved"])
 
-    def test_mark_shipped_of_an_invalidated_candidate_records_nothing_and_says_so(self):
+    def test_mark_shipped_of_an_invalidated_release_records_nothing_and_says_so(self):
         wt, c = self.built()
         release.cmd_set_state(self.work, "a", "held", "maintainer", say=self.sayfn)
         for stage in ("gamma", "prod"):
             self.say.truncate(0), self.say.seek(0)
             self.assertEqual(release.mark_shipped(self.work, stage, c["tip"], say=self.sayfn), 1)
-            self.assertIn(f"{c['tip'][:7]} was deployed to {stage} but the candidate was invalidated", self.out())
+            self.assertIn(f"{c['tip'][:7]} was deployed to {stage} but the release was invalidated", self.out())
             self.assertIn("tell the maintainer", self.out())
         s = self.state()
-        self.assertEqual(s["candidate"]["state"], "invalid")
-        self.assertNotIn("gamma_deployed_at", s["candidate"])
+        self.assertEqual(s["release"]["state"], "invalid")
+        self.assertNotIn("gamma_deployed_at", s["release"])
         self.assertIn("a", s["entries"])
 
     def test_status_says_deployed_is_not_proof_it_is_live(self):
@@ -596,7 +636,7 @@ class Ship(Env):
                     m.stop()
         return c, stamp
 
-    def test_status_live_yes_for_a_deployed_candidate(self):
+    def test_status_live_yes_for_a_deployed_release(self):
         c, stamp = self.status_live("prod")
         self.assertIn(f"live: yes (serves {c['tip'][:7]})", self.out())
         stamp.assert_called_once_with("prod")
@@ -627,10 +667,10 @@ class Ship(Env):
         self.assertIn("live check: not available for mod test builds (use install_local --verify-loaded)", self.out())
         stamp.assert_not_called()
 
-    def test_mark_shipped_ignores_a_non_candidate_sha(self):
+    def test_mark_shipped_ignores_a_non_release_sha(self):
         wt, c = self.built()
         self.assertEqual(release.mark_shipped(self.work, "prod", "f" * 40, say=self.sayfn), 1)
-        self.assertEqual(self.candidate()["state"], "active")
+        self.assertEqual(self.rel()["state"], "active")
         self.assertIn("a", self.state()["entries"])
 
 

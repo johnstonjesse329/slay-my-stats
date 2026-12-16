@@ -176,15 +176,17 @@ Set up once, outside CDK:
 - the session key, a random 64-character hex string: `aws ssm put-parameter --name /slay-my-stats/session-key --type SecureString`;
 - `cdk bootstrap` for the account and region.
 
-### Release train
+### Releases
 
 Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
-`origin/main`); it never touches gamma or prod. One release session runs `python tools/release.py train`, which builds
-one candidate (`train/<id>`, each ready branch merged onto `origin/main`, conflicting or failing ones bounced with a
-reason), then ships it with `ship.py gamma` from the candidate's worktree. `ship.py` refuses anything that is not the
-active candidate's tip; for prod the owner approves that exact sha (`--confirm-prod <sha7>`), and a subset is a new
-candidate. The queue lives in the git common dir (`release-queue.json`), never in a commit. `python tools/release.py
---help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
+`origin/main`); it never touches gamma or prod. One shipper, the project coordinator, runs
+`python tools/release.py merge`: in a worktree on a detached HEAD at `origin/gamma` it merges every ready branch
+(conflicting or failing ones are bounced with a reason), so the release is a fast-forward of gamma and never rewrites
+it. Then it ships with `ship.py gamma` from the release's worktree, verifies, and promotes gamma to prod. A second
+`merge` while one runs is refused. `ship.py` refuses anything that is not the active release's tip, or a release
+whose gamma base moved (merge again); for prod the owner approves that exact sha (`--confirm-prod <sha7>`), and a
+subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
+`python tools/release.py --help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
 
 ### Gamma
 

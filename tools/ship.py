@@ -10,10 +10,8 @@ What it does, in order:
 1. Fetches origin, then pins full commit IDs: the gamma tip, the main tip and the target.
    gamma ships the current HEAD; if HEAD does not contain origin/gamma (it was built on an older gamma),
    the push would drop what is only on origin/gamma, so it refuses and lists those commits, unless
-   `--allow-rewrite` says dropping them is intended. The one exception: when HEAD is the active release
-   candidate (the release train check passes and SHIP_ALLOW_ADHOC is not set), a rewrite of gamma is expected,
-   so it proceeds without the flag, but the dropped commits are still listed in the plan (console) and the log.
-   Ad-hoc ships keep the refusal. prod ships origin/gamma, and only when origin/main is an ancestor of
+   `--allow-rewrite` says dropping them is intended (a release from `release.py merge` never needs it: it
+   is a fast-forward of gamma). prod ships origin/gamma, and only when origin/main is an ancestor of
    it (a fast-forward); if main has commits gamma lacks it refuses. It prints the commit and the merges
    riding along. For prod it checks the gamma-pass marker covers the pinned commit.
 2. prod needs `--confirm-prod <sha7>` matching the planned commit, the sha the owner approved, so a
@@ -41,14 +39,14 @@ What it does, in order:
 7. The exit code is the push's, or the deploy's when the push landed.
 
 Exit codes: 0 shipped, the push's own code when it fails, 1 refused to plan, 2 needs `--confirm-prod`.
-Release train gate (tools/release.py): before pushing, gamma must be shipping the active candidate's tip and
-prod that same candidate with --confirm-prod equal to its sha7; otherwise it refuses, naming `release.py ready`
-and `release.py train`. After a deploy that printed `Deployed <sha7>.` it calls `release.py mark-shipped`
+Release gate (tools/release.py): before pushing, gamma must be shipping the active release's tip and
+prod that same release with --confirm-prod equal to its sha7; otherwise it refuses, naming `release.py ready`
+and `release.py merge`. After a deploy that printed `Deployed <sha7>.` it calls `release.py mark-shipped`
 (a failed deploy marks nothing; prod records "deployed", not proof it is live). The check runs again right before
 the push. --redeploy is not gated. --dry-run prints the verdict without failing on it and records no approval.
 
 Escape hatches for humans (not for agents): DEPLOY_SKIP_GAMMA=1, SKIP_DEPLOY=1, SHIP_ALLOW_ADHOC=1 (skip the
-release train gate; prints a loud warning and logs it).
+release gate; prints a loud warning and logs it).
 """
 import argparse
 import datetime
@@ -138,7 +136,6 @@ class Plan:
     commits: int = 0
     rewrites: bool = False
     dropped: list[str] = field(default_factory=list)   # commits only on the remote tip that a rewrite would drop
-    candidate_rewrite: bool = False                    # the rewrite is allowed because HEAD is the release candidate
     redeploy: bool = False
     rollback: bool = False
 
@@ -171,7 +168,7 @@ class Plan:
                f"  command      {subprocess.list2cmdline(self.command())}",
                f"  {self.commits} commit(s) go up, {len(self.merges)} merge(s) riding along"]
         if self.rewrites:
-            out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it ({'release candidate' if self.candidate_rewrite else '--allow-rewrite'}), dropping:")
+            out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it (--allow-rewrite), dropping:")
             for i, d in enumerate(self.dropped):
                 out.insert(3 + i, f"    {d}")
         if self.rollback:
@@ -191,7 +188,7 @@ def check_gamma_pass(stage: str, g: Git, target: str, env) -> None:
 
 
 def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollback: bool = False,
-              allow_rewrite: bool = False, candidate_ok=None) -> Plan:
+              allow_rewrite: bool = False) -> Plan:
     """Fetch, pin full SHAs, and decide what ships. Raises ShipError to refuse."""
     env = os.environ if env is None else env
     g.run("fetch", "origin")
@@ -211,8 +208,7 @@ def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollbac
         target, tip = g.rev("HEAD"), gamma_tip
         rewrites = not g.is_ancestor(tip, target)
         dropped = g.lines("log", "--format=%h %s", f"{target}..{tip}") if rewrites else []
-        by_candidate = bool(rewrites and not allow_rewrite and candidate_ok and candidate_ok(target))
-        if rewrites and not allow_rewrite and not by_candidate:
+        if rewrites and not allow_rewrite:
             raise ShipError(
                 f"this would rewrite origin/gamma and drop {len(dropped)} commit(s) that are only there:\n  "
                 + "\n  ".join(dropped[:20]) + (f"\n  ... and {len(dropped) - 20} more" if len(dropped) > 20 else "")
@@ -221,7 +217,7 @@ def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollbac
                   "or pass --allow-rewrite if dropping them is intended.")
     else:
         target, tip = gamma_tip, main_tip
-        rewrites, dropped, by_candidate = False, [], False
+        rewrites, dropped = False, []
         if not g.is_ancestor(main_tip, gamma_tip):
             ahead = g.lines("log", "--format=%h %s", f"{gamma_tip}..{main_tip}")
             raise ShipError("origin/main has commits origin/gamma lacks, so prod can't fast-forward to gamma:\n  "
@@ -232,7 +228,7 @@ def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollbac
     base = g.run("merge-base", tip, target, check=False).stdout.strip() or tip
     merges = g.lines("log", "--merges", "--format=%h %s", f"{base}..{target}")
     commits = int(g.out("rev-list", "--count", f"{base}..{target}") or 0)
-    return Plan(stage, branch, target, tip, gamma_tip, main_tip, merges, commits, rewrites, dropped, by_candidate)
+    return Plan(stage, branch, target, tip, gamma_tip, main_tip, merges, commits, rewrites, dropped)
 
 
 def child_env(plan: Plan, base=None) -> dict:
@@ -443,12 +439,12 @@ def release_module():
 
 
 def release_gate(stage: str, plan: Plan, confirm, repo: Path, env, out, log: Path | None = None, dry_run: bool = False) -> str:
-    """Ask the release queue whether this plan is the active candidate. Returns "ok", "adhoc" (the human
+    """Ask the release queue whether this plan is the active release. Returns "ok", "adhoc" (the human
     hatch skipped it) or "refused" (already printed)."""
     env = os.environ if env is None else env
     if env.get("SHIP_ALLOW_ADHOC") == "1" and not dry_run:
-        msg = (f"ship: WARNING: SHIP_ALLOW_ADHOC=1, shipping {plan.sha7} to {stage} WITHOUT the release train "
-               "check (not a candidate; for humans only).")
+        msg = (f"ship: WARNING: SHIP_ALLOW_ADHOC=1, shipping {plan.sha7} to {stage} WITHOUT the release "
+               "check (not a release; for humans only).")
         print(msg, file=out)
         if log:
             with open(log, "ab") as f:
@@ -457,29 +453,14 @@ def release_gate(stage: str, plan: Plan, confirm, repo: Path, env, out, log: Pat
     ok, why = release_module().check_ship(repo, stage, plan.target, confirm if stage == "prod" else None, fetch=True,
                                           record=not dry_run)   # a dry run only looks: it never records an approval
     if dry_run:
-        print(f"ship: release train check: {'ok' if ok else 'WOULD REFUSE'}, {why}", file=out)
+        print(f"ship: release check: {'ok' if ok else 'WOULD REFUSE'}, {why}", file=out)
         return "ok"
     if not ok:
-        print(f"ship: refused. Not the release candidate: {why} Nothing was pushed. "
-              "Feature sessions run `python tools/release.py ready <branch> --summary ...`; the release session runs "
-              "`python tools/release.py train`, then ships from the candidate worktree.", file=out)
+        print(f"ship: refused. Not the active release: {why} Nothing was pushed. "
+              "Feature sessions run `python tools/release.py ready <branch> --summary ...`; the shipper runs "
+              "`python tools/release.py merge`, then ships from the release worktree.", file=out)
         return "refused"
     return "ok"
-
-
-def candidate_probe(repo: Path, env=None):
-    """A read-only "is this commit the active release candidate?" for make_plan: it never records anything and
-    is false under the SHIP_ALLOW_ADHOC hatch, so ad-hoc ships keep the --allow-rewrite refusal."""
-    env = os.environ if env is None else env
-    if env.get("SHIP_ALLOW_ADHOC") == "1":
-        return None
-
-    def probe(target: str) -> bool:
-        try:
-            return bool(release_module().check_ship(repo, "gamma", target, None, fetch=False, record=False)[0])
-        except Exception:   # noqa: BLE001 - an unreadable queue is not a candidate: the refusal stands
-            return False
-    return probe
 
 
 def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
@@ -488,8 +469,7 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
-        plan = make_plan(stage, g, env, redeploy, rollback, allow_rewrite,
-                         candidate_ok=candidate_probe(repo, env) if stage == "gamma" else None)
+        plan = make_plan(stage, g, env, redeploy, rollback, allow_rewrite)
     except ShipError as e:
         print(f"ship: refused. {e}", file=out)
         return 1
@@ -516,10 +496,6 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
     log = logs / f"{stage}-{plan.sha7}-{datetime.datetime.now():%Y%m%d-%H%M%S}.log"
     budget = step_budgets(data / "deploy-timings.jsonl", stage)
     cenv = child_env(plan, env)
-    if plan.candidate_rewrite:
-        with open(log, "ab") as f:
-            f.write((f"ship: rewriting origin/{plan.branch} (release candidate {plan.sha7}); dropping {len(plan.dropped)} commit(s):\n"
-                     + "".join(f"  {d}\n" for d in plan.dropped)).encode("utf-8"))
     gate = "ok" if plan.redeploy else release_gate(stage, plan, confirm, repo, env, out, log)
     if gate == "refused":
         return 1
@@ -539,7 +515,7 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
     if gate == "ok":   # the queue can change while the plan is read and approved: ask again right before the push
         ok, why = release_module().check_ship(repo, stage, plan.target, confirm if stage == "prod" else None, fetch=True)
         if not ok:
-            print(f"ship: refused. The release candidate changed since the plan: {why} Nothing was pushed.", file=out)
+            print(f"ship: refused. The release changed since the plan: {why} Nothing was pushed.", file=out)
             return 1
     print(f"ship: pushing (validation runs in the hook, nothing goes live); full log {log}", file=out)
     rc = finish(run_phase(build_cmd(plan) if build_cmd else plan.command()), "push")
