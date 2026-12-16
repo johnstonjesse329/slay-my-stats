@@ -1226,21 +1226,26 @@ class IngestTestGate(unittest.TestCase):
              mock.patch.object(deploy.shutil, "which", side_effect=lambda x: x), \
              mock.patch.object(deploy.subprocess, "Popen") as popen, \
              mock.patch("sys.stdout", io.StringIO()) as printed:
-            popen.return_value.stdout = iter(out.splitlines(True))
-            popen.return_value.wait.return_value = code
-            popen.return_value.args = []
+            def fresh(*a, **k):
+                m = mock.MagicMock()
+                m.stdout, m.args = iter(out.splitlines(True)), []
+                m.wait.return_value = code
+                return m
+            popen.side_effect = fresh
             deploy.check_tests("a" * 40)
         return popen, printed.getvalue()
 
     def test_runs_when_run_py_changed(self):
         popen, printed = self.gate(["run.py"])
-        self.assertEqual(popen.call_count, 1)
-        self.assertEqual(popen.call_args.args[0][1:], ["-m", "unittest", "-v", "infra.tests.test_ingest"])
-        self.assertIn("Tests: 41 passed, 0 skipped; help invariants scanned 12 runs", printed)
+        self.assertEqual(popen.call_count, 2)
+        self.assertEqual([c.args[0][1:] for c in popen.call_args_list],
+                         [["-m", "unittest", "-v", "infra.tests.test_ingest"],
+                          ["-m", "unittest", "-v", "infra.tests.test_measured"]])
+        self.assertIn("Tests: 82 passed (41 + 41), 0 skipped; help invariants scanned 12 runs", printed)
         self.assertEqual((self.root / "tests-ok").read_text(), "a" * 40)
 
     def test_runs_when_the_change_is_unknown(self):
-        self.assertEqual(self.gate(None)[0].call_count, 1)
+        self.assertEqual(self.gate(None)[0].call_count, 2)
 
     def test_skipped_for_a_site_only_push(self):
         popen, _ = self.gate([])
@@ -1263,7 +1268,7 @@ class IngestTestGate(unittest.TestCase):
     def test_an_allowlisted_skip_passes(self):
         out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'x'\nRan 41")
         with mock.patch.dict(deploy.ALLOWED_SKIPS, {"test_a": "reason"}):
-            self.assertIn("1 skipped", self.gate(["run.py"], out=out)[1])
+            self.assertIn("2 skipped", self.gate(["run.py"], out=out)[1])
 
     def test_a_zero_or_missing_scan_aborts(self):
         for out in (self.OK.replace("scanned 12", "scanned 0"), "Ran 41 tests in 3.2s\n\nOK\n"):
@@ -1282,7 +1287,65 @@ class IngestTestGate(unittest.TestCase):
             self.gate(["run.py"], out="Ran 0 tests in 0.0s\n\nOK\n")
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
-        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests"})
+        self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests",
+                                                  "tools/power_curve/derive_telemetry.py"})
+
+    def test_the_measured_suite_with_the_derivation_guard_is_in_the_gate(self):
+        self.assertIn("infra.tests.test_measured", deploy.TEST_MODULES)
+        src = (REPO / "infra" / "tests" / "test_measured.py").read_text(encoding="utf-8")
+        self.assertIn("class DerivationVersionGuard(", src)
+
+    def test_a_failing_second_suite_aborts_and_records_nothing(self):
+        runs = iter([(0, self.OK), (1, "FAIL: test_y\nRan 5 tests in 1s\n\nFAILED (failures=1)\n")])
+        with mock.patch.object(deploy, "test_files_changed", return_value=["run.py"]), \
+             mock.patch.object(deploy.shutil, "which", side_effect=lambda x: x), \
+             mock.patch.object(deploy.subprocess, "Popen") as popen, \
+             mock.patch("sys.stdout", io.StringIO()):
+            def nxt(*a, **k):
+                code, out = next(runs)
+                m = mock.MagicMock()
+                m.stdout, m.args = iter(out.splitlines(True)), []
+                m.wait.return_value = code
+                return m
+            popen.side_effect = nxt
+            with self.assertRaises(deploy.DeployError) as cm:
+                deploy.check_tests("a" * 40)
+        self.assertIn("infra.tests.test_measured", str(cm.exception))
+        self.assertFalse((self.root / "tests-ok").exists())
+
+    def test_a_skip_with_a_docstring_is_still_seen(self):
+        out = ("test_a (m.C.test_a)\nDoes a thing. ... skipped 'x'\ntest_b (m.C.test_b) ... ok\n"
+               "test_c (m.C.test_c)\nDoc. ... ok\n")
+        self.assertEqual(deploy.parse_skips(out), ["test_a"])
+        out = self.OK.replace("Ran 41", "test_a (m.C.test_a)\nDoes a thing. ... skipped 'x'\nRan 41")
+        with self.assertRaises(deploy.DeployError) as cm:
+            self.gate(["run.py"], out=out)
+        self.assertIn("test_a", str(cm.exception))
+
+    def test_the_no_local_logs_skips_are_allowed(self):
+        for t in ("test_a_stored_run_gets_numbers_from_its_stored_log", "test_an_upload_carries_them_on_the_run",
+                  "test_card_table_matches_the_report", "test_floors_match_export_measured"):
+            self.assertIn(t, deploy.ALLOWED_SKIPS)
+
+    def test_a_change_to_only_derive_telemetry_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            def g(*a):
+                return subprocess.run(["git", "-C", d, *a], check=True, capture_output=True, text=True).stdout.strip()
+            g("init", "-q")
+            g("config", "user.email", "t@t")
+            g("config", "user.name", "t")
+            f = Path(d) / "tools" / "power_curve" / "derive_telemetry.py"
+            f.parent.mkdir(parents=True)
+            f.write_text("x = 1\n")
+            g("add", "-A")
+            g("commit", "-qm", "a")
+            ok = g("rev-parse", "HEAD")
+            f.write_text("x = 1\n# note\n")
+            g("commit", "-qam", "b")
+            (self.root / "tests-ok").write_text(ok)
+            with mock.patch.object(deploy, "_HERE", Path(d)):
+                self.assertEqual(deploy.test_files_changed(g("rev-parse", "HEAD")),
+                                 ["tools/power_curve/derive_telemetry.py"])
 
 
 class SealBuildsTests(unittest.TestCase):
