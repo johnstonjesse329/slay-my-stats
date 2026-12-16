@@ -5,33 +5,59 @@ Slay the Spire 2 run analysis, focused on you and your progression rather than s
 [Slay My Stats mod](https://github.com/johnstonjesse329/slay-my-stats-mod#install) for automatic
 uploads, detailed fight logs and in-game stats. Your profile lives at `/u/<name>`.
 
-![Overview tab of a player profile](images/site-overview.png)
-
 ## What you get
 
-**On the site**
+### Your runs, floor by floor
 
-- **Overview:** totals, an ascension tracker (each character's highest win, with the game's Dread gem past A10) and win rates and records per character. "Wins and drafting help" plots how your wins and ascension progress over your runs.
-- **Runs:** every run with its path, fights, and deck and relics floor by floor. Drag across the floor charts to see what changed in a stretch, and open the final deck's **Explore synergies** to see what feeds what.
-- **Run strength:** each run gets a rating (OP, Hype, Mid or Rough) and a Keeping Up by Floor view.
-- **Multiplayer:** when the other players uploaded too, each seat's copy of the run sits in a tab, and **Everyone** compares HP, damage and gold. A **Partners** tab shows your records with the people you play with.
-- **Cards, Relics, Seeds:** pick and win rates for every card and relic, yours beside every player's, plus seed lookup.
-- **Players and OP runs:** browse everyone who has uploaded, and every OP win with its final deck and relics.
-- **Tips:** short tips from guide videos and creators, filterable by character, topic or creator.
-- **Filters and What's new:** a sticky filter bar with saved presets and shareable links, and a What's new page for site and mod updates.
+Every run with its path, fights, and deck and relics floor by floor. Drag across the floor charts to see what changed in a stretch, and open the final deck's **Explore synergies** to see what feeds what. Each run gets a rating (OP, Hype, Mid or Rough) and a Keeping Up by Floor view.
 
 ![Runs tab showing a run's rating and Keeping Up by Floor](images/site-run-detail.png)
 
-**In the game, with the [mod](https://github.com/johnstonjesse329/slay-my-stats-mod#install)**
+### What if
 
-- Card and relic pick and win rates on reward screens and in the compendium.
-- **Run strength** panel in the top bar: your stats and your party's, a tab per act with each fight.
-- **Suggestions** for cards, relics, events, rests and the map, only when you click the button, each with a short reason. They come from [spirenet](https://github.com/YuuLuo/spirenet) by YuuLuo, MIT licensed.
-- Every toggle can be turned off in the mod's settings.
+Explore other deck builds that fit a synergy in the same run, whether it won or lost.
+
+![The What if tab with the Exhaust path open](site/whats-new/screenshots/what-if-path.webp)
+
+### Overview and ascension progress
+
+Totals, an ascension tracker (each character's highest win, with the game's Dread gem past A10) and win rates and records per character, plus "Wins and drafting help" plots of how your wins and ascension progress.
+
+![Overview tab of a player profile](images/site-overview.png)
+
+### Cards and relics
+
+Pick and win rates for every card and relic, yours beside every player's, plus seed lookup.
+
+![Cards tab with card pick rates](images/site-card-stats.png)
+
+### Playing with others
+
+When the other players uploaded too, each seat's copy of a multiplayer run sits in a tab, and **Everyone** compares HP, damage and gold. Teammate support adds up what each player contributed, and the Partners tab shows your records with the people you play with.
+
+<img src="site/whats-new/screenshots/partners-pair.webp" alt="Partners tab for a pair of players" width="49%"> <img src="site/whats-new/screenshots/coop-teammate-support-table.webp" alt="Teammate support table" width="49%">
+
+### Players, OP runs and Tips
+
+Browse everyone who has uploaded, every OP win with its final deck and relics, and short tips from guide videos and creators, filterable by character, topic or creator.
+
+<img src="site/whats-new/screenshots/players-op-runs-op-runs.webp" alt="OP runs page" width="49%"> <img src="site/whats-new/screenshots/players-op-runs-players.webp" alt="Players page" width="49%">
+
+### In the game, with the [mod](https://github.com/johnstonjesse329/slay-my-stats-mod#install)
+
+Card and relic pick and win rates on reward screens and in the compendium, with the synergies a card wants and gives.
+
+![In-game card reward with Slay My Stats win and pick rates](site/whats-new/screenshots/in-game-stats-card-reward.webp)
+
+A **Run strength** panel in the top bar shows your stats and your party's, with a tab per act and each fight.
 
 ![In-game run strength panel](site/whats-new/screenshots/in-game-stats-run-strength.webp)
 
-The full page-by-page tour is in [docs/site-tour.md](docs/site-tour.md).
+**Suggestions** for cards, relics, events, rests and the map, only when you click the button, each with a short reason. They come from [spirenet](https://github.com/YuuLuo/spirenet) by YuuLuo, MIT licensed.
+
+<img src="site/whats-new/screenshots/suggestions-card-reward.webp" alt="Suggested card in a card reward" width="49%"> <img src="site/whats-new/screenshots/suggestions-map.webp" alt="Suggested route on the map" width="49%">
+
+Plus a sticky filter bar with saved presets and shareable links, and a What's new page for site and mod updates. The full page-by-page tour is in [docs/site-tour.md](docs/site-tour.md).
 
 ## Run it locally
 
