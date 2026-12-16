@@ -63,16 +63,27 @@ def expected_many(run, demand):
             if n.get("turns") and ((demand.get(n.get("fight") or n.get("enc") or "") or {}).get("count") or 1) > 1}
 
 
-def stacked_floors(page):
-    return page.evaluate("""() => {
-      const c = detailKeepCharts.find(x => x.canvas.id === 'detail-keep-share-chart');
-      const ds = c.data.datasets.find(d => d.label === 'Damage taken');
-      const out = [];
-      ds.pointRadius.forEach((r, i) => {
-        if (r > 0 && ds.pointStyle && ds.pointStyle[i] instanceof HTMLImageElement && nodeEnemyCount(keepActNodes[i]) > 1) out.push(i);
-      });
-      return out;
-    }""")
+def stacked_floors(page, chart):
+    """The floors the manyIcons plugin actually drew a depth stack on (chart.$manyIconsDrawn),
+    once every icon image has decoded, and the floor range on show (a phone shows one act)."""
+    out = page.evaluate("""async (expr) => {
+      const c = eval(expr);
+      const decoded = () => c.data.datasets.every(ds => !Array.isArray(ds.pointStyle) ||
+        ds.pointStyle.every(s => !(s instanceof HTMLImageElement) || (s.complete && s.naturalWidth)));
+      for (let t = 0; t < 150 && !decoded(); t++) await new Promise(r => setTimeout(r, 100));
+      if (!decoded()) return {error: 'icon images never decoded'};
+      c.draw();
+      return {drawn: c.$manyIconsDrawn, min: c.scales.x.min, max: c.scales.x.max};
+    }""", chart)
+    assert "error" not in out and out["drawn"] is not None, ("the manyIcons plugin did not draw", chart, out)
+    return out
+
+
+def expected_stacks(want_many, run, shown):
+    """want_many on the floors in view, less bosses (a boss keeps its single icon)."""
+    nodes = run["timeline"]
+    return sorted(i for i in want_many
+                  if shown["min"] <= i <= shown["max"] and nodes[i].get("type") != "boss")
 
 
 def series_from_page(page):
@@ -90,7 +101,9 @@ def series_from_page(page):
         axes: [axis(c), axis(incoming)],
         incoming: incoming.data.datasets[0].data,
         incomingBaseline: incoming.data.datasets[1].data,
-        datasets: c.data.datasets.map(d => ({label: d.label, data: d.data, color: d.borderColor, width: d.borderWidth, dash: d.borderDash, order: d.order || 0})),
+        // Resolved options: what the canvas draws, defaults (charts.js CHART_LINE) included.
+        datasets: c.data.datasets.map((d, i) => { const o = c.getDatasetMeta(i).dataset.options;
+          return {label: d.label, data: d.data, color: o.borderColor, width: o.borderWidth, dash: o.borderDash, order: d.order || 0}; }),
         legend: document.getElementById('detail-keep-share-legend').innerText,
         caption: document.getElementById('detail-keep-share-picks').style.display,
       };
@@ -227,10 +240,16 @@ def main():
             labels = [d["label"] for d in got["datasets"]]
             assert labels == ["Average win", "Damage taken", "Fight turns"], labels
             baseline, player, turns_line = got["datasets"]
-            assert baseline["color"] == "rgba(255, 255, 255, 0.86)", baseline
-            assert baseline["width"] < turns_line["width"] < player["width"], got
+            # The average-win guide is a reference line in the shared chart system (charts.js
+            # chartRefLine): the dimmed, dashed benchmark style every chart uses since the redesign.
+            ref = page.evaluate("() => { const r = chartRefLine(); return {color: r.borderColor, width: r.borderWidth, dash: r.borderDash}; }")
+            assert ref == {"color": "rgba(201, 196, 226, 0.78)", "width": 2, "dash": [8, 6]}, ref
+            assert {k: baseline[k] for k in ("color", "width", "dash")} == ref, baseline
+            # Data lines share the chart system's line width; the guide is thinner and dashed, they are solid.
+            assert baseline["width"] < turns_line["width"] == player["width"], got
+            assert player["dash"] == [] and turns_line["dash"] == [], got
             assert baseline["order"] > turns_line["order"] > player["order"], got
-            assert baseline["dash"] == [] and turns_line["dash"] and "keepAverageGuide" not in got["plugins"], got
+            assert "keepAverageGuide" not in got["plugins"], got
             assert "Damage taken" in got["legend"] and "Fight turns" in got["legend"], got["legend"]
             assert got["caption"] == "", "the tick caption should show when the run changed cards"
 
@@ -254,34 +273,48 @@ def main():
             assert counts["upgraded"]["hollow"] and counts["upgraded"]["color"] == "#40a35c", counts
             assert counts["relic"]["color"] == "#cfcbe0", counts
 
-            stacked = stacked_floors(page)
-            assert sorted(stacked) == sorted(want_many), (stacked, sorted(want_many))
+            share = stacked_floors(page, "detailKeepCharts.find(x => x.canvas.id === 'detail-keep-share-chart')")
+            want_share = expected_stacks(want_many, run, share)
+            assert want_share, ("no multi-enemy fight in view to check", share)
+            assert sorted(share["drawn"]) == want_share, (share, want_share)
 
-            hp = page.evaluate("""() => ({
-              plugins: detailHpChart.config.plugins.map(p => p.id),
-              stacked: (() => {
-                const ds = detailHpChart.data.datasets[0];
-                return ds.pointRadius.map((r, i) => (r > 0 && ds.pointStyle[i] instanceof HTMLImageElement && nodeEnemyCount(keepActNodes[i]) > 1 ? i : null)).filter(v => v !== null);
-              })(),
-            })""")
-            assert "manyIcons" in hp["plugins"], hp["plugins"]
-            assert sorted(hp["stacked"]) == sorted(want_many), (hp["stacked"], sorted(want_many))
+            assert "manyIcons" in page.evaluate("detailHpChart.config.plugins.map(p => p.id)")
+            hp = stacked_floors(page, "detailHpChart")
+            want_hp = expected_stacks(want_many, run, hp)
+            assert sorted(hp["drawn"]) == want_hp, (hp, want_hp)
 
             assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth <= 20")
             if not device.get("has_touch"):
-                tip = page.evaluate("""() => {
+                # showFloorTip on the real share chart, scrubbing from floor 15 to 16: the box takes a side
+                # (below, above, clear of the chart, else beside the column over the plot), never covers
+                # the hovered column, stays on screen, and keeps its side on the next floor.
+                tips = page.evaluate("""() => {
+                  const c = detailKeepCharts.find(x => x.canvas.id === 'detail-keep-share-chart');
+                  c.canvas.scrollIntoView({block: 'center'});
                   closeFloorTip();
                   floorTipTouch = false;
-                  Object.assign(floorTipPointer, {x: 1330, y: 550});
-                  const canvas = {getBoundingClientRect: () => ({left: 700, right: 1600, top: 200, bottom: 930})};
-                  showFloorTip({chart: {id: 'position-check', canvas},
-                    tooltip: {opacity: 1, caretX: 630, caretY: 350, dataPoints: [{dataIndex: 29}]}},
-                    () => '<div class="ft-party-overall" style="width:360px;height:400px">Floor 30</div>');
-                  const {left, width, top, bottom} = floorTip.getBoundingClientRect();
+                  const out = [];
+                  for (const idx of [15, 16]) {
+                    const r = c.canvas.getBoundingClientRect(), a = c.chartArea;
+                    const caretX = c.scales.x.getPixelForValue(idx), caretY = (a.top + a.bottom) / 2;
+                    Object.assign(floorTipPointer, {x: r.left + caretX, y: r.top + caretY});
+                    showFloorTip({chart: c, tooltip: {opacity: 1, caretX, caretY, dataPoints: [{dataIndex: idx}]}},
+                      () => '<div class="ft-party-overall" style="width:360px;height:300px">Floor</div>');
+                    const b = floorTip.getBoundingClientRect();
+                    out.push({side: floorTipSide, left: b.left, right: b.right, top: b.top, bottom: b.bottom,
+                              col: r.left + caretX, plotTop: r.top + a.top, plotBottom: r.top + a.bottom,
+                              vw: innerWidth, vh: innerHeight});
+                  }
                   closeFloorTip();
-                  return {center: left + width / 2, top, bottom};
+                  return out;
                 }""")
-                assert abs(tip["center"] - 1330) <= 1 and (tip["bottom"] <= 200 or tip["top"] >= 930), tip
+                for tip in tips:
+                    assert tip["side"] in ("below", "above", "clear-left", "clear-right", "right", "left"), tip
+                    assert tip["right"] < tip["col"] or tip["left"] > tip["col"], ("the box covers the hovered column", tip)
+                    assert tip["left"] >= 0 and tip["right"] <= tip["vw"] and tip["top"] >= 0 and tip["bottom"] <= tip["vh"], tip
+                    if tip["side"] in ("below", "above"):
+                        assert tip["top"] >= tip["plotBottom"] or tip["bottom"] <= tip["plotTop"], tip
+                assert tips[0]["side"] == tips[1]["side"], ("the box hopped sides while scrubbing", tips)
             if device.get("has_touch"):
                 assert page.locator("#detail-keep-actpick button").count() >= 1
                 chart = page.evaluate("""() => {
