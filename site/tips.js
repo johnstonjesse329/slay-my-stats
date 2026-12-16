@@ -197,6 +197,7 @@
       }
       creatorSelect.value = state.creator;
       const shown = groups(doc, state, expanded);
+      list.classList.toggle("tips-single", state.topic !== "all");
       if (!shown.length) {
         list.innerHTML = `<div class="tips-none" role="status"><p>${TEXT.none}</p><button type="button" class="pill tips-clear">${TEXT.clear}</button></div>`;
         return;

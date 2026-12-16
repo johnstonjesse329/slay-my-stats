@@ -606,9 +606,16 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .site-page a.tips-link:hover { color: #fff; }
 .tips-more { margin-top: 0.6rem; }
 .tips-none { padding: 2rem 0; text-align: center; color: var(--text-dim); }
+/* From 1400px the page takes the full content width and the topic groups run in two columns (a group stays whole in one). */
+@media (min-width: 1400px) {
+  #tips { max-width: none; }
+  .tips-list:not(.tips-single) { columns: 2; column-gap: 28px; }
+  .tips-list:not(.tips-single) .tips-group { break-inside: avoid; }
+  .tips-list.tips-single { max-width: 64rem; }
+}
 @media (max-width: 700px) {
   .tips-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.4rem; }
-  .tips-tab-all { grid-column: 1 / -1; }
+  .tips-tab-all, .tips-tabs .opb-tab:last-child:nth-child(even) { grid-column: 1 / -1; }
   .tips-tabs .opb-tab { min-height: 44px; min-width: 0; }
   .tips-chips { display: none; }
   .tips-topic-select { display: block; width: 100%; }
