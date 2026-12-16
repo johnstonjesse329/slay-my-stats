@@ -957,3 +957,36 @@ class AwsProfileDefault(unittest.TestCase):
         self.assertEqual(ship.default_aws_profile(e), "sms-claude"); self.assertEqual(e["AWS_PROFILE"], "sms-claude")
         e = {"AWS_PROFILE": "other"}; self.assertIsNone(ship.default_aws_profile(e)); self.assertEqual(e["AWS_PROFILE"], "other")
         e = {"AWS_ACCESS_KEY_ID": "x"}; self.assertIsNone(ship.default_aws_profile(e)); self.assertNotIn("AWS_PROFILE", e)
+
+
+class ScriptDirImports(unittest.TestCase):
+    """ship.py and rebuild_profiles.py run as scripts, so only tools/ is on sys.path. Run isolated from a
+    temp cwd, the way they really run, so a missing repo-root path entry shows up."""
+
+    def run_isolated(self, code):
+        return subprocess.run([sys.executable, "-I", "-c", code], cwd=tempfile.mkdtemp(), capture_output=True, text=True, timeout=120)
+
+    def test_rebuild_preview_resolves_its_imports_from_the_script_dir(self):
+        code = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(REPO / 'tools')!r})\n"
+            f"root = {str(REPO.resolve())!r}\n"
+            "assert root not in [__import__('os').path.realpath(p) for p in sys.path], 'repo root already on sys.path'\n"
+            "import ship\n"
+            "print(ship.rebuild_preview('gamma', ship.REPO, lambda s: {}))\n"
+        )
+        p = self.run_isolated(code)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("rebuild: unknown", p.stdout)
+        self.assertTrue(p.stdout.startswith("  rebuild: "), p.stdout)
+
+    def test_rebuild_profiles_imports_from_the_script_dir(self):
+        code = (
+            "import sys\n"
+            f"sys.path.insert(0, {str(REPO / 'tools')!r})\n"
+            "import rebuild_profiles\n"
+            "print('ok')\n"
+        )
+        p = self.run_isolated(code)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("ok", p.stdout)
