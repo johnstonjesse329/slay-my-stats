@@ -243,13 +243,27 @@ const WIN_PCT_Y_AXIS = {
 // Six small multiples (one per character, in the character's color) share one layout: a name heading
 // over a plot, the same 0-100 win % axis in all of them. `cells` builds them once, in `host`; the chart
 // in each is updated, not rebuilt, when the filters change.
-function makeMultiples(host, idPrefix) {
+// `panels` ([{ key, label }], optional) stacks several plots in one cell instead of one: each gets its own
+// canvas under `canvases[key]`, with `label` (if any) above it.
+function makeMultiples(host, idPrefix, panels = null) {
   return DATA.characters.map(char => {
     const cell = document.createElement("div");
+    const id = `${idPrefix}-${String(char || "").toLowerCase()}`;
     cell.className = "multiple";
-    cell.innerHTML = `<h4>${charLabelHtml(char, true)}</h4><div class="multiple-plot"><canvas id="${idPrefix}-${String(char || "").toLowerCase()}"></canvas></div>`;
+    const plot = panels
+      ? `<div class="multiple-plot multiple-stack">${panels.map(p =>
+          `<div class="multiple-panel multiple-panel-${p.key}">${p.label ? `<span class="panel-label">${p.label}</span>` : ""}<div class="panel-canvas"><canvas id="${id}-${p.key}"></canvas></div></div>`).join("")}</div>`
+      : `<div class="multiple-plot"><canvas id="${id}"></canvas></div>`;
+    cell.innerHTML = `<h4>${charLabelHtml(char, true)}</h4>${plot}`;
     host.appendChild(cell);
-    return { char, canvas: cell.querySelector("canvas") };
+    const canvases = {};
+    if (panels) panels.forEach(p => {
+      const canvas = cell.querySelector(`#${id}-${p.key}`);
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", `${headingText(cell.querySelector("h4"))}, ${p.label || p.key}`);
+      canvases[p.key] = canvas;
+    });
+    return { char, cell, canvas: cell.querySelector("canvas"), canvases };
   });
 }
 
@@ -281,13 +295,17 @@ function ascTickLabel(value) {
   const label = this.getLabelForValue(value);
   return label === "Dread" ? "" : label;
 }
+// The gem, h px tall, centred on cx with its top at y.
+function drawDreadGem(ctx, cx, y, h) {
+  const w = h * DREAD_GEM.naturalWidth / DREAD_GEM.naturalHeight;
+  ctx.drawImage(DREAD_GEM, cx - w / 2, y, w, h);
+}
 const dreadGemTick = {
   id: "dreadGemTick",
   afterDraw(chart) {
     const x = chart.scales.x, at = chart.data.labels.indexOf("Dread");
     if (at < 0 || !DREAD_GEM.naturalWidth) return;
-    const h = 18, w = h * DREAD_GEM.naturalWidth / DREAD_GEM.naturalHeight;
-    chart.ctx.drawImage(DREAD_GEM, x.getPixelForValue(at) - w / 2, x.top + 10, w, h);
+    drawDreadGem(chart.ctx, x.getPixelForValue(at), x.top + 10, 18);
   },
 };
 
@@ -361,6 +379,187 @@ function updateAscWinChart(filteredRuns) {
   ascWinCharts.forEach((chart, i) => {
     chart.data.datasets = [{ ...datasets[i], barPercentage: 0.72, categoryPercentage: 0.86 }];
     chart.update();
+  });
+}
+
+// -------------------------------------------------------------------------
+// Wins and drafting help (per character): three plots on one run-number axis, each character's own
+// runs counted from its first (all of its history, before any filter, so a run keeps its number):
+//  - win % over the last HELP_WINDOW runs the filters let through, from the window's first full run on;
+//  - between them, a tick at the run of the first win at each ascension (the ascensions the filter shows);
+//  - the share of draft screens (card rewards, shops, card grids) the player asked the mod's "?" for over
+//    the same window. Only runs the mod logged every draft screen for count (run.helpEvery): on an older
+//    mod's run the stored "asked" is a default, not a click. A window with any other run has no point.
+// -------------------------------------------------------------------------
+const HELP_WINDOW = 20;
+const HELP_ASKED_RUNS = 10;
+const HELP_DRAFT_KINDS = ["card", "shop", "grid"];
+const HELP_PANELS = [{ key: "win", label: "Win %" }, { key: "first", label: "" }, { key: "asked", label: "Draft screens asked (%)" }];
+const HELP_AXIS_W = 44;        // the y axes are one width in all three plots, so their x axes line up
+
+// Per character: its runs oldest first, each run's number (1-based), and the first win at each ascension.
+const helpHistory = (() => {
+  const byChar = {};
+  [...DATA.runsData].sort((a, b) => a.ts - b.ts).forEach(run => { (byChar[run.char] ??= []).push(run); });
+  const out = {};
+  DATA.characters.forEach(char => {
+    const runs = byChar[char] || [], no = new Map(), first = new Map();
+    runs.forEach((run, i) => {
+      no.set(run, i + 1);
+      if (run.won && !first.has(runAsc(run))) first.set(runAsc(run), i + 1);
+    });
+    out[char] = { runs, no, firstWins: [...first].map(([asc, at]) => ({ asc, at })).sort((a, b) => a.at - b.at) };
+  });
+  return out;
+})();
+
+const helpPlural = (n, one, many) => `${fmtInt(n)} ${n === 1 ? one : many}`;
+const helpWinsText = (wins, runs) => `${helpPlural(wins, "win", "wins")} in ${helpPlural(runs, "run", "runs")}`;
+
+// The first-win ticks: a short line at each run, its ascension under it ("A5"; Dread as the gem). A label
+// that would run into the one before it stays hidden until its tick is hovered or tapped.
+const firstWinStrip = {
+  id: "firstWinStrip",
+  afterDatasetsDraw(chart) {
+    const { ctx, chartArea: area } = chart, set = chart.data.datasets[0], points = chart.getDatasetMeta(0).data;
+    const active = chart.getActiveElements()[0]?.index;
+    const bg = getComputedStyle(chart.canvas.closest(".chart-box") || document.body).backgroundColor;
+    ctx.save();
+    ctx.font = `14px ${Chart.defaults.font.family}`;
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+    ctx.fillStyle = CHART_UI.faint;
+    ctx.fillText("First recorded wins", 0, 0);
+    const mid = (area.top + area.bottom) / 2, gem = 16;
+    const widthOf = d => d.asc === DREAD_ASC ? gem * (DREAD_GEM.naturalWidth || gem) / (DREAD_GEM.naturalHeight || gem) : ctx.measureText(ascLabel(d.asc)).width;
+    let edge = -Infinity;
+    points.forEach((pt, i) => {
+      const d = set.data[i], hot = i === active;
+      ctx.strokeStyle = hot ? CHART_UI.ring : set.borderColor;
+      ctx.lineWidth = hot ? 4 : 3;
+      ctx.beginPath();
+      ctx.moveTo(pt.x, mid - 9);
+      ctx.lineTo(pt.x, mid + 9);
+      ctx.stroke();
+      const w = widthOf(d), cx = Math.min(Math.max(pt.x, w / 2), chart.width - w / 2);
+      const clear = cx - w / 2 > edge + 4;
+      if (clear) edge = cx + w / 2;
+      if (!clear && !hot) return;
+      if (!clear) { ctx.fillStyle = bg; ctx.fillRect(cx - w / 2 - 3, area.bottom + 1, w + 6, 20); }
+      if (d.asc === DREAD_ASC) {
+        if (DREAD_GEM.naturalWidth) drawDreadGem(ctx, cx, area.bottom + 3, gem);
+      } else {
+        ctx.fillStyle = hot ? CHART_UI.ring : CHART_UI.text;
+        ctx.textAlign = "center";
+        ctx.fillText(ascLabel(d.asc), cx, area.bottom + 3);
+        ctx.textAlign = "left";
+      }
+    });
+    ctx.restore();
+  },
+};
+
+const helpYAxis = () => ({ min: 0, max: 100, ticks: { stepSize: 50 }, afterFit: axis => { axis.width = HELP_AXIS_W; } });
+const helpXAxis = shown => ({
+  type: "linear", min: 1, max: 2, grid: { display: false },
+  ticks: shown ? { maxRotation: 0, precision: 0, maxTicksLimit: 6, padding: 6 } : { display: false },
+  title: shown ? { display: true, text: "Run number" } : { display: false },
+});
+
+function makeHelpLine(canvas, color, spanGaps, shownX) {
+  return new Chart(canvas, {
+    type: "line",
+    data: { datasets: [{
+      data: [], borderColor: color, backgroundColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
+      borderWidth: 2, pointRadius: 0, spanGaps, clip: false,
+    }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 6, right: 20 } },
+      interaction: { mode: "nearest", axis: "x", intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { title: items => items[0].raw.whole ? "" : `Runs ${items[0].raw.from}–${items[0].raw.to}`, label: ctx => ` ${ctx.raw.text}` } },
+      },
+      scales: { x: helpXAxis(shownX), y: helpYAxis() },
+    },
+  });
+}
+
+const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWinChart", HELP_PANELS).map(({ char, cell, canvases }) => {
+  const color = charColor(char);
+  const count = document.createElement("p");
+  count.className = "panel-count";
+  count.hidden = true;
+  cell.querySelector(".multiple-panel-win").appendChild(count);
+  const first = new Chart(canvases.first, {
+    type: "scatter",
+    plugins: [firstWinStrip],
+    data: { datasets: [{ data: [], borderColor: color, backgroundColor: color, pointRadius: 0, hitRadius: 12, hoverRadius: 0 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      layout: { padding: { top: 20, bottom: 24, right: 20 } },
+      interaction: { mode: "nearest", axis: "x", intersect: true },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { title: items => ascLabel(items[0].raw.asc), label: ctx => ` Run ${ctx.raw.x}` } },
+      },
+      scales: {
+        x: { ...helpXAxis(false), display: false },
+        y: { min: 0, max: 1, grid: { display: false }, ticks: { display: false }, afterFit: axis => { axis.width = HELP_AXIS_W; } },
+      },
+    },
+  });
+  return { win: makeHelpLine(canvases.win, color, true, false), first, asked: makeHelpLine(canvases.asked, color, false, true), count, cell };
+});
+
+function updateHelpWinCharts(filteredRuns) {
+  const passing = new Set(filteredRuns), shown = [];
+  DATA.characters.forEach((char, i) => {
+    const { win, first, asked, count, cell } = helpCharts[i];
+    const history = helpHistory[char], match = history.runs.filter(run => passing.has(run));
+    const winPts = [], askedPts = [];
+    for (let j = HELP_WINDOW - 1; j < match.length; j++) {
+      const group = match.slice(j - HELP_WINDOW + 1, j + 1);
+      const from = history.no.get(group[0]), to = history.no.get(group[HELP_WINDOW - 1]);
+      const wins = group.filter(run => run.won).length;
+      winPts.push({ x: to, y: winPctNum(wins, HELP_WINDOW), from, to, text: helpWinsText(wins, HELP_WINDOW) });
+    }
+    // Draft screens asked: the last HELP_ASKED_RUNS runs the mod logged every draft screen for, whatever
+    // runs lie between them (unflagged runs are skipped, not gaps), placed at the window's last run.
+    const complete = match.filter(run => run.helpEvery);
+    for (let j = HELP_ASKED_RUNS - 1; j < complete.length; j++) {
+      const group = complete.slice(j - HELP_ASKED_RUNS + 1, j + 1);
+      let ask = 0, total = 0;
+      group.forEach(run => (run.help || []).forEach(e => { if (HELP_DRAFT_KINDS.includes(e.kind)) { total++; if (e.asked) ask++; } }));
+      if (!total) continue;
+      const from = history.no.get(group[0]), to = history.no.get(group[HELP_ASKED_RUNS - 1]);
+      askedPts.push({ x: to, y: winPctNum(ask, total), from, to,
+        text: `${HELP_ASKED_RUNS} complete runs · ${fmtInt(ask)} of ${fmtInt(total)} draft screens asked` });
+    }
+    // Under a full window there is no line to draw: the plain count says it.
+    const short = match.length > 0 && match.length < HELP_WINDOW;
+    count.hidden = !short;
+    cell.querySelector(".multiple-panel-win .panel-canvas").hidden = short;
+    if (short) count.textContent = helpWinsText(match.filter(run => run.won).length, match.length);
+    const ticks = history.firstWins.filter(f => sharedActiveAscs.has(f.asc)).map(f => ({ x: f.at, y: 0.5, asc: f.asc }));
+    const max = Math.max(history.runs.length, 2);
+    [[win, winPts], [first, ticks], [asked, askedPts]].forEach(([chart, data]) => {
+      chart.data.datasets[0].data = data;
+      chart.options.scales.x.max = max;
+    });
+    // A character's bottom panel (and its label) shows once it has a point; without one the run number
+    // axis sits under the win % plot, so with no point anywhere the whole bottom row is gone.
+    cell.querySelector(".multiple-panel-asked").hidden = !askedPts.length;
+    shown.push(askedPts.length > 0);
+  });
+  helpCharts.forEach((c, i) => {
+    const x = c.win.options.scales.x, axis = helpXAxis(!shown[i]);
+    x.ticks = axis.ticks;
+    x.title = axis.title;
+    c.win.update();
+    c.first.update();
+    if (shown[i]) c.asked.update();
   });
 }
 
