@@ -2607,7 +2607,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   </div>
 </div>
 
-<div class="chart-box">
+<div class="chart-box" id="helpWinBox">
   <h3>Wins and drafting help</h3>
   <div class="multiples multiples-help" id="helpWinGrid"></div>
 </div>
