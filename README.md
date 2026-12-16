@@ -17,7 +17,7 @@ Hundreds of short gameplay tips pulled from guide videos and creators, each link
 
 ### A bot that plays at your level and beyond, and a log of how you compare
 
-The mod brings in [spirenet](https://github.com/YuuLuo/spirenet) by YuuLuo (MIT licensed), a bot trained to play Slay the Spire 2. At Ascension 10 it wins 90.4% of games with Defect, 89.9% with Silent and 87.6% with Ironclad (see its [published results](https://github.com/YuuLuo/spirenet#results-v21-on-game-v01140)). Click Suggestion in the game's top bar and it shows its pick for your next choice: pathing, cards, shops and events, each with a short reason.
+The mod brings in [spirenet](https://github.com/YuuLuo/spirenet) by YuuLuo (MIT licensed), a bot trained to play Slay the Spire 2. At Ascension 10 it wins most of its games on every character (see its [published results](https://github.com/YuuLuo/spirenet#results-v21-on-game-v01140)). Click Suggestion in the game's top bar and it shows its pick for your next choice: pathing, cards, shops and events, each with a short reason.
 
 Every run logs what the bot would have picked, even when you don't ask. When you do ask, the run also logs what you picked and whether you went another way. The site lays it out floor by floor: for each screen, what the bot picked, what you took, and whether you followed it, with a count in the header for the screens you asked about and the ones you didn't. The bot doesn't win every run, so lean on it less as you improve.
 
