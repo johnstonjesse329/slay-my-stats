@@ -9,6 +9,7 @@ import gzip
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -3090,13 +3091,31 @@ def help_fixture_runs():
 
 
 def help_helplog_cs():
-    """Text of the mod's HelpLog.cs from a sibling checkout (or SMS_HELPLOG_CS), or None when there is none."""
-    root = Path(__file__).resolve().parents[3]
-    for c in [os.environ.get("SMS_HELPLOG_CS")] + [root / d / "SlayMyStatsCode" / "HelpLog.cs"
-                                                  for d in ("smst-mod-wt-gamma", "slay-my-stats-mod")]:
-        if c and Path(c).is_file():
-            return Path(c).read_text(encoding="utf-8")
-    return None
+    """(text, source) of the mod's HelpLog.cs, or None when the mod repo is absent.
+
+    SMS_HELPLOG_CS (an explicit file) wins. Otherwise the sibling `slay-my-stats-mod` repo is used only as a git
+    database: origin/main is fetched and HelpLog.cs is read from that ref, never from a working tree (a checkout can
+    sit on any branch). `source` names the ref and its full SHA. A failed fetch or read skips the test as UNVERIFIED.
+    """
+    explicit = os.environ.get("SMS_HELPLOG_CS")
+    if explicit and Path(explicit).is_file():
+        return Path(explicit).read_text(encoding="utf-8"), f"file {explicit}"
+    repo = Path(__file__).resolve().parents[3] / "slay-my-stats-mod"
+    if not repo.exists():
+        return None
+
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8")
+        if r.returncode:
+            lines = [l for l in r.stderr.splitlines() if l.strip()]
+            fatal = next((l for l in lines if l.startswith(("fatal", "error"))), lines[-1] if lines else f"exit {r.returncode}")
+            raise unittest.SkipTest(f"UNVERIFIED: git {args[0]} failed: {fatal}")
+        return r.stdout
+
+    git("fetch", "-q", "origin", "main")
+    sha = git("rev-parse", "refs/remotes/origin/main").strip()
+    text = git("show", "refs/remotes/origin/main:SlayMyStatsCode/HelpLog.cs")
+    return text, f"refs/remotes/origin/main @ {sha}"
 
 
 class HelpLogKeepsEverythingTests(Uploads, unittest.TestCase):
@@ -3196,18 +3215,21 @@ class HelpLogKeepsEverythingTests(Uploads, unittest.TestCase):
             self.assertEqual([f for f in snap if f not in got and f not in ("rules", "build", "commit")], [], kind)
 
     def test_snapshot_matches_helplog_cs(self):
-        """Only where the mod repo is next to this one (or SMS_HELPLOG_CS): the snapshot is what HelpLog.cs writes."""
-        text = help_helplog_cs()
-        if text is None:
-            self.skipTest("no HelpLog.cs checkout next to this repo (set SMS_HELPLOG_CS)")
+        """Only where the mod repo is next to this one (or SMS_HELPLOG_CS): the snapshot is what HelpLog.cs writes
+        on the mod repo's GitHub main."""
+        found = help_helplog_cs()
+        if found is None:
+            self.skipTest("no slay-my-stats-mod repo next to this one (set SMS_HELPLOG_CS)")
+        text, source = found
         snap = set(json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"])
         written = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]\s*=', text))
         self.assertTrue({"kind", "floor", "call", "values", "weights", "eliteChecks"} <= written, written)
         self.assertEqual(sorted(written - snap), [],
                          "HelpLog.cs writes a field the snapshot lacks: make sure run._help_used keeps it, add it to "
-                         "tools/helplog_fields.json and run.HELP_LOG_FIELDS, and give tools/run_db.py a column (ADVICE_*_FIELDS)")
+                         "tools/helplog_fields.json and run.HELP_LOG_FIELDS, and give tools/run_db.py a column (ADVICE_*_FIELDS); "
+                         f"compared against {source}")
         mentioned = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]', text))
-        self.assertEqual(sorted(snap - mentioned), [], "in the snapshot but HelpLog.cs no longer writes it")
+        self.assertEqual(sorted(snap - mentioned), [], f"in the snapshot but HelpLog.cs no longer writes it (compared against {source})")
 
 
 class TelemetryTests(Uploads, unittest.TestCase):
