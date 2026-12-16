@@ -9,8 +9,9 @@ delete the targets' files. This tool finds every link at any depth, unlinks
 each one first (removing only the link), rescans, inventories the main checkout
 before and after, then deletes the tree itself with a link-safe walk.
 
-Exit codes: 0 ok, 2 refused, 3 loss detected or verification failed (main-checkout
-files changed, or the after-removal check could not run).
+Exit codes: 0 ok, 2 refused, 3 loss detected or verification failed (a main-checkout
+entry went missing or a file shrank, or the after-removal check could not run). A
+file that only grew or got a newer mtime (another process writing) is a note, not a loss.
 """
 from __future__ import annotations
 
@@ -210,9 +211,25 @@ def snapshot(main: Path, roots: tuple[str, ...],
     return snap
 
 
+def _is_loss(old, new) -> bool:
+    """A removal can only delete entries or truncate files, so only those count."""
+    if new is None:
+        return True
+    if old == ("dir",) or new == ("dir",):
+        return old != new  # a dir replaced by a file, or a file by a dir
+    return new[0] < old[0]
+
+
 def diff_loss(before: dict, after: dict) -> list[str]:
     return [f"{k}: before={v} after={after.get(k, 'MISSING')}"
-            for k, v in sorted(before.items()) if after.get(k) != v]
+            for k, v in sorted(before.items()) if _is_loss(v, after.get(k))]
+
+
+def diff_changed(before: dict, after: dict) -> list[str]:
+    """Entries that changed but are not a loss (grown or newer): another process."""
+    return [f"{k}: before={v} after={after[k]}"
+            for k, v in sorted(before.items())
+            if k in after and after[k] != v and not _is_loss(v, after[k])]
 
 
 def _drop_link(path: str) -> None:
@@ -358,11 +375,17 @@ def remove_one(wt: str, args, main: Path, here: Path, roots: tuple[str, ...]) ->
         err = e
         if not isinstance(e, Exception):
             interrupt = e
-    lost, verify_err = [], None
+    lost, changed, verify_err = [], [], None
     try:
-        lost = diff_loss(before, snapshot(main, roots, (p,)))
+        after = snapshot(main, roots, (p,))
+        lost = diff_loss(before, after)
+        changed = diff_changed(before, after)
     except Exception as e:
         verify_err = e
+    for c in changed[:5]:
+        print(f"note: {c}: changed by another process during the removal, not a loss")
+    if len(changed) > 5:
+        print(f"note: {len(changed) - 5} more entries changed by another process, not a loss")
     if lost or verify_err:
         if lost:
             print("!!!!!! FILE LOSS IN MAIN CHECKOUT !!!!!!", file=sys.stderr)

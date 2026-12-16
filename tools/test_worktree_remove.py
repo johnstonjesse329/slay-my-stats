@@ -175,6 +175,37 @@ class WorktreeRemoveTests(unittest.TestCase):
         with self._patched(bad):
             self.assertEqual(self.run_rm(self.wt), wr.EXIT_LOSS)
 
+    def test_grown_file_is_a_note_not_a_loss(self):
+        real = wr.remove_tree_step
+
+        def grow(path, cwd):
+            with open(self.art / "3.png", "a") as f:
+                f.write("more")
+            real(path, cwd)
+        with self._patched(grow):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, 0)
+        self.assertIn("changed by another process during the removal, not a loss", out)
+        self.assertNotIn("FILE LOSS", err + out)
+        self.assertFalse(self.wt.exists())
+
+    def test_deleted_file_is_loss(self):
+        def bad(path, cwd):
+            (self.art / "4.png").unlink()
+        with self._patched(bad):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_LOSS)
+        self.assertIn("FILE LOSS", err)
+
+    def test_shrunk_file_is_loss(self):
+        (self.art / "0.png").write_text("xxxx")
+        def bad(path, cwd):
+            (self.art / "0.png").write_text("x")
+        with self._patched(bad):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(rc, wr.EXIT_LOSS)
+        self.assertIn("FILE LOSS", err)
+
     def test_tracked_file_replaced_by_junction_is_dirty(self):
         os.remove(self.wt / "a.txt")
         junction(self.wt / "a.txt", self.art)
