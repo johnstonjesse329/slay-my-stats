@@ -4036,6 +4036,9 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 .event-stage + .event-stage { margin-top: 0.35rem; border-top: 1px solid var(--hairline); }
 .event-stage > summary { cursor: pointer; padding: 0.55rem 0; font-size: var(--fs-md); font-weight: 600; color: var(--text); }
 .event-stage .event-body { padding-bottom: 0.25rem; }
+.event-unseen { margin-top: 0.35rem; border-top: 1px solid var(--hairline); }
+.event-unseen > summary { cursor: pointer; padding: 0.55rem 0; font-size: var(--fs-sm); color: var(--text-dim); }
+.event-unseen[open] > summary { margin-bottom: 0.1rem; }
 .event-opts { min-width: 0; }
 .event-opt { display: grid; grid-template-columns: minmax(6rem, 1fr) 2.6rem 3rem 6.3rem; gap: 0.15rem 0.5rem; align-items: baseline; padding: 0.6rem 0 0.65rem; font-size: var(--fs-sm); }
 .event-opt + .event-opt { border-top: 1px solid var(--hairline); }
