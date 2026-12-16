@@ -412,6 +412,20 @@ def check_board(page, notes, about, replies, state, name):
     # The panel, from any page, leads here.
     page.locator('#launcher').click()
     expect(page.get_by_role('link', name='Open the feedback board', exact=True)).to_have_attribute('href', '/feedback')
+    # A stale cached count (the note was read elsewhere): New for you finds nothing, the badge takes the
+    # server's count, and the board falls back to the usual Open view instead of an empty list.
+    page.evaluate("sessionStorage.setItem('smst-feedback-unread', JSON.stringify({count: 1, at: Date.now()}))")
+    page.goto('https://gamma.slay-my-stats.com/feedback')
+    board = page.locator('#feedback-board-host')
+    expect(board.get_by_label('Status')).to_have_value('open')
+    expect(page.locator('.site-link .fb-unread')).to_be_hidden()
+    page.wait_for_function("document.getElementById('gamma-feedback').shadowRoot.getElementById('launcher-unread').hidden")
+    assert 'count' in page.evaluate("sessionStorage.getItem('smst-feedback-unread')") and \
+        page.evaluate("JSON.parse(sessionStorage.getItem('smst-feedback-unread')).count") == 0
+    # Picked by hand, an empty New for you stays empty.
+    board.get_by_label('Status').select_option('new')
+    expect(board.locator('#inbox-status')).to_have_text('No notes match.')
+    expect(board.get_by_label('Status')).to_have_value('new')
     real_shots(page, notes, replies, name)
 
 
