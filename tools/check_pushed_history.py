@@ -14,7 +14,11 @@ new commit
       built on history that was rewritten. Move it onto its rewritten twin
       refs/rewritten/<branch> (or rebase onto the current origin branch) and push again.
       Every parent of a merge counts. No file means no superseded commits (fresh clones).
+      <git common dir>/old-history-shas.txt (same format) is read the same way: the commits of the
+      pre-rewrite history that have a rewritten twin upstream.
     * adds or changes a local-only steering path (see tools/check_owner_quotes.py), or
+      keeps one (CLAUDE.md, AGENTS.md or anything under .claude/ except the repo-root .claude/settings.json,
+      which is tooling config) in the tree of a pushed tip, or
     * has a message or an added line that tools/check_owner_quotes.py flags.
 
 Tags are checked the same way: the tag message, then the commits behind the tag.
@@ -31,6 +35,8 @@ import check_owner_quotes as oq  # noqa: E402
 
 ZERO = "0" * 40
 SUPERSEDED_FILE = "superseded-commits.txt"
+OLD_HISTORY_FILE = "old-history-shas.txt"
+STEERING_NAMES = ("CLAUDE.md", "AGENTS.md")
 SKIP_SUFFIXES = tuple(getattr(oq, "SKIP_SUFFIXES", ())) or (
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".zip", ".gz", ".woff", ".woff2", ".ttf", ".bin")
 
@@ -48,8 +54,15 @@ def line_hit(line: str) -> bool:
     return any(p.search(line) for p in oq.PATTERNS)
 
 
+ALLOWED_TOOLING_PATHS = (".claude/settings.json",)  # repo tooling config at the repo root, not a steering file
+
+
 def path_is_steering(path: str) -> bool:
     p = path.replace("\\", "/")
+    if p in ALLOWED_TOOLING_PATHS:
+        return False
+    if p.startswith(".claude/") or "/.claude/" in p:
+        return True
     if hasattr(oq, "is_local_only"):
         return oq.is_local_only(p)
     # A detector without is_local_only (the mod): its forbidden files plus the usual steering files.
@@ -59,13 +72,31 @@ def path_is_steering(path: str) -> bool:
 
 def superseded_oids() -> set[str]:
     common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-    f = common / SUPERSEDED_FILE
-    if not f.is_file():
-        return set()
-    return {ln.strip().lower() for ln in f.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()}
+    out: set[str] = set()
+    for name in (SUPERSEDED_FILE, OLD_HISTORY_FILE):
+        f = common / name
+        if f.is_file():
+            out |= {ln.strip().lower() for ln in f.read_text(encoding="utf-8", errors="replace").splitlines()
+                    if ln.strip()}
+    return out
+
+
+def tip_steering_paths(oid: str) -> list[str]:
+    """Steering files present anywhere in the tree of a pushed tip (an old tip keeps them for good)."""
+    obj = oid
+    kind = git("cat-file", "-t", oid, check=False).strip()
+    if kind == "tag":
+        obj = git("rev-parse", oid + "^{commit}", check=False).strip()
+    elif kind != "commit":
+        return []
+    names = git("ls-tree", "-r", "--name-only", "-z", obj).split("\0")
+    return sorted(n for n in names if n and path_is_steering(n))
 
 
 def new_commits(local_oid: str, remote_oid: str, remote: str) -> list[tuple[str, list[str]]]:
+    # A push to a bare URL names no remote: fall back to origin so the walk never covers all of history.
+    if remote not in git("remote", check=False).split():
+        remote = "origin"
     args = ["rev-list", "--parents", local_oid, "--not", f"--remotes={remote}"]
     if remote_oid != ZERO and subprocess.run(["git", "cat-file", "-e", remote_oid],
                                              capture_output=True).returncode == 0:
@@ -98,7 +129,7 @@ def scan_commit(commit: str, parents: list[str], superseded: set[str]) -> list[s
     for oid in (commit, *parents):
         if oid.lower() in superseded:
             what = "this commit" if oid == commit else f"parent {oid[:9]}"
-            reasons.append(f"{what} is in {SUPERSEDED_FILE}: the branch is built on rewritten history; move it onto "
+            reasons.append(f"{what} is in {SUPERSEDED_FILE} or {OLD_HISTORY_FILE}: the branch is built on rewritten history; move it onto "
                            "its rewritten twin refs/rewritten/<branch> (or rebase onto the current origin branch) "
                            "and push again")
     names = git("diff-tree", "-m", "-r", "--name-only", "--root", "--no-commit-id", "--diff-filter=ACMRT",
@@ -137,6 +168,8 @@ def check(remote: str, ref_lines: list[str]) -> list[str]:
         if local_ref.startswith("refs/tags/"):
             for r in tag_message_problems(local_oid):
                 problems.append(f"{local_ref}: {r}")
+        for name in tip_steering_paths(local_oid):
+            problems.append(f"{local_ref}: {name}: steering file is local-only and the pushed tip still carries it")
         for commit, parents in new_commits(local_oid, remote_oid, remote):
             if commit in seen:
                 continue

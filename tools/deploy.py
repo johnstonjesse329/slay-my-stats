@@ -31,6 +31,10 @@ Steps:
      files are new names, never cached, so they're left out. Gamma's CloudFront
      caches nothing, so it never invalidates. The first 1,000 paths a month are
      free, across both stages.
+  2b. Before the upload, `build.json` is written into dist/: `{"commit", "deployed", "stage", "dirty"}`, the
+     commit the site was built from (HEAD when the working tree is deployed; dirty is true only if tracked
+     files there have uncommitted changes, false for an exported commit). It is the only record on the served site of which commit it is, and tools/whats_at.py live reads it.
+     It is sent `no-cache` and, being a fixed name that changes every deploy, goes into the prod invalidation.
 
 Neither upload re-sends a file whose bytes didn't change, so a new
 Cache-Control value won't reach what's already up there. Push it to the whole
@@ -234,6 +238,10 @@ ART_CACHE_CONTROL = "public, max-age=2592000"
 # five minutes -- or on every single request, for the HTML.
 DIST_CACHE_CONTROL = "public, max-age=300, s-maxage=86400"
 HTML_CACHE_CONTROL = "public, max-age=0, must-revalidate, s-maxage=86400"
+# build.json says which commit is being served, so a stale copy would give a wrong answer: browsers and
+# CloudFront both revalidate it on every request, and every prod deploy invalidates it.
+BUILD_STAMP_NAME = "build.json"
+BUILD_STAMP_CACHE_CONTROL = "no-cache"
 
 # What reheader() stamps back on, by extension: everything build_site.py writes
 # to dist/, and the two image types the art folders hold.
@@ -251,6 +259,8 @@ _HASHED_KEY = re.compile(r"\.[0-9a-f]{10}\.(js|css|json)$")
 
 
 def dist_cache_control(key: str) -> str:
+    if key == BUILD_STAMP_NAME:
+        return BUILD_STAMP_CACHE_CONTROL
     if _HASHED_KEY.search(key):
         return HASHED_CACHE_CONTROL
     # The fonts are not hashed but change about as often as the art does: 30 days, like it.
@@ -1163,6 +1173,21 @@ def rebuild_held_runs(stage: str) -> None:
               file=sys.stderr)
 
 
+def build_stamp(stage: str, commit: str | None, now: datetime.datetime | None = None) -> dict:
+    """What build.json records. `commit` is the exported commit (dirty false). None means the working tree is
+    deployed as it is: the stamp names HEAD, and dirty is true only if tracked files have uncommitted changes."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    dirty = commit is None and bool(git("status", "--porcelain", "--untracked-files=no"))
+    return {"commit": commit or git("rev-parse", "HEAD"),
+            "deployed": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "stage": stage, "dirty": dirty}
+
+
+def write_build_stamp(dist: Path, stage: str, commit: str | None) -> dict:
+    stamp = build_stamp(stage, commit)
+    (dist / BUILD_STAMP_NAME).write_text(json.dumps(stamp), encoding="utf-8")
+    return stamp
+
+
 def upload_changed_dist() -> list[str]:
     """
     Upload only the dist/ files whose content differs from S3. `aws s3 sync`
@@ -1864,6 +1889,7 @@ def deploy_site(stage: str, commit: str | None = None, validated: bool = False) 
         TIMINGS.skipped("art upload", "art unchanged")
         print(f"Site: art unchanged ({len(art)} files).", flush=True)
 
+    write_build_stamp(SRC / "dist", stage, commit)
     print("Site: uploading changed dist/ files...", flush=True)
     with TIMINGS.step("dist upload") as st:
         uploaded = upload_changed_dist()

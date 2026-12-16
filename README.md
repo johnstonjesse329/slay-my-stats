@@ -145,7 +145,9 @@ slay-my-stats/
 │   ├── test_command_contract.py  `--help` of ship/preview/deploy has no side effect, from a clean checkout
 │   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
+│   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
+│   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
 │   ├── test_whatif.py       Run Detail's "What if" panel, desktop and the iPhone 16 presets
 │   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
@@ -755,6 +757,13 @@ the new commits only: it refuses one whose message or added lines hold a quoted,
 adds a local-only steering file, and one listed in `<git common dir>/superseded-commits.txt` (history that was
 rewritten; move the branch onto its `refs/rewritten/<branch>` twin and push again).
 
+Every worktree shares one `core.hooksPath`, which can point at a checkout sitting on an old branch. `python
+tools/install_shared_hooks.py` (run it again after main changes the guard; `--offline` uses the cached `origin/main`,
+`--uninstall` undoes it) copies the pushed-history guard and the pull-main logic from `origin/main` into
+`<git common dir>/shared-hooks/` and points `core.hooksPath` there. The branch-specific hooks keep running from the
+folder `core.hooksPath` held before (the delegate), so a pre-push there may repeat the history check. It needs
+`<git common dir>/old-history-shas.txt`.
+
 The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` or
 `gamma` run `tools/deploy.py --pre-push`, which validates it (and refuses a push ship.py didn't start); then
 ship.py runs the same tool on the accepted commit to deploy it ([gamma](#gamma) for `gamma`). The chart is the
@@ -772,7 +781,7 @@ flowchart TB
     diff -- "no differences" --> smoke
     smoke{"ingest function answers an<br/>empty POST below 500?"} -- no --> abort3["push aborted"]
     smoke -- yes --> build
-    build["build_site.py<br/>(ingest URL from stack outputs)"] --> upload["Upload changed site files and art<br/>using top-level S3 ETags<br/>and the stage's art manifest"]
+    build["build_site.py<br/>(ingest URL from stack outputs)"] --> upload["Write build.json (commit, time, stage, dirty),<br/>then upload changed site files and art<br/>using top-level S3 ETags<br/>and the stage's art manifest"]
     upload --> inval["prod: CloudFront invalidation of the changed<br/>files that keep their name (/* past 10)"]
     inval --> visit{"tools/smoke_site.py: the site loads<br/>for a visitor, fast, with other hosts hanging?"}
     visit -- no --> abort4["deploy fails"]
