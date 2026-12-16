@@ -96,6 +96,40 @@ class Guard(unittest.TestCase):
         self.assertIn("superseded", err)
         self.assertIn(stale[:9], err)
 
+    def _write_old_history(self, *oids):
+        common = Path(self.g("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        (common / "old-history-shas.txt").write_text("\n".join(oids) + "\n", encoding="utf-8")
+
+    def test_new_branch_on_old_history_fails(self):
+        old = self.commit("o.txt", "old work\n", "old work")
+        self._write_old_history(old)
+        self.g("checkout", "-q", "-b", "feature")
+        self.commit("f.txt", "new work\n", "new work")
+        code, err = self.run_guard(local_ref="refs/heads/feature", remote=ZERO)
+        self.assertEqual(code, 1)
+        self.assertIn(old[:9], err)
+        self.assertIn("old-history-shas", err)
+
+    def test_merge_with_old_history_second_parent_fails(self):
+        self.g("checkout", "-q", "-b", "stale")
+        stale = self.commit("s.txt", "stale work\n", "stale work")
+        self.g("checkout", "-q", "main")
+        self.commit("a.txt", "fine\n", "add a")
+        self.g("merge", "-q", "--no-ff", "-s", "ours", "-m", "merge stale", "stale")
+        self._write_old_history(stale)
+        code, err = self.run_guard()
+        self.assertEqual(code, 1)
+        self.assertIn(stale[:9], err)
+
+    def test_kept_steering_file_in_tip_tree_fails(self):
+        self.commit(".claude/settings.json", "{}\n", "old steering")
+        self.commit("a.txt", "fine\n", "later work")
+        # The adding commit is already upstream: only the tip tree still carries the file.
+        self.g("push", "-q", "origin", "HEAD~1:refs/heads/other")
+        code, err = self.run_guard(remote=self.rev("HEAD~1"))
+        self.assertEqual(code, 1)
+        self.assertIn(".claude/settings.json", err)
+
     def test_absent_superseded_file_skips_that_part(self):
         self.g("checkout", "-q", "-b", "stale")
         self.commit("s.txt", "stale work\n", "stale work")
