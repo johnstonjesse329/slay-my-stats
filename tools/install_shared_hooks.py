@@ -27,6 +27,10 @@ Wrappers:
                  delegate post-checkout runs afterwards unless it carries the same pull logic.
   anything else  runs the delegate's hook with the same arguments and stdin; absent means success.
 
+Every wrapper exports SHARED_HOOKS=1 before it calls a branch hook. A branch hook run without it (git ran
+githooks/ directly because core.hooksPath points there) prints "SHARED HOOKS NOT ACTIVE" with the fix; a
+branch pre-push also refuses.
+
 --uninstall restores the core.hooksPath value recorded at install (or unsets it) and leaves shared-hooks/ on disk.
 Re-run after main changes the guard.
 """
@@ -102,7 +106,9 @@ def sibling_modules(sha: str, path: str, seen: dict[str, bytes]) -> None:
 
 PRELUDE = """#!/bin/sh
 # Shared hook '{name}' (installed by tools/install_shared_hooks.py; do not edit, re-run the installer).
-here=$(cd "$(dirname "$0")" && pwd) || {{ echo "shared hook {name}: cannot locate its folder" >&2; exit 1; }}
+# Every path handed to a native program (python.exe) must be a Windows mixed path (E:/dir with spaces):
+# Git Bash's /e/dir form is only converted for native programs when MSYS_NO_PATHCONV is unset.
+here=$(cd "$(dirname "$0")" && {{ pwd -W 2>/dev/null || cygpath -m "$PWD" 2>/dev/null || pwd; }}) || {{ echo "shared hook {name}: cannot locate its folder" >&2; exit 1; }}
 delegate=$(cat "$here/delegate-dir" 2>/dev/null)
 run_delegate() {{
     h="$delegate/$1"
@@ -110,6 +116,8 @@ run_delegate() {{
     [ -n "$delegate" ] && [ -f "$h" ] || return 0
     if [ -x "$h" ]; then "$h" "$@"; else sh "$h" "$@"; fi
 }}
+# Tells the branch hooks they were started by the shared hooks (they warn, or refuse a push, without it).
+export SHARED_HOOKS=1
 """
 
 GENERIC = PRELUDE + """run_delegate "{name}" "$@"

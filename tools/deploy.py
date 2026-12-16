@@ -2,8 +2,8 @@
 deploy.py — Push the committed site + infra to AWS.
 
 The push only VALIDATES; tools/ship.py deploys what git accepted. githooks/pre-push runs
-`deploy.py --pre-push` whenever main or gamma is pushed (enable once per clone with
-`git config core.hooksPath githooks`). It does everything that writes nothing live (export, page check,
+`deploy.py --pre-push` whenever main or gamma is pushed (set up once per clone, and again after main
+changes, with `python tools/install_shared_hooks.py`). It does everything that writes nothing live (export, page check,
 ingest tests, feedback-table and gamma gates, `cdk diff`, art check, site build, browser checks), records
 `<stage> <sha>` in `slay-my-stats-validated` in the git directory, and exits 0 so git updates the ref. A
 plain `git push` to main or gamma, not started by ship.py (which sets SHIP_ORCHESTRATED=1), is refused

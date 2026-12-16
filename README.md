@@ -763,9 +763,11 @@ tools/install_shared_hooks.py` (run it again after main changes the guard; `--of
 `--uninstall` undoes it) copies the pushed-history guard and the pull-main logic from `origin/main` into
 `<git common dir>/shared-hooks/` and points `core.hooksPath` there. The branch-specific hooks keep running from the
 folder `core.hooksPath` held before (the delegate), so a pre-push there may repeat the history check. It needs
-`<git common dir>/old-history-shas.txt`.
+`<git common dir>/old-history-shas.txt`. Pointing `core.hooksPath` at `githooks` by hand bypasses the shared hooks:
+the branch hooks then print `SHARED HOOKS NOT ACTIVE` and a push is refused. The wrappers set `SHARED_HOOKS=1` for
+the branch hooks they run.
 
-The mechanism underneath: `git config core.hooksPath githooks` (once per clone) makes every push of `main` or
+The mechanism underneath: `python tools/install_shared_hooks.py` (once per clone) makes every push of `main` or
 `gamma` run `tools/deploy.py --pre-push`, which validates it (and refuses a push ship.py didn't start); then
 ship.py runs the same tool on the accepted commit to deploy it ([gamma](#gamma) for `gamma`). The chart is the
 whole sequence: the validation steps up to "validated", then the live ones:

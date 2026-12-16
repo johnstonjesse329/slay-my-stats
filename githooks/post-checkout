@@ -4,7 +4,15 @@
 # left alone, as are rebase and bisect. It also fires on `git worktree add`.
 # Failure (offline, diverged, a dirty tree in the way) is printed loudly and exits 1; the checkout itself
 # has already happened and stays.
-# Enable once per clone:  git config core.hooksPath githooks
+# Set up once per clone (and again after main changes):  python tools/install_shared_hooks.py
+# The shared-hooks wrappers export SHARED_HOOKS=1; without it git ran this file directly (core.hooksPath
+# points at githooks), so the pushed-history guard and the pull-main hook are bypassed.
+if [ -z "$SHARED_HOOKS" ]; then
+    {
+        echo "SHARED HOOKS NOT ACTIVE: core.hooksPath is $(git config core.hooksPath 2>/dev/null || echo "(unset)"); the pushed-history guard and the pull-main hook are not running here."
+        echo "Fix: python tools/install_shared_hooks.py"
+    } >&2
+fi
 [ "$3" = "1" ] || exit 0
 [ -n "$SMST_POST_CHECKOUT_PULL" ] && exit 0
 [ "$(git symbolic-ref --short -q HEAD)" = "main" ] || exit 0
