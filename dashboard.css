@@ -4212,3 +4212,4 @@ html.profile-loading:not(.profile-elsewhere) #page-overview > * { display: none;
 /* A run opened before its sections are drawn (a multiplayer run waits for its partners' copies): the
    floor charts are static markup, so they would paint alone at the top and be pushed down. */
 #detail-run-header:empty ~ #detail-floor-charts { display: none; }
+.help-tip-sub { color: var(--text-faint); }
