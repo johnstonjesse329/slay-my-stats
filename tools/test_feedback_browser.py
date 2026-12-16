@@ -188,6 +188,54 @@ def check_other_env(page, notes):
     page.get_by_label('Status').select_option('open')
 
 
+def check_copy_notes(page, notes, replies, state):
+    """Copy all / Copy details carry each note's visible replies (oldest first) and its resolution;
+    a thread that will not load is marked in the text and counted in the status."""
+    base = {'env': 'gamma', 'resolved': False, 'path': '/', 'url': 'https://gamma.slay-my-stats.com/',
+            'target': {'kind': 'page'}, 'category': 'bug', 'author': 'player-1', 'author_name': 'Ana'}
+    ids = ['feedback/18000%05d-' % n + str(n) * 32 + '.json' for n in (1, 2, 3)]
+    saved = list(notes)
+    notes[:] = [
+        {**base, 'id': ids[0], 'created': 1800000300, 'comment': 'First line\nSecond line', 'reply_count': 2, 'seq': 41},
+        {**base, 'id': ids[1], 'created': 1800000200, 'comment': 'Fixed one', 'resolved': True, 'outcome': 'done',
+         'resolved_by': 'player-9', 'resolved_by_name': 'Test Admin', 'close_note': 'Fixed in the tip',
+         'resolved_in': 'abc1234', 'seq': 42},
+        {**base, 'id': ids[2], 'created': 1800000100, 'comment': 'Broken thread', 'reply_count': 1, 'seq': 43}]
+    replies.clear()
+    replies[ids[0]] = [
+        {'id': 'r2', 'note': ids[0], 'author': 'player-2', 'author_name': 'Bo', 'comment': 'Later reply\nwith two lines',
+         'created': 1800000500, 'author_admin': True},
+        {'id': 'r1', 'note': ids[0], 'author': 'player-3', 'author_name': 'Cy', 'comment': 'Early reply', 'created': 1800000400},
+        {'id': 'r3', 'note': ids[0], 'author': 'player-3', 'author_name': 'Cy', 'comment': 'secret text', 'created': 1800000450, 'hidden': True}]
+    state['fail_threads'] = {ids[2]}
+    page.get_by_role('button', name='Whole site', exact=True).click()
+    page.get_by_label('Status').select_option('all')
+    page.get_by_role('button', name='Refresh', exact=True).click()
+    wait_summary(page, '3 notes · 2 open · 1 place')
+    page.get_by_role('button', name='Copy all notes (3)', exact=True).click()
+    expect(page.locator('#inbox-status')).to_contain_text("replies for 1 couldn't load")
+    text = page.evaluate('navigator.clipboard.readText()').replace('\r\n', '\n')
+    assert 'secret text' not in text, text
+    assert text.count('\n\n---\n\n') == 2, text
+    assert 'Report:\n  First line\n  Second line' in text, text
+    early, later = text.index('Early reply'), text.index('Later reply')
+    assert early < later, text
+    assert '\xb7 Cy\n    Early reply' in text and '\xb7 Bo (admin)\n    Later reply\n    with two lines' in text, text
+    assert ('Resolution:\n  Outcome: Done\n  Resolved by: Test Admin\n  Close note: Fixed in the tip\n  Commit: abc1234') in text, text
+    assert "Replies: couldn't load" in text, text
+    assert text.count('Replies:') == 2, text
+    expect(page.get_by_role('button', name='Copy all notes (3)', exact=True)).to_be_enabled()
+    print('copy-all sample:\n' + text)
+    state['fail_threads'] = set()
+    page.get_by_role('button', name='Copy details', exact=True).first.click()
+    expect(page.get_by_text('Copied this note.', exact=False).first).to_be_visible()
+    one = page.evaluate('navigator.clipboard.readText()').replace('\r\n', '\n')
+    assert one.startswith('Feedback FB-41') and 'Early reply' in one and 'Resolution:' not in one, one
+    notes[:] = saved
+    replies.clear()
+    page.get_by_role('button', name='Refresh', exact=True).click()
+
+
 def check_board(page, notes, about, replies, state, name):
     """The Feedback page: every note, Everyone / Mine, replies (hidden ones, admin Hide, the hourly limit)
     and the unread count in the site bar, which goes away once the unread note is opened."""
@@ -397,6 +445,8 @@ def main():
                 ('iphone-landscape', pw.webkit, pw.devices['iPhone 16 landscape'])]:
             browser = engine.launch()
             context = browser.new_context(**options)
+            if name == 'desktop':
+                context.grant_permissions(['clipboard-read', 'clipboard-write'], origin='https://gamma.slay-my-stats.com')
             notes, errors = [{'id': 'feedback/1234567890-' + 'b' * 32 + '.json', 'created': 1780000000,
                               'author': 'test', 'resolved': False, 'comment': 'Elsewhere', 'env': 'gamma',
                               'path': '/u/elsewhere', 'url': 'https://gamma.slay-my-stats.com/u/elsewhere',
@@ -484,6 +534,9 @@ def main():
                                  and params.get('category', item.get('category')) == item.get('category')
                                  and params.get('env', 'gamma') in ('both', item.get('env', 'gamma'))]
                         if 'id' in params:
+                            if params['id'] in state.get('fail_threads', ()):
+                                request.fulfill(status=500, json={'message': 'down'})
+                                return
                             shown = [item for item in notes if item['id'] == params['id']]
                         cursor = None
                         if 'cursor' in params:
@@ -704,6 +757,8 @@ def main():
             check_vote_sort(page, notes, paging)
             check_backlog(page)
             check_other_env(page, notes)
+            if name == 'desktop':
+                check_copy_notes(page, notes, replies, state)
             page.evaluate("""() => {
                 const r = document.getElementById('gamma-feedback').shadowRoot;
                 const body = r.getElementById('view-inbox');
