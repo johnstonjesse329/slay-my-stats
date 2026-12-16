@@ -1,0 +1,203 @@
+{
+ "_note": "Source: SteamDB patch notes for app 2868840 (https://steamdb.info/app/2868840/patchnotes/?all), copied 2026-12-16. 'public' false = beta branch only. Rows with version null still count as builds.",
+ "builds": [
+  {
+   "buildId": 27301894,
+   "date": "2026-12-11T00:54Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 26909018,
+   "date": "2026-11-25T01:34Z",
+   "version": "v0.114.0",
+   "public": false
+  },
+  {
+   "buildId": 26655341,
+   "date": "2026-11-17T01:05Z",
+   "version": "v0.111.1",
+   "public": true
+  },
+  {
+   "buildId": 26660232,
+   "date": "2026-11-14T20:54Z",
+   "version": "v0.113.1",
+   "public": false
+  },
+  {
+   "buildId": 26625880,
+   "date": "2026-11-12T19:59Z",
+   "version": "v0.113.0",
+   "public": false
+  },
+  {
+   "buildId": 24724944,
+   "date": "2026-08-14T01:05Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 24489008,
+   "date": "2026-07-31T08:44Z",
+   "version": "v0.111.0",
+   "public": false
+  },
+  {
+   "buildId": 24485066,
+   "date": "2026-07-31T03:24Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 24305648,
+   "date": "2026-07-25T18:38Z",
+   "version": "v0.109.1",
+   "public": false
+  },
+  {
+   "buildId": 24251656,
+   "date": "2026-07-17T02:54Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 24032229,
+   "date": "2026-07-03T03:24Z",
+   "version": "v0.109.0",
+   "public": false
+  },
+  {
+   "buildId": 23811903,
+   "date": "2026-06-19T00:34Z",
+   "version": "v0.107.1",
+   "public": true
+  },
+  {
+   "buildId": 23575630,
+   "date": "2026-06-04T23:43Z",
+   "version": "v0.107.0",
+   "public": false
+  },
+  {
+   "buildId": 23478716,
+   "date": "2026-05-29T21:30Z",
+   "version": null,
+   "public": true
+  },
+  {
+   "buildId": 23372702,
+   "date": "2026-05-23T00:42Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 23353684,
+   "date": "2026-05-22T00:30Z",
+   "version": "v0.106.1",
+   "public": false
+  },
+  {
+   "buildId": 23156356,
+   "date": "2026-05-09T03:11Z",
+   "version": "v0.106.0",
+   "public": false
+  },
+  {
+   "buildId": 23138040,
+   "date": "2026-05-08T00:50Z",
+   "version": "v0.105.1",
+   "public": false
+  },
+  {
+   "buildId": 22931561,
+   "date": "2026-04-24T00:11Z",
+   "version": "v0.105.0",
+   "public": false
+  },
+  {
+   "buildId": 22823976,
+   "date": "2026-04-17T00:54Z",
+   "version": "v0.104.0",
+   "public": true
+  },
+  {
+   "buildId": 22809466,
+   "date": "2026-04-16T03:50Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 22722129,
+   "date": "2026-04-10T00:52Z",
+   "version": "v0.103.0",
+   "public": false
+  },
+  {
+   "buildId": 22629137,
+   "date": "2026-04-03T00:45Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 22526470,
+   "date": "2026-03-27T02:22Z",
+   "version": "v0.101.0",
+   "public": false
+  },
+  {
+   "buildId": 22424761,
+   "date": "2026-03-20T01:41Z",
+   "version": "v0.100.0",
+   "public": false
+  },
+  {
+   "buildId": 22340209,
+   "date": "2026-03-17T20:47Z",
+   "version": "v0.99.1",
+   "public": true
+  },
+  {
+   "buildId": 22321696,
+   "date": "2026-03-13T00:35Z",
+   "version": "v0.99.0",
+   "public": false
+  },
+  {
+   "buildId": 22272125,
+   "date": "2026-03-10T17:44Z",
+   "version": "v0.98.3",
+   "public": true
+  },
+  {
+   "buildId": 22238966,
+   "date": "2026-03-07T02:36Z",
+   "version": "v0.98.2",
+   "public": true
+  },
+  {
+   "buildId": 22221407,
+   "date": "2026-03-06T00:47Z",
+   "version": "v0.98.1",
+   "public": true
+  },
+  {
+   "buildId": 22205317,
+   "date": "2026-03-05T17:50Z",
+   "version": null,
+   "public": true
+  },
+  {
+   "buildId": 22136923,
+   "date": "2026-03-05T17:50Z",
+   "version": null,
+   "public": false
+  },
+  {
+   "buildId": 21660432,
+   "date": "2026-03-05T17:50Z",
+   "version": null,
+   "public": false
+  }
+ ]
+}

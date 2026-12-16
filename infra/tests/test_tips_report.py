@@ -18,11 +18,15 @@ NOTES = {"items": [
     {"title": "Beta Patch Notes - v0.104.0", "date": 1776988800, "contents": "[*]Changed [b]Abrasive[/b]"},
     {"title": "Beta Patch Notes - v0.108.0", "date": 1783036800, "contents": "[*]Nerfed [b]Test Boss[/b]"},
 ]}
-DOC = "- **2026-12-10 (v0.115.0 beta)**"
+BDATES = {"builds": [
+    {"buildId": 3, "date": "2026-12-10T00:00Z", "version": "v0.115.0", "public": False},
+    {"buildId": 2, "date": "2026-04-24T00:11Z", "version": "v0.104.0", "public": True},
+    {"buildId": 1, "date": "2026-07-03T03:24Z", "version": "v0.108.0", "public": False},
+]}
 
 
 def sources():
-    return tr.load_builds(CHANGES, NOTES, DOC)
+    return tr.load_builds(CHANGES, NOTES, BDATES)
 
 
 class Builds(unittest.TestCase):
@@ -31,6 +35,8 @@ class Builds(unittest.TestCase):
         self.assertEqual(builds, ["v0.104.0", "v0.108.0", "v0.112.0", "v0.113.0", "v0.115.0"])
         self.assertEqual(dates["v0.115.0"], "2026-12-10")
         self.assertEqual(dates["v0.104.0"], "2026-04-24")
+        self.assertEqual(dates["v0.108.0"], "2026-07-03")      # dates come from game_build_dates.json only
+        self.assertEqual(tr.beta_only_builds(BDATES), {"v0.115.0", "v0.108.0"})
         self.assertEqual(len(src), 3)
         self.assertIn("banshees cry", ent)
         self.assertIn("test boss", ent)       # enemy named only in patch notes
@@ -53,6 +59,8 @@ class Staleness(unittest.TestCase):
         self.assertEqual(tr.tip_baseline(tip, {"date": "2026-05-01"}, self.builds, self.dates), "v0.108.0")
         tip = {"id": "a", "video": "v"}
         self.assertEqual(tr.tip_baseline(tip, {"date": "2026-05-01"}, self.builds, self.dates), "v0.104.0")
+        self.assertEqual(tr.tip_baseline(tip, {"gameBuild": "v0.113.0", "publicBuild": "v0.104.0"},
+                                         self.builds, self.dates), "v0.104.0")   # public build wins over beta
         self.assertEqual(tr.tip_baseline(tip, {"date": "2026-05-01", "gameBuild": "v0.113.0"},
                                          self.builds, self.dates), "v0.113.0")
 
@@ -65,6 +73,13 @@ class Staleness(unittest.TestCase):
         self.assertEqual({x["build"] for x in f.values()}, {"v0.112.0"})
         tip["reviewedBuild"] = "v0.115.0"
         self.assertEqual(self.find([tip], {"v": {"date": "2026-05-01"}}), {})
+
+    def test_lead_marks_beta_only_builds(self):
+        tip = {"id": "t1", "video": "v", "text": "Banshee's Cry is great here."}
+        f = tr.staleness_findings([tip], {"v": {"date": "2026-05-01"}}, self.builds, self.dates, self.ent,
+                                  tr.beta_only_builds(BDATES))
+        by = {x["build"]: x["betaOnly"] for x in f.values()}
+        self.assertEqual(by, {"v0.108.0": True, "v0.112.0": False})
 
     def test_tag_match_and_flag(self):
         tip = {"id": "t2", "video": "v", "text": "Keep it simple.", "mechanics": ["Byrdpip"]}

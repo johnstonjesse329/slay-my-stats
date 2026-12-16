@@ -17,8 +17,8 @@ Checks
   2. New videos: channel RSS per creator in tools/tips_watchlist.json; uploads since the last run that
      are not in tips.json and have no decision in state. Captions are fetched with youtube-transcript-api
      when it is importable (never installed here). This script lists candidate videos only.
-  3. Staleness: for each active tip, game builds after max(reviewedBuild, the video's gameBuild, the build
-     current at the video's date) whose changed cards/relics/potions/enemies match the tip's mechanics
+  3. Staleness: for each active tip, game builds after max(reviewedBuild, the video's publicBuild falling
+     back to gameBuild, the build current at the video's date when it has neither) whose changed cards/relics/potions/enemies match the tip's mechanics
      tags or a name in its text. A match is a lead, not a verdict.
 """
 import argparse
@@ -263,8 +263,11 @@ def try_captions(video_id, cache_dir):
 
 # --------------------------------------------------------------------------- 3. staleness
 
-def load_builds(changes=None, notes=None, patch_doc_text=None):
-    """(builds sorted, {build: date or None}, {normalized name: {build: display}}, sources_read)."""
+def load_builds(changes=None, notes=None, build_dates=None):
+    """(builds sorted, {build: date or None}, {normalized name: {build: display}}, sources_read).
+
+    Build dates come only from tools/game_build_dates.json (`build_dates`, the parsed file): the
+    earliest upload of each version on any branch. Patch notes supply the change evidence only."""
     sources = {}
     dates, builds = {}, set()
     ent = {}                                      # normalized name -> {build: label}
@@ -283,19 +286,28 @@ def load_builds(changes=None, notes=None, patch_doc_text=None):
                 continue
             b = m.group(0)
             builds.add(b)
-            d = dt.datetime.fromtimestamp(it["date"], dt.timezone.utc).date().isoformat() if it.get("date") else None
-            if d and (b not in dates or d < dates[b]):
-                dates[b] = d
             for name in re.findall(r"\[b\](.+?)\[/b\]", it.get("contents", "")):
                 n = norm(name).strip()
                 if len(n) >= 4 and n not in GENERIC_BOLD:
                     ent.setdefault(n, {}).setdefault(b, name.strip())
-    if patch_doc_text is not None:
-        sources["docs/game-patch-update.md"] = True
-        for m in re.finditer(r"(\d{4}-\d{2}-\d{2})\s*\((v\d+\.\d+\.\d+)", patch_doc_text):
-            builds.add(m.group(2))
-            dates.setdefault(m.group(2), m.group(1))
+    if build_dates is not None:
+        sources["tools/game_build_dates.json"] = True
+        for r in build_dates.get("builds", []):
+            v = r.get("version")
+            if not v:
+                continue
+            builds.add(v)
+            d = r["date"][:10]
+            if v not in dates or d < dates[v]:
+                dates[v] = d
     return sorted(builds, key=vkey), dates, ent, sources
+
+
+def beta_only_builds(build_dates):
+    """Versions that appear only on the beta branch (no public row) in game_build_dates.json."""
+    rows = [r for r in (build_dates or {}).get("builds", []) if r.get("version")]
+    public = {r["version"] for r in rows if r.get("public")}
+    return {r["version"] for r in rows} - public
 
 
 def build_current_at(builds, dates, date):
@@ -305,8 +317,9 @@ def build_current_at(builds, dates, date):
 
 
 def tip_baseline(tip, video, builds, dates):
-    """The build after which changes matter: max(reviewedBuild, video gameBuild, build at video date)."""
-    cands = [tip.get("reviewedBuild"), (video or {}).get("gameBuild")]
+    """The build after which changes matter: max(reviewedBuild, the video's publicBuild falling back to
+    gameBuild, build at video date when the video has neither)."""
+    cands = [tip.get("reviewedBuild"), (video or {}).get("publicBuild") or (video or {}).get("gameBuild")]
     if not cands[1] and (video or {}).get("date"):
         cands.append(build_current_at(builds, dates, video["date"]))
     cands = [c for c in cands if c]
@@ -331,7 +344,7 @@ def match_names(tip, ent_names):
     return sorted(n for n in ent_names if (" " + n + " ") in hay)
 
 
-def staleness_findings(tips, videos, builds, dates, ent):
+def staleness_findings(tips, videos, builds, dates, ent, beta_only=()):
     """{key: finding} for every active tip. key = 'tipid|build|name' (age flag: 'tipid|latest|age')."""
     out = {}
     for tip in tips:
@@ -349,7 +362,8 @@ def staleness_findings(tips, videos, builds, dates, ent):
                     found = True
                     out["%s|%s|%s" % (tip["id"], b, n)] = {
                         "tip": tip["id"], "build": b, "kind": "lead", "name": ent[n][b],
-                        "tagged": bool(tip_tags(tip)), "baseline": base}
+                        "tagged": bool(tip_tags(tip)), "baseline": base,
+                        "betaOnly": b in beta_only}
         if not found and not tip_tags(tip) and len(later) >= AGE_FLAG_BUILDS:
             out["%s|%s|age" % (tip["id"], later[-1])] = {
                 "tip": tip["id"], "build": later[-1], "kind": "age", "name": "",
@@ -418,7 +432,8 @@ def render_report(ctx):
     for x in leads:
         a("- %s `%s` build %s: \"%s\" changed (baseline %s)%s" % (
             "tag match" if x["tagged"] else "text match", x["tip"], x["build"], x["name"],
-            x.get("baseline") or "unknown", " [new]" if x["key"] in ctx["new_keys"] else ""))
+            x.get("baseline") or "unknown",
+            (" [beta-only build]" if x.get("betaOnly") else "") + (" [new]" if x["key"] in ctx["new_keys"] else "")))
     ages = sorted((x for x in f.values() if x["kind"] == "age"), key=lambda x: x["tip"])
     a("")
     a("### Low priority: age only (%d tips, untagged, no name match, %d+ builds since baseline)"
@@ -535,16 +550,13 @@ def run(offline=False, today=None, root=ROOT, state_dir=None, get=http_get,
     # 3. staleness
     changes = load_json(root / "card_versions_changes.json")
     notes = load_json(root / "tools" / "patch_notes_card_changes.json")
-    doc = None
-    try:
-        doc = (root / "docs" / "game-patch-update.md").read_text(encoding="utf-8")
-    except OSError:
-        pass
-    builds, dates, ent, sources = load_builds(changes, notes, doc)
-    for src in ("card_versions_changes.json", "tools/patch_notes_card_changes.json", "docs/game-patch-update.md"):
+    bdates = load_json(root / "tools" / "game_build_dates.json")
+    builds, dates, ent, sources = load_builds(changes, notes, bdates)
+    beta_only = beta_only_builds(bdates)
+    for src in ("card_versions_changes.json", "tools/patch_notes_card_changes.json", "tools/game_build_dates.json"):
         if src not in sources:
             unchecked.append("Staleness source not readable: " + src)
-    unchecked.append("Build dates come from patch notes and docs/game-patch-update.md; builds with no date "
+    unchecked.append("Build dates come from tools/game_build_dates.json; builds with no date "
                      "(%s) cannot anchor a video's baseline."
                      % (", ".join(b for b in builds if b not in dates) or "none"))
     unchecked.append("Enemy and potion changes are only seen when a patch note names them in bold; "
@@ -553,7 +565,7 @@ def run(offline=False, today=None, root=ROOT, state_dir=None, get=http_get,
         unchecked.append("No tip carries mechanics tags yet: matches use the tip text only.")
     if not any("reviewedBuild" in t for t in tips):
         unchecked.append("No tip carries reviewedBuild yet: every tip counts as unreviewed.")
-    current = staleness_findings(tips, videos, builds, dates, ent)
+    current = staleness_findings(tips, videos, builds, dates, ent, beta_only)
     merged, new_keys = merge_findings(state["findings"], current, today, {t["id"]: t for t in tips})
     for k, f in merged.items():
         f["key"] = k
