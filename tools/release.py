@@ -271,12 +271,22 @@ def check_clean(repo, cfg, data, branch, sha, with_) -> None:
     if not mine:
         raise Refused(f"{branch} has no commits beyond origin/{cfg['BASE']}: nothing to release "
                       "(already merged, or based on the wrong branch).")
+    # A merge of a declared --with partner (at its pinned sha or origin tip, or earlier) is fine.
+    partner_tips = []
+    for w in sorted(with_):
+        pinned = data["entries"].get(w, {}).get("sha")
+        if pinned:
+            partner_tips.append(pinned)
+        r = git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{w}^{{commit}}", check=False)
+        if r.returncode == 0 and r.stdout.strip():
+            partner_tips.append(r.stdout.strip())
     for line in glines(repo, "rev-list", "--merges", "--parents", f"{base}..{sha}"):
         c, *parents = line.split()
-        bad = [p for p in parents[1:] if not is_ancestor(repo, p, base)]
+        bad = [p for p in parents[1:] if not is_ancestor(repo, p, base)
+               and not any(is_ancestor(repo, p, t) for t in partner_tips)]
         if bad:
             raise Refused(f"{branch} contains merge {c[:7]} of {bad[0][:7]}, which is not on origin/{cfg['BASE']} "
-                          f"(a merge of gamma, a train or another branch). Rebase onto origin/{cfg['BASE']} "
+                          f"(a merge of gamma, a train or a branch not named in --with). Rebase onto origin/{cfg['BASE']} "
                           "without merge commits of other branches, then push and run ready again.")
     foreign_commits(repo, cfg, data, branch, sha, base, mine, with_)
     for other, e in data["entries"].items():
@@ -370,8 +380,42 @@ def cmd_status(repo, say=print) -> int:
             say(f"  member {b} {s[:7]}")
         for b, why in c.get("bounced", {}).items():
             say(f"  bounced {b}: {why}")
-    say("(deployed = ship succeeded; confirm live with tools/whats_at.py live)")
+    stage = None
+    if c and c["state"] == "deployed":
+        stage = "prod"
+    elif c and c["state"] == "active" and c.get("gamma_deployed_at"):
+        stage = "gamma"
+    if stage:
+        say(live_line(repo, stage, c["tip"]))
+    else:
+        say("(deployed = ship succeeded; confirm live with tools/whats_at.py live)")
     return 0
+
+
+def served_sha(repo, stage: str) -> str:
+    """The commit the stage serves right now, read in-process from tools/whats_at.py (the site's `live --stage`).
+    Raises Refused when it cannot be read or does not apply (the mod's Workshop check matches release tags)."""
+    if settings(repo) is not SITE:
+        raise Refused("not available for mod test builds (use install_local --verify-loaded)")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import whats_at
+        return whats_at.read_stamp(stage)["commit"]
+    except Exception as e:  # network, cookie, unreadable stamp: status never fails because of it
+        raise Refused(str(e) or type(e).__name__)
+    finally:
+        sys.path.pop(0)
+
+
+def live_line(repo, stage: str, tip: str) -> str:
+    try:
+        served = served_sha(repo, stage)
+    except Refused as e:
+        if "not available" in str(e):
+            return f"live check: {e}"
+        return f"live: unknown ({e})"
+    ok = served == tip or git(repo, "merge-base", "--is-ancestor", tip, served, check=False).returncode == 0
+    return f"live: yes (serves {served[:7]})" if ok else f"live: NO, serves {served[:7]}"
 
 
 # ---- train ----

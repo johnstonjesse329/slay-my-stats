@@ -137,6 +137,38 @@ class Ready(Env):
         with self.assertRaisesRegex(release.Refused, "merge"):
             self.ready("c")
 
+    def combined(self, with_merge="a"):
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"})
+        self.branch("combo", {"c.txt": "c"})
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge " + with_merge, "origin/" + with_merge)
+        sh(self.work, "git", "push", "-q", "-f", "origin", "combo")
+
+    def test_a_merge_of_a_declared_partner_is_accepted_and_the_group_trains(self):
+        self.combined("a")
+        self.ready("a")
+        self.ready("b")
+        self.ready("combo", with_=["a", "b"])
+        rc, wt = self.train()
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(set(self.candidate()["members"]), {"a", "b", "combo"})
+        self.assertTrue((wt / "a.txt").exists() and (wt / "b.txt").exists() and (wt / "c.txt").exists())
+
+    def test_a_merge_of_an_undeclared_branch_is_still_refused(self):
+        self.combined("a")
+        self.ready("b")
+        with self.assertRaisesRegex(release.Refused, "merge"):
+            self.ready("combo", with_=["b"])
+
+    def test_a_group_where_one_member_contains_the_others_trains_cleanly(self):
+        self.combined("a")
+        self.ready("combo", with_=["a"])
+        self.ready("a", with_=["combo"])
+        rc, wt = self.train()
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(set(self.candidate()["members"]), {"a", "combo"})
+        self.assertEqual(self.candidate()["bounced"], {})
+
     def test_a_merge_of_main_is_fine(self):
         self.branch("feat", {"f.txt": "f"})
         sh(self.work, "git", "checkout", "-q", "main")
@@ -544,6 +576,56 @@ class Ship(Env):
         self.built()
         release.cmd_status(self.work, say=self.sayfn)
         self.assertIn("whats_at.py", self.out())
+
+    def status_live(self, stage, served=None, exc=None, mod=False):
+        wt, c = self.built()
+        if stage == "gamma":
+            release.mark_shipped(self.work, "gamma", c["tip"], say=self.sayfn)
+        elif stage == "prod":
+            release.mark_shipped(self.work, "prod", c["tip"], say=self.sayfn)
+        stamp = mock.Mock(side_effect=exc) if exc else mock.Mock(return_value={"commit": served or c["tip"]})
+        fake = mock.Mock(read_stamp=stamp)
+        extra = [mock.patch.object(release, "settings", return_value=release.MOD)] if mod else []
+        with mock.patch.dict(sys.modules, {"whats_at": fake}):
+            for m in extra:
+                m.start()
+            try:
+                release.cmd_status(self.work, say=self.sayfn)
+            finally:
+                for m in extra:
+                    m.stop()
+        return c, stamp
+
+    def test_status_live_yes_for_a_deployed_candidate(self):
+        c, stamp = self.status_live("prod")
+        self.assertIn(f"live: yes (serves {c['tip'][:7]})", self.out())
+        stamp.assert_called_once_with("prod")
+
+    def test_status_live_checks_gamma_after_a_gamma_deploy(self):
+        c, stamp = self.status_live("gamma")
+        self.assertIn(f"live: yes (serves {c['tip'][:7]})", self.out())
+        stamp.assert_called_once_with("gamma")
+
+    def test_status_live_no_when_another_sha_is_served(self):
+        self.status_live("prod", served="e" * 40)
+        self.assertIn("live: NO, serves eeeeeee", self.out())
+
+    def test_status_live_unknown_on_a_network_error_and_never_fails(self):
+        wt, c = self.built()
+        release.mark_shipped(self.work, "prod", c["tip"], say=self.sayfn)
+        with mock.patch.dict(sys.modules, {"whats_at": mock.Mock(read_stamp=mock.Mock(side_effect=OSError("boom")))}):
+            self.assertEqual(release.cmd_status(self.work, say=self.sayfn), 0)
+        self.assertIn("live: unknown (boom)", self.out())
+
+    def test_status_live_skipped_before_any_deploy(self):
+        c, stamp = self.status_live(None)
+        stamp.assert_not_called()
+        self.assertNotIn("live:", self.out())
+
+    def test_status_live_for_the_mod_is_not_available(self):
+        c, stamp = self.status_live("prod", mod=True)
+        self.assertIn("live check: not available for mod test builds (use install_local --verify-loaded)", self.out())
+        stamp.assert_not_called()
 
     def test_mark_shipped_ignores_a_non_candidate_sha(self):
         wt, c = self.built()
