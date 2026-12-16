@@ -94,6 +94,96 @@ class TipsDataTest(unittest.TestCase):
         with self.assertRaises(build_site.PageError):
             self.check(doc)
 
+    # ---- lifecycle ----
+    def lifecycle(self, mutate):
+        """DOC with tips 0..3 changed by mutate(tips); returns the checked doc or raises PageError."""
+        doc = copy.deepcopy(DOC)
+        mutate(doc["tips"], doc)
+        return self.check(doc)
+
+    def fails(self, mutate, word):
+        with self.assertRaises(build_site.PageError) as cm:
+            self.lifecycle(mutate)
+        self.assertIn(word, str(cm.exception))
+
+    @staticmethod
+    def mark(tip, status, **extra):
+        tip.update(status=status, **extra)
+        if status != "active":
+            tip.setdefault("statusReason", "changed in a later patch")
+
+    def test_every_video_has_a_game_build(self):
+        for info in DOC["videos"].values():
+            self.assertRegex(info["gameBuild"], r"^v\d+\.\d+\.\d+$")
+        self.fails(lambda ts, d: d["videos"][ts[0]["video"]].pop("gameBuild"), "gameBuild")
+        self.fails(lambda ts, d: d["videos"][ts[0]["video"]].update(gameBuild=" "), "gameBuild")
+
+    def test_status_guards(self):
+        self.fails(lambda ts, d: ts[0].update(status="old"), "unknown status")
+        self.fails(lambda ts, d: ts[0].update(status="outdated"), "statusReason")
+        self.fails(lambda ts, d: ts[0].update(status="retired", statusReason=" "), "statusReason")
+        self.lifecycle(lambda ts, d: ts[0].update(status="active"))
+        self.lifecycle(lambda ts, d: ts[0].update(status="outdated", statusReason="x"))
+
+    def test_reviewed_build_and_mechanics_guards(self):
+        self.fails(lambda ts, d: ts[0].update(reviewedBuild=5), "reviewedBuild")
+        self.fails(lambda ts, d: ts[0].update(mechanics="CARD.X"), "mechanics")
+        self.fails(lambda ts, d: ts[0].update(mechanics=["CARD.X", 3]), "mechanics")
+        self.lifecycle(lambda ts, d: ts[0].update(mechanics=["CARD.X", "RELIC.Y"], reviewedBuild="v0.115.0"))
+
+    def test_superseded_by_guards(self):
+        a, b, c = 0, 1, 2
+        self.fails(lambda ts, d: (self.mark(ts[a], "outdated", supersededBy="nope")), "not a tip id")
+        self.fails(lambda ts, d: (self.mark(ts[a], "outdated", supersededBy=ts[a]["id"])), "itself")
+
+        def loop(ts, d):
+            self.mark(ts[a], "outdated", supersededBy=ts[b]["id"])
+            self.mark(ts[b], "outdated", supersededBy=ts[a]["id"])
+        self.fails(loop, "loops")
+
+        def three_loop(ts, d):
+            self.mark(ts[a], "outdated", supersededBy=ts[b]["id"])
+            self.mark(ts[b], "outdated", supersededBy=ts[c]["id"])
+            self.mark(ts[c], "outdated", supersededBy=ts[a]["id"])
+        self.fails(three_loop, "loops")
+
+        def ends_outdated(ts, d):
+            self.mark(ts[a], "outdated", supersededBy=ts[b]["id"])
+            self.mark(ts[b], "outdated")
+        self.fails(ends_outdated, "not active")
+
+        def ends_retired(ts, d):
+            self.mark(ts[a], "outdated", supersededBy=ts[b]["id"])
+            self.mark(ts[b], "retired")
+        self.fails(ends_retired, "not active")
+
+    def test_page_data_strips_retired_and_reasons_and_resolves_chains(self):
+        doc = copy.deepcopy(DOC)
+        t = doc["tips"]
+        self.mark(t[0], "outdated", supersededBy=t[1]["id"], statusReason="SECRET-A", reviewedBuild="v0.115.0", mechanics=["CARD.X"])
+        self.mark(t[1], "outdated", supersededBy=t[2]["id"], statusReason="SECRET-B")
+        self.mark(t[3], "outdated", statusReason="SECRET-C")
+        self.mark(t[4], "retired", statusReason="SECRET-D")
+        page = build_site.tips_page_doc(self.check(doc))
+        by = {x["id"]: x for x in page["tips"]}
+        self.assertNotIn(t[4]["id"], by)
+        self.assertEqual(len(page["tips"]), len(DOC["tips"]) - 1)
+        self.assertEqual(by[t[0]["id"]]["supersededBy"], t[2]["id"])  # resolved to the active end of the chain
+        self.assertEqual(by[t[1]["id"]]["supersededBy"], t[2]["id"])
+        self.assertIsNone(by[t[3]["id"]]["supersededBy"])
+        self.assertEqual(by[t[0]["id"]]["status"], "outdated")
+        self.assertNotIn("status", by[t[2]["id"]])
+        text = json.dumps(page)
+        self.assertNotIn("SECRET", text)
+        for key in ("statusReason", "reviewedBuild", "mechanics"):
+            self.assertNotIn(f'"{key}":', text)
+        self.assertTrue(all("gameBuild" in v for v in page["videos"].values()))
+
+    def test_site_data_is_built_from_the_page_doc(self):
+        out = json.loads(build_site.tips_site_data())
+        self.assertEqual(len(out["tips"]), len(DOC["tips"]))
+        self.assertNotIn("statusReason", json.dumps(out))
+
     def test_labels_cover_every_topic_and_creators_have_distinct_slugs(self):
         out = self.node("""
           const T = require(process.argv[1]).TEXT, doc = JSON.parse(require('fs').readFileSync(0, 'utf8'));
@@ -168,9 +258,41 @@ class TipsLogicTest(unittest.TestCase):
           const b = S.parseQuery("?char=fool&topic=nope&creator=x", doc);
           console.log(JSON.stringify([a, S.buildQuery(a), b, S.buildQuery(b), S.buildQuery({ char: "all", topic: "elites", creator: "all" })]));
         """)
-        self.assertEqual(out, [{"char": "silent", "topic": "elites", "creator": "frost-prime"},
+        self.assertEqual(out, [{"char": "silent", "topic": "elites", "creator": "frost-prime", "outdated": False},
                                "?char=silent&topic=elites&creator=frost-prime",
-                               {"char": "all", "topic": "all", "creator": "all"}, "", "?topic=elites"])
+                               {"char": "all", "topic": "all", "creator": "all", "outdated": False}, "", "?topic=elites"])
+
+    def test_outdated_tips_hide_by_default_and_the_address_keeps_the_switch(self):
+        doc = {"topics": ["pathing"], "videos": {"v": {"date": "2026-01-02", "gameBuild": "v0.100.0"}}, "tips": [
+            tip("A", "pathing", n=1), {**tip("A", "pathing", n=2), "status": "outdated", "supersededBy": "A-pathing-1"},
+            {**tip("B", "pathing", "Silent", n=3), "status": "outdated", "supersededBy": None}]}
+        out = TipsDataTest.node("""
+          const S = require(process.argv[1]), doc = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+          const off = { char: "all", topic: "all", creator: "all", outdated: false }, on = { ...off, outdated: true };
+          const q = S.parseQuery("?outdated=1&topic=pathing", doc), none = S.parseQuery("?outdated=1", { ...doc, tips: [doc.tips[0]] });
+          const g = (st, n) => S.groups(doc, st, new Set())[0].tips.length;
+          console.log(JSON.stringify([S.matching(doc.tips, off).length, S.matching(doc.tips, on).length, g(off), g(on),
+            S.count(doc.tips, off, "char", "char", "silent"), S.count(doc.tips, on, "char", "char", "silent"),
+            q, S.buildQuery(q), S.buildQuery(on), S.buildQuery(off), S.parseQuery("?outdated=0", doc).outdated, none.outdated,
+            S.videoBuild(doc, doc.tips[0]), S.TEXT.outdatedNote("v0.100.0"), S.TEXT.seeNewer, S.TEXT.buildAtUpload("v0.100.0"), S.TEXT.showOutdated]));
+        """, doc)
+        self.assertEqual(out, [1, 3, 1, 3, 0, 1, {"char": "all", "topic": "pathing", "creator": "all", "outdated": True},
+                               "?topic=pathing&outdated=1", "?outdated=1", "", False, False, "v0.100.0",
+                               "From build v0.100.0, since changed.", "See the newer tip.",
+                               "Build current at upload: v0.100.0", "Show outdated tips"])
+
+    def test_newer_tip_link_clears_filters_only_when_the_target_is_filtered_out(self):
+        doc = {"topics": ["pathing", "elites"], "tips": [
+            tip("A", "elites", "Silent", n=1), {**tip("B", "pathing", n=2), "status": "outdated", "supersededBy": "A-elites-1"}]}
+        out = TipsDataTest.node("""
+          const S = require(process.argv[1]), doc = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+          const st = { char: "all", topic: "all", creator: "all", outdated: true };
+          console.log(JSON.stringify([S.reveal(doc, st, "A-elites-1"), S.reveal(doc, { ...st, char: "defect" }, "A-elites-1"),
+            S.reveal(doc, { ...st, topic: "pathing" }, "A-elites-1"), S.reveal(doc, st, "nope")]));
+        """, doc)
+        clear = {"char": "all", "topic": "all", "creator": "all"}
+        self.assertEqual(out, [{"patch": {}, "topic": "elites"}, {"patch": clear, "topic": "elites"},
+                               {"patch": clear, "topic": "elites"}, None])
 
     def test_time_and_link(self):
         out = self.run_js("""console.log(JSON.stringify([S.fmtTime(5), S.fmtTime(65), S.fmtTime(3600), S.fmtTime(3725), S.videoUrl({ video: "abc", t: 90 })]))""")

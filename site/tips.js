@@ -6,6 +6,8 @@
 //
 // Filters: character tabs, one topic (chips; a select on phones) and one creator. They live in the
 // address as ?char=silent&topic=elites&creator=jorbs, defaults left out, and Back restores them.
+// A tip the data marks "outdated" (from an older game build) is hidden unless "Show outdated tips" is
+// ticked (?outdated=1); counts and "Show all N" only count the tips that are visible.
 (function (root) {
   "use strict";
 
@@ -20,6 +22,10 @@
     act: n => `Act ${n}`,
     showAll: n => `Show all ${n}`,
     none: "No tips",
+    showOutdated: "Show outdated tips",
+    outdatedNote: b => `From build ${b}, since changed.`,
+    seeNewer: "See the newer tip.",
+    buildAtUpload: b => `Build current at upload: ${b}`,
     clear: "Clear filters",
     topics: {
       pathing: "Pathing",
@@ -42,7 +48,7 @@
   const TEXT_TINT = { "#e05c5c": "#e28b8b", "#5b9bd5": "#7fb0e0", "#b07dd4": "#c08ee0" };
 
   const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  const DEFAULTS = { char: "all", topic: "all", creator: "all" };
+  const DEFAULTS = { char: "all", topic: "all", creator: "all", outdated: false };
 
   // "m:ss", or "h:mm:ss" from an hour on.
   function fmtTime(t) {
@@ -57,6 +63,9 @@
   }
   // The upload date of a tip's video ("" when the data has none).
   const videoDate = (doc, tip) => ((doc.videos || {})[tip.video] || {}).date || "";
+  // The game build current when a tip's video went up ("" when the data has none).
+  const videoBuild = (doc, tip) => ((doc.videos || {})[tip.video] || {}).gameBuild || "";
+  const isOutdated = t => t.status === "outdated";
   const videoUrl = tip =>`https://www.youtube.com/watch?v=${encodeURIComponent(tip.video)}&t=${tip.t}`;
 
   // The characters that have tips, in roster order (unknown ones after, by name), as lower-case keys.
@@ -81,11 +90,13 @@
       char: characters(doc.tips).includes(char) ? char : "all",
       topic: doc.topics.includes(topic) ? topic : "all",
       creator: creators(doc.tips).some(c => c.key === creator) ? creator : "all",
+      outdated: q.get("outdated") === "1" && doc.tips.some(isOutdated),
     };
   }
   function buildQuery(state) {
     const q = new URLSearchParams();
     for (const k of ["char", "topic", "creator"]) if (state[k] !== DEFAULTS[k]) q.set(k, state[k]);
+    if (state.outdated) q.set("outdated", "1");
     const s = q.toString();
     return s ? `?${s}` : "";
   }
@@ -93,7 +104,8 @@
   // The tips a state shows, leaving out the filter named in `skip` (so a tab's count says what picking it gives).
   function matching(tips, state, skip) {
     return tips.filter(t =>
-      (skip === "char" || state.char === "all" || t.character.toLowerCase() === state.char)
+      (state.outdated || !isOutdated(t))
+      && (skip === "char" || state.char === "all" || t.character.toLowerCase() === state.char)
       && (skip === "topic" || state.topic === "all" || t.topic === state.topic)
       && (skip === "creator" || state.creator === "all" || slug(t.creator) === state.creator));
   }
@@ -124,7 +136,17 @@
     }).filter(g => g.tips.length);
   }
 
-  const api = { TEXT, PREVIEW, slug, fmtTime, videoUrl, characters, creators, parseQuery, buildQuery, matching, count, pickSpread, groups, fmtDate, videoDate };
+  // What opening the newer tip `id` takes: {patch, topic} where patch is the filters to clear when the tip is
+  // filtered out (the outdated switch stays as it is), and topic is the group to expand so the tip is in the
+  // list; null when `id` is not a tip.
+  function reveal(doc, state, id) {
+    const target = doc.tips.find(t => t.id === id);
+    if (!target) return null;
+    const patch = matching([target], state).length ? {} : { char: "all", topic: "all", creator: "all" };
+    return { patch, topic: target.topic };
+  }
+
+  const api = { TEXT, isOutdated, videoBuild, reveal, PREVIEW, slug, fmtTime, videoUrl, characters, creators, parseQuery, buildQuery, matching, count, pickSpread, groups, fmtDate, videoDate };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.SmsTips = api;
   if (typeof document === "undefined") return;
@@ -180,17 +202,24 @@
     creatorSelect.append(el("option", { value: "all", textContent: TEXT.allCreators }),
       ...creators(tips).map(c => el("option", { value: c.key, textContent: c.name })));
     const list = el("div", { className: "tips-list" });
+    const outdatedBox = el("input", { type: "checkbox" });
+    const outdatedLabel = el("label", { className: "tips-outdated-toggle" }, [outdatedBox, document.createTextNode(TEXT.showOutdated)]);
+    outdatedLabel.hidden = !tips.some(isOutdated);
 
     host.textContent = "";
-    host.append(el("div", { className: "tips-controls" }, [el("div", { className: "tips-top" }, [tabs, creatorSelect]), chips, topicSelect]), list);
+    host.append(el("div", { className: "tips-controls" }, [el("div", { className: "tips-top" }, [tabs, creatorSelect]), chips, topicSelect, outdatedLabel]), list);
 
     function tipHtml(t) {
       const act = t.act !== "any" ? `<span class="tips-act">${TEXT.act(t.act)}</span>` : "";
       const who = state.char === "all" && t.character !== "any" ? `<span class="tips-who">${charHtml(t.character.toLowerCase(), false)}</span>` : "";
       const link = `<a class="tips-link" href="${videoUrl(t)}" target="_blank" rel="noopener">${esc(t.creator)} ${fmtTime(t.t)} ↗</a>`;
       const date = videoDate(doc, t);
+      const build = videoBuild(doc, t);
+      const built = build ? `<span class="tips-build">${esc(TEXT.buildAtUpload(build))}</span>` : "";
       const when = date ? `<time datetime="${esc(date)}">${fmtDate(date)}</time>` : "";
-      return `<li class="tips-row"><span class="tips-text">${esc(t.text)}</span> <span class="tips-meta">${who}${act}${link}${when}</span></li>`;
+      const note = isOutdated(t) ? `<span class="tips-outdated-note">${esc(TEXT.outdatedNote(build))}${
+        t.supersededBy ? ` <a class="tips-newer" href="#" data-tip="${esc(t.supersededBy)}">${TEXT.seeNewer}</a>` : ""}</span>` : "";
+      return `<li class="tips-row${isOutdated(t) ? " tips-outdated" : ""}" data-tip-id="${esc(t.id)}"><span class="tips-text">${esc(t.text)}</span> <span class="tips-meta">${who}${act}${link}${when}${built}</span>${note}</li>`;
     }
 
     function update() {
@@ -206,6 +235,7 @@
         topicSelect.append(el("option", { value: k, selected: k === state.topic, textContent: `${k === "all" ? TEXT.allTopics : TEXT.topics[k]} (${n})` }));
       }
       creatorSelect.value = state.creator;
+      outdatedBox.checked = state.outdated;
       const shown = groups(doc, state, expanded);
       list.classList.toggle("tips-single", state.topic !== "all");
       if (!shown.length) {
@@ -227,8 +257,20 @@
     chips.addEventListener("click", e => { const b = e.target.closest(".tips-chip"); if (b) set({ topic: b.dataset.topic }); });
     topicSelect.addEventListener("change", () => set({ topic: topicSelect.value }));
     creatorSelect.addEventListener("change", () => set({ creator: creatorSelect.value }));
+    outdatedBox.addEventListener("change", () => set({ outdated: outdatedBox.checked }));
     list.addEventListener("click", e => {
-      if (e.target.closest(".tips-clear")) { set({ ...DEFAULTS }); return; }
+      if (e.target.closest(".tips-clear")) { set({ char: "all", topic: "all", creator: "all" }); return; }
+      const newer = e.target.closest(".tips-newer");
+      if (newer) {
+        e.preventDefault();
+        const go = reveal(doc, state, newer.dataset.tip);
+        if (!go) return;
+        expanded.add(go.topic);
+        set(go.patch);
+        const row = [...list.querySelectorAll(".tips-row")].find(r => r.dataset.tipId === newer.dataset.tip);
+        if (row) row.scrollIntoView({ block: "center" });
+        return;
+      }
       const more = e.target.closest(".tips-more");
       if (more) { expanded.add(more.dataset.topic); update(); }
     });

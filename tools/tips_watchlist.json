@@ -1,0 +1,33 @@
+{
+ "_note": "Creators the Tips page credits. tools/tips_report.py reads this; it never edits it. A blank channelId is resolved on the first run (from the creator's existing videos) and kept in local_data/tips_report/state.json. TODO: fill channelId by hand for any creator the report marks 'needs channel id'.",
+ "creators": [
+  {
+   "name": "Caleb Gannon Gaming",
+   "channelId": ""
+  },
+  {
+   "name": "JapaneseExport",
+   "channelId": ""
+  },
+  {
+   "name": "Jorbs",
+   "channelId": ""
+  },
+  {
+   "name": "Baalorlord",
+   "channelId": ""
+  },
+  {
+   "name": "NaveGreed",
+   "channelId": ""
+  },
+  {
+   "name": "Frost Prime",
+   "channelId": ""
+  },
+  {
+   "name": "Riptide Lab",
+   "channelId": "UCzWG5s-FXMYO9aentVigmQA"
+  }
+ ]
+}
