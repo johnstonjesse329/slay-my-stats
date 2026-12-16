@@ -1744,7 +1744,7 @@ class RebuildTests(Uploads, unittest.TestCase):
         self.assertEqual(handler._read_index(self.store)[0][0]["runs"], 1)
         self.assertEqual(self.store.get(self.last_key), raw)
 
-    def _racing_store(self, times, month=None, base=1700000100):
+    def _racing_store(self, times, month=None, base=1700000100, creates=False):
         """A store where an upload lands just before the rebuild's conditional month write,
         the first `times` tries (None: every try); `month` limits it to that month's file."""
         test = self
@@ -1766,7 +1766,7 @@ class RebuildTests(Uploads, unittest.TestCase):
                     self.busy = False
 
             def put(self, key, data, metadata, if_match):
-                if if_match is not None:
+                if if_match is not None or creates:
                     self._race(key)
                 super().put(key, data, metadata, if_match)
 
@@ -1797,6 +1797,16 @@ class RebuildTests(Uploads, unittest.TestCase):
         self.assertEqual(self.store.landed, 1)
         self.assertEqual(self.store.profile()["months"]["2023-07"], [1690000101])
         self.assertEqual([r["ts"] for r in self.store.runs()], [1690000101, 1700000000])
+
+    def test_rebuild_reruns_when_an_upload_creates_a_new_month_first(self):
+        self.store = self._racing_store(1, month="2023-07", base=1690000100, creates=True)
+        self.ingest(body_of(minimal_run(1700000000)))
+        # A July raw copy the summary doesn't list yet; the rebuild will create July.
+        auth = self.authorize(now=NOW + 120)
+        self.store.put(auth["fields"]["key"], body_of(minimal_run(1690000000)), {}, None)
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 99999)
+        self.assertEqual(self.store.landed, 1)
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1690000000, 1690000101, 1700000000])
 
     def test_rebuild_gives_up_busy_when_a_month_moves_every_time(self):
         self.store = self._racing_store(None)
