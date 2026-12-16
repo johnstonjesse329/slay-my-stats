@@ -2,7 +2,8 @@
 // the page. The graph's own nodes (its legend and chart, or the whole graph) are moved into the
 // overlay rather than rebuilt, so the legend toggles and the chart's state come with them; a
 // placeholder of the same size holds their place in the page, and they go back on close.
-// Every graph is registered through addChartExpand, on the page's title row.
+// Every graph is registered through addChartExpand, on the page's title row. The lane cards (Time played, Cards &
+// relics) hold two charts side by side, each with its own button, added when renderCharLanes draws them.
 const CHART_EXPAND_ICON = `<svg class="chart-expand-zoom" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5 18 18M6 8.5h5M8.5 6v5"/></svg>`;
 let chartExpand = null;   // the open overlay: { ov, panel, moved: [{ node, ph }], opener, charts }
 const chartExpandButtons = [];
@@ -43,7 +44,7 @@ function addChartExpand(heading, title, nodes, caption = null) {
 // The title of a heading, without its button.
 function chartExpandTitle(heading) {
   const copy = heading.cloneNode(true);
-  copy.querySelectorAll(".chart-expand").forEach(node => node.remove());
+  copy.querySelectorAll(".chart-expand, .fl-legend").forEach(node => node.remove());
   return copy.textContent.replace(/\s+/g, " ").trim();
 }
 
@@ -194,8 +195,6 @@ function initChartExpand() {
   const graphs = [
     // [an element in the graph's panel, the nodes that show it]
     ["eliteCheckpointChart", () => [document.getElementById("eliteCheckpointChart")?.closest(".chart-wrap")]],
-    ["time-lanes", byId("time-lanes")],
-    ["run-end-lanes", byId("run-end-lanes")],
     ["win-lanes", byId("win-lanes")],
     ["hp-lanes", byId("hp-lanes")],
     ["dmg-lanes", byId("dmg-lanes")],
@@ -213,6 +212,9 @@ function initChartExpand() {
     ["monthlyWinGrid", () => [...document.querySelectorAll("#monthlyWinGrid > .multiple")].map(cell =>
       ({ label: cell.querySelector(":scope > h4"), plot: () => cell.querySelector(".multiple-plot") })), true],
     ["ascWinGrid", () => [...document.querySelectorAll("#ascWinGrid > .multiple")].map(cell =>
+      ({ label: cell.querySelector(":scope > h4"), plot: () => cell.querySelector(".multiple-plot") })), false],
+    // A character's three stacked plots in "Wins and drafting help" are one cell: its button opens all three.
+    ["helpWinGrid", () => [...document.querySelectorAll("#helpWinGrid > .multiple")].map(cell =>
       ({ label: cell.querySelector(":scope > h4"), plot: () => cell.querySelector(".multiple-plot") })), false],
     ["restHealChart", () => [...document.querySelectorAll(".rest-act-pair > div")].map(cell =>
       ({ label: cell.querySelector(":scope > h3"), plot: () => cell.querySelector(".chart-wrap") })), true],
