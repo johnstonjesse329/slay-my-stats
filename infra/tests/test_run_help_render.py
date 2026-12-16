@@ -92,14 +92,14 @@ class RunHelpRender(unittest.TestCase):
         missed = dict(self.CARD, taken=["CARD.B"], followedCall=False)  # advised A, took B
         r = render({}, 2, [missed])["floor"]
         body = r.split('class="run-help-floor-body"')[1]
-        self.assertIn("Went another way · A</span>", body)
-        self.assertEqual(r.count("Went another way · A"), 2)  # the open line and the closed summary
+        self.assertIn("Went another way · suggested A</span>", body)
+        self.assertEqual(r.count("Went another way · suggested A"), 2)  # the open line and the closed summary
         skip = dict(self.CARD, skip=True, call={"src": "bot", "pick": -1}, followedCall=False)
-        self.assertIn("Went another way · Skip</span>", render({}, 2, [skip])["floor"])
+        self.assertIn("Went another way · suggested Skip</span>", render({}, 2, [skip])["floor"])
         node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
                 "call": {"src": "bot", "pick": 1}, "followedCall": False}
         run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}]}
-        self.assertIn("Went another way · Fight</span>", render(run, 3, [node])["floor"])  # the room name the pills show
+        self.assertIn("Went another way · suggested Fight</span>", render(run, 3, [node])["floor"])  # the room name the pills show
         followed = render({}, 2, [self.CARD])["floor"]
         self.assertNotIn("Went another way", followed)
         self.assertNotRegex(followed, r"Followed ·")
@@ -207,7 +207,7 @@ class RunHelpRender(unittest.TestCase):
 
     def test_shop_lists_every_purchase_and_names_the_advised_card(self):
         html = render({}, 3, [self.SHOP])["floor"]
-        self.assertIn("Went another way · B</span>", html)
+        self.assertIn("Went another way · suggested B</span>", html)
         for bought in ("X", "Card Removal Service"):
             self.assertIn(bought, html)
         old = render({}, 3, [{"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A", "mark": "green"}],
@@ -217,19 +217,19 @@ class RunHelpRender(unittest.TestCase):
     def test_shop_removal_and_relic_picks_are_options_in_their_place(self):
         removal = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "CARD_REMOVAL"}, taken=[], modTaken=["CARD.A"])
         html = render({}, 3, [removal])["floor"]
-        self.assertIn("Went another way · Card Removal Service</span>", html)  # the game's own name
+        self.assertIn("Went another way · suggested Card Removal Service</span>", html)  # the game's own name
         self.assertNotIn(">Skip<", html)  # -1 with a removal id is the removal, not leaving
         self.assertNotIn(">Proceed<", html)
         leave = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "LEAVE"}, modTaken=["CARD.A"])
-        self.assertIn("Went another way · Proceed</span>", render({}, 3, [leave])["floor"])  # the game's leave button
+        self.assertIn("Went another way · suggested Proceed</span>", render({}, 3, [leave])["floor"])  # the game's leave button
         relic = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "RELIC.X"}, modTaken=["CARD.A"])
-        self.assertIn("Went another way · X</span>", render({}, 3, [relic])["floor"])
+        self.assertIn("Went another way · suggested X</span>", render({}, 3, [relic])["floor"])
 
     def test_card_select_is_drawn_and_a_minus_one_names_nothing(self):
         sel = {"kind": "card_select", "floor": 4, "select": "Upgrade", "asked": False, "options": ["CARD.A", "CARD.B"],
                "call": {"src": "bot", "pick": 1}, "taken": ["CARD.A"], "followedCall": False}
         html = render({}, 4, [sel])["floor"]
-        self.assertIn("Went another way · B</span>", html)
+        self.assertIn("Went another way · suggested B</span>", html)
         self.assertRegex(html, r'run-help-opt-green[^>]*>B</span>')
         nothing = dict(sel, call={"src": "bot", "pick": -1})
         nothing.pop("followedCall")
@@ -242,7 +242,7 @@ class RunHelpRender(unittest.TestCase):
         node = {"kind": "map_pick", "floor": 3, "act": 0, "asked": False, "options": ["2_1", "3_1"], "taken": "3_1",
                 "call": {"src": "bot", "pick": 0}, "followedCall": False}
         html = render(run, 3, [node])["floor"]
-        self.assertIn("Went another way · Fight</span>", html)  # "2_1" is the Monster node at row 1, col 2
+        self.assertIn("Went another way · suggested Fight</span>", html)  # "2_1" is the Monster node at row 1, col 2
         self.assertIn("<icon:unknown>", html)  # "3_1" has no type on the map
         rest = {"kind": "rest", "floor": 4, "asked": False, "options": ["HEAL", "SMITH"], "taken": "PROCEED",
                 "call": {"src": "bot", "pick": -1}, "followedCall": True}
@@ -257,6 +257,21 @@ class RunHelpRender(unittest.TestCase):
         html = render({"help": entries}, 2, entries)["floor"]
         self.assertNotIn("run-help-for", html)
         self.assertNotRegex(html, r">(Card|Rest|Path|Shop|Neow|Event|Reward|Treasure|Other)<")
+
+    def test_open_rows_name_their_screen_and_the_closed_line_does_not(self):
+        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+                "call": {"src": "bot", "pick": 1}, "followedCall": False}
+        rest = {"kind": "rest", "floor": 3, "options": ["HEAL", "SMITH"], "taken": "HEAL", "call": {"src": "bot", "pick": 0},
+                "followedCall": True}
+        for entry, word in ((node, "Path"), (rest, "Rest site"), (self.SHOP, "Shop")):
+            html = render({}, 3, [entry])["floor"]
+            head, body = html.split('class="run-help-floor-body"')
+            self.assertEqual(body.count(f'<span class="run-help-screen">{word}</span>'), 1, word)
+            self.assertNotIn("run-help-screen", head, word)
+            self.assertLess(body.index("run-help-ico"), body.index("run-help-screen"))
+            self.assertLess(body.index("run-help-screen"), body.index("run-help-yes" if entry is rest else "run-help-no"))
+        card = render({}, 2, [self.CARD])["floor"]
+        self.assertNotIn("run-help-screen", card)
 
     def test_header_variants(self):
         asked = dict(self.CARD)  # asked, followed
