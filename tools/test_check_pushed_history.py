@@ -122,13 +122,26 @@ class Guard(unittest.TestCase):
         self.assertIn(stale[:9], err)
 
     def test_kept_steering_file_in_tip_tree_fails(self):
-        self.commit(".claude/settings.json", "{}\n", "old steering")
+        self.commit(".claude/settings.local.json", "{}\n", "old steering")
         self.commit("a.txt", "fine\n", "later work")
         # The adding commit is already upstream: only the tip tree still carries the file.
         self.g("push", "-q", "origin", "HEAD~1:refs/heads/other")
         code, err = self.run_guard(remote=self.rev("HEAD~1"))
         self.assertEqual(code, 1)
-        self.assertIn(".claude/settings.json", err)
+        self.assertIn(".claude/settings.local.json", err)
+
+    def test_repo_tooling_settings_json_passes(self):
+        self.commit(".claude/settings.json", "{}\n", "tooling config")
+        code, err = self.run_guard()
+        self.assertEqual(code, 0, err)
+
+    def test_other_claude_paths_refused(self):
+        for name in (".claude/agents/x.md", ".claude/sub/settings.json", "pkg/.claude/settings.json"):
+            self.commit(name, "x\n", "add")
+            code, err = self.run_guard()
+            self.assertEqual(code, 1, name)
+            self.assertIn(name, err)
+            self.g("reset", "-q", "--hard", "HEAD~1")
 
     def test_absent_superseded_file_skips_that_part(self):
         self.g("checkout", "-q", "-b", "stale")

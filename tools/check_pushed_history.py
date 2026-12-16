@@ -17,7 +17,8 @@ new commit
       <git common dir>/old-history-shas.txt (same format) is read the same way: the commits of the
       pre-rewrite history that have a rewritten twin upstream.
     * adds or changes a local-only steering path (see tools/check_owner_quotes.py), or
-      keeps one (CLAUDE.md, AGENTS.md or anything under .claude/) in the tree of a pushed tip, or
+      keeps one (CLAUDE.md, AGENTS.md or anything under .claude/ except the repo-root .claude/settings.json,
+      which is tooling config) in the tree of a pushed tip, or
     * has a message or an added line that tools/check_owner_quotes.py flags.
 
 Tags are checked the same way: the tag message, then the commits behind the tag.
@@ -53,8 +54,13 @@ def line_hit(line: str) -> bool:
     return any(p.search(line) for p in oq.PATTERNS)
 
 
+ALLOWED_TOOLING_PATHS = (".claude/settings.json",)  # repo tooling config at the repo root, not a steering file
+
+
 def path_is_steering(path: str) -> bool:
     p = path.replace("\\", "/")
+    if p in ALLOWED_TOOLING_PATHS:
+        return False
     if p.startswith(".claude/") or "/.claude/" in p:
         return True
     if hasattr(oq, "is_local_only"):
@@ -88,6 +94,9 @@ def tip_steering_paths(oid: str) -> list[str]:
 
 
 def new_commits(local_oid: str, remote_oid: str, remote: str) -> list[tuple[str, list[str]]]:
+    # A push to a bare URL names no remote: fall back to origin so the walk never covers all of history.
+    if remote not in git("remote", check=False).split():
+        remote = "origin"
     args = ["rev-list", "--parents", local_oid, "--not", f"--remotes={remote}"]
     if remote_oid != ZERO and subprocess.run(["git", "cat-file", "-e", remote_oid],
                                              capture_output=True).returncode == 0:
