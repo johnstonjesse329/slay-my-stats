@@ -291,7 +291,7 @@ class FakeStore:
 class RebuildFailureTests(unittest.TestCase):
     def run_main(self, rebuild, relink=None, strict=True):
         players = {STEAM_ID: "alpha", OTHER_ID: "beta"}
-        argv = ["rebuild_profiles.py", "--all"] + (["--strict"] if strict else [])
+        argv = ["rebuild_profiles.py", "--all", "--workers", "1"] + (["--strict"] if strict else [])
         summary = {"slug": "x", "runs": 1, "fromRaw": 1, "noRaw": 0, "dropped": 0, "held": 0, "unreadableUploads": 0}
         out, err = io.StringIO(), io.StringIO()
         code = None

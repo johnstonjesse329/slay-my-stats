@@ -54,13 +54,18 @@ Usage:
                          and write nothing.
     --strict             Fail if a profile could not be rebuilt.
     --verbose            With --scoped, list the profiles rebuilt and why.
-    --workers <n>        Players rebuilt at once (default 8).
+    --workers <n>        Players rebuilt at once, each in its own process (default: the CPU count
+                         less 2, at most 10). The re-parse is CPU-bound Python, so threads would
+                         not overlap it. --workers 1 runs serially in this process, no pool.
     --bucket <name>      The live data bucket (needs AWS credentials);
                          otherwise local_data/ (the dev server's store).
 """
 
+import functools
+import os
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -72,7 +77,67 @@ import rebuild_scope
 import run
 
 _DATA_DIR = _REPO_ROOT / "local_data"
-DEFAULT_WORKERS = 8
+DEFAULT_WORKERS = min(10, max(1, (os.cpu_count() or 1) - 2))
+
+_STORE = None  # this process's store: set by main() when serial, by _init_worker() in a pool process
+
+
+def _init_worker(bucket, data_dir):
+    """Pool initializer: a store is not picklable, so each worker process builds its own."""
+    global _STORE
+    _STORE = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else handler.DirStore(data_dir)
+
+
+def _map(fn, items, workers, bucket, store):
+    """fn over items, in input order. One worker runs here with `store`; more run in a process pool
+    whose processes each build their own store. A pool process that dies is a loud failure."""
+    global _STORE
+    items = list(items)
+    if workers <= 1 or len(items) <= 1:
+        _STORE = store
+        yield from map(fn, items)
+        return
+    try:
+        with ProcessPoolExecutor(max_workers=min(workers, len(items)), initializer=_init_worker,
+                                 initargs=(bucket, str(_DATA_DIR))) as pool:
+            yield from pool.map(fn, items)
+    except BrokenProcessPool:
+        sys.exit("A rebuild worker process died (BrokenProcessPool); the rebuild is incomplete. "
+                 "Run it again, with --workers 1 to find the profile.")
+
+
+def _rebuild_one(opts, item):
+    """(steam_id, summary | None, error | None); never raises: one profile's failure (an IngestError,
+    or an S3 error that outlived its retries) must not stop the pool."""
+    steam_id, slug = item
+    try:
+        if opts["stale"]:
+            got = _STORE.get(handler.blob_key(slug)) if slug else None
+            version = handler._unpack(got[0]).get("parser", 0) if got else None
+            if version is None or version >= run.PARSER_VERSION:
+                return steam_id, None, None
+        return steam_id, handler.rebuild_profile(_STORE, steam_id, dry_run=opts["dry_run"], strict=opts["strict"],
+                                                 allow_drop=set(opts["allow_drop"])), None
+    except handler.IngestError as e:
+        return steam_id, None, (e.code, failure_text(e, steam_id))
+    except Exception as e:  # noqa: BLE001 -- see above
+        return steam_id, None, ("error", failure_text(e, steam_id))
+
+
+def _measured_one(dry_run, item):
+    """(slug, summary | None, error text | None); never raises."""
+    steam_id, slug = item
+    try:
+        return slug, rederive_measured(_STORE, steam_id, slug, dry_run, redo=True), None
+    except Exception as e:  # noqa: BLE001 -- the pool finishes; the failure is counted
+        return slug, None, failure_text(e, steam_id)
+
+
+def _relink_one(steam_id):
+    try:
+        return steam_id, handler.refresh_profile_links(_STORE, steam_id), None
+    except Exception as e:  # noqa: BLE001 -- the pool finishes; failures are listed by the caller
+        return steam_id, None, failure_text(e, steam_id)
 
 
 def _players(store) -> dict[str, str]:
@@ -273,27 +338,26 @@ def main():
         # copy still has its log.
         plan = [(sid, players[sid]) for sid in targets if sid in players]
 
-        def one(item):
-            steam_id, slug = item
-            return slug, rederive_measured(store, steam_id, slug, dry_run, redo=True)
-
         total = problems = 0
         print(f"{len(plan)} profile(s) with a log, {workers} at a time.", flush=True)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for slug, s in pool.map(one, plan):
-                if s["runs"]:
-                    line = (f"  {slug}: {s['runs']} run(s) with a log, "
-                            f"{s['added']} {'would get' if dry_run else 'given'} numbers")
-                    if s["unreadable"]:
-                        line += f", {s['unreadable']} with nothing to read"
-                    if s["cleared"]:
-                        line += f", {s['cleared']} {'would be ' if dry_run else ''}left with none"
-                    print(line, flush=True)
-                total += s["added"]
-                if s["errors"] or s["exhausted"]:
-                    problems += s["errors"] + s["exhausted"]
-                    print(f"  {slug}: {s['errors']} run(s) could not be read and {s['exhausted']} month(s) "
-                          f"lost every write to an upload; left as they were", flush=True)
+        for slug, s, err in _map(functools.partial(_measured_one, dry_run), plan, workers, bucket, store):
+            if err:
+                problems += 1
+                print(f"  {slug}: could not be re-read ({err}); left as it was", flush=True)
+                continue
+            if s["runs"]:
+                line = (f"  {slug}: {s['runs']} run(s) with a log, "
+                        f"{s['added']} {'would get' if dry_run else 'given'} numbers")
+                if s["unreadable"]:
+                    line += f", {s['unreadable']} with nothing to read"
+                if s["cleared"]:
+                    line += f", {s['cleared']} {'would be ' if dry_run else ''}left with none"
+                print(line, flush=True)
+            total += s["added"]
+            if s["errors"] or s["exhausted"]:
+                problems += s["errors"] + s["exhausted"]
+                print(f"  {slug}: {s['errors']} run(s) could not be read and {s['exhausted']} month(s) "
+                      f"lost every write to an upload; left as they were", flush=True)
         print(f"{total} run(s) {'would be ' if dry_run else ''}updated.")
         if problems:
             sys.exit(f"{problems} run(s) or month(s) were not re-read; run this again.")
@@ -303,77 +367,56 @@ def main():
     if scoped:
         targets = plan_scoped(store, players, targets, workers, dry_run, "--verbose" in args)
 
-    def rebuild(steam_id):
-        """(steam_id, summary | None, error text | None); a worker never raises: one profile's
-        failure (an IngestError, or an S3 error that outlived its retries) must not stop the pool."""
-        slug = players.get(steam_id)
-        try:
-            if "--stale" in args:
-                got = store.get(handler.blob_key(slug)) if slug else None
-                version = handler._unpack(got[0]).get("parser", 0) if got else None
-                if version is None or version >= run.PARSER_VERSION:
-                    return steam_id, None, None
-            return steam_id, handler.rebuild_profile(store, steam_id, dry_run=dry_run, strict=strict,
-                                                         allow_drop=allow_drop), None
-        except handler.IngestError as e:
-            return steam_id, None, (e.code, failure_text(e, steam_id))
-        except Exception as e:  # noqa: BLE001 -- see above
-            return steam_id, None, ("error", failure_text(e, steam_id))
+    opts = {"stale": "--stale" in args, "dry_run": dry_run, "strict": strict, "allow_drop": sorted(allow_drop)}
 
     rebuilt = failed = 0
     failed_slugs = []
     rebuilt_ids = []
     print(f"{len(targets)} candidate(s), {workers} at a time.", flush=True)
-    # Players are independent and the work is mostly waiting on S3, so a few at once;
-    # map keeps the report in order.
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        for done, (steam_id, s, err) in enumerate(pool.map(rebuild, targets), 1):
-            slug = players.get(steam_id)
-            if err:
-                print(f"  [{done}/{len(targets)}] {slug or '(no slug)'}: {err[1]}", flush=True)
-                if err[0] != "no_profile":
-                    failed += 1
-                    failed_slugs.append(slug or "(no slug)")
-                continue
-            if s is None:
-                continue
-            rebuilt += 1
-            rebuilt_ids.append(steam_id)
-            line = f"  [{done}/{len(targets)}] {s['slug']}: {s['runs']} runs ({s['fromRaw']} re-parsed, {s['noRaw']} without a raw copy)"
-            if s["dropped"]:
-                line += f", {s['dropped']} dropped (no longer parse, or now held)"
-            if s.get("new"):
-                line += ", a new profile"
-            if s["held"]:
-                line += f", {s['held']} still held (content or build the game data doesn't have)"
-                if s.get("heldKept"):
-                    line += f", {s['heldKept']} of them already published and kept"
-            if s.get("proposedDrops"):
-                line += (f", {'would remove' if dry_run else 'removed'} published run(s) "
-                         + ", ".join(str(t) for t in s["proposedDrops"]))
-            if s["unreadableUploads"]:
-                line += f", {s['unreadableUploads']} unreadable uploads"
-            print(line, flush=True)
+    # Players are independent and the re-parse is CPU-bound Python, so one process each, a few at
+    # once (threads would not overlap it); map keeps the report in order.
+    for done, (steam_id, s, err) in enumerate(
+            _map(functools.partial(_rebuild_one, opts), [(t, players.get(t)) for t in targets],
+                 workers, bucket, store), 1):
+        slug = players.get(steam_id)
+        if err:
+            print(f"  [{done}/{len(targets)}] {slug or '(no slug)'}: {err[1]}", flush=True)
+            if err[0] != "no_profile":
+                failed += 1
+                failed_slugs.append(slug or "(no slug)")
+            continue
+        if s is None:
+            continue
+        rebuilt += 1
+        rebuilt_ids.append(steam_id)
+        line = f"  [{done}/{len(targets)}] {s['slug']}: {s['runs']} runs ({s['fromRaw']} re-parsed, {s['noRaw']} without a raw copy)"
+        if s["dropped"]:
+            line += f", {s['dropped']} dropped (no longer parse, or now held)"
+        if s.get("new"):
+            line += ", a new profile"
+        if s["held"]:
+            line += f", {s['held']} still held (content or build the game data doesn't have)"
+            if s.get("heldKept"):
+                line += f", {s['heldKept']} of them already published and kept"
+        if s.get("proposedDrops"):
+            line += (f", {'would remove' if dry_run else 'removed'} published run(s) "
+                     + ", ".join(str(t) for t in s["proposedDrops"]))
+        if s["unreadableUploads"]:
+            line += f", {s['unreadableUploads']} unreadable uploads"
+        print(line, flush=True)
 
     if rebuilt_ids and not dry_run:
         # Second pass, as in the rebuild Lambda: the months and summaries are final, but
         # multiplayer links of ambiguous games use the clock gaps the first pass linked,
         # so only each player's links are refreshed (nothing is re-parsed).
-        def relink(steam_id):
-            try:
-                return steam_id, handler.refresh_profile_links(store, steam_id), None
-            except Exception as e:  # noqa: BLE001 -- the pool finishes; failures are listed below
-                return steam_id, None, failure_text(e, steam_id)
-
         linked = 0
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for steam_id, s, err in pool.map(relink, rebuilt_ids):
-                if err:
-                    print(f"  links {players.get(steam_id) or '(no slug)'}: {err}", flush=True)
-                    failed += 1
-                    failed_slugs.append(players.get(steam_id) or "(no slug)")
-                else:
-                    linked += 1
+        for steam_id, s, err in _map(_relink_one, rebuilt_ids, workers, bucket, store):
+            if err:
+                print(f"  links {players.get(steam_id) or '(no slug)'}: {err}", flush=True)
+                failed += 1
+                failed_slugs.append(players.get(steam_id) or "(no slug)")
+            else:
+                linked += 1
         print(f"{linked} profile(s) had their multiplayer links refreshed.")
 
     if scoped and not dry_run and not failed:
