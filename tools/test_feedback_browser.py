@@ -260,6 +260,13 @@ def check_board(page, notes, about, replies, state, name):
     page.evaluate('sessionStorage.clear()')
     page.goto('https://gamma.slay-my-stats.com/feedback')
     board = page.locator('#feedback-board-host')
+    # With a note unread, the board opens on New for you: only that note, whatever its status, by id.
+    expect(board.get_by_label('Status')).to_have_value('new')
+    expect(board.get_by_label('Status').locator('option:checked')).to_have_text('New for you')
+    expect(board.locator('details.row')).to_have_count(1)
+    expect(board.locator(f'details.row[data-id="{first}"]')).to_have_count(1)
+    assert state.get('unread_notes_calls') == 1, state
+    board.get_by_label('Status').select_option('open')
     expect(board.locator('details.row')).to_have_count(2)
     expect(board.locator('details.bucket')).to_have_count(0)
     # One closed line per note: its article is not shown until the row is opened.
@@ -298,7 +305,7 @@ def check_board(page, notes, about, replies, state, name):
     expect(board.get_by_label('Sort by')).to_have_value('activity')
     assert board.locator('article').evaluate_all('(articles) => articles.map(a => a.dataset.id)') == [first, second]
     options = board.get_by_label('Status').locator('option').all_inner_texts()
-    assert options == ['Open', 'Needs info', 'Backlog', 'Resolved', 'All'], options
+    assert options == ['New for you', 'Open', 'Needs info', 'Backlog', 'Resolved', 'All'], options
     assert 'Recent activity' in board.get_by_label('Sort by').locator('option').all_inner_texts()
     # Needs info: a tag on the waiting note, and a filter that keeps only it. A Dev tag follows the owner's name.
     expect(board.locator('summary .pill.waiting')).to_have_text('Needs info')
@@ -314,6 +321,9 @@ def check_board(page, notes, about, replies, state, name):
     expect(bar).to_have_text('1')
     assert state['unread_calls'] == 1, state
     page.reload()
+    expect(board.get_by_label('Status')).to_have_value('new')  # still one unread: the board opens on it again
+    expect(board.locator('details.row')).to_have_count(1)
+    board.get_by_label('Status').select_option('all')
     expect(board.locator('article')).to_have_count(2)
     expect(bar).to_have_text('1')
     assert state['unread_calls'] == 1, state  # the count is asked for at most every five minutes
@@ -522,8 +532,14 @@ def main():
                     else:
                         params = dict(parse_qsl(url.query))
                         if 'unread' in params:
+                            unread_notes = [item for item in notes if item.get('unread')]
+                            ids = [item['id'] for item in unread_notes]
+                            if 'notes' in params:  # the notes themselves, any status, newest activity first
+                                state['unread_notes_calls'] = state.get('unread_notes_calls', 0) + 1
+                                unread_notes.sort(key=lambda item: item.get('activity', 0), reverse=True)
+                                request.fulfill(json={**about, 'notes': unread_notes, 'unread': len(ids), 'ids': ids, 'next': None})
+                                return
                             state['unread_calls'] += 1
-                            ids = [item['id'] for item in notes if item.get('unread')]
                             request.fulfill(json={**about, 'notes': [], 'unread': len(ids), 'ids': ids})
                             return
                         shown = [item for item in notes

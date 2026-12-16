@@ -832,6 +832,49 @@ class FeedbackTest(unittest.TestCase):
         self.call({'action': 'edit', 'id': mine, 'comment': 'changed'}, steam=OTHER)
         self.assertEqual(self.unread(OTHER), [])
 
+    def test_unread_notes_read_by_id_across_statuses_and_masked(self):
+        old = self.note({'comment': 'old', 'path': '/'}, steam=OTHER)['id']
+        back = self.note({'comment': 'back', 'path': '/'}, steam=OTHER)['id']
+        quiet = self.note({'comment': 'quiet', 'path': '/'}, steam=OTHER)['id']
+        theirs = self.note({'comment': 'theirs', 'path': '/'}, steam=ADMIN)['id']
+        for nid in (old, back, quiet):
+            self.aged(nid, OTHER)
+        self.call({'action': 'resolve', 'id': old, 'resolved': True, 'outcome': 'done', 'close_note': 'fixed'})
+        self.call({'action': 'backlog', 'id': back, 'on': True})
+        self.reply(theirs, 'hi', steam=OTHER)  # the caller's own activity on someone else's note
+        # a one-note page cannot hold them: the read goes by id, not by page
+        with patch.object(feedback, 'PAGE_SIZE', 1):
+            status, data = self.call(query='unread=1&notes=1', steam=OTHER)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(sorted(n['id'] for n in data['notes']), sorted([old, back]))
+        self.assertEqual(data['unread'], 2)
+        self.assertTrue(all(n['unread'] and n['following'] for n in data['notes']))
+        self.assertEqual({n['id']: n['resolved'] for n in data['notes']}, {old: True, back: False})
+        self.assertNotIn(ADMIN, json.dumps(data['notes']))
+        self.assertEqual(data['me'], OTHER)
+        self.assertNotIn(quiet, [n['id'] for n in data['notes']])
+        # the plain count read is unchanged
+        self.assertNotIn('notes', self.call(query='unread=1', steam=OTHER)[1])
+
+    def test_unread_notes_empty_when_none_and_other_players_notes_stay_out(self):
+        mine = self.note({'comment': 'mine', 'path': '/'}, steam=OTHER)['id']
+        self.aged(mine, OTHER)
+        self.reply(mine, 'x', steam=ADMIN)
+        status, data = self.call(query='unread=1&notes=1', steam=ADMIN)
+        self.assertEqual((status, data['unread'], data['notes']), (200, 0, []))
+        self.assertEqual(self.call(query='unread=1&notes=1', steam=OTHER)[1]['unread'], 1)
+
+    def test_unread_notes_for_an_admin_reader_keep_ids_and_a_player_sees_masked_authors(self):
+        mine = self.note({'comment': 'mine', 'path': '/'}, steam=ADMIN)['id']
+        self.aged(mine, ADMIN)
+        self.reply(mine, 'x', steam=OTHER)
+        note = self.call(query='unread=1&notes=1', steam=ADMIN)[1]['notes'][0]
+        self.assertEqual(note['author'], ADMIN)
+        self.aged(mine, OTHER)
+        self.reply(mine, 'y', steam=ADMIN)
+        note = self.call(query='unread=1&notes=1', steam=OTHER)[1]['notes'][0]
+        self.assertNotEqual(note['author'], ADMIN)
+
     def test_follow_on_create_and_plus(self):
         mine = self.note({'comment': 'mine', 'path': '/'}, steam=OTHER)['id']
         follow = self.db.get_item(TableName=TABLE_NAME, Key=feedback.follow_key('gamma', OTHER, mine))['Item']

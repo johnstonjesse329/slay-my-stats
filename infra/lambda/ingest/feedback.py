@@ -21,6 +21,11 @@ A note also carries plain attributes beside its body (so the body-conditioned ed
 touched): reply_count, activity (when it last got a reply, resolution or backlog change) and
 activity_by (who), and reports_pending (replies with an open report). A note is unread for a follower when activity is newer than their `seen`
 and somebody else caused it.
+
+Reads that are not a page of the inbox: GET ?unread=1 is the count and ids of this player's unread
+followed notes; with &notes=1 it also returns those notes themselves (every status, most recent
+activity first, read by id so their age or state never matters), for the "New for you" view.
+They go through the same masking as any other read.
 """
 import base64
 import hashlib
@@ -992,7 +997,12 @@ def _get_view(db, table, readable, env, steam, event):
     params = dict(urllib.parse.parse_qsl(event.get("rawQueryString", "")))
     if params.get("unread"):  # the new-activity count, for the badge
         ids = unread(db, table, env, steam)
-        return {"unread": len(ids), "ids": ids}
+        if not params.get("notes"):
+            return {"unread": len(ids), "ids": ids}
+        # The notes themselves, by id: an unread note can be old and resolved, so no page of a list holds it.
+        found = _with_votes(db, table, [{"env": env, "id": n} for n in ids], steam, refresh=True)
+        found.sort(key=lambda n: max(n.get("activity", 0), n.get("created", 0)), reverse=True)
+        return {"unread": len(ids), "ids": ids, "notes": found, "next": None}
     if "id" in params:  # one note, for a ?feedback= link
         if not NOTE_ID.fullmatch(params["id"]):
             raise Refused(400, "Invalid note id.")
