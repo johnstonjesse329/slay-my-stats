@@ -95,7 +95,7 @@
   },
   {
    "id": "HUZdTFIGiIA-1961-0",
-   "text": "Situational tools like multi-enemy attacks and enemy-strength reduction are excellent in small numbers, so take a couple, but ten of them add little.",
+   "text": "Situational tools like multi-enemy attacks and enemy-strength reduction are excellent in small numbers, so take two or three, but ten of them add little.",
    "topic": "deckbuilding",
    "character": "any",
    "act": "any",
@@ -125,7 +125,7 @@
   },
   {
    "id": "HUZdTFIGiIA-2415-0",
-   "text": "Plan for every possible boss rather than blaming a counter; against the Doormaker, which eats cards from your deck, bring a bigger deck, burst potions, or powers played before he acts.",
+   "text": "Plan for every possible boss rather than blaming a counter; against the Doormaker, which eats cards from your deck, bring a bigger deck, burst potions (such as a triple damage potion plus a duplicator), or powers played before he acts.",
    "topic": "deckbuilding",
    "character": "any",
    "act": "3",
@@ -345,7 +345,7 @@
   },
   {
    "id": "nSwdk0CVZUQ-917-0",
-   "text": "Track which fights are in the easy pool and which in the hard pool, and ask whether you can handle what each pool brings.",
+   "text": "Track which fights are in the easy pool (the first three fights of Act 1, the first two in Act 2) and which in the hard pool, and ask whether you can handle what each pool brings.",
    "topic": "pathing",
    "character": "any",
    "act": "any",
@@ -545,7 +545,7 @@
   },
   {
    "id": "zCh7P7O6NqM-1051-0",
-   "text": "Early on, take cards that raise average damage per card above the starter strike, targeting about 100 damage in three turns to beat Act 1 elites.",
+   "text": "Early on, take cards that raise average damage per card above the starter Strike's 6, to about 12, targeting about 100 damage in three turns to beat Act 1 elites.",
    "topic": "card-picks",
    "character": "any",
    "act": "1",
@@ -665,7 +665,7 @@
   },
   {
    "id": "RSAXZ2K75xo-687-0",
-   "text": "Prioritize early damage to kill elites fast, then add engine-support cards; in Act 1 focus on damage, block and max HP to survive until Act 2 scaling.",
+   "text": "Prioritize early damage (such as Begone, Guiding Star or Photon Cut) to kill elites fast, then add engine-support cards; in Act 1 focus on damage, block and max HP to survive until Act 2 scaling.",
    "topic": "deckbuilding",
    "character": "Regent",
    "act": "1",
@@ -675,7 +675,7 @@
   },
   {
    "id": "RSAXZ2K75xo-550-0",
-   "text": "Child of the Stars with reliable star generation can replace most block cards, so you can spend energy on attacks.",
+   "text": "Child of the Stars with reliable star generation (such as Genesis) can replace most block cards, so you can spend energy on attacks.",
    "topic": "deckbuilding",
    "character": "Regent",
    "act": "any",
@@ -824,18 +824,8 @@
    "t": 954
   },
   {
-   "id": "Y6a5zUvmZWI-1182-0",
-   "text": "Take events in Act 2 and 3 that offer enchantments for your multi-hit payoff; flat damage or doubling applies to every hit.",
-   "topic": "relics-potions",
-   "character": "Regent",
-   "act": "2",
-   "creator": "Caleb Gannon Gaming",
-   "video": "Y6a5zUvmZWI",
-   "t": 1182
-  },
-  {
    "id": "Y6a5zUvmZWI-1090-0",
-   "text": "Fight elites for relics: energy, vigor or strength relics make one-shot builds far easier to assemble.",
+   "text": "Fight elites for relics: energy, vigor or strength relics (such as Akabeko's 8 vigor) make one-shot builds far easier to assemble.",
    "topic": "elites",
    "character": "Regent",
    "act": "any",
@@ -875,7 +865,7 @@
   },
   {
    "id": "Y6a5zUvmZWI-2271-0",
-   "text": "Crush Under is strong in the first few floors against multi-enemy fights and some Act 1 bosses, though it fades in Act 2.",
+   "text": "Crush Under is strong in the first few floors against multi-enemy fights and some Act 1 bosses (such as the Kin), though it fades in Act 2.",
    "topic": "card-picks",
    "character": "Regent",
    "act": "1",
@@ -895,7 +885,7 @@
   },
   {
    "id": "Y6a5zUvmZWI-1591-0",
-   "text": "Heavenly Drill needs lots of energy; Convergence lets you hold it a turn, and non-turn-one energy relics make one-shotting bosses easy.",
+   "text": "Heavenly Drill needs lots of energy; Convergence lets you hold it a turn, and non-turn-one energy relics (such as Candelabra) make one-shotting bosses easy.",
    "topic": "deckbuilding",
    "character": "Regent",
    "act": "any",
@@ -1015,7 +1005,7 @@
   },
   {
    "id": "b_K0WRmNgwY-453-0",
-   "text": "Take early damage first to clear Act 1 and its elites quickly, then plan a scaling build for Act 2 and 3.",
+   "text": "Take early damage first (such as Pommel Strike, Headbutt or Molten Fist) to clear Act 1 and its elites quickly, then plan a scaling build for Act 2 and 3.",
    "topic": "card-picks",
    "character": "Ironclad",
    "act": "1",
@@ -1105,7 +1095,7 @@
   },
   {
    "id": "hyt7Dr5rn2Y-1462-0",
-   "text": "Take elites for relics: Ironclad uses relics well, and block relics or Crimson Mantle can replace block cards, freeing the deck for damage.",
+   "text": "Take elites for relics: Ironclad uses relics well, and block relics such as Anchor, Cloak Clasp or Ornamental Fan, or Crimson Mantle, can replace block cards, freeing the deck for damage.",
    "topic": "relics-potions",
    "character": "Ironclad",
    "act": "any",
@@ -1225,7 +1215,7 @@
   },
   {
    "id": "lfQ8T_HF-OM-822-0",
-   "text": "Flanking-style cards that boost damage for teammates are high value; a Silent supporting with debuffs and Flanking solves much of the run.",
+   "text": "Flanking-style cards (such as Flanking and Knockdown) that boost damage for teammates are high value; a Silent supporting with debuffs and Flanking solves much of the run.",
    "topic": "co-op",
    "character": "any",
    "act": "any",
@@ -1315,7 +1305,7 @@
   },
   {
    "id": "a7dGrKlfuTs-1602-0",
-   "text": "Secure one to three multi-enemy solutions by the start of Act 2, since early Act 2 multi-enemy fights are dangerous without them.",
+   "text": "Secure one to three multi-enemy solutions by the start of Act 2, since early Act 2 multi-enemy fights, especially the Decimillipede, are dangerous without them.",
    "topic": "deckbuilding",
    "character": "Necrobinder",
    "act": "2",
@@ -1465,7 +1455,7 @@
   },
   {
    "id": "jolAylOzgwo-1817-0",
-   "text": "Once you take Squeeze, pick up every Fetch, Rattle and cheap Osty attack you can; they combine well and are hard to overdo.",
+   "text": "Once you take Squeeze, pick up every Sic 'Em and Rattle you can; they combine well and are hard to overdo.",
    "topic": "card-picks",
    "character": "Necrobinder",
    "act": "any",
@@ -1835,7 +1825,7 @@
   },
   {
    "id": "P1SnsBCOMHo-927-0",
-   "text": "Attack commons are good in the overgrowth act, where elites reward damage, but a damage-per-turn cap or shield on elites in the underdocks can punish stuffing in extra attacks.",
+   "text": "Attack commons are good in the overgrowth act, where elites reward damage, but a damage-per-turn cap or shield on elites in the underdocks, such as Skulking Colony, can punish stuffing in extra attacks.",
    "topic": "card-picks",
    "character": "any",
    "act": "1",
@@ -2535,7 +2525,7 @@
   },
   {
    "id": "k77DO43iNk4-822-0",
-   "text": "Take area-damage cards early because they handle multi-enemy fights, including a multi-enemy Act 1 boss.",
+   "text": "Take area-damage cards early because they handle multi-enemy fights, including a multi-enemy Act 1 boss such as the Kin Priest.",
    "topic": "card-picks",
    "character": "any",
    "act": "1",
@@ -2725,7 +2715,7 @@
   },
   {
    "id": "-JcGOmjAdtY-146-0",
-   "text": "On Necrobinder in act one, get upgrades, potions and an early shop before the hard-pool fights, because a weaker deck takes huge damage there.",
+   "text": "On Necrobinder in act one, get upgrades, potions and an early shop before the hard-pool fights that start at the fourth hallway fight, because a weaker deck takes huge damage there.",
    "topic": "pathing",
    "character": "Necrobinder",
    "act": "1",
@@ -2795,7 +2785,7 @@
   },
   {
    "id": "-JcGOmjAdtY-1152-0",
-   "text": "Against an elite that adds a wave of status cards on a timer, kill it before the next wave arrives rather than spreading damage.",
+   "text": "Against Phrog Parasite, an elite that adds a wave of status cards on a timer, kill it before the next wave arrives rather than spreading damage.",
    "topic": "elites",
    "character": "any",
    "act": "1",
