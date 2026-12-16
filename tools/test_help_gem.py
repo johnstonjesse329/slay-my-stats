@@ -1,10 +1,10 @@
 """Check the Overview's "Wins and drafting help" plots (the Dread gem and the large view) and that a card
 holding two charts side by side (Time played, Cards & relics) has one expand button per chart.
 
-The highest-ascension plot has no gem on its axis (its labels are A0.. A10 only). A character with no Dread win
-tops out at A10 and draws no gem; one with a Dread win draws the gem once, centred on the upper corner of the
-step at its first Dread win (x of that run, y of the Dread level, labelled "Dread" on the axis) with room above it inside the canvas. Each
-character's cell has an expand button that opens its three plots large, and the same gem rule holds there.
+The highest-ascension plot's labels are A0 and A10; a character with no Dread win tops out at A10 and draws no
+gem. One with a Dread win has the scale 0..16 and the gem drawn once, as the label of the Dread level (at the axis
+tick, the tick's text empty, never on the line); its first Dread win is a plain point at that level. Each
+character's cell has an expand button that opens its three plots large, and the same rule holds there.
 
 Run with infra/.venv/Scripts/python tools/test_help_gem.py [--base URL] [--slugs a,b,...]
 Needs tools/preview.py's server (or SMS_SITE) and local profiles; passes only when at least one character with a
@@ -58,10 +58,8 @@ def judge(name, st, errors):
         errors.append(where + f"line is stepped {st['stepped']!r}: a rise would be drawn before the win's run")
     if st["riseWrong"]:
         errors.append(where + f"rise to {st['riseWrong']} is not at the run of its first win")
-    if any(g["cx"] < st["areaLeft"] for g in st["gems"]):
-        errors.append(where + "a gem is drawn on the y axis")
-    if st["ticks"] != (["A0", "A10", "Dread"] if st["dread"] else ["A0", "A10"]):
-        errors.append(where + f"y labels {st['ticks']}: Dread only for a character with a Dread win, else A0 and A10")
+    if st["ticks"] != (["A0", "A10", ""] if st["dread"] else ["A0", "A10"]):
+        errors.append(where + f"y labels {st['ticks']}: the Dread level's label is the gem (empty text), only for a Dread-win character")
     if not st["dread"]:
         if st["gems"]:
             errors.append(where + "gem drawn for a character with no Dread win")
@@ -70,21 +68,21 @@ def judge(name, st, errors):
         return "no-dread"
     if st["yMax"] != 16 or st["yMin"] != 0:
         errors.append(where + f"Dread scale {st['yMin']}..{st['yMax']}, not 0..16")
-    if not st["hasPoint"]:
-        if st["gems"]:
-            errors.append(where + "gem drawn though the first Dread win is before the plotted range")
-        return "dread-carried"
     if len(st["gems"]) != 1:
         errors.append(where + f"{len(st['gems'])} gems, not 1")
-        return "dread"
+        return "dread" if st["hasPoint"] else "dread-carried"
     g = st["gems"][0]
-    if abs(g["cx"] - st["ptX"]) > 0.5 or abs(g["y"] + g["h"] / 2 - st["ptY"]) > 0.5 or abs(st["ptY"] - st["dreadY"]) > 0.5:
-        errors.append(where + f"gem not centred on the step corner ({g['cx']:.1f},{g['y'] + g['h'] / 2:.1f}) vs ({st['ptX']:.1f},{st['ptY']:.1f})")
-    if g["h"] != 20:
-        errors.append(where + f"gem is {g['h']}px, not 20")
-    if st["ptY"] - 10 < 0:
+    if g["cx"] >= st["areaLeft"]:
+        errors.append(where + "the gem is drawn on the line, not at the axis tick")
+    if abs(g["y"] + g["h"] / 2 - st["dreadY"]) > 0.5:
+        errors.append(where + f"gem not centred on the Dread tick ({g['y'] + g['h'] / 2:.1f} vs {st['dreadY']:.1f})")
+    if g["h"] != 18:
+        errors.append(where + f"gem is {g['h']}px, not 18")
+    if g["y"] < 0:
         errors.append(where + "the gem's top is cut off by the canvas")
-    return "dread"
+    if st["hasPoint"] and st["ptY"] is not None and abs(st["ptY"] - st["dreadY"]) > 0.5:
+        errors.append(where + "the first Dread win is not at the Dread level")
+    return "dread" if st["hasPoint"] else "dread-carried"
 
 
 LANE_CARDS = {"time-lanes": ["Hours", "Median run length"], "run-end-lanes": ["Cards", "Relics"]}
@@ -152,8 +150,6 @@ def main():
                     errors.append(f"{name}: the large view does not hold the three plots")
                 else:
                     big = page.evaluate(STATE, first_id)
-                    if big["gems"] and any(g["cx"] < big["areaLeft"] for g in big["gems"]):
-                        errors.append(f"{name}: gem on the axis in the large view")
                     judge(name + " (large)", big, errors)
                     heights = page.evaluate("[...document.querySelectorAll('.chart-expand-body canvas')].filter(c => c.offsetParent).map(c => c.getBoundingClientRect().height)")
                     if heights and min(heights) < 80:

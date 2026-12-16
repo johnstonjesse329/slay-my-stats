@@ -880,7 +880,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .multiple-panel { position: relative; min-width: 0; }
 .panel-label { display: block; margin: 0.35rem 0 0.1rem; font-size: var(--fs-xs); color: var(--text-faint); }
 .multiple-panel .panel-canvas { position: relative; height: 110px; }
-.multiple-panel-first .panel-canvas { height: 120px; }
+.multiple-panel-first .panel-canvas { height: 150px; }   /* room for the Dread gem above the A10 label */
 .multiple-panel-asked .panel-canvas { height: 190px; }
 .multiple-panel .panel-canvas[hidden] { display: none; }
 .multiple-panel-win .panel-count { display: flex; align-items: center; height: 110px; margin: 0; padding-left: 52px; color: var(--text); font-size: var(--fs-lead); }

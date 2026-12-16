@@ -450,20 +450,22 @@ const helpWinsText = (wins, runs) => `${helpPlural(wins, "win", "wins")} in ${he
 
 // Highest ascension won: a step line on the same run-number scale as the plots above and below. A character with no
 // Dread win tops out at A10 (labels A0, A10). One with a Dread win has the line step up to HELP_DREAD_LEVEL, well
-// above A10 so it never reads as A10: the scale runs 0 to HELP_DREAD_TOP, a third label "Dread" (in the gem's teal)
-// sits on that level, and the game's gem (js: drawDreadGem) is drawn once, centred on the upper corner of the step at
-// the first Dread win (in place of the point marker); the plateau after it has no gem (helpFirstScale).
-const HELP_GEM_H = 20;
+// above A10 so it never reads as A10, on a scale of 0 to HELP_DREAD_TOP. That level's label is the game's gem
+// (js: drawDreadGem, as the ascension axes do, the tick's text left empty), lit as the summary lights a Dread win;
+// the first Dread win is a normal point marker like the other rises (helpGemTick).
+const HELP_GEM_H = 18;
 const HELP_DREAD_TOP = 16;
-const HELP_DREAD_TEAL = "#50e6dc";
-const helpGemPoints = {
-  id: "helpGemPoints",
-  afterDatasetsDraw(chart) {
-    if (!DREAD_GEM.naturalWidth) return;
-    chart.getDatasetMeta(0).data.forEach((pt, i) => {
-      const d = chart.data.datasets[0].data[i];
-      if (d.asc === DREAD_ASC && !d.end) drawDreadGem(chart.ctx, pt.x, pt.y - HELP_GEM_H / 2, HELP_GEM_H);
-    });
+const helpGemTick = {
+  id: "helpGemTick",
+  afterDraw(chart) {
+    const y = chart.scales.y;
+    if (!DREAD_GEM.naturalWidth || y.max < HELP_DREAD_LEVEL) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.shadowColor = "rgba(80, 230, 220, 0.7)";   // .asc-dread-won
+    ctx.shadowBlur = 6;
+    drawDreadGem(ctx, chart.chartArea.left - 8 - HELP_GEM_H / 2, y.getPixelForValue(HELP_DREAD_LEVEL) - HELP_GEM_H / 2, HELP_GEM_H);
+    ctx.restore();
   },
 };
 // The highest-ascension plot's scale: A10 at the top (with a little room so its line isn't clipped), or 0 to
@@ -529,11 +531,11 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
   cell.querySelector(".multiple-panel-win").appendChild(count);
   const first = new Chart(canvases.first, {
     type: "line",
-    plugins: [helpGemPoints],
+    plugins: [helpGemTick],
     data: { datasets: [{
       data: [], borderColor: color, backgroundColor: color, borderWidth: 2, stepped: "before", fill: false, spanGaps: false,
-      pointRadius: ctx => ctx.raw && !ctx.raw.end && ctx.raw.asc !== DREAD_ASC ? 3 : 0,
-      pointHoverRadius: ctx => ctx.raw && !ctx.raw.end && ctx.raw.asc !== DREAD_ASC ? 5 : 0,
+      pointRadius: ctx => ctx.raw && !ctx.raw.end ? 3 : 0,
+      pointHoverRadius: ctx => ctx.raw && !ctx.raw.end ? 5 : 0,
       pointHitRadius: 10, clip: false,
     }] },
     options: {
@@ -553,9 +555,7 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
           type: "linear", min: -0.5, max: 10.7, grid: { color: CHART_UI.grid },
           afterBuildTicks: helpFirstTicks,
           ticks: {
-            callback: v => v === HELP_DREAD_LEVEL ? "Dread" : `A${v}`,
-            color: ctx => ctx.tick?.value === HELP_DREAD_LEVEL ? HELP_DREAD_TEAL : CHART_UI.text,
-            font: ctx => ({ size: ctx.tick?.value === HELP_DREAD_LEVEL ? 12 : 14 }),
+            callback: v => v === HELP_DREAD_LEVEL ? "" : `A${v}`,
           },
           afterFit: axis => { axis.width = HELP_AXIS_W; },
         },
