@@ -1,5 +1,5 @@
 {
- "_": "Every field name SlayMyStatsCode/HelpLog.cs (the mod repo) writes into a help entry, its call, values, options and askedDiffers. A snapshot so the guard checks something where the mod repo is absent; infra/tests/test_ingest.py compares it with run.HELP_LOG_FIELDS always and with HelpLog.cs when that is next to this repo. Change it only after HelpLog.cs changed.",
+ "_": "Every field name SlayMyStatsCode/HelpLog.cs (the mod repo) writes into a help entry, its call, values, options and askedDiffers. A snapshot so the guard checks something where the mod repo is absent; infra/tests/test_ingest.py compares it with run.HELP_LOG_FIELDS always and with HelpLog.cs on the mod repo's GitHub main when that repo is next to this one. Change it only after HelpLog.cs changed.",
  "fields": [
   "act",
   "asked",
