@@ -175,6 +175,7 @@ function syncOverviewFilters(page) {
 }
 
 function showPage(page) {
+  closeChartExpand();
   if (!PAGES.includes(page)) page = "overview";
   currentPage = page;
   if (page === "detail") reapplyRunGameData(); else useDefaultGameData();   // js/game-builds.js

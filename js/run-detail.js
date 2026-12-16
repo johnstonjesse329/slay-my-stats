@@ -1454,7 +1454,14 @@ function renderPartyCharts(players) {
   if (hp || keep.some(Boolean) || playVisible) document.getElementById("detail-keep-box").style.display = "";
 }
 
+// One player's chart in the party breakdown: a button in the player's heading opens it large.
+function addPartyChartExpand(panel, section, player) {
+  addChartExpand(panel.querySelector("h4"), `${section} · ${player}`,
+    () => [panel.querySelector(".floor-legend"), panel.querySelector(".chart-wrap")]);
+}
+
 function renderPartyPlayCharts(roster, nodes, sources) {
+  closeChartExpand();
   const metrics = [
     ["draw", KEEP_LINES.drawn], ["played", KEEP_LINES.played],
     ["listPrice", { label: "Printed energy cost", color: KEEP_LINES.energy.color }],
@@ -1496,6 +1503,7 @@ function renderPartyPlayCharts(roster, nodes, sources) {
       : '<p class="chart-caption">No per-turn log for this player.</p>');
     charts.append(panel);
     if (!recorded) return;
+    addPartyChartExpand(panel, "Energy and cards per turn", player.label);
     const tip = context => showFloorTip(context, floor => {
       const values = datasets.map(line => {
         const value = line.data[floor];
@@ -1517,6 +1525,7 @@ function renderPartyPlayCharts(roster, nodes, sources) {
 let partyBreakdownRun = null, partyBreakdownIndex = 0, partyFloorPanels = [];
 
 function clearPartyFloorPanels() {
+  closeChartExpand();
   partyFloorPanels.forEach(({ chart }) => chart.destroy());
   partyFloorPanels = [];
   document.querySelectorAll(".party-floor-grid, .party-floor-focus").forEach(el => el.remove());
@@ -1661,6 +1670,7 @@ function renderPartyFloorPanels(players) {
       grid.append(panel);
       const chart = render(player.run, panel);
       if (chart) {
+        addPartyChartExpand(panel, chartExpandTitle(box.querySelector("h2, h3")), player.label);
         charts.push(chart);
         partyFloorPanels.push({ chart, nodes: player.run.timeline });
       } else {
@@ -2527,15 +2537,9 @@ function actName(act, nodes) {
 // Each act's name centred above its floors, plus a faint dotted line up
 // through the plot where one act ends -- mirrors the act grouping of the
 // timeline rows.
-// A full run's floors in each act, as most runs play it (17, 16 and 15). Every floor chart is
-// as wide as one, so an act is the same width on a run that ended in Act 2 as on one that went
-// the distance, and the charts on the page line up floor for floor.
-const ACT_FLOORS = { 1: 17, 2: 16, 3: 15 };
-const FRAME_FLOORS = Object.values(ACT_FLOORS).reduce((a, b) => a + b, 0);
-// The x axis labels: one per floor played, then the floors the run never reached, so the axis
-// runs on empty where the run stopped. (No gaps in a timeline: node i is floor i + 1.)
-const floorLabels = nodes => Array.from({ length: Math.max(FRAME_FLOORS, nodes.length) },
-  (_, i) => nodes[i] ? nodes[i].floor + 1 : i + 1);
+// The x axis labels: one per floor played, so every floor chart ends at the run's last floor.
+// (No gaps in a timeline: node i is floor i + 1.)
+const floorLabels = nodes => nodes.map((n, i) => n ? n.floor + 1 : i + 1);
 
 function actSpans(nodes) {
   const spans = [];
@@ -2544,13 +2548,10 @@ function actSpans(nodes) {
     else spans[spans.length - 1].to = i;
   });
   spans.forEach(s => { s.name = actName(s.act, nodes); });
-  // The act the run ended in is named over where all of it would sit, not just what was played.
-  const last = spans[spans.length - 1];
-  if (last) last.reach = Math.min(floorLabels(nodes).length - 1, last.from + (ACT_FLOORS[last.act] || 1) - 1);
   return spans;
 }
 
-// On a phone the Keeping Up charts show one act at a time, picked above them: all 48 floors in a
+// On a phone the Keeping Up charts show one act at a time, picked above them: a whole run's floors in a
 // phone's width are too cramped to read. `keepAct` is the act on show; a run without it shows its
 // first. Returns the x axis's window, or nothing where the whole run fits.
 let keepAct = 1, keepActNodes = [];
@@ -2562,7 +2563,7 @@ function keepActSpan(nodes) {
 // The floors on show, as indexes into the nodes: {from, to}, or null for the whole run.
 function actView(nodes) {
   const s = keepActSpan(nodes);
-  return s ? { from: s.from, to: Math.max(s.to, s.reach ?? s.to) } : null;
+  return s ? { from: s.from, to: s.to } : null;
 }
 // The same as the x axis's options. A category axis reads a number as a label, not an index, and
 // these labels are floor numbers, so the bounds are labels.
@@ -2581,7 +2582,7 @@ function makeActBoundaryPlugin(nodes) {
     beforeDatasetsDraw(chart) {
       const { ctx, chartArea: { top, bottom }, scales: { x } } = chart;
       // A chart showing one act has no other acts to mark or name.
-      const shown = spans.filter(s => !(x.max < s.from || x.min > Math.max(s.to, s.reach ?? s.to)));
+      const shown = spans.filter(s => !(x.max < s.from || x.min > s.to));
       ctx.save();
       ctx.lineWidth = 1;
       ctx.setLineDash([2, 4]);
@@ -2597,8 +2598,8 @@ function makeActBoundaryPlugin(nodes) {
       ctx.font = "600 15px 'Segoe UI', system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
-      shown.forEach(({ act, name, from, to, reach }) => {
-        const left = x.getPixelForValue(Math.max(from, x.min)), right = x.getPixelForValue(Math.min(Math.max(to, reach ?? to), x.max));
+      shown.forEach(({ act, name, from, to }) => {
+        const left = x.getPixelForValue(Math.max(from, x.min)), right = x.getPixelForValue(Math.min(to, x.max));
         // Just "Act N" when the name won't fit over the act's floors (a short
         // last act, or a narrow screen).
         const full = name ? `Act ${act} · ${name}` : `Act ${act}`;
@@ -2770,6 +2771,7 @@ function hpTip(run, n, s, heading = true, color = "var(--gold)") {
 }
 
 function renderDetailHpChart(run) {
+  closeChartExpand();
   const nodes = run.timeline || [];
   if (nodes.length === 0) {
     document.getElementById("detail-hp-box").style.display = "none";
@@ -2848,6 +2850,7 @@ function renderDetailHpChart(run) {
 let detailGoldChart = null;
 
 function renderDetailGoldChart(run) {
+  closeChartExpand();
   const nodes = (run.timeline || []).filter(n => n.gold != null);
   if (nodes.length === 0) {
     document.getElementById("detail-gold-box").style.display = "none";
@@ -3305,9 +3308,13 @@ function showFloorTip(context, html) {
   // scrubbing doesn't hop it between places; another side only when this one would clip.
   const sides = keepSide ? [keepSide, ...defaultSides.filter(s => s !== keepSide)] : defaultSides;
   // clear-* stays inside the chart's own panel, never over the run list beside it.
-  const panel = context.chart.canvas.closest(".chart-box")?.getBoundingClientRect() || r;
+  const panel = context.chart.canvas.closest(".chart-expand-panel, .chart-box")?.getBoundingClientRect() || r;
+  // Large, the floors are far apart: the box clears the whole floor, not a hair of its column, so the
+  // pointer between two columns is never under it.
+  const keepOff = context.chart.canvas.closest(".chart-expand-panel")
+    ? Math.max(3, Math.abs(context.chart.scales.x.getPixelForValue(1) - context.chart.scales.x.getPixelForValue(0)) / 2 + 2) : 3;
   const placeBox = first => {
-    const res = placePopup(floorTip, { left: px - 3, right: px + 3, top: plot.top, bottom: plot.bottom }, {
+    const res = placePopup(floorTip, { left: px - keepOff, right: px + keepOff, top: plot.top, bottom: plot.bottom }, {
       center: { y: py },
       sides, gap: { x: 13, y: 12 }, avoid, keepOut: floatingWidgetRects(), clearFrom: panel, within: panel, scrollable: true });
     // The hover's first side is what stays kept: a floor whose box does not fit there takes another side
@@ -3790,6 +3797,7 @@ function floorMarkerRow(keys, colors) {
 }
 
 function renderDetailDeckChart(run, panel = null) {
+  closeChartExpand();
   const get = part => panel ? panel.querySelector(`[data-chart-part="${part}"]`) : document.getElementById(`detail-deck-${part}`);
   const nodes = run.timeline || [];
   const box = get("box");
@@ -3920,6 +3928,7 @@ function renderRelicActCounts(run, players) {
 }
 
 function renderDetailRelicChart(run, panel = null) {
+  closeChartExpand();
   const get = part => panel ? panel.querySelector(`[data-chart-part="${part}"]`) : document.getElementById(`detail-relic-${part}`);
   const nodes = run.timeline || [];
   const box = get("box");
@@ -4973,6 +4982,7 @@ function keepShareTip(r, color = KEEP_LINES.taken.color) {
 }
 
 function renderDetailKeepCharts(run, party = false) {
+  closeChartExpand();
   const nodes = run.timeline || [];
   keepActNodes = nodes;
   renderKeepActPicker();

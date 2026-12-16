@@ -448,7 +448,10 @@ function renderAscTracker() {
   }
   chart.className = "chart-box";
   chart.hidden = !sharedActiveModes.has("standard") && !sharedActiveModes.has("dread");
+  closeChartExpand();   // the box is rebuilt below
   chart.innerHTML = `<h2>Run readings by character</h2><p class="chart-caption">Selected runs compared with the shared winning-run baseline. Dread and runs without enough data are unrated.</p><div class="asc-readings-legend"><div class="asc-readings-legend-items"></div></div><div class="asc-readings-chart-rows"></div>`;
+  addChartExpand(chart.querySelector("h2"), "Run readings by character",
+    () => [chart.querySelector(".asc-readings-legend"), chart.querySelector(".asc-readings-chart-rows")], chart.querySelector(".chart-caption"));
   // Run reading constants and keepBarsHtml are initialized later in the bundle on first load.
   const readingTones = { Rough: "behind", Mid: "meeting", Hype: "ahead", OP: "op", Unrated: undefined };
   setTimeout(() => {
