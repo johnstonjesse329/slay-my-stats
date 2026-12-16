@@ -499,7 +499,7 @@ function makeAskedChart(canvas, color) {
     type: "line",
     data: { datasets: [
       { data: [], showLine: false, borderColor: color, backgroundColor: color, pointRadius: 3.5, pointHoverRadius: 5, pointHitRadius: 8, clip: false },
-      { data: [], borderColor: color, backgroundColor: color, borderWidth: 3.5, pointRadius: 0, pointHoverRadius: 4, pointHitRadius: 8, clip: false },
+      { data: [], borderColor: color, backgroundColor: color, borderWidth: 3.5, pointStyle: "line", pointRadius: ctx => ctx.dataset.data.length === 1 ? 7 : 0, pointHoverRadius: 7, pointHitRadius: 8, clip: false },
     ] },
     options: {
       responsive: true, maintainAspectRatio: false,
