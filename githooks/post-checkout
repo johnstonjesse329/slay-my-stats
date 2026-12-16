@@ -1,0 +1,34 @@
+#!/bin/sh
+# Switching to main brings down the latest main from origin, because nothing else updates local main.
+# Runs only on a branch checkout ($3 == 1) that lands on main; file checkouts and other branches are
+# left alone, as are rebase and bisect. It also fires on `git worktree add`.
+# Failure (offline, diverged, a dirty tree in the way) is printed loudly and exits 1; the checkout itself
+# has already happened and stays.
+# Enable once per clone:  git config core.hooksPath githooks
+[ "$3" = "1" ] || exit 0
+[ -n "$SMST_POST_CHECKOUT_PULL" ] && exit 0
+[ "$(git symbolic-ref --short -q HEAD)" = "main" ] || exit 0
+for marker in rebase-merge rebase-apply BISECT_LOG; do
+    [ -e "$(git rev-parse --git-path "$marker")" ] && exit 0
+done
+export SMST_POST_CHECKOUT_PULL=1
+old=$(git rev-parse HEAD)
+if ! out=$(git pull --ff-only -q origin main 2>&1); then
+    {
+        echo "MAIN NOT UPDATED: git pull --ff-only origin main failed. Local main may be behind origin."
+        printf '%s\n' "$out" | grep -iE '^(fatal|error):' | head -n 3 | sed 's/^/  git: /'
+        [ -n "$out" ] && ! printf '%s\n' "$out" | grep -qiE '^(fatal|error):' && printf '%s\n' "$out" | head -n 3 | sed 's/^/  git: /'
+        echo "  What to do:"
+        echo "  - offline or unreachable: reconnect, then run: git pull --ff-only origin main"
+        echo "  - dirty tree in the way: commit or stash the listed files, then run the same pull"
+        echo "  - diverged (local main has commits origin lacks): do NOT reset or force; ask before touching main"
+    } >&2
+    exit 1
+fi
+new=$(git rev-parse HEAD)
+if [ "$old" = "$new" ]; then
+    echo "main: up to date with origin at $(git rev-parse --short=7 HEAD)"
+else
+    n=$(git rev-list --count "$old..$new")
+    echo "main: fast-forwarded $(git rev-parse --short=7 "$old")..$(git rev-parse --short=7 "$new") ($n commits)"
+fi
