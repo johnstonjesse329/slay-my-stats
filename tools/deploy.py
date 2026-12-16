@@ -32,8 +32,8 @@ Steps:
      caches nothing, so it never invalidates. The first 1,000 paths a month are
      free, across both stages.
   2b. Before the upload, `build.json` is written into dist/: `{"commit", "deployed", "stage", "dirty"}`, the
-     commit the site was built from (HEAD, with dirty true, when the working tree is deployed with uncommitted
-     changes). It is the only record on the served site of which commit it is, and tools/whats_at.py live reads it.
+     commit the site was built from (HEAD when the working tree is deployed; dirty is true only if tracked
+     files there have uncommitted changes, false for an exported commit). It is the only record on the served site of which commit it is, and tools/whats_at.py live reads it.
      It is sent `no-cache` and, being a fixed name that changes every deploy, goes into the prod invalidation.
 
 Neither upload re-sends a file whose bytes didn't change, so a new
@@ -1174,11 +1174,12 @@ def rebuild_held_runs(stage: str) -> None:
 
 
 def build_stamp(stage: str, commit: str | None, now: datetime.datetime | None = None) -> dict:
-    """What build.json records. `commit` is the exported commit; None means the working tree is deployed as
-    it is, so the stamp names HEAD and is marked dirty (the files may differ from that commit)."""
+    """What build.json records. `commit` is the exported commit (dirty false). None means the working tree is
+    deployed as it is: the stamp names HEAD, and dirty is true only if tracked files have uncommitted changes."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
+    dirty = commit is None and bool(git("status", "--porcelain", "--untracked-files=no"))
     return {"commit": commit or git("rev-parse", "HEAD"),
-            "deployed": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "stage": stage, "dirty": commit is None}
+            "deployed": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "stage": stage, "dirty": dirty}
 
 
 def write_build_stamp(dist: Path, stage: str, commit: str | None) -> dict:

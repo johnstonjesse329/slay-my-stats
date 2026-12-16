@@ -77,6 +77,15 @@ class WhatsAtTest(unittest.TestCase):
         self.assertTrue(out.startswith("UNVERIFIED"), out)
         self.assertNotIn("present", out)
 
+    def test_fetch_failure_reason_is_the_fatal_line(self):
+        env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.E:/nonexistent-host/.insteadOf",
+               "GIT_CONFIG_VALUE_0": "https://github.com/"}
+        sh(self.clone, "git", "remote", "set-url", "origin", "https://github.com/x/y.git")
+        code, out = run_tool(self.clone, "main", env=env)
+        self.assertEqual(code, 3)
+        self.assertTrue(out.startswith("UNVERIFIED: git fetch failed: fatal:"), out)
+        self.assertLessEqual(len(out.strip()), 260)
+
     def test_unknown_branch(self):
         code, out = run_tool(self.clone, "no-such-branch")
         self.assertEqual(code, 3)
@@ -135,10 +144,15 @@ class BuildStampTest(unittest.TestCase):
         self.assertEqual(deploy.build_stamp("gamma", sha, now),
                          {"commit": sha, "deployed": "2026-03-04T05:06:07Z", "stage": "gamma", "dirty": False})
 
-    def test_working_tree_names_head_and_is_dirty(self):
-        s = deploy.build_stamp("prod", None)
-        self.assertEqual(len(s["commit"]), 40)
-        self.assertIs(s["dirty"], True)
+    def test_working_tree_dirty_only_with_changes(self):
+        real = deploy.git
+        try:
+            for status, expected in (("", False), (" M build_site.py", True)):
+                deploy.git = lambda *a, status=status, **k: status if a[0] == "status" else "c" * 40
+                s = deploy.build_stamp("prod", None)
+                self.assertEqual((s["commit"], s["dirty"]), ("c" * 40, expected))
+        finally:
+            deploy.git = real
 
     def test_written_and_never_cached(self):
         with tempfile.TemporaryDirectory() as d:

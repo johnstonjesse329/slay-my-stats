@@ -58,6 +58,13 @@ def utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def failure_reason(r: subprocess.CompletedProcess, limit: int = 200) -> str:
+    """The first `fatal:` line of git's output, else its first non-empty line, cut to `limit` characters."""
+    lines = [ln.strip() for ln in (r.stderr or r.stdout or "").splitlines() if ln.strip()]
+    line = next((ln for ln in lines if ln.startswith("fatal:")), lines[0] if lines else f"exit {r.returncode}")
+    return line if len(line) <= limit else line[:limit - 3] + "..."
+
+
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     try:
@@ -66,8 +73,7 @@ def git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Unverified(f"git {args[0]} did not run ({e})")
     if check and r.returncode:
-        detail = (r.stderr or r.stdout).strip().splitlines()
-        raise Unverified(f"git {args[0]} failed: {detail[-1] if detail else 'exit ' + str(r.returncode)}")
+        raise Unverified(f"git {args[0]} failed: {failure_reason(r)}")
     return r
 
 
