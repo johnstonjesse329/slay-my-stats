@@ -101,3 +101,4 @@ docs/review/
 
 # Local preview state (tools/preview.py): lock, server record and log, borrowed-file hashes.
 .preview/
+output/

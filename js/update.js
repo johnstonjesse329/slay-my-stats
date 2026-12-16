@@ -27,6 +27,7 @@ function updateAllSections() {
   updateEliteActCharts(filteredRuns);
   updateMonthlyWinChart(filteredRuns);
   updateAscWinChart(filteredRuns);
+  updateHelpWinCharts(filteredRuns);
   renderPersonalBests();
   renderAscTracker();
   renderOverviewSynergies(filteredRuns);

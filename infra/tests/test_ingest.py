@@ -1079,6 +1079,20 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertNotIn("askedDiffers", plain)
         self.assertNotIn("error", plain)
 
+    def test_help_every_marks_runs_whose_mod_logged_every_draft_screen(self):
+        opts = ["CARD.A", "CARD.B"]
+        def parsed(entries):
+            return run.parse_run_data(minimal_run(1700000001, slay_my_stats_mod={"help": entries}), steam_id=STEAM_ID)
+        self.assertIs(parsed([{"kind": "card", "floor": 1, "asked": False, "options": opts}])["helpEvery"], True)
+        self.assertIs(parsed([{"kind": "shop", "floor": 1, "asked": True, "options": opts}])["helpEvery"], True)
+        # an older mod: no asked key, so the stored asked: true is a default
+        old = parsed([{"kind": "card", "floor": 1, "options": opts}])
+        self.assertNotIn("helpEvery", old)
+        self.assertIs(old["help"][0]["asked"], True)
+        self.assertNotIn("helpEvery", parsed([{"kind": "card", "floor": 1, "asked": "no", "options": opts}]))
+        self.assertNotIn("helpEvery", parsed([{"kind": "map", "floor": 1, "act": 0, "options": [[5, 2]], "asked": False}]))
+        self.assertNotIn("helpEvery", run.parse_run_data(minimal_run(1700000001), steam_id=STEAM_ID))
+
     def test_help_counts_asked_only(self):
         opts = ["CARD.A", "CARD.B"]
         got = self.helped([{"kind": "card", "floor": 1, "options": opts},

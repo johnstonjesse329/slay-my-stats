@@ -796,7 +796,11 @@ def parse_run(path: Path) -> dict:
 # v25: a merged shop visit's "taken" is the mod's own lists when the run file lists that shop's cards (no guess from the stock
 # shrinking), and a card or grid screen whose "taken" is empty has no "followed" / "followedCall"; the invariant log line names the run.
 # v25 affects only: mod uploads with a help log; every other run parses the same.
-PARSER_VERSION = 25
+# v26: a run whose mod logged every draft screen when it opened (an explicit "asked" true/false on its card / shop / grid entries)
+# carries "helpEvery": true; an older mod's run, which logged only the screens the player clicked and sent no "asked", does not,
+# since there the stored asked: true is a default, not a click. The Overview's drafting-help chart counts flagged runs only.
+# v26 affects only: mod uploads with a help log; every other run parses the same.
+PARSER_VERSION = 26
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1453,6 +1457,16 @@ def help_violations(help_used):
     return bad
 
 
+def _help_every(data: dict) -> bool:
+    """True when the mod logged every draft screen when it opened: a card, shop or grid entry of the raw help log has an
+    explicit asked true/false. An older mod logged only clicked screens and sent no "asked", so those runs read as all asked."""
+    reported = data.get("slay_my_stats_mod")
+    entries = reported.get("help") if isinstance(reported, dict) else None
+    return isinstance(entries, list) and any(
+        isinstance(e, dict) and e.get("kind") in ("card", "shop", "grid") and isinstance(e.get("asked"), bool)
+        for e in entries[:MAX_HELP])
+
+
 def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None) -> list[dict]:
     """
     Each card, shop, grid and map screen the mod logged a suggestion call for,
@@ -1462,7 +1476,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     A card, shop or grid entry has "asked": true when the player clicked the
     yellow question-mark button on that screen, false when the mod only logged
     what it would have said; a missing "asked" (older mods) means true and comes
-    back as true. Only asked entries count as help asked for. Entries may also
+    back as true (the run then lacks "helpEvery", see _help_every). Only asked entries count as help asked for. Entries may also
     carry "askedDiffers" (object) and "error" (string), kept (trimmed) and not
     shown. Map entries have no "asked".
 
@@ -1986,6 +2000,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **({"modifiers": modifiers} if modifiers else {}),
         **({"maps": maps} if maps else {}),
         **({"help": help_used} if help_used else {}),
+        **({"helpEvery": True} if help_used and _help_every(data) else {}),
         **({"botHealth": bot_health} if bot_health else {}),
     }
 
@@ -2590,6 +2605,11 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
     <p class="chart-caption">Of the runs that reached the final boss, the share that beat it.<span id="final-boss-a10-note"> Ascension 10's two Act 3 bosses are shown separately.</span></p>
     <div class="pivot-wrap"><table class="pivot" id="final-boss-win-table"></table></div>
   </div>
+</div>
+
+<div class="chart-box">
+  <h3>Wins and drafting help</h3>
+  <div class="multiples multiples-help" id="helpWinGrid"></div>
 </div>
 
 <div class="chart-box" id="op-board" hidden></div>

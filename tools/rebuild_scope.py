@@ -74,6 +74,10 @@ PARSER_SCOPES = {
     # log can parse differently. handler.py is untouched in this commit.
     25: {"label": "mod uploads with a help log", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"help\"",
          "handler_unchanged": True},
+    # 26: a run whose raw help log has an explicit "asked" on a draft entry gets "helpEvery": true; only mod uploads with a help
+    # log can parse differently. handler.py is untouched in this commit.
+    26: {"label": "mod uploads with a help log", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"asked\"",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
