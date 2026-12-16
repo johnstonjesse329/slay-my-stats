@@ -45,10 +45,6 @@ Every run floor by floor: path, fights, deck and relics. Drag across the floor c
 
 ### In the game
 
-Card and relic pick and win rates on reward screens and in the compendium, with the synergies a card wants and gives.
-
-![In-game card reward with win and pick rates](site/whats-new/screenshots/in-game-stats-card-reward.webp)
-
 A **Run strength** mark in the top bar shows how the run is going against winning runs: hover for the act's fights, click for the full panel with your stats, your party's, and a tab per act.
 
 <img src="images/game-run-strength-hover.webp" alt="Run strength hover tip on the map" width="49%"> <img src="images/game-run-strength-panel.webp" alt="Run strength panel, Act 1 tab" width="49%">
