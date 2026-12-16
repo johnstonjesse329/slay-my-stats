@@ -12,6 +12,7 @@
     python tools/feedback_batch.py review            # per-page checklist: where to look, how to answer
     python tools/feedback_batch.py resolve           # dry run: what approved entries would close
     python tools/feedback_batch.py resolve --apply   # write the resolutions to the feedback table
+    python tools/feedback_batch.py resolve --env prod [--apply]  # same for production notes (dry run prints each full close note)
     python tools/feedback_batch.py link              # dry run: the mainline commit each approved note shipped in
     python tools/feedback_batch.py link --apply      # record those commits (resolve then files them as resolved_in)
     python tools/feedback_batch.py link --set FB-42=abc1234 --apply  # name the commit yourself
@@ -25,11 +26,11 @@
     python tools/feedback_batch.py reports --env prod                                      # notes with reported replies
     python tools/feedback_batch.py clear-reports --env prod --reply <reply id> [--apply]   # reports dealt with
     python tools/feedback_batch.py follow-backfill --env prod [--apply]       # counts first, then write
-    (reply/hide/ask/clear-reports act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
+    (reply/hide/ask/clear-reports and resolve --env prod act as ownerSteamId from cdk.context.json, or --as <steam id>; --env is always required)
 
 Needs AWS credentials for intake and resolution. Pull defaults to Gamma for
 existing callers. It keeps triage fields when rerun and records each note's
-source. Resolution through this tool is limited to Gamma. Backlog works on both,
+source. Resolution defaults to Gamma; production needs `resolve --env prod` once the fix is live there and the close note is approved. Backlog works on both,
 like the inbox's Backlog button, since it ships nothing.
 
 Each entry carries triage fields to fill in:
@@ -42,7 +43,8 @@ Each entry carries triage fields to fill in:
 
 `resolve` closes only entries whose status is approved/declined/duplicate, through the same
 validation, _resolve and conditional write the Lambda uses, so the notes end up as if closed
-from the inbox, and a note someone changed meanwhile is skipped, not overwritten.
+from the inbox, and a note someone changed meanwhile is skipped, not overwritten. Entries of the other
+env, and duplicate links across envs, are skipped.
 """
 import argparse
 import json
@@ -314,17 +316,21 @@ def _commit_exists(sha):
                           capture_output=True).returncode == 0
 
 
-def resolve(apply, tags=()):
-    db, batch, closed = _db() if apply else None, _load(), 0
-    ids = {e["id"] for e in batch["entries"] if _source(e) == ENV}
+def resolve(apply, tags=(), env=ENV, admin=None):
+    """Close approved/declined/duplicate entries of one env. Gamma is the default for existing callers;
+    prod closes act as the admin (--as, else ownerSteamId), the same as reply."""
+    batch, closed = _load(), 0
+    actor = _admin_id(admin) if apply and env == "prod" else None
+    db = _db() if apply else None
+    ids = {e["id"] for e in batch["entries"] if _source(e) == env}
     for e in batch["entries"]:
         if tags and tag(e) not in tags:
             continue
         outcome = STATUS_OUTCOME.get(e["status"])
         if not outcome:
             continue
-        if _source(e) != ENV:
-            print(f"{tag(e)} skipped: production feedback uses the production release workflow")
+        if _source(e) != env:
+            print(f"{tag(e)} skipped: a {_source(e)} note, not {env} (use --env {_source(e)})")
             continue
         commit = e["commit"]
         if commit and feedback.COMMIT.fullmatch(commit.strip().lower()):  # batch entries hold a bare site-repo hash
@@ -345,13 +351,14 @@ def resolve(apply, tags=()):
             print(f"{tag(e)} skipped: commit {sha} is not in this repo")
             continue
         if fields["duplicate_of"] and fields["duplicate_of"] not in ids:
-            print(f"{tag(e)} skipped: duplicate_of is not a Gamma note in this batch")
+            print(f"{tag(e)} skipped: duplicate_of is not a {env} note in this batch")
             continue
-        print(f"{tag(e)} -> {outcome}: {fields['close_note'][:90]}")
+        print(f"{tag(e)} [{env}] -> {outcome}: {fields['close_note']}")
         if apply:
             try:
-                feedback._change(db, TABLE, ENV, e["id"], e["author"],
-                                 lambda note: feedback._changed(note, lambda n: feedback._resolve(n, e["author"], True, fields)))
+                who = actor or e["author"]
+                feedback._change(db, TABLE, env, e["id"], who,
+                                 lambda note: feedback._changed(note, lambda n: feedback._resolve(n, who, True, fields)))
             except feedback.Refused as refused:
                 print(f"{tag(e)} skipped: {refused.message}")
                 continue
@@ -359,7 +366,8 @@ def resolve(apply, tags=()):
         closed += 1
     if apply:
         _save(batch)
-    print(f"{closed} {'closed' if apply else 'would close (rerun with --apply)'}")
+    rerun = " ".join(["--env", env] + [f"--id {t}" for t in tags] + ["--apply"])
+    print(f"{closed} {'closed' if apply else f'would close (rerun with {rerun})'}")
 
 
 def _on_ref(sha, ref):
@@ -660,9 +668,12 @@ if __name__ == "__main__":
     elif cmd == "resolve":
         parser = argparse.ArgumentParser(prog="feedback_batch.py resolve")
         parser.add_argument("--id", action="append", default=[], help="Limit resolution to this FB-n. Repeat as needed.")
+        parser.add_argument("--env", choices=(ENV, "prod"), default=ENV,
+                            help="Which notes to close (default gamma; prod must be named).")
+        parser.add_argument("--as", dest="admin", help="Acting Steam id for prod (default: ownerSteamId in cdk.context.json).")
         parser.add_argument("--apply", action="store_true")
         options = parser.parse_args(sys.argv[2:])
-        resolve(options.apply, options.id)
+        resolve(options.apply, options.id, options.env, options.admin)
     elif cmd == "link":
         parser = argparse.ArgumentParser(prog="feedback_batch.py link")
         parser.add_argument("--id", action="append", default=[], help="Limit to this FB-n. Repeat as needed.")

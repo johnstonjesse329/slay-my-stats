@@ -239,5 +239,77 @@ class ReplyCommandsTest(FeedbackBatchTest):
             self.assertIn("--env", result.stderr)
 
 
+GAMMA_ID = "feedback/1700000000-" + "a" * 32 + ".json"
+
+
+class ResolveEnvTest(FeedbackBatchTest):
+    NOTE = "Fixed so the chart fits on phones now."
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "cdk.context.json").write_text('{"ownerSteamId": "76561198000000001"}', encoding="utf-8")
+        self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(batch, "_db"))
+        self.change = self.enterContext(patch.object(batch.feedback, "_change"))
+
+    def approve(self):
+        data = batch._load()
+        base = dict(status="approved", close_note=self.NOTE, commit="", duplicate_of="", category="", author="9")
+        data["entries"][0].update(base, id="note-1")
+        data["entries"][1].update(base, id=GAMMA_ID)
+        batch._save(data)
+
+    def test_prod_apply_writes_env_prod_as_admin(self):
+        self.approve()
+        batch.resolve(True, env="prod")
+        self.change.assert_called_once()
+        args = self.change.call_args.args
+        self.assertEqual(args[1:5], (batch.TABLE, "prod", "note-1", "76561198000000001"))
+        self.assertIn("FB-2 skipped", self.out.getvalue())
+
+    def test_gamma_default_skips_prod(self):
+        self.approve()
+        batch.resolve(True)
+        self.assertEqual(self.change.call_args.args[2:4], ("gamma", GAMMA_ID))
+        self.assertEqual(self.change.call_count, 1)
+        self.assertIn("FB-1 skipped", self.out.getvalue())
+
+    def test_cross_env_duplicate_refused(self):
+        self.approve()
+        data = batch._load()
+        data["entries"][0].update(status="duplicate", duplicate_of=GAMMA_ID, close_note="Same as another note.")
+        batch._save(data)
+        batch.resolve(True, ["FB-1"], env="prod")
+        self.change.assert_not_called()
+        self.assertIn("not a prod note", self.out.getvalue())
+
+    def test_dry_run_prints_full_note_and_writes_nothing(self):
+        self.approve()
+        batch.resolve(False, env="prod")
+        self.change.assert_not_called()
+        out = self.out.getvalue()
+        self.assertIn(self.NOTE, out)
+        self.assertIn("FB-1 [prod] -> done", out)
+        self.assertEqual(batch._load()["entries"][0]["status"], "approved")
+
+    def test_dry_run_hint_names_env_and_ids(self):
+        self.approve()
+        batch.resolve(False, ["FB-1"], env="prod")
+        self.assertIn("rerun with --env prod --id FB-1 --apply", self.out.getvalue())
+        batch.resolve(False)
+        self.assertIn("rerun with --env gamma --apply", self.out.getvalue())
+
+    def test_steam_id_never_printed(self):
+        self.approve()
+        batch.resolve(True, env="prod")
+        batch.resolve(False, env="prod")
+        self.assertNotIn("76561198000000001", self.out.getvalue())
+
+    def test_resolve_rejects_env_both(self):
+        result = subprocess.run([sys.executable, str(Path(batch.__file__)), "resolve", "--env", "both"],
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

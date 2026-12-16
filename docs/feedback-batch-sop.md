@@ -141,8 +141,9 @@ Follow the junction and branch cleanup procedure (`tools/worktree_remove.py`, dr
   Gamma report, record `status: approved` and a close note, inspect the `resolve --id FB-42` dry run,
   then repeat with `--apply`. Owner-approved duplicate or decline dispositions can use
   the corresponding status. A Gamma duplicate link must refer to a Gamma note.
-- For a production report, the production release workflow can close the report
-  with owner authorization once the fix ships to production.
+- Production reports close with `resolve --env prod` (dry run first, then `--apply`) after the fix is live
+  on production and the maintainer has approved the close note. A production duplicate link must refer
+  to a production note.
 - Once the changes are on `main`, run `link` (dry run) to find, for each built or approved note, the
   oldest non-merge commit on `origin/main` whose message names it (later ones show as follow-ups). A note
   no message names is listed, never guessed: name its commit with `--set FB-n=<sha>`. Review the table,
