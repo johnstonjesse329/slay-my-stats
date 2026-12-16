@@ -360,7 +360,7 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None) -> st
     """The profile rebuild the deploy to `stage` will do, from the checkout's inputs and the stage's marker.
     Never raises: anything unreadable prints as unknown."""
     try:
-        for p in (REPO / "tools", REPO / "infra" / "lambda" / "ingest"):
+        for p in (REPO / "tools", REPO / "infra" / "lambda" / "ingest", REPO):  # the handler imports run.py at the root
             if str(p) not in sys.path:
                 sys.path.insert(0, str(p))
         import deploy
@@ -373,7 +373,7 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None) -> st
         finally:
             deploy.SRC = old_src
     except Exception as e:  # noqa: BLE001
-        return f"  rebuild: unknown (inputs unreadable: {type(e).__name__})"
+        return f"  rebuild: unknown (inputs unreadable: {type(e).__name__}: {str(e)[:120]})"
     try:
         marker = (read_marker or read_rebuild_marker)(stage)
     except Exception:  # noqa: BLE001
