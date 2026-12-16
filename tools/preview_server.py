@@ -17,6 +17,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def art_fallback_args():
+    """['--fallback-root', main checkout] in a worktree that holds no art of its own (never links into the main
+    checkout: the server reads its art folders by path, as tools/preview.py does); [] anywhere else."""
+    if (ROOT / "card_final").is_dir():
+        return []
+    r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True)
+    common = Path(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+    main = common.parent if common and common.name == ".git" else None
+    return ["--fallback-root", str(main)] if main and main != ROOT and (main / "card_final").is_dir() else []
+
+
 def start_server(env=None):
     """Start tools/serve_site.py on a port it picks and binds itself (--port 0, read back from a port file), so
     checks running side by side never share or take over a port. Returns (process, base URL)."""
@@ -24,7 +36,7 @@ def start_server(env=None):
     portfile = Path(portdir) / "port"
     errlog = tempfile.TemporaryFile()   # a pipe nobody drains would stall the server on its request log
     proc = subprocess.Popen([sys.executable, str(ROOT / "tools" / "serve_site.py"), "--port", "0",
-                             "--port-file", str(portfile)],
+                             "--port-file", str(portfile), *art_fallback_args()],
                             cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=errlog)
     deadline = time.time() + 60
     base = None

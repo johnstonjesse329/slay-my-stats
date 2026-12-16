@@ -47,7 +47,7 @@ def judge(name, st, errors):
     where = f"{name}: "
     if any(g["cx"] < st["areaLeft"] for g in st["gems"]):
         errors.append(where + "a gem is drawn on the y axis")
-    if any(t not in ("A0", "A5", "A10") for t in st["ticks"]):
+    if any(t not in ("A0", "A10") for t in st["ticks"]):
         errors.append(where + f"y labels {st['ticks']}")
     if not st["dread"]:
         if st["gems"]:

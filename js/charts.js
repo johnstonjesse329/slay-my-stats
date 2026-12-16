@@ -527,7 +527,7 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
     type: "line",
     plugins: [helpGemPoints],
     data: { datasets: [{
-      data: [], borderColor: color, backgroundColor: color, borderWidth: 2, stepped: "before", fill: false, spanGaps: false,
+      data: [], borderColor: color, backgroundColor: color, borderWidth: 2, stepped: "after", fill: false, spanGaps: false,
       pointRadius: ctx => ctx.raw && !ctx.raw.end && ctx.raw.asc !== DREAD_ASC ? 3 : 0,
       pointHoverRadius: ctx => ctx.raw && !ctx.raw.end && ctx.raw.asc !== DREAD_ASC ? 5 : 0,
       pointHitRadius: 10, clip: false,
@@ -547,7 +547,7 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
         x: helpXAxis(true),
         y: {
           type: "linear", min: -0.5, max: 10.7, grid: { color: CHART_UI.grid },
-          afterBuildTicks: axis => { axis.ticks = [0, 5, 10].map(value => ({ value })); },
+          afterBuildTicks: axis => { axis.ticks = [0, 10].map(value => ({ value })); },
           ticks: { callback: v => `A${v}` },
           afterFit: axis => { axis.width = HELP_AXIS_W; },
         },
