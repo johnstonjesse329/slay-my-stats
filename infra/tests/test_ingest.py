@@ -82,7 +82,9 @@ class MemStore:
         self.puts += 1
         self.objects[key] = (data, self.clock, f"etag{self.puts}", dict(metadata))
 
-    def delete(self, key):
+    def delete(self, key, if_match=None):
+        if if_match is not None and (self.objects[key][2] if key in self.objects else None) != if_match:
+            raise handler.StoreConflict()
         self.objects.pop(key, None)
 
     def list(self, prefix):
@@ -1741,6 +1743,91 @@ class RebuildTests(Uploads, unittest.TestCase):
         self.assertEqual([r["ts"] for r in self.store.runs()], [1700000002])
         self.assertEqual(handler._read_index(self.store)[0][0]["runs"], 1)
         self.assertEqual(self.store.get(self.last_key), raw)
+
+    def _racing_store(self, times, month=None, base=1700000100, creates=False):
+        """A store where an upload lands just before the rebuild's conditional month write,
+        the first `times` tries (None: every try); `month` limits it to that month's file."""
+        test = self
+
+        class Racing(MemStore):
+            landed = 0
+            busy = False
+
+            def _race(self, key):
+                if (not re.search(r"/\d{4}-\d{2}\.json\.gz$", key) or self.busy
+                        or (month and not key.endswith(f"/{month}.json.gz"))
+                        or (times is not None and self.landed >= times)):
+                    return
+                self.busy = True  # the racing upload's own writes pass through
+                try:
+                    self.landed += 1
+                    test.ingest(body_of(minimal_run(base + self.landed)), now=NOW + 1000 * self.landed)
+                finally:
+                    self.busy = False
+
+            def put(self, key, data, metadata, if_match):
+                if if_match is not None or creates:
+                    self._race(key)
+                super().put(key, data, metadata, if_match)
+
+            def delete(self, key, if_match=None):
+                if if_match is not None:
+                    self._race(key)
+                super().delete(key, if_match)
+        return Racing()
+
+    def test_rebuild_reruns_when_an_upload_lands_before_the_month_write(self):
+        self.store = self._racing_store(1)
+        self.ingest(body_of(minimal_run(1700000000)))
+        self.assertEqual(self.store.landed, 0)
+        summary = handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 99999)
+        self.assertEqual(self.store.landed, 1)
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1700000000, 1700000101])
+        self.assertEqual(summary["runs"], 2)
+        self.assertEqual(self.store.profile()["months"], {"2023-11": [1700000000, 1700000101]})
+
+    def test_rebuild_reruns_when_an_upload_lands_before_a_month_delete(self):
+        self.store = self._racing_store(1, month="2023-07", base=1690000100)
+        self.ingest(body_of(minimal_run(1690000000), minimal_run(1700000000)))
+        self.store.delete(self.last_key)
+        self.ingest(body_of(minimal_run(1700000000)), now=NOW + 120)
+        # July's only run has lost its raw copy, so the rebuild deletes the month; an upload
+        # lands in July first, the delete is refused, and the rerun keeps the new run.
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 99999, allow_drop={1690000000})
+        self.assertEqual(self.store.landed, 1)
+        self.assertEqual(self.store.profile()["months"]["2023-07"], [1690000101])
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1690000101, 1700000000])
+
+    def test_rebuild_reruns_when_an_upload_creates_a_new_month_first(self):
+        self.store = self._racing_store(1, month="2023-07", base=1690000100, creates=True)
+        self.ingest(body_of(minimal_run(1700000000)))
+        # A July raw copy the summary doesn't list yet; the rebuild will create July.
+        auth = self.authorize(now=NOW + 120)
+        self.store.put(auth["fields"]["key"], body_of(minimal_run(1690000000)), {}, None)
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 99999)
+        self.assertEqual(self.store.landed, 1)
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1690000000, 1690000101, 1700000000])
+
+    def test_rebuild_replaces_an_unlisted_month_file(self):
+        self.ingest(body_of(minimal_run(1700000000)))
+        auth = self.authorize(now=NOW + 120)
+        self.store.put(auth["fields"]["key"], body_of(minimal_run(1690000000)), {}, None)
+        slug = self.store.slug()
+        orphan = handler.month_key(slug, "2023-07")
+        self.store.put(orphan, handler._pack({"v": 2, "runs": [{"ts": 1690000555}]}), {}, None)
+        handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 99999)
+        self.assertEqual([r["ts"] for r in self.store.runs()], [1690000000, 1700000000])
+
+    def test_rebuild_gives_up_busy_when_a_month_moves_every_time(self):
+        self.store = self._racing_store(None)
+        self.ingest(body_of(minimal_run(1700000000)))
+        with self.assertRaises(handler.IngestError) as cm:
+            handler.rebuild_profile(self.store, STEAM_ID, now=NOW + 99999)
+        self.assertEqual((cm.exception.status, cm.exception.code), (503, "busy"))
+        self.assertEqual(self.store.landed, handler.MERGE_RETRIES)
+        # Only the uploads wrote the month; each of their runs is still there.
+        ts = [r["ts"] for r in self.store.runs()]
+        self.assertEqual(ts, [1700000000] + [1700000100 + i for i in range(1, handler.MERGE_RETRIES + 1)])
 
     def test_remove_profile(self):
         self.ingest(body_of(minimal_run(1690000000), minimal_run(1700000000)))
