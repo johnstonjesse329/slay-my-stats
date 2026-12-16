@@ -10,6 +10,15 @@ post. Like feedback, the env a reaction is stored under is the Lambda's own FEED
     POST /auth/reactions {"post": "a", "kind": "flame", "on": true}
         -> {"signedIn": true, "posts": {"a": {...}}}
 
+    GET  /auth/reactions?who=a[&fresh=1]
+        -> {"post": "a", "who": {"flame": {"names": [{"name": "Ana", "slug": "ana"}], "more": 0}}}
+
+`who` lists, for one post, the players behind each kind that has reactions: Steam display name
+(or "Steam player" when none is found), oldest reaction first, 50 per kind with `more` counting
+the rest, and `slug` only for a player with a published profile. Steam IDs never leave the
+Lambda. Answers are kept 60 s per post in a warm Lambda; `fresh=1` skips that and reads
+consistently (the page asks for it after the player's own change). Readable signed out.
+
 `fixes` names the feedback notes a post closes (its FB numbers). `asked` is how many players
 filed or +1'd any of them, each counted once, and whether you are one; a note's author always
 holds its first +1 (feedback._create). Post ids are not checked against the site's posts: the
@@ -36,6 +45,11 @@ MAX_FIXES = 10     # feedback notes one post may name
 RATE_WRITES = 120  # reactions one player may change in a UTC hour
 NOTES_TTL = 600    # seconds a warm Lambda keeps its FB-number -> note map
 
+WHO_CAP = 50       # names listed per kind; the rest count under `more`
+WHO_TTL = 60       # seconds a warm Lambda keeps one post's who answer
+NO_NAME = "Steam player"
+
+_who = {}    # (env, post) -> (read at, answer)
 _notes = {}  # tuple(envs) -> (read at, {seq: (env, note id)})
 
 
@@ -159,6 +173,47 @@ def _asked(db, table, envs, steam, fixes):
     return out
 
 
+def _who_reacted(db, table, env, post, fresh=False):
+    """{kind: {"names": [{"name", "slug"?}], "more": n}} for one post, oldest reaction first.
+
+    Reads every reaction in the env (their keys start react#), filters by post, and only then
+    sorts and caps, so no page order decides who is listed. Names come from feedback's Steam
+    lookup and cache; Steam IDs are used for the lookup only and never returned."""
+    key = (env, post)
+    cached = _who.get(key)
+    if not fresh and cached and time.time() - cached[0] < WHO_TTL:
+        return cached[1]
+    args = {"TableName": table, "KeyConditionExpression": "#e = :e AND begins_with(sk, :p)",
+            "ProjectionExpression": "sk, #a", "ExpressionAttributeNames": {"#e": "env", "#a": "at"},
+            "ExpressionAttributeValues": {":e": {"S": env}, ":p": {"S": "react#"}}}
+    if fresh:
+        args["ConsistentRead"] = True
+    found = {}  # kind -> [(at, steam id)]
+    for item in _query_all(db, args):
+        parts = item["sk"]["S"].split("#")
+        if len(parts) != 4 or parts[2] != post or parts[3] not in KINDS:
+            continue
+        at = int(item.get("at", {}).get("N", "0"))
+        found.setdefault(parts[3], []).append((at, parts[1]))
+    listed = {k: sorted(v)[:WHO_CAP] for k, v in found.items()}
+    import feedback
+    feedback._prime([{"author": s, "env": env} for v in listed.values() for _, s in v], env)
+    out = {}
+    for kind in KINDS:
+        if kind not in found:
+            continue
+        names = []
+        for _, steam in listed[kind]:
+            entry = {"name": feedback._steam_name(steam) or NO_NAME}
+            slug = feedback._profile_slug(steam, env)
+            if slug:
+                entry["slug"] = slug
+            names.append(entry)
+        out[kind] = {"names": names, "more": len(found[kind]) - len(names)}
+    _who[key] = (time.time(), out)
+    return out
+
+
 def _parse_get(event):
     import urllib.parse
     params = dict(urllib.parse.parse_qsl(event.get("rawQueryString", "")))
@@ -239,6 +294,11 @@ def handle(event):
     readable = [e for e in os.environ.get("FEEDBACK_READ_ENVS", env).split(",") if e in ("gamma", "prod")] or [env]
     db = _dynamodb()
     try:
+        if method == "GET" and "who=" in event.get("rawQueryString", ""):
+            import urllib.parse
+            params = dict(urllib.parse.parse_qsl(event.get("rawQueryString", "")))
+            post = _post_id(params.get("who"))
+            return reply(200, {"post": post, "who": _who_reacted(db, table, env, post, params.get("fresh") == "1")})
         if method == "GET":
             posts, fixes = _parse_get(event)
         else:

@@ -7,6 +7,11 @@
 // and for a post that closes feedback notes, how many players asked for it, with "You asked for
 // this" for those who did. Both come from /auth/reactions (infra/lambda/ingest/reactions.py).
 // Anyone can see the counts; reacting signs in through Steam first and comes back to the post.
+// A "Who reacted" button under each bar opens an inline list of the Steam names behind each
+// reaction (GET /auth/reactions?who=<post>, readable signed out), loaded on first open. After the
+// player's own change with the list open it is read again with fresh=1, and a reply older than
+// the latest request is dropped. Steam IDs never reach the page; a name links to /u/<slug> when
+// that player has a published profile.
 (function () {
   "use strict";
   // reactions.KINDS, in the same order. The art is the game's, already on the site.
@@ -54,6 +59,9 @@
       button.title = `${label}${n ? ` · ${plural(n, "reaction")}` : ""}${signedIn ? "" : " · sign in to react"}`;
       button.setAttribute("aria-label", `${label}, ${plural(n, "reaction")}${on ? ", including yours" : ""}`);
     });
+    const any = Object.values(post.counts).some(n => n > 0);
+    post.whoButton.hidden = !any;
+    if (!any) closeWho(id);
   }
 
   function say(id, message) {
@@ -69,17 +77,85 @@
     bar.setAttribute("role", "group");
     bar.setAttribute("aria-label", "Reactions");
     bar.hidden = true;  // until the counts load; left hidden if they can't
+    const whoButton = el("button", { type: "button", className: "react-who-btn", textContent: "Who reacted" });
+    whoButton.setAttribute("aria-expanded", "false");
+    const whoPanel = el("div", { className: "react-who", hidden: true });
+    whoPanel.id = `who-${id}`;
+    whoButton.setAttribute("aria-controls", whoPanel.id);
     bar.replaceChildren(...KINDS.map(({ kind, label, src }) => el("button", {
       type: "button", className: "react",
     }, [
       el("img", { src, alt: "", width: 22, height: 22, loading: "lazy", decoding: "async" }),
       el("span", { className: "react-count" }),
-    ])), el("span", { className: "react-status", role: "status" }));
+    ])), whoButton, el("span", { className: "react-status", role: "status" }),
+    el("span", { className: "react-note", textContent: "Reactions show your Steam name." }), whoPanel);
     bar.querySelectorAll("button.react").forEach((button, i) => {
       button.dataset.kind = KINDS[i].kind;
       button.addEventListener("click", () => toggle(id, KINDS[i].kind));
     });
-    posts[id] = { bar, counts: {}, mine: new Set(), busy: new Set() };
+    posts[id] = { bar, counts: {}, mine: new Set(), busy: new Set(), whoButton, whoPanel,
+                  whoOpen: false, whoLoaded: false, whoRequest: 0 };
+    whoButton.hidden = true;  // until the post has a reaction
+    whoButton.addEventListener("click", () => {
+      if (posts[id].whoOpen) closeWho(id); else openWho(id);
+    });
+  }
+
+  function closeWho(id) {
+    const post = posts[id];
+    if (!post.whoOpen) return;
+    post.whoOpen = false;
+    post.whoRequest++;  // a reply still on its way is no longer wanted
+    post.whoPanel.hidden = true;
+    post.whoButton.setAttribute("aria-expanded", "false");
+  }
+
+  function openWho(id) {
+    const post = posts[id];
+    post.whoOpen = true;
+    post.whoPanel.hidden = false;
+    post.whoButton.setAttribute("aria-expanded", "true");
+    if (!post.whoLoaded) loadWho(id, false);
+  }
+
+  function showWho(id, who) {
+    const post = posts[id];
+    const rows = KINDS.filter(k => who[k.kind]).map(({ kind, label, src }) => {
+      const { names, more } = who[kind];
+      const list = el("span", { className: "react-who-names" });
+      names.forEach((n, i) => {
+        if (i) list.append(", ");
+        list.append(n.slug ? el("a", { href: "/u/" + encodeURIComponent(n.slug), textContent: n.name })
+                           : document.createTextNode(n.name));
+      });
+      if (more > 0) list.append(el("span", { className: "react-who-more", textContent: `${names.length ? " " : ""}+${more} more` }));
+      return el("p", { className: "react-who-row" }, [
+        el("img", { src, alt: label, width: 22, height: 22, decoding: "async" }),
+        el("span", { className: "react-who-count", textContent: String(names.length + Math.max(0, more)) }),
+        list,
+      ]);
+    });
+    post.whoPanel.replaceChildren(...rows);
+    post.whoLoaded = true;
+  }
+
+  async function loadWho(id, fresh) {
+    const post = posts[id];
+    const request = ++post.whoRequest;
+    if (!post.whoLoaded) post.whoPanel.replaceChildren(el("p", { className: "react-who-msg", textContent: "Loading…" }));
+    try {
+      const data = await call({ credentials: "same-origin" },
+        `who=${encodeURIComponent(id)}${fresh ? "&fresh=1" : ""}`);
+      if (request !== post.whoRequest) return;
+      showWho(id, data.who || {});
+    } catch (e) {
+      if (request !== post.whoRequest) return;
+      post.whoLoaded = false;
+      const retry = el("button", { type: "button", className: "react-who-btn", textContent: "Try again" });
+      retry.addEventListener("click", () => loadWho(id, true));
+      post.whoPanel.replaceChildren(el("p", { className: "react-who-msg" },
+        ["Couldn't load who reacted. ", retry]));
+    }
   }
 
   function take(data) {
@@ -128,6 +204,7 @@
     try {
       take(await call({ method: "POST", headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ post: id, kind, on }) }));
+      if (post.whoOpen) loadWho(id, true);
     } catch (e) {
       post.counts = before.counts;
       post.mine = before.mine;

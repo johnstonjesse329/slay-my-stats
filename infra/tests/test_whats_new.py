@@ -213,6 +213,86 @@ class ReactionsTest(unittest.TestCase):
         self.assertEqual(self.reactions.total_reactions(self.db, self.table, 'prod'), 1)
         self.assertEqual(self.reactions.total_reactions(self.db, self.table, 'gamma'), 2)
 
+    def put_reaction(self, steam, post, kind, at, env='gamma'):
+        self.db.put_item(TableName=self.table, Item={
+            'env': {'S': env}, 'sk': {'S': f'react#{steam}#{post}#{kind}'}, 'at': {'N': str(at)}})
+
+    def who(self, post='launch', steam=None, fresh=False):
+        return self.call(query=f'who={post}' + ('&fresh=1' if fresh else ''), steam=steam)
+
+    def use_db(self):
+        self.reactions._db = self.db
+        self.reactions._who.clear()
+        self.addCleanup(setattr, self.reactions, '_db', None)
+        self.addCleanup(self.reactions._who.clear)
+
+    def test_who_pages_filters_orders_and_caps(self):
+        self.use_db()
+        real = self.db.query
+        pages = []
+
+        def small(**kw):
+            pages.append(kw)
+            return real(Limit=2, **kw)
+        for i in range(55):  # newest-first ids so key order is not time order
+            self.put_reaction(f'7656119800010{i:04d}', 'launch', 'flame', 1000 + 55 - i)
+        self.put_reaction(OTHER, 'other', 'flame', 5)
+        self.put_reaction(OTHER, 'launch', 'skull', 7)
+        self.put_reaction(ME, 'launch-two', 'eye', 9)
+        with patch.object(self.db, 'query', side_effect=small), \
+                patch.object(self.feedback, '_steam_name', side_effect=lambda s: 'P' + s[-4:]), \
+                patch.object(self.feedback, '_prime'):
+            status, data = self.who(steam=None)
+        self.assertEqual(status, 200)
+        self.assertGreater(len(pages), 3)  # several pages were read
+        self.assertEqual(data['post'], 'launch')
+        self.assertEqual(set(data['who']), {'flame', 'skull'})
+        flame = data['who']['flame']
+        self.assertEqual(len(flame['names']), 50)
+        self.assertEqual(flame['more'], 5)
+        self.assertEqual(data['who']['skull'], {'names': [{'name': 'P0002'}], 'more': 0})
+        # oldest first: the highest ids reacted first; the 5 newest (ids 0-4) fall off the end
+        self.assertEqual([n['name'] for n in flame['names']], [f'P{i:04d}' for i in range(54, 4, -1)])
+
+    def test_who_orders_by_time_with_names_and_slugs(self):
+        self.use_db()
+        self.put_reaction(ME, 'launch', 'elite', 300)
+        self.put_reaction(OTHER, 'launch', 'elite', 100)
+        names = {ME: 'Zed', OTHER: 'Amy'}
+        with patch.object(self.feedback, '_steam_name', side_effect=lambda s: names[s]), \
+                patch.object(self.feedback, '_prime'), \
+                patch.object(self.feedback, '_profile_slug', side_effect=lambda s, e=None: 'amy' if s == OTHER else None):
+            status, data = self.who()
+        self.assertEqual(data['who']['elite']['names'], [{'name': 'Amy', 'slug': 'amy'}, {'name': 'Zed'}])
+
+    def test_who_never_returns_steam_ids_and_falls_back_signed_out(self):
+        self.use_db()
+        self.put_reaction(ME, 'launch', 'flame', 1)
+        self.put_reaction(OTHER, 'launch', 'huh', 2)
+        for steam in (None, ME):
+            status, data = self.who(steam=steam)
+            text = json.dumps(data)
+            self.assertNotIn(ME, text)
+            self.assertNotIn(OTHER, text)
+            self.assertNotIn('7656', text)
+            self.assertEqual(data['who']['flame']['names'], [{'name': 'Steam player'}])
+
+    def test_who_cache_and_fresh(self):
+        self.use_db()
+        self.react('launch', 'flame')
+        first = self.who()[1]
+        self.assertEqual(len(first['who']['flame']['names']), 1)
+        self.react('launch', 'flame', on=False)
+        self.assertEqual(self.who()[1], first)                  # kept for a minute
+        seen = []
+        real = self.db.query
+        self.db.query = lambda **kw: (seen.append(kw.get('ConsistentRead')), real(**kw))[1]
+        self.addCleanup(delattr, self.db, 'query')
+        self.assertEqual(self.who(fresh=True)[1]['who'], {})    # removed reaction is gone
+        self.assertEqual(seen, [True])
+        self.assertEqual(self.who()[1]['who'], {})              # fresh answer refreshed the cache
+        self.assertEqual(self.who(post='Bad!')[0], 400)
+
     def note(self, env, seq, voters):
         """A feedback note with its +1s, as feedback._create and _plus leave them."""
         note_id = f'feedback/{9999999999 - seq:010d}-{seq:032x}.json'
