@@ -252,7 +252,7 @@ function makeMultiples(host, idPrefix, panels = null) {
     cell.className = "multiple";
     const plot = panels
       ? `<div class="multiple-plot multiple-stack">${panels.map(p =>
-          `<div class="multiple-panel multiple-panel-${p.key}">${p.label ? `<span class="panel-label">${p.label}</span>` : ""}<div class="panel-canvas"><canvas id="${id}-${p.key}"></canvas></div></div>`).join("")}</div>`
+          `<div class="multiple-panel multiple-panel-${p.key}">${p.label ? `<span class="panel-label">${p.label}<span class="panel-value"></span></span>` : ""}<div class="panel-canvas"><canvas id="${id}-${p.key}"></canvas></div></div>`).join("")}</div>`
       : `<div class="multiple-plot"><canvas id="${id}"></canvas></div>`;
     cell.innerHTML = `<h4>${charLabelHtml(char, true)}</h4>${plot}`;
     host.appendChild(cell);
@@ -392,7 +392,8 @@ function updateAscWinChart(filteredRuns) {
 //    per run and a line of the average over the last HELP_ASKED_RUNS such runs (from the third run on). Only runs uploaded by a mod
 //    version that offers suggestions count (helpCounted), with 0 when they hold no ask; other runs are gaps.
 // Only a character with a counted run is shown, over the range from its first to its last counted run; the
-// suggestions plot comes first and is the tallest, and all characters share its y scale.
+// suggestions plot comes first, each character's own suggestions plot scales to its own most-asked run, and
+// every panel's label carries that panel's current value, right-aligned in the character's colour.
 // -------------------------------------------------------------------------
 const HELP_WINDOW = 20;
 const HELP_ASKED_RUNS = 10;
@@ -426,6 +427,10 @@ function helpNiceMax(top) {
   }
 }
 const HELP_AXIS_W = 44;        // the y axes are one width in all three plots, so their x axes line up
+const HELP_TICK = { color: "#d8d4ee", font: { size: 13 }, padding: 10 };   // y ticks: larger and brighter than the other charts' (14px axes elsewhere)
+const HELP_LINE_W = 3;         // one line weight on every plot
+const HELP_FILL_ALPHA = "26";  // the soft fill under the win % and highest-ascension lines: the character's colour at 15%
+const HELP_DOT_ALPHA = "99";   // the suggestions dots, 60%, so the average line stands out
 
 // Per character: its runs oldest first, each run's number (1-based), and the highest ascension won so far at each run.
 const HELP_DREAD_LEVEL = 14;   // where a Dread win sits on the highest-ascension plot (its asc stays DREAD_ASC)
@@ -471,13 +476,13 @@ const helpGemTick = {
 };
 const helpFirstTicks = axis => { axis.ticks = [0, 10, HELP_DREAD_LEVEL].map(value => ({ value })); };
 
-const helpYAxis = () => ({ min: 0, max: 100, ticks: { stepSize: 50 }, afterFit: axis => { axis.width = HELP_AXIS_W; } });
+const helpYAxis = () => ({ min: 0, max: 100, ticks: { ...HELP_TICK, stepSize: 50 }, afterFit: axis => { axis.width = HELP_AXIS_W; } });
 const helpXAxis = shown => ({
   type: "linear", min: 1, max: 2, grid: { display: false },
-  ticks: shown ? { maxRotation: 0, precision: 0, maxTicksLimit: 6, padding: 6 } : { display: false },
+  ticks: shown ? { maxRotation: 0, precision: 0, maxTicksLimit: 6, padding: 10 } : { display: false },
   // A tick close to either end of a short range would print over the end's own label.
   afterBuildTicks: axis => { const gap = (axis.max - axis.min) * 0.1; axis.ticks = axis.ticks.filter(t => t.value === axis.min || t.value === axis.max || (t.value - axis.min >= gap && axis.max - t.value >= gap)); },
-  title: shown ? { display: true, text: "Run number" } : { display: false },
+  title: shown ? { display: true, text: "Run number", padding: { top: 10 } } : { display: false },
 });
 
 // One hover for the three plots of a character: a crosshair at the hovered run on each (this plugin, driven by
@@ -502,12 +507,13 @@ function makeHelpLine(canvas, color, spanGaps, shownX) {
     type: "line",
     plugins: [helpCrosshair],
     data: { datasets: [{
-      data: [], borderColor: color, backgroundColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
-      borderWidth: 2, pointRadius: 0, spanGaps, clip: false,
+      data: [], borderColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
+      borderWidth: HELP_LINE_W, pointRadius: 0, spanGaps, clip: false,
+      fill: "origin", backgroundColor: color + HELP_FILL_ALPHA,
     }] },
     options: {
       responsive: true, maintainAspectRatio: false,
-      layout: { padding: { top: 6, right: 20 } },
+      layout: { padding: { top: 6, right: 20, bottom: 8 } },
       interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: {
         legend: { display: false },
@@ -523,15 +529,15 @@ function makeAskedChart(canvas, color) {
     type: "line",
     plugins: [helpCrosshair],
     data: { datasets: [
-      { data: [], showLine: false, borderColor: color, backgroundColor: color, pointRadius: 3.5, pointHoverRadius: 5, pointHitRadius: 8, clip: false },
-      { data: [], borderColor: color, backgroundColor: color, borderWidth: 3.5, pointStyle: "line", pointRadius: ctx => ctx.dataset.data.length === 1 ? 7 : 0, pointHoverRadius: 7, pointHitRadius: 8, clip: false },
+      { data: [], showLine: false, borderColor: color + HELP_DOT_ALPHA, backgroundColor: color + HELP_DOT_ALPHA, pointRadius: 3, pointHoverRadius: 5, pointHitRadius: 8, clip: false },
+      { data: [], borderColor: color, backgroundColor: color, borderWidth: HELP_LINE_W, pointStyle: "line", pointRadius: ctx => ctx.dataset.data.length === 1 ? 7 : 0, pointHoverRadius: 7, pointHitRadius: 8, clip: false },
     ] },
     options: {
       responsive: true, maintainAspectRatio: false,
-      layout: { padding: { top: 6, right: 20 } },
+      layout: { padding: { top: 6, right: 20, bottom: 8 } },
       interaction: { mode: "nearest", axis: "x", intersect: false },   // the run under the pointer: its dot and the average there (like the sibling plots)
       plugins: { legend: { display: false }, tooltip: HELP_NO_TIP },
-      scales: { x: helpXAxis(false), y: { ...helpYAxis(), max: 4, ticks: { stepSize: 1 } } },
+      scales: { x: helpXAxis(false), y: { ...helpYAxis(), max: 4, ticks: { ...HELP_TICK, stepSize: 1 } } },
     },
   });
 }
@@ -547,14 +553,14 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
     type: "line",
     plugins: [helpGemTick, helpCrosshair],
     data: { datasets: [{
-      data: [], borderColor: color, backgroundColor: color, borderWidth: 2, stepped: "before", fill: false, spanGaps: false,
+      data: [], borderColor: color, backgroundColor: color + HELP_FILL_ALPHA, borderWidth: HELP_LINE_W, stepped: "before", fill: "origin", spanGaps: false,
       pointRadius: ctx => ctx.raw && !ctx.raw.end ? 3 : 0,
       pointHoverRadius: ctx => ctx.raw && !ctx.raw.end ? 5 : 0,
       pointHitRadius: 10, clip: false,
     }] },
     options: {
       responsive: true, maintainAspectRatio: false,
-      layout: { padding: { top: 10, right: 20 } },
+      layout: { padding: { top: 10, right: 20, bottom: 8 } },
       interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: {
         legend: { display: false },
@@ -566,6 +572,7 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
           type: "linear", min: 0, max: HELP_DREAD_TOP, grid: { color: CHART_UI.grid },
           afterBuildTicks: helpFirstTicks,
           ticks: {
+            ...HELP_TICK,
             callback: v => v === HELP_DREAD_LEVEL ? "" : `A${v}`,
           },
           afterFit: axis => { axis.width = HELP_AXIS_W; },
@@ -573,7 +580,9 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
       },
     },
   });
-  return { win: makeHelpLine(canvases.win, color, true, false), first, asked: makeAskedChart(canvases.asked, color), count, cell };
+  const values = Object.fromEntries(HELP_PANELS.map(p => [p.key, cell.querySelector(`.multiple-panel-${p.key} .panel-value`)]));
+  values.asked.style.color = values.win.style.color = values.first.style.color = color;
+  return { win: makeHelpLine(canvases.win, color, true, false), first, asked: makeAskedChart(canvases.asked, color), count, cell, values };
 });
 
 function updateHelpWinCharts(filteredRuns) {
@@ -611,8 +620,6 @@ function updateHelpWinCharts(filteredRuns) {
     if (last && last.x < hi) rises.push({ x: hi, y: last.y, asc: last.asc, end: true });
     plans.push({ lo, hi, winPts, rises, askedPts, askedAvg, short: match.length > 0 && match.length < HELP_WINDOW, match });
   });
-  // One y scale for the suggestions plots of every character shown.
-  const nice = helpNiceMax(Math.max(0, ...plans.flatMap(p => p ? p.askedPts.map(pt => pt.y) : [])));
   helpBox.hidden = !plans.some(Boolean);
   helpCharts.forEach((c, i) => {
     const plan = plans[i];
@@ -630,8 +637,15 @@ function updateHelpWinCharts(filteredRuns) {
       chart.options.scales.x.max = max;
     });
     c.asked.data.datasets[1].data = plan.askedAvg;
+    // Each character's suggestions plot scales to its own data.
+    const nice = helpNiceMax(Math.max(0, ...plan.askedPts.map(pt => pt.y)));
     c.asked.options.scales.y.max = nice.max;
     c.asked.options.scales.y.ticks.stepSize = nice.step;
+    // Each panel's label carries the current value: the last average, the last full window's win %, the highest ascension won.
+    const last = a => a[a.length - 1], lastAvg = last(plan.askedAvg), lastWin = last(plan.winPts), lastRise = last(plan.rises);
+    c.values.asked.textContent = lastAvg ? `${lastAvg.y.toFixed(0)} per run lately` : "";
+    c.values.win.textContent = plan.short || !lastWin ? "" : `${lastWin.y}% (last ${fmtInt(HELP_WINDOW)} runs)`;
+    c.values.first.textContent = lastRise ? ascLabel(lastRise.asc) : "none";
     c.win.update();
     c.first.update();
     c.asked.update();
