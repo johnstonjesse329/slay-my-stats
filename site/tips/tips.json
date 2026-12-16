@@ -1,0 +1,3027 @@
+{
+ "topics": [
+  "pathing",
+  "elites",
+  "deckbuilding",
+  "card-picks",
+  "shops",
+  "rest-sites",
+  "relics-potions",
+  "combat",
+  "mindset",
+  "character-plan",
+  "co-op"
+ ],
+ "tips": [
+  {
+   "id": "HUZdTFIGiIA-45-0",
+   "text": "Judge a deck on damage, block and velocity (how fast it cycles and executes its plan); velocity can almost always be improved, while damage and block saturate.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 45
+  },
+  {
+   "id": "HUZdTFIGiIA-362-0",
+   "text": "Take the card that most improves your deck's weakest axis rather than the best card in a vacuum; adding block to a no-block deck beats more damage.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 362
+  },
+  {
+   "id": "HUZdTFIGiIA-455-0",
+   "text": "Skip extra damage or scaling cards when your deck already has a huge damage source (such as a big Ashen Strike or Body Slam); look for block or velocity instead.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 455
+  },
+  {
+   "id": "HUZdTFIGiIA-501-0",
+   "text": "Multiplicative cards (double block, extra vulnerable, first-attack bonuses) stay worthwhile in a strong deck because they grow with whatever your deck already deals.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 501
+  },
+  {
+   "id": "HUZdTFIGiIA-591-0",
+   "text": "By the end of Act 1 you usually have decent damage and block but a clunky deck, so Acts 2 and 3 picks should mostly add velocity such as draw or exhaust engines.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 591
+  },
+  {
+   "id": "HUZdTFIGiIA-1321-0",
+   "text": "When drafting a discard-based Silent, take the discard enablers before the payoffs, since payoffs are easier to find later.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 1321
+  },
+  {
+   "id": "HUZdTFIGiIA-1733-0",
+   "text": "In Act 1 take big raw-strength cards and rarely skip; in Acts 2 and 3 build your own numbers through synergy and skip cards that do not serve your plan.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 1733
+  },
+  {
+   "id": "HUZdTFIGiIA-1823-0",
+   "text": "Vulnerable and weak scale with your deck's output and are underrated, but only the first two or three sources matter; extra copies give diminishing returns unless the archetype needs them.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 1823
+  },
+  {
+   "id": "HUZdTFIGiIA-1961-0",
+   "text": "Situational tools like multi-enemy attacks and enemy-strength reduction are excellent in small numbers, so take two or three, but ten of them add little.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 1961
+  },
+  {
+   "id": "HUZdTFIGiIA-2051-0",
+   "text": "Speculate on keywords: a card with a synergy keyword (sly, exhaust, multi-hit with strength) can be worth taking over slightly stronger plain damage because it opens future archetypes.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 2051
+  },
+  {
+   "id": "HUZdTFIGiIA-2280-0",
+   "text": "If every draft looks bad, you almost certainly lack a library of builds that use the cards offered; learn to play everything so no offer is useless.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 2280
+  },
+  {
+   "id": "HUZdTFIGiIA-2415-0",
+   "text": "Plan for every possible boss rather than blaming a counter; against the Doormaker, which eats cards from your deck, bring a bigger deck, burst potions (such as a triple damage potion plus a duplicator), or powers played before he acts.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "3",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 2415
+  },
+  {
+   "id": "HUZdTFIGiIA-2505-0",
+   "text": "Deck size does not decide success, but small decks are weak to statuses and power-heavy plans, while big decks need powers or relics to offset draw variance.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 2505
+  },
+  {
+   "id": "HUZdTFIGiIA-2823-0",
+   "text": "Skip a card if you cannot picture a specific scenario where it helps, but if you are inexperienced, take unfamiliar cards sometimes so you learn what they do.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "HUZdTFIGiIA",
+   "t": 2823
+  },
+  {
+   "id": "NzAoe1P7ayw-45-0",
+   "text": "Fight about three Act 1 elites, since each adds roughly a third of an extra rare card plus a relic, nearly doubling expected rares compared with taking none.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 45
+  },
+  {
+   "id": "NzAoe1P7ayw-229-0",
+   "text": "Plan your deck for the specific elites of the current area: they cycle through that act's set without repeats, so once one is fought you know the remaining ones.",
+   "topic": "elites",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 229
+  },
+  {
+   "id": "NzAoe1P7ayw-275-0",
+   "text": "Do not avoid elites to arrive at the act boss at full health, because you heal between acts anyway and the relic is worth more than the saved HP.",
+   "topic": "elites",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 275
+  },
+  {
+   "id": "NzAoe1P7ayw-365-0",
+   "text": "Underdocks elites are mostly answered by block and careful timing, while Overgrowth elites are damage races, so draft the matching resource early.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 365
+  },
+  {
+   "id": "NzAoe1P7ayw-411-0",
+   "text": "Against the Phantasmal Gardeners, spread damage or use multi-hit and area attacks because each gets block on its first hit each turn; kill the one with the biggest near-term damage first for short fights.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 411
+  },
+  {
+   "id": "NzAoe1P7ayw-684-0",
+   "text": "Against the Skulking Colony, bring block and kill it before its large multi-hit around turn eight; poison cannot beat its per-turn damage cap but doom can.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 684
+  },
+  {
+   "id": "NzAoe1P7ayw-864-0",
+   "text": "Against the Terror Eel, block his steady pattern until ready, then burst him below half HP in one go; never stagger him while he holds vigor.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 864
+  },
+  {
+   "id": "NzAoe1P7ayw-1136-0",
+   "text": "Against the Phrog Parasite, consider delaying the kill a turn so the minions it spawns stunned give you a free attack turn, and kill one minion from each attacking group.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 1136
+  },
+  {
+   "id": "NzAoe1P7ayw-1409-0",
+   "text": "Byrdonis is a damage race that grows stronger every turn, so aim to kill it in about three turns and bring a damage or weakening potion.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 1409
+  },
+  {
+   "id": "NzAoe1P7ayw-1544-0",
+   "text": "Against the Bygone Effigy, play attacks from least to most damage because each card played boosts attack damage by a flat percentage; if you can reliably block 25, you can outlast it.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "NzAoe1P7ayw",
+   "t": 1544
+  },
+  {
+   "id": "lmSRnG4eaKs-45-0",
+   "text": "Blocking every hit in full while enemies scale lets their strength outgrow your defense; attack enough to end fights before their damage balloons.",
+   "topic": "combat",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lmSRnG4eaKs",
+   "t": 45
+  },
+  {
+   "id": "lmSRnG4eaKs-274-0",
+   "text": "On easy early fights at low ascension just play efficiently and kill fast; looking ahead matters little there but matters more at high ascensions and against elites.",
+   "topic": "combat",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lmSRnG4eaKs",
+   "t": 274
+  },
+  {
+   "id": "lmSRnG4eaKs-545-0",
+   "text": "Planning future turns instead of just playing your hand can save roughly twice as much HP in elite fights at high ascension, which is often why elites feel impossible.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lmSRnG4eaKs",
+   "t": 545
+  },
+  {
+   "id": "lmSRnG4eaKs-635-0",
+   "text": "If you are unsure how to play a fast-scaling elite like Byrdonis with a weak deck, pushing damage beats blocking.",
+   "topic": "combat",
+   "character": "Ironclad",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lmSRnG4eaKs",
+   "t": 635
+  },
+  {
+   "id": "lmSRnG4eaKs-771-0",
+   "text": "Start each fight with a damage plan, look ahead one to two turns asking whether you can kill this turn or next, and plan around what the enemy will do.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lmSRnG4eaKs",
+   "t": 771
+  },
+  {
+   "id": "nSwdk0CVZUQ-276-0",
+   "text": "Turn-order sequencing mistakes cost only a few percent of win rate; the large losses come from picks that do not solve upcoming problems, so spend effort on planning.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 276
+  },
+  {
+   "id": "nSwdk0CVZUQ-413-0",
+   "text": "Treat cards as tools: before taking one name the problem it solves in the upcoming fights, since a card that fits nothing coming up acts like a curse.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 413
+  },
+  {
+   "id": "nSwdk0CVZUQ-640-0",
+   "text": "Early bad picks compound: two non-solving cards in the first fights cost far more HP and can leave you dead at the first elite.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 640
+  },
+  {
+   "id": "nSwdk0CVZUQ-826-0",
+   "text": "Plan in order: is the next fight solved, then the rest of this act, then the act boss; skip a favorite card for a plain damage card if the next fight needs it.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 826
+  },
+  {
+   "id": "nSwdk0CVZUQ-917-0",
+   "text": "Track which fights are in the easy pool (the first three fights of Act 1, the first two in Act 2) and which in the hard pool, and ask whether you can handle what each pool brings.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 917
+  },
+  {
+   "id": "nSwdk0CVZUQ-962-0",
+   "text": "In early Act 1, front-loaded damage helps in most fights and block in fewer, while scaling powers solve nothing yet, so draft immediate strength first.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 962
+  },
+  {
+   "id": "nSwdk0CVZUQ-1007-0",
+   "text": "Literally compute your deck's best damage and block per cycle against the HP and attacks of coming enemies to see whether you are ready.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 1007
+  },
+  {
+   "id": "nSwdk0CVZUQ-1054-0",
+   "text": "You cannot know which elite comes, but each is equally likely, so take cards that cover every possible elite, such as an area attack for the Phrog Parasite's minions.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 1054
+  },
+  {
+   "id": "nSwdk0CVZUQ-1236-0",
+   "text": "Test your scaling by asking how you can deal a thousand damage or become invincible; linear repeatable damage does not count, accelerating effects do.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "3",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 1236
+  },
+  {
+   "id": "nSwdk0CVZUQ-1512-0",
+   "text": "Cards are not good or bad: take Demon Form-style scaling only when your deck lacks scaling for the boss, and not early when it just clogs your hand.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 1512
+  },
+  {
+   "id": "nSwdk0CVZUQ-1696-0",
+   "text": "Draft in an order that gives immediate benefit and flows into scaling, and for each card keep several possible synergies in mind rather than hunting one combo.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "nSwdk0CVZUQ",
+   "t": 1696
+  },
+  {
+   "id": "tjd-cG-lqxY-0-0",
+   "text": "Choose attack versus block by efficiency across the whole fight: hold plays for better cards coming, and sequence setup like Bash before attacks.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 0
+  },
+  {
+   "id": "tjd-cG-lqxY-181-0",
+   "text": "Keep an explicit damage plan and block plan for your deck, then spend your early turns setting them up even at some short-term cost.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 181
+  },
+  {
+   "id": "tjd-cG-lqxY-957-0",
+   "text": "Cards that replay or retrieve your key cards (Headbutt, Graveblast, Well-Laid Plans) multiply your existing damage or block plan and scale with it.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 957
+  },
+  {
+   "id": "tjd-cG-lqxY-1092-0",
+   "text": "In short fights prefer immediate damage and block over setup; in long elite or boss fights, taking a hit to set up an engine is worth it.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 1092
+  },
+  {
+   "id": "tjd-cG-lqxY-1138-0",
+   "text": "Each turn first ask whether you can kill the enemy now or next turn, since ending the fight sooner prevents damage better than blocking.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 1138
+  },
+  {
+   "id": "tjd-cG-lqxY-1274-0",
+   "text": "Learn enemy mechanics and time your kill: enemies that spawn minions or stagger reward killing them with energy left, and sometimes hold damage above a threshold.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 1274
+  },
+  {
+   "id": "tjd-cG-lqxY-1409-0",
+   "text": "Choose kill order by what you can kill, what threatens lethal now, what will become the biggest problem later (such as self-buffers), then damage efficiency.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 1409
+  },
+  {
+   "id": "tjd-cG-lqxY-1500-0",
+   "text": "Each turn check in order: can I kill, can a potion let me kill, can I die, then decide whether this turn is for damage, block or setup.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "tjd-cG-lqxY",
+   "t": 1500
+  },
+  {
+   "id": "zCh7P7O6NqM-319-0",
+   "text": "After a loss, look for your own decisions in the run instead of blaming variance, since nearly every run is winnable at current difficulty.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 319
+  },
+  {
+   "id": "zCh7P7O6NqM-506-0",
+   "text": "When reading the Act 1 map, check the boss first, then count elites and favor fights after the treasure chest since later elites meet a stronger deck.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 506
+  },
+  {
+   "id": "zCh7P7O6NqM-641-0",
+   "text": "Aim for at least two, ideally three, elites in Act 1; taking only one starves you of gold and relics for later acts.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 641
+  },
+  {
+   "id": "zCh7P7O6NqM-776-0",
+   "text": "Path through a rest site before your first elite and between elites, so you can upgrade your best damage card before the fight.",
+   "topic": "rest-sites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 776
+  },
+  {
+   "id": "zCh7P7O6NqM-913-0",
+   "text": "Build in fail-safes when pathing: avoid single lines of back-to-back combats into an elite so you can bypass it if you are low on HP.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 913
+  },
+  {
+   "id": "zCh7P7O6NqM-1051-0",
+   "text": "Early on, take cards that raise average damage per card above the starter Strike's 6, to about 12, targeting about 100 damage in three turns to beat Act 1 elites.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 1051
+  },
+  {
+   "id": "zCh7P7O6NqM-1143-0",
+   "text": "Use shops for card removal when your deck is small, since removals stack, or save past about 300 gold for a relic; skip shops with under about 100 gold.",
+   "topic": "shops",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 1143
+  },
+  {
+   "id": "zCh7P7O6NqM-1326-0",
+   "text": "Avoid resting when HP is above half; upgrading a key card often saves more HP by shortening later fights.",
+   "topic": "rest-sites",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 1326
+  },
+  {
+   "id": "zCh7P7O6NqM-1371-0",
+   "text": "Use potions aggressively on the first elite whenever one can save 10-20 HP, because killing it early snowballs your later elites.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 1371
+  },
+  {
+   "id": "zCh7P7O6NqM-1418-0",
+   "text": "Act 2 elites are the hardest fights; take them later in the act with scaling in hand, aim for about two, and do not enter before your deck can scale.",
+   "topic": "elites",
+   "character": "any",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 1418
+  },
+  {
+   "id": "zCh7P7O6NqM-1735-0",
+   "text": "Build a library of archetypes you can scale with, so the run does not depend on seeing one specific card; forcing a single build causes losses.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 1735
+  },
+  {
+   "id": "zCh7P7O6NqM-1826-0",
+   "text": "In Act 2 skip card rewards that do not advance your chosen archetype, since extra random cards make it harder to find your scaling card.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 1826
+  },
+  {
+   "id": "zCh7P7O6NqM-2010-0",
+   "text": "In Act 3, shift the goal to making bad draws impossible: remove starter cards, hold potions for disaster hands, and gain relics or draw manipulation.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "3",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 2010
+  },
+  {
+   "id": "zCh7P7O6NqM-2329-0",
+   "text": "After every death, spend a couple of minutes on why you died, checking whether your deck was actually as good as it felt.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "zCh7P7O6NqM",
+   "t": 2329
+  },
+  {
+   "id": "RSAXZ2K75xo-93-0",
+   "text": "Forge cards only add damage to the single Sovereign Blade, which spawns once per fight, so the blade is a one-shot payoff rather than sustained damage.",
+   "topic": "character-plan",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 93
+  },
+  {
+   "id": "RSAXZ2K75xo-274-0",
+   "text": "Regent has many excellent cards and many dead ones with little between, so identify the good ones and skip packs that would only harm your deck.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 274
+  },
+  {
+   "id": "RSAXZ2K75xo-411-0",
+   "text": "On Regent, push card rewards and shop visits early until you hold a functional core deck; relics cannot help a deck lacking good cards.",
+   "topic": "shops",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 411
+  },
+  {
+   "id": "RSAXZ2K75xo-687-0",
+   "text": "Prioritize early damage (such as Begone, Guiding Star or Photon Cut) to kill elites fast, then add engine-support cards; in Act 1 focus on damage, block and max HP to survive until Act 2 scaling.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 687
+  },
+  {
+   "id": "RSAXZ2K75xo-550-0",
+   "text": "Child of the Stars with reliable star generation (such as Genesis) can replace most block cards, so you can spend energy on attacks.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 550
+  },
+  {
+   "id": "RSAXZ2K75xo-868-0",
+   "text": "Block that gives vigor (such as Patter) paired with a multi-hit attack (such as Celestial Might) gets you through most of Act 1.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 868
+  },
+  {
+   "id": "RSAXZ2K75xo-1097-0",
+   "text": "Take Royal Gamble early even though it costs five; it is the strongest star source and payoff is worth a few dead draws.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 1097
+  },
+  {
+   "id": "RSAXZ2K75xo-1414-0",
+   "text": "For a radiate or Stardust kill, stack a big star burst (Royal Gamble, Hidden Cache, Genesis) and vigor, which persists across turns as long as you do not attack.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 1414
+  },
+  {
+   "id": "RSAXZ2K75xo-1822-0",
+   "text": "Avoid the forge archetype unless you find Seeking Edge, because the blade is rarely replayed and one-target damage is slow relative to common attacks.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 1822
+  },
+  {
+   "id": "RSAXZ2K75xo-1368-0",
+   "text": "Skip the cards that add random colorless cards for two energy; they clog your hand and cost too much to be playable.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 1368
+  },
+  {
+   "id": "RSAXZ2K75xo-2003-0",
+   "text": "With strong targeted exhaust (Charge, Begone, Guards, Tyranny) shrink to a tiny deck and loop it with Alignment and Glow, spending spare star on a finisher.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 2003
+  },
+  {
+   "id": "RSAXZ2K75xo-1731-0",
+   "text": "Lunar Blast with Decisions, Decisions is the hardest Regent build to assemble, so a newer player should prefer more straightforward archetypes.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 1731
+  },
+  {
+   "id": "RSAXZ2K75xo-595-0",
+   "text": "Comet should be taken almost every time: your first two cards each turn are free, including star costs, so great cards get cheaper.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "RSAXZ2K75xo",
+   "t": 595
+  },
+  {
+   "id": "Y6a5zUvmZWI-227-0",
+   "text": "At Ascension 9 and above, enemy damage rises so small hits become unavoidable; end fights quickly or chip damage accumulates and kills you.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 227
+  },
+  {
+   "id": "Y6a5zUvmZWI-318-0",
+   "text": "At high ascension, draft to solve your deck's current problem each floor and avoid speculative picks that weaken you before the payoff arrives.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 318
+  },
+  {
+   "id": "Y6a5zUvmZWI-454-0",
+   "text": "Regent can reshape its deck to any goal, so decide your win plan for each fight and play toward it; random play wastes the kit.",
+   "topic": "mindset",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 454
+  },
+  {
+   "id": "Y6a5zUvmZWI-635-0",
+   "text": "On Regent, buying a strong card in a shop matters more than removing a Strike, since its kit works around a messy deck.",
+   "topic": "shops",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 635
+  },
+  {
+   "id": "Y6a5zUvmZWI-908-0",
+   "text": "Multi-hit star payoffs cannot one-shot a boss without strength or vigor scaling; generating hundreds of star alone is unrealistic.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 908
+  },
+  {
+   "id": "Y6a5zUvmZWI-954-0",
+   "text": "Keep around 200 gold and take events in Act 1 in case the event offering Feeding Frenzy appears, which makes one-shotting bosses easy.",
+   "topic": "pathing",
+   "character": "Regent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 954
+  },
+  {
+   "id": "Y6a5zUvmZWI-1090-0",
+   "text": "Fight elites for relics: energy, vigor or strength relics (such as Akabeko's 8 vigor) make one-shot builds far easier to assemble.",
+   "topic": "elites",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 1090
+  },
+  {
+   "id": "Y6a5zUvmZWI-1318-0",
+   "text": "Knockout Blow star needs a kill, so it does not work against most bosses and should not be counted on for one-shot star builds.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 1318
+  },
+  {
+   "id": "Y6a5zUvmZWI-1863-0",
+   "text": "Forge-maxing is not optimal: two to four good forge cards, about 10-15% of the deck, suffice; spend the energy replaying the blade instead.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 1863
+  },
+  {
+   "id": "Y6a5zUvmZWI-2226-0",
+   "text": "Do not hoard star-costed cards without star generation, or half your deck will be unplayable in long fights; take Glow or Hidden Cache first.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 2226
+  },
+  {
+   "id": "Y6a5zUvmZWI-2271-0",
+   "text": "Crush Under is strong in the first few floors against multi-enemy fights and some Act 1 bosses (such as the Kin), though it fades in Act 2.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 2271
+  },
+  {
+   "id": "Y6a5zUvmZWI-3086-0",
+   "text": "Stardust spends all your star, so take it only after you have some star generation; Radiate does not drain star.",
+   "topic": "card-picks",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 3086
+  },
+  {
+   "id": "Y6a5zUvmZWI-1591-0",
+   "text": "Heavenly Drill needs lots of energy; Convergence lets you hold it a turn, and non-turn-one energy relics (such as Candelabra) make one-shotting bosses easy.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "Y6a5zUvmZWI",
+   "t": 1591
+  },
+  {
+   "id": "b_K0WRmNgwY-45-0",
+   "text": "Exhaust is good for Ironclad: removing bad cards mid-fight raises your deck's density of good cards, especially for scaling cards like Rampage.",
+   "topic": "character-plan",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 45
+  },
+  {
+   "id": "b_K0WRmNgwY-135-0",
+   "text": "With Ironclad's end-of-combat healing, accept small chip damage and push damage instead of over-blocking to stop an enemy from scaling up.",
+   "topic": "combat",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 135
+  },
+  {
+   "id": "b_K0WRmNgwY-227-0",
+   "text": "When unsure what to do as Ironclad, attack; it is harder to fail than blocking, but do not take big hits every turn.",
+   "topic": "combat",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 227
+  },
+  {
+   "id": "b_K0WRmNgwY-407-0",
+   "text": "Chasing infinites is currently the most reliable Ironclad win plan because nothing punishes it, though a patch will likely change that.",
+   "topic": "character-plan",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 407
+  },
+  {
+   "id": "b_K0WRmNgwY-772-0",
+   "text": "To go infinite, shrink the deck with exhaust, add a card-draw engine and an energy source.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 772
+  },
+  {
+   "id": "b_K0WRmNgwY-954-0",
+   "text": "Two Spites plus a way to hurt yourself form an easy infinite, so take Spite highly when going for loops.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 954
+  },
+  {
+   "id": "b_K0WRmNgwY-864-0",
+   "text": "Vicious draws a card for each vulnerable applied, so with multi-enemy vulnerable like Thunderclap it becomes huge draw; take Taunt and Molten Fist.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 864
+  },
+  {
+   "id": "b_K0WRmNgwY-1136-0",
+   "text": "Strength builds want cheap multi-hit payoffs like Sword Boomerang, Whirlwind or Fiend Fire, since strength adds to every hit.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 1136
+  },
+  {
+   "id": "b_K0WRmNgwY-1226-0",
+   "text": "Self-damage builds hinge on Inferno and Rupture; Centennial Puzzle plus Bloodletting gives a strong turn-one start.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 1226
+  },
+  {
+   "id": "b_K0WRmNgwY-1318-0",
+   "text": "Body Slam and Barricade builds are situational because the payoffs are mostly rares; start with Crimson Mantle and Unmovable and speculate on Body Slam.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 1318
+  },
+  {
+   "id": "b_K0WRmNgwY-1545-0",
+   "text": "Take one Battle Trance; a second is sketchy and three is bad, since its no-draw drawback hurts when you draw copies.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 1545
+  },
+  {
+   "id": "b_K0WRmNgwY-453-0",
+   "text": "Take early damage first (such as Pommel Strike, Headbutt or Molten Fist) to clear Act 1 and its elites quickly, then plan a scaling build for Act 2 and 3.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "b_K0WRmNgwY",
+   "t": 453
+  },
+  {
+   "id": "hyt7Dr5rn2Y-91-0",
+   "text": "At A9 enemy damage rises sharply versus normal block, making small damage nearly unavoidable; long fights and dead draws can then kill you.",
+   "topic": "mindset",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 91
+  },
+  {
+   "id": "hyt7Dr5rn2Y-320-0",
+   "text": "On high ascension draft cards that help immediately and later transition into scaling, such as damage and block first, then Rupture.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 320
+  },
+  {
+   "id": "hyt7Dr5rn2Y-410-0",
+   "text": "Take Bloodletting almost always as it scales late, though more than about two upgraded copies is too many.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 410
+  },
+  {
+   "id": "hyt7Dr5rn2Y-547-0",
+   "text": "Avoid cards that do not transition into a build, such as plain attacks, since Ironclad's hard part is scaling past Act 1.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 547
+  },
+  {
+   "id": "hyt7Dr5rn2Y-547-1",
+   "text": "Sword Boomerang becomes a top strength payoff when you have reliable strength or strength relics, since it hits several times.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 547
+  },
+  {
+   "id": "hyt7Dr5rn2Y-684-0",
+   "text": "Take the first Battle Trance; a second is mediocre and three or more feels bad since you draw into dead copies.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 684
+  },
+  {
+   "id": "hyt7Dr5rn2Y-1187-0",
+   "text": "Get one to three multi-enemy solves by Act 2, such as Whirlwind, Inferno or Breakthrough, to make Act 2 far easier.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 1187
+  },
+  {
+   "id": "hyt7Dr5rn2Y-1553-0",
+   "text": "For A10 you need four solves: multi-enemy fights, boss damage scaling, a block plan, and ideally a card-draw plan.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 1553
+  },
+  {
+   "id": "hyt7Dr5rn2Y-1462-0",
+   "text": "Take elites for relics: Ironclad uses relics well, and block relics such as Anchor, Cloak Clasp or Ornamental Fan, or Crimson Mantle, can replace block cards, freeing the deck for damage.",
+   "topic": "relics-potions",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 1462
+  },
+  {
+   "id": "hyt7Dr5rn2Y-1644-0",
+   "text": "Most Ironclad losses come from misplays, such as attacking without confirmed lethal; verify lethal before committing and block otherwise.",
+   "topic": "mindset",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 1644
+  },
+  {
+   "id": "hyt7Dr5rn2Y-1734-0",
+   "text": "Act 1 boss is the Ironclad's scariest point; AoE makes Act 2 nearly free, then scale damage until a few attacks kill the boss.",
+   "topic": "mindset",
+   "character": "Ironclad",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hyt7Dr5rn2Y",
+   "t": 1734
+  },
+  {
+   "id": "lfQ8T_HF-OM-47-0",
+   "text": "In multiplayer, value actions by their net team benefit; debuffs like vulnerable and weak help everyone while self-buffs only help you.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 47
+  },
+  {
+   "id": "lfQ8T_HF-OM-141-0",
+   "text": "Keep enemies vulnerable and weak for the entire combat in co-op; if debuffs are missing on a turn, draft more debuff cards.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 141
+  },
+  {
+   "id": "lfQ8T_HF-OM-186-0",
+   "text": "Enemy damage does not scale with player count, so co-op needs less block and leaves room for setup and scaling cards.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 186
+  },
+  {
+   "id": "lfQ8T_HF-OM-231-0",
+   "text": "Teammates take turns covering block and debuffs so one player can play setup powers safely; communicate who scales when.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 231
+  },
+  {
+   "id": "lfQ8T_HF-OM-323-0",
+   "text": "In co-op, scaling potential beats middling damage; aim for one or two players to scale hard enough to one-shot bosses.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 323
+  },
+  {
+   "id": "lfQ8T_HF-OM-368-0",
+   "text": "Players can specialize as damage, block or debuff roles, provided the team handles combats together.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 368
+  },
+  {
+   "id": "lfQ8T_HF-OM-504-0",
+   "text": "Draft from the start for how you could one-shot the boss by yourself, rather than adding modest damage.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 504
+  },
+  {
+   "id": "lfQ8T_HF-OM-641-0",
+   "text": "In co-op, debuffs should be up almost every turn by Act 2, and an Act 2 boss should face someone doing hundreds of damage.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 641
+  },
+  {
+   "id": "lfQ8T_HF-OM-686-0",
+   "text": "Cards that make enemies lose strength or weaken them, like Piercing Wail or Debilitate, effectively block for the whole team; take as many as you can.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 686
+  },
+  {
+   "id": "lfQ8T_HF-OM-822-0",
+   "text": "Flanking-style cards (such as Flanking and Knockdown) that boost damage for teammates are high value; a Silent supporting with debuffs and Flanking solves much of the run.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 822
+  },
+  {
+   "id": "lfQ8T_HF-OM-869-0",
+   "text": "All-player cards (energy, draw, block) scale with player count; prefer ones teammates can use on their own, like Glimpse Beyond over Huddle Up.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 869
+  },
+  {
+   "id": "lfQ8T_HF-OM-1097-0",
+   "text": "Tank (block for teammates) is poor in co-op: unplayable with two players, marginal with three, only reasonable with four.",
+   "topic": "co-op",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 1097
+  },
+  {
+   "id": "lfQ8T_HF-OM-1143-0",
+   "text": "Skip kill-credit or wait-for-teammate cards in co-op because the communication slows play.",
+   "topic": "co-op",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 1143
+  },
+  {
+   "id": "lfQ8T_HF-OM-1188-0",
+   "text": "Defect has little synergy in co-op and just scales alone; Silent, Necrobinder and Ironclad fill clearer team roles.",
+   "topic": "co-op",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "lfQ8T_HF-OM",
+   "t": 1188
+  },
+  {
+   "id": "a7dGrKlfuTs-91-0",
+   "text": "On high ascensions, every card you add should make the deck stronger right away; draft payoff cards only after their enablers are already in the deck.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 91
+  },
+  {
+   "id": "a7dGrKlfuTs-227-0",
+   "text": "When an elite is coming, take the card that beats it now rather than a better late-game scaling card; scaling can be found later.",
+   "topic": "elites",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 227
+  },
+  {
+   "id": "a7dGrKlfuTs-2060-0",
+   "text": "Before taking an elite, go through each elite you might meet and ask whether your deck has a concrete plan to beat it; otherwise path away.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 2060
+  },
+  {
+   "id": "a7dGrKlfuTs-1005-0",
+   "text": "Cards that fall off after Act 1 (like Blight Strike) are still worth taking on floor one if they get you through the early fights.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 1005
+  },
+  {
+   "id": "a7dGrKlfuTs-1602-0",
+   "text": "Secure one to three multi-enemy solutions by the start of Act 2, since early Act 2 multi-enemy fights, especially the Decimillipede, are dangerous without them.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 1602
+  },
+  {
+   "id": "a7dGrKlfuTs-1696-0",
+   "text": "Check your deck has four plans: multi-enemy answer, damage scaling, block, and card draw; the damage plan is usually the hardest to find for a defensive character.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 1696
+  },
+  {
+   "id": "a7dGrKlfuTs-2151-0",
+   "text": "Do not fear a big deck with this character: powers spread out across more cards, so you rarely draw a hand of dead power cards.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 2151
+  },
+  {
+   "id": "a7dGrKlfuTs-1282-0",
+   "text": "You can mix archetypes freely; taking a payoff card does not lock you into one build, so combine big damage, soul, and doom pieces as they come.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 1282
+  },
+  {
+   "id": "a7dGrKlfuTs-2151-1",
+   "text": "Store block on the Osty summon on turns you can, so a turn with a bad draw does not hurt you.",
+   "topic": "combat",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 2151
+  },
+  {
+   "id": "a7dGrKlfuTs-2060-1",
+   "text": "Common losses come from a damage plan that is too slow and from scaling too little in Act 1; do not skip elites you can beat.",
+   "topic": "mindset",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 2060
+  },
+  {
+   "id": "a7dGrKlfuTs-1741-0",
+   "text": "Powers-based card draw like Pagestorm needs several ethereal cards in the deck to pay off; take it once you have about three.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "a7dGrKlfuTs",
+   "t": 1741
+  },
+  {
+   "id": "jolAylOzgwo-318-0",
+   "text": "Soul cards are best treated as a card you draw later; if you do not need the draw this turn, defer it to a future turn to bank value.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 318
+  },
+  {
+   "id": "jolAylOzgwo-318-1",
+   "text": "Play for deck manipulation and engine building: reliably reach any card you need, and use stored block and deferred draws to reduce variance.",
+   "topic": "character-plan",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 318
+  },
+  {
+   "id": "jolAylOzgwo-636-0",
+   "text": "Early on, take damage first so you can kill elites, then card manipulation; Act 2 and 3 are when block and large damage scaling become required.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 636
+  },
+  {
+   "id": "jolAylOzgwo-1363-0",
+   "text": "You only need one or two reliable block cards early; take cards that find or retain them instead of more block cards.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 1363
+  },
+  {
+   "id": "jolAylOzgwo-1090-0",
+   "text": "Take Graveblast early: returning a card from the discard pile each play scales into the late game, and one or two copies of Snap are enough.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 1090
+  },
+  {
+   "id": "jolAylOzgwo-1590-0",
+   "text": "Combine energy cards like Borrowed Time with discard-pile retrieval (Graveblast, Dredge) to build free energy into the deck.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 1590
+  },
+  {
+   "id": "jolAylOzgwo-1636-0",
+   "text": "Soul and Osty attacks are the most reliable scaling plans to aim for; ethereal payoffs only work when you happen to have the enablers.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 1636
+  },
+  {
+   "id": "jolAylOzgwo-1500-0",
+   "text": "Skip Doom as your main scaling plan in this version; it only works as extra value on cards that happen to apply it.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 1500
+  },
+  {
+   "id": "jolAylOzgwo-1817-0",
+   "text": "Once you take Squeeze, pick up every Sic 'Em and Rattle you can; they combine well and are hard to overdo.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 1817
+  },
+  {
+   "id": "jolAylOzgwo-2000-0",
+   "text": "A damage-multiplier plan like Lethality works best with vulnerable on the target, because the bonuses multiply.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "jolAylOzgwo",
+   "t": 2000
+  },
+  {
+   "id": "hxy1T4YFCWM-0-0",
+   "text": "Sly cards play themselves when discarded, so take discard effects and card draw freely; discarding becomes pure upside.",
+   "topic": "character-plan",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 0
+  },
+  {
+   "id": "hxy1T4YFCWM-137-0",
+   "text": "Poison scales with the triangle numbers, so upgrades that add poison are worth far more than their face number suggests; value long fights.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 137
+  },
+  {
+   "id": "hxy1T4YFCWM-460-0",
+   "text": "Because her starting deck is larger, either remove strikes or fill the deck with card draw so the basics become a small share.",
+   "topic": "deckbuilding",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 460
+  },
+  {
+   "id": "hxy1T4YFCWM-550-0",
+   "text": "Silent starts defensive with weak damage, so take early damage cards first to be able to kill elites.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 550
+  },
+  {
+   "id": "hxy1T4YFCWM-1051-0",
+   "text": "Grab Dagger Throw in Act 1 for cheap draw-and-discard that fuels sly; take it less often later as better enablers appear.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 1051
+  },
+  {
+   "id": "hxy1T4YFCWM-1143-0",
+   "text": "Sly payoff cards like Haze need enough discard enablers; they are weak in early Act 1 but excellent from late Act 1 onward.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 1143
+  },
+  {
+   "id": "hxy1T4YFCWM-1507-0",
+   "text": "Take Tools of the Trade, Prepared and Acrobatics in multiples; card draw plus discard feeds sly and filters your hand every turn.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 1507
+  },
+  {
+   "id": "hxy1T4YFCWM-1553-0",
+   "text": "Poison decks win by surviving long enough for the stacks to tick, so draft block and defense before more poison.",
+   "topic": "deckbuilding",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 1553
+  },
+  {
+   "id": "hxy1T4YFCWM-1235-0",
+   "text": "Shiv payoffs like Knife Trap or Accuracy do nothing without shivs, so take shiv generators first and payoffs afterward.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 1235
+  },
+  {
+   "id": "hxy1T4YFCWM-2102-0",
+   "text": "If you find The Hunt in Act 1, take it and use it on a boss to get double rare card rewards.",
+   "topic": "relics-potions",
+   "character": "Silent",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 2102
+  },
+  {
+   "id": "hxy1T4YFCWM-1143-1",
+   "text": "Evaluate cards by average usefulness across runs; a high-ceiling card you rarely can enable ranks below flexible ones you will always play.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "hxy1T4YFCWM",
+   "t": 1143
+  },
+  {
+   "id": "iUVoPGGoq28-322-0",
+   "text": "The Defect's starting lightning orb and Dualcast give strong early damage, so you can take early block cards more freely than other characters.",
+   "topic": "character-plan",
+   "character": "Defect",
+   "act": "1",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 322
+  },
+  {
+   "id": "iUVoPGGoq28-968-0",
+   "text": "Remove strikes first when you can, since orbs do most of the damage and block triggers passives.",
+   "topic": "shops",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 968
+  },
+  {
+   "id": "iUVoPGGoq28-1378-0",
+   "text": "Use easy Act 1 to scale hard, since Act 2 is the Defect's hardest act; if you scale through it, Act 3 is easy.",
+   "topic": "deckbuilding",
+   "character": "Defect",
+   "act": "2",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 1378
+  },
+  {
+   "id": "iUVoPGGoq28-1424-0",
+   "text": "The most reliable scaling plans are orb slots with focus, power spam like Echo Form, and an energy-plus-draw toolbox; statuses and claw are weaker.",
+   "topic": "deckbuilding",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 1424
+  },
+  {
+   "id": "iUVoPGGoq28-1013-0",
+   "text": "With a Loop frost tank, keep a frost orb in the front slot and avoid spamming orbs that push it off.",
+   "topic": "combat",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 1013
+  },
+  {
+   "id": "iUVoPGGoq28-1149-0",
+   "text": "For dark orb builds, avoid channeling extra orbs so dark can build damage, then Dualcast it to kill a single-target boss.",
+   "topic": "combat",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 1149
+  },
+  {
+   "id": "iUVoPGGoq28-598-0",
+   "text": "Hyperbeam is strong in Act 1 but permanently drops focus, so in orb builds treat it as the last card before a kill.",
+   "topic": "card-picks",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 598
+  },
+  {
+   "id": "iUVoPGGoq28-2063-0",
+   "text": "Take Hologram and Turbo for a toolbox deck; a bigger deck makes Hologram better because your discard stays unshuffled longer.",
+   "topic": "card-picks",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 2063
+  },
+  {
+   "id": "iUVoPGGoq28-1652-0",
+   "text": "Frost-orb generation is generally the strongest because block matters most; focus boosts add multiplicatively to orb slots.",
+   "topic": "card-picks",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 1652
+  },
+  {
+   "id": "iUVoPGGoq28-1880-0",
+   "text": "A status-card build is lower tier; judge a build by how many plays of its repeatable cards it needs to kill a boss.",
+   "topic": "card-picks",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 1880
+  },
+  {
+   "id": "iUVoPGGoq28-1972-0",
+   "text": "Take Bulk Up early if offered: strength and dexterity make your base cards hit and block harder, and with a frost orb Act 1 becomes safe.",
+   "topic": "relics-potions",
+   "character": "Defect",
+   "act": "any",
+   "creator": "Caleb Gannon Gaming",
+   "video": "iUVoPGGoq28",
+   "t": 1972
+  },
+  {
+   "id": "95h86sLZpCI-52-0",
+   "text": "The fastest way to strengthen a starter deck is adding decent cards that do something useful for their energy cost; they need not fit an archetype or be rare.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 52
+  },
+  {
+   "id": "95h86sLZpCI-147-0",
+   "text": "Removing weak cards raises how often your hands contain your decent cards, so card removal compounds with every good card you add.",
+   "topic": "shops",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 147
+  },
+  {
+   "id": "95h86sLZpCI-244-0",
+   "text": "Your deck needs some way to do more over a long fight, but scaling need not come from one matching keyword theme.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 244
+  },
+  {
+   "id": "95h86sLZpCI-394-0",
+   "text": "If you struggle to deal damage or block over a boss fight, a single off-theme scaling card, relic or potion can fix it; recognize what the run lacks.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 394
+  },
+  {
+   "id": "95h86sLZpCI-439-0",
+   "text": "Some of the most threatening enemies have only 30 to 40 health, so quick burst damage is valuable, though blocking is the more mandatory of the two needs.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 439
+  },
+  {
+   "id": "95h86sLZpCI-581-0",
+   "text": "Aim to deal some damage nearly every turn, especially in act 1, and to block every turn, so keep enough block cards that you draw them reliably.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "1",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 581
+  },
+  {
+   "id": "95h86sLZpCI-628-0",
+   "text": "Make sure your deck can scale enough to kill bosses within about ten turns, ideally closer to eight; if it cannot, that is a serious problem to fix.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 628
+  },
+  {
+   "id": "95h86sLZpCI-675-0",
+   "text": "Add card draw or energy only when your deck is already a bit stronger than it needs to be; they are a luxury, not mandatory for winning.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 675
+  },
+  {
+   "id": "95h86sLZpCI-723-0",
+   "text": "A draw card is worth taking when you already have very strong cards to find or spare energy that your usual hand cannot spend.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 723
+  },
+  {
+   "id": "95h86sLZpCI-771-0",
+   "text": "Energy gain and card draw justify each other: once you have one, the other becomes more valuable, and the deck can snowball into playing most of itself in one turn.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 771
+  },
+  {
+   "id": "95h86sLZpCI-916-0",
+   "text": "Deck size can cross breakpoints against a specific fight: with a status-adding elite (Phrog Parasite), one extra card can mean six statuses in your next draw pile instead of three.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "1",
+   "creator": "Jorbs",
+   "video": "95h86sLZpCI",
+   "t": 916
+  },
+  {
+   "id": "P1SnsBCOMHo-531-0",
+   "text": "In act 1, resting at campfires to enter the boss with roughly full health (about 60) beats most act 1 bosses even with a deck that is poor against them.",
+   "topic": "rest-sites",
+   "character": "any",
+   "act": "1",
+   "creator": "Jorbs",
+   "video": "P1SnsBCOMHo",
+   "t": 531
+  },
+  {
+   "id": "P1SnsBCOMHo-1492-0",
+   "text": "Early in act 1, prioritize resting over upgrading when you are low on health, since entering the boss healthy matters more than tuning your deck against it.",
+   "topic": "rest-sites",
+   "character": "any",
+   "act": "1",
+   "creator": "Jorbs",
+   "video": "P1SnsBCOMHo",
+   "t": 1492
+  },
+  {
+   "id": "P1SnsBCOMHo-927-0",
+   "text": "Attack commons are good in the overgrowth act, where elites reward damage, but a damage-per-turn cap or shield on elites in the underdocks, such as Skulking Colony, can punish stuffing in extra attacks.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "1",
+   "creator": "Jorbs",
+   "video": "P1SnsBCOMHo",
+   "t": 927
+  },
+  {
+   "id": "P1SnsBCOMHo-2265-0",
+   "text": "Quest events that hand you a curse or card to carry for a stretch pay off strongly when your deck can survive the boss with it, so take them once you are stable.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "P1SnsBCOMHo",
+   "t": 2265
+  },
+  {
+   "id": "W6LR46EJOJ0-530-0",
+   "text": "Raise your worst turn: a few poison cards such as Snakebite give a baseline of damage on turns when you draw no attacks, which wins many fights.",
+   "topic": "deckbuilding",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 530
+  },
+  {
+   "id": "W6LR46EJOJ0-578-0",
+   "text": "Plan to end most fights within about eight turns; adding roughly 40 damage of poison on your weakest turn usually covers that for fights that are not scaling hard.",
+   "topic": "combat",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 578
+  },
+  {
+   "id": "W6LR46EJOJ0-765-0",
+   "text": "Footwork and Shadowmeld make plain Defends block well, so with a few removals her defense can become cheap and reliable without many extra block cards.",
+   "topic": "deckbuilding",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 765
+  },
+  {
+   "id": "W6LR46EJOJ0-859-0",
+   "text": "Without a power that blocks for you every turn, keep a fairly high density of block cards so you draw some each turn.",
+   "topic": "deckbuilding",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 859
+  },
+  {
+   "id": "W6LR46EJOJ0-998-0",
+   "text": "Build around cards good in almost every situation, which lets situational cards in your hand be strong when needed and discarded when not.",
+   "topic": "card-picks",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 998
+  },
+  {
+   "id": "W6LR46EJOJ0-1149-0",
+   "text": "Cheap draw or discard cards like Acrobatics are worth playing to dig for the one card that solves this turn or fight.",
+   "topic": "combat",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 1149
+  },
+  {
+   "id": "W6LR46EJOJ0-1294-0",
+   "text": "Bullet Time pairs with big draw turns and is best held against enemies with one very large turn, which several act 3 bosses have.",
+   "topic": "combat",
+   "character": "Silent",
+   "act": "3",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 1294
+  },
+  {
+   "id": "W6LR46EJOJ0-1395-0",
+   "text": "Condense your solutions: once a few damage cards and a couple of defense boosters cover the fights, stop adding more so your best cards come up more often.",
+   "topic": "deckbuilding",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 1395
+  },
+  {
+   "id": "W6LR46EJOJ0-1599-0",
+   "text": "The first pass through your draw pile is different from later ones; setup cards get played then, so manage how fast you cycle and how much you put into play.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 1599
+  },
+  {
+   "id": "W6LR46EJOJ0-1986-0",
+   "text": "Do not overscale: slow powers like Master Planner become dead draws when you already kill fights quickly, and drawing them with another dead card ruins a turn.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 1986
+  },
+  {
+   "id": "W6LR46EJOJ0-2277-0",
+   "text": "When a run offers few strong scaling cards, accept a larger deck with more defensive copies so you can survive and win longer boss fights.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 2277
+  },
+  {
+   "id": "W6LR46EJOJ0-2375-0",
+   "text": "Hand size caps at 10, so late in a run with lots of card draw, stop taking more draw once you often hit the cap.",
+   "topic": "deckbuilding",
+   "character": "Silent",
+   "act": "any",
+   "creator": "Jorbs",
+   "video": "W6LR46EJOJ0",
+   "t": 2375
+  },
+  {
+   "id": "IqNkmsA0PLo-187-0",
+   "text": "Sort your deck into frontloaded damage, scaling damage, frontloaded block, scaling block and acceleration, and check which of these the coming fights actually demand.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "IqNkmsA0PLo",
+   "t": 187
+  },
+  {
+   "id": "IqNkmsA0PLo-284-0",
+   "text": "Work out what upcoming bosses and elites ask of your deck, then pick cards to answer that, rather than only drafting to beat the average enemy.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "IqNkmsA0PLo",
+   "t": 284
+  },
+  {
+   "id": "IqNkmsA0PLo-330-0",
+   "text": "Barricade adds no block; it keeps block across turns, so treat it as acceleration (like draw or energy) and expect it to pay off only if drawn early.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "IqNkmsA0PLo",
+   "t": 330
+  },
+  {
+   "id": "IqNkmsA0PLo-474-0",
+   "text": "If your opening hands miss the pieces your game plan needs, drop the plan and switch to another line early instead of forcing it.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "IqNkmsA0PLo",
+   "t": 474
+  },
+  {
+   "id": "IqNkmsA0PLo-474-1",
+   "text": "In a strength-payoff deck, work out how many attacks you must play in one turn to trigger payoffs and set up block so you can afford them, even by playing Anger first.",
+   "topic": "combat",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "IqNkmsA0PLo",
+   "t": 474
+  },
+  {
+   "id": "IqNkmsA0PLo-520-0",
+   "text": "A plan can be sound and still fail, so avoid tunnel vision on one idea and keep checking how well the deck meets each bucket.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "IqNkmsA0PLo",
+   "t": 520
+  },
+  {
+   "id": "XGHSM0CVibo-52-0",
+   "text": "When blocking cannot win a fight, it can be right to take a big hit on purpose to set up Vulnerable and Strength for a burst kill next turn.",
+   "topic": "combat",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "XGHSM0CVibo",
+   "t": 52
+  },
+  {
+   "id": "XGHSM0CVibo-195-0",
+   "text": "A fight that seems to need a specific deck can often be beaten by finding a different game plan with the cards you already have.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "XGHSM0CVibo",
+   "t": 195
+  },
+  {
+   "id": "XGHSM0CVibo-335-0",
+   "text": "If a small subset of your deck wins alone (Anger, a Vulnerable card, draw), exhaust or cycle everything else away and loop those cards.",
+   "topic": "combat",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "XGHSM0CVibo",
+   "t": 335
+  },
+  {
+   "id": "XGHSM0CVibo-629-0",
+   "text": "With targeted exhaust available, check whether exhausting down to Strength and draw cards produces enough output to win, since output often comes from looping a thin deck.",
+   "topic": "combat",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "XGHSM0CVibo",
+   "t": 629
+  },
+  {
+   "id": "XGHSM0CVibo-682-0",
+   "text": "The hardest fights are those asking your deck an unusual question, so know the upcoming boss early and draft or hold answers for it before it arrives.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "XGHSM0CVibo",
+   "t": 682
+  },
+  {
+   "id": "XGHSM0CVibo-732-0",
+   "text": "A normally bad card like Rampage can be worth taking when a specific boss problem is coming and you have a way to loop it, such as Ashwater.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "XGHSM0CVibo",
+   "t": 732
+  },
+  {
+   "id": "qB32y8nhMlk-51-0",
+   "text": "Ironclad wants front-loaded Neow bonuses that help it trade into elites in Act 1, since Burning Blood heals most when you can fight often.",
+   "topic": "relics-potions",
+   "character": "Ironclad",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 51
+  },
+  {
+   "id": "qB32y8nhMlk-96-0",
+   "text": "Gold bonuses are strong on Ironclad because its starter deck is weak in hallway fights and it mostly wants to spend gold on relics at a late shop.",
+   "topic": "relics-potions",
+   "character": "Ironclad",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 96
+  },
+  {
+   "id": "qB32y8nhMlk-189-0",
+   "text": "Plan your Act 1 path around when the first hard hallway pool appears (after three easy fights), because easy pools are much safer and give the same rewards.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 189
+  },
+  {
+   "id": "qB32y8nhMlk-293-0",
+   "text": "Ironclad often does best skipping the early shop and saving gold for a big mid or late Act 1 shop, mainly to buy relics.",
+   "topic": "shops",
+   "character": "Ironclad",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 293
+  },
+  {
+   "id": "qB32y8nhMlk-338-0",
+   "text": "If you have at most one potion, an early shop trip to buy a potion can be worth it, because a missed relic cannot be bought later.",
+   "topic": "shops",
+   "character": "any",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 338
+  },
+  {
+   "id": "qB32y8nhMlk-571-0",
+   "text": "Avoid slow scaling cards that do nothing for an act unless you are comfortably ahead, and spread your risk across the run.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 571
+  },
+  {
+   "id": "qB32y8nhMlk-770-0",
+   "text": "Overgrowth rewards damage and bursting down enemies, while Underdocks rewards heavy block, so draft attacks or blocks to match the Act 1 you got.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 770
+  },
+  {
+   "id": "qB32y8nhMlk-1059-0",
+   "text": "Save potions for the Act 1 boss, since bosses like Waterfall Giant can HP-check or kill you and the fight is a resource war.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 1059
+  },
+  {
+   "id": "qB32y8nhMlk-1264-0",
+   "text": "Silent draws extra cards on turn one, so she reliably finds block and can play slowly, which makes her flexible with Neow bonuses and safe early.",
+   "topic": "character-plan",
+   "character": "Silent",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 1264
+  },
+  {
+   "id": "qB32y8nhMlk-1847-0",
+   "text": "Before fighting elites as Silent, upgrade Neutralize and get some solid block cards, then take as many elites as you like.",
+   "topic": "elites",
+   "character": "Silent",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 1847
+  },
+  {
+   "id": "qB32y8nhMlk-1994-0",
+   "text": "Regent should skip weak or merely okay cards and take early power, because the best Regent cards are huge and extra bloat hurts star economy.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 1994
+  },
+  {
+   "id": "qB32y8nhMlk-2092-0",
+   "text": "Regent should visit the early shop and take many hallway fights to see as many Regent cards as possible, since finding one standout card snowballs the run.",
+   "topic": "shops",
+   "character": "Regent",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 2092
+  },
+  {
+   "id": "qB32y8nhMlk-2861-0",
+   "text": "Removing Strikes is very strong on Necrobinder, but be careful in Overgrowth where Phrog Parasite fights can drag on and flood you with status cards.",
+   "topic": "shops",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 2861
+  },
+  {
+   "id": "qB32y8nhMlk-3201-0",
+   "text": "On Necrobinder, avoid speculative win-condition cards like Pull from Below early; your win condition is already Unleash, so pick good block and fundamentals.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 3201
+  },
+  {
+   "id": "qB32y8nhMlk-3395-0",
+   "text": "You can buy a potion to answer one dangerous Act 1 fight instead of adding a card you would not otherwise want to your deck.",
+   "topic": "relics-potions",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 3395
+  },
+  {
+   "id": "qB32y8nhMlk-3939-0",
+   "text": "Defect's early game is about finding frontloaded block such as Glacier or Chill and filling orb slots, since Zap and Dualcast do not block.",
+   "topic": "character-plan",
+   "character": "Defect",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 3939
+  },
+  {
+   "id": "qB32y8nhMlk-4087-0",
+   "text": "Early on, take good orbs and raw damage rather than temporary focus cards, which depend on Frost and are upgrade-hungry.",
+   "topic": "card-picks",
+   "character": "Defect",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 4087
+  },
+  {
+   "id": "qB32y8nhMlk-4234-0",
+   "text": "Defect players overbuild; the early turns of fights are what hurt, so do not pick too many setup cards that only shine once everything is out.",
+   "topic": "deckbuilding",
+   "character": "Defect",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 4234
+  },
+  {
+   "id": "qB32y8nhMlk-4676-0",
+   "text": "The Spoils Map is a high-variance trade: you carry a curse and need a later shop to cash in 600 gold, so take it when you can reach a shop safely.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qB32y8nhMlk",
+   "t": 4676
+  },
+  {
+   "id": "qQFyhWqhX9E-0-0",
+   "text": "Upgrade at most fires even at low HP when the path is safe enough, because stronger cards later convert better than extra healing.",
+   "topic": "rest-sites",
+   "character": "Defect",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "qQFyhWqhX9E",
+   "t": 0
+  },
+  {
+   "id": "qQFyhWqhX9E-407-0",
+   "text": "Resting at 20 HP before an advanced hallway can be reasonable, but upgrading a key card like Sunder is often better if you will not die.",
+   "topic": "rest-sites",
+   "character": "Defect",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qQFyhWqhX9E",
+   "t": 407
+  },
+  {
+   "id": "qQFyhWqhX9E-653-0",
+   "text": "A strong defensive relic like Anchor covers enough early damage that upgrading at the fire is often better than resting.",
+   "topic": "rest-sites",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "qQFyhWqhX9E",
+   "t": 653
+  },
+  {
+   "id": "qQFyhWqhX9E-1270-0",
+   "text": "Character-specific relics no longer appear in chests, only in shops and elites, so adapt your plan around which relics you actually find.",
+   "topic": "relics-potions",
+   "character": "Defect",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "qQFyhWqhX9E",
+   "t": 1270
+  },
+  {
+   "id": "qQFyhWqhX9E-1372-0",
+   "text": "Calling Bell is worth taking over a smaller boss relic because it guarantees strong relics from three rarities.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "1",
+   "creator": "JapaneseExport",
+   "video": "qQFyhWqhX9E",
+   "t": 1372
+  },
+  {
+   "id": "qQFyhWqhX9E-2302-0",
+   "text": "Keep a few key potions in reserve, because they decide a bad fight later, so avoid panic-spending them early.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "qQFyhWqhX9E",
+   "t": 2302
+  },
+  {
+   "id": "qQFyhWqhX9E-4155-0",
+   "text": "Adapt your draft to relics you find, such as Anchor allowing less frontloaded block, and avoid overpicking cards the deck does not need.",
+   "topic": "deckbuilding",
+   "character": "Defect",
+   "act": "any",
+   "creator": "JapaneseExport",
+   "video": "qQFyhWqhX9E",
+   "t": 4155
+  },
+  {
+   "id": "SgpdHObvCTY-91-0",
+   "text": "Summon adds health to Osty, which beats plain block because it carries between turns and also raises the damage of Unleash.",
+   "topic": "character-plan",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 91
+  },
+  {
+   "id": "SgpdHObvCTY-136-0",
+   "text": "Sit behind block, grow Osty with summon cards, absorb hits with block instead of Osty, then cash in Unleash for big damage.",
+   "topic": "combat",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 136
+  },
+  {
+   "id": "SgpdHObvCTY-738-0",
+   "text": "Against enemies that don't scale quickly, defend instead of striking, since keeping Osty's health intact makes every Unleash hit harder; starter Strikes are low priority.",
+   "topic": "combat",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 738
+  },
+  {
+   "id": "SgpdHObvCTY-274-0",
+   "text": "Value Doom as delayed or partial damage, since one Doom is worth less than one damage and enemies only die after taking their turn.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 274
+  },
+  {
+   "id": "SgpdHObvCTY-366-0",
+   "text": "Ethereal cards carry big numbers for their cost, so they make good early picks for immediate output while the deck is still weak.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 366
+  },
+  {
+   "id": "SgpdHObvCTY-548-0",
+   "text": "Osty's attacks ignore your Weak and negative Strength and absorb enemy Thorns, so build around Osty attacks when you take Strength-reducing cards or face thorny enemies.",
+   "topic": "character-plan",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 548
+  },
+  {
+   "id": "SgpdHObvCTY-1241-0",
+   "text": "The block-and-grow-Osty plan is weakest against enemies that gain power over time, so switch to killing them quickly rather than stalling.",
+   "topic": "combat",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 1241
+  },
+  {
+   "id": "SgpdHObvCTY-1331-0",
+   "text": "Pick up an area-damage card early, because multi-enemy fights are this character's weak spot with the starting deck.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 1331
+  },
+  {
+   "id": "SgpdHObvCTY-1652-0",
+   "text": "Don't add cards from every synergy package at once; once you have two or three, skip offers that answer no upcoming threat.",
+   "topic": "deckbuilding",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 1652
+  },
+  {
+   "id": "SgpdHObvCTY-1788-0",
+   "text": "When using Doom, plan for the extra turn: enemies don't die until after they act, so keep blocking and bring them to the threshold early.",
+   "topic": "combat",
+   "character": "Necrobinder",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 1788
+  },
+  {
+   "id": "SgpdHObvCTY-1833-0",
+   "text": "Stacking powers and upgrading a power to a bigger effect multiplies your scaling, which makes them strong investments for boss fights.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "SgpdHObvCTY",
+   "t": 1833
+  },
+  {
+   "id": "k77DO43iNk4-299-0",
+   "text": "Star-cost cards carry much bigger numbers than normal cards, so generate stars with cheap cards and spend them on the heavy hitters.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 299
+  },
+  {
+   "id": "k77DO43iNk4-391-0",
+   "text": "Vigor boosts each hit of an attack, so pair it with multi-hit cards for the biggest return.",
+   "topic": "deckbuilding",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 391
+  },
+  {
+   "id": "k77DO43iNk4-485-0",
+   "text": "Forging spends energy and then the Sovereign Blade costs the rest, so avoid heavy forge cards unless you have block and energy to back them.",
+   "topic": "combat",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 485
+  },
+  {
+   "id": "k77DO43iNk4-534-0",
+   "text": "Play Regent offensively: gather resources and spend them on killing enemies fast instead of trying to block everything.",
+   "topic": "combat",
+   "character": "Regent",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 534
+  },
+  {
+   "id": "k77DO43iNk4-629-0",
+   "text": "Early in Act 1, favor rest sites for upgrades and some elites, and check whether the act boss is a multi-enemy fight before choosing cards.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 629
+  },
+  {
+   "id": "k77DO43iNk4-675-0",
+   "text": "Removing a starter Strike or Defend early is worth more than an upgrade, since the plan is replacing them with higher-impact cards.",
+   "topic": "shops",
+   "character": "Regent",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 675
+  },
+  {
+   "id": "k77DO43iNk4-722-0",
+   "text": "Having a potion in hand makes the first couple of elite fights much easier, so buying one with spare gold early can pay off.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 722
+  },
+  {
+   "id": "k77DO43iNk4-822-0",
+   "text": "Take area-damage cards early because they handle multi-enemy fights, including a multi-enemy Act 1 boss such as the Kin Priest.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 822
+  },
+  {
+   "id": "k77DO43iNk4-918-0",
+   "text": "Prioritize elites in Act 1 because the relics they give make the whole run easier.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 918
+  },
+  {
+   "id": "k77DO43iNk4-1214-0",
+   "text": "In elite fights, lean toward dealing damage over blocking, since most are a damage race and a faster kill cuts total damage taken.",
+   "topic": "elites",
+   "character": "any",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 1214
+  },
+  {
+   "id": "k77DO43iNk4-1708-0",
+   "text": "Take cards that synergize with relics you already own, because that interaction is an easy source of extra value.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 1708
+  },
+  {
+   "id": "k77DO43iNk4-1754-0",
+   "text": "Skip blocking for tiny amounts of incoming damage when you can end the fight sooner by spending the energy on damage.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 1754
+  },
+  {
+   "id": "k77DO43iNk4-1849-0",
+   "text": "Use one or more potions in a boss fight, and get scaling powers into play as early as possible.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "1",
+   "creator": "Baalorlord",
+   "video": "k77DO43iNk4",
+   "t": 1849
+  },
+  {
+   "id": "ClC0dNvAGbI-184-0",
+   "text": "When your Ironclad deck has no reliable energy source, value card draw highly, because energy engines can be built from draw even without Bloodletting.",
+   "topic": "deckbuilding",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 184
+  },
+  {
+   "id": "ClC0dNvAGbI-330-0",
+   "text": "Relics that add basic cards to your deck cost Ironclad little, since its Strikes and Defends hold up in early hallway fights better than other characters' basics.",
+   "topic": "relics-potions",
+   "character": "Ironclad",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 330
+  },
+  {
+   "id": "ClC0dNvAGbI-575-0",
+   "text": "Flame Barrier is a top-tier uncommon block card, especially against enemies that hit many times, so take it readily in act one.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 575
+  },
+  {
+   "id": "ClC0dNvAGbI-675-0",
+   "text": "In act one, favor efficient damage commons like Pommel Strike and skip commons that are inefficient to draw or won't pull weight later.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 675
+  },
+  {
+   "id": "ClC0dNvAGbI-877-0",
+   "text": "When no amount of damage you could deal changes the turn the enemy dies, full block early turns instead of attacking, since blocking is the only way to save HP.",
+   "topic": "combat",
+   "character": "any",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 877
+  },
+  {
+   "id": "ClC0dNvAGbI-1021-0",
+   "text": "In multi-enemy fights, kill the enemy whose attacks hurt most first when you can finish it this turn, since removing its damage saves more HP than blocking it.",
+   "topic": "combat",
+   "character": "any",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 1021
+  },
+  {
+   "id": "ClC0dNvAGbI-1069-0",
+   "text": "Against slimes that shuffle Slimed cards into your deck, count how many get added and kill them before the shuffle if possible so you keep a clean draw pile.",
+   "topic": "combat",
+   "character": "any",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 1069
+  },
+  {
+   "id": "ClC0dNvAGbI-1602-0",
+   "text": "If your relics are too weak to carry later acts, take elites aggressively in act one, spend potions freely, and plan to rest afterward to recover.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 1602
+  },
+  {
+   "id": "ClC0dNvAGbI-2318-0",
+   "text": "Make a concrete plan early (path, which fights to spend potions on, where to rest) and execute it; early plans make deckbuilding and pathing choices cohesive.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 2318
+  },
+  {
+   "id": "ClC0dNvAGbI-2422-0",
+   "text": "Prefer relics that boost the power you already have now over ones that pay off later, especially when your deck lacks energy.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 2422
+  },
+  {
+   "id": "ClC0dNvAGbI-2726-0",
+   "text": "When shopping before elites that hit many times or fight long, thorns-style or damage-reducing relics are strong buys with little weakness.",
+   "topic": "shops",
+   "character": "any",
+   "act": "any",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 2726
+  },
+  {
+   "id": "ClC0dNvAGbI-3844-0",
+   "text": "When your deck is scrappy with no strong relics or scaling, look for high-impact powers from boss relic and card offers rather than more filler.",
+   "topic": "card-picks",
+   "character": "Ironclad",
+   "act": "2",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 3844
+  },
+  {
+   "id": "ClC0dNvAGbI-4643-0",
+   "text": "Act three events are high variance in a bad way, so a deck that has a plan usually shouldn't detour to them.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "3",
+   "creator": "NaveGreed",
+   "video": "ClC0dNvAGbI",
+   "t": 4643
+  },
+  {
+   "id": "-JcGOmjAdtY-146-0",
+   "text": "On Necrobinder in act one, get upgrades, potions and an early shop before the hard-pool fights that start at the fourth hallway fight, because a weaker deck takes huge damage there.",
+   "topic": "pathing",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 146
+  },
+  {
+   "id": "-JcGOmjAdtY-236-0",
+   "text": "Necrobinder suffers huge damage swings if slightly weaker than a fight, so she needs extra front-loaded power, such as strong early cards and flexible bonuses.",
+   "topic": "character-plan",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 236
+  },
+  {
+   "id": "-JcGOmjAdtY-475-0",
+   "text": "Treat the shop as the most important act-one node since it saves the most HP, and upgrades are also very powerful early.",
+   "topic": "shops",
+   "character": "any",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 475
+  },
+  {
+   "id": "-JcGOmjAdtY-520-0",
+   "text": "Block fully every turn so Osty keeps growing, since once its number gets high enough you can stop taking damage in most fights.",
+   "topic": "combat",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 520
+  },
+  {
+   "id": "-JcGOmjAdtY-620-0",
+   "text": "In act one take enough damage cards even if mediocre, but skip Powers and low-value skills that do nothing for the deck right now.",
+   "topic": "card-picks",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 620
+  },
+  {
+   "id": "-JcGOmjAdtY-716-0",
+   "text": "Removing a Strike is more attractive on Necrobinder than other characters when your deck already has the block and damage it needs.",
+   "topic": "shops",
+   "character": "Necrobinder",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 716
+  },
+  {
+   "id": "-JcGOmjAdtY-1100-0",
+   "text": "Before an elite, pick upgrades and potions as if you will meet the worst-case elite for your deck, usually the one that punishes your weakest area.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 1100
+  },
+  {
+   "id": "-JcGOmjAdtY-1152-0",
+   "text": "Against Phrog Parasite, an elite that adds a wave of status cards on a timer, kill it before the next wave arrives rather than spreading damage.",
+   "topic": "elites",
+   "character": "any",
+   "act": "1",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 1152
+  },
+  {
+   "id": "-JcGOmjAdtY-2185-0",
+   "text": "Fight more elites in an act when your deck already has answers to each of them, and take early shops since a later one may not exist.",
+   "topic": "elites",
+   "character": "any",
+   "act": "2",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 2185
+  },
+  {
+   "id": "-JcGOmjAdtY-3170-0",
+   "text": "With retain cards, hold your key combo pieces in hand until the full combo is assembled instead of playing them early.",
+   "topic": "combat",
+   "character": "Necrobinder",
+   "act": "2",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 3170
+  },
+  {
+   "id": "-JcGOmjAdtY-5038-0",
+   "text": "Decide early what combo will beat your act three boss and pick pieces for it (retain, vulnerable, extra energy) from act one onward.",
+   "topic": "deckbuilding",
+   "character": "any",
+   "act": "3",
+   "creator": "NaveGreed",
+   "video": "-JcGOmjAdtY",
+   "t": 5038
+  },
+  {
+   "id": "EqR-_u3DYcU-199-0",
+   "text": "In Dread Mode, which is a separate hard mode, skip it for specific challenges or a new modded character; a lower ascension suits learning that character's feel.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "EqR-_u3DYcU",
+   "t": 199
+  },
+  {
+   "id": "EqR-_u3DYcU-397-0",
+   "text": "In Dread Mode, when a dominion forces you to block constantly, add block through powers and other non-card sources rather than relying only on block cards.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "EqR-_u3DYcU",
+   "t": 397
+  },
+  {
+   "id": "EqR-_u3DYcU-444-0",
+   "text": "In Dread Mode, when many enemies carry high-strength multiattacks, cards that blunt multi-hit damage become worth taking even if they looked mediocre before.",
+   "topic": "card-picks",
+   "character": "any",
+   "act": "3",
+   "creator": "Frost Prime",
+   "video": "EqR-_u3DYcU",
+   "t": 444
+  },
+  {
+   "id": "EqR-_u3DYcU-493-0",
+   "text": "In Dread Mode, dominions that buff enemies are healthier than ones that nerf you, since they push you to build more power than the threats.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "EqR-_u3DYcU",
+   "t": 493
+  },
+  {
+   "id": "EqR-_u3DYcU-586-0",
+   "text": "In Dread Mode, top players take as many question-mark rooms and avoid as many fights as possible, because the enemies are strong and fights pay little.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "EqR-_u3DYcU",
+   "t": 586
+  },
+  {
+   "id": "EqR-_u3DYcU-683-0",
+   "text": "In Dread Mode as Ironclad, expect to take few fights in act three because the enemies are deadly; staying alive then matters more than taking risks.",
+   "topic": "pathing",
+   "character": "Ironclad",
+   "act": "3",
+   "creator": "Frost Prime",
+   "video": "EqR-_u3DYcU",
+   "t": 683
+  },
+  {
+   "id": "5eq9E2eQfeA-100-0",
+   "text": "Look at the full map before making your opening pick, and plan the whole route first, since the best pick can depend on it.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 100
+  },
+  {
+   "id": "5eq9E2eQfeA-194-0",
+   "text": "Removing starter Strikes is good, but a smaller deck is not automatically better; do not cut or skip cards just to keep the deck lean.",
+   "topic": "shops",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 194
+  },
+  {
+   "id": "5eq9E2eQfeA-239-0",
+   "text": "Judge a route by its decision points, such as whether you have the health for an elite, and take enough early fights to gather cards, or later fights get harder.",
+   "topic": "pathing",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 239
+  },
+  {
+   "id": "5eq9E2eQfeA-377-0",
+   "text": "Do not take speculative cards that need support you lack, like an orb-focus card with no orbs; pick what works in your current deck.",
+   "topic": "card-picks",
+   "character": "Defect",
+   "act": "1",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 377
+  },
+  {
+   "id": "5eq9E2eQfeA-1727-0",
+   "text": "Order your plays: apply vulnerable and other setup first, spend the cheap cards, and play your big attack last so it benefits from everything.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 1727
+  },
+  {
+   "id": "5eq9E2eQfeA-2304-0",
+   "text": "Check your draw pile before deciding a turn; if next turn's draw looks poor, spend a potion now to secure the kill instead.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 2304
+  },
+  {
+   "id": "5eq9E2eQfeA-2554-0",
+   "text": "Choose relics for the deck you actually have, not the archetype you wish for; for example, extra energy that helps cast an expensive key power beats an unused orb relic.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 2554
+  },
+  {
+   "id": "5eq9E2eQfeA-3130-0",
+   "text": "Play cards that boost your later cards first, then kill an enemy that is dealing damage so you take less.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 3130
+  },
+  {
+   "id": "5eq9E2eQfeA-4197-0",
+   "text": "When several enemies attack, focus kills and weakening on the one dealing the most damage first.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 4197
+  },
+  {
+   "id": "5eq9E2eQfeA-4815-0",
+   "text": "With an Echo Form-style duplicate active, open with the card that gains most from doubling, such as a kill or a scaling card, and plan the order first.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 4815
+  },
+  {
+   "id": "5eq9E2eQfeA-5198-0",
+   "text": "If you are not in danger, do not rush a kill; wait to play a scaling card like Genetic Algorithm so it grows first.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 5198
+  },
+  {
+   "id": "5eq9E2eQfeA-5528-0",
+   "text": "Take a Foul Potion when a shop is coming and your potions are weak, since it is worth gold there.",
+   "topic": "relics-potions",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 5528
+  },
+  {
+   "id": "5eq9E2eQfeA-5872-0",
+   "text": "Read every option's full text, including curse trade-offs, before choosing; missing details, like a free exhaust removal, throws away value.",
+   "topic": "mindset",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 5872
+  },
+  {
+   "id": "5eq9E2eQfeA-6269-0",
+   "text": "Do not add more block than the incoming damage requires; spend the energy on scaling or damage instead of over-defending out of fear.",
+   "topic": "combat",
+   "character": "any",
+   "act": "any",
+   "creator": "Frost Prime",
+   "video": "5eq9E2eQfeA",
+   "t": 6269
+  }
+ ]
+}
