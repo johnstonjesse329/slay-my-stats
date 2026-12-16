@@ -7,12 +7,29 @@ uploads, detailed fight logs and in-game stats. Your profile lives at `/u/<name>
 
 ![Overview tab of a player profile](images/site-overview.png)
 
-## What it does
+## What you get
 
-- **Overview:** totals, the ascension tracker, win rates and records per character.
-- **Runs:** every run with its path, fights, deck and relics floor by floor, and synergies in the final deck. Multiplayer runs show each player's copy.
-- **Cards, Relics, Seeds:** how each card, relic and seed has done for you.
-- **Filters, feedback and What's new** on every page.
+**On the site**
+
+- **Overview:** totals, an ascension tracker (each character's highest win, with the game's Dread gem past A10) and win rates and records per character. "Wins and drafting help" plots how your wins and ascension progress over your runs.
+- **Runs:** every run with its path, fights, and deck and relics floor by floor. Drag across the floor charts to see what changed in a stretch, and open the final deck's **Explore synergies** to see what feeds what.
+- **Run strength:** each run gets a rating (OP, Hype, Mid or Rough) and a Keeping Up by Floor view.
+- **Multiplayer:** when the other players uploaded too, each seat's copy of the run sits in a tab, and **Everyone** compares HP, damage and gold. A **Partners** tab shows your records with the people you play with.
+- **Cards, Relics, Seeds:** pick and win rates for every card and relic, yours beside every player's, plus seed lookup.
+- **Players and OP runs:** browse everyone who has uploaded, and every OP win with its final deck and relics.
+- **Tips:** short tips from guide videos and creators, filterable by character, topic or creator.
+- **Filters and What's new:** a sticky filter bar with saved presets and shareable links, and a What's new page for site and mod updates.
+
+![Runs tab showing a run's rating and Keeping Up by Floor](images/site-run-detail.png)
+
+**In the game, with the [mod](https://github.com/johnstonjesse329/slay-my-stats-mod#install)**
+
+- Card and relic pick and win rates on reward screens and in the compendium.
+- **Run strength** panel in the top bar: your stats and your party's, a tab per act with each fight.
+- **Suggestions** for cards, relics, events, rests and the map, only when you click the button, each with a short reason. They come from [spirenet](https://github.com/YuuLuo/spirenet) by YuuLuo, MIT licensed.
+- Every toggle can be turned off in the mod's settings.
+
+![In-game run strength panel](site/whats-new/screenshots/in-game-stats-run-strength.webp)
 
 The full page-by-page tour is in [docs/site-tour.md](docs/site-tour.md).
 
