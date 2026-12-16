@@ -185,6 +185,50 @@ def main():
         page.wait_for_timeout(300)
         assert page.locator("#detail-range-panel").count() == 0, "a click should clear the span"
 
+        # In the large view the summary docks beside the chart (stacked under it when narrow): the
+        # overlay body never scrolls and the chart's top (legend, y axis) stays on screen. Esc closes
+        # the summary first, the next Esc the overlay.
+        def expanded_state():
+            return page.evaluate("""() => {
+              const b = document.querySelector('.chart-expand-body');
+              const c = b.querySelector('canvas').getBoundingClientRect();
+              const head = document.querySelector('.chart-expand-head').getBoundingClientRect();
+              const s = b.querySelector('.range-panel')?.getBoundingClientRect();
+              return { scroll: b.scrollHeight - b.clientHeight, top: c.top, bottom: c.bottom, headBottom: head.bottom,
+                       vh: innerHeight, cls: b.className, sumW: s && s.width, sumLeft: s && s.left, canvasRight: c.right };
+            }""")
+        page.locator('button.chart-expand[aria-label="Expand HP by floor"]').scroll_into_view_if_needed()
+        page.locator('button.chart-expand[aria-label="Expand HP by floor"]').click()
+        page.wait_for_timeout(600)
+        before = expanded_state()
+        drag(page, "detail-hp-chart", FROM, TO)
+        page.mouse.move(2, 2)
+        page.wait_for_timeout(400)
+        wide = expanded_state()
+        assert "range-wide" in wide["cls"], wide
+        assert wide["scroll"] <= 1, ("the overlay body scrolls with the summary open", wide)
+        assert wide["headBottom"] - 1 <= wide["top"] and wide["bottom"] <= wide["vh"], ("the chart is cut off", wide)
+        assert abs(wide["sumW"] - 420) <= 1 and wide["sumLeft"] >= wide["canvasRight"], ("the summary isn't docked to the right", wide)
+        assert page.locator(".chart-expand-body .range-panel").count() == 1
+        band = page.evaluate("""() => { const c = detailHpChart; const x = c.scales.x; return [x.left, x.right, c.chartArea.right <= c.canvas.getBoundingClientRect().width]; }""")
+        assert band[2], "the chart wasn't redrawn to its resized canvas"
+        page.set_viewport_size({"width": 800, "height": 900})
+        page.wait_for_timeout(600)
+        narrow = expanded_state()
+        assert "range-stacked" in narrow["cls"] and narrow["scroll"] <= 1, narrow
+        assert narrow["headBottom"] - 1 <= narrow["top"] and narrow["bottom"] <= narrow["vh"], narrow
+        page.set_viewport_size({"width": 1920, "height": 1080})
+        page.wait_for_timeout(600)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(400)
+        assert page.locator(".chart-expand-body .range-panel").count() == 0, "Esc should close the summary first"
+        assert page.locator(".chart-expand-overlay").count() == 1, "...and leave the overlay open"
+        after = expanded_state()
+        assert "with-range" not in after["cls"] and abs(after["bottom"] - after["top"] - (before["bottom"] - before["top"])) <= 2, ("the chart didn't get its size back", before, after)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        assert page.locator(".chart-expand-overlay").count() == 0, "a second Esc should close the overlay"
+
         assert not errors, errors
         print(f"range select: floors {FROM}-{TO}, {want['cards_in']} cards in, "
               f"{want['relics_in']} relics, band on {charts} charts, clear on click.")

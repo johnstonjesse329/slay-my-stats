@@ -3617,6 +3617,7 @@ function bindRangeSelect(chart, nodes) {
     rangeDrag = null;
     if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
     if (wasClick) clearRange();
+    else chartExpandRangeLayout();   // in the large view the summary docks once the drag is over
   };
   canvas.addEventListener("pointerup", end);
   canvas.addEventListener("pointercancel", end);
@@ -3640,6 +3641,7 @@ function showRange(from, to) {
   });
   rangePanels.slice(hosts.length).forEach(p => p.remove());
   rangePanels.length = hosts.length;
+  chartExpandRangeLayout();   // in the large view the summary docks beside or under the chart
 }
 
 function makeRangePanel() {
@@ -3669,6 +3671,7 @@ function clearRange() {
   rangePanels.forEach(p => p.remove());
   rangePanels = [];
   drawFloorCharts();
+  chartExpandRangeLayout();   // the large view gives the chart its full size back
 }
 
 document.addEventListener("keydown", e => { if (e.key === "Escape" && rangeSel) clearRange(); });
