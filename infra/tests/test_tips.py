@@ -44,6 +44,10 @@ class TipsDataTest(unittest.TestCase):
     def test_empty_text(self):
         self.bad(lambda t: t.update(text="  "), "text")
 
+    def test_doubt_marker_fails(self):
+        self.bad(lambda t: t.update(text="Take Shadowmeld (?) early"), "doubt marker")
+        self.bad(lambda t: t.update(text="Fight the Frog Parasite? early"), "doubt marker")
+
     def test_missing_creator_and_video(self):
         self.bad(lambda t: t.pop("creator"), "creator")
         self.bad(lambda t: t.update(video=""), "video")

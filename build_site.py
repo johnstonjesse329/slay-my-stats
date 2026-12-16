@@ -140,6 +140,8 @@ def tips_data(path: Path | None = None) -> dict:
         where = f"{f.name}: tip {i} ({tip.get('id')!r})"
         if not isinstance(tip.get("text"), str) or not tip["text"].strip() or tip["text"] != tip["text"].strip():
             raise PageError(f"{where}: empty or untrimmed text")
+        if "?" in tip["text"]:
+            raise PageError(f"{where}: a doubt marker ('?') is still in the text; fix the name or drop the tip")
         for key in ("creator", "video", "id"):
             if not isinstance(tip.get(key), str) or not tip[key].strip():
                 raise PageError(f"{where}: missing {key}")

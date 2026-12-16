@@ -1844,16 +1844,6 @@
    "t": 927
   },
   {
-   "id": "P1SnsBCOMHo-1775-0",
-   "text": "Against the Phantom boss, blocking about 10 to 15 per turn handles the early attacks, letting you spend most of your resources on damage and the slippery stacks.",
-   "topic": "combat",
-   "character": "any",
-   "act": "1",
-   "creator": "Jorbs",
-   "video": "P1SnsBCOMHo",
-   "t": 1775
-  },
-  {
    "id": "P1SnsBCOMHo-2265-0",
    "text": "Quest events that hand you a curse or card to carry for a stretch pay off strongly when your deck can survive the boss with it, so take them once you are stable.",
    "topic": "mindset",
@@ -1885,7 +1875,7 @@
   },
   {
    "id": "W6LR46EJOJ0-765-0",
-   "text": "A footwork and Shadowmeld make plain Defends block well, so with a few removals her defense can become cheap and reliable without many extra block cards.",
+   "text": "Footwork and Shadowmeld make plain Defends block well, so with a few removals her defense can become cheap and reliable without many extra block cards.",
    "topic": "deckbuilding",
    "character": "Silent",
    "act": "any",
@@ -2812,16 +2802,6 @@
    "creator": "NaveGreed",
    "video": "-JcGOmjAdtY",
    "t": 1152
-  },
-  {
-   "id": "-JcGOmjAdtY-1543-0",
-   "text": "Track the potion drop chance (?): it falls after each potion drop and rises after each fight without one, so after a dry spell extra hallway fights are more likely to give potions.",
-   "topic": "relics-potions",
-   "character": "any",
-   "act": "any",
-   "creator": "NaveGreed",
-   "video": "-JcGOmjAdtY",
-   "t": 1543
   },
   {
    "id": "-JcGOmjAdtY-2185-0",
