@@ -137,6 +137,38 @@ class Ready(Env):
         with self.assertRaisesRegex(release.Refused, "merge"):
             self.ready("c")
 
+    def combined(self, with_merge="a"):
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"})
+        self.branch("combo", {"c.txt": "c"})
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge " + with_merge, "origin/" + with_merge)
+        sh(self.work, "git", "push", "-q", "-f", "origin", "combo")
+
+    def test_a_merge_of_a_declared_partner_is_accepted_and_the_group_trains(self):
+        self.combined("a")
+        self.ready("a")
+        self.ready("b")
+        self.ready("combo", with_=["a", "b"])
+        rc, wt = self.train()
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(set(self.candidate()["members"]), {"a", "b", "combo"})
+        self.assertTrue((wt / "a.txt").exists() and (wt / "b.txt").exists() and (wt / "c.txt").exists())
+
+    def test_a_merge_of_an_undeclared_branch_is_still_refused(self):
+        self.combined("a")
+        self.ready("b")
+        with self.assertRaisesRegex(release.Refused, "merge"):
+            self.ready("combo", with_=["b"])
+
+    def test_a_group_where_one_member_contains_the_others_trains_cleanly(self):
+        self.combined("a")
+        self.ready("combo", with_=["a"])
+        self.ready("a", with_=["combo"])
+        rc, wt = self.train()
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(set(self.candidate()["members"]), {"a", "combo"})
+        self.assertEqual(self.candidate()["bounced"], {})
+
     def test_a_merge_of_main_is_fine(self):
         self.branch("feat", {"f.txt": "f"})
         sh(self.work, "git", "checkout", "-q", "main")

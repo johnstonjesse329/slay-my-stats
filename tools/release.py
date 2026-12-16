@@ -271,12 +271,22 @@ def check_clean(repo, cfg, data, branch, sha, with_) -> None:
     if not mine:
         raise Refused(f"{branch} has no commits beyond origin/{cfg['BASE']}: nothing to release "
                       "(already merged, or based on the wrong branch).")
+    # A merge of a declared --with partner (at its pinned sha or origin tip, or earlier) is fine.
+    partner_tips = []
+    for w in sorted(with_):
+        pinned = data["entries"].get(w, {}).get("sha")
+        if pinned:
+            partner_tips.append(pinned)
+        r = git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{w}^{{commit}}", check=False)
+        if r.returncode == 0 and r.stdout.strip():
+            partner_tips.append(r.stdout.strip())
     for line in glines(repo, "rev-list", "--merges", "--parents", f"{base}..{sha}"):
         c, *parents = line.split()
-        bad = [p for p in parents[1:] if not is_ancestor(repo, p, base)]
+        bad = [p for p in parents[1:] if not is_ancestor(repo, p, base)
+               and not any(is_ancestor(repo, p, t) for t in partner_tips)]
         if bad:
             raise Refused(f"{branch} contains merge {c[:7]} of {bad[0][:7]}, which is not on origin/{cfg['BASE']} "
-                          f"(a merge of gamma, a train or another branch). Rebase onto origin/{cfg['BASE']} "
+                          f"(a merge of gamma, a train or a branch not named in --with). Rebase onto origin/{cfg['BASE']} "
                           "without merge commits of other branches, then push and run ready again.")
     foreign_commits(repo, cfg, data, branch, sha, base, mine, with_)
     for other, e in data["entries"].items():
