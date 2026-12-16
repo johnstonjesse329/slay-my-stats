@@ -25,7 +25,9 @@ import argparse
 import datetime as dt
 import json
 import re
+import random
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -44,6 +46,8 @@ STATE_DIR = ROOT / "local_data" / "tips_report"
 BACKLOG_ALERT = 40          # unreviewed tips above this raises the alert line
 AGE_FLAG_BUILDS = 3         # builds passed before an untagged, unmatched tip gets a low-priority age flag
 TRANSIENT_RETRIES = 3       # attempts per video per run for network / 5xx errors
+CAPTION_MAX_PER_RUN = 6     # caption fetches per run; the rest stay pending for the next run
+CAPTION_SLEEP_RANGE = (3, 6)  # seconds between caption fetches
 CAPTION_MAX_ATTEMPTS = 5    # pending caption tries before it is recorded as "none"
 FIRST_RUN_LOOKBACK_DAYS = 31
 # Bold names in patch notes that are headings, not game objects a tip would be about.
@@ -233,7 +237,7 @@ def new_candidates(feed, creator, known_videos, decisions, candidates, since):
 
 
 def try_captions(video_id, cache_dir):
-    """('ok'|'none'|'pending'|'tool missing', detail). Transcripts are saved to cache_dir only."""
+    """('ok'|'none'|'pending'|'blocked'|'tool missing', detail). Transcripts are saved to cache_dir only."""
     try:
         import youtube_transcript_api as yta
     except ImportError:
@@ -247,6 +251,8 @@ def try_captions(video_id, cache_dir):
             rows = [{"text": s.text, "start": s.start} for s in api().fetch(video_id)]
     except Exception as e:                       # the library raises many specific types
         name = type(e).__name__
+        if name in ("IpBlocked", "RequestBlocked"):
+            return "blocked", name                # YouTube refused this IP: stop fetching this run
         if name in ("TranscriptsDisabled", "NoTranscriptFound", "NoTranscriptAvailable", "VideoUnavailable"):
             return "none", name
         return "pending", name                   # blocked / transient: retry next run
@@ -442,7 +448,8 @@ def load_state(path):
     return s
 
 
-def run(offline=False, today=None, root=ROOT, state_dir=None, get=http_get):
+def run(offline=False, today=None, root=ROOT, state_dir=None, get=http_get,
+        fetch_captions=try_captions, max_captions=CAPTION_MAX_PER_RUN, sleep=time.sleep):
     today = today or dt.date.today().isoformat()
     state_dir = Path(state_dir or STATE_DIR)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -450,6 +457,7 @@ def run(offline=False, today=None, root=ROOT, state_dir=None, get=http_get):
     state["runs"] += 1
     run_id = "%s#%d" % (dt.datetime.now().strftime("%Y-%m-%dT%H:%M:%S"), state["runs"])
     unchecked = []
+    fetched, blocked = 0, False
 
     data = load_json(root / "site" / "tips" / "tips.json", {}) or {}
     tips, videos = data.get("tips", []), data.get("videos", {})
@@ -494,19 +502,31 @@ def run(offline=False, today=None, root=ROOT, state_dir=None, get=http_get):
                 unchecked.append("%s: channel feed unreadable (%s)." % (name, str(e)[:60]))
                 continue
             fresh = new_candidates(feed, name, set(videos), state["decisions"], state["candidates"], since)
-            for vid, c in sorted(state["candidates"].items()):
+            for vid, c in sorted(state["candidates"].items(), key=lambda kv: (kv[1]["published"] or "", kv[0])):
                 if c["creator"] != name or decided(state["decisions"], vid) in ("approved", "rejected"):
                     continue
-                if c["captions"] in ("pending", "tool missing"):
-                    status_, detail = try_captions(vid, state_dir / "cache")
-                    if status_ == "pending":
-                        c["caption_attempts"] += 1
-                        if c["caption_attempts"] >= CAPTION_MAX_ATTEMPTS:
-                            status_ = "none"
-                    c["captions"] = status_
+                if c["captions"] in ("pending", "tool missing") and not blocked and fetched < max_captions:
+                    if fetched:
+                        sleep(random.uniform(*CAPTION_SLEEP_RANGE))
+                    status_, detail = fetch_captions(vid, state_dir / "cache")
+                    if status_ == "blocked":
+                        blocked = True               # leave this and the rest pending, no attempt counted
+                    else:
+                        if status_ != "tool missing":
+                            fetched += 1
+                        if status_ == "pending":
+                            c["caption_attempts"] += 1
+                            if c["caption_attempts"] >= CAPTION_MAX_ATTEMPTS:
+                                status_ = "none"
+                        c["captions"] = status_
                 new_videos[name].append((vid, c, vid in fresh))
         if any(c["captions"] == "tool missing" for c in state["candidates"].values()):
-            unchecked.append("Captions: tool missing (youtube-transcript-api not importable; not installed by this script).")
+            unchecked.append("Captions: tool missing (youtube-transcript-api not importable here; run the report with the system Python 3.14, which has it).")
+        if blocked:
+            unchecked.append("YouTube blocked this IP for captions; retry later.")
+        elif any(c["captions"] == "pending" and c["caption_attempts"] == 0 for c in state["candidates"].values()) \
+                and fetched >= max_captions:
+            unchecked.append("Captions: capped at %d fetches this run; the rest stay pending for the next run." % max_captions)
         state["last_run"] = today
     else:
         for name in [c["name"] for c in watch.get("creators", [])]:
@@ -563,6 +583,8 @@ def main(argv=None):
     ap.add_argument("--offline", action="store_true", help="skip every network check")
     ap.add_argument("--decide", nargs=2, metavar=("VIDEO[@T]", "VERDICT"),
                     help="record approved|rejected|pending for a candidate video (or video@t)")
+    ap.add_argument("--max-captions", type=int, default=CAPTION_MAX_PER_RUN, metavar="N",
+                    help="caption fetches per run (default %d); the rest stay pending" % CAPTION_MAX_PER_RUN)
     args = ap.parse_args(argv)
     if args.decide:
         if args.decide[1] not in ("approved", "rejected", "pending"):
@@ -570,7 +592,7 @@ def main(argv=None):
         decide(*args.decide)
         print("recorded")
         return 0
-    print(run(offline=args.offline))
+    print(run(offline=args.offline, max_captions=args.max_captions))
     return 0
 
 

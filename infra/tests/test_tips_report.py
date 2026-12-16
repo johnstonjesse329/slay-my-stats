@@ -203,5 +203,78 @@ class OfflineRun(unittest.TestCase):
             self.assertTrue(all(f["first_seen"] == "2026-12-16" for f in st["findings"].values()))
 
 
+class CaptionCap(unittest.TestCase):
+    def _setup(self, d, n):
+        root = Path(d) / "repo"
+        (root / "site" / "tips").mkdir(parents=True)
+        (root / "tools").mkdir()
+        (root / "site" / "tips" / "tips.json").write_text(json.dumps({"videos": {}, "tips": []}), encoding="utf-8")
+        (root / "tools" / "tips_watchlist.json").write_text(
+            json.dumps({"creators": [{"name": "X", "channelId": "UCx"}]}), encoding="utf-8")
+        sd = Path(d) / "state"
+        sd.mkdir()
+        cands = {"v%02d" % i: {"creator": "X", "title": "t", "published": "2026-12-%02d" % (i + 1),
+                               "captions": "pending", "caption_attempts": 0} for i in range(n)}
+        (sd / "state.json").write_text(json.dumps({"candidates": cands, "channels": {"X": "UCx"}}), encoding="utf-8")
+        return root, sd
+
+    @staticmethod
+    def _get(url):
+        return 200, '<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+
+    def _run(self, d, n, fetch, cap):
+        root, sd = self._setup(d, n)
+        sleeps = []
+        rep = tr.run(today="2026-12-16", root=root, state_dir=sd, get=self._get,
+                     fetch_captions=fetch, max_captions=cap, sleep=sleeps.append)
+        return rep.read_text(encoding="utf-8"), json.loads((sd / "state.json").read_text()), sleeps
+
+    def test_cap_oldest_first_and_sleeps(self):
+        seen = []
+
+        def fetch(vid, cache):
+            seen.append(vid)
+            return "ok", ""
+        with tempfile.TemporaryDirectory() as d:
+            _, st, sleeps = self._run(d, 10, fetch, 3)
+        self.assertEqual(seen, ["v00", "v01", "v02"])
+        self.assertEqual(len(sleeps), 2)
+        self.assertTrue(all(3 <= s <= 6 for s in sleeps))
+        self.assertEqual(sum(c["captions"] == "pending" for c in st["candidates"].values()), 7)
+
+    def test_block_stops_run_without_attempt(self):
+        seen = []
+
+        def fetch(vid, cache):
+            seen.append(vid)
+            return ("ok", "") if len(seen) == 1 else ("blocked", "IpBlocked")
+        with tempfile.TemporaryDirectory() as d:
+            text, st, _ = self._run(d, 10, fetch, 6)
+        self.assertEqual(len(seen), 2)
+        self.assertIn("YouTube blocked this IP for captions; retry later", text)
+        pend = [c for c in st["candidates"].values() if c["captions"] == "pending"]
+        self.assertEqual(len(pend), 9)
+        self.assertTrue(all(c["caption_attempts"] == 0 for c in pend))
+
+    def test_try_captions_maps_ip_block(self):
+        import types
+        mod = types.ModuleType("youtube_transcript_api")
+
+        class IpBlocked(Exception):
+            pass
+
+        class Api:
+            @staticmethod
+            def get_transcript(v):
+                raise IpBlocked()
+        mod.YouTubeTranscriptApi = Api
+        sys.modules["youtube_transcript_api"] = mod
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(tr.try_captions("v", Path(d)), ("blocked", "IpBlocked"))
+        finally:
+            del sys.modules["youtube_transcript_api"]
+
+
 if __name__ == "__main__":
     unittest.main()
