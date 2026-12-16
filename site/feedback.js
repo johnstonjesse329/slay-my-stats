@@ -451,7 +451,27 @@
   const syncEnvs = () => { for (const box of inboxes) box.syncEnvSelect(); };
   const stateOf = note => note.resolved?'resolved':note.backlog?'backlog':'open';
   const fbId = note => Number.isInteger(note.seq)?'FB-'+note.seq:'';
-  const report = note => `Feedback ${fbId(note)||note.id}${note.env&&envs.length>1?' ('+(ENV_NAMES[note.env]||note.env)+')':''}\n${note.category?(KINDS[note.category]||note.category)+' · ':''}${{resolved:'Resolved',backlog:'Backlog',open:'Open'}[stateOf(note)]} · ${new Date(note.created*1000).toISOString()}\n${note.url || ORIGIN + note.path}\n${JSON.stringify(note.target,null,2)}\n\n${note.comment}`;
+  const indent = (text, pad) => String(text ?? '').split('\n').map(line => pad + line).join('\n');
+  // Plain-text copy of one note. `thread` is its replies (oldest first), 'failed' when they would not load, or empty.
+  const report = (note, thread = []) => {
+    const parts = [`Feedback ${fbId(note)||note.id}${note.env&&envs.length>1?' ('+(ENV_NAMES[note.env]||note.env)+')':''}\n${note.category?(KINDS[note.category]||note.category)+' · ':''}${{resolved:'Resolved',backlog:'Backlog',open:'Open'}[stateOf(note)]} · ${new Date(note.created*1000).toISOString()}\n${note.url || ORIGIN + note.path}\n${JSON.stringify(note.target,null,2)}`,
+      `Report:\n${indent(note.comment, '  ')}`];
+    if (thread === 'failed') parts.push("Replies: couldn't load");
+    else {
+      const shownReplies = [...thread].filter(reply => !reply.hidden).sort((a, b) => a.created - b.created);
+      if (shownReplies.length) parts.push('Replies:\n' + shownReplies.map(reply =>
+        `  ${new Date(reply.created*1000).toISOString()} · ${author(reply)}${reply.author_admin?' (admin)':''}\n${indent(reply.comment, '    ')}`).join('\n'));
+    }
+    if (note.resolved) {
+      const lines = [`  Outcome: ${OUTCOMES[note.outcome]||'Resolved'}`,
+        note.resolved_by && `  Resolved by: ${author(note, 'resolved_by')}`,
+        note.close_note && `  Close note: ${String(note.close_note).replace(/\n/g, '\n    ')}`,
+        note.resolved_in && `  Commit: ${note.resolved_in}`,
+        note.duplicate_of && `  Duplicate of: ${note.duplicate_of}`].filter(Boolean);
+      parts.push('Resolution:\n' + lines.join('\n'));
+    }
+    return parts.join('\n\n');
+  };
   function updateCount() {
     const open=pageCache.filter(note=>stateOf(note)==='open').length;
     $('launcher-count').textContent=open?String(open):'';
@@ -705,7 +725,7 @@
     };
     const copyOne=document.createElement('button');copyOne.type='button';copyOne.textContent='Copy details';
     copyOne.title='Copy just this note';
-    copyOne.onclick=()=>copyText(report(note),'Copied this note.');
+    copyOne.onclick=()=>copyNotes([note],copyOne,()=>{copyOne.textContent='Copy details';copyOne.disabled=false;},failed=>failed?"Copied this note; replies couldn't load (marked in the text).":'Copied this note.');
     actions.className='note-actions';
     article.append(head,comment);
     if(here&&String(note.author)===me) {
@@ -1030,13 +1050,13 @@
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
     $('summary').innerHTML=`<b>${visible.length}</b> note${visible.length===1?'':'s'}${nextCursor?'+':''}${visible.length<notes.length?` of ${notes.length} loaded`:''} · ${open} open${backlogged?` · ${backlogged} backlog`:''}${board?'':` · ${places} ${places===1?'place':'places'}`}`;
     $('load-more').hidden=!nextCursor;
-    $('copy').textContent=visible.length?`Copy all notes (${visible.length}${nextCursor?' loaded':''})`:'Copy all notes';
-    $('copy').disabled=!visible.length;
+    copyLabel=visible.length?`Copy all notes (${visible.length}${nextCursor?' loaded':''})`:'Copy all notes';copyEnabled=!!visible.length;
+    if(!copying) restoreCopyAll();
     const unfiltered=!filterKind&&!filterSource&&!query&&!filterAuthor;
     say(groups.length?'':unfiltered&&status==='all'?(scope==='page'?'No notes on this page yet.':'No notes yet.'):unfiltered&&status==='open'?'No open notes.':'No notes match.','inbox');
   }
   // Only the newest request may fill the list: two quick loads (tab then filter) must not both append.
-  let loadId=0,loading=false;
+  let loadId=0,loading=false,copying=false,copyLabel='Copy all notes',copyEnabled=false;
   async function load(reset=true) {
     const mine=++loadId;
     for(const [id,value] of [['scope-site','site'],['scope-page','page'],['scope-mine','mine']]) $(id)?.setAttribute('aria-pressed',String(scope===value));
@@ -1078,8 +1098,47 @@
     try{await navigator.clipboard.writeText(text);say(done,'inbox');}
     catch{say('Clipboard unavailable. Select and copy below.','inbox');const pre=document.createElement('pre');pre.style.whiteSpace='pre-wrap';pre.textContent=text;$('notes').replaceChildren(pre);}
   }
-  // Every note in the list, resolved or not, in a collapsed group or not.
-  $('copy').onclick=()=>copyText(shown().map(report).join('\n\n---\n\n'),`Copied all ${notes.length} note${notes.length===1?'':'s'}${nextCursor?' loaded so far (Load more for the rest)':''}.`);
+  // Every note in the list, resolved or not, in a collapsed group or not. Replies load first (4 at a time).
+  function restoreCopyAll(){$('copy').textContent=copyLabel;$('copy').disabled=!copyEnabled;}
+  async function copyNotes(list,button,restore,doneText) {
+    if(copying) return;
+    copying=true;button.disabled=true;
+    // Started inside the click so the browser still counts it as a user gesture (Safari drops it after an await).
+    let giveText;const textPromise=new Promise(resolve=>{giveText=resolve;});
+    let writing=null;
+    if(window.ClipboardItem&&navigator.clipboard?.write){
+      try{writing=navigator.clipboard.write([new ClipboardItem({'text/plain':textPromise.then(text=>new Blob([text],{type:'text/plain'}))})]);writing.catch(()=>{});}
+      catch{writing=null;}
+    }
+    try {
+      const pending=list.filter(note=>note.reply_count>0&&!replyCache.has(note.id)), failed=new Set();
+      let finished=0,next=0;
+      const progress=()=>{if(pending.length)button.textContent=`Loading replies (${finished}/${pending.length})…`;};
+      progress();
+      const worker=async()=>{
+        while(next<pending.length){
+          const note=pending[next++];
+          try{await ensureThread(note);}catch{failed.add(note.id);}
+          finished++;progress();
+        }
+      };
+      await Promise.all(Array.from({length:Math.min(4,pending.length)},worker));
+      const text=list.map(note=>report(note,failed.has(note.id)||(note.reply_count>0&&!replyCache.has(note.id))?'failed':replyCache.get(note.id)||[])).join('\n\n---\n\n');
+      const message=doneText(failed.size);
+      giveText(text);
+      if(writing){
+        try{await writing;say(message,'inbox');}catch{await copyText(text,message);}
+      } else await copyText(text,message);
+    } finally {
+      copying=false;restore();
+    }
+  }
+  $('copy').onclick=()=>{
+    const list=shown(),count=list.length,more=nextCursor?' loaded so far (Load more for the rest)':'';
+    copyNotes(list,$('copy'),restoreCopyAll,failed=>failed
+      ?`Copied ${count} note${count===1?'':'s'}${more}; replies for ${failed} couldn't load (marked in the text).`
+      :`Copied all ${notes.length} note${notes.length===1?'':'s'}${more}.`);
+  };
   $('refresh').onclick=()=>load(true);
   $('load-more').onclick=()=>load(false);
   if($('scope-page')) $('scope-page').onclick=()=>{if(scope!=='page'){scope='page';load(true);}};
