@@ -21,6 +21,8 @@ The mod brings in [spirenet](https://github.com/YuuLuo/spirenet) by YuuLuo (MIT 
 
 Every run logs what the bot would have picked, even when you don't ask. When you do ask, the run also logs what you picked and whether you went another way. The site lays it out floor by floor: for each screen, what the bot picked, what you took, and whether you followed it, with a count in the header for the screens you asked about and the ones you didn't. The bot doesn't win every run, so lean on it less as you improve.
 
+<img src="images/game-map-suggestion.webp" alt="In-game map with the bot's suggested route in green" width="49%"> <img src="images/game-card-reward-suggestion.webp" alt="In-game card reward with the bot's suggested card" width="49%">
+
 ![A run's Suggestions section: followed 78 of 82 on screens asked, 5 of 5 not asked, and a floor expanded to show the bot's pick against yours](images/site-suggestions-followed.png)
 
 ### Trends that show your improvement
@@ -43,9 +45,13 @@ Every run floor by floor: path, fights, deck and relics. Drag across the floor c
 
 ### In the game
 
-Card and relic pick and win rates on reward screens and in the compendium, with the synergies a card wants and gives. A **Run strength** panel in the top bar shows your stats and your party's, a tab per act with each fight.
+Card and relic pick and win rates on reward screens and in the compendium, with the synergies a card wants and gives.
 
-<img src="site/whats-new/screenshots/in-game-stats-card-reward.webp" alt="In-game card reward with win and pick rates" width="49%"> <img src="site/whats-new/screenshots/in-game-stats-run-strength.webp" alt="In-game run strength panel" width="49%">
+![In-game card reward with win and pick rates](site/whats-new/screenshots/in-game-stats-card-reward.webp)
+
+A **Run strength** mark in the top bar shows how the run is going against winning runs: hover for the act's fights, click for the full panel with your stats, your party's, and a tab per act.
+
+<img src="images/game-run-strength-hover.webp" alt="Run strength hover tip on the map" width="49%"> <img src="images/game-run-strength-panel.webp" alt="Run strength panel, Act 1 tab" width="49%">
 
 ### Cards, relics, and playing with others
 
