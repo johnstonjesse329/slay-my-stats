@@ -50,7 +50,14 @@
     const two = n => String(n).padStart(2, "0");
     return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
   }
-  const videoUrl = tip => `https://www.youtube.com/watch?v=${encodeURIComponent(tip.video)}&t=${tip.t}`;
+  // "Mar 8, 2026" (in the visitor's language) from a "YYYY-MM-DD" calendar date, with no timezone shift.
+  function fmtDate(iso) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  }
+  // The upload date of a tip's video ("" when the data has none).
+  const videoDate = (doc, tip) => ((doc.videos || {})[tip.video] || {}).date || "";
+  const videoUrl = tip =>`https://www.youtube.com/watch?v=${encodeURIComponent(tip.video)}&t=${tip.t}`;
 
   // The characters that have tips, in roster order (unknown ones after, by name), as lower-case keys.
   function characters(tips) {
@@ -105,18 +112,19 @@
     return out;
   }
 
-  // The groups a state shows: [{topic, tips (all of the group), shown}] in topic order, empty groups left out.
-  // Under "All topics" a group shows PREVIEW tips unless its topic is in `expanded`.
+  // The groups a state shows: [{topic, tips (all of the group, newest video first, ties in source order), shown}]
+  // in topic order, empty groups left out. Under "All topics" a group shows PREVIEW tips unless its topic is
+  // in `expanded`; the spread then draws each creator's newest tip first.
   function groups(doc, state, expanded) {
     const list = matching(doc.tips, state);
     return doc.topics.map(topic => {
-      const all = list.filter(t => t.topic === topic);
+      const all = list.filter(t => t.topic === topic).sort((a, b) => videoDate(doc, b).localeCompare(videoDate(doc, a)));
       const full = state.topic !== "all" || expanded.has(topic) || all.length <= PREVIEW;
       return { topic, tips: all, shown: full ? all : pickSpread(all, PREVIEW) };
     }).filter(g => g.tips.length);
   }
 
-  const api = { TEXT, PREVIEW, slug, fmtTime, videoUrl, characters, creators, parseQuery, buildQuery, matching, count, pickSpread, groups };
+  const api = { TEXT, PREVIEW, slug, fmtTime, videoUrl, characters, creators, parseQuery, buildQuery, matching, count, pickSpread, groups, fmtDate, videoDate };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.SmsTips = api;
   if (typeof document === "undefined") return;
@@ -180,7 +188,9 @@
       const act = t.act !== "any" ? `<span class="tips-act">${TEXT.act(t.act)}</span>` : "";
       const who = state.char === "all" && t.character !== "any" ? `<span class="tips-who">${charHtml(t.character.toLowerCase(), false)}</span>` : "";
       const link = `<a class="tips-link" href="${videoUrl(t)}" target="_blank" rel="noopener">${esc(t.creator)} ${fmtTime(t.t)} ↗</a>`;
-      return `<li class="tips-row"><span class="tips-text">${esc(t.text)}</span> <span class="tips-meta">${who}${act}${link}</span></li>`;
+      const date = videoDate(doc, t);
+      const when = date ? `<time datetime="${esc(date)}">${fmtDate(date)}</time>` : "";
+      return `<li class="tips-row"><span class="tips-text">${esc(t.text)}</span> <span class="tips-meta">${who}${act}${link}${when}</span></li>`;
     }
 
     function update() {
