@@ -622,6 +622,12 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .site-page a.tips-link:hover { color: #fff; }
 .tips-meta time { white-space: nowrap; }
 .tips-more { margin-top: 0.6rem; }
+.tips-outdated-toggle { display: inline-flex; align-items: center; gap: 0.5rem; align-self: flex-start; font-size: var(--fs-sm); color: var(--text-dim); cursor: pointer; }
+.tips-outdated-toggle input { accent-color: var(--text-dim); cursor: pointer; }
+.tips-outdated .tips-text { color: var(--text-dim); }
+.tips-outdated-note { display: block; margin-top: 0.25rem; font-size: var(--fs-sm); color: var(--text-dim); }
+.site-page a.tips-newer { color: var(--text-dim); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 2px; }
+.site-page a.tips-newer:hover { color: #fff; }
 .tips-none { padding: 2rem 0; text-align: center; color: var(--text-dim); }
 /* From 1400px the page takes the full content width and the topic groups run in two columns (a group stays whole in one). */
 @media (min-width: 1400px) {

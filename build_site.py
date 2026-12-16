@@ -124,17 +124,44 @@ TIPS_TOPICS = ("pathing", "elites", "deckbuilding", "card-picks", "shops", "rest
                "combat", "mindset", "character-plan", "co-op")
 TIPS_CHARACTERS = ("any", "Ironclad", "Silent", "Defect", "Regent", "Necrobinder", "Fool")
 TIPS_ACTS = ("any", "1", "2", "3")
+TIPS_STATUSES = ("active", "outdated", "retired")  # a tip with no status is active
+
+
+def _tips_chain_end(tips_by_id: dict, tip: dict, where: str) -> str:
+    """The id of the active tip a superseded tip's supersededBy chain ends at, or PageError: a missing target,
+    a self-reference, a cycle, or a chain that ends at a tip that is not active."""
+    seen = [tip["id"]]
+    cur = tip
+    while cur.get("supersededBy") is not None:
+        nxt = cur["supersededBy"]
+        if not isinstance(nxt, str) or nxt not in tips_by_id:
+            raise PageError(f"{where}: supersededBy {nxt!r} is not a tip id")
+        if nxt == tip["id"] and len(seen) == 1:
+            raise PageError(f"{where}: supersededBy points at the tip itself")
+        if nxt in seen:
+            raise PageError(f"{where}: supersededBy chain loops ({' -> '.join(seen + [nxt])})")
+        seen.append(nxt)
+        cur = tips_by_id[nxt]
+    if cur.get("status", "active") != "active":
+        raise PageError(f"{where}: supersededBy chain ends at {cur['id']!r}, which is not active")
+    return cur["id"]
 
 
 def tips_data(path: Path | None = None) -> dict:
     """site/tips/tips.json as {"topics": [...], "tips": [...]}, or PageError naming the first bad tip:
-    empty text, no creator or video, a time that is not a whole number of seconds >= 0, an unknown
+    empty text, no creator or video, a video without a gameBuild, a status that is not active, outdated or
+    retired, an outdated or retired tip with no statusReason, a bad supersededBy chain, mechanics that are
+    not a list of strings, a time that is not a whole number of seconds >= 0, an unknown
     character, act or topic, a repeated id, or a topic list that is not TIPS_TOPICS in order. Every
     tip has exactly one topic, so it lands in exactly one group."""
     f = path or TIPS_FILE
     doc = json.loads(f.read_text(encoding="utf-8"))
     if tuple(doc.get("topics", ())) != TIPS_TOPICS:
         raise PageError(f"{f.name}: topics must be {list(TIPS_TOPICS)} in that order")
+    for vid, info in (doc.get("videos") or {}).items():
+        b = info.get("gameBuild") if isinstance(info, dict) else None
+        if not isinstance(b, str) or not b.strip():
+            raise PageError(f"{f.name}: video {vid!r} has no gameBuild")
     seen = set()
     for i, tip in enumerate(doc.get("tips", [])):
         where = f"{f.name}: tip {i} ({tip.get('id')!r})"
@@ -157,18 +184,53 @@ def tips_data(path: Path | None = None) -> dict:
         if tip["id"] in seen:
             raise PageError(f"{where}: repeated id")
         seen.add(tip["id"])
+        status = tip.get("status", "active")
+        if status not in TIPS_STATUSES:
+            raise PageError(f"{where}: unknown status {status!r}")
+        reason = tip.get("statusReason")
+        if status != "active" and (not isinstance(reason, str) or not reason.strip()):
+            raise PageError(f"{where}: a {status} tip needs a statusReason")
+        if "reviewedBuild" in tip and (not isinstance(tip["reviewedBuild"], str) or not tip["reviewedBuild"].strip()):
+            raise PageError(f"{where}: reviewedBuild must be a non-empty string")
+        mech = tip.get("mechanics", [])
+        if not isinstance(mech, list) or not all(isinstance(m, str) and m.strip() for m in mech):
+            raise PageError(f"{where}: mechanics must be a list of strings")
     if not seen:
         raise PageError(f"{f.name}: no tips")
+    by_id = {t["id"]: t for t in doc["tips"]}
+    for t in doc["tips"]:
+        if t.get("supersededBy") is not None:
+            _tips_chain_end(by_id, t, f"{f.name}: tip {t['id']!r}")
     groups = {k: [t for t in doc["tips"] if t["topic"] == k] for k in TIPS_TOPICS}
     if sum(len(g) for g in groups.values()) != len(doc["tips"]):
         raise PageError(f"{f.name}: a tip is not in exactly one topic group")
     return doc
 
 
+def tips_page_doc(doc: dict) -> dict:
+    """The tips doc as the page gets it: retired tips are dropped, and no statusReason (private review notes),
+    reviewedBuild or mechanics goes out. An outdated tip keeps its status and supersededBy, resolved to the id
+    of the active tip its chain ends at (null when nothing replaces it)."""
+    by_id = {t["id"]: t for t in doc["tips"]}
+    tips = []
+    for t in doc["tips"]:
+        status = t.get("status", "active")
+        if status == "retired":
+            continue
+        out = {k: v for k, v in t.items() if k not in ("status", "statusReason", "supersededBy", "reviewedBuild", "mechanics")}
+        if status == "outdated":
+            out["status"] = "outdated"
+            out["supersededBy"] = _tips_chain_end(by_id, t, t["id"]) if t.get("supersededBy") else None
+        tips.append(out)
+    page = {k: v for k, v in doc.items() if k != "tips"}
+    page["tips"] = tips
+    return page
+
+
 def tips_site_data() -> str:
     """What the page fetches: the tips plus each character's colour and head (the OP runs tabs' look),
     so the page does not need the whole catalog."""
-    doc = tips_data()
+    doc = tips_page_doc(tips_data())
     icons = run.build_char_icons(url_for=repo_url)
     doc["chars"] = {c.upper(): {"color": run.CHAR_COLORS.get(c.upper()), "icon": (icons.get(c.upper()) or {}).get("icon")}
                     for c in sorted({t["character"] for t in doc["tips"]} - {"any"})}
