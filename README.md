@@ -31,8 +31,8 @@ More (local uploads, previews, the build tools) in [docs/development.md](docs/de
 
 ## Deploys
 
-Deploys go through `tools/ship.py` and the release train, never a hand-typed push: see
-[Deploying](docs/development.md#deploying) and the [release train](docs/development.md#release-train).
+Deploys go through `tools/ship.py` and releases, never a hand-typed push: see
+[Deploying](docs/development.md#deploying) and the [releases](docs/development.md#releases).
 
 ## Docs
 

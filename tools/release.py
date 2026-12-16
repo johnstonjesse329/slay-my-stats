@@ -1,9 +1,9 @@
 #!/usr/bin/env python
-"""The release train: feature sessions stop at `ready`; one release session builds one candidate and ships it.
+"""Releases: feature sessions stop at `ready`; ONE shipper merges the ready branches onto gamma and ships.
 
     python tools/release.py ready <branch> --summary "..." [--with <branch> ...] [--session <id>]
     python tools/release.py status | drop <branch> | hold <branch> | requeue <branch>
-    python tools/release.py train [--worktree <path>]          # release session only
+    python tools/release.py merge [--worktree <path>]          # the shipper only
     python tools/release.py check-ship <gamma|prod> <sha> [--confirm <sha7>]
     python tools/release.py mark-shipped <gamma|prod> <sha>    # ship.py calls this after a good deploy
 
@@ -12,37 +12,41 @@ Workflow
    You never touch gamma, prod or the game's mod folder. Tell the maintainer "queued" and stop.
    `ready` pins the pushed sha (git ls-remote). It refuses a branch that is not pushed, that merged gamma or another
    branch in, that holds commits another pushed branch also holds (a branch cut from someone else's unqueued work;
-   a descendant of this branch, gamma and train/* don't count), or that shares commits with another queued branch.
+   a descendant of this branch and gamma don't count), or that shares commits with another queued branch.
    A clean branch already merged into gamma is fine. The fix is printed: rebase onto origin/<BASE>, or list the
    other branch with --with (the two then go in and out together). Pushing more to the branch, or running `ready`
-   again with a different --with set, invalidates a candidate it is in; a branch deleted on origin is skipped by
-   `train` ("deleted on origin"). Pushing more also makes its entry "stale": run `ready` again.
-2. Release session (one, on the maintainer's request): `train` builds ONE candidate: branch train/<id> from
-   origin/<BASE>, each ready entry merged in ready order. A conflict, or a failing ENTRY_CHECK, bounces
-   that entry (its merge is thrown away; the reason is printed). Held and stale entries are skipped with
-   a reason. A new train, `drop`, `hold` or a changed sha of a member invalidates the active candidate.
-   `train` does not ship: it prints the command (from the candidate's worktree).
-   The queue lock is held only to snapshot the entries and to write the candidate, so a slow ENTRY_CHECK never
-   blocks `ready`/`drop`/`hold`; one that lands mid-train makes the new candidate invalid (with that reason).
-3. ship.py gamma refuses any HEAD that is not the active candidate's tip. ship.py prod refuses unless the
-   candidate is still active, origin/<BASE> is exactly its base, origin/<GAMMA> is exactly the tip, and
-   --confirm-prod is the tip's sha7 (the maintainer's approval of that exact sha). Both stages re-run this check
-   right before the push. A subset is a new candidate: hold the entry, train, ship gamma again.
+   again with a different --with set, invalidates a release it is in; a branch deleted on origin is skipped by
+   `merge` ("deleted on origin"). Pushing more also makes its entry "stale": run `ready` again.
+2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge` makes ONE release.
+   In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges every ready entry (several at once,
+   in ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
+   origin/<GAMMA>: gamma is never rewritten. A conflict, or a failing ENTRY_CHECK, bounces that entry (its merge is
+   thrown away; the reason is printed). Held and stale entries are skipped with a reason. A new `merge`, `drop`,
+   `hold` or a changed sha of a member invalidates the active release. `merge` does not ship: it prints the
+   command (from the release's worktree). A second `merge` while one runs is refused (single-shipper lock).
+   The queue lock is held only to snapshot the entries and to write the release, so a slow ENTRY_CHECK never
+   blocks `ready`/`drop`/`hold`; one that lands mid-merge makes the new release invalid (with that reason).
+3. ship.py gamma refuses any HEAD that is not the active release's tip, and any release whose base is no longer
+   origin/<GAMMA> (gamma moved: run `merge` again). ship.py prod refuses unless the release is still active,
+   origin/<GAMMA> is exactly its tip, and --confirm-prod is the tip's sha7 (the maintainer's approval of that exact
+   sha); prod then fast-forwards main to gamma. Both stages re-run this check right before the push. A subset is a
+   new release: hold the entry, merge, ship gamma again.
 4. After a good deploy (exit 0 and a `Deployed <sha7>.` line) ship.py calls `mark-shipped`; prod records the
-   candidate as "deployed" (not proof it is live: tools/whats_at.py is) and clears the members from the queue.
-   If the candidate was invalidated meanwhile, nothing is recorded and a loud line says to tell the maintainer.
+   release as "deployed" (not proof it is live: tools/whats_at.py is) and clears the members from the queue.
+   If the release was invalidated meanwhile, nothing is recorded and a loud line says to tell the maintainer.
 Humans only: SHIP_ALLOW_ADHOC=1 lets ship.py skip this check (loud warning, logged).
 
-State: <git common dir>/release-queue.json, shared by every worktree, never committed. Every change is a
-read-modify-write under an OS file lock and written through a temp file. Entry states: ready, held (maintainer
-said hold; only `requeue` returns it), bounced (a train rejected it), dropped.
+State: <git common dir>/release-queue.json, shared by every worktree, never committed (an older file whose
+"candidate" key predates the rename is read as "release"). Every change is a read-modify-write under an OS file
+lock and written through a temp file. Entry states: ready, held (maintainer said hold; only `requeue` returns it),
+bounced (a merge rejected it), dropped.
 
-ENTRY_CHECK (run after each tentative merge in a train), per repo below. Site: byte-compile every .py file
+ENTRY_CHECK (run after each tentative merge), per repo below. Site: byte-compile every .py file
 the merge changed (about a second; deploy.py's real lanes take minutes: the ingest suite, cdk diff and
-the browser checks run once on the final candidate, at ship.py gamma). Compiled in memory, nothing written.
+the browser checks run once on the final release, at ship.py gamma). Compiled in memory, nothing written.
 Mod: `dotnet build -c Release` on the merged tree (a few seconds; a compile error bounces the entry).
-Mod "gamma" is the test build: `tools/install_local.py`, run from the candidate's worktree, tags vX-test.N, pushes
-origin/gamma and installs into the game; it refuses any HEAD that is not the active candidate's tip. The Workshop
+Mod "gamma" is the test build: `tools/install_local.py`, run from the release's worktree, tags vX-test.N, pushes
+origin/gamma and installs into the game; it refuses any HEAD that is not the active release's tip. The Workshop
 upload (the mod's prod) is not gated by this tool.
 
 Exit codes: 0 ok, 1 refused (the reason is printed), 2 usage error.
@@ -71,8 +75,8 @@ MOD = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": [],
        "NEXT": "cd {worktree}; python tools/install_local.py   (test build: tags vX-test.N, pushes origin/gamma, installs into the game)"}
 QUEUE_FILE = "release-queue.json"
 LOCK_FILE = "release-queue.lock"
-TRAIN_LOCK = "release-train.lock"
-TRAIN_HOLDER = "release-train.holder"
+SHIPPER_LOCK = "release-shipper.lock"
+SHIPPER_HOLDER = "release-shipper.holder"
 LOCK_WAIT_S = 60.0
 LOCK_OFFSET = 1 << 20   # the byte the OS lock covers; the file stays empty and never needs to be that long
 
@@ -166,7 +170,7 @@ class FileLock:
 
 
 def empty_state() -> dict:
-    return {"version": 1, "entries": {}, "candidate": None, "history": []}
+    return {"version": 1, "entries": {}, "release": None, "history": []}
 
 
 def read_state(repo) -> dict:
@@ -179,6 +183,9 @@ def read_state(repo) -> dict:
         raise Refused(f"{f} is not valid JSON ({e}); fix or remove it.")
     if data.get("version") != 1:
         raise Refused(f"{f} has version {data.get('version')!r}; this tool reads version 1.")
+    if "candidate" in data:   # written before the rename
+        data.setdefault("release", data.pop("candidate"))
+        data.pop("candidate", None)
     return data
 
 
@@ -202,14 +209,14 @@ def queue(repo):
 
 
 def invalidate(data: dict, reason: str, say=print) -> None:
-    c = data.get("candidate")
+    c = data.get("release")
     if c and c["state"] == "active":
         c["state"], c["invalid_reason"] = "invalid", reason
-        say(f"release: candidate {c['id']} is now invalid ({reason}).")
+        say(f"release: release {c['id']} is now invalid ({reason}).")
 
 
 def is_member(data: dict, branch: str) -> bool:
-    c = data.get("candidate")
+    c = data.get("release")
     return bool(c and c["state"] == "active" and branch in c["members"])
 
 
@@ -245,12 +252,12 @@ def remote_branches(repo) -> list[str]:
 
 
 def foreign_commits(repo, cfg, data, branch, sha, base, mine, with_) -> None:
-    """Refuse a commit that another origin branch also holds when that branch is neither this one, gamma, a train,
+    """Refuse a commit that another origin branch also holds when that branch is neither this one, gamma,
     named in --with, nor a descendant of this branch (a descendant is built on top of us: fine for us)."""
     skip = {branch, cfg["GAMMA"], cfg["BASE"], *with_,
             *(o for o, e in data["entries"].items() if branch in e.get("with", []) and e["state"] != "dropped")}
     for other in sorted(remote_branches(repo)):
-        if other in skip or other.startswith("train/"):
+        if other in skip:
             continue
         tip = rev(repo, f"refs/remotes/origin/{other}")
         if tip == base or is_ancestor(repo, sha, tip) or is_ancestor(repo, tip, base):
@@ -286,7 +293,7 @@ def check_clean(repo, cfg, data, branch, sha, with_) -> None:
                and not any(is_ancestor(repo, p, t) for t in partner_tips)]
         if bad:
             raise Refused(f"{branch} contains merge {c[:7]} of {bad[0][:7]}, which is not on origin/{cfg['BASE']} "
-                          f"(a merge of gamma, a train or a branch not named in --with). Rebase onto origin/{cfg['BASE']} "
+                          f"(a merge of gamma or a branch not named in --with). Rebase onto origin/{cfg['BASE']} "
                           "without merge commits of other branches, then push and run ready again.")
     foreign_commits(repo, cfg, data, branch, sha, base, mine, with_)
     for other, e in data["entries"].items():
@@ -321,9 +328,9 @@ def cmd_ready(repo, branch, summary, with_, session=None, say=print, requeue=Fal
         check_clean(repo, cfg, data, branch, sha, set(with_))
         if is_member(data, branch):
             if (e or {}).get("sha") != sha:
-                invalidate(data, f"{branch} moved to {sha[:7]} after the candidate was built", say)
+                invalidate(data, f"{branch} moved to {sha[:7]} after the release was built", say)
             elif sorted(set(with_)) != sorted((e or {}).get("with", [])):
-                invalidate(data, f"{branch}'s --with set changed after the candidate was built", say)
+                invalidate(data, f"{branch}'s --with set changed after the release was built", say)
         data["entries"][branch] = {"sha": sha, "summary": summary, "with": sorted(set(with_)),
                                    "session": session or (e or {}).get("session", ""), "ready_at": now(),
                                    "state": "ready", "reason": ""}
@@ -370,8 +377,8 @@ def cmd_status(repo, say=print) -> int:
         say(f"  {b:<32} {e['sha'][:7]}  {state}  {e['summary']}"
             + (f"  [with {', '.join(e['with'])}]" if e.get("with") else "")
             + (f"  ({e['reason']})" if e.get("reason") else ""))
-    c = data.get("candidate")
-    say("Candidate: " + ("none" if not c else
+    c = data.get("release")
+    say("Release: " + ("none" if not c else
         f"{c['id']} tip {c['tip'][:7]} base {c['base'][:7]} state {c['state']}"
         + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "")
         + f", approved {c['approved'][:7] if c.get('approved') else 'no'}"))
@@ -418,7 +425,7 @@ def live_line(repo, stage: str, tip: str) -> str:
     return f"live: yes (serves {served[:7]})" if ok else f"live: NO, serves {served[:7]}"
 
 
-# ---- train ----
+# ---- merge ----
 
 def groups(entries: dict) -> list[list[str]]:
     """Entries joined by `with` (either direction) are one unit, ordered by their earliest ready_at."""
@@ -474,51 +481,51 @@ def entry_check(cfg, wt: Path, prev_tip: str) -> tuple[bool, str]:
     return p.returncode == 0, tail
 
 
-def next_candidate_id(data: dict) -> str:
+def next_release_id(data: dict) -> str:
     day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
-    used = [c["id"] for c in data["history"] + ([data["candidate"]] if data.get("candidate") else [])]
+    used = [c["id"] for c in data["history"] + ([data["release"]] if data.get("release") else [])]
     return f"{day}-{sum(1 for i in used if i.startswith(day + '-')) + 1}"
 
 
-def prepare_worktree(repo: Path, wt: Path, cid: str, base: str) -> None:
-    branch = f"train/{cid}"
+def prepare_worktree(repo: Path, wt: Path, base: str) -> None:
+    """A worktree on a detached HEAD at `base`: no branch is created, so nothing can be pushed by accident."""
     if wt.exists():
         if git(wt, "rev-parse", "--git-common-dir", check=False).returncode != 0 \
                 or common_dir(wt).resolve() != common_dir(repo).resolve():
             raise Refused(f"{wt} exists and is not a worktree of this repo; pass --worktree <new path>.")
         if gout(wt, "status", "--porcelain"):
             raise Refused(f"{wt} has uncommitted changes; clean it or pass --worktree <other path>.")
-        git(wt, "checkout", "-q", "-B", branch, base)
+        git(wt, "checkout", "-q", "--detach", base)
     else:
-        git(repo, "worktree", "add", "-q", "-B", branch, str(wt), base)
+        git(repo, "worktree", "add", "-q", "--detach", str(wt), base)
 
 
-def cmd_train(repo, worktree=None, say=print) -> int:
+def cmd_merge(repo, worktree=None, say=print) -> int:
     cfg = settings(repo)
     repo = Path(repo)
     cd = common_dir(repo)
     with contextlib.ExitStack() as stack:
         try:
-            stack.enter_context(FileLock(cd / TRAIN_LOCK, wait=0, what="the release train"))
+            stack.enter_context(FileLock(cd / SHIPPER_LOCK, wait=0, what="the release merge"))
         except Refused:
-            holder = (cd / TRAIN_HOLDER).read_text(encoding="utf-8").strip() if (cd / TRAIN_HOLDER).exists() else "unknown"
-            raise Refused(f"another train is running (holder: {holder}). Only one release session builds candidates; wait for it.")
-        (cd / TRAIN_HOLDER).write_text(f"pid {os.getpid()} since {now()}", encoding="utf-8")
-        return _train(repo, cfg, worktree, say)
+            holder = (cd / SHIPPER_HOLDER).read_text(encoding="utf-8").strip() if (cd / SHIPPER_HOLDER).exists() else "unknown"
+            raise Refused(f"another release merge is running (holder: {holder}). Only one session ships; wait for it.")
+        (cd / SHIPPER_HOLDER).write_text(f"pid {os.getpid()} since {now()}", encoding="utf-8")
+        return _merge(repo, cfg, worktree, say)
 
 
-def _train(repo, cfg, worktree, say) -> int:
-    """The queue lock is held only to snapshot the entries and, at the end, to write the candidate: the build in
-    between (ENTRY_CHECK can take minutes) never blocks ready/drop/hold. The train lock covers the whole run."""
+def _merge(repo, cfg, worktree, say) -> int:
+    """The queue lock is held only to snapshot the entries and, at the end, to write the release: the build in
+    between (ENTRY_CHECK can take minutes) never blocks ready/drop/hold. The shipper lock covers the whole run."""
     fetch_all(repo)
-    base = rev(repo, f"origin/{cfg['BASE']}")
-    wt = Path(worktree) if worktree else repo.parent / f"{repo.name}-train"
+    base = rev(repo, f"origin/{cfg['GAMMA']}")
+    wt = Path(worktree) if worktree else repo.parent / f"{repo.name}-release"
     with queue(repo) as data:
         entries = copy.deepcopy(data["entries"])
         if not any(e["state"] == "ready" for e in entries.values()):
             raise Refused("no ready entries: nothing to build. (see: release.py status)")
-        cid = next_candidate_id(data)
-    prepare_worktree(repo, wt, cid, base)
+        cid = next_release_id(data)
+    prepare_worktree(repo, wt, base)
     tip = base
     members: dict[str, str] = {}
     bounced: dict[str, str] = {}
@@ -551,7 +558,7 @@ def _train(repo, cfg, worktree, say) -> int:
             sha = entries[b]["sha"]
             if is_ancestor(wt, sha, "HEAD"):
                 continue
-            m = git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge {b} ({sha[:7]}) into train/{cid}", sha, check=False)
+            m = git(wt, "merge", "--no-ff", "--no-edit", "-m", f"Merge {b} ({sha[:7]}) into {cfg['GAMMA']}", sha, check=False)
             if m.returncode != 0:
                 failure = f"{b}: merge conflict: " + ", ".join(glines(wt, "diff", "--name-only", "--diff-filter=U")[:6])
                 break
@@ -576,30 +583,30 @@ def _train(repo, cfg, worktree, say) -> int:
         for b, sha in members.items():
             e = live.get(b)
             if not e or e["state"] == "dropped":
-                changed[b] = f"{b} was dropped while the train ran"
+                changed[b] = f"{b} was dropped while the merge ran"
             elif e["state"] != "ready":
-                changed[b] = f"{b} was {e['state']} while the train ran"
+                changed[b] = f"{b} was {e['state']} while the merge ran"
             elif e["sha"] != sha:
-                changed[b] = f"{b} moved to {e['sha'][:7]} while the train ran"
+                changed[b] = f"{b} moved to {e['sha'][:7]} while the merge ran"
             elif sorted(e.get("with", [])) != sorted(entries[b].get("with", [])):
-                changed[b] = f"{b}'s --with set changed while the train ran"
+                changed[b] = f"{b}'s --with set changed while the merge ran"
         for b, why in bounced.items():
             e = live.get(b)
             if e and e["state"] == "ready" and e["sha"] == entries[b]["sha"]:
                 e["state"], e["reason"] = "bounced", why
-        prev = data.get("candidate")
+        prev = data.get("release")
         if prev:
             if prev["state"] == "active":
                 prev["state"], prev["invalid_reason"] = "invalid", f"superseded by {cid}"
-                say(f"release: candidate {prev['id']} is now invalid (superseded by {cid}).")
+                say(f"release: release {prev['id']} is now invalid (superseded by {cid}).")
             data["history"].append(prev)
         reason = "" if members else "no entry could be merged"
         if changed and members:
             reason = "; ".join(changed.values())
-        data["candidate"] = {"id": cid, "base": base, "tip": tip, "members": members, "bounced": bounced,
+        data["release"] = {"id": cid, "base": base, "tip": tip, "members": members, "bounced": bounced,
                              "state": "active" if members and not changed else "invalid",
                              "invalid_reason": reason, "approved": None, "built_at": now()}
-    say(f"Candidate {cid}: tip {tip[:7]} on origin/{cfg['BASE']} {base[:7]}, worktree {wt}")
+    say(f"Release {cid}: tip {tip[:7]} on origin/{cfg['GAMMA']} {base[:7]}, worktree {wt}")
     say("Members:" + ("" if members else " none"))
     for b in members:
         say(f"  {b} {members[b][:7]}  {entries[b]['summary']}")
@@ -617,7 +624,7 @@ def _train(repo, cfg, worktree, say) -> int:
         say("release: nothing to ship (no member merged).")
         return 1
     if changed:
-        say(f"release: candidate {cid} is INVALID: {reason}. Run release.py train again.")
+        say(f"release: release {cid} is INVALID: {reason}. Run release.py merge again.")
         return 1
     say("Next: " + cfg["NEXT"].format(worktree=wt))
     return 0
@@ -633,61 +640,60 @@ def check_ship(repo, stage: str, sha: str, confirm: str | None = None, fetch: bo
         if fetch:
             fetch_all(repo)
         with (queue(repo) if record else contextlib.nullcontext(read_state(repo))) as data:
-            c = data.get("candidate")
+            c = data.get("release")
             if not c:
-                return False, "no candidate exists. Build one: release.py ready <branch>, then release.py train."
+                return False, "no release exists. Build one: release.py ready <branch>, then release.py merge."
             if c["state"] != "active":
-                return False, (f"candidate {c['id']} is {c['state']}"
+                return False, (f"release {c['id']} is {c['state']}"
                                + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "")
-                               + ". Build a new one: release.py train.")
+                               + ". Build a new one: release.py merge.")
             if c["tip"] != sha:
-                return False, (f"{sha[:7]} is not the active candidate's tip ({c['id']} is at {c['tip'][:7]}). "
-                               "Feature work goes through release.py ready; the release session runs release.py train.")
-            if stage == "gamma":
-                return True, f"candidate {c['id']} tip {sha[:7]}"
-            base_now = rev(repo, f"origin/{cfg['BASE']}")
-            if base_now != c["base"]:
-                return False, (f"origin/{cfg['BASE']} moved ({c['base'][:7]} -> {base_now[:7]}) since {c['id']} was built. "
-                               "Run release.py train again and re-verify on gamma.")
+                return False, (f"{sha[:7]} is not the active release's tip ({c['id']} is at {c['tip'][:7]}). "
+                               "Feature work goes through release.py ready; the shipper runs release.py merge.")
             gamma_now = rev(repo, f"origin/{cfg['GAMMA']}")
+            if stage == "gamma":
+                if gamma_now != c["base"]:
+                    return False, (f"{cfg['GAMMA']} moved since the release was merged ({c['base'][:7]} -> {gamma_now[:7]}): "
+                                   "run release.py merge again.")
+                return True, f"release {c['id']} tip {sha[:7]}"
             if gamma_now != sha:
-                return False, (f"origin/{cfg['GAMMA']} is {gamma_now[:7]}, not the candidate tip {sha[:7]}: gamma moved "
-                               "since the candidate was verified there. Ship the candidate to gamma again.")
+                return False, (f"origin/{cfg['GAMMA']} is {gamma_now[:7]}, not the release tip {sha[:7]}: gamma moved "
+                               "since the release was verified there. Run release.py merge, then ship it to gamma again.")
             if not confirm:
                 return False, f"prod needs the maintainer's approval: --confirm {sha[:7]}."
             if confirm != sha[:7]:
-                return False, f"--confirm {confirm} is not the candidate tip {sha[:7]}."
+                return False, f"--confirm {confirm} is not the release tip {sha[:7]}."
             if record:
                 c["approved"] = sha
-            return True, f"candidate {c['id']} tip {sha[:7]} approved"
+            return True, f"release {c['id']} tip {sha[:7]} approved"
     except Refused as e:
         return False, str(e)
 
 
 def mark_shipped(repo, stage: str, sha: str, say=print) -> int:
     """Record a deploy that ship.py saw succeed (exit 0 and a `Deployed <sha7>.` line). Prod records "deployed",
-    which is not proof the site is live (tools/whats_at.py is). If the candidate was invalidated or replaced
+    which is not proof the site is live (tools/whats_at.py is). If the release was invalidated or replaced
     while the ship ran, nothing is recorded and the line says so."""
     with queue(repo) as data:
-        c = data.get("candidate")
+        c = data.get("release")
         if not c or c["tip"] != sha or c["state"] != "active":
             if not c:
-                why = "no candidate exists"
+                why = "no release exists"
             elif c["tip"] != sha:
-                why = f"the candidate is now {c['id']} at {c['tip'][:7]}"
+                why = f"the release is now {c['id']} at {c['tip'][:7]}"
             else:
                 why = f"{c['state']}: {c.get('invalid_reason') or 'no reason recorded'}"
-            say(f"release: {sha[:7]} was deployed to {stage} but the candidate was invalidated ({why}) "
+            say(f"release: {sha[:7]} was deployed to {stage} but the release was invalidated ({why}) "
                 "-- tell the maintainer. Nothing was recorded.")
             return 1
         if stage == "gamma":
             c["gamma_deployed_at"] = now()
-            say(f"release: candidate {c['id']} deployed to gamma.")
+            say(f"release: release {c['id']} deployed to gamma.")
             return 0
         c["state"] = "deployed"
         c["deployed_at"] = now()
         c["entries"] = {b: data["entries"].pop(b) for b in list(c["members"]) if b in data["entries"]}
-        say(f"release: candidate {c['id']} deployed to prod (ship succeeded; confirm live with tools/whats_at.py); "
+        say(f"release: release {c['id']} deployed to prod (ship succeeded; confirm live with tools/whats_at.py); "
             f"{len(c['entries'])} entr(ies) cleared from the queue.")
     return 0
 
@@ -695,7 +701,7 @@ def mark_shipped(repo, stage: str, sha: str, say=print) -> int:
 # ---- CLI ----
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Release train: ready queue, one candidate, gated ship.",
+    ap = argparse.ArgumentParser(description="Releases: ready queue, one shipper merges onto gamma, gated ship.",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("ready")
@@ -706,7 +712,7 @@ def main(argv=None) -> int:
     sub.add_parser("status")
     for n in ("drop", "hold", "requeue"):
         sub.add_parser(n).add_argument("branch")
-    p = sub.add_parser("train")
+    p = sub.add_parser("merge")
     p.add_argument("--worktree")
     p = sub.add_parser("check-ship")
     p.add_argument("stage", choices=["gamma", "prod"])
@@ -728,8 +734,8 @@ def main(argv=None) -> int:
             return cmd_set_state(repo, a.branch, "held", "held by the maintainer")
         if a.cmd == "status":
             return cmd_status(repo)
-        if a.cmd == "train":
-            return cmd_train(repo, a.worktree)
+        if a.cmd == "merge":
+            return cmd_merge(repo, a.worktree)
         if a.cmd == "check-ship":
             ok, msg = check_ship(repo, a.stage, a.sha, a.confirm)
             print(("release: ok, " if ok else "release: refused, ") + msg)

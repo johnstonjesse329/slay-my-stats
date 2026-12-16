@@ -67,7 +67,7 @@ slay-my-stats/
 │   ├── test_command_contract.py  `--help` of ship/preview/deploy has no side effect, from a clean checkout
 │   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
-│   ├── release.py           ready queue and one candidate per release; ship.py refuses anything else (see "Release train")
+│   ├── release.py           ready queue and one release per merge onto gamma; ship.py refuses anything else (see "Releases")
 │   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
 │   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
