@@ -227,9 +227,49 @@ class Plan(Base):
     def test_plan_fetches_so_a_stale_origin_gamma_is_not_pinned(self):
         r = self.repos()
         newer = r.move_remote("gamma", "late")
-        plan = ship.make_plan("gamma", ship.Git(r.work))  # work's origin/gamma was stale; HEAD is behind the tip
+        plan = ship.make_plan("gamma", ship.Git(r.work), allow_rewrite=True)  # work's origin/gamma was stale; HEAD is behind the tip
         self.assertEqual(plan.tip, newer)
         self.assertTrue(plan.rewrites)  # HEAD (A) does not contain the newer tip: flagged, not silent
+
+    def test_rewrite_without_the_flag_is_refused_and_lists_what_it_drops(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "mine")
+        r.move_remote("gamma", "theirs")   # another session shipped in between
+        git(r.work, "checkout", "-b", "cut", r.a)
+        commit(r.work, "mine2")            # HEAD built on the older gamma
+        with self.assertRaises(ship.ShipError) as cm:
+            ship.make_plan("gamma", ship.Git(r.work))
+        msg = str(cm.exception)
+        self.assertIn("add theirs", msg)
+        self.assertIn("--allow-rewrite", msg)
+        self.assertIn("git merge --no-ff", msg)
+        out = io.StringIO()
+        rc = ship.run_ship("gamma", repo=r.work, data_dir=self.root / "d", out=out, env={**os.environ}, dry_run=True)
+        self.assertEqual(rc, 1)
+        self.assertIn("add theirs", out.getvalue())
+
+    def test_allow_rewrite_proceeds_and_the_plan_lists_the_dropped_commits(self):
+        r = self.repos()
+        r.move_remote("gamma", "theirs")
+        git(r.work, "checkout", "-b", "cut", r.a)
+        commit(r.work, "mine2")
+        plan = ship.make_plan("gamma", ship.Git(r.work), allow_rewrite=True)
+        self.assertTrue(plan.rewrites)
+        self.assertEqual(len(plan.dropped), 1)
+        self.assertIn("add theirs", plan.text())
+        out = io.StringIO()
+        rc = ship.run_ship("gamma", repo=r.work, data_dir=self.root / "d", out=out, env={**os.environ}, dry_run=True,
+                           allow_rewrite=True)
+        self.assertEqual(rc, 0)
+        self.assertIn("add theirs", out.getvalue())
+
+    def test_a_fast_forward_needs_no_flag(self):
+        r = self.repos()
+        git(r.work, "checkout", "gamma")
+        commit(r.work, "g1")
+        plan = ship.make_plan("gamma", ship.Git(r.work))
+        self.assertEqual((plan.rewrites, plan.dropped), (False, []))
 
     def test_nothing_to_push_is_refused(self):
         r = self.repos()
