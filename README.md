@@ -146,6 +146,7 @@ slay-my-stats/
 │   ├── test_command_contract.py  `--help` of ship/preview/deploy has no side effect, from a clean checkout
 │   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
+│   ├── release.py           ready queue and one candidate per release; ship.py refuses anything else (see "Release train")
 │   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
 │   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
@@ -844,6 +845,16 @@ Set up once, outside CDK:
 - the Steam Web API key: `aws ssm put-parameter --name /slay-my-stats/steam-api-key --type SecureString`;
 - the session key, a random 64-character hex string: `aws ssm put-parameter --name /slay-my-stats/session-key --type SecureString`;
 - `cdk bootstrap` for the account and region.
+
+### Release train
+
+Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
+`origin/main`); it never touches gamma or prod. One release session runs `python tools/release.py train`, which builds
+one candidate (`train/<id>`, each ready branch merged onto `origin/main`, conflicting or failing ones bounced with a
+reason), then ships it with `ship.py gamma` from the candidate's worktree. `ship.py` refuses anything that is not the
+active candidate's tip; for prod the owner approves that exact sha (`--confirm-prod <sha7>`), and a subset is a new
+candidate. The queue lives in the git common dir (`release-queue.json`), never in a commit. `python tools/release.py
+--help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
 
 ### Gamma
 
