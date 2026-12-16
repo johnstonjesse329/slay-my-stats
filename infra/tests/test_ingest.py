@@ -5,7 +5,9 @@
 The round-trip test uses real .run files from this machine's STS2 history
 when there are any, and is skipped otherwise.
 """
+import contextlib
 import gzip
+import io
 import json
 import os
 import re
@@ -2830,7 +2832,10 @@ class CutoffsDigestTests(Uploads, unittest.TestCase):
             for p in patches:
                 p.start()
             try:
-                handler.digest_handler({}, None)
+                # The handler logs its cutoffs_alert line (a forced check failure included); keep it
+                # out of the test run's output, where it reads like a real failure.
+                with contextlib.redirect_stdout(io.StringIO()):
+                    handler.digest_handler({}, None)
             finally:
                 for p in reversed(patches):
                     p.stop()
