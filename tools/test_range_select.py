@@ -66,6 +66,10 @@ def drag(page, canvas_id, from_floor, to_floor):
         [canvas_id, from_floor, to_floor])
     y = box["y"] + 60
     page.mouse.move(box["x"] + xs[0], y)
+    # The press has to reach the chart: a pop-up left over the plot would take it instead.
+    hit = page.evaluate("([x, y]) => { const e = document.elementFromPoint(x, y); return e.tagName + '#' + e.id + '.' + e.className; }",
+                        [box["x"] + xs[0], y])
+    assert hit == f"CANVAS#{canvas_id}.", f"something covers the drag's start on {canvas_id}: {hit}"
     page.mouse.down()
     page.mouse.move(box["x"] + xs[1], y, steps=10)
     page.mouse.up()
@@ -111,6 +115,26 @@ def main():
         assert "drag" in page.locator(".drag-hint").inner_text().lower()
         assert el.evaluate("el => getComputedStyle(el).cursor") == "crosshair"
 
+        # On a floor with no point the chart shows the nearest floor's box (index mode); the box keeps
+        # clear of the pointer, not just of its own floor's column, so it never sits under the pointer.
+        gap = page.evaluate("""() => {
+          const c = Chart.getChart(document.getElementById('detail-keep-damage-chart'));
+          const d = c.data.datasets[0].data, m = c.getDatasetMeta(0);
+          for (let i = 1; i < d.length - 1; i++)
+            if (d[i] == null && d[i - 1] != null) return {i, x: m.data[i].x, y: (c.chartArea.top + c.chartArea.bottom) / 2};
+          return null;
+        }""")
+        assert gap, "the damage chart should have an empty floor beside a fight"
+        page.mouse.move(box["x"] + gap["x"], box["y"] + gap["y"])
+        page.wait_for_timeout(400)
+        tip = page.evaluate("""() => floorTip && floorTip.style.display === 'block'
+          ? (b => ({left: b.left, right: b.right, top: b.top, bottom: b.bottom}))(floorTip.getBoundingClientRect()) : null""")
+        px, py = box["x"] + gap["x"], box["y"] + gap["y"]
+        assert tip, "hovering an empty floor beside a fight should show the fight's box"
+        assert not (tip["left"] <= px <= tip["right"] and tip["top"] <= py <= tip["bottom"]), ("the box sits under the pointer", gap, tip)
+        page.mouse.move(5, 5)
+        page.wait_for_timeout(600)
+
         drag(page, "detail-keep-damage-chart", FROM, TO)
         assert page.locator(".drag-hint").count() == 0, "the pill goes once the chart is dragged"
 
@@ -131,6 +155,10 @@ def main():
                               (".range-chip[data-range-tip^='relic:']", ".relic-tooltip-wrap, .relic-tooltip")):
             chip = panel.locator(sel).first
             if chip.count():
+                # Scroll first, then hover: a scroll holds hover tooltips back until the mouse next
+                # moves (card-face.js), and hover() alone can scroll after its own move.
+                chip.scroll_into_view_if_needed()
+                page.wait_for_timeout(200)
                 chip.hover()
                 page.wait_for_timeout(300)
                 shown = page.locator(".chart-tooltip-rich.tip-live")
