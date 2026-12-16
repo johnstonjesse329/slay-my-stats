@@ -20,7 +20,17 @@ and ends with `Deployed <sha7>.`. By hand, with no hook involved:
 Steps:
   0. Check site/pages/ file names, since the stack routes a URL per page.
   1. `cdk diff`. If the stack changed, print the diff and ask y/N before
-     `cdk deploy`. No changes -> skip straight to the site.
+     `cdk deploy`. No changes -> skip straight to the site. The validation's diff is kept (outcome, text,
+     account/region/stack, and a copy of the synthesized cloud assembly in the main checkout's
+     `local_data/diff-assembly/<stage>/`, one per stage) in `slay-my-stats-diff-record` in the git directory.
+     The live phase reuses it, skipping its own `cdk diff`, only when ALL hold: same stage and commit, same
+     account/region/stack, at most 30 minutes old, the assembly still intact, nothing deployed since (every
+     live deploy, `--feedback-table` and `--edge-alarms` stamp `slay-my-stats-last-deploy`), and the outcome
+     was unambiguous (a diff that failed or printed no clear summary is never kept). Reused with no changes:
+     `cdk diff` and `cdk deploy` are skipped ("reused validation diff"). Reused with changes: the kept diff is
+     printed, the same y/N is asked, and `cdk deploy --app <saved assembly>` deploys it without synthesizing
+     again. Any other case runs a fresh diff and a normal `cdk deploy`. Prod's validation diff always runs.
+     Gamma's `cdk deploy` uses `--method=direct` (no change set); prod's does not.
   1b. Before the build: tools/refresh_fight_demand.py pulls the live rating cutoffs into the main checkout's
      fight_demand.json (the build's fallback copy). A failed refresh warns if that file is under 3 days old,
      else stops the deploy; build_site.py itself refuses a file older than 3 days.
@@ -950,19 +960,209 @@ def _infra_rerun() -> str:
     return "tools/ship.py gamma"
 
 
+# ---- the validation's diff, kept for the live phase ----
+# Validation (`--pre-push`) runs `cdk diff`; the live phase would run it again and then synthesize a second
+# time for `cdk deploy`. So validation keeps its result in the git directory (shared by worktrees) and
+# the synthesized cloud assembly under the main checkout's local_data/, one per stage. The live phase
+# reuses them only when nothing could have changed since (see reusable_diff); any doubt is a fresh diff.
+DIFF_RECORD_MAX_AGE_S = 30 * 60
+DIFF_ASSEMBLY_DIR = Path("local_data") / "diff-assembly"
+_DIFF_STACK_LINE = re.compile(r"Stack (\S+) \(aws://([^/\s)]+)/([^)\s]+)\)")
+_DIFF_COUNT_LINE = re.compile(r"Number of stacks with differences:\s*(\d+)")
+
+
+def _stage_of_stack() -> str | None:
+    return next((k for k, v in STAGES.items() if v[2] == STACK_NAME), None)
+
+
+def _diff_record_file() -> Path:
+    return _git_common() / "slay-my-stats-diff-record"
+
+
+def _last_deploy_file() -> Path:
+    return _git_common() / "slay-my-stats-last-deploy"
+
+
+def note_deploy_finished() -> None:
+    """Stamp that a live deploy (any stage or stack) just finished, strictly later than the last stamp, so a
+    validation diff recorded before it is never reused. Written even when the deploy failed part-way."""
+    try:
+        f = _last_deploy_file()
+        prev = int(f.read_text(encoding="utf-8").strip() or 0) if f.exists() else 0
+        f.write_text(str(max(time.time_ns(), prev + 1)), encoding="utf-8")
+    except (OSError, ValueError) as e:
+        print(f"Warning: could not stamp the deploy time ({e}); validation diffs are not reused.", file=sys.stderr)
+
+
+def parse_diff_outcome(output: str) -> dict | None:
+    """What a finished `cdk diff STACK` said, or None when it is not unambiguous: {"changed": bool,
+    "account": ..., "region": ...}. Both the stack header (it names the account and region cdk resolved)
+    and the summary count must be present and agree with the body."""
+    head = next((m for m in _DIFF_STACK_LINE.finditer(output or "") if m[1] == STACK_NAME), None)
+    count = _DIFF_COUNT_LINE.search(output or "")
+    if not head or not count:
+        return None
+    n, none = int(count[1]), "There were no differences" in output
+    if n == 0 and none:
+        changed = False
+    elif n >= 1 and not none:
+        changed = True
+    else:
+        return None
+    return {"changed": changed, "account": head[2], "region": head[3]}
+
+
+def _assembly_problem(folder: Path, stack: str, template_sha: str | None) -> str | None:
+    """Why a saved cloud assembly cannot be trusted, or None: manifest, the stack's template (unchanged since
+    saved) and every asset its asset manifest names must exist inside the folder."""
+    try:
+        if not (folder / "manifest.json").is_file():
+            return "no manifest.json"
+        template = folder / f"{stack}.template.json"
+        if not template.is_file():
+            return "no template"
+        if template_sha and hashlib.sha256(template.read_bytes()).hexdigest() != template_sha:
+            return "template changed"
+        assets = folder / f"{stack}.assets.json"
+        if assets.is_file():
+            for kind in ("files", "dockerImages"):
+                for entry in json.loads(assets.read_text(encoding="utf-8")).get(kind, {}).values():
+                    rel = entry.get("source", {}).get("path") or entry.get("source", {}).get("directory")
+                    if rel and not (folder / rel).exists():
+                        return f"asset missing: {rel}"
+    except (OSError, ValueError, AttributeError) as e:
+        return f"unreadable ({e})"
+    return None
+
+
+def current_aws_target() -> tuple[str, str] | None:
+    """(account, region) the credentials in the environment resolve to, which is where cdk would deploy; None when unknown."""
+    try:
+        import boto3
+        session = boto3.session.Session()
+        account = session.client("sts").get_caller_identity()["Account"]
+        return (account, session.region_name) if session.region_name else None
+    except Exception:
+        return None
+
+
+def save_diff_record(output: str, commit: str | None) -> None:
+    """After validation's `cdk diff`: keep its outcome, text and synthesized assembly for the live phase.
+    Records nothing (and says why) unless the outcome is unambiguous. Never fails the validation."""
+    stage = _stage_of_stack()
+    if not (commit and stage):
+        return
+    try:
+        outcome = parse_diff_outcome(output)
+        if outcome is None:
+            print("Infra: the diff outcome was not clear; the live phase will diff again.")
+            return
+        target = current_aws_target()
+        if target != (outcome["account"], outcome["region"]):
+            print("Infra: could not confirm the account/region; the live phase will diff again.")
+            return
+        src = SRC / "infra" / "cdk.out"
+        dest = main_checkout() / DIFF_ASSEMBLY_DIR / stage
+        template = src / f"{STACK_NAME}.template.json"
+        if _assembly_problem(src, STACK_NAME, None):
+            print("Infra: the synthesized assembly is not usable; the live phase will diff again.")
+            return
+        tmp = dest.with_name(stage + ".new")
+        for d in (tmp, dest):
+            if d.exists():
+                shutil.rmtree(d)
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, tmp)
+        tmp.rename(dest)
+        record = {"stage": stage, "commit": commit, "stack": STACK_NAME, "account": outcome["account"],
+                  "region": outcome["region"], "changed": outcome["changed"], "diff": output,
+                  "saved_ns": time.time_ns(), "assembly": str(dest),
+                  "template_sha": hashlib.sha256(template.read_bytes()).hexdigest()}
+        f = _diff_record_file()
+        try:
+            records = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        except ValueError:
+            records = {}
+        records[stage] = record
+        f.write_text(json.dumps(records), encoding="utf-8")
+        print(f"Infra: kept the diff and synthesized assembly for {commit[:7]} for the deploy.")
+    except (OSError, shutil.Error) as e:
+        print(f"Infra: could not keep the diff for the deploy ({e}); it will diff again.")
+
+
+def reusable_diff(commit: str | None, now_ns: int | None = None) -> tuple[dict | None, str]:
+    """The kept validation diff for this stage and commit when every condition holds, else (None, why not)."""
+    stage = _stage_of_stack()
+    if not (commit and stage):
+        return None, "no commit or stage"
+    try:
+        f = _diff_record_file()
+        rec = (json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}).get(stage)
+        if not isinstance(rec, dict):
+            return None, "no validation diff kept"
+        if rec.get("stage") != stage or rec.get("commit") != commit:
+            return None, "kept for another commit"
+        if rec.get("stack") != STACK_NAME:
+            return None, "kept for another stack"
+        saved = int(rec["saved_ns"])
+        age = ((now_ns if now_ns is not None else time.time_ns()) - saved) / 1e9
+        if not 0 <= age <= DIFF_RECORD_MAX_AGE_S:
+            return None, f"kept {age / 60:.0f} min ago (over {DIFF_RECORD_MAX_AGE_S // 60})"
+        lf = _last_deploy_file()
+        if lf.exists() and int(lf.read_text(encoding="utf-8").strip() or 0) >= saved:
+            return None, "a deploy finished since it was kept"
+        if not isinstance(rec.get("changed"), bool) or not isinstance(rec.get("diff"), str):
+            return None, "outcome not clear"
+        if current_aws_target() != (rec.get("account"), rec.get("region")):
+            return None, "another account or region"
+        problem = _assembly_problem(Path(rec.get("assembly", "")), STACK_NAME, rec.get("template_sha"))
+        if problem:
+            return None, f"saved assembly: {problem}"
+        return rec, f"{age / 60:.0f} min old"
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return None, f"record unreadable ({e})"
+
+
+def _deploy_args(assembly: str | None = None) -> list[str]:
+    args = ["cdk", "deploy", STACK_NAME, "--require-approval", "never"]
+    if assembly:
+        args += ["--app", assembly]
+    if STACK_NAME == STAGES["gamma"][2]:
+        args += ["--method=direct"]   # gamma only: no change set to create and execute; prod keeps them
+    return args
+
+
 def deploy_infra(apply: bool = True) -> None:
     """Deploy the stack if it differs. With apply=False (the pre-push validation) only the diff runs:
-    it is printed, and the stack is left alone for tools/ship.py to deploy after git has taken the push."""
+    it is printed, and the stack is left alone for tools/ship.py to deploy after git has taken the push;
+    the diff outcome and the synthesized assembly are kept (save_diff_record). The live phase reuses them
+    when reusable_diff allows (same commit, account and stack, under 30 minutes, nothing deployed since):
+    no second diff, and `cdk deploy` takes the saved assembly instead of synthesizing again."""
     env = _cdk_env()
-    print("Infra: comparing the stack with AWS (cdk diff, usually a minute or two)...", flush=True)
-    with TIMINGS.step("cdk diff") as st:
-        output = run(["cdk", "diff", STACK_NAME], cwd=SRC / "infra", env=env, stream=True).stdout
-        note_synth_time(output, "cdk diff")
-        if "There were no differences" in output:
-            st.note("no changes")
-    if "There were no differences" in output:
+    reused, why = reusable_diff(CURRENT_COMMIT) if apply else (None, "")
+    assembly = None
+    if reused:
+        print(f"Infra: reusing the validation diff ({why}); no second cdk diff.", flush=True)
+        TIMINGS.skipped("cdk diff", f"reused validation diff ({why})")
+        output, assembly = reused["diff"], reused["assembly"]
+        no_changes = not reused["changed"]
+        if reused["changed"]:
+            print(output)
+    else:
+        if apply and why != "no commit or stage":
+            print(f"Infra: not reusing a validation diff ({why}).")
+        print("Infra: comparing the stack with AWS (cdk diff, usually a minute or two)...", flush=True)
+        with TIMINGS.step("cdk diff") as st:
+            output = run(["cdk", "diff", STACK_NAME], cwd=SRC / "infra", env=env, stream=True).stdout
+            note_synth_time(output, "cdk diff")
+            if "There were no differences" in output:
+                st.note("no changes")
+        no_changes = "There were no differences" in output
+        if not apply:
+            save_diff_record(output, CURRENT_COMMIT)
+    if no_changes:
         print("Infra: no changes.")
-        TIMINGS.skipped("cdk deploy", "no changes")
+        TIMINGS.skipped("cdk deploy", "no changes (reused validation diff)" if reused else "no changes")
         return
     if not apply:
         print("Infra: the stack differs; ship.py deploys it once the push has landed.")
@@ -976,10 +1176,12 @@ def deploy_infra(apply: bool = True) -> None:
         print(f"Infra: deploying these changes (DEPLOY_YES={yes}).")
     elif not ask("Deploy these infra changes?", _infra_rerun()):
         raise DeployError("infra deploy declined")
-    with TIMINGS.step("cdk deploy"):
-        out = run(["cdk", "deploy", STACK_NAME, "--require-approval", "never"], cwd=SRC / "infra", env=env,
-                  stream=True).stdout
-        note_synth_time(out, "cdk deploy")
+    try:
+        with TIMINGS.step("cdk deploy"):
+            out = run(_deploy_args(assembly), cwd=SRC / "infra", env=env, stream=True).stdout
+            note_synth_time(out, "cdk deploy")
+    finally:
+        note_deploy_finished()
 
 
 def profile_rebuild_inputs() -> dict:
@@ -1681,7 +1883,10 @@ def deploy_feedback_table() -> None:
             print("Feedback table: deploying these changes (DEPLOY_YES=feedback).")
         elif not ask("Deploy these feedback table changes?", "owner step, not for agents: DEPLOY_YES=feedback python tools/deploy.py --feedback-table"):
             raise DeployError("feedback table deploy declined")
-        run(["cdk", "deploy", FEEDBACK_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
+        try:
+            run(["cdk", "deploy", FEEDBACK_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
+        finally:
+            note_deploy_finished()
     if git("status", "--porcelain", "--", FEEDBACK_STACK_FILE):
         print(f"Note: {FEEDBACK_STACK_FILE} has uncommitted changes, so no deploy is recorded; "
               "commit it and run --feedback-table again.")
@@ -1703,7 +1908,10 @@ def deploy_edge_alarms() -> None:
         print("Edge alarms: deploying these changes (DEPLOY_YES=edge).")
     elif not ask("Deploy these edge alarm changes?", "owner step, not for agents: DEPLOY_YES=edge python tools/deploy.py --edge-alarms"):
         raise DeployError("edge alarms deploy declined")
-    run(["cdk", "deploy", EDGE_ALARMS_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
+    try:
+        run(["cdk", "deploy", EDGE_ALARMS_STACK, "--exclusively", "--require-approval", "never"], cwd=SRC / "infra", env=env)
+    finally:
+        note_deploy_finished()
     print("Edge alarms: deployed. A first deploy emails a subscription link; confirm it.")
 
 
@@ -2106,6 +2314,8 @@ def main() -> int:
                         record_gamma_ok(commit)
             finally:
                 mark.stop()
+                if not pre_push:
+                    note_deploy_finished()
                 # In finally, so a failed deploy still says where its time went.
                 report_timings(TIMINGS, stage, timings_commit, "validation" if pre_push else source, LOCAL / TIMINGS_FILE)
                 if export:

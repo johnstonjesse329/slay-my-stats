@@ -64,8 +64,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # Slots running at once. A job weighs 1 unless it runs several browsers itself. Benchmark of the first version
-# (all 12 checks whole: cap 3 = 229 s, cap 4 = 221 s, cap 6 = 153 s); UI_CHECKS_CAP (or --cap) overrides it.
-DEFAULT_CAP = 6
+# (all 12 checks whole: cap 3 = 229 s, cap 4 = 221 s, cap 6 = 153 s); raised to 9 to cut the wall time of the
+# long jobs, which no longer queue behind each other. UI_CHECKS_CAP (or --cap) overrides it.
+DEFAULT_CAP = 9
 # A check estimated above this many seconds is split into jobs (by window size, then by page).
 SPLIT_S = 40
 # The two desktop windows the site is designed and used at; the by-hand run of check_popups covers more.
@@ -498,6 +499,13 @@ def run_one(job: Job, env, cwd, python, timeout=None) -> Result:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def schedule_order(jobs) -> list:
+    """The order jobs are started in: longest estimate first (a long job started late finishes last, alone), the
+    heavier job first among equals, then the order given. Only the start order: which jobs run and what
+    each reports does not depend on it."""
+    return sorted(jobs, key=lambda j: (-j.est, -j.weight))
+
+
 def run_checks(jobs, env=None, cwd=ROOT, cap=None, python=None, timeouts=None) -> list:
     """Run jobs (or whole Checks) side by side under the slot cap; every one finishes. Returns the Results in the order given.
     `timeouts` maps a job label to its timeout in seconds."""
@@ -505,7 +513,7 @@ def run_checks(jobs, env=None, cwd=ROOT, cap=None, python=None, timeouts=None) -
     python = python or sys.executable
     timeouts = timeouts or {}
     jobs = [j if isinstance(j, Job) else Job.whole(j) for j in jobs]
-    pending = sorted(jobs, key=lambda j: -j.est)   # the long ones first, so they don't finish last alone
+    pending = schedule_order(jobs)
     results: dict = {}
     cv = threading.Condition()
     used = 0

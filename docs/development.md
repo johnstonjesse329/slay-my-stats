@@ -119,6 +119,11 @@ flowchart TB
     visit -- yes --> done["Deployed &lt;sha7&gt;."]
 ```
 
+The validation keeps its `cdk diff` result and the synthesized assembly. The deploy after the push reuses them
+(no second diff, no second synth) only if it is the same stage and commit, under 30 minutes old, with no deploy of
+any stack since; otherwise it diffs afresh. Prod's validation diff always runs. Gamma deploys with
+`--method=direct`.
+
 Any change to `run.py` or the handler shows up in `cdk diff` as new code for the Lambdas, since they bundle
 both, along with `measured.py`, `tools/power_curve/derive_telemetry.py`, a card-cost table cut from your local
 `card_data.json`, and the known IDs cut from it and `relic_data.json` (so synth needs the game data; without it
