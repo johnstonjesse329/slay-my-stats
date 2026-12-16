@@ -738,7 +738,9 @@ current HEAD. prod ships `origin/gamma` as a fast-forward of `origin/main` (it r
 commits gamma lacks, or when gamma hasn't passed that commit) and only runs with `--confirm-prod <sha7>`
 matching the planned commit, so a stale approval can't ship a different commit. It sets the deploy flags
 itself (`DEPLOY_YES`, `DEPLOY_NONINTERACTIVE=1`) and pushes `<sha>:refs/heads/<branch>` with
-`--force-with-lease` on the pinned tip. The pre-push hook only validates (nothing goes live); once
+`--force-with-lease` on the pinned tip. A gamma ship whose commit lacks something already on `origin/gamma`
+is refused, listing the commits it would drop; rebuild on the current `origin/gamma`, or pass `--allow-rewrite`
+if dropping them is intended. The pre-push hook only validates (nothing goes live); once
 `git ls-remote` shows the branch at that sha, ship.py runs `tools/deploy.py --shipped` on exactly that commit
 (under the deploy lock; if the branch moved on it prints `stale: ...` and writes nothing). The full output goes to `local_data/deploy-logs/<stage>-<sha7>-<time>.log`
 in the main checkout; every 30 s it prints which step it is in. A step over its budget (2x the p90 of its
@@ -845,7 +847,7 @@ Set up once, outside CDK:
 
 `tools/deploy.py --stage gamma` deploys the same checkout to gamma.slay-my-stats.com: a second copy of the
 stack, with its own buckets and upload function, for checking a change against real CloudFront before
-production gets it. `python tools/ship.py gamma` pushes the `gamma` branch (leased, so a rewrite of it is allowed) and deploys what git took; `ship.py prod` always deploys
+production gets it. `python tools/ship.py gamma` pushes the `gamma` branch (leased; a push that would drop commits other sessions put on `origin/gamma` is refused unless `--allow-rewrite` is given) and deploys what git took; `ship.py prod` always deploys
 production. `DEPLOY_YES=1` in the environment answers gamma's "Deploy these infra changes?" up front;
 production only takes `DEPLOY_YES=prod` (anything else, `1` included, still asks, and the prompt reads the
 console, so a push with nobody at it stalls there). It needs its own

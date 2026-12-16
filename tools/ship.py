@@ -8,7 +8,9 @@
 
 What it does, in order:
 1. Fetches origin, then pins full commit IDs: the gamma tip, the main tip and the target.
-   gamma ships the current HEAD. prod ships origin/gamma, and only when origin/main is an ancestor of
+   gamma ships the current HEAD; if HEAD does not contain origin/gamma (it was built on an older gamma),
+   the push would drop what is only on origin/gamma, so it refuses and lists those commits, unless
+   `--allow-rewrite` says dropping them is intended. prod ships origin/gamma, and only when origin/main is an ancestor of
    it (a fast-forward); if main has commits gamma lacks it refuses. It prints the commit and the merges
    riding along. For prod it checks the gamma-pass marker covers the pinned commit.
 2. prod needs `--confirm-prod <sha7>` matching the planned commit, the sha the owner approved, so a
@@ -125,6 +127,7 @@ class Plan:
     merges: list[str] = field(default_factory=list)
     commits: int = 0
     rewrites: bool = False
+    dropped: list[str] = field(default_factory=list)   # commits only on the remote tip that a rewrite would drop
     redeploy: bool = False
     rollback: bool = False
 
@@ -157,7 +160,9 @@ class Plan:
                f"  command      {subprocess.list2cmdline(self.command())}",
                f"  {self.commits} commit(s) go up, {len(self.merges)} merge(s) riding along"]
         if self.rewrites:
-            out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it (allowed on gamma).")
+            out.insert(2, f"  NOTE: not a fast-forward of origin/{self.branch}: this REWRITES it (--allow-rewrite), dropping:")
+            for i, d in enumerate(self.dropped):
+                out.insert(3 + i, f"    {d}")
         if self.rollback:
             out.insert(1, f"  ROLLBACK: serving {self.sha7} while {self.branch} is at {self.tip[:7]}")
         out += [f"    {m}" for m in self.merges]
@@ -174,7 +179,8 @@ def check_gamma_pass(stage: str, g: Git, target: str, env) -> None:
                             + ". Ship it to gamma first: tools/ship.py gamma")
 
 
-def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollback: bool = False) -> Plan:
+def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollback: bool = False,
+              allow_rewrite: bool = False) -> Plan:
     """Fetch, pin full SHAs, and decide what ships. Raises ShipError to refuse."""
     env = os.environ if env is None else env
     g.run("fetch", "origin")
@@ -193,9 +199,17 @@ def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollbac
     if stage == "gamma":
         target, tip = g.rev("HEAD"), gamma_tip
         rewrites = not g.is_ancestor(tip, target)
+        dropped = g.lines("log", "--format=%h %s", f"{target}..{tip}") if rewrites else []
+        if rewrites and not allow_rewrite:
+            raise ShipError(
+                f"this would rewrite origin/gamma and drop {len(dropped)} commit(s) that are only there:\n  "
+                + "\n  ".join(dropped[:20]) + (f"\n  ... and {len(dropped) - 20} more" if len(dropped) > 20 else "")
+                + "\nRebuild your merge on the current origin/gamma: git fetch origin && git switch -c <new> "
+                  "refs/remotes/origin/gamma && git merge --no-ff <your-branch>; "
+                  "or pass --allow-rewrite if dropping them is intended.")
     else:
         target, tip = gamma_tip, main_tip
-        rewrites = False
+        rewrites, dropped = False, []
         if not g.is_ancestor(main_tip, gamma_tip):
             ahead = g.lines("log", "--format=%h %s", f"{gamma_tip}..{main_tip}")
             raise ShipError("origin/main has commits origin/gamma lacks, so prod can't fast-forward to gamma:\n  "
@@ -206,7 +220,7 @@ def make_plan(stage: str, g: Git, env=None, redeploy: str | None = None, rollbac
     base = g.run("merge-base", tip, target, check=False).stdout.strip() or tip
     merges = g.lines("log", "--merges", "--format=%h %s", f"{base}..{target}")
     commits = int(g.out("rev-list", "--count", f"{base}..{target}") or 0)
-    return Plan(stage, branch, target, tip, gamma_tip, main_tip, merges, commits, rewrites)
+    return Plan(stage, branch, target, tip, gamma_tip, main_tip, merges, commits, rewrites, dropped)
 
 
 def child_env(plan: Plan, base=None) -> dict:
@@ -409,12 +423,12 @@ def rebuild_preview(stage: str, repo: Path, read_marker=None, scopes=None) -> st
 
 
 def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
-             data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None, deploy_cmd=None,
+             allow_rewrite: bool = False, data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None, deploy_cmd=None,
              clock=time.monotonic, tick: float = 0.05, read_marker=None) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
-        plan = make_plan(stage, g, env, redeploy, rollback)
+        plan = make_plan(stage, g, env, redeploy, rollback, allow_rewrite)
     except ShipError as e:
         print(f"ship: refused. {e}", file=out)
         return 1
@@ -547,6 +561,8 @@ def main(argv=None) -> int:
     ap.add_argument("--confirm-prod", metavar="SHA7", help="the 7-character commit the owner approved for prod")
     ap.add_argument("--redeploy", metavar="SHA", help="deploy this commit (already on the branch) again, without pushing")
     ap.add_argument("--rollback", action="store_true", help="allow --redeploy of a commit older than the branch tip")
+    ap.add_argument("--allow-rewrite", action="store_true",
+                    help="gamma only: ship a commit that lacks commits already on origin/gamma, dropping them (the plan lists them)")
     ap.add_argument("--install-guard", action="store_true",
                     help="copy the push guard to ~/.claude/hooks and merge its hook and env into the parent folder's .claude/settings.json")
     ap.add_argument("--dry-run", action="store_true", help="print the plan and stop")
@@ -556,13 +572,16 @@ def main(argv=None) -> int:
         return 0
     if not a.stage:
         ap.error("a stage (gamma or prod) is required")
+    if a.allow_rewrite and a.stage != "gamma":
+        ap.error("--allow-rewrite is for gamma only; prod never rewrites main")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
     if not check_guard(sys.stdout):
         return 1
     if default_aws_profile(os.environ):
         print(f"ship: AWS_PROFILE not set; using {DEPLOY_PROFILE}.")
-    return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, rollback=a.rollback, dry_run=a.dry_run)
+    return run_ship(a.stage, a.confirm_prod, redeploy=a.redeploy, rollback=a.rollback, dry_run=a.dry_run,
+                    allow_rewrite=a.allow_rewrite)
 
 
 if __name__ == "__main__":
