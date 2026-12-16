@@ -391,7 +391,9 @@ def start_server(python: str, main: Path, port: int, env: dict) -> subprocess.Po
     log = open(LOG_FILE, "wb")
     kwargs = {}
     if os.name == "nt":
-        kwargs["creationflags"] = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        # A hidden console, not none: the venv's python.exe is a launcher whose child would
+        # otherwise get a new visible console window (a console-less launch).
+        kwargs["creationflags"] = 0x08000000 | 0x00000200   # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
     # --no-takeover: a bound port fails loudly instead of the server killing whoever holds it.
