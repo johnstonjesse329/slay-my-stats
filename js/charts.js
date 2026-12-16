@@ -448,9 +448,10 @@ const helpHistory = (() => {
 const helpPlural = (n, one, many) => `${fmtInt(n)} ${n === 1 ? one : many}`;
 const helpWinsText = (wins, runs) => `${helpPlural(wins, "win", "wins")} in ${helpPlural(runs, "run", "runs")}`;
 
-// Highest ascension won: a step line on the same run-number scale as the plots above and below. A character with no
-// Dread win tops out at A10 (labels A0, A10). One with a Dread win has the line step up to HELP_DREAD_LEVEL, well
-// above A10 so it never reads as A10, on a scale of 0 to HELP_DREAD_TOP. That level's label is the game's gem
+// Highest ascension won: a step line on the same run-number scale as the plots above and below, always 0 to
+// HELP_DREAD_TOP with the labels A0, A10 and the Dread level (HELP_DREAD_LEVEL, well above A10 so it never reads as
+// A10): the gem is shown for every character as the next step up, and the line only reaches it after a Dread win.
+// That level's label is the game's gem
 // (js: drawDreadGem, as the ascension axes do, the tick's text left empty), lit as the summary lights a Dread win;
 // the first Dread win is a normal point marker like the other rises (helpGemTick).
 const HELP_GEM_H = 18;
@@ -459,7 +460,7 @@ const helpGemTick = {
   id: "helpGemTick",
   afterDraw(chart) {
     const y = chart.scales.y;
-    if (!DREAD_GEM.naturalWidth || y.max < HELP_DREAD_LEVEL) return;
+    if (!DREAD_GEM.naturalWidth) return;
     const ctx = chart.ctx;
     ctx.save();
     ctx.shadowColor = "rgba(80, 230, 220, 0.7)";   // .asc-dread-won
@@ -468,13 +469,7 @@ const helpGemTick = {
     ctx.restore();
   },
 };
-// The highest-ascension plot's scale: A10 at the top (with a little room so its line isn't clipped), or 0 to
-// HELP_DREAD_TOP for a character with a Dread win.
-function helpFirstScale(chart, hasDread) {
-  chart.options.scales.y.min = hasDread ? 0 : -0.5;
-  chart.options.scales.y.max = hasDread ? HELP_DREAD_TOP : 10.7;
-}
-const helpFirstTicks = axis => { axis.ticks = [0, 10, ...(axis.max >= HELP_DREAD_LEVEL ? [HELP_DREAD_LEVEL] : [])].map(value => ({ value })); };
+const helpFirstTicks = axis => { axis.ticks = [0, 10, HELP_DREAD_LEVEL].map(value => ({ value })); };
 
 const helpYAxis = () => ({ min: 0, max: 100, ticks: { stepSize: 50 }, afterFit: axis => { axis.width = HELP_AXIS_W; } });
 const helpXAxis = shown => ({
@@ -485,9 +480,27 @@ const helpXAxis = shown => ({
   title: shown ? { display: true, text: "Run number" } : { display: false },
 });
 
+// One hover for the three plots of a character: a crosshair at the hovered run on each (this plugin, driven by
+// chart.$helpRun) and one box with the three stats of that run (helpHoverBox). The plots' own tooltips are off.
+const helpCrosshair = {
+  id: "helpCrosshair",
+  afterDatasetsDraw(chart) {
+    if (chart.$helpRun == null) return;
+    const { top, bottom } = chart.chartArea, x = Math.round(chart.scales.x.getPixelForValue(chart.$helpRun)) + 0.5;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.strokeStyle = "rgba(247, 245, 255, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+    ctx.restore();
+  },
+};
+const HELP_NO_TIP = { enabled: false, external: () => {} };
+
 function makeHelpLine(canvas, color, spanGaps, shownX) {
   return new Chart(canvas, {
     type: "line",
+    plugins: [helpCrosshair],
     data: { datasets: [{
       data: [], borderColor: color, backgroundColor: color, pointBackgroundColor: color, pointHoverBackgroundColor: color,
       borderWidth: 2, pointRadius: 0, spanGaps, clip: false,
@@ -498,7 +511,7 @@ function makeHelpLine(canvas, color, spanGaps, shownX) {
       interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: {
         legend: { display: false },
-        tooltip: { callbacks: { title: items => items[0].raw.whole ? "" : `Runs ${items[0].raw.from}–${items[0].raw.to}`, label: ctx => ` ${ctx.raw.text}` } },
+        tooltip: HELP_NO_TIP,
       },
       scales: { x: helpXAxis(shownX), y: helpYAxis() },
     },
@@ -508,6 +521,7 @@ function makeHelpLine(canvas, color, spanGaps, shownX) {
 function makeAskedChart(canvas, color) {
   return new Chart(canvas, {
     type: "line",
+    plugins: [helpCrosshair],
     data: { datasets: [
       { data: [], showLine: false, borderColor: color, backgroundColor: color, pointRadius: 3.5, pointHoverRadius: 5, pointHitRadius: 8, clip: false },
       { data: [], borderColor: color, backgroundColor: color, borderWidth: 3.5, pointStyle: "line", pointRadius: ctx => ctx.dataset.data.length === 1 ? 7 : 0, pointHoverRadius: 7, pointHitRadius: 8, clip: false },
@@ -516,7 +530,7 @@ function makeAskedChart(canvas, color) {
       responsive: true, maintainAspectRatio: false,
       layout: { padding: { top: 6, right: 20 } },
       interaction: { mode: "nearest", axis: "x", intersect: false },   // the run under the pointer: its dot and the average there (like the sibling plots)
-      plugins: { legend: { display: false }, tooltip: { callbacks: { title: () => "", label: ctx => ` ${ctx.raw.text}` } } },
+      plugins: { legend: { display: false }, tooltip: HELP_NO_TIP },
       scales: { x: helpXAxis(false), y: { ...helpYAxis(), max: 4, ticks: { stepSize: 1 } } },
     },
   });
@@ -531,7 +545,7 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
   cell.querySelector(".multiple-panel-win").appendChild(count);
   const first = new Chart(canvases.first, {
     type: "line",
-    plugins: [helpGemTick],
+    plugins: [helpGemTick, helpCrosshair],
     data: { datasets: [{
       data: [], borderColor: color, backgroundColor: color, borderWidth: 2, stepped: "before", fill: false, spanGaps: false,
       pointRadius: ctx => ctx.raw && !ctx.raw.end ? 3 : 0,
@@ -544,15 +558,12 @@ const helpCharts = makeMultiples(document.getElementById("helpWinGrid"), "helpWi
       interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: {
         legend: { display: false },
-        tooltip: {
-          filter: item => !item.raw.end,
-          callbacks: { title: () => "", label: ctx => ` ${ascLabel(ctx.raw.asc)} first won on run ${ctx.raw.x}` },
-        },
+        tooltip: HELP_NO_TIP,
       },
       scales: {
         x: helpXAxis(true),
         y: {
-          type: "linear", min: -0.5, max: 10.7, grid: { color: CHART_UI.grid },
+          type: "linear", min: 0, max: HELP_DREAD_TOP, grid: { color: CHART_UI.grid },
           afterBuildTicks: helpFirstTicks,
           ticks: {
             callback: v => v === HELP_DREAD_LEVEL ? "" : `A${v}`,
@@ -606,7 +617,8 @@ function updateHelpWinCharts(filteredRuns) {
   helpCharts.forEach((c, i) => {
     const plan = plans[i];
     c.cell.hidden = !plan;
-    if (!plan) return;
+    c.plan = plan;
+    if (!plan) { helpHoverEnd(c); return; }
     // Under a full window there is no line to draw: the plain count says it.
     c.count.hidden = !plan.short;
     c.cell.querySelector(".multiple-panel-win .panel-canvas").hidden = plan.short;
@@ -617,15 +629,70 @@ function updateHelpWinCharts(filteredRuns) {
       chart.options.scales.x.min = min;
       chart.options.scales.x.max = max;
     });
-    helpFirstScale(c.first, plan.rises.some(r => r.asc === DREAD_ASC));
     c.asked.data.datasets[1].data = plan.askedAvg;
     c.asked.options.scales.y.max = nice.max;
     c.asked.options.scales.y.ticks.stepSize = nice.step;
     c.win.update();
     c.first.update();
     c.asked.update();
+    helpHoverEnd(c);
   });
 }
+
+// ---- the synced hover ----
+// Pointer over any of a character's three plots (mouse hover, or a touch / drag on a phone): the run nearest the
+// pointer along x gets a crosshair on all three and one box with its three stats. The run is the plotted range's
+// own run number; a stat the run has no value for says why.
+const helpHover = { cell: null };
+function helpHoverEnd(c) {
+  [c.asked, c.win, c.first].forEach(chart => { if (chart.$helpRun != null) { chart.$helpRun = null; chart.draw(); } });
+  if (helpHover.cell === c) { helpHover.cell = null; if (floatingTooltipEl) floatingTooltipEl.style.opacity = 0; }
+}
+function helpHoverHtml(c, run) {
+  const { plan } = c, history = helpHistory[c.char];
+  const row = (label, value, sub = "") =>
+    `<div class="chart-tooltip-row"><span class="chart-tooltip-lines"><b>${label}:</b> ${value}${sub ? `<br><span class="help-tip-sub">${sub}</span>` : ""}</span></div>`;
+  const ask = plan.askedPts.find(p => p.x === run), avg = plan.askedAvg.find(p => p.x === run), win = plan.winPts.find(p => p.x === run);
+  const rise = history.rises.filter(r => r.x <= run).pop();
+  return `<div class="chart-tooltip-title">Run ${run}</div>` +
+    row("Suggestions asked", ask ? fmtInt(ask.y) : "no suggestions logged for this run",
+      avg ? `${avg.y.toFixed(1)} per run over the last ${avg.text.match(/avg of (\d+)/)[1]} runs` : "") +
+    row("Win %", win ? `${win.y}%` : `not shown for this run`,
+      win ? `${win.text}, runs ${win.from}–${win.to}` : `needs ${HELP_WINDOW} runs in the filters`) +
+    row("Highest ascension won", rise ? ascLabel(rise.asc) : "none yet", rise ? `first won on run ${rise.x}` : "");
+}
+function helpHoverAt(c, clientX, clientY) {
+  const plan = c.plan;
+  if (!plan) return;
+  const rect = c.asked.canvas.getBoundingClientRect(), area = c.asked.chartArea, xs = c.asked.scales.x;
+  const px = clientX - rect.left;
+  if (px < area.left - 6 || px > area.right + 6) { helpHoverEnd(c); return; }
+  const run = Math.min(plan.hi, Math.max(plan.lo, Math.round(xs.getValueForPixel(Math.min(area.right, Math.max(area.left, px))))));
+  if (helpHover.cell && helpHover.cell !== c) helpHoverEnd(helpHover.cell);
+  helpHover.cell = c;
+  [c.asked, c.win, c.first].forEach(chart => { if (chart.$helpRun !== run) { chart.$helpRun = run; chart.draw(); } });
+  const el = getFloatingTooltipEl();
+  cancelTipHide();
+  tipTrigger = null;
+  el.classList.remove("tip-live", "chart-tooltip-rich");
+  el.innerHTML = helpHoverHtml(c, run);
+  unwatchPopup(el);
+  el.style.opacity = 1;
+  const x = rect.left + xs.getPixelForValue(run), stack = c.stack.getBoundingClientRect();
+  placePopup(el, { left: x - 4, right: x + 4, top: stack.top, bottom: stack.bottom },
+    { sides: ["right", "left", "above", "below"], gap: 12, center: { x, y: clientY }, keepOut: floatingWidgetRects() });
+}
+helpCharts.forEach(c => {
+  c.char = DATA.characters[helpCharts.indexOf(c)];
+  c.stack = c.cell.querySelector(".multiple-stack");
+  const move = e => helpHoverAt(c, e.clientX, e.clientY);
+  c.stack.addEventListener("pointermove", move);
+  c.stack.addEventListener("pointerdown", move);
+  c.stack.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") helpHoverEnd(c); });
+});
+// A touch has no leave: the box stays until the next touch elsewhere (or a scroll).
+document.addEventListener("pointerdown", e => { if (helpHover.cell && !helpHover.cell.stack.contains(e.target)) helpHoverEnd(helpHover.cell); }, true);
+window.addEventListener("scroll", () => { if (helpHover.cell) helpHoverEnd(helpHover.cell); }, { passive: true });
 
 // -------------------------------------------------------------------------
 // Win % by month (per character) — dotted vlines mark game version changes
