@@ -337,6 +337,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .site-chars-rows { display: grid; grid-template-columns: 7.5rem 3.2rem minmax(0, 1fr); gap: 0.1rem 0.6rem; align-items: center; font-size: var(--fs-sm); }
 .site-chars-rows .fl-name { grid-row: span 2; }
 .site-chars-rows .fl-axis { grid-column: -2; }
+.site-chars-rows .fl-lane { margin-right: 5rem; }
 .site-chars-rows .multi .fl-fill { background-image: repeating-linear-gradient(135deg, rgba(13,12,26,0.55) 0 3px, transparent 3px 6px); }
 .site-chars-mode { font-size: var(--fs-xs); color: var(--text-dim); }
 .site-chars-gap { grid-column: 1 / -1; height: 0.35rem; }
