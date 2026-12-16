@@ -42,7 +42,7 @@ const HELP_STYLE = `
 .run-help-tools { display: flex; justify-content: flex-end; margin-bottom: 0.4rem; }
 .run-help-tools .run-tag-btn { margin: 0; }
 .run-help-yes { color: var(--win); }
-.run-help-no { color: var(--text-dim); }
+.run-help-no, .run-help-screen { color: var(--text-dim); }
 .run-help-none { color: var(--text-faint); font-style: italic; }
 .run-help-unasked-n { display: inline-block; margin-top: 0.25rem; padding: 0 0.45rem; border: 1px dashed var(--text-faint); border-radius: 999px; color: var(--text-faint); }
 .run-help-ico { height: 1.1em; width: auto; vertical-align: -0.2em; margin-right: 0.3em; }
@@ -169,7 +169,10 @@ function helpPill(label, mark, taken, card, bars = "", icon = "") {
 // `advised` (html: the option the call picked) follows "Went another way" after a " · "; a followed line never names it.
 const helpVerdict = (followed, advised = "") => followed == null ? ""
   : followed ? `<span class="run-help-yes">Followed</span>`
-  : `<span class="run-help-no">Went another way${advised ? ` · ${advised}` : ""}</span>`;
+  : `<span class="run-help-no">Went another way${advised ? ` · suggested ${advised}` : ""}</span>`;
+
+// The screen's name, shown dim after the icon on the open floor's rows; other kinds get none.
+const HELP_SCREEN_LABELS = { map: "Path", map_pick: "Path", rest: "Rest site", shop: "Shop" };
 
 // One screen inside a floor: what it was for, everything on offer, and whether the pick followed the
 // suggestion. `head` is the short form for the floor's closed line: what it was for and what was taken.
@@ -254,10 +257,11 @@ function helpEntryParts(run, entry) {
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
+  const screen = HELP_SCREEN_LABELS[entry.kind] ? `<span class="run-help-screen">${HELP_SCREEN_LABELS[entry.kind]}</span>` : "";
   return {
     asked, callKey, suggested, takenNames,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
-    body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${followed}</div>
+    body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${screen}${followed}</div>
       <div class="run-help-offer">${offer}</div></div>`,
   };
 }
