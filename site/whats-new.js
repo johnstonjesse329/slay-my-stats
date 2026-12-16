@@ -88,7 +88,7 @@
       el("img", { src, alt: "", width: 22, height: 22, loading: "lazy", decoding: "async" }),
       el("span", { className: "react-count" }),
     ])), whoButton, el("span", { className: "react-status", role: "status" }),
-    el("span", { className: "react-note", textContent: "Reactions show your Steam name." }), whoPanel);
+    whoPanel);
     bar.querySelectorAll("button.react").forEach((button, i) => {
       button.dataset.kind = KINDS[i].kind;
       button.addEventListener("click", () => toggle(id, KINDS[i].kind));

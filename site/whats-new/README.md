@@ -41,3 +41,10 @@ need the live site: they're stored in DynamoDB (`infra/lambda/ingest/reactions.p
 
 A new post changes `index.html` too (the site bar's new-post dot), so it reaches everyone with
 the next deploy.
+
+## Crediting players
+
+When an item came from a player, say so on that item, not in the post's header: wrap it in
+`<span class="credit">Idea from Atkins (FB-12).</span>` and cite the player's feedback note as `FB-n`.
+Feedback given outside the site (in person, Discord) has no note: write `(verbal feedback)` instead.
+Don't state who reacted to a post is public; the Who reacted list speaks for itself.
