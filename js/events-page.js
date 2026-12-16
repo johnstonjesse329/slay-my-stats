@@ -96,6 +96,9 @@ function eventGrantText(option) {
   return parts.length ? parts.join(", ") : "not recorded";
 }
 
+// Draft wording, pending approval.
+const EVENT_UNSEEN_LABEL = n => `${n} more step${n !== 1 ? "s" : ""} only other players reached`;
+
 const EVENT_FORCED_INTRO = new Set([
   "EVENT.WATERFALL_OF_OBVIOUS_SECRETS", "EVENT.MUSEUM_OF_TORTURE", "EVENT.TINKER_TIME",
 ]);
@@ -211,7 +214,7 @@ function eventOptionsHtml(ch) {
   return `<div class="event-body"><div class="event-opts">${rows}</div></div>`;
 }
 
-function eventColumnHtml(who, ch, staged, forcedIntro, openStages) {
+function eventColumnHtml(who, ch, staged, forcedIntro, openStages, seenStages) {
   const head = who === "you" ? "Your runs" : "All players";
   if (!ch) return `<div class="event-col event-col-${who}"><h4>${head}</h4><p class="event-none">—</p></div>`;
   const notes = [ch.flags.conditional && "Some options are only offered at times", ch.flags.random_offer && "The options on offer vary"]
@@ -221,10 +224,18 @@ function eventColumnHtml(who, ch, staged, forcedIntro, openStages) {
     notes.unshift(`Dialogue history recorded for ${fmtInt(ch.historyVisits)} of ${fmtInt(ch.visits)} visits`);
   }
   if (staged && ch.stages.length) {
-    body = ch.stages.map(stage => {
+    const stageHtml = stage => {
       const title = `${escapeHtml(stage.label)} <span class="event-visits">${fmtInt(stage.visits)} recorded</span>`;
       return `<details class="event-stage" data-stage="${escapeHtml(stage.stage)}"${openStages.has(stage.stage) ? " open" : ""}><summary>${title}</summary>${eventOptionsHtml(stage)}</details>`;
-    }).join("");
+    };
+    // Steps the player's own runs never reached have nothing to compare against: fold them into one group.
+    const unseen = seenStages ? ch.stages.filter(stage => !seenStages.has(stage.stage)) : [];
+    if (unseen.length) {
+      body = ch.stages.filter(stage => seenStages.has(stage.stage)).map(stageHtml).join("")
+        + `<details class="event-unseen"${unseen.some(stage => openStages.has(stage.stage)) ? " open" : ""}><summary>${escapeHtml(EVENT_UNSEEN_LABEL(unseen.length))}</summary>${unseen.map(stageHtml).join("")}</details>`;
+    } else {
+      body = ch.stages.map(stageHtml).join("");
+    }
   } else if (!staged || (!forcedIntro && !ch.historyVisits)) {
     body = eventOptionsHtml(ch);
   } else {
@@ -293,9 +304,11 @@ function eventCardHtml(id, you, all) {
   [you[id], all?.[id]].forEach(ch => ch?.stages.forEach((stage, i) => {
     if (i === 0 || (query && stage.options.some(o => o.label.toLowerCase().includes(query)))) openStages.add(stage.stage);
   }));
+  // Which steps the player's own runs reached (null when they have none to compare).
+  const seenStages = you[id]?.stages.length ? new Set(you[id].stages.map(s => s.stage)) : null;
   return `<section class="event-card${art ? " event-card-art" : ""}">
         <div class="event-head">${art}<h3>${eventName(id)}</h3></div>
-        <div class="event-cols">${eventColumnHtml("you", you[id], staged, forcedIntro, openStages)}${all ? eventColumnHtml("all", all[id], staged, forcedIntro, openStages) : ""}</div>
+        <div class="event-cols">${eventColumnHtml("you", you[id], staged, forcedIntro, openStages, null)}${all ? eventColumnHtml("all", all[id], staged, forcedIntro, openStages, seenStages) : ""}</div>
       </section>`;
 }
 
