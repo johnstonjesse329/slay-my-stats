@@ -4,8 +4,9 @@
 // since the newest post (build_site.py puts that post's date and id on the dot).
 //
 // On the page itself (boot.js calls placeWhatsNew once the posts are in): each post's reactions,
-// and for a post that closes feedback notes, how many players asked for it, with "You asked for
-// this" for those who did. Both come from /auth/reactions (infra/lambda/ingest/reactions.py).
+// and for a post that closes feedback notes, "You asked for this" (with how many other players
+// did) for those who did. The page prints no request count; credit for an idea goes on the item
+// itself in the post. Both come from /auth/reactions (infra/lambda/ingest/reactions.py).
 // Anyone can see the counts; reacting signs in through Steam first and comes back to the post.
 // A "Who reacted" button under each bar opens an inline list of the Steam names behind each
 // reaction (GET /auth/reactions?who=<post>, readable signed out), loaded on first open. After the
@@ -173,8 +174,9 @@
 
   function showAsked(article, asked) {
     article.querySelector(".post-asked")?.remove();
-    if (!asked.count) return;
-    const text = `Requested by ${plural(asked.count, "player")} through Feedback`;
+    if (!asked.mine) return;
+    const others = Math.max(0, asked.count - 1);
+    const text = others ? `You asked for this, with ${plural(others, "other player")}` : "You asked for this";
     const line = el("p", { className: "post-asked", textContent: text });
     article.querySelector(".post-content").prepend(line);
   }

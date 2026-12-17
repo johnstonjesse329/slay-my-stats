@@ -253,8 +253,12 @@ def posts() -> list[dict]:
         -->
         <p>...</p>
 
-    title is required; fixes (optional) lists the feedback notes it closes, which the page shows
-    as "Requested by N players" and a banner for the players who asked. The file name gives the
+    title is required; fixes (optional) lists the feedback notes it closes; players who asked see
+    "You asked for this" on the post (the page prints no request count). Credit goes on the item
+    itself, `<span class="credit">Inspired by NAME (<a href="/feedback#FB-N">FB-N</a>).</span>`,
+    linking only when an FB item exists. Every fixes number must appear in the body as "FB-<n>",
+    unless the optional `own: FB-..., FB-...` header lists it as the maintainer's own note.
+    The file name gives the
     date and the id: 2026-11-18-span-panel.html is /whats-new/span-panel. Raises PageError for a
     name, header or date the page can't use.
     """
@@ -285,13 +289,23 @@ def posts() -> list[dict]:
         fixes = fields.get("fixes", "")
         if fixes and not _POST_FIXES.match(fixes):
             raise PageError(f"{where}: fixes is a list of feedback numbers, like FB-12, FB-31")
+        own = fields.get("own", "")
+        if own and not _POST_FIXES.match(own):
+            raise PageError(f"{where}: own is a list of feedback numbers, like FB-12, FB-31")
+        body = (text[head.end():] if head else text).strip()
+        owned = {int(n) for n in re.findall(r"\d+", own)}
+        for n in (int(n) for n in re.findall(r"\d+", fixes)):
+            if n not in owned and not re.search(rf"FB-{n}(?!\d)", body):
+                raise PageError(f"{where}: fixes lists FB-{n} but the post never mentions FB-{n}. Credit "
+                                f"the player on the item (Inspired by NAME (FB-{n})), or list it in an "
+                                f"`own: FB-{n}` header if it is the maintainer's own note")
         clock = fields.get("time", "")
         if clock and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
             raise PageError(f"{where}: time uses 24-hour HH:MM, like 17:45")
         out.append({"id": post_id, "date": date, "title": fields["title"],
                     "time": clock,
                     "fixes": [int(n) for n in re.findall(r"\d+", fixes)],
-                    "body": (text[head.end():] if head else text).strip()})
+                    "body": body})
     return sorted(out, key=lambda post: (post["date"], post["time"], post["id"]), reverse=True)
 
 

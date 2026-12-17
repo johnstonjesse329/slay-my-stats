@@ -1314,7 +1314,8 @@
   }
   unreadReady = refreshUnread();
   // The Feedback page (site/pages/feedback.html; boot.js calls this once the page is in): the same inbox,
-  // site-wide, in a shadow root of its own. /feedback?feedback=<id> opens on that note.
+  // site-wide, in a shadow root of its own. /feedback?feedback=<id> opens on that note,
+  // and so does /feedback#FB-<n> (also when the hash changes while the board is open).
   window.placeFeedbackBoard = container => {
     if (!container || container.firstChild) return;
     const host = document.createElement('div'), board = host.attachShadow({mode: 'open'});
@@ -1360,7 +1361,39 @@
     <div id="board-body">${inboxHtml(true)}</div></div>`;
     board.getElementById('board-sign-in').onclick = signIn;
     const box = makeInbox(board, true), wanted = new URLSearchParams(location.search).get('feedback');
-    if (!wanted) { unreadReady.then(() => { if (unreadCount > 0) box.showNew(); box.load(true); }); return; }
+    // /feedback#FB-<n>: notes are listed newest first and numbered in order, so walk the pages
+    // (every status, both envs this inbox can read) until the number is found or passed.
+    const hashSeq = () => { const m = /^#FB-(\d+)$/i.exec(location.hash); return m ? Number(m[1]) : 0; };
+    const openSeq = async seq => {
+      let cursor = '';
+      for (let pages = 0; pages < 100; pages++) {
+        const params = {scope: 'site', status: 'all', env: 'both'};
+        if (cursor) params.cursor = cursor;
+        const data = await api(null, params);
+        const hit = (data.notes || []).find(n => n.seq === seq);
+        if (hit) return hit;
+        const last = (data.notes || []).filter(n => Number.isInteger(n.seq)).map(n => n.seq);
+        if (!data.next || (last.length && Math.min(...last) < seq)) return null;
+        cursor = data.next;
+      }
+      return null;
+    };
+    const openHash = async () => {
+      const seq = hashSeq();
+      if (!seq) return;
+      try {
+        const note = await openSeq(seq);
+        if (!note) { box.say('This note could not be found.'); return; }
+        box.focusOn(note.id, 'site');
+        if (note.env && note.env !== writeEnv) box.setEnv('both');
+        box.load(true);
+      } catch { /* the list below still loads */ }
+    };
+    addEventListener('hashchange', openHash);
+    if (!wanted) {
+      unreadReady.then(() => { if (unreadCount > 0 && !hashSeq()) box.showNew(); box.load(true); openHash(); });
+      return;
+    }
     box.focusOn(wanted, 'site');
     api(null, {id: wanted}).then(data => {
       const note = data.notes?.[0];

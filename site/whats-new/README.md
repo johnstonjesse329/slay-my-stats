@@ -28,8 +28,10 @@ for a game screenshot). `python tools/check_whatsnew_shots.py` fails when a sour
 the screenshot, or a screenshot has no line; see the script for `ok-through <sha>`.
 
 `title` is required. `fixes` is optional: the feedback notes this post closes. The post then says
-how many players asked for it (their +1s on those notes), and players who filed or +1'd one see
-"You asked for this" on it.
+"You asked for this" (with how many other players asked) to players who filed or +1'd one; the
+page no longer prints a request count. Every `fixes` number must appear in the body as `FB-<n>`
+(the credit, below), unless an optional `own: FB-43, FB-46` header lists it as the maintainer's
+own note; the build stops otherwise.
 
 Use an optional `time: HH:MM` to put a post ahead of earlier posts from the same date. The page
 still displays the date alone.
@@ -45,6 +47,7 @@ the next deploy.
 ## Crediting players
 
 When an item came from a player, say so on that item, not in the post's header: wrap it in
-`<span class="credit">Inspired by Atkins.</span>`. If the player's feedback note exists, add it as `FB-n`
-(`Inspired by Atkins (FB-12).`); if it was given outside the site, just credit the player.
+`<span class="credit">Inspired by Atkins.</span>`. If the player's feedback note exists, add it as a link
+(`<span class="credit">Inspired by Atkins (<a href="/feedback#FB-12">FB-12</a>).</span>`); if it was given
+outside the site, just credit the player, no link. Keep it informal.
 Don't state who reacted to a post is public; the Who reacted list speaks for itself.
