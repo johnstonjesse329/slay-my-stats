@@ -645,7 +645,7 @@ function updateHelpWinCharts(filteredRuns) {
     const last = a => a[a.length - 1], lastAvg = last(plan.askedAvg), lastWin = last(plan.winPts), lastRise = last(plan.rises);
     c.values.asked.textContent = lastAvg ? `${lastAvg.y.toFixed(0)} per run lately` : "";
     c.values.win.textContent = plan.short || !lastWin ? "" : `${lastWin.y}% (last ${fmtInt(HELP_WINDOW)} runs)`;
-    c.values.first.textContent = lastRise ? ascLabel(lastRise.asc) : "none";
+    c.values.first.innerHTML = lastRise ? ascHtml(lastRise.asc, "detail-run-dread", true) : "none";
     c.win.update();
     c.first.update();
     c.asked.update();
@@ -673,7 +673,7 @@ function helpHoverHtml(c, run) {
       avg ? `${avg.y.toFixed(1)} per run over the last ${avg.text.match(/avg of (\d+)/)[1]} runs` : "") +
     row("Win %", win ? `${win.y}%` : `not shown for this run`,
       win ? `${win.text}, runs ${win.from}–${win.to}` : `needs ${HELP_WINDOW} runs in the filters`) +
-    row("Highest ascension won", rise ? ascLabel(rise.asc) : "none yet", rise ? `first won on run ${rise.x}` : "");
+    row("Highest ascension won", rise ? ascHtml(rise.asc, "detail-run-dread", true) : "none yet", rise ? `first won on run ${rise.x}` : "");
 }
 function helpHoverAt(c, clientX, clientY) {
   const plan = c.plan;
