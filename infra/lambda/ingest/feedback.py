@@ -13,13 +13,14 @@ Items, all keyed by env (partition) and sk:
     reply     sk = reply#<note id>#<created, 10 digits>-<8 hex>; `body` holds the reply's JSON
               (id = the sk, note, author, comment, created, and hidden / hidden_by / hidden_at)
     follow    sk = follow#<steam id>#<note id>; `at` and `seen` (unix seconds). Who gets the
-              note's unread dot: written for the author, repliers and +1ers
+              note's unread dot: written for the author, repliers and +1ers, and for every admin on each
+              new note (seen 0, so it is unread for them until they open it)
     report    sk = report#<reply id>#<steam id>; `at`. One per player per reply
     FB-n      env = counter, sk = seq
 
 A note also carries plain attributes beside its body (so the body-conditioned edits are not
 touched): reply_count, activity (when it last got a reply, resolution or backlog change) and
-activity_by (who), and reports_pending (replies with an open report). A note is unread for a follower when activity is newer than their `seen`
+activity_by (who; a new note starts with its filing as activity), and reports_pending (replies with an open report). A note is unread for a follower when activity is newer than their `seen`
 and somebody else caused it.
 
 Reads that are not a page of the inbox: GET ?unread=1 is the count and ids of this player's unread
@@ -313,11 +314,15 @@ def _index_keys(note):
     return keys
 
 
-def note_item(env, note, plus_count):
+def note_item(env, note, plus_count, filed=False):
     """A note as a table item. The note's own JSON goes in `body` (its target holds fractional pixel
-    sizes, which DynamoDB numbers would turn into Decimals); seq and created sit beside it."""
+    sizes, which DynamoDB numbers would turn into Decimals); seq and created sit beside it. A note
+    being filed now (`filed`) starts with its filing as activity by its author."""
     item = {"env": {"S": env}, "sk": {"S": note["id"]}, "body": {"S": json.dumps(note)},
             "created": {"N": str(int(note.get("created", 0)))}, "plus_count": {"N": str(int(plus_count))}}
+    if filed and note.get("author"):  # unread for the admins who follow it
+        item["activity"] = {"N": str(int(note.get("created", 0)))}
+        item["activity_by"] = {"S": str(note["author"])}
     if isinstance(note.get("seq"), int):
         item["seq"] = {"N": str(note["seq"])}
     item.update({name: {"S": value} for name, value in _index_keys(note).items()})
@@ -871,8 +876,13 @@ def _create(db, table, env, steam, note):
                          UpdateExpression="ADD #v :one", ExpressionAttributeNames={"#v": "value"},
                          ExpressionAttributeValues={":one": {"N": "1"}}, ReturnValues="UPDATED_NEW")
     note["seq"] = int(got["Attributes"]["value"]["N"])
+    created = str(int(note["created"]))
+    admins = [a for a in dict.fromkeys(os.environ.get("ADMIN_STEAM_IDS", "").split(",")) if a and a != steam]
     db.transact_write_items(TransactItems=[
-        {"Put": {"TableName": table, "Item": note_item(env, note, 1), "ConditionExpression": "attribute_not_exists(sk)"}},
+        {"Put": {"TableName": table, "ConditionExpression": "attribute_not_exists(sk)",
+                 "Item": {**follow_key(env, admin, note["id"]), "at": {"N": created}, "seen": {"N": "0"}}}}
+        for admin in admins] + [
+        {"Put": {"TableName": table, "Item": note_item(env, note, 1, filed=True), "ConditionExpression": "attribute_not_exists(sk)"}},
         {"Put": {"TableName": table, "Item": vote_item(env, note["id"], steam, note["created"]),
                  "ConditionExpression": "attribute_not_exists(sk)"}},
         {"Put": {"TableName": table, "ConditionExpression": "attribute_not_exists(sk)",

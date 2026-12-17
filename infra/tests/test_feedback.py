@@ -805,6 +805,29 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(self.unread(OTHER), [])
         self.assertEqual(self.call({'action': 'seen', 'id': note_id(77)}, steam=OTHER)[0], 404)
 
+    def test_a_new_note_is_unread_for_the_admin_until_opened(self):
+        mine = self.note({'comment': 'mine', 'path': '/'}, steam=OTHER)['id']
+        self.assertEqual(self.unread(ADMIN), [mine])
+        self.assertEqual(self.unread(OTHER), [])
+        status, data = self.call(query='unread=1&notes=1', steam=ADMIN)
+        self.assertEqual((status, data['unread'], [n['id'] for n in data['notes']]), (200, 1, [mine]))
+        self.assertEqual(self.call({'action': 'seen', 'id': mine})[0], 200)
+        self.assertEqual(self.unread(ADMIN), [])
+        self.aged(mine, OTHER)
+        self.aged(mine, ADMIN)
+        self.reply(mine, 'own follow-up', steam=OTHER)  # the author's reply: nothing new for the author
+        self.assertEqual(self.unread(OTHER), [])
+        self.assertEqual(self.unread(ADMIN), [mine])
+        self.call({'action': 'seen', 'id': mine})
+        self.aged(mine, OTHER)
+        self.reply(mine, 'admin answer', steam=ADMIN)  # the admin's own reply is not unread for the admin
+        self.assertEqual(self.unread(ADMIN), [])
+        self.assertEqual(self.unread(OTHER), [mine])
+
+    def test_an_admins_own_new_note_is_not_unread_for_the_admin(self):
+        self.note({'comment': 'admin note', 'path': '/'}, steam=ADMIN)
+        self.assertEqual(self.unread(ADMIN), [])
+
     def test_seen_does_nothing_for_a_non_follower(self):
         nid = self.put(1)
         self.assertEqual(self.call({'action': 'seen', 'id': nid}, steam=OTHER)[0], 200)
