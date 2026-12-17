@@ -2,6 +2,7 @@
 browser-check scheduling that rides with the same change."""
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -243,6 +244,13 @@ class DeployStamp(unittest.TestCase):
 class UiScheduling(unittest.TestCase):
     def test_default_cap_is_nine(self):
         self.assertEqual(ui_checks.DEFAULT_CAP, 9)
+
+    def test_default_cap_follows_cores_between_nine_and_twelve(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("UI_CHECKS_CAP", None)
+            self.assertEqual([ui_checks.default_cap(c) for c in (2, 9, 10, 12, 64)], [9, 9, 10, 12, 12])
+            os.environ["UI_CHECKS_CAP"] = "4"
+            self.assertEqual(ui_checks.default_cap(64), 4)
 
     def test_longest_first_and_nothing_added_or_dropped(self):
         def job(name, est, w=1):
