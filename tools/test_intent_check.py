@@ -1,0 +1,374 @@
+"""tools/intent_check.py: spec validation, UI classification, and the runner against a tiny local page.
+
+    python tools/test_intent_check.py      (infra\\.venv\\Scripts\\python.exe has Playwright; without it the browser tests skip)
+
+No network, no AWS. The browser tests serve one static page with http.server and run real Chromium.
+"""
+import copy
+import http.server
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parent
+ROOT = TOOLS.parent
+sys.path.insert(0, str(TOOLS))
+import intent_check as ic  # noqa: E402
+
+try:
+    import playwright.sync_api  # noqa: F401
+    HAVE_PW = True
+except ImportError:
+    HAVE_PW = False
+
+GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def good():
+    return {"branch": "feat/both-view", "summary": "Both view shows per-character cards",
+            "acceptance": ["Both shows one card per character"],
+            "checks": [{"name": "both view", "path": "/u/{player}", "ready_when": "#ready",
+                        "steps": [{"click": "#go"}],
+                        "expect": [{"selector": ".char-card", "min": 2, "new": True},
+                                   {"selector": ".legacy", "absent": True}]}]}
+
+
+class Validate(unittest.TestCase):
+    def problems(self, mutate=None, branch="feat/both-view"):
+        o = good()
+        if mutate:
+            mutate(o)
+        return ic.validate_spec(o, branch)
+
+    def has(self, mutate, text, branch="feat/both-view"):
+        probs = self.problems(mutate, branch)
+        self.assertTrue(any(text in p for p in probs), probs)
+
+    def test_good_spec_is_valid(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_slug(self):
+        self.assertEqual(ic.branch_slug("Feat/Both_View--2"), "feat-both-view-2")
+        self.assertEqual(ic.spec_path("feat/both-view"), "intent-checks/feat-both-view.json")
+
+    def test_typos_are_errors(self):
+        self.has(lambda o: o.update(sumary="x"), "unknown key 'sumary'")
+        self.has(lambda o: o["checks"][0].update(redy_when="#x"), "unknown key 'redy_when'")
+        self.has(lambda o: o["checks"][0]["steps"].append({"clik": "#x"}), "unknown key 'clik'")
+        self.has(lambda o: o["checks"][0]["expect"][0].update(selectr="x"), "unknown key 'selectr'")
+        self.has(lambda o: o["checks"][0]["expect"].append({"selector": "a", "cnt": 1}), "exactly one operator")
+
+    def test_branch_must_match(self):
+        self.has(lambda o: None, "must be exactly 'other'", branch="other")
+
+    def test_missing_ready_when(self):
+        self.has(lambda o: o["checks"][0].pop("ready_when"), "ready_when is required")
+
+    def test_needs_a_new_expectation(self):
+        self.has(lambda o: o["checks"][0]["expect"][0].pop("new"), 'at least one expectation must carry "new"')
+
+    def test_needs_checks_and_expectations(self):
+        self.has(lambda o: o.update(checks=[]), "checks must be a non-empty list")
+        self.has(lambda o: o["checks"][0].update(expect=[]), "at least one expectation")
+
+    def test_operator_rules(self):
+        for bad in ({"selector": "a", "count": -1}, {"selector": "a", "count": True}, {"selector": "a", "min": "2"},
+                    {"selector": "a", "absent": False}, {"selector": "a", "text": ""}, {"selector": "a", "attr": ["x"]},
+                    {"selector": "", "count": 1}, {"selector": "a", "count": 1, "min": 1}, {"selector": "a"}):
+            probs = self.problems(lambda o, b=bad: o["checks"][0]["expect"].append(b))
+            self.assertTrue(probs, bad)
+        for ok in ({"selector": "a", "count": 0}, {"selector": "a", "visible": True}, {"selector": "a", "text": "x"},
+                   {"selector": "a", "attr": ["href", "/x"]}, {"selector": "a", "max": 3, "new": False}):
+            self.assertEqual(self.problems(lambda o, b=ok: o["checks"][0]["expect"].append(b)), [], ok)
+
+    def test_step_rules(self):
+        self.has(lambda o: o["checks"][0]["steps"].append({"select": ["#s"]}), "select needs [selector, text]")
+        self.has(lambda o: o["checks"][0]["steps"].append({"click": "a", "wait_for": "b"}), "exactly one of")
+        self.assertEqual(self.problems(lambda o: o["checks"][0]["steps"].extend(
+            [{"select": ["#s", "v"]}, {"fill": ["#f", "t"]}, {"wait_for": "#w"}])), [])
+
+    def test_path_and_viewport(self):
+        self.has(lambda o: o["checks"][0].update(path="u/x"), "path must be a string starting with /")
+        self.has(lambda o: o["checks"][0].update(path="/u/{who}"), "{player} placeholder")
+        self.has(lambda o: o["checks"][0].update(viewport=[0, 5]), "viewport")
+        self.assertEqual(self.problems(lambda o: o["checks"][0].update(viewport=[390, 844])), [])
+
+    def test_load_spec_reports_bad_json(self):
+        obj, probs = ic.load_spec("{nope", "x")
+        self.assertIsNone(obj)
+        self.assertIn("not valid JSON", probs[0])
+
+
+def sh(cwd, *args):
+    p = subprocess.run(args, cwd=cwd, capture_output=True, text=True, env={**os.environ, **GIT_ENV})
+    assert p.returncode == 0, f"{args}: {p.stderr}"
+    return p.stdout.strip()
+
+
+class UiFilesChanged(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.r = Path(self.tmp.name)
+        sh(self.r, "git", "init", "-q", "-b", "main")
+        for f in ("js/a.js", "js/old.js", "docs/d.md", "tools/x.py", "dashboard.css"):
+            self.put(f, f * 20)
+        self.commit("base")
+        sh(self.r, "git", "checkout", "-q", "-b", "feat")
+
+    def put(self, name, text):
+        f = self.r / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+
+    def commit(self, msg):
+        sh(self.r, "git", "add", "-A")
+        sh(self.r, "git", "commit", "-qm", msg)
+        return sh(self.r, "git", "rev-parse", "HEAD")
+
+    def changed(self):
+        return ic.ui_files_changed(self.r, "main", "HEAD")
+
+    def test_docs_and_tools_are_not_ui(self):
+        self.put("docs/d.md", "changed")
+        self.put("tools/x.py", "changed")
+        self.put("intent-checks/feat.json", "{}")
+        self.commit("c")
+        self.assertEqual(self.changed(), [])
+
+    def test_a_js_edit_is_ui(self):
+        self.put("js/a.js", "changed")
+        self.commit("c")
+        self.assertEqual(self.changed(), ["js/a.js"])
+
+    def test_a_deletion_counts(self):
+        (self.r / "js" / "old.js").unlink()
+        self.commit("c")
+        self.assertEqual(self.changed(), ["js/old.js"])
+
+    def test_a_rename_counts_both_sides(self):
+        sh(self.r, "git", "mv", "js/a.js", "docs/a.js")      # out of the UI tree
+        self.commit("c")
+        self.assertEqual(self.changed(), ["js/a.js"])
+        sh(self.r, "git", "mv", "docs/d.md", "js/d.md")      # into it
+        self.commit("c2")
+        self.assertEqual(self.changed(), ["js/a.js", "js/d.md"])
+
+    def test_diff_is_from_the_merge_base(self):
+        sh(self.r, "git", "checkout", "-q", "main")
+        self.put("js/a.js", "main moved")
+        self.commit("main moves")
+        sh(self.r, "git", "checkout", "-q", "feat")
+        self.put("docs/d.md", "x")
+        self.commit("c")
+        self.assertEqual(self.changed(), [])
+
+
+class UiPathsCoverBuild(unittest.TestCase):
+    def test_every_root_path_the_build_opens_is_covered_or_excluded(self):
+        seen = set()
+        for f in ("build_site.py", "run.py"):
+            for m in re.finditer(r'_HERE / "([^"]+)"((?: / "[^"]+")*)', (ROOT / f).read_text(encoding="utf-8")):
+                seen.add("/".join([m.group(1)] + re.findall(r'"([^"]+)"', m.group(2))))
+        self.assertGreater(len(seen), 20)
+        for path in sorted(seen):
+            covered = ic.is_ui_path(path) or ic.is_ui_path(path + "/")
+            excluded = path.split("/")[0] in ic.UI_EXCLUDED or path in ic.UI_EXCLUDED
+            self.assertTrue(covered or excluded, f"{path} is read by the build but is in neither UI_PATHS nor UI_EXCLUDED")
+
+    def test_the_build_modules_are_ui(self):
+        for f in ("build_site.py", "run.py", "dashboard.css", "js/render-helpers.js", "site/boot.js", "vendor/chart.umd.js"):
+            self.assertTrue(ic.is_ui_path(f), f)
+        for f in ("tools/release.py", "infra/x.py", "docs/development.md", "intent-checks/a.json", "output/a.png", "tools/test_x.py"):
+            self.assertFalse(ic.is_ui_path(f), f)
+
+
+class WaitForSha(unittest.TestCase):
+    def test_polls_identity_until_equal(self):
+        seq = iter(["a" * 40, RuntimeError("down"), "b" * 40])
+
+        def read():
+            v = next(seq)
+            if isinstance(v, Exception):
+                raise v
+            return v
+        t = [0.0]
+        ok, seen = ic.wait_for_sha(read, "b" * 40, 5, say=lambda m: None, sleep=lambda s: t.__setitem__(0, t[0] + s),
+                                   clock=lambda: t[0])
+        self.assertTrue(ok)
+
+    def test_gives_up_at_the_deadline(self):
+        t = [0.0]
+        ok, seen = ic.wait_for_sha(lambda: "a" * 40, "b" * 40, 1, say=lambda m: None,
+                                   sleep=lambda s: t.__setitem__(0, t[0] + s), clock=lambda: t[0])
+        self.assertFalse(ok)
+        self.assertIn("aaaaaaa", seen)
+
+
+PAGE = """<!doctype html><html><body>
+<div id="ready" hidden>loaded</div>
+<ul id="cards"><li class="card" data-k="a">Alpha</li><li class="card" data-k="b">Beta</li></ul>
+<button id="go" onclick="document.getElementById('cards').insertAdjacentHTML('beforeend','<li class=char-card>Ironclad</li><li class=char-card>Silent</li>')">go</button>
+<select id="s"><option value="x">X</option><option value="y">Y</option></select>
+<script>setTimeout(function(){document.getElementById('ready').hidden=false;},50);</script>
+</body></html>"""
+NEVER_READY = PAGE.replace("setTimeout(", "var _=(").replace(",50);", ",50);")
+
+
+class Quiet(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = (PAGE if "/never" not in self.path else PAGE.replace('id="ready"', 'id="nope"')).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class Runner(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Quiet)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        for name, v in (("EXPECT_TIMEOUT_MS", 400), ("READY_TIMEOUT_MS", 700)):
+            p = mock.patch.object(ic, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def spec(self, expect, steps=None, path="/p/{player}", ready="#ready"):
+        c = {"name": "t", "path": path, "ready_when": ready, "expect": expect}
+        if steps:
+            c["steps"] = steps
+        return {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "player": "zed", "checks": [c]}
+
+    def run_it(self, expect, **kw):
+        base = kw.pop("baseline", False)
+        return ic.run_spec([self.spec(expect, **kw)], self.url, baseline=base)
+
+    def test_each_operator_passes_and_fails(self):
+        cases = [({"selector": ".card", "count": 2}, True), ({"selector": ".card", "count": 3}, False),
+                 ({"selector": ".card", "min": 2}, True), ({"selector": ".card", "min": 3}, False),
+                 ({"selector": ".card", "max": 2}, True), ({"selector": ".card", "max": 1}, False),
+                 ({"selector": ".nothing", "absent": True}, True), ({"selector": ".card", "absent": True}, False),
+                 ({"selector": "#cards", "visible": True}, True), ({"selector": "#hidden-none", "visible": True}, False),
+                 ({"selector": ".card", "text": "Beta"}, True), ({"selector": ".card", "text": "Gamma"}, False),
+                 ({"selector": ".card", "attr": ["data-k", "b"]}, True), ({"selector": ".card", "attr": ["data-k", "z"]}, False)]
+        for exp, want in cases:
+            r = self.run_it([exp])
+            self.assertEqual(r.ok, want, (exp, r.failures))
+
+    def test_failure_line_carries_url_selector_operator_expected_observed(self):
+        r = self.run_it([{"selector": ".card", "count": 3}])
+        line = r.failures[0]
+        for part in (self.url + "/p/zed", ".card", "count", "expected 3", "observed 2", "feat-x: t"):
+            self.assertIn(part, line)
+
+    def test_steps_run_before_expectations(self):
+        steps = [{"click": "#go"}, {"select": ["#s", "y"]}, {"wait_for": ".char-card"}]
+        r = self.run_it([{"selector": ".char-card", "count": 2}], steps=steps)
+        self.assertTrue(r.ok, r.failures)
+
+    def test_never_ready_is_inconclusive_not_a_pass(self):
+        r = ic.run_spec([self.spec([{"selector": ".nothing", "absent": True}], path="/never")], self.url)
+        self.assertFalse(r.ok)
+        self.assertTrue(r.inconclusive)
+        self.assertIn("inconclusive", r.failures[0])
+        self.assertIn("never reached its loaded state", r.failures[0])
+
+    def test_a_failing_step_fails(self):
+        r = self.run_it([{"selector": "#cards", "visible": True}], steps=[{"click": "#missing"}])
+        self.assertFalse(r.ok)
+        self.assertIn("step", r.failures[0])
+
+    def test_screenshot_only_on_failure_unless_asked(self):
+        with tempfile.TemporaryDirectory() as d:
+            ic.run_spec([self.spec([{"selector": ".card", "count": 2}])], self.url, shots_dir=d)
+            self.assertEqual(list(Path(d).glob("*.png")), [])
+            r = ic.run_spec([self.spec([{"selector": ".card", "count": 9}])], self.url, shots_dir=d)
+            self.assertEqual(len(list(Path(d).glob("*fail.png"))), 1)
+            self.assertEqual(len(r.shots), 1)
+            ic.run_spec([self.spec([{"selector": ".card", "count": 2}])], self.url, shots_dir=d, keep_shots=True)
+            self.assertEqual(len(list(Path(d).glob("*ok.png"))), 1)
+
+    def test_baseline_semantics(self):
+        # a new expectation must fail; an old one must pass
+        r = self.run_it([{"selector": ".char-card", "min": 1, "new": True}, {"selector": ".card", "count": 2}], baseline=True)
+        self.assertTrue(r.ok, r.failures)
+        # a new expectation that already passes proves nothing
+        r = self.run_it([{"selector": ".card", "count": 2, "new": True}], baseline=True)
+        self.assertFalse(r.ok)
+        self.assertIn("already passes on the baseline", r.failures[0])
+        # an old expectation that fails on the baseline is reported
+        r = self.run_it([{"selector": ".char-card", "min": 1}], baseline=True)
+        self.assertFalse(r.ok)
+        self.assertIn("fails on the baseline", r.failures[0])
+        # the same spec on the real build: new expectations must pass
+        r = self.run_it([{"selector": ".char-card", "min": 1, "new": True}])
+        self.assertFalse(r.ok)
+
+    def test_baseline_never_ready_and_failed_step_are_inconclusive(self):
+        r = ic.run_spec([self.spec([{"selector": ".x", "min": 1, "new": True}], path="/never")], self.url, baseline=True)
+        self.assertTrue(r.inconclusive and not r.ok)
+        r = self.run_it([{"selector": ".char-card", "min": 1, "new": True}], steps=[{"click": "#absent-button"}], baseline=True)
+        self.assertTrue(r.inconclusive and not r.ok)
+
+    def test_player_comes_from_the_spec_else_the_default(self):
+        s = self.spec([{"selector": ".card", "count": 2}])
+        del s["player"]
+        seen = []
+        orig = ic._run_check
+        with mock.patch.object(ic, "_run_check", lambda page, chk, url, *a: (seen.append(url), orig(page, chk, url, *a))[1]):
+            ic.run_spec([s], self.url, player_default="dflt")
+        self.assertTrue(seen[0].endswith("/p/dflt"), seen)
+
+
+class NoPlaywright(unittest.TestCase):
+    def test_missing_playwright_is_an_error_never_a_skip(self):
+        with mock.patch.dict(sys.modules, {"playwright": None, "playwright.sync_api": None}):
+            with self.assertRaisesRegex(ic.IntentError, "Playwright is not installed"):
+                ic.run_spec([good()], "http://127.0.0.1:1")
+
+
+class Cookie(unittest.TestCase):
+    def test_cookie_is_minted_from_the_main_checkout_context_and_never_needs_argv(self):
+        with tempfile.TemporaryDirectory() as d:
+            main = Path(d) / "main"
+            (main / "infra").mkdir(parents=True)
+            sh(main, "git", "init", "-q")
+            (main / "infra" / "cdk.context.json").write_text(json.dumps({"gammaAllowedSteamIds": ["123"], "gammaSessionSecret": "s"}))
+            c = ic.gamma_cookie(main)
+            self.assertRegex(c, r"^123\.\d+\.[0-9a-f]{64}$")
+            (main / "infra" / "cdk.context.json").unlink()
+            with self.assertRaises(ic.IntentError):
+                ic.gamma_cookie(main)
+
+
+class ServeLocalRefusals(unittest.TestCase):
+    def test_refuses_loudly_when_inputs_are_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            sh(d, "git", "init", "-q")
+            with self.assertRaisesRegex(ic.IntentError, "missing tools/preview.py"):
+                with ic.serve_local(d):
+                    pass
+
+
+if __name__ == "__main__":
+    unittest.main()

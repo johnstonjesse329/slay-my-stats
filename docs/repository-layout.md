@@ -46,6 +46,7 @@ slay-my-stats/
 │   ├── feedback.js          feedback panel on every page (talks to /auth/feedback)
 │   ├── tips.js              Tips page: filters, counts, address state (loaded on /tips only)
 │   └── whats-new.js         What's new reactions and requests, and the site bar's new-post dot (talks to /auth/reactions)
+├── intent-checks/           one spec per UI branch (what it is meant to change, as assertions); see its README
 ├── infra/                   CDK app
 │   ├── app.py
 │   ├── slay_my_stats/slay_my_stats_stack.py   every AWS resource (see "AWS resources")
@@ -68,6 +69,8 @@ slay-my-stats/
 │   ├── deploy.py            pre-push validation and the deploy ship.py runs (see "Deploying")
 │   ├── ship.py              the one way to deploy: plan, pin, push, watch (see "Deploying")
 │   ├── release.py           ready queue and one release per merge onto gamma; ship.py refuses anything else (see "Releases")
+│   ├── intent_check.py      the intent-check runner: validates a spec, serves a worktree, asserts on the page (see "Releases")
+│   ├── test_intent_check.py intent_check.py's spec rules, UI classification and runner, on a tiny local page
 │   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
 │   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)

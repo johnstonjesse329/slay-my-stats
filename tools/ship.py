@@ -41,8 +41,11 @@ What it does, in order:
 Exit codes: 0 shipped, the push's own code when it fails, 1 refused to plan, 2 needs `--confirm-prod`.
 Release gate (tools/release.py): before pushing, gamma must be shipping the active release's tip and
 prod that same release with --confirm-prod equal to its sha7; otherwise it refuses, naming `release.py ready`
-and `release.py merge`. After a deploy that printed `Deployed <sha7>.` it calls `release.py mark-shipped`
-(a failed deploy marks nothing; prod records "deployed", not proof it is live). The check runs again right before
+and `release.py merge`. gamma also needs `release.py intent run local` to have passed for the tip, prod the gamma run.
+After a deploy that printed `Deployed <sha7>.` it calls `release.py mark-shipped`
+(a failed deploy marks nothing; prod records "deployed", not proof it is live) and then `release.py intent run <stage>`:
+the release's specs, run against the stage once it serves the tip. A failure exits non-zero with an INTENT CHECK FAILED
+line (the deploy stands: roll back or fix forward; the check re-runs without redeploying). The check runs again right before
 the push. --redeploy is not gated. --dry-run prints the verdict without failing on it and records no approval.
 
 Escape hatches for humans (not for agents): DEPLOY_SKIP_GAMMA=1, SKIP_DEPLOY=1, SHIP_ALLOW_ADHOC=1 (skip the
@@ -463,9 +466,32 @@ def release_gate(stage: str, plan: Plan, confirm, repo: Path, env, out, log: Pat
     return "ok"
 
 
+def run_intent_check(stage: str, plan: Plan, repo: Path, out, log: Path, cmd=None) -> int:
+    """After a deploy was marked shipped: `release.py intent run <stage>` (waits for the stage to serve the tip,
+    then runs every member's spec). Output goes to the console and the log. Non-zero is loud; the deploy stands."""
+    tools = Path(__file__).resolve().parent
+    cmd = cmd or [sys.executable, str(tools / "release.py"), "intent", "run", stage]
+    print(f"ship: verifying that {stage} shows what the release meant to change (release.py intent run {stage}).", file=out)
+    try:
+        p = subprocess.run(cmd, cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace")
+        text, rc = (p.stdout or "") + (p.stderr or ""), p.returncode
+    except OSError as e:
+        text, rc = f"could not start the intent check: {e}\n", 1
+    print(text.rstrip(), file=out)
+    with open(log, "ab") as f:
+        f.write(text.encode("utf-8", "replace"))
+    if rc != 0:
+        print(f"ship: INTENT CHECK FAILED on {stage} for {plan.sha7}: what the release meant to change is NOT confirmed "
+              f"(the deploy itself stands). Screenshots and the verdict are above; full log {log}. "
+              f"Check `python tools/release.py status`, then roll back or fix forward; "
+              f"`python tools/release.py intent run {stage}` re-runs the check without redeploying.", file=out)
+    return rc
+
+
 def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = None, rollback: bool = False, repo: Path = REPO, dry_run: bool = False,
              allow_rewrite: bool = False, data_dir: Path | None = None, heartbeat: float = HEARTBEAT_S, out=None, env=None, build_cmd=None, deploy_cmd=None,
-             clock=time.monotonic, tick: float = 0.05, read_marker=None) -> int:
+             clock=time.monotonic, tick: float = 0.05, read_marker=None, intent_cmd=None) -> int:
     out = sys.stdout if out is None else out
     g = Git(repo)
     try:
@@ -533,7 +559,9 @@ def run_ship(stage: str, confirm: str | None = None, *, redeploy: str | None = N
         except OSError:
             deployed = False
         if deployed:
-            release_module().mark_shipped(repo, stage, plan.target, say=lambda m: print(m, file=out))
+            marked = release_module().mark_shipped(repo, stage, plan.target, say=lambda m: print(m, file=out))
+            if marked == 0 and release_module().settings(repo).get("INTENT"):
+                return 1 if run_intent_check(stage, plan, repo, out, log, intent_cmd) != 0 else rc
         else:
             print(f"ship: no `Deployed {plan.sha7}.` line in the log, so the release queue is not marked deployed.", file=out)
     return rc

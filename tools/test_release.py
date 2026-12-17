@@ -4,6 +4,7 @@
 
 No network, no AWS. The throwaway repo has tools/ship.py, so release.py treats it as the site repo.
 """
+import contextlib
 import datetime
 import io
 import json
@@ -957,6 +958,248 @@ class CycleCheck(unittest.TestCase):
             ok, tail = release.cycle_check(r, ["infra/slay_my_stats/stack.py"])
         self.assertFalse(ok)
         self.assertIn("did not run", tail)
+
+def spec_json(branch, **over):
+    o = {"branch": branch, "summary": "s", "acceptance": ["the new thing shows"],
+         "checks": [{"name": "c1", "path": "/u/{player}", "ready_when": "#ready",
+                     "expect": [{"selector": ".new", "min": 1, "new": True}]}]}
+    o.update(over)
+    return json.dumps(o)
+
+
+class Intent(Env):
+    """Intent checks in `ready`, `merge`, `intent run`, the ship gates and mark_shipped. The browser, the server and the
+    disposable worktrees are mocked (tools/test_intent_check.py runs the real runner)."""
+
+    def setUp(self):
+        super().setUp()
+        import intent_check
+        self.ic = intent_check
+        self.calls = []
+        self.verdicts = []   # Results returned by run_spec in order; default ok
+        self.worktrees = []
+
+        @contextlib.contextmanager
+        def fake_wt(repo, ref, kind, say=print):
+            self.worktrees.append((kind, ref))
+            yield self.root / f"wt-{kind}"
+
+        @contextlib.contextmanager
+        def fake_serve(wt, players=()):
+            yield "http://127.0.0.1:1"
+
+        def fake_run(specs, url, **kw):
+            self.calls.append((url, kw))
+            return self.verdicts.pop(0) if self.verdicts else self.ic.Result(checks=sum(len(s["checks"]) for s in specs))
+        for target, repl in ((release, {"intent_worktree": fake_wt}), (self.ic, {"serve_local": fake_serve, "run_spec": fake_run})):
+            for k, v in repl.items():
+                pp = mock.patch.object(target, k, v)
+                pp.start()
+                self.addCleanup(pp.stop)
+
+    def ui_branch(self, name="feat/ui", spec=True, **over):
+        files = {"js/new.js": "x"}
+        if spec:
+            files[self.ic.spec_path(name)] = spec_json(name, **over)
+        return self.branch(name, files)
+
+    def result(self, ok=True, inconclusive=False, lines=()):
+        return self.ic.Result(ok=ok, inconclusive=inconclusive, failures=list(lines), checks=1)
+
+    def test_ui_branch_without_a_spec_is_refused_with_the_path_and_an_example(self):
+        self.ui_branch(spec=False)
+        with self.assertRaises(release.Refused) as cm:
+            self.ready("feat/ui")
+        self.assertIn("intent-checks/feat-ui.json", str(cm.exception))
+        self.assertIn('"new": true', str(cm.exception))
+        self.assertEqual(self.state()["entries"], {})
+        self.assertIn("UI change", self.out())
+
+    def test_ui_branch_with_a_valid_spec_runs_branch_then_baseline_and_records_it(self):
+        sha = self.ui_branch()
+        self.ready("feat/ui")
+        self.assertEqual([c[1].get("baseline", False) for c in self.calls], [False, True])
+        self.assertEqual([w[0] for w in self.worktrees], ["branch", "baseline"])
+        self.assertEqual(self.worktrees[0][1], sha)
+        self.assertEqual(self.worktrees[1][1], sh(self.work, "git", "rev-parse", "origin/main"))
+        it = self.state()["entries"]["feat/ui"]["intent"]
+        self.assertEqual(it["spec_blob"], sh(self.work, "git", "rev-parse", f"{sha}:intent-checks/feat-ui.json"))
+        self.assertEqual((it["local_ok_sha"], it["checks"]), (sha, ["c1"]))
+        self.assertEqual(it["baseline_sha"], sh(self.work, "git", "rev-parse", "origin/main"))
+        self.assertEqual(it["acceptance"], ["the new thing shows"])
+
+    def test_a_failing_local_run_or_baseline_is_a_refusal_and_nothing_is_queued(self):
+        self.ui_branch()
+        self.verdicts = [self.result(False, lines=["boom"])]
+        with self.assertRaisesRegex(release.Refused, "fails on the branch's own build"):
+            self.ready("feat/ui")
+        self.verdicts = [self.result(), self.result(False, True, ["inconclusive: never loaded"])]
+        with self.assertRaisesRegex(release.Refused, "INCONCLUSIVE"):
+            self.ready("feat/ui")
+        self.assertEqual(self.state()["entries"], {})
+
+    def test_an_invalid_spec_with_a_typo_is_refused_at_ready(self):
+        name = "feat/ui"
+        self.branch(name, {"js/new.js": "x", self.ic.spec_path(name): spec_json(name).replace('"summary"', '"sumary"')})
+        with self.assertRaisesRegex(release.Refused, "unknown key 'sumary'"):
+            self.ready(name)
+
+    def test_a_non_ui_branch_needs_no_spec_and_a_present_one_is_validated_not_run(self):
+        self.branch("docs-only", {"docs/a.md": "a"})
+        self.ready("docs-only")
+        self.assertNotIn("intent", self.state()["entries"]["docs-only"])
+        self.assertIn("not a UI change", self.out())
+        self.branch("quiet", {"docs/b.md": "b", "intent-checks/quiet.json": spec_json("quiet")})
+        self.ready("quiet")
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.state()["entries"]["quiet"]["intent"]["ui"])
+        self.branch("badquiet", {"docs/c.md": "c", "intent-checks/badquiet.json": "{}"})
+        with self.assertRaisesRegex(release.Refused, "not a valid intent spec"):
+            self.ready("badquiet")
+
+    def test_two_branches_with_the_same_slug_are_refused(self):
+        self.branch("feat/x", {"docs/a.md": "a"})
+        self.ready("feat/x")
+        self.branch("feat-x", {"docs/b.md": "b"})
+        with self.assertRaisesRegex(release.Refused, "same intent spec file"):
+            self.ready("feat-x")
+
+    def test_mod_config_never_imports_intent_check_or_gates(self):
+        self.branch("modfeat", {"js/new.js": "x"})
+        with mock.patch.object(release, "settings", return_value=release.MOD), \
+                mock.patch.object(release, "entry_check", return_value=(True, "")), \
+                mock.patch.dict(sys.modules, {"intent_check": None}):
+            self.ready("modfeat")
+            rc, wt = self.merge()
+            self.assertEqual(rc, 0, self.out())
+            c = self.rel()
+            self.assertNotIn("intent", c)
+            self.assertTrue(release.check_ship(self.work, "gamma", c["tip"])[0])
+            release.mark_shipped(self.work, "gamma", c["tip"], say=self.sayfn)
+            self.assertNotIn("intent", self.rel())
+        self.assertNotIn("INTENT", release.MOD)
+
+    # ---- merge, gates, run, mark_shipped (non-UI branch with a spec: nothing slow to mock in ready) ----
+
+    def spec_release(self, name="feat/s"):
+        self.branch(name, {"docs/a.md": "a", self.ic.spec_path(name): spec_json(name)})
+        self.ready(name)
+        rc, wt = self.merge()
+        self.assertEqual(rc, 0, self.out())
+        return wt, self.rel()
+
+    def test_merge_records_each_members_spec_blob_and_a_release_without_specs_has_none(self):
+        wt, c = self.spec_release()
+        self.assertEqual(list(c["intent"]["members"]), ["feat/s"])
+        self.assertEqual(c["intent"]["results"], {})
+        self.assertEqual(release.intent_state(c, "local", c["tip"]), "missing")
+
+    def test_a_spec_that_differs_in_the_merged_tree_bounces_the_member(self):
+        self.branch("feat/s", {"docs/a.md": "a", "intent-checks/feat-s.json": spec_json("feat/s")})
+        self.ready("feat/s")
+        orig = release.spec_blob
+        with mock.patch.object(release, "spec_blob", lambda repo, ref, b: orig(repo, ref, b) + ("x" if ref == "HEAD" else "")):
+            rc, wt = self.merge()
+        self.assertEqual(rc, 1)
+        self.assertIn("spec changed in merge", self.out())
+        self.assertEqual(self.state()["entries"]["feat/s"]["state"], "bounced")
+
+    def test_gamma_needs_a_passing_local_run_and_prod_a_passing_gamma_run(self):
+        wt, c = self.spec_release()
+        tip = c["tip"]
+        ok, why = release.check_ship(self.work, "gamma", tip)
+        self.assertFalse(ok)
+        self.assertIn("release.py intent run local", why)
+        self.assertEqual(release.cmd_intent_run(self.work, "local", worktree=wt, say=self.sayfn), 0, self.out())
+        self.assertTrue(release.check_ship(self.work, "gamma", tip)[0])
+        sh(wt, "git", "push", "-q", "-f", "origin", "HEAD:refs/heads/gamma")
+        ok, why = release.check_ship(self.work, "prod", tip, tip[:7])
+        self.assertFalse(ok)
+        self.assertIn("release.py intent run gamma", why)
+        with mock.patch.object(release, "served_sha", return_value=tip), mock.patch.object(self.ic, "gamma_cookie", return_value="c"):
+            self.assertEqual(release.cmd_intent_run(self.work, "gamma", wait=0, say=self.sayfn), 0, self.out())
+        self.assertEqual(self.calls[-1][0], "https://gamma.slay-my-stats.com")
+        self.assertEqual(self.calls[-1][1]["cookie"], "c")
+        self.assertTrue(release.check_ship(self.work, "prod", tip, tip[:7])[0])
+
+    def test_a_failed_local_run_keeps_gamma_closed_and_a_new_tip_forgets_results(self):
+        wt, c = self.spec_release()
+        self.verdicts = [self.result(False, lines=["FAIL x"])]
+        self.assertEqual(release.cmd_intent_run(self.work, "local", worktree=wt, say=self.sayfn), 1)
+        self.assertFalse(release.check_ship(self.work, "gamma", c["tip"])[0])
+        self.assertEqual(release.cmd_intent_run(self.work, "local", worktree=wt, say=self.sayfn), 0)
+        self.assertTrue(release.check_ship(self.work, "gamma", c["tip"])[0])
+        rc, _ = self.merge()
+        self.assertEqual(self.rel()["intent"]["results"], {})
+
+    def test_local_run_refuses_a_worktree_that_is_not_the_tip(self):
+        wt, c = self.spec_release()
+        sh(wt, "git", "checkout", "-q", "--detach", "origin/main")
+        with self.assertRaisesRegex(release.Refused, "not the release tip"):
+            release.cmd_intent_run(self.work, "local", worktree=wt, say=self.sayfn)
+
+    def test_a_release_without_specs_records_na_and_passes(self):
+        self.branch("plain", {"docs/a.md": "a"})
+        self.ready("plain")
+        rc, wt = self.merge()
+        c = self.rel()
+        self.assertEqual(release.cmd_intent_run(self.work, "local", worktree=wt, say=self.sayfn), 0)
+        self.assertTrue(self.rel()["intent"]["results"]["local"]["na"])
+        self.assertEqual(self.calls, [])
+        self.assertTrue(release.check_ship(self.work, "gamma", c["tip"])[0])
+
+    def test_a_stage_that_never_serves_the_tip_is_inconclusive_and_fails(self):
+        wt, c = self.spec_release()
+        release.cmd_intent_run(self.work, "local", worktree=wt, say=self.sayfn)
+        with mock.patch.object(release, "served_sha", return_value="e" * 40):
+            self.assertEqual(release.cmd_intent_run(self.work, "gamma", wait=0, say=self.sayfn), 1)
+        r = self.rel()["intent"]["results"]["gamma"]
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["inconclusive"])
+        self.assertEqual(self.calls[-1][0], "http://127.0.0.1:1")   # no assertion ran against the stage
+
+    def test_mark_shipped_sets_pending_and_only_an_ok_run_clears_it(self):
+        wt, c = self.spec_release()
+        tip = c["tip"]
+        release.mark_shipped(self.work, "gamma", tip, say=self.sayfn)
+        self.assertEqual(self.rel()["intent"]["pending"], "gamma")
+        self.say.truncate(0), self.say.seek(0)
+        release.cmd_status(self.work, say=self.sayfn)
+        self.assertIn("gamma is deployed but not yet verified", self.out())
+        with mock.patch.object(release, "served_sha", return_value=tip), mock.patch.object(self.ic, "gamma_cookie", return_value="c"):
+            self.verdicts = [self.result(False, lines=["FAIL x"])]
+            self.assertEqual(release.cmd_intent_run(self.work, "gamma", wait=0, say=self.sayfn), 1)
+            self.assertEqual(self.rel()["intent"]["pending"], "gamma")
+            self.assertEqual(release.cmd_intent_run(self.work, "gamma", wait=0, say=self.sayfn), 0)
+        self.assertNotIn("pending", self.rel()["intent"])
+
+    def test_prod_failure_cannot_undo_the_deploy_and_status_is_loud_until_it_passes(self):
+        wt, c = self.spec_release()
+        tip = c["tip"]
+        release.mark_shipped(self.work, "prod", tip, say=self.sayfn)
+        self.assertEqual(self.rel()["state"], "deployed")
+        self.assertEqual(self.rel()["intent"]["pending"], "prod")
+        with mock.patch.object(release, "served_sha", return_value=tip):
+            self.verdicts = [self.result(False, lines=["FAIL x"])]
+            self.assertEqual(release.cmd_intent_run(self.work, "prod", wait=0, say=self.sayfn), 1)
+            self.assertEqual(self.rel()["state"], "deployed")
+            self.assertTrue(self.rel()["intent"]["prod_failed"])
+            self.say.truncate(0), self.say.seek(0)
+            release.cmd_status(self.work, say=self.sayfn)
+            self.assertIn("PROD IS DEPLOYED BUT NOT VERIFIED", self.out())
+            self.assertEqual(release.cmd_intent_run(self.work, "prod", wait=0, say=self.sayfn), 0)   # resume, no redeploy
+        self.assertNotIn("prod_failed", self.rel()["intent"])
+        self.assertNotIn("pending", self.rel()["intent"])
+        self.assertEqual(self.calls[-1][0], "https://slay-my-stats.com")
+        self.assertIsNone(self.calls[-1][1].get("cookie"))
+
+    def test_status_prints_the_agreed_criteria_and_check_names_next_to_the_entry(self):
+        self.branch("feat/s", {"docs/a.md": "a", "intent-checks/feat-s.json": spec_json("feat/s")})
+        self.ready("feat/s")
+        release.cmd_status(self.work, say=self.sayfn)
+        self.assertIn("intent: 1 checks: c1", self.out())
+        self.assertIn("agreed: the new thing shows", self.out())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@
     python tools/release.py merge [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]   # the shipper only
     python tools/release.py check-ship <gamma|prod> <sha> [--confirm <sha7>]
     python tools/release.py mark-shipped <gamma|prod> <sha>    # ship.py calls this after a good deploy
+    python tools/release.py intent run <local|gamma|prod> [--wait MIN] [--shots] [--worktree PATH]   # site only
 
 Workflow
 1. Feature session: finish on a branch cut from origin/main, get the maintainer's OK, then run `ready`.
@@ -21,12 +22,21 @@ Workflow
    other branch with --with (the two then go in and out together). Pushing more to the branch, or running `ready`
    again with a different --with set, invalidates a release it is in; a branch deleted on origin is skipped by
    `merge` ("deleted on origin"). Pushing more also makes its entry "stale": run `ready` again.
+   Site only, intent checks (tools/intent_check.py, intent-checks/README.md): `ready` says whether the branch
+   changes a site build input (a UI change). A UI branch must commit intent-checks/<slug>.json (what it is meant
+   to change, as assertions); `ready` refuses without a valid one. It then builds the branch in a disposable
+   worktree and requires the spec to pass, builds origin/<BASE> in another and requires every "new" expectation
+   to FAIL there (an inconclusive baseline is a refusal). A non-UI branch's spec is optional, validated if
+   present. Two queued branches with the same slug are refused. The result is kept on the entry
+   (intent: spec_blob, local_ok_sha, baseline_sha, checks); a new push invalidates it like the pinned sha.
 2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge` makes ONE release.
    In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges every ready entry (several at once,
    in ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
    origin/<GAMMA>: gamma is never rewritten. A conflict, or a failing ENTRY_CHECK, bounces that entry (its merge is
    thrown away; the reason is printed). Held and stale entries are skipped with a reason. A new `merge`, `drop`,
-   `hold` or a changed sha of a member invalidates the active release. `merge` does not ship: it prints the
+   `hold` or a changed sha of a member invalidates the active release. A member whose spec differs in the merged
+   tree from the one pinned at `ready` is bounced ("spec changed in merge"); the release records each member's
+   spec blob. `merge` does not ship: it prints the
    command (from the release's worktree). A second `merge` while one runs is refused (single-shipper lock).
    Opt-in `--wait-quiet <min>`: first waits until no entry was marked ready/changed (newest `ready_at`) for that
    many minutes, polling the queue every ~15 s with a plain read (no lock held), printing a line per change at
@@ -38,9 +48,18 @@ Workflow
    origin/<GAMMA> is exactly its tip, and --confirm-prod is the tip's sha7 (the maintainer's approval of that exact
    sha); prod then fast-forwards main to gamma. Both stages re-run this check right before the push. A subset is a
    new release: hold the entry, merge, ship gamma again.
+   Intent gates (site): the shipper runs `release.py intent run local` from the release worktree (serves the tip
+   and runs every member's spec) before ship.py gamma; gamma refuses without a passing local result for this tip,
+   prod refuses without a passing gamma result. ship.py runs `intent run gamma|prod` itself after each deploy: it
+   first polls the stage's served commit (tools/whats_at.py) until it equals the tip, up to --wait minutes
+   (default 10), then runs ALL members' specs against that stage (identity is polled; assertions never re-run to
+   turn green). A release whose members have no spec records n/a and passes. Results are keyed by release and tip.
 4. After a good deploy (exit 0 and a `Deployed <sha7>.` line) ship.py calls `mark-shipped`; prod records the
    release as "deployed" (not proof it is live: tools/whats_at.py is) and clears the members from the queue.
    If the release was invalidated meanwhile, nothing is recorded and a loud line says to tell the maintainer.
+   Deployed is not verified: a deploy sets intent.pending; only a passing `intent run <stage>` clears it. If prod's
+   run fails or is interrupted the deploy stands, `status` prints a loud line (roll back or fix forward) and
+   `intent run prod` can be re-run without redeploying; the release is verified only once it passes.
 Humans only: SHIP_ALLOW_ADHOC=1 lets ship.py skip this check (loud warning, logged).
 
 State: <git common dir>/release-queue.json, shared by every worktree, never committed (an older file whose
@@ -59,7 +78,7 @@ Mod "gamma" is the test build: `tools/install_local.py`, run from the release's 
 origin/gamma and installs into the game; it refuses any HEAD that is not the active release's tip. The Workshop
 upload (the mod's prod) is not gated by this tool.
 
-Exit codes: 0 ok, 1 refused (the reason is printed), 2 usage error.
+Exit codes: 0 ok, 1 refused (the reason is printed) or an intent check failed/inconclusive, 2 usage error.
 """
 import argparse
 import contextlib
@@ -79,7 +98,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py",
+SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py", "INTENT": True,
         "NEXT": "cd {worktree}; infra\\.venv\\Scripts\\python.exe tools/ship.py gamma"}
 MOD = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": [],
        "ENTRY_CHECK": ["dotnet", "build", "-c", "Release", "-nologo", "-v", "q"],
@@ -364,24 +383,42 @@ def check_clean(repo, cfg, data, branch, sha, with_) -> None:
                           f"--with (ready {branch} --with {other}); otherwise rebase {branch} onto origin/{cfg['BASE']}.")
 
 
+def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
+    """The state and cleanliness checks `ready` makes before writing; returns (summary, with_). Run once on a
+    plain read (before the slow intent runs) and again under the queue lock."""
+    e = data["entries"].get(branch)
+    if requeue:
+        if not e or e["state"] not in ("held", "bounced"):
+            raise Refused(f"{branch} is not held or bounced; nothing to requeue.")
+        with_ = e.get("with", [])
+        summary = e["summary"]
+    elif e and e["state"] == "held":
+        raise Refused(f"{branch} was held by the maintainer. Only `release.py requeue {branch}` brings it back.")
+    elif e and e["state"] == "bounced" and e["sha"] == sha:
+        raise Refused(f"{branch} was bounced ({e['reason']}) and has not changed. Push a fix, then run ready again.")
+    elif not summary:
+        raise Refused("--summary is required.")
+    check_clean(repo, cfg, data, branch, sha, set(with_))
+    if cfg.get("INTENT"):
+        slug = _ic().branch_slug(branch)
+        for other, oe in data["entries"].items():
+            if other != branch and oe["state"] != "dropped" and _ic().branch_slug(other) == slug:
+                raise Refused(f"{branch} and queued branch {other} map to the same intent spec file "
+                              f"(intent-checks/{slug}.json). Rename one branch.")
+    return summary, with_
+
+
 def cmd_ready(repo, branch, summary, with_, session=None, say=print, requeue=False) -> int:
     cfg = settings(repo)
     sha = fetch_branch(repo, branch)
     fetch_all(repo)
+    intent = None
+    if cfg.get("INTENT"):   # the slow part (builds and browser runs) happens outside the queue lock
+        _ready_checks(repo, cfg, read_state(repo), branch, sha, summary, with_, requeue)
+        intent = intent_ready(repo, cfg, branch, sha, say)
     with queue(repo) as data:
         e = data["entries"].get(branch)
-        if requeue:
-            if not e or e["state"] not in ("held", "bounced"):
-                raise Refused(f"{branch} is not held or bounced; nothing to requeue.")
-            with_ = e.get("with", [])
-            summary = e["summary"]
-        elif e and e["state"] == "held":
-            raise Refused(f"{branch} was held by the maintainer. Only `release.py requeue {branch}` brings it back.")
-        elif e and e["state"] == "bounced" and e["sha"] == sha:
-            raise Refused(f"{branch} was bounced ({e['reason']}) and has not changed. Push a fix, then run ready again.")
-        elif not summary:
-            raise Refused("--summary is required.")
-        check_clean(repo, cfg, data, branch, sha, set(with_))
+        summary, with_ = _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue)
         if is_member(data, branch):
             if (e or {}).get("sha") != sha:
                 invalidate(data, f"{branch} moved to {sha[:7]} after the release was built", say)
@@ -390,6 +427,8 @@ def cmd_ready(repo, branch, summary, with_, session=None, say=print, requeue=Fal
         data["entries"][branch] = {"sha": sha, "summary": summary, "with": sorted(set(with_)),
                                    "session": session or (e or {}).get("session", ""), "ready_at": now(),
                                    "state": "ready", "reason": ""}
+        if intent:
+            data["entries"][branch]["intent"] = intent
     say(f"release: {branch} is {'requeued' if requeue else 'ready'} at {sha[:7]}"
         + (f", together with {', '.join(sorted(set(with_)))}" if with_ else "") + ".")
     return 0
@@ -406,6 +445,203 @@ def cmd_set_state(repo, branch, state, reason, say=print) -> int:
             invalidate(data, f"{branch} was {state}", say)
     say(f"release: {branch} is {state}.")
     return 0
+
+
+# ---- intent checks (site only: cfg["INTENT"]; the mod repo never imports tools/intent_check.py) ----
+
+SPEC_EXAMPLE = ('{"branch": "<branch>", "summary": "one line: what changes for the user", "acceptance": ["plain-language criterion"], '
+                '"checks": [{"name": "...", "path": "/u/{player}", "ready_when": "<selector visible once the page has loaded>", '
+                '"expect": [{"selector": "<the new element>", "min": 1, "new": true}]}]}')
+INTENT_STAGES = ("local", "gamma", "prod")
+
+
+def _ic():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import intent_check
+    return intent_check
+
+
+def spec_blob(repo, ref: str, branch: str) -> str:
+    """The blob id of the branch's intent spec at `ref`, or "" when it has none there."""
+    r = git(repo, "rev-parse", "--verify", "-q", f"{ref}:{_ic().spec_path(branch)}", check=False)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def remove_worktree(repo, wt: Path, say=print) -> None:
+    """Remove a disposable worktree with tools/worktree_remove.py (it unlinks every junction first and checks the
+    main checkout's art folders). A failure is a loud warning, never an exception that hides the real result."""
+    tool = Path(__file__).resolve().parent / "worktree_remove.py"
+    p = subprocess.run([sys.executable, str(tool), str(wt), "--unmerged", "--force-dirty"], cwd=repo,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        say(f"intent: WARNING: could not remove the disposable worktree {wt} (exit {p.returncode}); remove it with "
+            f"python tools/worktree_remove.py \"{wt}\" --unmerged --force-dirty. {(p.stdout + p.stderr).strip()[-300:]}")
+
+
+@contextlib.contextmanager
+def intent_worktree(repo, ref: str, kind: str, say=print):
+    """A disposable detached worktree at `ref`, next to the repo folder; removed afterwards."""
+    repo = Path(repo)
+    wt = repo.parent / f"{repo.name}-intent-{kind}-{os.getpid()}"
+    git(repo, "worktree", "add", "-q", "--detach", str(wt), ref)
+    try:
+        yield wt
+    finally:
+        remove_worktree(repo, wt, say)
+
+
+def intent_ready(repo, cfg, branch: str, sha: str, say=print) -> dict | None:
+    """Classify the branch and, for a UI change, require a valid spec that passes on the branch's own build and
+    whose `new` expectations fail on origin/<BASE>. Returns the entry's intent record (None: no spec)."""
+    ic = _ic()
+    path = ic.spec_path(branch)
+    try:
+        ui = ic.ui_files_changed(repo, f"origin/{cfg['BASE']}", sha)
+    except ic.IntentError as e:
+        raise Refused(str(e))
+    blob = spec_blob(repo, sha, branch)
+    say(f"intent: {branch} is a UI change ({len(ui)} site input file(s), first: {ui[0]}); a spec at {path} is required." if ui else
+        f"intent: {branch} touches no site build input, so it is not a UI change; a spec at {path} is optional.")
+    if not blob:
+        if ui:
+            raise Refused(f"{branch} changes the site but has no intent spec. Commit {path} (what the branch is meant to change, "
+                          f"as assertions; see intent-checks/README.md), push, and run ready again. Minimal example: {SPEC_EXAMPLE}")
+        return None
+    obj, problems = ic.load_spec(git(repo, "show", f"{sha}:{path}").stdout, branch)
+    if problems:
+        raise Refused(f"{path} is not a valid intent spec:\n  - " + "\n  - ".join(problems))
+    rec = {"spec_blob": blob, "ui": bool(ui), "local_ok_sha": "", "baseline_sha": "", **ic.spec_stats(obj)}
+    if not ui:
+        say(f"intent: {path} is valid (not run: not a UI change).")
+        return rec
+    player = obj.get("player") or ic.DEFAULT_PLAYER
+    shots = ic.main_checkout(repo) / "output" / "intent" / ic.branch_slug(branch)
+    base_sha = rev(repo, f"origin/{cfg['BASE']}")
+    for kind, ref, baseline in (("branch", sha, False), ("baseline", base_sha, True)):
+        say(f"intent: running {path} against {'origin/' + cfg['BASE'] + ' (baseline: new expectations must fail)' if baseline else 'the branch build'}...")
+        try:
+            with intent_worktree(repo, ref, kind, say) as wt, ic.serve_local(wt, [player]) as url:
+                res = ic.run_spec([obj], url, shots_dir=shots, baseline=baseline)
+        except ic.IntentError as e:
+            raise Refused(f"the intent check could not run: {e}")
+        if not res.ok:
+            raise Refused(("the spec does not prove the change on the baseline" if baseline else "the spec fails on the branch's own build")
+                          + (" (INCONCLUSIVE: no verdict is possible)" if res.inconclusive else "") + ":\n  - "
+                          + "\n  - ".join(res.failures) + f"\n  screenshots: {shots}")
+    rec["local_ok_sha"], rec["baseline_sha"] = sha, base_sha
+    say(f"intent: {path} passes on the branch and fails where it should on origin/{cfg['BASE']} ({len(rec['checks'])} check(s)).")
+    return rec
+
+
+def intent_state(c: dict | None, stage: str, tip: str) -> str:
+    """"na" (no member has a spec), "ok" (a recorded passing run of this stage for this tip) or "missing"."""
+    it = (c or {}).get("intent") or {}
+    if not it.get("members"):
+        return "na"
+    r = (it.get("results") or {}).get(stage)
+    return "ok" if r and r.get("ok") and r.get("tip") == tip else "missing"
+
+
+def intent_refusal(c: dict, stage: str) -> str:
+    """The reason a ship stage may not go ahead for lack of an intent result, or ""."""
+    need = {"gamma": "local", "prod": "gamma"}[stage]
+    if intent_state(c, need, c["tip"]) != "missing":
+        return ""
+    return (f"the intent check has not passed on {need} for release {c['id']} tip {c['tip'][:7]}. Run: "
+            f"python tools/release.py intent run {need}" + (" (from the release worktree)" if need == "local" else ""))
+
+
+def _release_specs(repo, c: dict) -> list[tuple[str, dict]]:
+    """Every member's spec read from its pinned sha; refuses one that changed since the merge or is invalid."""
+    ic = _ic()
+    pinned = (c.get("intent") or {}).get("members", {})
+    out = []
+    for b, sha in c["members"].items():
+        blob = spec_blob(repo, sha, b)
+        if not blob:
+            continue
+        if pinned and pinned.get(b) not in (None, blob):
+            raise Refused(f"{b}'s spec changed since the release was merged; run release.py merge again.")
+        obj, problems = ic.load_spec(git(repo, "show", f"{sha}:{ic.spec_path(b)}").stdout, b)
+        if problems:
+            raise Refused(f"{ic.spec_path(b)} is not valid: " + "; ".join(problems))
+        out.append((b, obj))
+    return out
+
+
+def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, worktree=None, say=print,
+                   sleep=time.sleep) -> int:
+    """Run every member's spec against a stage and record the verdict on the release (see the docstring)."""
+    cfg = settings(repo)
+    if not cfg.get("INTENT"):
+        raise Refused("intent checks are for the site repo.")
+    ic = _ic()
+    data = read_state(repo)
+    c = data.get("release")
+    if not c:
+        raise Refused("no release exists. Build one: release.py ready <branch>, then release.py merge.")
+    if c["state"] == "invalid" or (c["state"] == "deployed" and stage != "prod"):
+        raise Refused(f"release {c['id']} is {c['state']}"
+                      + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "") + ".")
+    cid, tip = c["id"], c["tip"]
+    specs = _release_specs(repo, c)
+    failures: list[str] = []
+    checks, inconclusive = 0, False
+    shots_dir = ic.main_checkout(repo) / "output" / "intent" / cid
+    if not specs:
+        say(f"intent: {stage}: no member has a spec: n/a (pass).")
+    else:
+        try:
+            if stage == "local":
+                wt = Path(worktree) if worktree else toplevel()
+                head = rev(wt, "HEAD")
+                if head != tip:
+                    raise Refused(f"{wt} is at {head[:7]}, not the release tip {tip[:7]}: run this from the release worktree "
+                                  "(or pass --worktree).")
+                if gout(wt, "status", "--porcelain", "--untracked-files=no"):
+                    raise Refused(f"{wt} has uncommitted changes: the check would not be of the release tip.")
+                players = sorted({o.get("player") or ic.DEFAULT_PLAYER for _, o in specs})
+                with ic.serve_local(wt, players) as url:
+                    res = ic.run_spec([o for _, o in specs], url, shots_dir=shots_dir, keep_shots=shots)
+            else:
+                reached, seen = ic.wait_for_sha(lambda: served_sha(repo, stage), tip, wait, say, sleep)
+                if not reached:
+                    res = None
+                    failures = [f"inconclusive: {stage} does not serve the release tip {tip[:7]} ({seen}) after {wait:g} min; "
+                                "nothing was asserted"]
+                    inconclusive = True
+                else:
+                    res = ic.run_spec([o for _, o in specs], ic.STAGE_URLS[stage], shots_dir=shots_dir, keep_shots=shots,
+                                      cookie=ic.gamma_cookie(repo) if stage == "gamma" else None)
+            if res:
+                failures, checks, inconclusive = res.failures, res.checks, res.inconclusive
+        except ic.IntentError as e:
+            failures, inconclusive = [f"inconclusive: {e}"], True
+    ok = not failures
+    with queue(repo) as d2:
+        cur = d2.get("release")
+        if not cur or cur["id"] != cid or cur["tip"] != tip:
+            raise Refused(f"the release changed while the check ran (now {cur['id'] if cur else 'none'}); nothing was recorded.")
+        it = cur.setdefault("intent", {"members": {}, "results": {}})
+        it.setdefault("results", {})[stage] = {"tip": tip, "ok": ok, "at": now(), "failures": failures, "checks": checks,
+                                                "na": not specs, "inconclusive": inconclusive}
+        if ok and it.get("pending") == stage:
+            it.pop("pending")
+        if stage == "prod":
+            if ok:
+                it.pop("prod_failed", None)
+            else:
+                it["prod_failed"] = True
+    for line in failures:
+        say("FAIL " + line)
+    say(f"intent: {stage}: " + ("n/a" if not specs else f"{checks} check(s) {'passed' if ok else 'FAILED'}"
+        + (" (INCONCLUSIVE)" if inconclusive else "")) + f" for release {cid} tip {tip[:7]}; screenshots: {shots_dir}")
+    if stage == "prod" and not ok:
+        say("intent: PROD IS DEPLOYED BUT NOT VERIFIED. Roll back or fix forward; re-run `release.py intent run prod` "
+            "(it never redeploys) until it passes.")
+    return 0 if ok else 1
 
 
 # ---- status ----
@@ -433,6 +669,11 @@ def cmd_status(repo, say=print) -> int:
         say(f"  {b:<32} {e['sha'][:7]}  {state}  {e['summary']}"
             + (f"  [with {', '.join(e['with'])}]" if e.get("with") else "")
             + (f"  ({e['reason']})" if e.get("reason") else ""))
+        it = e.get("intent")
+        if it and state.startswith(("ready", "held", "bounced")):
+            say(f"      intent: {len(it.get('checks', []))} checks: " + "; ".join(it.get("checks", [])))
+            for a in it.get("acceptance", []):
+                say(f"        agreed: {a}")
     c = data.get("release")
     say("Release: " + ("none" if not c else
         f"{c['id']} tip {c['tip'][:7]} base {c['base'][:7]} state {c['state']}"
@@ -443,6 +684,19 @@ def cmd_status(repo, say=print) -> int:
             say(f"  member {b} {s[:7]}")
         for b, why in c.get("bounced", {}).items():
             say(f"  bounced {b}: {why}")
+        it = c.get("intent")
+        if it and it.get("members"):
+            say("  intent specs: " + ", ".join(sorted(it["members"])))
+            for st in INTENT_STAGES:
+                r = (it.get("results") or {}).get(st)
+                say(f"  intent {st}: " + ("not run" if not r else
+                    (f"{'ok' if r['ok'] else 'FAILED'} at {r['at']}, {r['checks']} check(s)" if r.get("tip") == c["tip"]
+                     else f"result is for another tip ({str(r.get('tip'))[:7]}): run again")))
+        if it and (it.get("prod_failed") or it.get("pending") == "prod"):
+            say("  !!! PROD IS DEPLOYED BUT NOT VERIFIED by the intent check: roll back or fix forward, then re-run "
+                "`release.py intent run prod` until it passes.")
+        elif it and it.get("pending"):
+            say(f"  intent: {it['pending']} is deployed but not yet verified: run `release.py intent run {it['pending']}`.")
     stage = None
     if c and c["state"] == "deployed":
         stage = "prod"
@@ -670,6 +924,7 @@ def _merge(repo, cfg, worktree, say) -> int:
     prepare_worktree(repo, wt, base)
     tip = base
     members: dict[str, str] = {}
+    intent_members: dict[str, str] = {}
     bounced: dict[str, str] = {}
     skipped: dict[str, str] = {}
     for unit in groups(entries):
@@ -704,6 +959,12 @@ def _merge(repo, cfg, worktree, say) -> int:
             if m.returncode != 0:
                 failure = f"{b}: merge conflict: " + ", ".join(glines(wt, "diff", "--name-only", "--diff-filter=U")[:6])
                 break
+        if not failure and cfg.get("INTENT"):
+            for b in unit:
+                pinned = spec_blob(wt, entries[b]["sha"], b)
+                if pinned and spec_blob(wt, "HEAD", b) != pinned:
+                    failure = f"{b}: spec changed in merge (intent-checks/{_ic().branch_slug(b)}.json differs from the pinned one)"
+                    break
         if not failure:
             ok, tail = entry_check(cfg, wt, tip)
             if not ok:
@@ -718,6 +979,8 @@ def _merge(repo, cfg, worktree, say) -> int:
         tip = gout(wt, "rev-parse", "HEAD")
         for b in unit:
             members[b] = entries[b]["sha"]
+            if cfg.get("INTENT") and spec_blob(wt, entries[b]["sha"], b):
+                intent_members[b] = spec_blob(wt, entries[b]["sha"], b)
     # Short write section: apply the outcome to the queue as it is NOW, not as it was at the snapshot.
     changed: dict[str, str] = {}
     with queue(repo) as data:
@@ -748,6 +1011,8 @@ def _merge(repo, cfg, worktree, say) -> int:
         data["release"] = {"id": cid, "base": base, "tip": tip, "members": members, "bounced": bounced,
                              "state": "active" if members and not changed else "invalid",
                              "invalid_reason": reason, "approved": None, "built_at": now()}
+        if cfg.get("INTENT"):
+            data["release"]["intent"] = {"members": intent_members, "results": {}}
     say(f"Release {cid}: tip {tip[:7]} on origin/{cfg['GAMMA']} {base[:7]}, worktree {wt}")
     say("Members:" + ("" if members else " none"))
     for b in members:
@@ -797,10 +1062,16 @@ def check_ship(repo, stage: str, sha: str, confirm: str | None = None, fetch: bo
                 if gamma_now != c["base"]:
                     return False, (f"{cfg['GAMMA']} moved since the release was merged ({c['base'][:7]} -> {gamma_now[:7]}): "
                                    "run release.py merge again.")
+                why = intent_refusal(c, "gamma") if cfg.get("INTENT") else ""
+                if why:
+                    return False, why
                 return True, f"release {c['id']} tip {sha[:7]}"
             if gamma_now != sha:
                 return False, (f"origin/{cfg['GAMMA']} is {gamma_now[:7]}, not the release tip {sha[:7]}: gamma moved "
                                "since the release was verified there. Run release.py merge, then ship it to gamma again.")
+            why = intent_refusal(c, "prod") if cfg.get("INTENT") else ""
+            if why:
+                return False, why
             if not confirm:
                 return False, f"prod needs the maintainer's approval: --confirm {sha[:7]}."
             if confirm != sha[:7]:
@@ -828,6 +1099,9 @@ def mark_shipped(repo, stage: str, sha: str, say=print) -> int:
             say(f"release: {sha[:7]} was deployed to {stage} but the release was invalidated ({why}) "
                 "-- tell the maintainer. Nothing was recorded.")
             return 1
+        if settings(repo).get("INTENT"):   # deployed is not verified: only a passing `intent run <stage>` clears this
+            c.setdefault("intent", {"members": {}, "results": {}})["pending"] = stage
+            (c["intent"].get("results") or {}).pop(stage, None)
         if stage == "gamma":
             c["gamma_deployed_at"] = now()
             say(f"release: release {c['id']} deployed to gamma.")
@@ -865,6 +1139,12 @@ def main(argv=None) -> int:
     p = sub.add_parser("mark-shipped")
     p.add_argument("stage", choices=["gamma", "prod"])
     p.add_argument("sha")
+    p = sub.add_parser("intent")
+    p.add_argument("action", choices=["run"])
+    p.add_argument("stage", choices=list(INTENT_STAGES))
+    p.add_argument("--wait", type=float, default=10.0, metavar="MINUTES")
+    p.add_argument("--shots", action="store_true")
+    p.add_argument("--worktree")
     a = ap.parse_args(argv)
     try:
         repo = toplevel()
@@ -886,6 +1166,8 @@ def main(argv=None) -> int:
             return 0 if ok else 1
         if a.cmd == "mark-shipped":
             return mark_shipped(repo, a.stage, a.sha)
+        if a.cmd == "intent":
+            return cmd_intent_run(repo, a.stage, a.wait, a.shots, a.worktree)
     except Refused as e:
         print(f"release: refused. {e}")
         return 1
