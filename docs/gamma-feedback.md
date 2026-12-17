@@ -92,6 +92,7 @@ panel's X or Escape.
 - **Unread.** Writing, replying to or +1'ing a note follows it. A count on the site bar's Feedback link
   and a red badge on the Feedback button show followed notes that have a new reply or a status change
   by someone else. Seeing a note's replies (its row opened, or the toggle) marks it seen.
+  Admins follow every new note, so it is unread for them until they open it.
 - Opening a note from its link shows where it points but leaves the entry empty,
   so an existing note can't be sent a second time.
 - Notes load 25 at a time; **Load more** fetches the next page.
