@@ -949,7 +949,13 @@ function showRunCopy(run, owner, note = "", players = null) {
   renderDetailDeckRelics(run);
   renderDetailWhatIf(run);
   for (const button of detailSectionNav.querySelectorAll("[data-section]")) {
-    button.hidden = !document.getElementById(button.dataset.section).firstElementChild;
+    const target = document.getElementById(button.dataset.section);
+    button.hidden = !target || (target.id !== "detail-synergies" && !target.firstElementChild);
+    // The explorer shows only for runs with connections; its button carries their count.
+    if (target?.id === "detail-synergies") {
+      const count = parseInt(target.querySelector(".deck-group-count")?.textContent, 10);
+      button.textContent = Number.isFinite(count) ? `Synergies · ${count}` : "Synergies";
+    }
   }
   markDetailNavEdges();
 }

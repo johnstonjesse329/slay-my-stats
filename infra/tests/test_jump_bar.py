@@ -11,6 +11,10 @@ REPO = Path(__file__).resolve().parents[2]
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 # Direct children of #detail-content that are not sections of the page.
 NOT_SECTIONS = set()
+# Sections nested inside another section (not direct children of #detail-content), with their own
+# button right after their parent's. They are rendered by js/card-face.js, so the id and
+# tabindex="-1" are checked in that source instead.
+NESTED_TARGETS = {"detail-synergies"}
 
 
 class _Content(HTMLParser):
@@ -73,7 +77,11 @@ def problems(html):
         elif attrs.get("tabindex") != "-1":
             found.append(f'#{ident} needs tabindex="-1" so its Jump to button can focus it')
     ids = [i for i, _ in sections if i]
-    listed = [s for s, _ in page.buttons]
+    all_listed = [s for s, _ in page.buttons]
+    for ident in NESTED_TARGETS:
+        if ident not in all_listed:
+            found.append(f"nested section #{ident} has no Jump to button")
+    listed = [s for s in all_listed if s not in NESTED_TARGETS]
     for ident in ids:
         if ident not in listed:
             found.append(f"#{ident} has no Jump to button (add one, or list it in NOT_SECTIONS)")
@@ -99,7 +107,8 @@ class T(unittest.TestCase):
         self.assertEqual(problems(html), [])
 
     def test_catches_drift(self):
-        nav = '<nav class="detail-section-nav"><button data-section="a">A</button><button data-section="b">B</button></nav>'
+        nav = ('<nav class="detail-section-nav"><button data-section="a">A</button>'
+               '<button data-section="detail-synergies">S</button><button data-section="b">B</button></nav>')
         wrap = lambda body: f'<div id="detail-content">{nav}{body}</div><div id="after"></div>'
         ok = '<div id="a" tabindex="-1"><p><img src="x">text</p></div><section id="b" tabindex="-1"></section>'
         self.assertEqual(problems(wrap(ok)), [])
@@ -108,6 +117,15 @@ class T(unittest.TestCase):
         self.assertTrue(any("not a section" in p for p in problems(wrap('<div id="a" tabindex="-1"></div>'))))
         swapped = '<section id="b" tabindex="-1"></section><div id="a" tabindex="-1"></div>'
         self.assertTrue(any("differs from page order" in p for p in problems(wrap(swapped))))
+
+    def test_nested_targets(self):
+        nav = '<nav class="detail-section-nav"><button data-section="a">A</button></nav>'
+        html = f'<div id="detail-content">{nav}<div id="a" tabindex="-1"></div></div>'
+        self.assertTrue(any("nested section #detail-synergies has no Jump to button" in p for p in problems(html)))
+        # The explorer is rendered by js/card-face.js: its id and tabindex live there.
+        source = (REPO / "js" / "card-face.js").read_text(encoding="utf-8")
+        for ident in NESTED_TARGETS:
+            self.assertRegex(source, rf'id="{ident}"\s+tabindex="-1"')
 
 
 # ---- Overview ----

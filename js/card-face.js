@@ -812,7 +812,7 @@ function renderDeckLinksHtml(deck, relics, character, only) {
     const items = [...new Map(matches.flatMap(l => [...l.feeders, ...l.users]).map(i => [i.id, i])).values()];
     return `<details class="synergy-archetype"><summary><span class="synergy-preview" aria-hidden="true">${items.slice(0, 3).map(image).join("")}</span><span class="synergy-group-title">${escapeHtml(name)}<small>${matches.length} connection${matches.length === 1 ? "" : "s"} · ${fmtInt(items.length)} cards & relics</small></span></summary><div class="synergy-group-body">${matches.map(connection).join("")}</div></details>`;
   }).join("");
-  return `<section class="synergy-explorer" aria-label="Explore deck synergies"><div class="deck-group-label">Explore synergies <span class="deck-group-count">${links.length} connections</span></div><div class="synergy-groups">${groupHtml}</div></section>`;
+  return `<section class="synergy-explorer" id="detail-synergies" tabindex="-1" aria-label="Explore deck synergies"><div class="deck-group-label">Explore synergies <span class="deck-group-count">${links.length} connections</span> <span class="deck-group-count">· open a group to see which cards and relics feed which</span></div><div class="synergy-groups">${groupHtml}</div></section>`;
 }
 
 let synergyInspectTrigger = null;

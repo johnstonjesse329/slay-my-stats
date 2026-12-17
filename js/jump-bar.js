@@ -11,6 +11,7 @@ function setupJumpBar(nav) {
     const button = event.target.closest("[data-section]");
     if (!button) return;
     const section = document.getElementById(button.dataset.section);
+    if (!section) return;
     section.focus({ preventScroll: true });
     section.scrollIntoView({ block: "start" });
   });

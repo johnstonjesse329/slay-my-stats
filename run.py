@@ -2904,6 +2904,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         <span class="detail-section-nav-label">Jump to</span>
         <button type="button" class="toggle-btn" data-section="detail-run-header">Run summary</button>
         <button type="button" class="toggle-btn" data-section="detail-deck-relics">Final deck</button>
+        <button type="button" class="toggle-btn" data-section="detail-synergies">Synergies</button>
         <button type="button" class="toggle-btn" data-section="detail-whatif">What if</button>
         <button type="button" class="toggle-btn" data-section="detail-timeline">Timeline</button>
         <button type="button" class="toggle-btn" data-section="detail-maps">Act maps</button>
