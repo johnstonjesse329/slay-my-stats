@@ -645,27 +645,7 @@ class SlayMyStatsStack(Stack):
             object_ownership=s3.ObjectOwnership.BUCKET_OWNER_PREFERRED,
             removal_policy=RemovalPolicy.DESTROY if gamma else RemovalPolicy.RETAIN,
             auto_delete_objects=gamma,
-            # S3 server access logs of the data bucket (below) land under s3-data/ and
-            # are only kept for two weeks: they exist to tell who made which requests.
-            lifecycle_rules=[s3.LifecycleRule(prefix="s3-data/", expiration=Duration.days(14))],
         )
-        # S3's log delivery writes with a bucket policy (the CloudFront logs above use ACLs).
-        log_bucket.add_to_resource_policy(iam.PolicyStatement(
-            sid="S3ServerAccessLogsDelivery",
-            principals=[iam.ServicePrincipal("logging.s3.amazonaws.com")],
-            actions=["s3:PutObject"],
-            resources=[log_bucket.arn_for_objects("s3-data/*")],
-            conditions={
-                "StringEquals": {"aws:SourceAccount": self.account},
-                "ArnLike": {"aws:SourceArn": data_bucket.bucket_arn},
-            },
-        ))
-        data_cfn = data_bucket.node.default_child
-        data_cfn.logging_configuration = s3.CfnBucket.LoggingConfigurationProperty(
-            destination_bucket_name=log_bucket.bucket_name,
-            log_file_prefix=f"s3-data/{stage}-data/",
-        )
-        data_cfn.node.add_dependency(log_bucket.policy)
 
         data_origin = origins.S3BucketOrigin.with_origin_access_control(data_bucket)
 
@@ -1035,8 +1015,6 @@ class SlayMyStatsStack(Stack):
                 billing_mode=dynamodb.BillingMode.PROVISIONED,
                 read_capacity=1, write_capacity=1,
                 deletion_protection=True,
-                # 35 days of restore history, like the feedback table; a few KB costs nothing.
-                point_in_time_recovery=True,
                 removal_policy=RemovalPolicy.RETAIN,
             )
             # The digest goes by SES, so it can carry HTML tables (SNS email is text only).
