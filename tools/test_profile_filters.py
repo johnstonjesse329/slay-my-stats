@@ -68,6 +68,15 @@ def main():
             assert f"{count} of " in page.locator("#shared-filter-summary").inner_text()
 
         load()
+        # Run readings "Show" toggle: Both by default; the choice picks which rows the CSS leaves visible.
+        rows = page.locator(".asc-readings-chart-rows")
+        assert rows.get_attribute("data-view") == "both"
+        page.get_by_role("button", name="All players", exact=True).first.click()
+        assert rows.get_attribute("data-view") == "pool"
+        assert page.locator("[data-readings-view=pool]").get_attribute("aria-pressed") == "true"
+        assert page.locator(".asc-readings-pool").first.is_visible() or page.locator(".asc-readings-pool").count() == 0
+        page.locator("[data-readings-view=both]").click()
+        assert rows.get_attribute("data-view") == "both"
         full_stats = page.locator(".pb-table").inner_text()
         total_runs = page.evaluate("DATA.runsData.length")
         standard_runs = page.evaluate("overviewRuns().length")

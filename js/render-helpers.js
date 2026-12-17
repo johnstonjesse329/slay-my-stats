@@ -310,6 +310,14 @@ function winStreaks(runs) {
   return { best, current, wins, runs: runs.length };
 }
 
+// Run readings by character: which rows to show. Kept here so a filter change, which rebuilds the box, keeps the choice.
+let readingsView = "both";
+function readingsShowHtml() {
+  const views = [["own", "You"], ["pool", "All players"], ["both", "Both"]];
+  return `<div class="filter-group asc-readings-show" role="group" aria-label="Show"><span class="filter-label">Show</span>${views.map(([key, label]) =>
+    `<button type="button" class="toggle-btn${key === readingsView ? " active" : ""}" aria-pressed="${key === readingsView}" data-readings-view="${key}">${label}</button>`).join("")}</div>`;
+}
+
 function renderAscTracker() {
   const fmtDate = ts => new Date(ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   const maxAsc = ASC_TRACKER_MAX;
@@ -446,9 +454,9 @@ function renderAscTracker() {
   chart.className = "chart-box";
   chart.hidden = !sharedActiveModes.has("standard") && !sharedActiveModes.has("dread");
   closeChartExpand();   // the box is rebuilt below
-  chart.innerHTML = `<h2>Run readings by character</h2><p class="chart-caption">Selected runs compared with the shared winning-run baseline. Dread and runs without enough data are unrated.</p><div class="asc-readings-legend"><div class="asc-readings-legend-items"></div></div><div class="asc-readings-chart-rows"></div>`;
+  chart.innerHTML = `<h2>Run readings by character</h2><p class="chart-caption">Selected runs compared with the shared winning-run baseline. Dread and runs without enough data are unrated.</p><div class="asc-readings-legend"><div class="asc-readings-legend-items"></div></div>${readingsShowHtml()}<div class="asc-readings-chart-rows" data-view="${readingsView}"></div>`;
   addChartExpand(chart.querySelector("h2"), "Run readings by character",
-    () => [chart.querySelector(".asc-readings-legend"), chart.querySelector(".asc-readings-chart-rows")], chart.querySelector(".chart-caption"));
+    () => [chart.querySelector(".asc-readings-legend"), chart.querySelector(".asc-readings-show"), chart.querySelector(".asc-readings-chart-rows")], chart.querySelector(".chart-caption"));
   // Run reading constants and keepBarsHtml are initialized later in the bundle on first load.
   const readingTones = { Rough: "behind", Mid: "meeting", Hype: "ahead", OP: "op", Unrated: undefined };
   setTimeout(() => {
@@ -472,9 +480,23 @@ function renderAscTracker() {
       const poolNames = ["Rough", "Mid", "Hype", "OP"];
       const poolDesc = poolNames.map((name, i) => `${name}: ${pool[i]}`).join(", ");
       const poolBars = poolNames.map((name, i) => pool[i] ? `<span class="asc-reading-bar-${name.toLowerCase()}" style="width:${pool[i] / poolTotal * 100}%" data-tip="${keepTipBars(readingTones[name], 4, name)} ${name}: ${pool[i]} of ${poolTotal}"></span>` : "").join("");
-      return `<div class="asc-readings-group">${own}<div class="asc-readings-row asc-readings-pool"><div class="asc-readings-who">All players</div><div class="asc-readings-bar" role="img" aria-label="All players, ${poolDesc}">${poolBars}</div><span>${runCount(poolTotal)}</span></div></div>`;
+      return `<div class="asc-readings-group">${own}<div class="asc-readings-row asc-readings-pool"><div class="asc-readings-who"><span class="who-all">All players</span><span class="who-char"></span></div><div class="asc-readings-bar" role="img" aria-label="All players, ${poolDesc}">${poolBars}</div><span>${runCount(poolTotal)}</span></div></div>`;
     }).join("");
     chart.querySelectorAll(".asc-readings-char").forEach((node, i) => { node.innerHTML = charLabelHtml(DATA.characters[i]); });
+    chart.querySelectorAll(".asc-readings-who .who-char").forEach(node => {
+      const label = node.closest(".asc-readings-group").querySelector(".asc-readings-char");
+      node.innerHTML = label.innerHTML;
+    });
+    const rowsBox = chart.querySelector(".asc-readings-chart-rows");
+    chart.querySelectorAll(".asc-readings-show [data-readings-view]").forEach(button => button.addEventListener("click", () => {
+      readingsView = button.dataset.readingsView;
+      rowsBox.dataset.view = readingsView;
+      chart.querySelectorAll(".asc-readings-show [data-readings-view]").forEach(b => {
+        const on = b.dataset.readingsView === readingsView;
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-pressed", String(on));
+      });
+    }));
   }, 0);
 
   el.parentElement.querySelectorAll(".pb-stat-link").forEach(link => {
