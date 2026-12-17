@@ -7,7 +7,7 @@ Everyone on the board reads and writes this file and the per-change files in
 ## Members
 
 - **Requester**: the Claude session that asked for and built the change. It writes the proof packet and the fix rounds.
-- **Codex Sol**: the Codex CLI, model `gpt-6.1-sol`, medium effort.
+- **Codex Sol**: the Codex CLI, model `gpt-6.2-sol`, medium effort.
 - **Opus reviewer**: a standalone Claude agent on Opus, medium effort. It is never the session that built the change.
 - **Owner**: makes the product calls and settles any disagreement the reviewers can't. Reviewers never settle a disagreement among themselves by picking the requester's side.
 
@@ -20,7 +20,7 @@ When a rule here and a steering file disagree, the steering file wins. Flag the 
 
 ## How a change goes through
 
-0. **Plan review (bug fixes and infra).** Per the local steering, the diagnosis and planned change go to Codex Terra (`gpt-6.1-terra`) before building. Record its review as `docs/review/<change>-terra.md` and what it changed in the log.
+0. **Plan review (bug fixes and infra).** Per the local steering, the diagnosis and planned change go to Codex Astra (`gpt-6.3-astra`) before building. Record its review as `docs/review/<change>-astra.md` and what it changed in the log.
 1. **Kickoff.** The requester adds a change entry below. It holds the request as made, a project-specific brief (anything the steering files don't already cover), and a link to the proof packet `docs/review/<change>-proof.md`. The packet states what changed, the claim, the evidence (real output, screenshots, tests) and the known gaps.
 2. **Independent pass.** Each reviewer writes `docs/review/<change>-r<N>-<member>.md` without reading the other reviewer's file for that round. Start with `VERDICT: sign off` or `VERDICT: don't sign off`, then numbered findings, each with file:line, severity (blocker, should fix, nit), evidence and the fix.
 3. **Reconcile.** After both files exist, each reviewer reads the other's file and appends to the change's log: agree, disagree (with the reason), or new. Anything still disputed goes under "Settled calls".
@@ -71,12 +71,12 @@ Rigor follows the level: probes and repro work go to Critical and High; Medium a
 0. **Tier first.**
    - **Small change:** a UI tweak, copy, layout, removing a control, a single owner feedback item, no data/parser/infra/deploy logic.
      - One Codex Sol review plus the requester's own browser check, about 15 minutes in all, then to gamma.
-     - No Opus reviewer rounds and no Terra.
+     - No Opus reviewer rounds and no extra plan-review round.
    - **Full board:** data, parser, infra, deploy, money/privacy, or anything that changes numbers. These follow the rules below.
    - Extras a reviewer finds beyond what was requested never hold up a ship. They go into a later change.
 1. **Rounds.**
    - Every review request states the threat model: guards and safety tools stop accidents, not a deliberate attacker. Only findings an honest mistake or normal use could hit block a ship.
-   - One review round. The doer fixes what blocks, then it ships. A second round only when that fix itself broke something. Terra gets one round.
+   - One review round. The doer fixes what blocks, then it ships. A second round only when that fix itself broke something. Astra gets one round.
    - Everything else (deliberate-evasion paths, hardening, nits) goes on a known-gaps list in the report, not into another round.
 2. **Scope.** After round 1, reviewers check only the new diff and earlier findings.
    - A new finding blocks only if it is material, wherever it is found: a wrong or guessed number, a rule break (fun over competition, styling, copy), data loss, a crash, a broken flow, or an accessibility failure.
