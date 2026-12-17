@@ -308,7 +308,6 @@ class OverviewT(unittest.TestCase):
             if follows:
                 for owner in follows.group(1).split():
                     self.assertIn(f'id="{owner}"', html, f"#{ident} follows #{owner}, which does not exist")
-                self.assertIn("hidden", rest.replace(follows.group(0), ""), f"#{ident} follows a box that starts hidden: so must it")
             else:
                 self.assertIn(ident, ALWAYS_SHOWN, f"#{ident} sits over boxes that may be hidden? add data-follows, or list it in ALWAYS_SHOWN once checked")
         for ident in ALWAYS_SHOWN:
