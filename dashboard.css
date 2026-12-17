@@ -662,7 +662,6 @@ html { -webkit-tap-highlight-color: transparent; }
 .asc-reading-bar-rough { background: #c45d68; } .asc-reading-bar-mid { background: #c79c4b; }
 .asc-reading-bar-hype { background: var(--win); } .asc-reading-bar-op { background: var(--op); }
 .asc-reading-bar-unrated { background: #747382; }
-.asc-readings-grid-layout > .chart-box { grid-column: 1 / -1; }
 #asc-readings-chart[hidden] { display: none; }
 @media (max-width: 700px) {
   .asc-readings-legend { grid-template-columns: minmax(0, 1fr); }
@@ -878,14 +877,16 @@ html { -webkit-tap-highlight-color: transparent; }
 /* Wins and drafting help: three plots stacked in a cell (win %, highest ascension won, suggestions asked). */
 .multiple-stack { height: auto; display: flex; flex-direction: column; }
 .multiple-panel { position: relative; min-width: 0; }
-.panel-label { display: block; margin: 0.6rem 0 0.2rem; font-size: var(--fs-md); font-weight: 600; color: var(--text); }
-.multiple-panel .panel-canvas { position: relative; height: 110px; }
-.multiple-panel-first .panel-canvas { height: 150px; }   /* room for the Dread gem above the A10 label */
-.multiple-panel-asked .panel-canvas { height: 190px; }
+.panel-label { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; margin: 0.6rem 0 0.2rem; font-size: var(--fs-md); font-weight: 700; color: var(--text); }
+/* The panel's current value, right-aligned in the character's colour (set from js/charts.js). */
+.panel-value { font-weight: 700; text-align: right; }
+.multiple-panel .panel-canvas { position: relative; height: 150px; }   /* the three plots are one height... */
+.multiple-panel-first .panel-canvas { height: 200px; }   /* ...but room for the Dread gem above the A10 label */
+/* A thin divider and even spacing between the stacked plots. */
+.multiple-panel + .multiple-panel { margin-top: 14px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.12); }
 .multiple-panel .panel-canvas[hidden] { display: none; }
-.multiple-panel-win .panel-count { display: flex; align-items: center; height: 110px; margin: 0; padding-left: 52px; color: var(--text); font-size: var(--fs-lead); }
+.multiple-panel-win .panel-count { display: flex; align-items: center; height: 150px; margin: 0; padding-left: 52px; color: var(--text); font-size: var(--fs-lead); }
 .multiple-panel-win .panel-count[hidden] { display: none; }
-.multiple-panel-win .panel-canvas { height: 110px; }
 /* Opened large: the stack fills the overlay and the three plots share its height (suggestions asked tallest). */
 .chart-expand-body .multiple-stack .multiple-panel { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
 .chart-expand-body .multiple-stack .multiple-panel-asked { flex-grow: 1.6; }
@@ -4086,6 +4087,7 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 
 /* OP runs board (js/op-board.js): a tab per character, a grid of run tiles under it. */
 #op-board[hidden] { display: none; }
+#overview-synergies, #helpWinBox, #op-board, #asc-readings-chart { margin-bottom: 32px; }
 .opb-bar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.6rem; margin-bottom: 1rem; }
 .opb-tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
 .opb-sort { box-sizing: border-box; height: 40px; padding: 0 0.6rem; border: 1px solid var(--line); border-radius: var(--r-ctl); background: var(--inset); color: var(--text); font: inherit; }
@@ -4105,7 +4107,10 @@ html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h
 /* The Overview's own board (player pages and the standalone dashboard): wider tiles so the six cards read at
    about 91-96px on desktop. 21rem gave 5 columns
    at 1920 and 7 at 2560, with ~50px cards. /op-runs and the home showcase set their own columns. */
-#op-board .opb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#op-board .opb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+/* Two tiles a row means narrower tiles: the cards share the tile's width (five to a row) instead of a fixed size. */
+#op-board .opb-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+#op-board .opb-card { width: 100%; }
 @media (max-width: 1100px) { #op-board .opb-grid { grid-template-columns: minmax(0, 1fr); } }
 /* A run tile: the panel surface with the character's colour as a 3px top edge. Large and
    clickable, so it lifts on hover. */

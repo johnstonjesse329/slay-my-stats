@@ -2571,6 +2571,14 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <h2 class="group-head">Run statistics</h2>
 <div class="chart-box" id="personal-bests-cards"></div>
 
+<div class="chart-box" id="helpWinBox">
+  <h3>Wins and drafting help</h3>
+  <div class="multiples multiples-help" id="helpWinGrid"></div>
+</div>
+
+<!-- Filled in by js/render-helpers.js. -->
+<section class="chart-box" id="asc-readings-chart" hidden></section>
+
 <div class="chart-box" id="overview-synergies">
   <h3>Win % by synergy</h3>
   <p class="chart-caption">Wins and losses when the final deck had these connections. A run can count toward several synergies.</p>
@@ -2605,11 +2613,6 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
     <p class="chart-caption">Of the runs that reached the final boss, the share that beat it.<span id="final-boss-a10-note"> Ascension 10's two Act 3 bosses are shown separately.</span></p>
     <div class="pivot-wrap"><table class="pivot" id="final-boss-win-table"></table></div>
   </div>
-</div>
-
-<div class="chart-box" id="helpWinBox">
-  <h3>Wins and drafting help</h3>
-  <div class="multiples multiples-help" id="helpWinGrid"></div>
 </div>
 
 <div class="chart-box" id="op-board" hidden></div>

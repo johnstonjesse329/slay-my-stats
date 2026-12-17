@@ -438,14 +438,8 @@ function renderAscTracker() {
     dialog.showModal();
   }));
 
-  let chart = document.getElementById("asc-readings-chart");
-  if (!chart) {
-    chart = document.createElement("section");
-    chart.id = "asc-readings-chart";
-    const grid = document.querySelector("#page-overview .grid-2");
-    grid.classList.add("asc-readings-grid-layout");
-    grid.insertBefore(chart, grid.children[1] || null);
-  }
+  // The box is in the Overview markup (run.py), full width under Wins and drafting help.
+  const chart = document.getElementById("asc-readings-chart");
   chart.className = "chart-box";
   chart.hidden = !sharedActiveModes.has("standard") && !sharedActiveModes.has("dread");
   closeChartExpand();   // the box is rebuilt below
