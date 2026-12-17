@@ -188,6 +188,37 @@ whose gamma base moved (merge again); for prod the owner approves that exact sha
 subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
 `python tools/release.py --help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
 
+#### Intent checks
+
+Regression checks and Q&A can all pass while the thing a branch was agreed to change never shipped, so every branch that
+changes what visitors see also commits a short spec, `intent-checks/<slug>.json` (slug: the branch name with each run
+of characters outside `a-z0-9` replaced by `-`). It states the user-visible delta as assertions; `tools/intent_check.py`
+runs it in a real browser, in seconds. The same spec runs three times, and each run has to pass:
+
+1. **Local**: `release.py ready` builds the branch in a disposable worktree and runs the spec, then builds `origin/main`
+   and runs it again in baseline mode, where every expectation marked `"new": true` must fail (a spec the old build
+   already passes proves nothing). The shipper repeats it on the release tip with `release.py intent run local`, from the
+   release worktree, before `ship.py gamma`. A branch that touches no site build input (the list is `UI_PATHS` in
+   `tools/intent_check.py`) needs no spec; one that does is refused at `ready` without a valid spec.
+2. **Gamma** and 3. **prod**: `ship.py` runs `release.py intent run gamma|prod` after each deploy. It polls which commit the
+   stage serves until it is the release tip (`--wait`, default 10 minutes), then runs every member's spec against it. Prod
+   cannot ship without a passing gamma run for that tip. A prod failure never undoes the deploy: `release.py status`
+   says so loudly until `release.py intent run prod` passes (it re-runs without redeploying).
+
+Format (full schema and an example in `intent-checks/README.md`): `branch`, `summary`, `acceptance` (plain-language
+criteria; `release.py status` prints them next to the checks that assert them, so the shipper compares what was agreed
+with what is asserted), an optional `player` (a profile with the data the check needs, such as two or more characters),
+and `checks`, each with a `path` (`{player}` is replaced), a required `ready_when` selector, optional `steps`
+(`click`, `select`, `fill`, `wait_for`) and `expect` entries (`count`, `min`, `max`, `absent`, `visible`, `text`,
+`attr`), at least one marked `"new": true`.
+
+What to assert: the delta a user would see, not that the page still works. Element counts per mode, the per-character
+cards for a named character with a player who has two or more, the legacy element gone, an exact piece of text.
+Always give the check a positive loaded state (`ready_when`) before a negative assertion: an `absent` on a page that
+never loaded passes for the wrong reason, so a page that never reaches its loaded state is inconclusive, never a pass.
+A typo in a key or operator fails at `ready`. Failures print the URL, selector, operator, expected and observed values;
+screenshots of failures go to `output/intent/<release id or branch>/`.
+
 ### Gamma
 
 `tools/deploy.py --stage gamma` deploys the same checkout to gamma.slay-my-stats.com: a second copy of the

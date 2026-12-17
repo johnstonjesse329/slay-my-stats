@@ -1,0 +1,571 @@
+#!/usr/bin/env python
+"""Intent checks: prove that what a branch MEANT to change on the site DID change.
+
+Regression checks and Q&A can all pass while the thing a branch was agreed to add never shipped. Every UI
+branch therefore commits a small spec, `intent-checks/<slug>.json` (slug = the branch name with each run of
+characters outside [a-z0-9] replaced by `-`), naming the user-visible delta as selectors and expected values.
+tools/release.py runs it locally and against the baseline build when the branch is marked ready, and again
+against the same release on gamma and on prod. Format and examples: intent-checks/README.md.
+
+    python tools/intent_check.py <spec.json>... --url http://127.0.0.1:8090 [--baseline] [--shots] [--player SLUG]
+
+Rules the runner follows:
+  - One browser, a fresh context per check. Per check: open the page, wait for `ready_when` to be visible (the
+    positive loaded state; if it never shows, the check is INCONCLUSIVE, never a pass), run the steps, then
+    the expectations. Each expectation auto-waits up to 5 s; a failed feature assertion is never retried.
+  - An expectation marked "new" must FAIL on the baseline build (origin/main) and pass everywhere else. With
+    --baseline, a new expectation that passes, an old one that fails, or a ready_when/step that fails, is a
+    failure with its own line (the last is inconclusive: the baseline could not show anything).
+  - Screenshots go to output/intent/<release id or branch>/ on failure (--shots keeps the passes too).
+  - Playwright missing is an error, never a silent skip.
+
+Also here: validate_spec (a typo in a spec fails at `ready`), ui_files_changed (is a branch a UI change),
+serve_local (serve a worktree's own build on a free port), gamma_cookie (a signed gamma session minted in
+memory, never printed) and wait_for_sha (poll which commit a stage serves before asserting anything).
+
+Exit codes: 0 pass, 1 fail or inconclusive, 2 usage error or invalid spec.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+GAMMA_HOST = "gamma.slay-my-stats.com"
+STAGE_URLS = {"gamma": f"https://{GAMMA_HOST}", "prod": "https://slay-my-stats.com"}
+COOKIE_NAME = "__Host-gamma"
+DEFAULT_PLAYER = "splitswigs"
+DEFAULT_VIEWPORT = (1920, 1080)
+EXPECT_TIMEOUT_MS = 5000
+READY_TIMEOUT_MS = 15000
+GOTO_TIMEOUT_MS = 30000
+
+# Site build/render inputs: a branch touching any of these changes what visitors see. Matched as a prefix
+# when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
+# repo root (or import from tools/) is either here or in UI_EXCLUDED; tools/test_intent_check.py enforces it.
+UI_PATHS = (
+    "build_site.py", "run.py", "dashboard.css", "js/", "site/", "vendor/",
+    "badge_catalog.json", "card_versions.json", "encounter_slots.json", "event_catalog.json", "shop_prices.json",
+    "encounter_art/",
+    "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
+    "tools/synergy_precision.py", "tools/power_curve/",
+)
+# Deliberately not UI, with the reason: ignored game data (never appears in a diff; changing it is a data
+# refresh, covered by the rebuild flow), generated output, and what only a tool reads.
+UI_EXCLUDED = (
+    "card_data.json", "relic_data.json", "potion_data.json", "power_data.json", "card_variants.json",
+    "enchantments_data.json", "fight_demand.json", "measured_runs.json",          # ignored game data
+    "card_final", "card_portraits", "node_icons", "relic_images", "potion_images", "ui_icons", "thumbs",
+    "pck_recover_full",                                                            # ignored art
+    "dist", "local_data", "x",                                                     # output, local data, a probe
+)
+
+
+class IntentError(Exception):
+    """The check could not run at all (Playwright missing, serve failed, stage not at the tip...)."""
+
+
+# ---- the spec ----
+
+def branch_slug(branch: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", branch.lower()).strip("-") or "branch"
+
+
+def spec_path(branch: str) -> str:
+    return f"intent-checks/{branch_slug(branch)}.json"
+
+
+TOP_KEYS = {"branch", "summary", "acceptance", "player", "checks"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect"}
+STEP_KEYS = {"click", "select", "fill", "wait_for"}
+EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr"}
+EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
+SLUG_RX = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _is_str(v) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _is_nat(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _unknown(where: str, obj: dict, allowed: set) -> list[str]:
+    return [f"{where}: unknown key {k!r} (allowed: {', '.join(sorted(allowed))})" for k in obj if k not in allowed]
+
+
+def _validate_step(where: str, s) -> list[str]:
+    if not isinstance(s, dict):
+        return [f"{where}: a step is an object like {{\"click\": \"selector\"}}"]
+    out = _unknown(where, s, STEP_KEYS)
+    ops = [k for k in s if k in STEP_KEYS]
+    if len(ops) != 1:
+        return out + [f"{where}: exactly one of click/select/fill/wait_for per step (got {len(ops)})"]
+    k, v = ops[0], s[ops[0]]
+    if k in ("click", "wait_for"):
+        if not _is_str(v):
+            out.append(f"{where}: {k} needs a selector string")
+    elif not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) and _is_str(v[0])):
+        out.append(f"{where}: {k} needs [selector, text]")
+    return out
+
+
+def _validate_expect(where: str, e) -> list[str]:
+    if not isinstance(e, dict):
+        return [f"{where}: an expectation is an object like {{\"selector\": \"...\", \"count\": 1}}"]
+    out = _unknown(where, e, EXPECT_KEYS)
+    if not _is_str(e.get("selector")):
+        out.append(f"{where}: selector must be a non-empty string")
+    ops = [k for k in e if k in EXPECT_OPS]
+    if len(ops) != 1:
+        return out + [f"{where}: exactly one operator of {', '.join(sorted(EXPECT_OPS))} (got {len(ops)})"]
+    op, v = ops[0], e[ops[0]]
+    if op in ("count", "min", "max") and not _is_nat(v):
+        out.append(f"{where}: {op} must be a non-negative integer")
+    elif op in ("absent", "visible") and v is not True:
+        out.append(f"{where}: {op} must be true")
+    elif op == "text" and not _is_str(v):
+        out.append(f"{where}: text must be a non-empty string")
+    elif op == "attr" and not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) and _is_str(v[0])):
+        out.append(f"{where}: attr must be [name, value]")
+    if "new" in e and not isinstance(e["new"], bool):
+        out.append(f"{where}: new must be true or false")
+    return out
+
+
+def validate_spec(obj, branch: str) -> list[str]:
+    """Every problem with a parsed spec (an empty list = valid). A typo in a key or operator is an error."""
+    if not isinstance(obj, dict):
+        return ["the spec must be a JSON object"]
+    out = _unknown("spec", obj, TOP_KEYS)
+    if obj.get("branch") != branch:
+        out.append(f"spec: branch is {obj.get('branch')!r}, must be exactly {branch!r}")
+    if not _is_str(obj.get("summary")):
+        out.append("spec: summary must be a one-line string: what changes for the user")
+    acc = obj.get("acceptance")
+    if not (isinstance(acc, list) and acc and all(_is_str(a) for a in acc)):
+        out.append("spec: acceptance must be a non-empty list of plain-language criteria")
+    if "player" in obj and not (isinstance(obj["player"], str) and SLUG_RX.match(obj["player"])):
+        out.append("spec: player must be a profile slug")
+    checks = obj.get("checks")
+    if not (isinstance(checks, list) and checks):
+        return out + ["spec: checks must be a non-empty list"]
+    new = 0
+    for i, c in enumerate(checks):
+        name = c.get("name") if isinstance(c, dict) else None
+        where = f"check {i + 1}" + (f" ({name})" if _is_str(name) else "")
+        if not isinstance(c, dict):
+            out.append(f"{where}: a check is an object")
+            continue
+        out += _unknown(where, c, CHECK_KEYS)
+        if not _is_str(c.get("name")):
+            out.append(f"{where}: name must be a non-empty string")
+        path = c.get("path")
+        if not (_is_str(path) and path.startswith("/")):
+            out.append(f"{where}: path must be a string starting with /")
+        elif set(re.findall(r"\{([^}]*)\}", path)) - {"player"}:
+            out.append(f"{where}: path may only use the {{player}} placeholder")
+        vp = c.get("viewport")
+        if "viewport" in c and not (isinstance(vp, list) and len(vp) == 2 and all(isinstance(x, int) and not isinstance(x, bool) and x > 0 for x in vp)):
+            out.append(f"{where}: viewport must be [width, height]")
+        if not _is_str(c.get("ready_when")):
+            out.append(f"{where}: ready_when is required: a selector that is visible only once the page has loaded the data "
+                       "(a positive state, so a negative assertion can never pass on an empty page)")
+        steps = c.get("steps", [])
+        if not isinstance(steps, list):
+            out.append(f"{where}: steps must be a list")
+        else:
+            for j, s in enumerate(steps):
+                out += _validate_step(f"{where} step {j + 1}", s)
+        exp = c.get("expect")
+        if not (isinstance(exp, list) and exp):
+            out.append(f"{where}: expect must hold at least one expectation")
+        else:
+            for j, e in enumerate(exp):
+                out += _validate_expect(f"{where} expectation {j + 1}", e)
+                if isinstance(e, dict) and e.get("new") is True:
+                    new += 1
+    if not new:
+        out.append("spec: at least one expectation must carry \"new\": true (name what is new: it must fail on the baseline build)")
+    return out
+
+
+def load_spec(text: str, branch: str) -> tuple[dict | None, list[str]]:
+    """Parse and validate spec text: (the spec, problems)."""
+    try:
+        obj = json.loads(text)
+    except ValueError as e:
+        return None, [f"not valid JSON: {e}"]
+    problems = validate_spec(obj, branch)
+    return (obj if not problems else None), problems
+
+
+def spec_stats(obj: dict) -> dict:
+    return {"checks": [c["name"] for c in obj["checks"]], "acceptance": list(obj["acceptance"])}
+
+
+# ---- is this branch a UI change ----
+
+def _git(repo, *args) -> str:
+    p = subprocess.run(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        raise IntentError(f"git {' '.join(args)} failed: {(p.stderr or p.stdout).strip()[:300]}")
+    return p.stdout
+
+
+def is_ui_path(path: str) -> bool:
+    return any(path == p or (p.endswith("/") and path.startswith(p)) for p in UI_PATHS)
+
+
+def ui_files_changed(repo, base: str, sha: str) -> list[str]:
+    """UI paths touched between merge-base(base, sha) and sha. Renames count as a delete plus an add, so
+    both sides are seen; deletions count."""
+    mb = _git(repo, "merge-base", base, sha).strip()
+    out = _git(repo, "diff", "--name-status", "--no-renames", f"{mb}..{sha}")
+    names = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        names += parts[1:]
+    return sorted({n for n in names if is_ui_path(n)})
+
+
+# ---- the stages ----
+
+def main_checkout(repo) -> Path:
+    common = Path(_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    return common.parent
+
+
+def gamma_cookie(repo=None) -> str:
+    """A short-lived signed gamma session, minted in memory from the main checkout's private
+    infra/cdk.context.json (same as tools/deploy.py's site check). Never printed, never in argv."""
+    main = main_checkout(repo or Path.cwd())
+    f = main / "infra" / "cdk.context.json"
+    try:
+        config = json.loads(f.read_text(encoding="utf-8"))
+        payload = config["gammaAllowedSteamIds"][0] + "." + str(int(time.time()) + 3600)
+        return payload + "." + hmac.new(config["gammaSessionSecret"].encode(), payload.encode(), hashlib.sha256).hexdigest()
+    except (OSError, ValueError, KeyError, IndexError):
+        raise IntentError(f"gamma is behind the login gate and {f} gives no session (the file or its "
+                          "gammaAllowedSteamIds / gammaSessionSecret is missing)")
+
+
+def wait_for_sha(read, tip: str, minutes: float, say=print, sleep=time.sleep, clock=time.monotonic,
+                 every: float = 15.0) -> tuple[bool, str]:
+    """Poll `read()` (the commit a stage serves; may raise) until it equals `tip`, for up to `minutes`.
+    Identity only: nothing is asserted or re-run here. Returns (reached, what was last seen)."""
+    end = clock() + minutes * 60
+    seen = "nothing read yet"
+    while True:
+        try:
+            got = read()
+            seen = f"serves {got[:7]}"
+            if got == tip:
+                return True, seen
+        except Exception as e:  # the stamp unreadable now: keep polling until the deadline
+            seen = f"unreadable ({e})"
+        if clock() >= end:
+            return False, seen
+        say(f"intent: waiting for the stage to serve {tip[:7]} ({seen})")
+        sleep(every)
+
+
+def _python(main: Path) -> str:
+    py = main / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    return str(py) if py.is_file() else sys.executable
+
+
+PREP = ("import sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, 'tools')\n"
+        "import preview\n"
+        "main = Path(sys.argv[1])\n"
+        "files, art = preview.borrowed_names(main)\n"
+        "preview.sync_inputs(main, preview.ROOT, files)\n"
+        "preview.build(preview.venv_python(main), main, art)\n")
+
+
+def _kill_tree(proc: subprocess.Popen) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+    else:
+        proc.terminate()
+    with contextlib.suppress(Exception):
+        proc.wait(timeout=15)
+
+
+@contextlib.contextmanager
+def serve_local(worktree, players=(), startup_s: float = 180.0):
+    """Build `worktree`'s site with its own code (tools/preview.py's borrowing of the main checkout's ignored
+    data, no links) and serve it with its own tools/serve_site.py on a free port; yield the base URL, stop the
+    server after. Refuses loudly (IntentError) when an input is missing; never skips."""
+    wt = Path(worktree).resolve()
+    main = main_checkout(wt)
+    missing = [p.relative_to(wt).as_posix() for p in (wt / "tools" / "preview.py", wt / "tools" / "serve_site.py", wt / "build_site.py")
+               if not p.is_file()]
+    if missing:
+        raise IntentError(f"cannot serve {wt}: missing {', '.join(missing)}")
+    users = Path(os.environ.get("SMS_LOCAL_USERS") or (wt / "local_data" / "users"
+                 if (wt / "local_data" / "users").is_dir() else main / "local_data" / "users"))
+    absent = [p for p in players if not (users / f"{p}.json.gz").is_file()]
+    if absent:
+        raise IntentError(f"local data is missing the profile(s) {', '.join(absent)} under {users}: the check needs a player "
+                          "with the data it asserts on (set \"player\" in the spec, or add the profile to local_data/users)")
+    if not (main / "fight_demand.json").is_file():
+        raise IntentError(f"{main / 'fight_demand.json'} is missing: the build embeds it (python tools/preview.py in the main checkout fetches it)")
+    py = _python(main)
+    env = dict(os.environ, SMS_LOCAL_USERS=str(users))
+    p = subprocess.run([py, "-c", PREP, str(main)], cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        tail = "\n".join(((p.stdout or "") + (p.stderr or "")).strip().splitlines()[-8:])
+        raise IntentError(f"building {wt} failed (exit {p.returncode}); a stale fight_demand.json is refreshed by "
+                          f"python tools/preview.py in the main checkout:\n{tail}")
+    fd, pf = tempfile.mkstemp(prefix="intent-port-", suffix=".txt")
+    os.close(fd)
+    os.unlink(pf)
+    log = tempfile.TemporaryFile()
+    kw = {"creationflags": 0x08000000 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+    proc = subprocess.Popen([py, str(wt / "tools" / "serve_site.py"), "--port", "0", "--port-file", pf, "--no-takeover",
+                             "--fallback-root", str(main)], cwd=wt, env=env, stdin=subprocess.DEVNULL,
+                            stdout=log, stderr=log, close_fds=True, **kw)
+    try:
+        end, url = time.monotonic() + startup_s, None
+        while time.monotonic() < end:
+            if proc.poll() is not None:
+                log.seek(0)
+                raise IntentError(f"the server for {wt} exited ({proc.returncode}): "
+                                  + log.read().decode("utf-8", "replace")[-600:])
+            if os.path.isfile(pf):
+                txt = Path(pf).read_text(encoding="utf-8").strip()
+                if txt.isdigit():
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{txt}/", timeout=10) as r:
+                            if r.status == 200:
+                                url = f"http://127.0.0.1:{txt}"
+                                break
+                    except (OSError, urllib.error.URLError):
+                        pass
+            time.sleep(0.4)
+        if not url:
+            raise IntentError(f"the server for {wt} did not answer within {startup_s:.0f} s")
+        yield url
+    finally:
+        _kill_tree(proc)
+        log.close()
+        with contextlib.suppress(OSError):
+            os.unlink(pf)
+
+
+# ---- the runner ----
+
+@dataclass
+class Result:
+    ok: bool = True
+    inconclusive: bool = False
+    failures: list = field(default_factory=list)
+    checks: int = 0
+    passed: int = 0
+    shots: list = field(default_factory=list)
+
+    def fail(self, line: str, inconclusive: bool = False) -> None:
+        self.ok = False
+        self.inconclusive = self.inconclusive or inconclusive
+        self.failures.append(("inconclusive: " if inconclusive else "") + line)
+
+
+def _poll(fn, timeout_ms: int):
+    end = time.monotonic() + timeout_ms / 1000
+    while True:
+        ok, obs = fn()
+        if ok or time.monotonic() >= end:
+            return ok, obs
+        time.sleep(0.1)
+
+
+def evaluate(page, e: dict, timeout_ms: int | None = None):
+    """One expectation against the page: (ok, operator, expected, observed). Auto-waits up to timeout_ms."""
+    timeout_ms = EXPECT_TIMEOUT_MS if timeout_ms is None else timeout_ms
+    loc = page.locator(e["selector"])
+    if "count" in e:
+        ok, obs = _poll(lambda: (loc.count() == e["count"], loc.count()), timeout_ms)
+        return ok, "count", e["count"], obs
+    if "min" in e:
+        ok, obs = _poll(lambda: (loc.count() >= e["min"], loc.count()), timeout_ms)
+        return ok, "min", e["min"], obs
+    if "max" in e:
+        ok, obs = _poll(lambda: (loc.count() <= e["max"], loc.count()), timeout_ms)
+        return ok, "max", e["max"], obs
+    if "absent" in e:
+        ok, obs = _poll(lambda: (loc.count() == 0, loc.count()), timeout_ms)
+        return ok, "absent", "0 matches", f"{obs} match(es)"
+    if "visible" in e:
+        ok, obs = _poll(lambda: (loc.count() > 0 and loc.first.is_visible(), loc.count()), timeout_ms)
+        return ok, "visible", "a visible match", f"{obs} match(es), first {'visible' if ok else 'not visible or none'}"
+    if "text" in e:
+        def seen():
+            texts = [t.strip() for t in loc.all_inner_texts()]
+            return any(e["text"] in t for t in texts), texts
+        ok, obs = _poll(seen, timeout_ms)
+        return ok, "text", e["text"], (" | ".join(obs))[:200] or "(no match)"
+    name, value = e["attr"]
+
+    def attrs():
+        vals = [loc.nth(i).get_attribute(name) for i in range(loc.count())]
+        return value in vals, vals
+    ok, obs = _poll(attrs, timeout_ms)
+    return ok, "attr", f"{name}={value!r}", f"{name} values {obs!r}"
+
+
+def _need_playwright():
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        raise IntentError("Playwright is not installed: the intent check cannot run (it is never skipped). "
+                          "Use infra\\.venv\\Scripts\\python.exe, or pip install playwright && playwright install chromium")
+    return sync_playwright
+
+
+def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None, baseline: bool = False,
+             player_default: str = DEFAULT_PLAYER, keep_shots: bool = False) -> Result:
+    """Run every check of every spec (dicts, already validated) against base_url. See the module docstring."""
+    sync_playwright = _need_playwright()
+    res = Result()
+    base_url = base_url.rstrip("/")
+    host = base_url.split("://", 1)[-1].split("/", 1)[0]
+    shots = Path(shots_dir) if shots_dir else None
+    if shots:
+        shots.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            for spec in specs:
+                slug = branch_slug(spec["branch"])
+                player = spec.get("player") or player_default
+                for chk in spec["checks"]:
+                    res.checks += 1
+                    before = len(res.failures)
+                    url = base_url + chk["path"].replace("{player}", player)
+                    label = f"{slug}: {chk['name']}"
+                    w, h = chk.get("viewport") or DEFAULT_VIEWPORT
+                    context = browser.new_context(viewport={"width": w, "height": h})
+                    if cookie and host == GAMMA_HOST:
+                        context.add_cookies([{"name": COOKIE_NAME, "value": cookie, "url": f"https://{GAMMA_HOST}",
+                                              "secure": True, "httpOnly": True, "sameSite": "Lax"}])
+                    page = context.new_page()
+                    try:
+                        _run_check(page, chk, url, label, baseline, res)
+                    finally:
+                        failed = len(res.failures) > before
+                        if shots and (failed or keep_shots):
+                            f = shots / f"{slug}--{branch_slug(chk['name'])}--{'fail' if failed else 'ok'}.png"
+                            with contextlib.suppress(Exception):
+                                page.screenshot(path=str(f))
+                                res.shots.append(str(f))
+                        context.close()
+                    if len(res.failures) == before:
+                        res.passed += 1
+        finally:
+            browser.close()
+    return res
+
+
+def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result) -> None:
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
+    except Exception as e:
+        res.fail(f"{label}: {url}: page did not load ({str(e).splitlines()[0][:160]}): inconclusive, nothing was asserted", True)
+        return
+    try:
+        page.locator(chk["ready_when"]).first.wait_for(state="visible", timeout=READY_TIMEOUT_MS)
+    except Exception:
+        res.fail(f"{label}: {url}: {chk['ready_when']} never became visible: the page never reached its loaded state, "
+                 "so nothing was asserted", True)
+        return
+    for s in chk.get("steps", []):
+        try:
+            if "click" in s:
+                page.locator(s["click"]).first.click(timeout=EXPECT_TIMEOUT_MS)
+            elif "select" in s:
+                page.locator(s["select"][0]).first.select_option(s["select"][1], timeout=EXPECT_TIMEOUT_MS)
+            elif "fill" in s:
+                page.locator(s["fill"][0]).first.fill(s["fill"][1], timeout=EXPECT_TIMEOUT_MS)
+            else:
+                page.locator(s["wait_for"]).first.wait_for(state="visible", timeout=EXPECT_TIMEOUT_MS)
+        except Exception as e:
+            res.fail(f"{label}: {url}: step {json.dumps(s)} failed ({str(e).splitlines()[0][:160]})"
+                     + (": the baseline could not show anything" if baseline else ""), baseline)
+            return
+    for e in chk["expect"]:
+        try:
+            ok, op, want, got = evaluate(page, e)
+        except Exception as ex:
+            res.fail(f"{label}: {url}: {e['selector']} could not be evaluated ({str(ex).splitlines()[0][:160]})")
+            continue
+        new = bool(e.get("new"))
+        where = f"{label}: {url}: {e['selector']} {op} expected {want!r}, observed {got!r}"
+        if baseline:
+            if new and ok:
+                res.fail(f"{where}: marked new but it already passes on the baseline, so it proves nothing")
+            elif not new and not ok:
+                res.fail(f"{where}: not marked new but it fails on the baseline (a broken guard, or it should be marked new)")
+        elif not ok:
+            res.fail(where)
+
+
+# ---- CLI ----
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Run intent-check specs against a running site.")
+    ap.add_argument("specs", nargs="+")
+    ap.add_argument("--url", required=True)
+    ap.add_argument("--baseline", action="store_true", help="new expectations must fail, the rest pass")
+    ap.add_argument("--shots", action="store_true", help="keep screenshots of passing checks too")
+    ap.add_argument("--player", default=DEFAULT_PLAYER)
+    ap.add_argument("--shots-dir", default=None)
+    ap.add_argument("--gamma", action="store_true", help="send the gamma session cookie (url must be the gamma site)")
+    a = ap.parse_args(argv)
+    specs = []
+    for f in a.specs:
+        try:
+            obj = json.loads(Path(f).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"intent: {f}: {e}", file=sys.stderr)
+            return 2
+        bad = validate_spec(obj, obj.get("branch") if isinstance(obj, dict) else None)
+        if bad:
+            print(f"intent: {f} is not a valid spec:\n  " + "\n  ".join(bad), file=sys.stderr)
+            return 2
+        specs.append(obj)
+    try:
+        res = run_spec(specs, a.url, cookie=gamma_cookie() if a.gamma else None,
+                       shots_dir=a.shots_dir or (Path("output") / "intent" / "adhoc"), baseline=a.baseline,
+                       player_default=a.player, keep_shots=a.shots)
+    except IntentError as e:
+        print(f"intent: {e}", file=sys.stderr)
+        return 1
+    for line in res.failures:
+        print("FAIL " + line)
+    print(f"intent: {res.passed}/{res.checks} check(s) {'passed' if res.ok else 'FAILED'}"
+          + (" (INCONCLUSIVE)" if res.inconclusive else "") + (f"; screenshots: {len(res.shots)}" if res.shots else ""))
+    return 0 if res.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

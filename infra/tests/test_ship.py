@@ -786,6 +786,29 @@ class ReleaseGate(Base):
         self.assertEqual(rc, 0, out)
 
 
+class IntentAfterShip(unittest.TestCase):
+    """ship.py runs `release.py intent run <stage>` after a marked deploy and is loud when it fails."""
+
+    def go(self, code):
+        out, log = io.StringIO(), Path(tempfile.mkdtemp()) / "deploy.log"
+        plan = mock.Mock(sha7="abc1234")
+        rc = ship.run_intent_check("gamma", plan, Path.cwd(), out, log, cmd=[sys.executable, "-c", code])
+        return rc, out.getvalue(), log.read_text(encoding="utf-8")
+
+    def test_a_passing_check_is_quiet_and_logged(self):
+        rc, out, log = self.go("print('intent: gamma: 2 check(s) passed')")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("INTENT CHECK FAILED", out)
+        self.assertIn("2 check(s) passed", log)
+
+    def test_a_failing_check_is_loud_and_names_the_rerun(self):
+        rc, out, log = self.go("print('FAIL x'); raise SystemExit(1)")
+        self.assertEqual(rc, 1)
+        self.assertIn("INTENT CHECK FAILED on gamma for abc1234", out)
+        self.assertIn("intent run gamma", out)
+        self.assertIn("FAIL x", log)
+
+
 class Watchdog(Base):
     def go(self, code, budget, heartbeat=0.3):
         out = io.StringIO()
