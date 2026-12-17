@@ -131,7 +131,7 @@ Production's Keeping Up charts refresh their benchmark daily at 4:30 a.m. Centra
 EventBridge Scheduler invokes the benchmark Lambda in the production stack. It reads the
 production raw uploads for runs currently published on the site and writes aggregate results
 to `users/_fight-demand.json.gz`, including how many solo runs of each character got each run rating, by tier,
-for the Overview's "Run readings by character" chart.
+for the Overview's "Run readings by character" chart. Its Show buttons (You, All players, Both; Both by default) pick which rows are drawn.
 It keeps a private cache of each upload's parsed fights (`cache/benchmark-uploads.json.gz`, not served by the site), so a night's run only reads the uploads it hasn't seen.
 The cache rebuilds itself after a change to the parsing code.
 The same refresh publishes `users/_op-runs.json.gz`, every OP win of every published profile with what its tile shows (character, ascension, final deck and relics, turn records; the tile counts the deck's cards beside the records, kept per upload in the same cache), which the OP runs page (`/op-runs`, `site/pages/op-runs.html`) draws with the profile OP board's tiles (`js/op-board.js`). The page shows Standard and Dread runs unless Daily, Blitz or Custom is picked from its mode menu (`?mode=daily`), and the Players page's OP count covers the same two modes. All / Solo / Multi buttons narrow it to solo or multiplayer runs (`?players=solo`). A run tile and its player's name open in a new tab, as do a player's name and OP count on the Players page. The home page's Runs worth a look leads with the three newest of these runs as the same tiles (one on a phone), following its All runs / Solo / Multiplayer switch.
