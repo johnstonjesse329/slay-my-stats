@@ -891,6 +891,7 @@ function showRunCopy(run, owner, note = "", players = null) {
   const picked = detailBannerTs !== owner.ts;
   detailBannerTs = owner.ts;
   document.getElementById("detail-run-header").innerHTML = `
+    <h2 class="group-head">Run summary</h2>
     <div class="rh-banner ${run.won ? "rh-victory" : "rh-defeat"}${portrait ? " rh-has-portrait" : ""}${picked ? " rh-new" : ""}">
     ${portrait ? `<img class="rh-portrait" src="${portrait}" alt="">` : ""}
     ${runHeaderBarHtml(run, owner)}
@@ -2258,7 +2259,7 @@ function renderDetailMaps(run) {
   const maps = run.maps || [];
   // Each map has a fixed size in CSS pixels, so browser zoom scales them with the rest of the
   // page. Clicking one opens it large.
-  box.innerHTML = maps.length ? `<div class="chart-box act-maps"><h2>Map by Act</h2><div class="act-maps-row">` + maps.map(sent => {
+  box.innerHTML = maps.length ? `<div class="chart-box act-maps"><h2>Act maps</h2><div class="act-maps-row">` + maps.map(sent => {
     const floors = (run.timeline || []).filter(n => n.act === sent.act + 1);
     const m = mapAsWalked(sent, floors);
     const visited = m.path.length;
@@ -2294,7 +2295,7 @@ function openActMap(card) {
 function renderDetailTimeline(run) {
   const nodes = run.timeline || [];
   if (nodes.length === 0) {
-    document.getElementById("detail-timeline").innerHTML = `<div style="color:var(--text-dim);padding:1rem">No timeline data for this run.</div>`;
+    document.getElementById("detail-timeline").innerHTML = `<h2 class="group-head">Timeline</h2><div style="color:var(--text-dim);padding:1rem">No timeline data for this run.</div>`;
     return;
   }
 
@@ -2311,7 +2312,7 @@ function renderDetailTimeline(run) {
     .join("");
   const legend = `<div class="timeline-legend">${iconLegend}<span class="timeline-legend-item"><span class="node-ind card-ind">[C]</span> Card picked</span><span class="timeline-legend-item"><span class="node-ind relic-ind">[R]</span> Relic picked</span></div>`;
 
-  const html = legend + actNums.map(actNum => {
+  const html = `<h2 class="group-head">Timeline</h2>` + legend + actNums.map(actNum => {
     const actNodes = acts[actNum];
     const nodeCards = actNodes.map(node => {
       const icon    = nodeIconHtml(nodeIconKey(node), 30, node.type);

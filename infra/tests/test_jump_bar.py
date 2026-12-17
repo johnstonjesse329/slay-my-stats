@@ -127,6 +127,36 @@ class T(unittest.TestCase):
         for ident in NESTED_TARGETS:
             self.assertRegex(source, rf'id="{ident}"\s+tabindex="-1"')
 
+    def test_every_target_has_a_heading_with_its_button_text(self):
+        """Landing on a Jump to target must show a heading that says what the button said."""
+        # Where each section's first heading is written (the JS that renders it, or run.py's markup).
+        where = {
+            "detail-run-header": "js/run-detail.js", "detail-deck-relics": "js/card-face.js",
+            "detail-whatif": "js/whatif.js", "detail-timeline": "js/run-detail.js",
+            "detail-maps": "js/run-detail.js", "detail-records": "js/run-records.js",
+            "detail-help": "js/run-help.js", "detail-floor-charts": "run.py",
+        }
+        run_py = (REPO / "run.py").read_text(encoding="utf-8")
+        page = parse(run_py[run_py.index('<div id="detail-content"'):run_py.index("<!-- end #page-detail -->")])
+        for ident, label in page.buttons:
+            if ident in NESTED_TARGETS:   # Synergies is inside Final deck, under that section's heading
+                continue
+            self.assertIn(ident, where, f"#{ident}: say which source file writes its heading")
+            source = (REPO / where[ident]).read_text(encoding="utf-8")
+            if ident == "detail-help":    # js/run-help.js takes its title from HELP_WORDS
+                self.assertIn(f'title: "{label.strip()}"', source)
+                self.assertIn("<h2>${HELP_WORDS.title}", source)
+                continue
+            self.assertRegex(source, rf"<h2[^>]*>{label.strip()}\s*(<|\n|$)",
+                             f'#{ident} has no <h2> reading "{label.strip()}" in {where[ident]}')
+        # The heading is the first thing in the section it names.
+        card = (REPO / "js" / "card-face.js").read_text(encoding="utf-8")
+        self.assertRegex(card, r'getElementById\("detail-deck-relics"\)\.innerHTML = `\s*<h2[^>]*>Final deck</h2>')
+        detail = (REPO / "js" / "run-detail.js").read_text(encoding="utf-8")
+        self.assertRegex(detail, r'getElementById\("detail-run-header"\)\.innerHTML = `\s*<h2[^>]*>Run summary</h2>')
+        self.assertIn('const html = `<h2 class="group-head">Timeline</h2>`', detail)
+        self.assertRegex(run_py, r'<section id="detail-floor-charts"[^>]*>\s*<h2[^>]*>Floor charts</h2>')
+
 
 # ---- Overview ----
 # A group heading owns the boxes after it (Run statistics: its table; Choices and Fights: their charts).

@@ -549,6 +549,7 @@ function renderDetailDeckRelics(run) {
   const relicHtml  = renderRelicTiles(relics);
 
   document.getElementById("detail-deck-relics").innerHTML = `
+    <h2 class="group-head">Final deck</h2>
     ${renderDeckLinksHtml(deck, relics, run.char)}
     ${tabs}
     <div data-deck-panel="type"${view === "type" ? "" : " hidden"}>${groupsHtml}</div>

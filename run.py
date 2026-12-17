@@ -2241,7 +2241,7 @@ def build_map_art(url_for=Path.as_uri) -> dict[str, str]:
     """
     stem -> URL for each file of ui_icons/map/ (tools/bake_act_map_art.py): the
     per-act scroll, path dots and node icons, and the visited-node circle that
-    js/run-detail.js's actMapSvg draws the Map by Act with.
+    js/run-detail.js's actMapSvg draws the Act maps with.
     """
     d = _UI_ICONS_DIR / "map"
     if not d.exists():
@@ -2920,7 +2920,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
       <div id="detail-records" tabindex="-1"></div>
       <div id="detail-help" tabindex="-1"></div>
       <section id="detail-floor-charts" tabindex="-1" aria-label="Floor charts">
-      <h2 id="detail-keep-heading">Keeping Up by Floor</h2>
+      <h2 id="detail-keep-heading">Floor charts</h2>
       <div class="detail-floor-controls">
         <div id="detail-party-toggle" class="party-toggle" role="group" aria-label="Charts show"></div>
         <div class="keep-actpick" id="detail-keep-actpick"></div>
