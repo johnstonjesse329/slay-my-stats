@@ -173,6 +173,10 @@ const helpVerdict = (followed, advised = "") => followed == null ? ""
 
 // The screen's name, shown dim after the icon on the open floor's rows; other kinds get none.
 const HELP_SCREEN_LABELS = { map: "Path", map_pick: "Path", rest: "Rest site", shop: "Shop" };
+const HELP_SELECT_LABELS = { DeckUpgrade: "Upgrade", DeckRemoval: "Remove", DeckTransform: "Transform", DeckEnchant: "Enchant" };
+
+// A card_select row is named by what the deck picker was for; any other or missing `select` reads "Deck".
+const helpScreenLabel = entry => entry.kind === "card_select" ? (HELP_SELECT_LABELS[entry.select] || "Deck") : HELP_SCREEN_LABELS[entry.kind];
 
 // One screen inside a floor: what it was for, everything on offer, and whether the pick followed the
 // suggestion. `head` is the short form for the floor's closed line: what it was for and what was taken.
@@ -257,12 +261,15 @@ function helpEntryParts(run, entry) {
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
-  const screen = HELP_SCREEN_LABELS[entry.kind] ? `<span class="run-help-screen">${HELP_SCREEN_LABELS[entry.kind]}</span>` : "";
+  const screenName = helpScreenLabel(entry);
+  const screen = screenName ? `<span class="run-help-screen">${screenName}</span>` : "";
+  // A card_select's logged options are only the first cards of the deck grid, not a choice screen's options: draw the taken cards instead.
+  const shown = entry.kind === "card_select" ? taken : offer;
   return {
     asked, callKey, suggested, takenNames,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${screen}${followed}</div>
-      <div class="run-help-offer">${offer}</div></div>`,
+      <div class="run-help-offer">${shown}</div></div>`,
   };
 }
 
