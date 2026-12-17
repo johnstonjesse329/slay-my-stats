@@ -3956,6 +3956,14 @@ html.chart-expanded .floor-tip { z-index: 1000; }
 /* In-page jumps (Jump to, tab deep links, scrollIntoView) land below whatever bar is sticky. */
 html { scroll-padding-top: calc(var(--filter-bar-h, 0px) + 1rem); }
 html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h, 0px) + 46px + 1rem); }
+html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top: calc(var(--filter-bar-h, 0px) + 58px + 1rem); }
+@media (max-width: 760px) {
+  html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top: calc(var(--filter-bar-h, 0px) + 60px + 1rem); }
+}
+/* The Overview's Jump to bar sits above the run statistics table, whose header sticks below it. */
+#page-overview { --detail-nav-h: 58px; }
+#page-overview .pb-table thead th { top: calc(var(--filter-bar-h, 0px) + var(--detail-nav-h)); }
+@media (max-width: 760px) { #page-overview { --detail-nav-h: 60px; } }
 .detail-summary-table { width: 100%; border-collapse: collapse; margin: 0.5rem 0; font-size: var(--fs-sm); }
 .detail-summary-table caption { text-align: left; color: var(--text-dim); margin-bottom: 0.3rem; }
 .detail-summary-table :is(th, td) { padding: 0.35rem 0.25rem; text-align: right; border-bottom: 1px solid var(--hairline); }

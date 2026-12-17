@@ -32,6 +32,7 @@ function updateAllSections() {
   renderAscTracker();
   renderOverviewSynergies(filteredRuns);
   renderOpBoard(filteredRuns);
+  syncOverviewJump();
 }
 
 
