@@ -27,8 +27,8 @@ const OP_BOARD_TEXT = {
 
 const OP_BOARD_PAGE = 12, OP_BOARD_PAGE_PHONE = 6, OP_BOARD_SYNERGIES = 3, OP_BOARD_CARDS = 6, OP_BOARD_RELICS = 4;
 const opBoardState = { char: "all", sort: "newest", page: 0, runs: [] };
-// The Overview board is two tiles wide, so it pages by two rows (three tiles on a phone); /op-runs passes its own, larger page.
-const OP_BOARD_PAGE_OVERVIEW = 4, OP_BOARD_PAGE_OVERVIEW_PHONE = 3;
+// The Overview board is two tiles wide, so it pages by one row of two (the same on a phone); /op-runs passes its own, larger page.
+const OP_BOARD_PAGE_OVERVIEW = 2, OP_BOARD_PAGE_OVERVIEW_PHONE = 2;
 const opBoardPageSize = () => window.matchMedia("(max-width: 700px)").matches ? OP_BOARD_PAGE_OVERVIEW_PHONE : OP_BOARD_PAGE_OVERVIEW;
 const OP_BOARD_SORTS = {
   newest: (a, b) => b.ts - a.ts,
