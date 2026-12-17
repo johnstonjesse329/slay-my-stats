@@ -6,8 +6,12 @@
 //
 // Each card, shop and grid entry has "asked": true when the player clicked the button on that screen,
 // false when the mod only logged the call it would have made (a missing "asked" means true: older mods;
-// map entries are always asked). Not-asked screens are listed too, muted with a dashed edge and a dimmed
-// icon, and counted apart; the counts and "followed x of y" are about asked screens only. The section
+// a legacy "map" entry is always asked). A "map_pick" entry is told by "clicks", the mod's count of button clicks on
+// that screen: above 0 asked, 0 not asked; with no "clicks" (an older build set "asked" when the screen merely opened)
+// it is unknown, and counted as neither (helpState, the one place that decides; the Overview chart uses it too).
+// A "map_pick" with clicks and a legacy "map" entry on the same floor are one ask (helpDedupe). Not-asked screens are
+// listed too, muted with a dashed edge and a dimmed icon, and counted apart, and an unknown one reads "Not recorded";
+// the counts and "followed x of y" are about asked screens only. The section
 // starts open on desktop and closed on a phone; each floor starts closed: a closed floor shows what was
 // taken, an open one everything on offer.
 //
@@ -21,7 +25,8 @@
 // counts) says whether it was followed, for asked and not-asked screens alike. The new kinds (ancient, event, map_pick, rest,
 // reward, treasure) are drawn the same way. An entry with no src keeps its bars and its mark-based verdict exactly as before.
 //
-// This is a count of help asked for, not a score. The header holds one total (followed x of y, asked and not asked). A
+// This is a count of help asked for, not a score. The header holds one total (followed x of y, then the not recorded
+// and not asked counts). A
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
 
 const HELP_STYLE = `
@@ -78,8 +83,39 @@ const HELP_STYLE = `
 `;
 
 // The only new visible words (DRAFT): the section title, the two labels and the expand/collapse control.
-const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", expandAll: "Expand all", collapseAll: "Collapse all" };
-const helpAsked = e => e.asked !== false;
+const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", notRecorded: "Not recorded", expandAll: "Expand all", collapseAll: "Collapse all" };
+// Whether the player asked for the suggestion on this screen: "asked", "notAsked" or "unknown" (a map_pick from a build
+// that did not count clicks: its "asked" only says the screen opened). Every count of asks goes through here.
+function helpState(e) {
+  if (e.kind === "map_pick") return !Number.isInteger(e.clicks) ? "unknown" : e.clicks > 0 ? "asked" : "notAsked";
+  return e.asked !== false ? "asked" : "notAsked";
+}
+const helpAsked = e => helpState(e) === "asked";
+
+// A run's help entries with each legacy "map" entry dropped when a map_pick with clicks logged the same floor: one ask.
+function helpDedupe(entries) {
+  const list = entries || [];
+  const picked = new Set(list.filter(e => e.kind === "map_pick" && helpState(e) === "asked").map(e => e.floor));
+  return list.filter(e => !(e.kind === "map" && picked.has(e.floor)));
+}
+
+// The ask counts of a list of entries (already deduped): asked, notAsked, unknown.
+function helpAskCounts(entries) {
+  const n = { asked: 0, notAsked: 0, unknown: 0 };
+  entries.forEach(e => { n[helpState(e)]++; });
+  return n;
+}
+// The Overview chart's tooltip text for a run's dot.
+const helpDotText = (no, n) => `Run ${no}: ${n.asked} asked` + (n.unknown ? ` · ${n.unknown} screen${n.unknown === 1 ? "" : "s"} not recorded` : "");
+
+// The panel's header count: "11 · followed 4 of 9 · not recorded 4 · Not asked 2 · followed 1 of 2".
+function helpHeaderText(entries) {
+  const n = helpAskCounts(entries);
+  const total = helpTally(entries, entries.map(e => e.kind));
+  const said = total.judged ? ` · followed ${total.followed} of ${total.judged}` : "";
+  const saidUnasked = total.unaskedJudged ? ` · followed ${total.unaskedFollowed} of ${total.unaskedJudged}` : "";
+  return `${n.asked}${said}${n.unknown ? ` · not recorded ${n.unknown}` : ""}${n.notAsked ? ` · ${HELP_WORDS.notAsked} ${n.notAsked}${saidUnasked}` : ""}`;
+}
 
 // The header is one total, no boxes: "Suggestions N · followed x of y · Not asked M · followed x of y".
 
@@ -117,9 +153,9 @@ function helpTally(entries, kinds) {
   const asked = rows.filter(helpAsked);
   const judged = asked.filter(e => helpFollowed(e) != null);
   // Not-asked screens with a shown call are judged the same way (old not-asked entries never were).
-  const unasked = rows.filter(e => !helpAsked(e));
+  const unasked = rows.filter(e => helpState(e) === "notAsked");
   const unaskedJudged = unasked.filter(e => helpJudged(e));
-  return { asked: asked.length, notAsked: rows.length - asked.length, judged: judged.length,
+  return { asked: asked.length, notAsked: unasked.length, judged: judged.length,
     followed: judged.filter(e => helpFollowed(e)).length, unaskedJudged: unaskedJudged.length,
     unaskedFollowed: unaskedJudged.filter(e => e.followedCall).length };
 }
@@ -210,6 +246,10 @@ function helpEntryParts(run, entry) {
     }
     // A shop with a shown call lists every purchase (relics, potions, the removal too), not only the cards.
     takenList = entry.kind === "shop" && src && Array.isArray(entry.modTaken) ? entry.modTaken : entry.taken;
+    // A taken Skip with no Skip among the options (the player passed on a screen whose call named a card) still draws its pill.
+    if (!options.some(o => o.key === "SKIP") && helpTakenKeys(takenList)?.includes("SKIP")) {
+      options.push({ key: "SKIP", mark: "none", label: entry.kind === "shop" && src ? "Proceed" : "Skip" });
+    }
   } else {
     name = mapName;
     options = entry.options.map(o => ({ key: o, label: mapName(helpCoord(o)),
@@ -247,10 +287,12 @@ function helpEntryParts(run, entry) {
       o ? o.card : (card && /^CARD\./.test(t) ? { id: t, upgrade: 0 } : undefined), barsFor(o || { key: t }), unknownIcon(o));
   }).join("");
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
-  const asked = helpAsked(entry);
+  const state = helpState(entry);
+  const asked = state === "asked";
   const advisedOpt = src && helpJudged(entry) && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
   const advised = advisedOpt ? (unknownIcon(advisedOpt) || escapeHtml(advisedOpt.label)) : "";
-  const followed = src ? helpVerdict(helpJudged(entry) ? entry.followedCall : null, advised)
+  const followed = state === "unknown" ? ""
+    : src ? helpVerdict(helpJudged(entry) ? entry.followedCall : null, advised)
     : !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`
     : entry.followed ? `<span class="run-help-yes">Followed</span>` : `<span class="run-help-no">Went another way</span>`;
@@ -258,7 +300,7 @@ function helpEntryParts(run, entry) {
   const nameOf = t => { const o = options.find(x => same(x.key, t)); return o ? o.label : name(t); };
   const suggested = src ? options.find(o => o.key === callKey)?.label || "" : "";
   const takenNames = (takenList || []).map(nameOf);
-  const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
+  const label = asked ? HELP_WORDS.asked : state === "unknown" ? HELP_WORDS.notRecorded : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
   const screenName = helpScreenLabel(entry);
@@ -266,7 +308,7 @@ function helpEntryParts(run, entry) {
   // A card_select's logged options are only the first cards of the deck grid, not a choice screen's options: draw the taken cards instead.
   const shown = entry.kind === "card_select" ? taken : offer;
   return {
-    asked, callKey, suggested, takenNames,
+    asked, state, callKey, suggested, takenNames,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${screen}${followed}</div>
       <div class="run-help-offer">${shown}</div></div>`,
@@ -300,7 +342,7 @@ const helpPickKey = e => e.call.pick < 0 ? "SKIP" : helpItemKey((e.options || []
 function helpNormalize(run) {
   // A map move is logged on the floor it was made from; its taken node is the room of the next floor, so it is listed there.
   const moved = e => HELP_MAP_KINDS.includes(e.kind) && Number.isInteger(e.floor) ? { ...e, floor: e.floor + 1 } : e;
-  const kept = (run.help || []).filter(e => HELP_DRAWN.includes(e.kind)).map(moved).filter(e => {
+  const kept = helpDedupe(run.help).filter(e => HELP_DRAWN.includes(e.kind)).map(moved).filter(e => {
     if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1)) return false;  // a src call with no choice
     if (!HELP_PLAIN_KINDS.includes(e.kind) && !e.call?.src && e.followed == null && e.followedCall == null) return false;
     if (e.kind === "reward" && !run.mp && e.call?.src && e.call.pick >= 0 && !/POTION/.test(helpPickKey(e))) return false;
@@ -342,12 +384,8 @@ function helpPanelHtml(run) {
     if (last && last.floor === e.floor) last.entries.push(e);
     else floors.push({ floor: e.floor, entries: [e] });
   }
-  const asked = entries.filter(helpAsked).length;
-  const total = helpTally(entries, entries.map(e => e.kind));
-  const said = total.judged ? ` · followed ${total.followed} of ${total.judged}` : "";
-  const saidUnasked = total.unaskedJudged ? ` · followed ${total.unaskedFollowed} of ${total.unaskedJudged}` : "";
   return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title}
-      <span class="deck-group-count">${asked}${said}${asked < entries.length ? ` · ${HELP_WORDS.notAsked} ${entries.length - asked}${saidUnasked}` : ""}</span></h2></summary>
+      <span class="deck-group-count">${helpHeaderText(entries)}</span></h2></summary>
     <div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }

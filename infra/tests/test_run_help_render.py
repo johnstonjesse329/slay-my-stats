@@ -96,7 +96,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertEqual(r.count("Went another way · suggested A"), 2)  # the open line and the closed summary
         skip = dict(self.CARD, skip=True, call={"src": "bot", "pick": -1}, followedCall=False)
         self.assertIn("Went another way · suggested Skip</span>", render({}, 2, [skip])["floor"])
-        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1", "clicks": 1,
                 "call": {"src": "bot", "pick": 1}, "followedCall": False}
         run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}]}
         self.assertIn("Went another way · suggested Fight</span>", render(run, 3, [node])["floor"])  # the room name the pills show
@@ -294,7 +294,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotRegex(html, r">(Card|Rest|Path|Shop|Neow|Event|Reward|Treasure|Other)<")
 
     def test_open_rows_name_their_screen_and_the_closed_line_does_not(self):
-        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1", "clicks": 1,
                 "call": {"src": "bot", "pick": 1}, "followedCall": False}
         rest = {"kind": "rest", "floor": 3, "options": ["HEAL", "SMITH"], "taken": "HEAL", "call": {"src": "bot", "pick": 0},
                 "followedCall": True}

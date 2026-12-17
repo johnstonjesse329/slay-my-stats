@@ -391,6 +391,7 @@ function updateAscWinChart(filteredRuns) {
 //  - the number of suggestions the player asked the mod for in each run (every screen kind the mod logs), a dot
 //    per run and a line of the average over the last HELP_ASKED_RUNS such runs (from the third run on). Only runs uploaded by a mod
 //    version that offers suggestions count (helpCounted), with 0 when they hold no ask; other runs are gaps.
+//    A run with a screen whose ask is not recorded (helpState: unknown) keeps its dot, counting confirmed asks only, and is left out of the average.
 // Only a character with a counted run is shown, over the range from its first to its last counted run; the
 // suggestions plot comes first, each character's own suggestions plot scales to its own most-asked run, and
 // every panel's label carries that panel's current value, right-aligned in the character's colour.
@@ -415,9 +416,9 @@ function helpCounted(run) {
   return !parts[4];
 }
 
-// Suggestions asked in a run: its help entries of any kind that are asks (asked true or absent; asked false was only
-// logged when the screen opened). A merged shop visit is one entry already.
-const helpAsks = run => (run.help || []).filter(e => e.asked !== false).length;
+// Suggestions in a run, by what is known of each screen (helpState in run-help.js decides asked / notAsked / unknown, and
+// helpDedupe drops a legacy map entry shadowed by a map_pick): {asked, notAsked, unknown}. A merged shop visit is one entry already.
+const helpAsks = run => helpAskCounts(helpDedupe(run.help));
 
 // A y axis from 0 to a round maximum with at most four steps.
 function helpNiceMax(top) {
@@ -589,7 +590,9 @@ function updateHelpWinCharts(filteredRuns) {
   const passing = new Set(filteredRuns), plans = [];
   DATA.characters.forEach(char => {
     const history = helpHistory[char], match = history.runs.filter(run => passing.has(run));
-    const counted = match.filter(helpCounted), asks = counted.map(helpAsks);
+    const counted = match.filter(helpCounted), counts = counted.map(helpAsks);
+    // A run with a screen whose ask is not recorded keeps its dot (confirmed asks only) but stays out of the average.
+    const sure = counted.filter((run, j) => !counts[j].unknown), sureAsks = sure.map(run => counts[counted.indexOf(run)].asked);
     if (!counted.length) { plans.push(null); return; }
     // The plotted range: the character's first to last counted run, with its real run numbers.
     const lo = history.no.get(counted[0]), hi = history.no.get(counted[counted.length - 1]);
@@ -601,14 +604,14 @@ function updateHelpWinCharts(filteredRuns) {
       const wins = group.filter(run => run.won).length;
       winPts.push({ x: to, y: winPctNum(wins, HELP_WINDOW), from, to, text: helpWinsText(wins, HELP_WINDOW) });
     }
-    // Suggestions asked: a dot per counted run, and from the third counted run on the average of the last
-    // HELP_ASKED_RUNS counted runs (fewer until that many exist; the filtered ones, whatever runs lie between),
+    // Suggestions asked: a dot per counted run, and from the third fully recorded run on the average of the last
+    // HELP_ASKED_RUNS fully recorded runs (fewer until that many exist; the filtered ones, whatever runs lie between),
     // placed at the last run of the group.
-    counted.forEach((run, j) => askedPts.push({ x: history.no.get(run), y: asks[j], text: `Run ${history.no.get(run)}: ${fmtInt(asks[j])} asked` }));
-    for (let j = 2; j < counted.length; j++) {
+    counted.forEach((run, j) => askedPts.push({ x: history.no.get(run), y: counts[j].asked, unknown: counts[j].unknown, text: helpDotText(history.no.get(run), counts[j]) }));
+    for (let j = 2; j < sure.length; j++) {
       const n = Math.min(j + 1, HELP_ASKED_RUNS);
-      const avg = asks.slice(j - n + 1, j + 1).reduce((t, v) => t + v, 0) / n;
-      const from = history.no.get(counted[j - n + 1]), to = history.no.get(counted[j]);
+      const avg = sureAsks.slice(j - n + 1, j + 1).reduce((t, v) => t + v, 0) / n;
+      const from = history.no.get(sure[j - n + 1]), to = history.no.get(sure[j]);
       askedAvg.push({ x: to, y: avg, text: `Runs ${from}–${to}: ${avg.toFixed(1)} asked per run (avg of ${n})` });
     }
     // Highest ascension won: the level reached before the range carries into its left edge, and the line holds
@@ -669,7 +672,7 @@ function helpHoverHtml(c, run) {
   const ask = plan.askedPts.find(p => p.x === run), avg = plan.askedAvg.find(p => p.x === run), win = plan.winPts.find(p => p.x === run);
   const rise = history.rises.filter(r => r.x <= run).pop();
   return `<div class="chart-tooltip-title">Run ${run}</div>` +
-    row("Suggestions asked", ask ? fmtInt(ask.y) : "no suggestions logged for this run",
+    row("Suggestions asked", ask ? fmtInt(ask.y) + (ask.unknown ? ` · ${ask.unknown} screen${ask.unknown === 1 ? "" : "s"} not recorded` : "") : "no suggestions logged for this run",
       avg ? `${avg.y.toFixed(1)} per run over the last ${avg.text.match(/avg of (\d+)/)[1]} runs` : "") +
     row("Win %", win ? `${win.y}%` : `not shown for this run`,
       win ? `${win.text}, runs ${win.from}–${win.to}` : `needs ${HELP_WINDOW} runs in the filters`) +
