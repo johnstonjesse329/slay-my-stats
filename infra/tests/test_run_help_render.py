@@ -250,6 +250,17 @@ class RunHelpRender(unittest.TestCase):
             self.assertEqual(len(re.findall(r'run-help-opt ', body)), 1, select)  # taken pill only
             self.assertRegex(body, r'run-help-opt[^>]*>B</span>')
 
+    def test_card_select_tile_and_tooltip_label_follows_the_select(self):
+        sel = {"kind": "card_select", "floor": 4, "select": "DeckUpgrade", "asked": False, "options": ["CARD.A", "CARD.B"],
+               "call": {"src": "bot", "pick": 1}, "taken": ["CARD.A"], "followedCall": False}
+        r = render({"help": [sel]}, 4, [], node={"floor": 3})
+        self.assertIn("Upgrade ✗</span>", r["tags"])
+        self.assertNotIn("Remove", r["tags"])
+        self.assertIn("Upgrade · B <span", r["plan"])
+        self.assertNotIn("Remove", r["plan"])
+        rem = render({"help": [dict(sel, select="DeckRemoval")]}, 4, [], node={"floor": 3})
+        self.assertIn("Remove ✗</span>", rem["tags"])
+
     def test_deck_picker_with_a_pick_past_the_logged_slice(self):
         opts = [f"CARD.C{i}" for i in range(12)]
         entry = {"kind": "card_select", "floor": 44, "select": "DeckUpgrade", "asked": False, "options": opts,
