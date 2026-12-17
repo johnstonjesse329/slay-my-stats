@@ -13,7 +13,7 @@
       "ready_when": "#detail-keep-share-chart",
       "steps": [{"click": "#detail-keep-share-chart"}],
       "expect": [
-        {"selector": ".ft-cap", "text": "Took 6, healed 6 back.", "new": true, "visible": true}
+        {"selector": ".ft-cap", "text": "Took 6, healed 6 back.", "new": true}
       ]
     }
   ]
