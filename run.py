@@ -2903,8 +2903,8 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
       <nav class="detail-section-nav" aria-label="Run sections">
         <span class="detail-section-nav-label">Jump to</span>
         <button type="button" class="toggle-btn" data-section="detail-run-header">Run summary</button>
-        <button type="button" class="toggle-btn" data-section="detail-deck-relics">Final deck</button>
         <button type="button" class="toggle-btn" data-section="detail-synergies">Synergies</button>
+        <button type="button" class="toggle-btn" data-section="detail-deck-relics">Final deck</button>
         <button type="button" class="toggle-btn" data-section="detail-whatif">What if</button>
         <button type="button" class="toggle-btn" data-section="detail-timeline">Timeline</button>
         <button type="button" class="toggle-btn" data-section="detail-maps">Act maps</button>
@@ -2913,6 +2913,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         <button type="button" class="toggle-btn" data-section="detail-floor-charts">Floor charts</button>
       </nav>
       <div id="detail-run-header" tabindex="-1"></div>
+      <div id="detail-synergies" tabindex="-1"></div>
       <div id="detail-deck-relics" tabindex="-1"></div>
       <div id="detail-whatif" tabindex="-1"></div>
       <div id="detail-timeline" tabindex="-1"></div>

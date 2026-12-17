@@ -11,10 +11,6 @@ REPO = Path(__file__).resolve().parents[2]
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 # Direct children of #detail-content that are not sections of the page.
 NOT_SECTIONS = set()
-# Sections nested inside another section (not direct children of #detail-content), with their own
-# button right after their parent's. They are rendered by js/card-face.js, so the id and
-# tabindex="-1" are checked in that source instead.
-NESTED_TARGETS = {"detail-synergies"}
 
 
 class _Content(HTMLParser):
@@ -77,11 +73,7 @@ def problems(html):
         elif attrs.get("tabindex") != "-1":
             found.append(f'#{ident} needs tabindex="-1" so its Jump to button can focus it')
     ids = [i for i, _ in sections if i]
-    all_listed = [s for s, _ in page.buttons]
-    for ident in NESTED_TARGETS:
-        if ident not in all_listed:
-            found.append(f"nested section #{ident} has no Jump to button")
-    listed = [s for s in all_listed if s not in NESTED_TARGETS]
+    listed = [s for s, _ in page.buttons]
     for ident in ids:
         if ident not in listed:
             found.append(f"#{ident} has no Jump to button (add one, or list it in NOT_SECTIONS)")
@@ -108,7 +100,7 @@ class T(unittest.TestCase):
 
     def test_catches_drift(self):
         nav = ('<nav class="detail-section-nav"><button data-section="a">A</button>'
-               '<button data-section="detail-synergies">S</button><button data-section="b">B</button></nav>')
+               '<button data-section="b">B</button></nav>')
         wrap = lambda body: f'<div id="detail-content">{nav}{body}</div><div id="after"></div>'
         ok = '<div id="a" tabindex="-1"><p><img src="x">text</p></div><section id="b" tabindex="-1"></section>'
         self.assertEqual(problems(wrap(ok)), [])
@@ -118,20 +110,11 @@ class T(unittest.TestCase):
         swapped = '<section id="b" tabindex="-1"></section><div id="a" tabindex="-1"></div>'
         self.assertTrue(any("differs from page order" in p for p in problems(wrap(swapped))))
 
-    def test_nested_targets(self):
-        nav = '<nav class="detail-section-nav"><button data-section="a">A</button></nav>'
-        html = f'<div id="detail-content">{nav}<div id="a" tabindex="-1"></div></div>'
-        self.assertTrue(any("nested section #detail-synergies has no Jump to button" in p for p in problems(html)))
-        # The explorer is rendered by js/card-face.js: its id and tabindex live there.
-        source = (REPO / "js" / "card-face.js").read_text(encoding="utf-8")
-        for ident in NESTED_TARGETS:
-            self.assertRegex(source, rf'id="{ident}"\s+tabindex="-1"')
-
     def test_every_target_has_a_heading_with_its_button_text(self):
         """Landing on a Jump to target must show a heading that says what the button said."""
         # Where each section's first heading is written (the JS that renders it, or run.py's markup).
         where = {
-            "detail-run-header": "js/run-detail.js", "detail-deck-relics": "js/card-face.js",
+            "detail-run-header": "js/run-detail.js", "detail-synergies": "js/card-face.js", "detail-deck-relics": "js/card-face.js",
             "detail-whatif": "js/whatif.js", "detail-timeline": "js/run-detail.js",
             "detail-maps": "js/run-detail.js", "detail-records": "js/run-records.js",
             "detail-help": "js/run-help.js", "detail-floor-charts": "run.py",
@@ -139,19 +122,22 @@ class T(unittest.TestCase):
         run_py = (REPO / "run.py").read_text(encoding="utf-8")
         page = parse(run_py[run_py.index('<div id="detail-content"'):run_py.index("<!-- end #page-detail -->")])
         for ident, label in page.buttons:
-            if ident in NESTED_TARGETS:   # Synergies is inside Final deck, under that section's heading
-                continue
             self.assertIn(ident, where, f"#{ident}: say which source file writes its heading")
             source = (REPO / where[ident]).read_text(encoding="utf-8")
             if ident == "detail-help":    # js/run-help.js takes its title from HELP_WORDS
                 self.assertIn(f'title: "{label.strip()}"', source)
                 self.assertIn("<h2>${HELP_WORDS.title}", source)
                 continue
-            self.assertRegex(source, rf"<h2[^>]*>{label.strip()}\s*(<|\n|$)",
-                             f'#{ident} has no <h2> reading "{label.strip()}" in {where[ident]}')
+            # A button may carry a count after " · " (Synergies · 3): the heading is the part before it.
+            text = label.strip().split(" · ")[0]
+            self.assertRegex(source, rf"<h2[^>]*>{text}\s*(<|\n|$)",
+                             f'#{ident} has no <h2> reading "{text}" in {where[ident]}')
         # The heading is the first thing in the section it names.
         card = (REPO / "js" / "card-face.js").read_text(encoding="utf-8")
         self.assertRegex(card, r'getElementById\("detail-deck-relics"\)\.innerHTML = `\s*<h2[^>]*>Final deck</h2>')
+        # The Synergies heading opens the explorer, which fills its own section before the deck's.
+        self.assertRegex(card, r'head = only \? [^\n]*\n\s*: `<h2 class="group-head">Synergies</h2>')
+        self.assertRegex(card, r'getElementById\("detail-synergies"\)\.innerHTML = renderDeckLinksHtml')
         detail = (REPO / "js" / "run-detail.js").read_text(encoding="utf-8")
         self.assertRegex(detail, r'getElementById\("detail-run-header"\)\.innerHTML = `\s*<h2[^>]*>Run summary</h2>')
         self.assertIn('const html = `<h2 class="group-head">Timeline</h2>`', detail)
