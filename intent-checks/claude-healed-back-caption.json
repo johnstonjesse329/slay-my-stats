@@ -15,6 +15,16 @@
       "expect": [
         {"selector": ".ft-cap", "text": "Took 18, healed 8 back.", "new": true}
       ]
+    },
+    {
+      "name": "No caption on a fight with nothing healed back",
+      "path": "/u/{player}#detail/1797227985",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"click": "#detail-keep-share-chart"}, {"wait_for": ".floor-tip td"}],
+      "expect": [
+        {"selector": ".floor-tip .ft-cap", "absent": true}
+      ]
     }
   ]
 }
