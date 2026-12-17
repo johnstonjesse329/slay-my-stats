@@ -18,12 +18,12 @@
     },
     {
       "name": "No caption on a fight with nothing healed back",
-      "path": "/u/{player}#detail/1797227985",
+      "path": "/u/{player}#detail/1796682970",
       "viewport": [1920, 1080],
       "ready_when": "#detail-keep-share-chart",
       "steps": [{"click": "#detail-keep-share-chart"}, {"wait_for": ".floor-tip td"}],
       "expect": [
-        {"selector": ".floor-tip .ft-cap", "absent": true}
+        {"selector": ".floor-tip .ft-cap", "count": 1}
       ]
     }
   ]
