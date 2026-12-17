@@ -2588,7 +2588,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <h2 class="group-head" id="overview-run-stats" tabindex="-1">Run statistics</h2>
 <div class="chart-box" id="personal-bests-cards"></div>
 
-<h2 class="group-head" id="overview-drafting-help" tabindex="-1">Drafting help</h2>
+<h2 class="group-head" id="overview-drafting-help" tabindex="-1" data-follows="helpWinBox">Drafting help</h2>
 <div class="chart-box" id="helpWinBox">
   <h3>Wins and drafting help</h3>
   <div class="multiples multiples-help" id="helpWinGrid"></div>

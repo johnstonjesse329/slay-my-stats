@@ -154,6 +154,10 @@ OWNED_BOXES = {"overview-ascensions": 1, "overview-run-stats": 1, "overview-draf
 # Boxes that carry their own title instead of a group heading.
 TITLED_BOXES = {"overview-time", "op-board"}
 # Hidden while empty: its button is hidden with it (js/jump-bar.js syncOverviewJump).
+# Group headings over boxes that every filter leaves shown (their code never hides them), checked
+# in the built page under all modes, Daily only and no modes.
+ALWAYS_SHOWN = {"overview-ascensions", "overview-run-stats", "overview-synergies-head", "overview-by-month",
+                "overview-by-ascension", "overview-choices", "overview-fights"}
 MAY_BE_HIDDEN = {"asc-readings-chart", "op-board"}
 
 
@@ -290,6 +294,28 @@ class OverviewT(unittest.TestCase):
     def test_hidden_heading_follows_its_section(self):
         source = (REPO / "run.py").read_text(encoding="utf-8")
         self.assertRegex(source, r'id="overview-run-readings"[^>]*data-follows="asc-readings-chart"[^>]*hidden>')
+
+    def test_every_group_heading_is_covered(self):
+        """A group heading hides with the box under it: it owns a box that is always shown, or
+        names (data-follows) the boxes that may hide, and hides when all of them are."""
+        import re
+        source = (REPO / "run.py").read_text(encoding="utf-8")
+        html = source[source.index('<div id="page-overview"'):source.index("<!-- end #page-overview -->")]
+        heads = re.findall(r'<h2 class="group-head" id="([^"]+)"([^>]*)>', html)
+        self.assertGreaterEqual(len(heads), 9)
+        for ident, rest in heads:
+            follows = re.search(r'data-follows="([^"]+)"', rest)
+            if follows:
+                for owner in follows.group(1).split():
+                    self.assertIn(f'id="{owner}"', html, f"#{ident} follows #{owner}, which does not exist")
+                self.assertIn("hidden", rest.replace(follows.group(0), ""), f"#{ident} follows a box that starts hidden: so must it")
+            else:
+                self.assertIn(ident, ALWAYS_SHOWN, f"#{ident} sits over boxes that may be hidden? add data-follows, or list it in ALWAYS_SHOWN once checked")
+        for ident in ALWAYS_SHOWN:
+            self.assertIn(f'id="{ident}"', html)
+        self.assertIn('data-follows="helpWinBox"', html)
+        jump = (REPO / "js" / "jump-bar.js").read_text(encoding="utf-8")
+        self.assertIn("dataset.follows.split", jump)
 
     def test_hideable_sections_exist(self):
         source = (REPO / "run.py").read_text(encoding="utf-8")

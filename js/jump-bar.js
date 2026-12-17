@@ -58,14 +58,18 @@ function setupJumpBar(nav) {
 }
 
 // The Overview's bar. A section that is hidden (no OP runs, Run readings outside the modes that
-// have them) loses its button, and a group heading over it (data-follows) goes with it.
+// have them, Drafting help with no run to plot) loses its button, and a group heading over boxes
+// that may be hidden (data-follows: their ids, space-separated) goes with them once all are hidden.
 const overviewJump = setupJumpBar(document.getElementById("overview-section-nav"));
 function syncOverviewJump() {
+  const gone = el => !el || el.hidden || el.style.display === "none";
   for (const button of document.querySelectorAll("#overview-section-nav [data-section]")) {
     const target = document.getElementById(button.dataset.section);
-    // A group heading over a section that may be empty (data-follows) hides with that section.
-    const owner = target.dataset.follows ? document.getElementById(target.dataset.follows) : target;
-    target.hidden = button.hidden = owner.hidden;
+    if (target.dataset.follows) {
+      target.hidden = button.hidden = target.dataset.follows.split(/\s+/).every(id => gone(document.getElementById(id)));
+    } else {
+      button.hidden = target.hidden;
+    }
   }
   overviewJump.markSection();
   overviewJump.markEdges();
