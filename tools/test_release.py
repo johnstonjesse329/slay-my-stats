@@ -7,6 +7,7 @@ No network, no AWS. The throwaway repo has tools/ship.py, so release.py treats i
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,10 @@ class Env(unittest.TestCase):
         p = mock.patch.dict(os.environ, GIT_ENV)
         p.start()
         self.addCleanup(p.stop)
+        # the entry check's cdk synth is covered by CycleCheck with a mock; never run the real one here
+        q = mock.patch.dict(os.environ, {"RELEASE_SKIP_SYNTH": "1"})
+        q.start()
+        self.addCleanup(q.stop)
         self.origin, self.work = t / "origin.git", t / "work"
         sh(t, "git", "init", "-q", "--bare", "-b", "main", str(self.origin))
         sh(t, "git", "clone", "-q", str(self.origin), str(self.work))
@@ -128,6 +133,60 @@ class Ready(Env):
         self.branch("fromgamma", {"new.txt": "n"}, frm="origin/gamma")
         with self.assertRaisesRegex(release.Refused, "gamma|merge"):
             self.ready("fromgamma")
+
+    def fix_command(self):
+        """The `git rebase --onto ...` command the refusal prints."""
+        with self.assertRaises(release.Refused) as cm:
+            self.ready(self._fix_branch)
+        m = re.search(r"`(git rebase --onto [^`]+)`", str(cm.exception))
+        self.assertIsNotNone(m, str(cm.exception))
+        self.assertIn("git push --force-with-lease", str(cm.exception))
+        return m[1].split()
+
+    def run_fix_and_ready(self, cmd):
+        sh(self.work, "git", "checkout", "-q", self._fix_branch)
+        sh(self.work, *cmd)
+        sh(self.work, "git", "push", "-q", "-f", "origin", self._fix_branch)
+        own = sh(self.work, "git", "log", "--format=%s", "origin/main.." + self._fix_branch).splitlines()
+        self.ready(self._fix_branch)   # no longer refused
+        return own
+
+    def test_refusal_prints_a_rebase_that_drops_a_gamma_cut(self):
+        self.branch("old", {"old.txt": "o"})
+        sh(self.work, "git", "checkout", "-q", "-B", "gamma", "origin/gamma")
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge old into gamma", "origin/old")
+        sh(self.work, "git", "push", "-q", "origin", "gamma")
+        self._fix_branch = "fromgamma"
+        self.branch("fromgamma", {"new.txt": "n", "new2.txt": "n2"}, frm="origin/gamma")
+        cmd = self.fix_command()
+        self.assertEqual(cmd[:4], ["git", "rebase", "--onto", "origin/main"])
+        self.assertEqual(self.run_fix_and_ready(cmd), ["fromgamma: new2.txt", "fromgamma: new.txt"])
+
+    def test_refusal_prints_a_rebase_that_drops_a_merge_of_gamma(self):
+        self.branch("old", {"old.txt": "o"})
+        sh(self.work, "git", "checkout", "-q", "-B", "gamma", "origin/gamma")
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge old into gamma", "origin/old")
+        sh(self.work, "git", "push", "-q", "origin", "gamma")
+        self._fix_branch = "feat"
+        self.branch("feat", {"f1.txt": "1"})
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge gamma", "origin/gamma")
+        self.write("f2.txt", "2")
+        self.commit("feat: f2.txt")
+        sh(self.work, "git", "push", "-q", "-f", "origin", "feat")
+        cmd = self.fix_command()
+        self.assertEqual(self.run_fix_and_ready(cmd), ["feat: f2.txt", "feat: f1.txt"])
+
+    def test_refusal_prints_a_rebase_that_drops_a_merged_branch(self):
+        self.branch("a", {"a.txt": "a"})
+        self._fix_branch = "c"
+        self.branch("c", {"c.txt": "c"})
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge a", "origin/a")
+        self.write("c2.txt", "c2")
+        self.commit("c: c2.txt")
+        sh(self.work, "git", "push", "-q", "-f", "origin", "c")
+        cmd = self.fix_command()
+        self.assertIn(sh(self.work, "git", "rev-parse", "origin/a"), cmd)
+        self.assertEqual(self.run_fix_and_ready(cmd), ["c: c2.txt", "c: c.txt"])
 
     def test_refuses_a_branch_that_merged_another_branch(self):
         self.branch("a", {"a.txt": "a"})
@@ -718,6 +777,92 @@ class LockRace(unittest.TestCase):
             self.assertEqual(counter.read_text(), "15")
             self.assertEqual((Path(t) / "fresh" / "q.lock").stat().st_size, 0)   # nothing written into the lock file
 
+
+
+class CycleCheck(unittest.TestCase):
+    WARNING = ("WARNING Resources/DataBucketE3889A50: Circular Dependencies for resource DataBucketE3889A50. "
+               "Circular dependency with [DataBucketE3889A50 -> AccessLogBucketPolicyF52D2D01 -> DataBucketE3889A50] "
+               "(CloudFormation Validate)")
+
+    def test_verdict(self):
+        ok, msg = release.cycle_verdict(0, "fine\n")
+        self.assertTrue(ok)
+        ok, msg = release.cycle_verdict(0, "x\n" + self.WARNING + "\ny")   # cdk exits 0 on the warning
+        self.assertFalse(ok)
+        self.assertIn("Circular Dependencies for resource DataBucketE3889A50", msg)
+        ok, msg = release.cycle_verdict(1, "ValidationError: Circular dependency between resources: [A, B]")
+        self.assertFalse(ok)
+        ok, msg = release.cycle_verdict(1, "synth blew up")
+        self.assertFalse(ok)
+        self.assertIn("synth blew up", msg)
+
+    def repo_with_infra_change(self, name="infra/slay_my_stats/stack.py"):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        r = Path(tmp.name)
+        with mock.patch.dict(os.environ, GIT_ENV):
+            sh(r, "git", "init", "-q", "-b", "main")
+            (r / "a.py").write_text("x = 1\n")
+            sh(r, "git", "add", "-A")
+            sh(r, "git", "commit", "-qm", "base")
+            first = sh(r, "git", "rev-parse", "HEAD")
+            (r / name).parent.mkdir(parents=True, exist_ok=True)
+            (r / name).write_text("y = 2\n")
+            sh(r, "git", "add", "-A")
+            sh(r, "git", "commit", "-qm", "change")
+        return r, first
+
+    def test_only_infra_python_and_json_trigger_it(self):
+        for name, expect in (("infra/slay_my_stats/stack.py", True), ("infra/cdk.json", True),
+                             ("infra/tests/test_x.py", False), ("infra/notes.md", False), ("site/x.json", False)):
+            r, first = self.repo_with_infra_change(name)
+            with mock.patch.dict(os.environ, GIT_ENV):
+                self.assertEqual(bool(release.infra_files_changed(r, first, "HEAD")), expect, name)
+
+    def run_entry(self, name, proc=None, env=None):
+        r, first = self.repo_with_infra_change(name)
+        cfg = {"ENTRY_CHECK": "compile-changed-py"}
+        calls = []
+        real = subprocess.run
+
+        def fake(cmd, **kw):
+            if cmd[0] == "cdk":
+                calls.append(cmd)
+                return proc
+            return real(cmd, **kw)
+        with mock.patch.dict(os.environ, {**GIT_ENV, **(env or {})}), \
+                mock.patch.object(release.subprocess, "run", fake), \
+                mock.patch.object(release, "common_dir", return_value=r / ".git"):
+            return release.entry_check(cfg, r, first), calls
+
+    def test_entry_bounces_on_a_cycle_warning_even_with_exit_zero(self):
+        proc = mock.Mock(returncode=0, stdout=self.WARNING, stderr="")
+        (ok, tail), calls = self.run_entry("infra/slay_my_stats/stack.py", proc)
+        self.assertFalse(ok)
+        self.assertIn("DataBucketE3889A50", tail)
+        self.assertTrue(any(c[:3] == ["cdk", "synth", "SlayMyStatsGammaStack"] for c in calls))
+
+    def test_entry_passes_on_clean_synth(self):
+        proc = mock.Mock(returncode=0, stdout="", stderr="")
+        (ok, tail), calls = self.run_entry("infra/slay_my_stats/stack.py", proc)
+        self.assertTrue(ok)
+
+    def test_no_synth_without_infra_changes_or_when_skipped(self):
+        (ok, _), calls = self.run_entry("docs/x.py", mock.Mock(returncode=1, stdout="boom", stderr=""))
+        self.assertTrue(ok)
+        self.assertFalse(any(c[0] == "cdk" for c in calls))
+        (ok, _), calls = self.run_entry("infra/slay_my_stats/stack.py", mock.Mock(returncode=1, stdout="boom", stderr=""),
+                                        env={"RELEASE_SKIP_SYNTH": "1"})
+        self.assertTrue(ok)
+        self.assertFalse(any(c[0] == "cdk" for c in calls))
+
+    def test_a_synth_that_cannot_run_bounces_the_entry(self):
+        r, first = self.repo_with_infra_change()
+        with mock.patch.dict(os.environ, GIT_ENV), mock.patch.object(release, "common_dir", return_value=r / ".git"), \
+                mock.patch.object(release.subprocess, "run", side_effect=release.subprocess.TimeoutExpired("cdk", 1)):
+            ok, tail = release.cycle_check(r, ["infra/slay_my_stats/stack.py"])
+        self.assertFalse(ok)
+        self.assertIn("did not run", tail)
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,8 @@ Workflow
    `ready` pins the pushed sha (git ls-remote). It refuses a branch that is not pushed, that merged gamma or another
    branch in, that holds commits another pushed branch also holds (a branch cut from someone else's unqueued work;
    a descendant of this branch and gamma don't count), or that shares commits with another queued branch.
-   A clean branch already merged into gamma is fine. The fix is printed: rebase onto origin/<BASE>, or list the
+   A clean branch already merged into gamma is fine. The fix is printed (for a foreign merge, the exact
+   `git rebase --onto origin/<BASE> <upstream> <branch>`): rebase onto origin/<BASE>, or list the
    other branch with --with (the two then go in and out together). Pushing more to the branch, or running `ready`
    again with a different --with set, invalidates a release it is in; a branch deleted on origin is skipped by
    `merge` ("deleted on origin"). Pushing more also makes its entry "stale": run `ready` again.
@@ -42,7 +43,10 @@ lock and written through a temp file. Entry states: ready, held (maintainer said
 bounced (a merge rejected it), dropped.
 
 ENTRY_CHECK (run after each tentative merge), per repo below. Site: byte-compile every .py file
-the merge changed (about a second; deploy.py's real lanes take minutes: the ingest suite, cdk diff and
+the merge changed (about a second; when infra/ python or json changed it also runs `cdk synth` for the gamma
+stack and bounces the entry if the output has CloudFormation's circular-dependency warning, which cdk prints
+but exits 0 on; about 15 s, needs the main checkout's infra venv and cdk.context.json, RELEASE_SKIP_SYNTH=1
+skips it; deploy.py's real lanes take minutes: the ingest suite, cdk diff and
 the browser checks run once on the final release, at ship.py gamma). Compiled in memory, nothing written.
 Mod: `dotnet build -c Release` on the merged tree (a few seconds; a compile error bounces the entry).
 Mod "gamma" is the test build: `tools/install_local.py`, run from the release's worktree, tags vX-test.N, pushes
@@ -57,6 +61,7 @@ import copy
 import datetime
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -270,6 +275,27 @@ def foreign_commits(repo, cfg, data, branch, sha, base, mine, with_) -> None:
                           f"or ready {other} too and run ready {branch} --with {other}.")
 
 
+def rebase_fix(repo, cfg, branch, sha, base) -> str:
+    """The commands that drop foreign merges from `branch`: `git rebase --onto origin/<BASE> <upstream> <branch>`
+    replays only the commits not reachable from <upstream>, and a rebase without --rebase-merges drops merge
+    commits. <upstream> is origin/<GAMMA> when every foreign merge parent is on gamma (the branch was cut from
+    or merged gamma), else the one foreign parent. With several unrelated foreign parents no single command is
+    safe, so only the check afterwards is given."""
+    gamma = f"origin/{cfg['GAMMA']}"
+    foreign = []
+    for line in glines(repo, "rev-list", "--merges", "--parents", f"{base}..{sha}"):
+        foreign += [p for p in line.split()[2:] if not is_ancestor(repo, p, base) and p not in foreign]
+    check = (f"Then check `git log --oneline origin/{cfg['BASE']}..{branch}` lists only your commits, "
+             f"and push with `git push --force-with-lease origin {branch}`.")
+    if foreign and all(is_ancestor(repo, p, rev(repo, gamma)) for p in foreign):
+        upstream = gamma
+    elif len(foreign) == 1:
+        upstream = foreign[0]
+    else:
+        return check
+    return f"Fix: `git rebase --onto origin/{cfg['BASE']} {upstream} {branch}`. " + check
+
+
 def check_clean(repo, cfg, data, branch, sha, with_) -> None:
     """Refuse a branch that is not a clean line of commits on origin/<BASE>, or that shares commits with
     another queued branch not named in `with_`. Every refusal names the fix."""
@@ -294,7 +320,8 @@ def check_clean(repo, cfg, data, branch, sha, with_) -> None:
         if bad:
             raise Refused(f"{branch} contains merge {c[:7]} of {bad[0][:7]}, which is not on origin/{cfg['BASE']} "
                           f"(a merge of gamma or a branch not named in --with). Rebase onto origin/{cfg['BASE']} "
-                          "without merge commits of other branches, then push and run ready again.")
+                          "without merge commits of other branches, then push and run ready again. "
+                          + rebase_fix(repo, cfg, branch, sha, base))
     foreign_commits(repo, cfg, data, branch, sha, base, mine, with_)
     for other, e in data["entries"].items():
         if other == branch or e["state"] == "dropped":
@@ -462,13 +489,63 @@ COMPILE = ("import sys\n"
            "sys.exit(bad)\n")
 
 
+CYCLE_TEXT = ("Circular Dependencies for resource", "Circular dependency between resources")
+SYNTH_STACK = "SlayMyStatsGammaStack"   # what a release deploys to gamma
+SYNTH_TIMEOUT_S = 600
+
+
+def infra_files_changed(wt: Path, a: str, b: str) -> list[str]:
+    """Python and JSON files under infra/ that changed between a and b (its tests excluded: they cannot move
+    a resource), including deletions: a removed file can change what the stack builds."""
+    names = glines(wt, "diff", "--name-only", a, b)
+    return [n for n in names if n.startswith("infra/") and not n.startswith("infra/tests/")
+            and n.endswith((".py", ".json"))]
+
+
+def cycle_verdict(returncode: int, output: str) -> tuple[bool, str]:
+    """The decision for `cdk synth`: the entry is bounced when the output holds CloudFormation's
+    circular-dependency text (cdk only warns and exits 0, then `cdk deploy` fails on it) or synth itself failed.
+    Returns (ok, output tail, or the matching lines first when it is a cycle)."""
+    lines = (output or "").strip().splitlines()
+    hits = [ln.strip()[:300] for ln in lines if any(t in ln for t in CYCLE_TEXT)]
+    if hits:
+        return False, "circular dependency in the stack (cdk synth):\n" + "\n".join(hits[:4])
+    return returncode == 0, "\n".join(lines[-6:])
+
+
+def cycle_check(wt: Path, files: list[str]) -> tuple[bool, str]:
+    """Run `cdk synth` for the gamma stack in the merge worktree's infra/ when `files` (infra changes) is
+    non-empty; see cycle_verdict. RELEASE_SKIP_SYNTH=1 skips it. The infra venv, the borrowed
+    (gitignored, never printed) cdk.context.json and the pick-layer cache come from the main checkout."""
+    if not files or os.environ.get("RELEASE_SKIP_SYNTH") == "1":
+        return True, ""
+    main = common_dir(wt).parent
+    ctx_src, ctx = main / "infra" / "cdk.context.json", Path(wt) / "infra" / "cdk.context.json"
+    if not ctx.exists() and ctx_src.is_file():
+        shutil.copyfile(ctx_src, ctx)
+    venv_bin = main / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+    env = {**os.environ, "PATH": f"{venv_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+           "SMS_PICK_LAYER_CACHE": str(main / "local_data" / "layer-cache")}
+    env.setdefault("AWS_PROFILE", "sms-claude")
+    try:
+        p = subprocess.run(["cdk", "synth", SYNTH_STACK, "--quiet"], cwd=Path(wt) / "infra", env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=SYNTH_TIMEOUT_S, shell=(os.name == "nt"))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"the cdk synth cycle check did not run (RELEASE_SKIP_SYNTH=1 skips it): {e}"
+    return cycle_verdict(p.returncode, (p.stdout or "") + (p.stderr or ""))
+
+
 def entry_check(cfg, wt: Path, prev_tip: str) -> tuple[bool, str]:
-    """Run ENTRY_CHECK on the tentative merge at HEAD (changes since `prev_tip`). Returns (ok, output tail)."""
+    """Run ENTRY_CHECK on the tentative merge at HEAD (changes since `prev_tip`). Returns (ok, output tail).
+    The default check also runs the cdk synth cycle check when infra/ python or json changed."""
     chk = cfg["ENTRY_CHECK"]
+    infra = []
     if chk == "compile-changed-py":
         files = py_files_changed(wt, prev_tip, "HEAD")
+        infra = infra_files_changed(wt, prev_tip, "HEAD")
         if not files:
-            return True, ""
+            return cycle_check(wt, infra)
         cmd = [sys.executable, "-c", COMPILE, *files]
     else:
         cmd = list(chk)
@@ -478,7 +555,9 @@ def entry_check(cfg, wt: Path, prev_tip: str) -> tuple[bool, str]:
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, f"the check did not run: {e}"
     tail = "\n".join(((p.stdout or "") + (p.stderr or "")).strip().splitlines()[-6:])
-    return p.returncode == 0, tail
+    if p.returncode != 0:
+        return False, tail
+    return cycle_check(wt, infra)
 
 
 def next_release_id(data: dict) -> str:
