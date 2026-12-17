@@ -4,7 +4,8 @@ deploy.py — Push the committed site + infra to AWS.
 The push only VALIDATES; tools/ship.py deploys what git accepted. githooks/pre-push runs
 `deploy.py --pre-push` whenever main or gamma is pushed (set up once per clone, and again after main
 changes, with `python tools/install_shared_hooks.py`). It does everything that writes nothing live (export, page check,
-ingest tests, feedback-table and gamma gates, `cdk diff`, art check, site build, browser checks), records
+ingest tests, feedback-table and gamma gates, `cdk diff`, art check, site build, browser checks; prod skips the
+site lane, since gamma passed the same commit and the live phase rebuilds the site), records
 `<stage> <sha>` in `slay-my-stats-validated` in the git directory, and exits 0 so git updates the ref. A
 plain `git push` to main or gamma, not started by ship.py (which sets SHIP_ORCHESTRATED=1), is refused
 with `use: python tools/ship.py gamma|prod`. Nothing live is written before git has taken the ref, so a
@@ -19,7 +20,8 @@ and ends with `Deployed <sha7>.`. By hand, with no hook involved:
 
 Steps:
   0. Check site/pages/ file names, since the stack routes a URL per page.
-  1. `cdk diff`. If the stack changed, print the diff and ask y/N before
+  1. `cdk diff`. Output naming a circular dependency between resources fails the validation (the diff
+     only warns, and `cdk deploy` then fails). If the stack changed, print the diff and ask y/N before
      `cdk deploy`. No changes -> skip straight to the site. The validation's diff is kept (outcome, text,
      account/region/stack, and a copy of the synthesized cloud assembly in the main checkout's
      `local_data/diff-assembly/<stage>/`, one per stage) in `slay-my-stats-diff-record` in the git directory.
@@ -1012,6 +1014,28 @@ def parse_diff_outcome(output: str) -> dict | None:
     return {"changed": changed, "account": head[2], "region": head[3]}
 
 
+_CYCLE_WARNING = re.compile(r"Circular Dependencies for resource\s+(\w+)")
+_CYCLE_ERROR = re.compile(r"Circular dependency between resources:\s*\[([^\]]*)\]")
+
+
+def find_circular_dependencies(output: str) -> list[str]:
+    """Resources named by CloudFormation's circular-dependency text in cdk output (the diff's
+    "Circular Dependencies for resource X" warning, or deploy's "Circular dependency between resources:
+    [A, B]" error), in first-seen order; empty when the output has neither. cdk prints the warning but still
+    exits 0, so validation looks at the text."""
+    found: list[str] = []
+    text = output or ""
+    names = [m[1] for m in _CYCLE_WARNING.finditer(text)]
+    for m in _CYCLE_ERROR.finditer(text):
+        names += [n.strip() for n in m[1].split(",") if n.strip()]
+    if not names and ("Circular Dependencies for resource" in text or "Circular dependency between resources" in text):
+        names = ["(unparsed)"]
+    for n in names:
+        if n not in found:
+            found.append(n)
+    return found
+
+
 def _assembly_problem(folder: Path, stack: str, template_sha: str | None) -> str | None:
     """Why a saved cloud assembly cannot be trusted, or None: manifest, the stack's template (unchanged since
     saved) and every asset its asset manifest names must exist inside the folder."""
@@ -1157,6 +1181,10 @@ def deploy_infra(apply: bool = True) -> None:
             note_synth_time(output, "cdk diff")
             if "There were no differences" in output:
                 st.note("no changes")
+        cycle = find_circular_dependencies(output)
+        if cycle:
+            raise DeployError("CloudFormation reports a circular dependency between resources (cdk deploy would "
+                              "fail on it): " + ", ".join(cycle))
         no_changes = "There were no differences" in output
         if not apply:
             save_diff_record(output, CURRENT_COMMIT)
@@ -2085,6 +2113,13 @@ def preflight(commit: str | None = None) -> None:
     print(f"Preflight: {commit[:7]} passes the export, page, top-level, art, game-data and ingest-bundle checks.")
 
 
+def validation_runs_site_lane(stage: str) -> bool:
+    """Whether the pre-push validation runs the site lane (art check, site build). Prod skips it: gamma already
+    validated the identical commit (require_gamma_ok enforces that) and the live phase rebuilds the site
+    before uploading. The infra lane (`cdk diff`, which shows destroys against the prod stack) always runs."""
+    return stage != "prod"
+
+
 def validate_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
     """The site steps that write nothing live: the art check, the build into dist/ and the browser checks.
     `validated` (the push already passed them for this commit and stage) skips the browser checks."""
@@ -2294,7 +2329,14 @@ def main() -> int:
                         with TIMINGS.step("ingest tests") as st:
                             check_tests(commit, st)
                         deploy_infra(apply=False)
-                    run_lanes({"infra": infra_lane, "site": lambda: validate_site(stage, commit)})
+                    lanes = {"infra": infra_lane}
+                    if validation_runs_site_lane(stage):
+                        lanes["site"] = lambda: validate_site(stage, commit)
+                    else:
+                        # Prod: gamma passed exactly this commit (require_gamma_ok above), and the live phase
+                        # runs the art check and the build again before it uploads. The cdk diff stays.
+                        TIMINGS.skipped("site lane", "gamma passed this commit")
+                    run_lanes(lanes)
                     record_validated(stage, commit)
                 else:
                     with TIMINGS.step("ingest tests") as st:

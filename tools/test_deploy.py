@@ -178,5 +178,39 @@ class RebuildInputsTest(unittest.TestCase):
         self.assertTrue(inputs["stats_layout"].startswith("1.2.3.4.5.6."))
 
 
+class CircularDependencyTest(unittest.TestCase):
+    WARNING = ("WARNING Resources/DataBucketE3889A50: Circular Dependencies for resource DataBucketE3889A50. "
+               "Circular dependency with [DataBucketE3889A50 -> AccessLogBucketPolicyF52D2D01 -> DataBucketE3889A50] "
+               "(CloudFormation Validate)\n")
+    ERROR = ("ValidationError: Circular dependency between resources: "
+             "[DataBucketE3889A50, AccessLogBucketPolicyF52D2D01]")
+
+    def test_diff_warning_names_the_resource(self):
+        self.assertEqual(deploy.find_circular_dependencies("Stack X\n" + self.WARNING), ["DataBucketE3889A50"])
+
+    def test_two_warnings_name_both_once(self):
+        two = self.WARNING + self.WARNING.replace("DataBucketE3889A50.", "AccessLogBucketPolicyF52D2D01.", 1)
+        self.assertEqual(deploy.find_circular_dependencies(two),
+                         ["DataBucketE3889A50", "AccessLogBucketPolicyF52D2D01"])
+
+    def test_deploy_error_lists_the_resources(self):
+        self.assertEqual(deploy.find_circular_dependencies(self.ERROR),
+                         ["DataBucketE3889A50", "AccessLogBucketPolicyF52D2D01"])
+
+    def test_clean_output_has_none(self):
+        self.assertEqual(deploy.find_circular_dependencies("There were no differences\n"), [])
+        self.assertEqual(deploy.find_circular_dependencies(""), [])
+        self.assertEqual(deploy.find_circular_dependencies(None), [])
+
+    def test_unparseable_mention_still_counts(self):
+        self.assertEqual(deploy.find_circular_dependencies("Circular dependency between resources"), ["(unparsed)"])
+
+
+class ValidationLanesTest(unittest.TestCase):
+    def test_prod_skips_the_site_lane_gamma_runs_it(self):
+        self.assertFalse(deploy.validation_runs_site_lane("prod"))
+        self.assertTrue(deploy.validation_runs_site_lane("gamma"))
+
+
 if __name__ == "__main__":
     unittest.main()
