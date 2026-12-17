@@ -38,7 +38,7 @@ players you pick (see [Co-op links](architecture.md#co-op-links)). A seed you pl
 the character in the list, the start time in place of the date for attempts on the same day, and "Attempt 2 of 3" in
 the run's header with links to the others.
 
-![Runs tab showing a run's rating and Keeping Up by Floor](../images/site-run-detail.png)
+![Runs tab showing a run's rating and Floor charts](../images/site-run-detail.png)
 
 **Cards:** each character's most-picked, best win rate and most-bought card of each rarity, yours beside every player's, then pick and win rates for every card.
 

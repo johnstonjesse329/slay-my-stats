@@ -37,9 +37,9 @@ The ascension tracker shows each character's highest win and the climb to A10 an
 
 ### See why a run went the way it did
 
-Every run floor by floor: path, fights, deck and relics. Drag across the floor charts to see what changed in a stretch, and open **Explore synergies** to see what feeds what. Each run gets a rating (OP, Hype, Mid or Rough) and a Keeping Up by Floor view. **What if** explores other builds that fit a synergy in the same run, win or lose.
+Every run floor by floor: path, fights, deck and relics. Drag across the floor charts to see what changed in a stretch, and open **Explore synergies** to see what feeds what. Each run gets a rating (OP, Hype, Mid or Rough) and a Floor charts view. **What if** explores other builds that fit a synergy in the same run, win or lose.
 
-![Runs tab showing a run's rating and Keeping Up by Floor](images/site-run-detail.png)
+![Runs tab showing a run's rating and Floor charts](images/site-run-detail.png)
 
 ![The What if tab with the Exhaust path open](site/whats-new/screenshots/what-if-path.webp)
 

@@ -47,7 +47,7 @@ flowchart TB
 It recovers the game's `.pck` with [GDRE Tools](https://github.com/GDRETools/gdsdecomp/releases), then
 re-extracts card, relic and potion data from the game DLL. Next it re-bakes card art and chrome, and checks
 that everything came from the same build. The map art of the header band (`ui_icons/map_scroll.webp`) is baked
-separately by `tools/bake_map_background.py`. The run page's Map by Act art (each act's scroll, path dots,
+separately by `tools/bake_map_background.py`. The run page's Act maps art (each act's scroll, path dots,
 node icons, visited circle, Ancients and bosses, in `ui_icons/map/`) is baked by `tools/bake_act_map_art.py`.
 The OP board's record icons (attack intents and the Block shield, `ui_icons/stat_*.png`) are baked by `tools/bake_stat_icons.py`.
 Three bosses are animated skeletons on the map; `tools/render_spine_bosses.html` renders them to still frames first

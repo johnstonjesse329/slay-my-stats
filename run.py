@@ -2241,7 +2241,7 @@ def build_map_art(url_for=Path.as_uri) -> dict[str, str]:
     """
     stem -> URL for each file of ui_icons/map/ (tools/bake_act_map_art.py): the
     per-act scroll, path dots and node icons, and the visited-node circle that
-    js/run-detail.js's actMapSvg draws the Map by Act with.
+    js/run-detail.js's actMapSvg draws the Act maps with.
     """
     d = _UI_ICONS_DIR / "map"
     if not d.exists():
@@ -2557,21 +2557,21 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <!-- One button per section below, in page order: infra/tests/test_jump_bar.py fails when they drift. -->
 <nav class="detail-section-nav" id="overview-section-nav" aria-label="Overview sections">
   <span class="detail-section-nav-label">Jump to</span>
-  <button type="button" class="toggle-btn" data-section="asc-tracker-box">Ascensions</button>
+  <button type="button" class="toggle-btn" data-section="overview-ascensions">Ascensions</button>
   <button type="button" class="toggle-btn" data-section="overview-run-stats">Run statistics</button>
-  <button type="button" class="toggle-btn" data-section="helpWinBox">Drafting help</button>
-  <button type="button" class="toggle-btn" data-section="asc-readings-chart">Run readings</button>
-  <button type="button" class="toggle-btn" data-section="overview-synergies">Synergies</button>
+  <button type="button" class="toggle-btn" data-section="overview-drafting-help">Drafting help</button>
+  <button type="button" class="toggle-btn" data-section="overview-run-readings">Run readings</button>
+  <button type="button" class="toggle-btn" data-section="overview-synergies-head">Synergies</button>
   <button type="button" class="toggle-btn" data-section="overview-time">Time played</button>
-  <button type="button" class="toggle-btn" data-section="overview-month">By month</button>
-  <button type="button" class="toggle-btn" data-section="overview-asc-win">By ascension</button>
-  <button type="button" class="toggle-btn" data-section="overview-final-boss">Final boss</button>
+  <button type="button" class="toggle-btn" data-section="overview-by-month">By month</button>
+  <button type="button" class="toggle-btn" data-section="overview-by-ascension">By ascension</button>
   <button type="button" class="toggle-btn" data-section="op-board">OP runs</button>
   <button type="button" class="toggle-btn" data-section="overview-choices">Choices</button>
   <button type="button" class="toggle-btn" data-section="overview-fights">Fights</button>
 </nav>
 <p id="overview-history-summary"></p>
 <div class="cards" id="summary-cards"></div>
+<h2 class="group-head" id="overview-ascensions" tabindex="-1">Ascensions</h2>
 <div class="grid-1">
   <div class="chart-box" id="asc-tracker-box" tabindex="-1">
     <div class="asc-head">
@@ -2588,15 +2588,18 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <h2 class="group-head" id="overview-run-stats" tabindex="-1">Run statistics</h2>
 <div class="chart-box" id="personal-bests-cards"></div>
 
-<div class="chart-box" id="helpWinBox" tabindex="-1">
+<h2 class="group-head" id="overview-drafting-help" tabindex="-1" data-follows="helpWinBox">Drafting help</h2>
+<div class="chart-box" id="helpWinBox">
   <h3>Wins and drafting help</h3>
   <div class="multiples multiples-help" id="helpWinGrid"></div>
 </div>
 
 <!-- Filled in by js/render-helpers.js. -->
-<section class="chart-box" id="asc-readings-chart" tabindex="-1" hidden></section>
+<h2 class="group-head" id="overview-run-readings" tabindex="-1" data-follows="asc-readings-chart" hidden>Run readings</h2>
+<section class="chart-box" id="asc-readings-chart" hidden></section>
 
-<div class="chart-box" id="overview-synergies" tabindex="-1">
+<h2 class="group-head" id="overview-synergies-head" tabindex="-1">Synergies</h2>
+<div class="chart-box" id="overview-synergies">
   <h3>Win % by synergy</h3>
   <p class="chart-caption">Wins and losses when the final deck had these connections. A run can count toward several synergies.</p>
   <div class="overview-synergy-grid"></div>
@@ -2611,21 +2614,23 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div>
 
 <!-- A row to itself: it gains a month every month. -->
+<h2 class="group-head" id="overview-by-month" tabindex="-1">By month</h2>
 <div class="grid-1">
-  <div class="chart-box" id="overview-month" tabindex="-1">
+  <div class="chart-box" id="overview-month">
     <h3>Win % by month</h3>
     <p class="chart-caption">Dotted lines mark when each game build was first played.</p>
     <div class="multiples multiples-month" id="monthlyWinGrid"></div>
   </div>
 </div>
 
+<h2 class="group-head" id="overview-by-ascension" tabindex="-1">By ascension</h2>
 <div class="grid-2 grid-stretch">
-  <div class="chart-box" id="overview-asc-win" tabindex="-1">
+  <div class="chart-box" id="overview-asc-win">
     <h3>Win % by ascension</h3>
     <p class="chart-caption">Share of runs won at each ascension, by character.</p>
     <div class="multiples multiples-asc" id="ascWinGrid"></div>
   </div>
-  <div class="chart-box" id="overview-final-boss" tabindex="-1">
+  <div class="chart-box" id="overview-final-boss">
     <h3>Final boss win %</h3>
     <p class="chart-caption">Of the runs that reached the final boss, the share that beat it.<span id="final-boss-a10-note"> Ascension 10's two Act 3 bosses are shown separately.</span></p>
     <div class="pivot-wrap"><table class="pivot" id="final-boss-win-table"></table></div>
@@ -2904,6 +2909,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         <span class="detail-section-nav-label">Jump to</span>
         <button type="button" class="toggle-btn" data-section="detail-run-header">Run summary</button>
         <button type="button" class="toggle-btn" data-section="detail-deck-relics">Final deck</button>
+        <button type="button" class="toggle-btn" data-section="detail-synergies">Synergies</button>
         <button type="button" class="toggle-btn" data-section="detail-whatif">What if</button>
         <button type="button" class="toggle-btn" data-section="detail-timeline">Timeline</button>
         <button type="button" class="toggle-btn" data-section="detail-maps">Act maps</button>
@@ -2913,13 +2919,14 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
       </nav>
       <div id="detail-run-header" tabindex="-1"></div>
       <div id="detail-deck-relics" tabindex="-1"></div>
+      <div id="detail-synergies" tabindex="-1"></div>
       <div id="detail-whatif" tabindex="-1"></div>
       <div id="detail-timeline" tabindex="-1"></div>
       <div id="detail-maps" tabindex="-1"></div>
       <div id="detail-records" tabindex="-1"></div>
       <div id="detail-help" tabindex="-1"></div>
       <section id="detail-floor-charts" tabindex="-1" aria-label="Floor charts">
-      <h2 id="detail-keep-heading">Keeping Up by Floor</h2>
+      <h2 id="detail-keep-heading">Floor charts</h2>
       <div class="detail-floor-controls">
         <div id="detail-party-toggle" class="party-toggle" role="group" aria-label="Charts show"></div>
         <div class="keep-actpick" id="detail-keep-actpick"></div>

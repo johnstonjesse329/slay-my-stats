@@ -536,6 +536,7 @@ function renderDetailDeckRelics(run) {
 
   if (deck.length === 0 && relics.length === 0) {
     document.getElementById("detail-deck-relics").innerHTML = "";
+    document.getElementById("detail-synergies").innerHTML = "";
     return;
   }
 
@@ -548,14 +549,17 @@ function renderDetailDeckRelics(run) {
       `<button type="button" data-deck-view="${id}" aria-pressed="${view === id}">${label}</button>`).join("") + `</div>` : "";
   const relicHtml  = renderRelicTiles(relics);
 
+  // Synergies sit below the deck cards, in their own Jump to section.
+  document.getElementById("detail-synergies").innerHTML = renderDeckLinksHtml(deck, relics, run.char);
   document.getElementById("detail-deck-relics").innerHTML = `
-    ${renderDeckLinksHtml(deck, relics, run.char)}
+    <h2 class="group-head">Final deck</h2>
     ${tabs}
     <div data-deck-panel="type"${view === "type" ? "" : " hidden"}>${groupsHtml}</div>
     ${hasFloors ? `<div data-deck-panel="floor"${view === "floor" ? "" : " hidden"}>${renderCardsByFloorHtml(deck, run.deckAdded, run.timeline, run.finalRelics)}</div>` : ""}
     <div class="detail-section-heading" style="margin-top:16px">Relics <span class="deck-group-count">${fmtInt(relics.length)}</span></div>
     <div class="deck-relic-list">${relicHtml}</div>`;
   // The explorer's relic panels carry their art as deferred data-src.
+  loadDeferredImages(document.getElementById("detail-synergies"));
   loadDeferredImages(document.getElementById("detail-deck-relics"));
 }
 
@@ -812,7 +816,12 @@ function renderDeckLinksHtml(deck, relics, character, only) {
     const items = [...new Map(matches.flatMap(l => [...l.feeders, ...l.users]).map(i => [i.id, i])).values()];
     return `<details class="synergy-archetype"><summary><span class="synergy-preview" aria-hidden="true">${items.slice(0, 3).map(image).join("")}</span><span class="synergy-group-title">${escapeHtml(name)}<small>${matches.length} connection${matches.length === 1 ? "" : "s"} · ${fmtInt(items.length)} cards & relics</small></span></summary><div class="synergy-group-body">${matches.map(connection).join("")}</div></details>`;
   }).join("");
-  return `<section class="synergy-explorer" aria-label="Explore deck synergies"><div class="deck-group-label">Explore synergies <span class="deck-group-count">${links.length} connections</span></div><div class="synergy-groups">${groupHtml}</div></section>`;
+  const counts = `<span class="deck-group-count">${links.length} connections</span> <span class="deck-group-count">· open a group to see which cards and relics feed which</span>`;
+  // The run page's own explorer (#detail-synergies, a Jump to target) opens with a section heading;
+  // a What if path's single-family explorer keeps the small label.
+  const head = only ? `<div class="deck-group-label">Explore synergies ${counts}</div>`
+    : `<h2 class="group-head">Synergies</h2><div class="synergy-intro">${counts}</div>`;
+  return `<section class="synergy-explorer" aria-label="Explore deck synergies">${head}<div class="synergy-groups">${groupHtml}</div></section>`;
 }
 
 let synergyInspectTrigger = null;
