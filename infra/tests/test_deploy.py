@@ -528,9 +528,11 @@ class UiSelection(unittest.TestCase):
             self.assertTrue(set(pages) <= set(uc.PAGES), f)
         import check_numbers, check_overflow, check_cls
         by = {c.name: c for c in uc.CHECKS}
-        self.assertEqual(",".join(by["overflow"].sizes), check_overflow.DEFAULT_SIZES)
+        # overflow and cls_still leave out 1600x790@1.25 (popups and 1920x1080 cover it); the scripts keep it by default
+        omitted = {"1600x790@1.25"}
+        self.assertEqual(set(by["overflow"].sizes), set(check_overflow.DEFAULT_SIZES.split(",")) - omitted)
         self.assertEqual(",".join(by["numbers"].sizes), check_numbers.DEFAULT_SIZES)
-        self.assertEqual(",".join(by["cls_still"].sizes), check_cls.STILL_SIZES)
+        self.assertEqual(set(by["cls_still"].sizes), set(check_cls.STILL_SIZES.split(",")) - omitted)
         for page in by["overflow"].pages:      # every page token the table sends is one the script knows
             self.assertTrue(set(by["overflow"].tokens(page)) <= set(check_overflow.PAGES), page)
         for page in by["numbers"].pages:
@@ -568,9 +570,9 @@ class UiJobs(unittest.TestCase):
         by = {}
         for j in jobs:
             by.setdefault(j.check.name, []).append(j)
-        self.assertEqual(len(by["overflow"]), 5)
+        self.assertEqual(len(by["overflow"]), 4)
         self.assertEqual(len(by["numbers"]), 2)
-        self.assertEqual(len(by["cls_still"]), 4)
+        self.assertEqual(len(by["cls_still"]), 3)
         self.assertEqual(by["overflow"][0].extra[0], "--sizes")      # all pages, one size: no --pages
         self.assertNotIn("--pages", by["overflow"][0].extra)
         for name in ("keyboard", "polish", "layout_shift", "charts", "daily_only", "popups"):

@@ -101,7 +101,7 @@ class Check:
     group: str = "overflow"     # which DEPLOY_SKIP_* variable skips it: overflow, popups or partners
     usual_s: int = 120          # how long it takes whole and alone; its timeout is twice its estimate, at least 120 s
     # What can be cut. page_flag: the argument taking a comma list of page tokens (page_tokens maps a page to its
-    # tokens where they differ); size_flag + sizes: the same for window sizes (the script's own default list).
+    # tokens where they differ); size_flag + sizes: the same for window sizes (a subset of the script's own default list).
     page_flag: str = ""
     page_tokens: tuple = ()     # ((page, (token, ...)), ...)
     size_flag: str = ""
@@ -128,9 +128,11 @@ class Check:
         return self.fixed_s + nsizes * (self.size_s + npages * self.unit_s)
 
 
-OVERFLOW_SIZES = ("1100x800", "1280x720", "1600x790@1.25", "1920x1080", "390x844m")
+# The 1600x790 desktop size is left out of overflow and cls_still: check_popups already covers it (POPUP_SIZES) and
+# so does 1920x1080, and those checks never failed at this size alone. Run by hand, the scripts still default to it.
+OVERFLOW_SIZES = ("1100x800", "1280x720", "1920x1080", "390x844m")
 NUMBERS_SIZES = ("1920x1080", "390x844m")
-CLS_STILL_SIZES = ("1920x1080", "1600x790@1.25", "1280x720", "390x844m")
+CLS_STILL_SIZES = ("1920x1080", "1280x720", "390x844m")
 
 # One row per browser check. `pages` is traced from what each script opens; when a check starts visiting
 # another page, add it here.
