@@ -659,6 +659,11 @@ html { -webkit-tap-highlight-color: transparent; }
 .asc-readings-chart-rows[data-view="pool"] .asc-readings-group > .asc-readings-row:not(.asc-readings-pool) { display: none; }
 .asc-readings-chart-rows[data-view="pool"] .who-all { display: none; }
 .asc-readings-chart-rows[data-view="pool"] .who-char { display: inline; }
+/* Both view: each character's bars sit in an inset card (a character with no pool data gets the same card). */
+.asc-readings-chart-rows[data-view="both"] { gap: 0.75rem; }
+.asc-readings-chart-rows[data-view="both"] .asc-readings-group,
+.asc-readings-chart-rows[data-view="both"] > .asc-readings-row { background: var(--inset); border: 1px solid var(--line); border-radius: var(--r-inset); padding: 0.65rem 0.75rem; gap: 0.45rem; }
+.asc-readings-chart-rows[data-view="both"] .asc-readings-bar { background: var(--panel); }
 .asc-readings-row { display: grid; grid-template-columns: minmax(5rem, 9rem) minmax(0, 1fr) 5rem; gap: 0.75rem; align-items: center; font-size: var(--fs-sm); }
 .asc-readings-char { overflow-wrap: anywhere; }
 .asc-readings-group { display: grid; gap: 0.25rem; }
