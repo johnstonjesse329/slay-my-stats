@@ -23,9 +23,10 @@ or `change FB-42: keep the filter selected when I switch runs`.
    one coherent change. Share the existing `infra\.venv` by absolute path. Use
    worktree-local build output and read-only access to shared prerequisites.
    Give preview servers distinct ports when needed.
-4. Use GPT-6.2 Sol for orchestration and independent verification. Use Terra for
-   bounded implementation with a concrete acceptance check, and Sol where a fix
-   crosses systems or the diagnosis is still uncertain. Start at medium effort
+4. Use GPT-6.2 Sol for orchestration and independent verification. Use Sol for
+   bounded implementation with a concrete acceptance check, and Astra 6.3
+   (`gpt-6.3-astra`) where a fix crosses systems or the diagnosis is still
+   uncertain. Start at medium effort
    and reuse agents within closely related work when they have useful context.
 
 ## Run and verify the batch
