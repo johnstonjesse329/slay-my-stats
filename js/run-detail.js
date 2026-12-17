@@ -4954,6 +4954,7 @@ function keepShareTip(r, color = KEEP_LINES.taken.color) {
     `<td>${keepFightScoreLabel(keepFightDamageScore(r))}</td><td class="ft-win">${Math.round(r.winTotal)}</td></tr>` +
     `<tr><td>${swatch(KEEP_TURN_STYLE.borderColor)}Fight turns</td><td><b>${r.turns}</b></td>` +
     `<td>${keepFightScoreLabel(keepFightTurnScore(r))}</td><td class="ft-win">${+r.winTurns.toFixed(1)}</td></tr></table>` +
+    (r.healedAll && r.grossTaken ? `<div class="ft-cap">Took ${r.grossTaken}, healed ${r.healedAll} back.</div>` : "") +
     (r.lost ? `<div class="ft-cap">The fight that ended the run.</div>` : "");
 }
 
