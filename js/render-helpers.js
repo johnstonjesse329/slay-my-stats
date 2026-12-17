@@ -340,7 +340,7 @@ function renderAscTracker() {
       : dreadReached ? "not attempted" : "not yet reached";
     const firstDreadWin = dreadRuns.find(run => run.won);
     const dreadDates = d.runs ? `First attempted ${fmtDate(dreadRuns[0].ts)}${firstDreadWin ? `\nFirst won ${fmtDate(firstDreadWin.ts)}` : ""}` : "";
-    const dreadRecord = `<div class="asc-now"${dreadDates ? ` tabindex="0" data-tip="${dreadDates}"` : ""}><span class="asc-current">Dread:</span> ${dreadStatus}</div>`;
+    const dreadRecord = `<div class="asc-now"${dreadDates ? ` tabindex="0" data-tip="${dreadDates}"` : ""}><span class="asc-current">${dreadLabelHtml("full", "detail-run-dread")}:</span> ${dreadStatus}</div>`;
     const pips = ASC_TRACKER_LEVELS.map(level => {
       return `<span class="asc-pip" data-tip="A${level}" style="--rung:${level}${won >= level ? `;background:${color}` : ""}"></span>`;
     }).join("") + gem;
@@ -378,7 +378,8 @@ function renderAscTracker() {
     const dr = dread.filter(run => run.char === char && mode.test(run));
     const groups = [...new Set(runs.map(run => run.asc))].sort((a, b) => a - b)
       .map(asc => [`A${asc}`, runs.filter(run => run.asc === asc)]);
-    if (dr.length) groups.push(["Dread", dr]);
+    // Dread's header is the word plus the gem; the gem's alt is empty so a screen reader hears it once.
+    if (dr.length) groups.push([dreadLabelHtml("full", "detail-run-dread"), dr]);
     const rows = groups.map(([difficulty, attempts]) => {
       const first = attempts[0], win = attempts.find(run => run.won), streak = winStreaks(attempts);
       const calendarDay = ts => { const d = new Date(ts * 1000); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
@@ -400,14 +401,16 @@ function renderAscTracker() {
   const charsWon = (runs, mode) => new Set(runs.filter(run => run.won && mode.test(run)).map(run => run.char)).size;
   const modeName = mode => mode.label.toLowerCase();
   const statsHtml = (cls, html) => `<div${cls ? ` class="${cls}"` : ""}>${html}</div>`;
+  // The word sits beside the gem, so the gem's alt is empty and a screen reader hears it once.
+  const dreadLabel = dreadLabelHtml("full", "detail-run-dread");
   // Two groups, A10 (gold edge) and Dread (teal edge), each with its character counts first.
   document.getElementById("asc-tracker-stats").innerHTML =
     `<div class="asc-group">` +
     ASC_TRACKER_MODES.map(mode => statsHtml("", `<b>${charsWon(a10, mode)} / ${total}</b>A${maxAsc} ${modeName(mode)}`)).join("") +
     ASC_TRACKER_MODES.map(mode => statsHtml("", `<b>${winStreaks(standard.filter(run => run.asc >= maxAsc && mode.test(run))).best}</b>A${maxAsc} ${modeName(mode)} streak`)).join("") +
     `</div><div class="asc-group asc-group-dread">` +
-    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${charsWon(dread, mode)} / ${total}</b>Dread ${modeName(mode)}`)).join("") +
-    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${winStreaks(dread.filter(mode.test)).best}</b>Dread ${modeName(mode)} streak`)).join("") +
+    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${charsWon(dread, mode)} / ${total}</b>${dreadLabel} ${modeName(mode)}`)).join("") +
+    ASC_TRACKER_MODES.map(mode => statsHtml("asc-stat-dread", `<b>${winStreaks(dread.filter(mode.test)).best}</b>${dreadLabel} ${modeName(mode)} streak`)).join("") +
     `</div>`;
 
   const el = document.getElementById("asc-tracker-cards");

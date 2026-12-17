@@ -28,8 +28,15 @@ const fmtRecord = (wins, losses) => `${fmtInt(wins)}W / ${fmtInt(losses)}L`;
 
 // The ascension as a label's html: "A7", or Dread's own icon and name. Takes a runAsc(), never
 // run.asc, so a Dread run never reads as A10. `cls` is the icon's class, since each place sizes it.
+// Dread's label has two shapes, both through this one helper. "full" is the word then the gem (the
+// gem is decorative, alt empty); "compact" is the gem alone standing in for a short A# token, with
+// the name as its alt and tip. The 64x64 size attributes reserve the box so it never shifts layout.
+const dreadLabelHtml = (variant = "full", cls = "asc-filter-dread") => variant === "compact"
+  ? `<img class="${cls}" src="/ui_icons/dread.png" width="64" height="64" alt="Dread" data-tip="Dread">`
+  : `Dread <img class="${cls}" src="/ui_icons/dread.png" width="64" height="64" alt="">`;
+// `iconTip` picks the compact shape (a value in a row or cell); the default is the full one.
 const ascHtml = (asc, cls = "asc-filter-dread", iconTip = false) => asc === DREAD_ASC
-  ? `<img class="${cls}" src="/ui_icons/dread.png" alt="${iconTip ? "Dread" : ""}"${iconTip ? ` data-tip="Dread"` : ""}>${iconTip ? "" : "Dread"}`
+  ? dreadLabelHtml(iconTip ? "compact" : "full", cls)
   : ascLabel(asc);
 if (DATA.runsData.some(run => run.mode === "dread")) {
   DATA.ascensions = [...new Set(DATA.runsData.map(runAsc))].sort((a, b) => a - b);

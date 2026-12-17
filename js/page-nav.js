@@ -534,7 +534,7 @@ const sharedModesBox = document.getElementById("shared-modes-checkboxes");
 ALL_MODES.forEach(mode => {
   const label = document.createElement("label");
   label.dataset.mode = mode;
-  label.innerHTML = `<input type="checkbox" value="${mode}"> ${MODE_LABELS[mode]}`;
+  label.innerHTML = `<input type="checkbox" value="${mode}"> ${mode === "dread" ? dreadLabelHtml("full") : MODE_LABELS[mode]}`;
   if (["blitz", "dread", "custom"].includes(mode) && !DATA.runsData.some(r => r.mode === mode)) label.style.display = "none";
   label.querySelector("input").addEventListener("change", e => {
     const next = new Set(sharedActiveModes);

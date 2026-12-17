@@ -432,7 +432,7 @@
       const a10 = el("div", { className: "rs-tile" });
       a10.innerHTML = `<span class="rs-big"><b>${e.a10}</b></span><span class="rs-label">A10 wins</span>`;
       const dw = el("div", { className: "rs-tile" });
-      dw.innerHTML = `<span class="rs-big"><b>${e.dreadWins}</b></span><span class="rs-label">Dread wins</span>`;
+      dw.innerHTML = `<span class="rs-big"><b>${e.dreadWins}</b></span><span class="rs-label">Dread <img class="rs-label-gem" src="/ui_icons/dread.png" width="64" height="64" alt=""> wins</span>`;
       return el("div", { className: "roster-card" }, [
         el("div", { className: "rs-name" }, [el("a", { className: "rs-cardlink", href: `/u/${e.slug}`, target: "_blank", rel: "noopener", textContent: e.name })]),
         el("div", { className: "rs-strip" }, cells),
