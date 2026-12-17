@@ -2295,7 +2295,7 @@ function openActMap(card) {
 function renderDetailTimeline(run) {
   const nodes = run.timeline || [];
   if (nodes.length === 0) {
-    document.getElementById("detail-timeline").innerHTML = `<h2 class="group-head">Timeline</h2><div style="color:var(--text-dim);padding:1rem">No timeline data for this run.</div>`;
+    document.getElementById("detail-timeline").innerHTML = `<section class="chart-box" aria-label="Timeline"><h2>Timeline</h2><div style="color:var(--text-dim);padding:1rem">No timeline data for this run.</div></section>`;
     return;
   }
 
@@ -2312,7 +2312,7 @@ function renderDetailTimeline(run) {
     .join("");
   const legend = `<div class="timeline-legend">${iconLegend}<span class="timeline-legend-item"><span class="node-ind card-ind">[C]</span> Card picked</span><span class="timeline-legend-item"><span class="node-ind relic-ind">[R]</span> Relic picked</span></div>`;
 
-  const html = `<h2 class="group-head">Timeline</h2>` + legend + actNums.map(actNum => {
+  const html = `<section class="chart-box" aria-label="Timeline"><h2>Timeline</h2>` + legend + actNums.map(actNum => {
     const actNodes = acts[actNum];
     const nodeCards = actNodes.map(node => {
       const icon    = nodeIconHtml(nodeIconKey(node), 30, node.type);
@@ -2345,7 +2345,7 @@ function renderDetailTimeline(run) {
       </div>
       <div class="timeline-row">${nodeCards}</div>
     </div>`;
-  }).join("");
+  }).join("") + `</section>`;
 
   document.getElementById("detail-timeline").innerHTML = html;
 }

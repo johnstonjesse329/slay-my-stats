@@ -552,12 +552,14 @@ function renderDetailDeckRelics(run) {
   // Synergies sit below the deck cards, in their own Jump to section.
   document.getElementById("detail-synergies").innerHTML = renderDeckLinksHtml(deck, relics, run.char);
   document.getElementById("detail-deck-relics").innerHTML = `
-    <h2 class="group-head">Final deck</h2>
+    <section class="chart-box" aria-label="Final deck">
+    <h2>Final deck</h2>
     ${tabs}
     <div data-deck-panel="type"${view === "type" ? "" : " hidden"}>${groupsHtml}</div>
     ${hasFloors ? `<div data-deck-panel="floor"${view === "floor" ? "" : " hidden"}>${renderCardsByFloorHtml(deck, run.deckAdded, run.timeline, run.finalRelics)}</div>` : ""}
     <div class="detail-section-heading" style="margin-top:16px">Relics <span class="deck-group-count">${fmtInt(relics.length)}</span></div>
-    <div class="deck-relic-list">${relicHtml}</div>`;
+    <div class="deck-relic-list">${relicHtml}</div>
+    </section>`;
   // The explorer's relic panels carry their art as deferred data-src.
   loadDeferredImages(document.getElementById("detail-synergies"));
   loadDeferredImages(document.getElementById("detail-deck-relics"));
@@ -820,8 +822,9 @@ function renderDeckLinksHtml(deck, relics, character, only) {
   // The run page's own explorer (#detail-synergies, a Jump to target) opens with a section heading;
   // a What if path's single-family explorer keeps the small label.
   const head = only ? `<div class="deck-group-label">Explore synergies ${counts}</div>`
-    : `<h2 class="group-head">Synergies</h2><div class="synergy-intro">${counts}</div>`;
-  return `<section class="synergy-explorer" aria-label="Explore deck synergies">${head}<div class="synergy-groups">${groupHtml}</div></section>`;
+    : `<h2>Synergies</h2><div class="synergy-intro">${counts}</div>`;
+  const explorer = `<section class="synergy-explorer" aria-label="Explore deck synergies">${head}<div class="synergy-groups">${groupHtml}</div></section>`;
+  return only ? explorer : `<div class="chart-box">${explorer}</div>`;
 }
 
 let synergyInspectTrigger = null;
