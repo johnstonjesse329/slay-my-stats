@@ -1,0 +1,30 @@
+{
+  "branch": "claude/healed-back-caption",
+  "summary": "A fight's hover box says how much damage was healed back when the Damage taken figure is net of healing",
+  "acceptance": [
+    "The Fight share hover box on run 1796710953 shows 'Took 18, healed 8 back.' for a fight that took damage and healed some back",
+    "The caption does not appear on fights with no damage or no healing"
+  ],
+  "checks": [
+    {
+      "name": "Healed-back caption hover",
+      "path": "/u/{player}#detail/1796710953",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"click": "#detail-keep-share-chart"}],
+      "expect": [
+        {"selector": ".ft-cap", "text": "Took 18, healed 8 back.", "new": true}
+      ]
+    },
+    {
+      "name": "No caption on a fight with nothing healed back",
+      "path": "/u/{player}#detail/1796682970",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"click": "#detail-keep-share-chart"}, {"wait_for": ".floor-tip td"}],
+      "expect": [
+        {"selector": ".floor-tip .ft-cap", "count": 1}
+      ]
+    }
+  ]
+}
