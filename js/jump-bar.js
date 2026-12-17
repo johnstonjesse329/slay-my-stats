@@ -19,14 +19,22 @@ function setupJumpBar(nav) {
   function markSection() {
     if (!nav.offsetParent) return;
     const line = nav.offsetHeight + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--filter-bar-h")) || 0) + 24;
-    let current = null;
+    // Targets that share a row (side-by-side boxes) have the same top: all of their buttons are
+    // current together, so the first of a row can be highlighted too.
+    let currentTop = null;
     const buttons = nav.querySelectorAll("[data-section]");
+    const tops = new Map();
     for (const b of buttons) {
       const el = document.getElementById(b.dataset.section);
-      if (el && el.getClientRects().length && el.getBoundingClientRect().top <= line) current = b;
+      if (!el || !el.getClientRects().length) continue;
+      const top = el.getBoundingClientRect().top;
+      tops.set(b, top);
+      if (top <= line) currentTop = top;
     }
+    const currentSet = [...tops].filter(([, top]) => currentTop !== null && Math.abs(top - currentTop) <= 2).map(([b]) => b);
+    const current = currentSet[0] || null;
     const moved = current && !current.classList.contains("active");
-    for (const b of buttons) b.classList.toggle("active", b === current);
+    for (const b of buttons) b.classList.toggle("active", currentSet.includes(b));
     // Where the bar is narrower than its buttons it scrolls sideways: keep the current one in it.
     if (moved) {
       const bar = nav.getBoundingClientRect(), box = current.getBoundingClientRect(), pad = 40;
