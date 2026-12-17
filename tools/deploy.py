@@ -1850,7 +1850,7 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
         print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
         return False
-    print(f"Check: running {len(todo)} UI job(s) in a local browser, {ui_checks.DEFAULT_CAP} slots...", flush=True)
+    print(f"Check: running {len(todo)} UI job(s) in a local browser, {ui_checks.default_cap()} slots...", flush=True)
     results = ui_checks.run_checks(todo, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, cwd=SRC, python=sys.executable)
     for r in results:   # one row per job, so a slow check shows in the timings record, not only in the console
         TIMINGS.add(f"ui check {r.job.label or r.check.name}", getattr(r, "seconds", 0.0), within="ui checks",
