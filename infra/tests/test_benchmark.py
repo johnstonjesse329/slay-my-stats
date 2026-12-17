@@ -196,7 +196,7 @@ class Refresh(unittest.TestCase):
                 "rooms": [{"model_id": "ENCOUNTER.A"}]}
         raw = {"start_time": now - 1, "win": True, "players": [{"character": "CHARACTER.SILENT"}],
                "map_point_history": [[], [], [boss]]}
-        damaged_boss = {**boss, "player_stats": [{"damage_taken": 4, "hp_healed": 4}],
+        damaged_boss = {**boss, "player_stats": [{"damage_taken": 4, "hp_healed": 1}],
                         "rooms": [{"model_id": "ENCOUNTER.A", "turns_taken": 1}]}
         damaged_run = {**raw, "start_time": now - 2, "map_point_history": [[], [], [damaged_boss]]}
         storage = FakeStore({

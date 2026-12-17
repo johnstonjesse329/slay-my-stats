@@ -148,7 +148,8 @@ def is_op(fights, encounters, cuts, slot=None) -> bool:
 
 
 def final_boss_no_damage(raw, damage_slot) -> bool:
-    """Check for recorded zero gross damage to the uploader at the last boss of a win."""
+    """Check that the uploader's recorded damage at the last boss of a win nets to zero: the figure the run
+    page shows as "Damage taken", the fight's damage less what the same floor healed back."""
     history = raw.get("map_point_history") or []
     if damage_slot is None or not raw.get("win") or raw.get("was_abandoned") or len(history) < 3:
         return False
@@ -165,8 +166,11 @@ def final_boss_no_damage(raw, damage_slot) -> bool:
 
     stats = boss.get("player_stats") or []
     uploader = stats[damage_slot] if len(stats) == len(raw["players"]) else None
-    damage = uploader.get("damage_taken") if isinstance(uploader, dict) else None
-    return type(damage) in (int, float) and damage == 0
+    if not isinstance(uploader, dict):
+        return False
+    damage, healed = uploader.get("damage_taken"), uploader.get("hp_healed") or 0
+    return (type(damage) in (int, float) and type(healed) in (int, float) and damage >= 0
+            and damage - healed <= 0)
 
 
 def build(candidates, now, per_tab=PER_TAB) -> dict:

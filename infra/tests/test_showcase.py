@@ -65,7 +65,7 @@ class FinalBossNoDamage(unittest.TestCase):
     def test_only_the_second_a10_boss_counts(self):
         first_boss = {"map_point_type": "boss", "player_stats": [{"damage_taken": 0}],
                       "rooms": [{"model_id": "ENCOUNTER.A"}]}
-        second_boss = {"map_point_type": "boss", "player_stats": [{"damage_taken": 7, "hp_healed": 7}],
+        second_boss = {"map_point_type": "boss", "player_stats": [{"damage_taken": 7, "hp_healed": 2}],
                        "rooms": [{"model_id": "ENCOUNTER.B"}]}
         raw = {"win": True, "players": [{}], "ascension": 10,
                "map_point_history": [[], [], [first_boss, second_boss]]}
@@ -83,6 +83,15 @@ class FinalBossNoDamage(unittest.TestCase):
         stats["damage_taken"] = 0
         self.assertTrue(showcase.final_boss_no_damage(raw, 0))
         stats["damage_taken"] = False
+        self.assertFalse(showcase.final_boss_no_damage(raw, 0))
+
+    def test_damage_the_floor_healed_back_still_counts_as_none_taken(self):
+        # The run page shows damage less healing as "Damage taken": 6 hit, 6 healed reads 0.
+        stats = {"damage_taken": 6, "hp_healed": 6}
+        boss = {"map_point_type": "boss", "rooms": [{"model_id": "ENCOUNTER.A"}], "player_stats": [stats]}
+        raw = {"win": True, "players": [{}], "map_point_history": [[], [], [boss]]}
+        self.assertTrue(showcase.final_boss_no_damage(raw, 0))
+        stats["hp_healed"] = 5
         self.assertFalse(showcase.final_boss_no_damage(raw, 0))
 
     def test_requires_a_win_with_final_act_boss_history(self):
