@@ -431,8 +431,10 @@ TEXT_SYNERGY = {k: (_rx(m), _rx(u)) for k, (m, u) in {
                   r"(?:Whenever you|time you) Dislodge"),
     "arrows": (r"Gain N additional Arrow|(?:^|\n|, )Dislodge\b|this Dislodges an Arrow",
                r"(?:^|\n)Shoot an Arrow|If you have an Arrow"),
+    # Sadness: "Transform this into Sadness" makes one; only text that transforms a Sadness (the
+    # Sadness sits before "into") or counts them pays off.
     "sadness": (r"\b[Aa]dd\b[^.\n]*\bSadness\b|Transform this into Sadness",
-                r"create a Sadness|Sadness you have created|Transform[^.\n]*Sadness|Exhaust ALL Sadness"),
+                r"create a Sadness|Sadness you have created|Transform (?:(?!into)[^.\n])*\bSadness\b|Exhaust ALL Sadness"),
     "stretch": (r"(?:[Gg]ain|with|player) N Stretch|N Vigor and N Stretch|gain Stretch equal|Regain any spent Stretch",
                 r"\bGain N Block|Regain any spent Stretch"),
     "stars": (r"[Gg]ain\s*(?:N\s*)?✦+", r"(?:spend|spent|gained)[^.\n]*✦|✦ gained"),
@@ -449,7 +451,7 @@ TEXT_SYNERGY = {k: (_rx(m), _rx(u)) for k, (m, u) in {
                   r"[Ww]henever you draw a card(?! containing)|for each card drawn|cards you draw|cards drawn by"),
     # Block alone is broad; link it only to explicit scaling/retention payoffs.
     "block scaling": (r"\b[Gg]ain N Block",
-                      r"equal to your Block|Double your Block|Block is not removed|Whenever you gain Block|double the amount gained"),
+                      r"equal to your Block|Double your Block|Block is not removed|Whenever you gain Block|Block[^.\n]*double the amount gained"),
 }.items()}
 
 
