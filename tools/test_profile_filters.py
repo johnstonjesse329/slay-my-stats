@@ -51,7 +51,8 @@ def main():
             page.wait_for_selector(".asc-readings-char")
             assert page.locator("#shared-filter-bar").is_visible()
             assert page.locator("#shared-filter-bar").evaluate("e => e.classList.contains('filters-locked')")
-            assert page.locator("#shared-filters-reset").is_disabled()
+            # Reset is one of the controls Overview leaves unlocked (data-overview="unlocked").
+            assert page.locator("#shared-filters-reset").is_enabled()
             characters = page.evaluate("new Set(overviewRuns().map(r => r.char)).size")
             assert page.locator(".pb-table thead th").count() == characters + (2 if characters > 1 else 1)
             assert page.locator(".asc-readings-char").count() == characters
@@ -65,7 +66,10 @@ def main():
 
         def assert_run_matches(count):
             assert page.locator(".detail-run-item").count() == min(100, count)
-            assert f"{count} of " in page.locator("#shared-filter-summary").inner_text()
+            summary = page.locator("#shared-filter-summary").inner_text()
+            total = page.evaluate("DATA.runsData.length")
+            # Every mode is on by default, so an unfiltered view reads "N runs", not "N of M runs".
+            assert (f"{count:,} runs" if count == total else f"{count:,} of ") in summary, summary
 
         load()
         # Run readings "Show" toggle: Both by default; the choice picks which rows the CSS leaves visible.
@@ -75,13 +79,21 @@ def main():
         assert rows.get_attribute("data-view") == "pool"
         assert page.locator("[data-readings-view=pool]").get_attribute("aria-pressed") == "true"
         assert page.locator(".asc-readings-pool").first.is_visible() or page.locator(".asc-readings-pool").count() == 0
+        page.locator("[data-readings-view=own]").click()
+        assert rows.get_attribute("data-view") == "own"
+        assert page.locator("[data-readings-view=own]").get_attribute("aria-pressed") == "true"
+        assert not page.locator(".asc-readings-pool").first.is_visible()
         page.locator("[data-readings-view=both]").click()
         assert rows.get_attribute("data-view") == "both"
+        assert page.locator("[data-readings-view=both]").get_attribute("aria-pressed") == "true"
+        # Both draws each character as a card holding its own row and the All players row.
+        groups = page.locator(".asc-readings-group")
+        assert groups.count() == page.locator(".asc-readings-char").count() > 0
+        assert groups.first.is_visible() and page.locator(".asc-readings-pool").first.is_visible()
         full_stats = page.locator(".pb-table").inner_text()
         total_runs = page.evaluate("DATA.runsData.length")
-        standard_runs = page.evaluate("overviewRuns().length")
         tab("detail")
-        assert " of " in page.locator("#shared-filter-summary").inner_text()
+        assert f"{total_runs:,} runs" in page.locator("#shared-filter-summary").inner_text()
         assert not page.locator("#shared-filter-bar").evaluate("e => e.classList.contains('filters-active')")
         assert page.locator("#shared-filter-presets").input_value() == "default"
         tab("overview")
@@ -127,7 +139,7 @@ def main():
         assert "filters=" not in page.url
         load()
         tab("detail")
-        assert_run_matches(standard_runs)
+        assert_run_matches(total_runs)  # Runs lists open on every mode
         expand()
         page.locator("#shared-filter-presets").select_option("preset:Patch 107")
         assert page.locator(".detail-run-item").count() == 34
@@ -160,7 +172,7 @@ def main():
         page.evaluate("state => localStorage.setItem('sts2_filter_prefs', JSON.stringify(state))", all_state)
         load()
         tab("detail")
-        assert_run_matches(standard_runs)
+        assert_run_matches(total_runs)  # Runs lists open on every mode
         # URL wins over saved defaults; intentional empty selection remains empty.
         empty = {**state, "builds": [], "char": "FOOL", "players": "multi",
                  "modes": [], "mods": "modded", "ascGranular": True, "ascs": [],
