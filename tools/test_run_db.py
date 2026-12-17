@@ -90,6 +90,16 @@ class DeckAtFight(unittest.TestCase):
         self.assertEqual((m[2], m[4], m[6], m[18], m[24], m[27], m[28]),
                          ("map", 1, None, None, "[1,2]", "[[1,2,0]]", "[1,2]"))
 
+    def test_map_pick_asked_comes_from_clicks(self):
+        r = run_one()
+        base = {"kind": "map_pick", "floor": 3, "options": ["1_1", "2_1"], "asked": True, "taken": "1_1"}
+        r["help"] = [dict(base), dict(base, clicks=0), dict(base, clicks=2), dict(base, clicks="2"),
+                     {"kind": "card", "floor": 2, "options": ["CARD.A"], "asked": False}]
+        cols = [c.split()[0] for c in run_db.SCHEMA["advice_asked"].replace("\n", " ").split(",")]
+        rows = [dict(zip(cols, row)) for row in run_db.parse_run("p", r)["advice_asked"]]
+        self.assertEqual([x["asked"] for x in rows], [None, False, True, None, False])
+        self.assertIsNone(rows[2]["extra"])  # clicks is known: it does not spill into the extra column
+
     def test_help_log_lands_whole_in_the_database(self):
         """The real raw uploads (infra/tests/fixtures/help_log) parsed like the ingest does: every help entry becomes a
         row (ancient screens in advice_ancient) and every field of it, its call and its values has a column."""

@@ -400,7 +400,8 @@ const helpTileLabel = e => e.kind === "card_select" ? helpScreenLabel(e) : HELP_
 // The shown suggestions of one floor (a timeline node of the run page): entries with a call src, on the floor
 // the tile sits on (the mod's floor is index + 1; the Ancient screen is floor 0).
 function helpFloorEntries(run, node) {
-  return helpDrawn(run).filter(e => HELP_TILE_LABELS[e.kind] && helpJudged(e)
+  // An unknown map_pick (no clicks logged) is no shown-pick verdict: whether the suggestion was ever on screen is not recorded.
+  return helpDrawn(run).filter(e => HELP_TILE_LABELS[e.kind] && helpJudged(e) && helpState(e) !== "unknown"
     && (e.floor === node.floor + 1 || (e.kind === "ancient" && e.floor === 0 && node.floor === 0)));
 }
 

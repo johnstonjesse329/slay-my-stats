@@ -22,7 +22,7 @@ const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight" }, DATA: {}, document:
 vm.createContext(ctx);
 const [helpJs, chartsJs] = process.argv.slice(1);
 const asks = /^const helpAsks = .*;$/m.exec(fs.readFileSync(chartsJs, "utf8"))[0];
-vm.runInContext(fs.readFileSync(helpJs, "utf8") + "\n" + asks + "\nthis.o = { helpState, helpDedupe, helpAsks, helpDotText, helpPanelHtml, helpFloorHtml, helpDrawn, helpHeaderText };", ctx);
+vm.runInContext(fs.readFileSync(helpJs, "utf8") + "\n" + asks + "\nthis.o = { helpFloorTags, helpTipHtml, helpState, helpDedupe, helpAsks, helpDotText, helpPanelHtml, helpFloorHtml, helpDrawn, helpHeaderText };", ctx);
 const o = ctx.o, input = JSON.parse(fs.readFileSync(0, "utf8")), run = input.run;
 const entries = o.helpDrawn(run);
 const out = {
@@ -32,15 +32,17 @@ const out = {
   header: o.helpHeaderText(entries),
   panel: o.helpPanelHtml(run),
   dot: o.helpDotText(12, o.helpAsks(run)),
+  tags: Object.fromEntries((input.nodes || []).map(f => [f, o.helpFloorTags(run, { floor: f })])),
+  tips: Object.fromEntries((input.nodes || []).map(f => [f, o.helpTipHtml(run, { floor: f })])),
   floors: Object.fromEntries([...new Set(entries.map(e => e.floor))].map(f => [f, o.helpFloorHtml(run, f, entries.filter(e => e.floor === f))])),
 };
 console.log(JSON.stringify(out));
 """
 
 
-def run_js(help_entries, **extra):
+def run_js(help_entries, nodes=(), **extra):
     out = subprocess.run([NODE, "-e", HARNESS, str(REPO / "js" / "run-help.js"), str(REPO / "js" / "charts.js")],
-                         input=json.dumps({"run": dict({"help": help_entries}, **extra)}),
+                         input=json.dumps({"run": dict({"help": help_entries}, **extra), "nodes": list(nodes)}),
                          capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout)
 
@@ -103,8 +105,31 @@ class HelpAsks(unittest.TestCase):
         self.assertEqual(r["dot"], "Run 12: 11 asked · 4 screens not recorded")
         self.assertTrue(r["header"].startswith(str(r["counts"]["asked"])))
 
+    def test_chart_and_header_use_one_filter_for_no_choice_and_reward_entries(self):
+        no_choice = pick(floor=20, clicks=1, options=["1_1"])  # a src call on a one-option screen: no decision
+        reward = {"kind": "reward", "floor": 21, "options": ["CARD.A", "POTION.B"], "asked": True, "taken": ["CARD.A"],
+                  "call": {"src": "bot", "pick": 0}, "followedCall": True}  # a solo reward screen: a pickup order
+        entries = [pick(floor=2, clicks=1), pick(floor=3), no_choice, reward]
+        r = run_js(entries)
+        self.assertEqual(r["counts"], {"asked": 1, "notAsked": 0, "unknown": 1})
+        self.assertEqual(r["header"], "1 · followed 1 of 1 · not recorded 1")
+        self.assertEqual(r["dot"], "Run 12: 1 asked · 1 screen not recorded")
+        # in a multiplayer run the reward screen is a decision and both sides count it
+        mp = run_js(entries, mp=True)
+        self.assertEqual(mp["counts"]["asked"], 2)
+        self.assertTrue(mp["header"].startswith("2 "))
+
+    def test_unknown_map_pick_is_no_timeline_verdict(self):
+        unknown, asked = pick(floor=3), pick(floor=5, clicks=1)
+        r = run_js([unknown, asked], nodes=[3, 5])
+        self.assertEqual(r["tags"]["3"], "")
+        self.assertEqual(r["tips"]["3"], "")
+        self.assertIn("Followed", r["tips"]["5"])
+        self.assertIn("node-help", r["tags"]["5"])
+
     def test_chart_leaves_a_not_recorded_run_out_of_the_average(self):
         src = (REPO / "js" / "charts.js").read_text(encoding="utf-8")
+        self.assertIn("helpAskCounts(helpDrawn(run))", src)
         self.assertIn("counted.filter((run, j) => !counts[j].unknown)", src)
         self.assertIn("for (let j = 2; j < sure.length; j++)", src)
         self.assertNotIn("e.asked !== false", src)

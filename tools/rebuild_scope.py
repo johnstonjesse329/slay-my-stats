@@ -78,6 +78,11 @@ PARSER_SCOPES = {
     # log can parse differently. handler.py is untouched in this commit.
     26: {"label": "mod uploads with a help log", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"asked\"",
          "handler_unchanged": True},
+    # 27: a help entry's "clicks" is kept only as a whole number (0 to MAX_HELP_CLICKS). No rebuild needed: new optional
+    # field, old runs unchanged (no raw upload before this holds "clicks", so none matches this scope). handler.py is
+    # untouched in this commit.
+    27: {"label": "mod uploads with suggestion clicks", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"clicks\"",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

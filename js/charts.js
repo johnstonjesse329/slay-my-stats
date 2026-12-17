@@ -416,9 +416,10 @@ function helpCounted(run) {
   return !parts[4];
 }
 
-// Suggestions in a run, by what is known of each screen (helpState in run-help.js decides asked / notAsked / unknown, and
-// helpDedupe drops a legacy map entry shadowed by a map_pick): {asked, notAsked, unknown}. A merged shop visit is one entry already.
-const helpAsks = run => helpAskCounts(helpDedupe(run.help));
+// Suggestions in a run, by what is known of each screen: {asked, notAsked, unknown}. Counted over helpDrawn(run), the same
+// normalized entry list the run page's header counts (run-help.js: one filter for no-choice and reward screens, the legacy
+// map dedupe, merged repeats), with helpState telling asked / notAsked / unknown, so the two cannot differ.
+const helpAsks = run => helpAskCounts(helpDrawn(run));
 
 // A y axis from 0 to a round maximum with at most four steps.
 function helpNiceMax(top) {
