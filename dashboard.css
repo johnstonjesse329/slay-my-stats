@@ -1673,9 +1673,15 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .detail-run-item > :not(:first-child, :empty),
 .detail-run-header-row > :not(:first-child, :empty) { padding-left: 0.5rem; }
 .detail-run-asc  { font-size: var(--fs-sm); text-align: center; }
-.asc-filter-dread { height: 1.5em; width: 1.5em; aspect-ratio: 1; vertical-align: middle; margin: -0.3em -0.2em -0.3em 0; }
-.detail-run-dread { height: 1.6em; width: 1.6em; aspect-ratio: 1; vertical-align: middle; margin: -0.3em -0.2em -0.3em 0; }
-.asc-current .detail-run-dread { margin-right: -0.32em; }
+/* Dread's icon. The PNG pads its gem (4px left, 12 right, 19 top, 3 bottom of 64), so the
+   margins trim the box to the gem and `top` sets it level with the text. Size it only
+   through --dread; every margin and the lift scale with it. */
+.asc-filter-dread, .detail-run-dread {
+  --dread: 1.5em;
+  height: var(--dread); width: var(--dread); aspect-ratio: 1;
+  position: relative; top: calc(var(--dread) * -0.07); vertical-align: middle;
+  margin: calc(var(--dread) * -0.445) calc(var(--dread) * -0.281 + 0.08em) calc(var(--dread) * -0.07) calc(var(--dread) * -0.094);
+}
 /* A party reads as a stack of heads, the way an avatar row does; the ring keeps
    overlapping ones apart. Four is the most a run can carry. */
 .detail-run-players { display: flex; justify-content: center; align-items: center; white-space: nowrap; }
