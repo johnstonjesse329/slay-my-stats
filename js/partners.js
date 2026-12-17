@@ -707,7 +707,7 @@ const PARTNERS_STYLE = `
 .partners-table .partners-chars { display: inline-flex; gap: 0.4rem; flex-wrap: wrap; }
 .partners-side { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: nowrap; }
 .partners-lineups .partners-lu-wl, .partners-lineups .partners-lu-asc { white-space: nowrap; }
-.partners-lineups .partners-lu-asc .asc-filter-dread { height: 1.2em; width: auto; vertical-align: middle; }
+.partners-lineups .partners-lu-asc .asc-filter-dread { --dread: 1.2em; }
 .partners-lineups .partners-side { flex-wrap: wrap; white-space: normal; }
 .partners-lineups .pill { min-width: 0; overflow-wrap: anywhere; }
 .partners-lineups-more { margin: 0.75rem 0 0; }
