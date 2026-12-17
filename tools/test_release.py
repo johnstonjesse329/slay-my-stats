@@ -98,11 +98,42 @@ class Env(unittest.TestCase):
 
 
 class Ready(Env):
-    def test_refuses_unpushed(self):
+    def test_pushes_local_only_branch(self):
+        sha = self.branch("feat", {"f.txt": "f"}, push=False)
+        self.ready("feat")
+        self.assertEqual(self.state()["entries"]["feat"]["sha"], sha)
+        self.assertEqual(sh(self.work, "git", "ls-remote", "origin", "refs/heads/feat").split()[0], sha)
+        self.assertTrue(sh(self.work, "git", "config", "branch.feat.remote") == "origin")
+
+    def test_refuses_branch_that_exists_nowhere(self):
+        with self.assertRaisesRegex(release.Refused, "neither locally nor on origin"):
+            self.ready("ghost")
+        self.assertEqual(self.state()["entries"], {})
+
+    def test_push_failure_refuses_with_git_message(self):
         self.branch("feat", {"f.txt": "f"}, push=False)
-        with self.assertRaisesRegex(release.Refused, "not pushed"):
+        sh(self.work, "git", "remote", "set-url", "origin", str(self.root / "missing.git"))
+        with self.assertRaisesRegex(release.Refused, "push of feat failed"):
             self.ready("feat")
         self.assertEqual(self.state()["entries"], {})
+
+    def test_pushes_local_commits_origin_lacks_fast_forward(self):
+        self.branch("feat", {"f.txt": "f"})
+        self.write("g.txt", "g")
+        sha2 = self.commit("more")
+        self.ready("feat")
+        self.assertEqual(self.state()["entries"]["feat"]["sha"], sha2)
+        self.assertEqual(sh(self.work, "git", "ls-remote", "origin", "refs/heads/feat").split()[0], sha2)
+
+    def test_refuses_diverged_local_branch_without_force(self):
+        self.branch("feat", {"f.txt": "f"})
+        remote = sh(self.work, "git", "ls-remote", "origin", "refs/heads/feat").split()[0]
+        sh(self.work, "git", "reset", "-q", "--hard", "origin/main")
+        self.write("other.txt", "o")
+        self.commit("diverge")
+        with self.assertRaisesRegex(release.Refused, "diverged"):
+            self.ready("feat")
+        self.assertEqual(sh(self.work, "git", "ls-remote", "origin", "refs/heads/feat").split()[0], remote)
 
     def test_pins_pushed_sha_and_rerun_updates_it(self):
         sha = self.branch("feat", {"f.txt": "f"})

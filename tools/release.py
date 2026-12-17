@@ -8,9 +8,12 @@
     python tools/release.py mark-shipped <gamma|prod> <sha>    # ship.py calls this after a good deploy
 
 Workflow
-1. Feature session: finish on a branch cut from origin/main, push it, get the maintainer's OK, then run `ready`.
+1. Feature session: finish on a branch cut from origin/main, get the maintainer's OK, then run `ready`.
    You never touch gamma, prod or the game's mod folder. Tell the maintainer "queued" and stop.
-   `ready` pins the pushed sha (git ls-remote). It refuses a branch that is not pushed, that merged gamma or another
+   `ready` pushes the branch itself when it exists locally but not on origin (`git push -u origin <branch>`), or
+   when local has commits origin lacks (fast-forward only, never force; a diverged branch is refused, and a failed
+   push refuses with git's message). A branch that exists neither locally nor on origin is refused.
+   `ready` pins the pushed sha (git ls-remote). It refuses a branch that merged gamma or another
    branch in, that holds commits another pushed branch also holds (a branch cut from someone else's unqueued work;
    a descendant of this branch and gamma don't count), or that shares commits with another queued branch.
    A clean branch already merged into gamma is fine. The fix is printed (for a foreign merge, the exact
@@ -227,13 +230,36 @@ def is_member(data: dict, branch: str) -> bool:
 
 # ---- ready / requeue / drop / hold ----
 
+def push_branch(repo, branch: str, extra: list) -> None:
+    """Plain `git push` of the local branch (never --force); a failure refuses with git's own message."""
+    p = git(repo, "push", *extra, "origin", f"refs/heads/{branch}:refs/heads/{branch}", check=False)
+    if p.returncode != 0:
+        raise Refused(f"git push of {branch} failed: {(p.stderr or p.stdout).strip()[:300]}")
+
+
 def fetch_branch(repo, branch: str) -> str:
     """Pin the sha origin holds for exactly that branch right now (ls-remote: atomic, and unlike FETCH_HEAD it
     can't be overwritten by a fetch running at the same time), then fetch the branch so the commits are here."""
     r = git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{branch}", check=False)
     line = r.stdout.strip().splitlines()[0] if r.returncode == 0 and r.stdout.strip() else ""
+    local = git(repo, "rev-parse", "--verify", "-q", f"refs/heads/{branch}^{{commit}}", check=False)
+    local_sha = local.stdout.strip() if local.returncode == 0 else ""
     if not line:
-        raise Refused(f"{branch} is not pushed to origin. Push it (git push origin {branch}), then run ready again.")
+        if not local_sha:
+            raise Refused(f"{branch} exists neither locally nor on origin; nothing to release.")
+        push_branch(repo, branch, ["-u"])
+        line = git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{branch}").stdout.strip().splitlines()[0]
+    elif local_sha and local_sha != line.split()[0]:
+        # origin has it: push only local commits origin lacks, and only as a fast-forward (never force)
+        git(repo, "fetch", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", check=False)
+        remote_sha = line.split()[0]
+        if git(repo, "cat-file", "-e", f"{remote_sha}^{{commit}}", check=False).returncode == 0 \
+                and not is_ancestor(repo, local_sha, remote_sha):
+            if not is_ancestor(repo, remote_sha, local_sha):
+                raise Refused(f"local {branch} and origin/{branch} have diverged; not pushing (no force). "
+                              "Rebase or merge so it fast-forwards, push, then run ready again.")
+            push_branch(repo, branch, [])
+            line = git(repo, "ls-remote", "--heads", "origin", f"refs/heads/{branch}").stdout.strip().splitlines()[0]
     sha = line.split()[0]
     p = git(repo, "fetch", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}", check=False)
     if p.returncode != 0 or git(repo, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode != 0:
