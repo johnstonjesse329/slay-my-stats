@@ -25,7 +25,7 @@
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
 
 const HELP_STYLE = `
-.run-help { margin: 1.25rem 0; }
+.run-help { margin: 0; }
 .run-help h2 { margin: 0 0 0.75rem; }
 .run-help-opt { display: inline-flex; align-items: center; gap: 0.35rem; margin: 0 0.3rem 0.2rem 0; padding: 0 0.45rem; border: 1px solid var(--hairline); border-radius: 999px; }
 .run-help-opt-green { border-color: var(--win); color: var(--win); }

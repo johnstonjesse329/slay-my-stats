@@ -8,7 +8,7 @@
 // run file does not carry, says "Not recorded".
 
 const RECORDS_STYLE = `
-.run-records { margin: 1.25rem 0; }
+.run-records { margin: 0; }
 .run-records-head { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
 .run-records-head h2 { margin: 0; }
 .run-records-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 1rem; align-items: start; }
