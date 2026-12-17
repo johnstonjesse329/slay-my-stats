@@ -207,7 +207,8 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    recommendation), mod_taken (JSON), and for map rows map_tip_elites / map_tip_safe /
                    map_tip_shop / map_warned / map_taken (JSON). Every other field of the help log (the
                    mod's HelpLog.cs) has a column too, NULL where the entry lacks it: asked (false = made
-                   at screen open, never clicked; NULL = an older mod), asked_differs / error (JSON / text),
+                   at screen open, never clicked; NULL = an older mod, or a map_pick without "clicks"; a map_pick's
+                   value is derived from its clicks count, which has no column of its own), asked_differs / error (JSON / text),
                    party, pick1, build, commit_sha, the call's call_path ('model', 'owner-rule',
                    'barred-fallback'), model_pick / model_bars (the model's own call before barring),
                    barred (JSON [[option index, reason code]]), call_rule ('size-skip', 'late-bar',
@@ -342,7 +343,7 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
 
 # Bump when parse_run / the tables change what a given input file produces: every database built before is
 # then rebuilt in full (the schema is hashed in as well, so a column change needs no bump).
-TOOL_VERSION = 3  # 3: card version hash is of the normalised payload; 2: per-run joins go through the run's own build's game data (card_defs / relic_defs)
+TOOL_VERSION = 4  # 4: advice_asked.asked of a map_pick comes from its clicks; 3: card version hash is of the normalised payload; 2: per-run joins go through the run's own build's game data (card_defs / relic_defs)
 
 # Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"
@@ -543,7 +544,7 @@ def _opt_id(o):
 ADVICE_ENTRY_FIELDS = {"kind", "floor", "act", "options", "skip", "call", "callRaw", "taken", "rules", "build", "commit",
                        "asked", "askedDiffers", "error", "party", "pick1", "values", "elites", "safe", "shop", "warned",
                        "hp", "maxHp", "band", "eliteChecks", "followed", "followedCall", "takenFrom", "tookMarks",
-                       "tookRed", "modTaken", "repeats", "bot", "ours", "select"}
+                       "tookRed", "modTaken", "repeats", "bot", "ours", "select", "clicks"}
 ADVICE_ANCIENT_FIELDS = {"kind", "floor", "encounter", "options", "suggestion", "reason", "missing", "weight", "weights",
                          "bars", "source", "belowCut", "asked", "taken", "rules", "build", "commit"}
 ADVICE_CALL_FIELDS = {"model", "pick", "bars", "conf", "take", "skip", "margin", "path", "model_pick", "model_bars",
@@ -564,6 +565,16 @@ def advice_extra(entry, known, call=None, values=None):
 
 def _b(v):
     return v if isinstance(v, bool) else None
+
+
+def _asked(e):
+    """The advice_asked.asked value: what the player did, from the same rule as the site (js/run-help.js helpState).
+    A map_pick is told by its "clicks" (above 0 true, 0 false, absent NULL: an older build set "asked" when the screen
+    merely opened, so that flag is no click); every other kind keeps the logged flag."""
+    if e.get("kind") == "map_pick":
+        c = e.get("clicks")
+        return None if not isinstance(c, int) or isinstance(c, bool) else c > 0
+    return _b(e.get("asked"))
 
 
 def ancient_advice_rows(run_id, r, tl, all_mods):
@@ -632,7 +643,7 @@ def advice_rows(run_id, r, tl, all_mods):
             _j(e.get("elites")) if is_map else None, _j(e.get("safe")) if is_map else None,
             _j(e.get("shop")) if is_map else None, _j(e.get("warned")) if is_map else None,
             _j(taken) if is_map else None,
-            _b(e.get("asked")), _j(e.get("askedDiffers")), e.get("error") if isinstance(e.get("error"), str) else None,
+            _asked(e), _j(e.get("askedDiffers")), e.get("error") if isinstance(e.get("error"), str) else None,
             _int(e.get("party")), _b(e.get("pick1")), e.get("build"), e.get("commit"),
             c.get("path") if isinstance(c.get("path"), str) else None, _int(c.get("model_pick")), _int(c.get("model_bars")),
             _j(c.get("barred")), c.get("rule") if isinstance(c.get("rule"), str) else None,

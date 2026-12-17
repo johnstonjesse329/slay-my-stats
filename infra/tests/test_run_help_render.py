@@ -63,7 +63,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertIn("Went another way", html)
 
     def test_a_map_option_with_no_known_node_type_is_the_unknown_room_icon(self):
-        entry = {"kind": "map_pick", "floor": 3, "act": 0, "asked": False, "options": [[1, 1], [1, 2]], "taken": "1_2",
+        entry = {"kind": "map_pick", "clicks": 0, "floor": 3, "act": 0, "asked": False, "options": [[1, 1], [1, 2]], "taken": "1_2",
                  "call": {"src": "bot", "pick": 1}, "followedCall": True}
         run = {"maps": [{"act": 0, "nodes": [[1, 2, "Monster", []]]}]}
         html = render(run, 3, [entry])["floor"]
@@ -96,7 +96,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertEqual(r.count("Went another way · suggested A"), 2)  # the open line and the closed summary
         skip = dict(self.CARD, skip=True, call={"src": "bot", "pick": -1}, followedCall=False)
         self.assertIn("Went another way · suggested Skip</span>", render({}, 2, [skip])["floor"])
-        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1", "clicks": 1,
                 "call": {"src": "bot", "pick": 1}, "followedCall": False}
         run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}]}
         self.assertIn("Went another way · suggested Fight</span>", render(run, 3, [node])["floor"])  # the room name the pills show
@@ -122,7 +122,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertEqual(render({"help": [dict(self.CARD)]}, 2, [], node={"floor": 5})["plan"], "")  # no judged decision: no section
 
     def test_tooltip_section_names_the_route_and_what_was_taken(self):
-        node_entry = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+        node_entry = {"kind": "map_pick", "clicks": 1, "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
                       "call": {"src": "bot", "pick": 1}, "followedCall": False}
         card = dict(self.CARD, floor=4)
         run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}], "help": [card, node_entry]}
@@ -135,7 +135,7 @@ class RunHelpRender(unittest.TestCase):
 
     def test_tooltip_names_route_nodes_by_room_type(self):
         nodes = [[1, 1, "Elite", []], [1, 2, "Monster", []], [1, 3, "Monster", []], [1, 4, "Unknown", []]]
-        entry = lambda pick, taken, ok: {"kind": "map_pick", "floor": 3, "options": ["1_1", "2_1", "3_1", "4_1"], "taken": taken,
+        entry = lambda pick, taken, ok: {"kind": "map_pick", "clicks": 1, "floor": 3, "options": ["1_1", "2_1", "3_1", "4_1"], "taken": taken,
                                          "call": {"src": "bot", "pick": pick}, "followedCall": ok}  # no act on the entry
         run = lambda e, maps=[{"act": 0, "nodes": nodes}]: {"maps": maps, "help": [e]}
         got = lambda e, **kw: render(run(e, **kw), 3, [], node={"floor": 3})["plan"]
@@ -147,7 +147,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertIn("Route \u00b7 Node", got(entry(1, "3_1", False), maps=[]))  # no act map: today's text
 
     def test_a_map_move_sits_on_the_tile_of_the_room_it_went_to(self):
-        entry = {"kind": "map_pick", "floor": 3, "options": ["1_1", "2_1"], "taken": "2_1", "call": {"src": "bot", "pick": 1}, "followedCall": True}
+        entry = {"kind": "map_pick", "clicks": 1, "floor": 3, "options": ["1_1", "2_1"], "taken": "2_1", "call": {"src": "bot", "pick": 1}, "followedCall": True}
         run = {"maps": [{"act": 0, "nodes": [[1, 1, "Elite", []], [1, 2, "Monster", []]]}], "help": [entry]}
         for floor, want in ((2, False), (3, True), (4, False)):  # tile floor 3 (F4) is the room reached
             r = render(run, 3, [], node={"floor": floor})
@@ -159,7 +159,7 @@ class RunHelpRender(unittest.TestCase):
 
     def test_calls_that_were_no_choice_are_not_judged_anywhere(self):
         rest = {"kind": "rest", "floor": 3, "options": [], "taken": "PROCEED", "call": {"src": "bot", "pick": -1}, "followedCall": False}
-        one = {"kind": "map_pick", "floor": 3, "act": 0, "options": ["3_16"], "taken": "3_16", "call": {"src": "bot", "pick": 0},
+        one = {"kind": "map_pick", "clicks": 1, "floor": 3, "act": 0, "options": ["3_16"], "taken": "3_16", "call": {"src": "bot", "pick": 0},
                "followedCall": True}
         heal = {"kind": "rest", "floor": 3, "options": ["HEAL", "SMITH"], "taken": "HEAL", "call": {"src": "bot", "pick": 0},
                 "followedCall": True}
@@ -274,7 +274,7 @@ class RunHelpRender(unittest.TestCase):
 
     def test_room_entries_with_col_row_nodes_and_the_proceed_button(self):
         run = {"maps": [{"act": 0, "nodes": [[1, 2, "Monster", []]]}]}  # [row, col, type]; the mod's "2_1" is col 2, row 1
-        node = {"kind": "map_pick", "floor": 3, "act": 0, "asked": False, "options": ["2_1", "3_1"], "taken": "3_1",
+        node = {"kind": "map_pick", "clicks": 0, "floor": 3, "act": 0, "asked": False, "options": ["2_1", "3_1"], "taken": "3_1",
                 "call": {"src": "bot", "pick": 0}, "followedCall": False}
         html = render(run, 3, [node])["floor"]
         self.assertIn("Went another way · suggested Fight</span>", html)  # "2_1" is the Monster node at row 1, col 2
@@ -294,7 +294,7 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotRegex(html, r">(Card|Rest|Path|Shop|Neow|Event|Reward|Treasure|Other)<")
 
     def test_open_rows_name_their_screen_and_the_closed_line_does_not(self):
-        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1",
+        node = {"kind": "map_pick", "floor": 3, "act": 0, "options": [[1, 1], [1, 2]], "taken": "1_1", "clicks": 1,
                 "call": {"src": "bot", "pick": 1}, "followedCall": False}
         rest = {"kind": "rest", "floor": 3, "options": ["HEAL", "SMITH"], "taken": "HEAL", "call": {"src": "bot", "pick": 0},
                 "followedCall": True}

@@ -1084,6 +1084,14 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertNotIn("askedDiffers", plain)
         self.assertNotIn("error", plain)
 
+    def test_clicks_is_kept_as_a_whole_number_and_dropped_otherwise(self):
+        base = {"kind": "map_pick", "floor": 3, "options": ["1_1", "2_1"], "asked": True}
+        got = [self.helped([dict(base, **({} if c is None else {"clicks": c}))])[0] for c in (0, 2, 1.5, "2", True, -1, None, 10**9)]
+        self.assertEqual([e.get("clicks", "dropped") for e in got], [0, 2, "dropped", "dropped", "dropped", "dropped", "dropped", "dropped"])
+        card, = self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"], "clicks": 3}])
+        self.assertEqual(card["clicks"], 3)  # any kind
+        self.assertIn("clicks", handler.run.HELP_LOG_FIELDS)
+
     def test_help_every_marks_runs_whose_mod_logged_every_draft_screen(self):
         opts = ["CARD.A", "CARD.B"]
         def parsed(entries):

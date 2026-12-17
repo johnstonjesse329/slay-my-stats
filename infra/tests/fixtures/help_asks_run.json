@@ -1,0 +1,9 @@
+{
+  "note": "Floor 33 card and floor 1 map_pick are real entries from a run; the floor 2 map_pick (clicks 2) and its legacy map twin are constructed.",
+  "help": [
+    {"kind": "map_pick", "floor": 1, "options": ["1_1", "2_1", "5_1"], "asked": true, "call": {"src": "bot", "pick": 0}, "taken": "5_1", "followedCall": false},
+    {"kind": "map", "floor": 2, "options": [[1, 1], [2, 1]], "taken": [1, 1]},
+    {"kind": "map_pick", "floor": 2, "options": ["1_2", "2_2"], "asked": true, "clicks": 2, "call": {"src": "bot", "pick": 0}, "taken": "1_2", "followedCall": true},
+    {"kind": "card", "floor": 33, "options": [{"id": "CARD.DEVOUR_LIFE"}, {"id": "CARD.BANSHEES_CRY", "mark": "green"}, {"id": "CARD.THE_SCYTHE"}], "asked": false, "call": {"src": "bot", "pick": 1}, "modTaken": ["SKIP"], "taken": ["SKIP"], "takenFrom": "run", "tookMarks": ["skip"], "tookRed": false, "followed": false, "followedCall": false, "bot": {"kind": "card", "id": "BANSHEES_CRY", "slot": 1}, "ours": {"pick": -1}}
+  ]
+}

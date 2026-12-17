@@ -800,7 +800,10 @@ def parse_run(path: Path) -> dict:
 # carries "helpEvery": true; an older mod's run, which logged only the screens the player clicked and sent no "asked", does not,
 # since there the stored asked: true is a default, not a click. The Overview's drafting-help chart counts flagged runs only.
 # v26 affects only: mod uploads with a help log; every other run parses the same.
-PARSER_VERSION = 26
+# v27: a help entry's "clicks" (the mod's count of suggestion-button clicks on that screen) is kept when it is a whole number
+# from 0 to MAX_HELP_CLICKS, and dropped otherwise (it was copied as sent before). Old runs carry no "clicks": they parse the same.
+# v27 affects only: mod uploads whose help log holds "clicks"; every other run parses the same.
+PARSER_VERSION = 27
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1152,6 +1155,7 @@ MAX_HELP = 400  # the mod keeps up to 400 (HelpLog.MaxEntries), every card scree
 MAX_HELP_RULES = 40  # longest "rules" kept: "advice.<10 hex>.json" is 21, "built-in.<rev>" is shorter
 _HELP_RULES_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")  # the upload check refuses any other character
 MAX_HELP_OPTIONS = 12
+MAX_HELP_CLICKS = 1000  # largest "clicks" kept on a help entry
 MAX_HELP_TEXT = 200  # longest "error" / "askedDiffers" text kept
 _HELP_KEY = re.compile(r"[A-Za-z0-9_]{1,40}")
 _HELP_KEY_ID = re.compile(r"[A-Za-z0-9_.\-]{1,80}")  # an item id the mod sends: card, relic, potion or "CARD_REMOVAL"
@@ -1226,9 +1230,14 @@ def _help_json(value, depth=0):
 def _help_extras(e, entry, handled):
     """Copy every field of the raw help entry `e` that the reading above does not handle itself into `entry`,
     as sent. This is what keeps a field the mod adds later (tests/test_ingest.py checks HelpLog.cs against it).
-    A key the entry already has (the reading's own, like "taken") is never overwritten."""
+    A key the entry already has (the reading's own, like "taken") is never overwritten.
+    "clicks" is the one field read here: a whole number from 0 to MAX_HELP_CLICKS, else dropped."""
     for k, v in e.items():
         if k in handled or k in entry or not (isinstance(k, str) and _HELP_KEY.fullmatch(k)):
+            continue
+        if k == "clicks":
+            if _help_int(v, 0, MAX_HELP_CLICKS):
+                entry[k] = v
             continue
         ok, kept = _help_json(v)
         if ok:
@@ -1244,7 +1253,7 @@ HELP_LOG_FIELDS = frozenset({
     "taken", "askedDiffers", "act", "elites", "safe", "shop", "warned", "hp", "maxHp", "band", "eliteChecks",
     "encounter", "suggestion", "weight", "bars", "source", "reason", "belowCut", "missing", "weights",
     "model", "pick", "conf", "take", "margin", "path", "model_pick", "model_bars", "barred", "rule", "trigger", "need",
-    "id", "upgrade", "mark", "marks", "src", "ours", "bot", "slot", "net", "ms", "select"})
+    "id", "upgrade", "mark", "marks", "src", "ours", "bot", "slot", "net", "ms", "select", "clicks"})
 
 # Fields _help_used reads itself, by kind; any other field of an entry is copied by _help_extras.
 _HELP_HANDLED_MAP = {"kind", "floor", "options", "taken", "rules", "build", "commit", "act", "elites", "safe", "shop",
