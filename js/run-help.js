@@ -289,9 +289,9 @@ function helpEntryParts(run, entry) {
   const recommended = entry.skip || options.some(o => o.mark === "green" || o.mark === "yellow");
   const state = helpState(entry);
   const asked = state === "asked";
-  const advisedOpt = src && helpJudged(entry) && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
+  const advisedOpt = state !== "unknown" && src && helpJudged(entry) && entry.followedCall === false ? options.find(o => o.key === callKey) : null;
   const advised = advisedOpt ? (unknownIcon(advisedOpt) || escapeHtml(advisedOpt.label)) : "";
-  const followed = state === "unknown" ? ""
+  const followed = state === "unknown" ? `<span class="run-help-none">${HELP_WORDS.notRecorded}</span>`
     : src ? helpVerdict(helpJudged(entry) ? entry.followedCall : null, advised)
     : !asked ? "" : entry.followed == null
     ? `<span class="run-help-none">${recommended ? "" : "Nothing suggested"}</span>`

@@ -95,6 +95,10 @@ class HelpAsks(unittest.TestCase):
         self.assertIn('title="Not recorded"', html)
         self.assertNotIn("Followed", html)
         self.assertNotIn("Went another way", html)
+        self.assertNotIn("suggested", html)
+        self.assertIn('<span class="run-help-none">Not recorded</span>', html)
+        wrong = pick(floor=5, followedCall=False)  # taken another way, but unknown: still no verdict, in the closed line too
+        self.assertNotIn("suggested", run_js([wrong])["floors"]["6"])
         self.assertIn("run-help-unasked", html)
 
     def test_header_chart_and_tooltip_agree_on_one_mixed_run(self):
