@@ -21,7 +21,9 @@ consistently (the page asks for it after the player's own change). Readable sign
 
 `fixes` names the feedback notes a post closes (its FB numbers). `asked` is how many players
 filed or +1'd any of them, each counted once, and whether you are one; a note's author always
-holds its first +1 (feedback._create). Post ids are not checked against the site's posts: the
+holds its first +1 (feedback._create). The page shows only "You asked for this" (plus the count
+of other players) to those who did; it prints no request count, and credit for an idea goes on
+the item itself in the post. Post ids are not checked against the site's posts: the
 Lambda can't see the site bucket, and an unknown id only ever holds the reactions sent to it.
 
 Items, in the env's partition beside the notes (whose keys all start feedback/, so no note

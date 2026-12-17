@@ -43,12 +43,13 @@ class PostsTest(unittest.TestCase):
 
     def test_newest_first_with_header_fields(self):
         self.write('2026-11-01-older.html', '<!--\ntitle: Older\n-->\n<p>Old.</p>\n')
-        self.write('2026-11-18-span-panel.html', '<!--\ntitle: Add up a stretch\nfixes: FB-12, FB-31\n-->\n<p>New.</p>')
+        self.write('2026-11-18-span-panel.html',
+                   '<!--\ntitle: Add up a stretch\nfixes: FB-12, FB-31\n-->\n<p>New. FB-12 FB-31</p>')
         posts = build_site.posts()
         self.assertEqual([p['id'] for p in posts], ['span-panel', 'older'])
         self.assertEqual(posts[0]['fixes'], [12, 31])
         self.assertEqual(posts[0]['title'], 'Add up a stretch')
-        self.assertEqual(posts[0]['body'], '<p>New.</p>')
+        self.assertEqual(posts[0]['body'], '<p>New. FB-12 FB-31</p>')
         self.assertEqual(posts[1]['fixes'], [])
 
     def test_bad_posts_stop_the_build(self):
@@ -64,6 +65,20 @@ class PostsTest(unittest.TestCase):
                 with self.assertRaises(build_site.PageError):
                     build_site.posts()
 
+    def test_every_fixed_note_is_credited_or_owned(self):
+        self.write('2026-11-18-x.html', '<!--\ntitle: x\nfixes: FB-12, FB-31\n-->\n<p>Inspired by Ana (FB-12).</p>')
+        with self.assertRaisesRegex(build_site.PageError, 'FB-31'):
+            build_site.posts()
+        self.write('2026-11-18-x.html', '<!--\ntitle: x\nfixes: FB-12, FB-31\nown: FB-31\n-->\n<p>(FB-12)</p>')
+        self.assertEqual(build_site.posts()[0]['fixes'], [12, 31])
+        # FB-1 is not FB-12
+        self.write('2026-11-18-x.html', '<!--\ntitle: x\nfixes: FB-1\n-->\n<p>(FB-12)</p>')
+        with self.assertRaises(build_site.PageError):
+            build_site.posts()
+        self.write('2026-11-18-x.html', '<!--\ntitle: x\nfixes: FB-1\nown: 1\n-->\n<p>x</p>')
+        with self.assertRaises(build_site.PageError):
+            build_site.posts()
+
     def test_an_id_once(self):
         self.write('2026-11-01-same.html', '<!-- title: a -->')
         self.write('2026-11-18-same.html', '<!-- title: b -->')
@@ -71,7 +86,7 @@ class PostsTest(unittest.TestCase):
             build_site.posts()
 
     def test_page_body_puts_the_posts_at_the_mark(self):
-        self.write('2026-11-18-span-panel.html', "<!--\ntitle: Tom & Jerry's\nfixes: FB-7\n-->\n<p>Body</p>")
+        self.write('2026-11-18-span-panel.html', "<!--\ntitle: Tom & Jerry's\nfixes: FB-7\nown: FB-7\n-->\n<p>Body</p>")
         self.write('2026-11-17-older.html', '<!-- title: Older -->\n<p>Older body</p>')
         page = self.dir.parent / f'{self.dir.name}-page.html'
         self.addCleanup(page.unlink, missing_ok=True)
