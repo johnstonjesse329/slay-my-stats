@@ -3,7 +3,7 @@
 
     python tools/release.py ready <branch> --summary "..." [--with <branch> ...] [--session <id>]
     python tools/release.py status | drop <branch> | hold <branch> | requeue <branch>
-    python tools/release.py merge [--worktree <path>]          # the shipper only
+    python tools/release.py merge [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]   # the shipper only
     python tools/release.py check-ship <gamma|prod> <sha> [--confirm <sha7>]
     python tools/release.py mark-shipped <gamma|prod> <sha>    # ship.py calls this after a good deploy
 
@@ -28,6 +28,9 @@ Workflow
    thrown away; the reason is printed). Held and stale entries are skipped with a reason. A new `merge`, `drop`,
    `hold` or a changed sha of a member invalidates the active release. `merge` does not ship: it prints the
    command (from the release's worktree). A second `merge` while one runs is refused (single-shipper lock).
+   Opt-in `--wait-quiet <min>`: first waits until no entry was marked ready/changed (newest `ready_at`) for that
+   many minutes, polling the queue every ~15 s with a plain read (no lock held), printing a line per change at
+   most once a minute; `--wait-max <min>` (default 20) caps the wait, after which it merges anyway and says so.
    The queue lock is held only to snapshot the entries and to write the release, so a slow ENTRY_CHECK never
    blocks `ready`/`drop`/`hold`; one that lands mid-merge makes the new release invalid (with that reason).
 3. ship.py gamma refuses any HEAD that is not the active release's tip, and any release whose base is no longer
@@ -605,9 +608,43 @@ def prepare_worktree(repo: Path, wt: Path, base: str) -> None:
         git(repo, "worktree", "add", "-q", "--detach", str(wt), base)
 
 
-def cmd_merge(repo, worktree=None, say=print) -> int:
+POLL_SECONDS = 15
+SAY_EVERY_SECONDS = 60
+
+
+def _epoch(stamp: str) -> float:
+    return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
+def wait_quiet(repo, quiet: float, cap: float, say=print, sleep=time.sleep, clock=time.time) -> str:
+    """Block until the newest entry `ready_at` is `quiet` minutes old, or `cap` minutes have passed (then go on
+    anyway and say so). Polls the queue by a plain read (no lock held between polls); one line per state change,
+    at most one a minute. Returns "quiet", "cap" or "empty"."""
+    start = clock()
+    last_said, said_for = None, None
+    while True:
+        stamps = [(e["ready_at"], b) for b, e in read_state(repo)["entries"].items() if e.get("ready_at")]
+        if not stamps:
+            return "empty"
+        newest, branch = max(stamps)
+        t = clock()
+        age = t - _epoch(newest)
+        if age >= quiet * 60:
+            return "quiet"
+        if t - start >= cap * 60:
+            say(f"waiting: cap of {cap:g}m reached (last ready {age / 60:.0f}m ago, branch {branch}); merging anyway")
+            return "cap"
+        if newest != said_for and (last_said is None or t - last_said >= SAY_EVERY_SECONDS):
+            say(f"waiting: last ready {age / 60:.0f}m ago (branch {branch}), merging at quiet {quiet:g}m")
+            last_said, said_for = t, newest
+        sleep(POLL_SECONDS)
+
+
+def cmd_merge(repo, worktree=None, say=print, quiet=None, wait_max=20.0, sleep=time.sleep, clock=time.time) -> int:
     cfg = settings(repo)
     repo = Path(repo)
+    if quiet:
+        wait_quiet(repo, quiet, wait_max, say, sleep, clock)
     cd = common_dir(repo)
     with contextlib.ExitStack() as stack:
         try:
@@ -819,6 +856,8 @@ def main(argv=None) -> int:
         sub.add_parser(n).add_argument("branch")
     p = sub.add_parser("merge")
     p.add_argument("--worktree")
+    p.add_argument("--wait-quiet", type=float, metavar="MINUTES")
+    p.add_argument("--wait-max", type=float, default=20.0, metavar="MINUTES")
     p = sub.add_parser("check-ship")
     p.add_argument("stage", choices=["gamma", "prod"])
     p.add_argument("sha")
@@ -840,7 +879,7 @@ def main(argv=None) -> int:
         if a.cmd == "status":
             return cmd_status(repo)
         if a.cmd == "merge":
-            return cmd_merge(repo, a.worktree)
+            return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max)
         if a.cmd == "check-ship":
             ok, msg = check_ship(repo, a.stage, a.sha, a.confirm)
             print(("release: ok, " if ok else "release: refused, ") + msg)

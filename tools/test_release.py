@@ -4,6 +4,7 @@
 
 No network, no AWS. The throwaway repo has tools/ship.py, so release.py treats it as the site repo.
 """
+import datetime
 import io
 import json
 import os
@@ -507,6 +508,68 @@ class Merge(Env):
         self.assertEqual(self.rel()["members"], {})
         self.assertIn("incomplete", self.out())
         self.assertFalse((wt / "b.txt").exists())
+
+
+class WaitQuiet(Env):
+    def setUp(self):
+        super().setUp()
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"})
+        self.ready("a")
+        self.t = release._epoch(release.now())
+        self.slept = []
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+        if self.on_sleep:
+            self.on_sleep(len(self.slept))
+
+    on_sleep = None
+
+    def run_merge(self, quiet, wait_max=20.0):
+        return release.cmd_merge(self.work, self.root / "release-wt", say=self.sayfn, quiet=quiet,
+                                 wait_max=wait_max, sleep=self.sleep, clock=self.clock)
+
+    def test_already_quiet_merges_immediately(self):
+        self.t += 600
+        self.assertEqual(self.run_merge(5), 0, self.out())
+        self.assertEqual(self.slept, [])
+        self.assertEqual(set(self.rel()["members"]), {"a"})
+
+    def test_new_ready_mid_wait_extends_the_wait(self):
+        def arrive(n):
+            if n == 4:   # one minute in: b is queued, restarting the quiet window
+                self.ready("b")
+                e = self.state()
+                e["entries"]["b"]["ready_at"] = datetime.datetime.fromtimestamp(
+                    self.t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                (release.common_dir(self.work) / release.QUEUE_FILE).write_text(json.dumps(e))
+        self.on_sleep = arrive
+        self.assertEqual(self.run_merge(2), 0, self.out())
+        self.assertGreaterEqual(sum(self.slept), 180)   # a alone was quiet at 120 s; b restarted the window
+        self.assertEqual(set(self.rel()["members"]), {"a", "b"})
+        self.assertIn("waiting: last ready", self.out())
+
+    def test_cap_reached_merges_anyway_and_says_so(self):
+        def keep_busy(n):
+            e = self.state()
+            e["entries"]["a"]["ready_at"] = datetime.datetime.fromtimestamp(
+                self.t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            (release.common_dir(self.work) / release.QUEUE_FILE).write_text(json.dumps(e))
+        self.on_sleep = keep_busy
+        self.assertEqual(self.run_merge(5, wait_max=1), 0, self.out())
+        self.assertIn("cap of 1m reached", self.out())
+        self.assertLessEqual(sum(self.slept), 75)
+        self.assertEqual(set(self.rel()["members"]), {"a"})
+
+    def test_no_flag_does_not_wait(self):
+        self.assertEqual(self.run_merge(None), 0, self.out())
+        self.assertEqual(self.slept, [])
+        self.assertNotIn("waiting", self.out())
 
 
 class MidMerge(Env):
