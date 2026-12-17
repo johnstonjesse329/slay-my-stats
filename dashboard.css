@@ -236,8 +236,7 @@ html { -webkit-tap-highlight-color: transparent; }
 .pb-win-modes { flex-direction: column; flex-wrap: nowrap; align-items: center; gap: 0; font-size: var(--fs-xs); color: var(--text-dim); font-weight: 500; line-height: 1.45; margin: 0.1rem 0 0.2rem; }
 .pb-bar { display: block; height: 6px; width: min(100%, 8rem); margin: 7px auto 0; border-radius: 3px; background: rgba(255,255,255,0.10); overflow: hidden; }
 .pb-bar i { display: block; height: 100%; border-radius: inherit; }
-/* Multiplayer's bar, under solo's: striped, as the home page draws Multi. */
-.pb-bar + .pb-bar { margin-top: 3px; }
+/* Multiplayer's bar sits under its own Multi line: banded, as the home page draws Multi. */
 .pb-bar-multi i { background-image: repeating-linear-gradient(135deg, rgba(13,12,26,0.55) 0 3px, transparent 3px 6px); }
 .pb-table tr.pb-group th { color: var(--text-dim); font-size: var(--fs-md); }
 /* The Total column sits apart from the characters, on an inset surface. */

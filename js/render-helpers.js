@@ -152,10 +152,10 @@ function renderPersonalBests() {
   // One figure per cell: a share of runs, the counts behind it on hover.
   const pct = (n, d) => !d ? "—"
     : `<span data-tip="${fmtInt(n)} of ${fmtInt(d)} run${d !== 1 ? "s" : ""}">${fmtWinPct(n, d)}</span>`;
-  // A tier's win rate over a thin bar in the character's colour. When the filters take in both
-  // solo and multiplayer runs (All), every tier draws both bars, Multi striped as on the home
-  // page, so the two read apart without a second set of figures, and a tier with no runs of
-  // one kind shows that empty bar rather than dropping it.
+  // A tier's combined win rate and record, then a line per mode (Solo, Multi) with its own
+  // percentage and record, each followed by its own thin bar in the character's colour; Multi's
+  // is banded as on the home page. A mode with no runs is left out (Solo too, when only Multi has
+  // runs); the headline stays. A phone shows the headline over one solid bar at that win rate.
   const bothKinds = total.tiers.all?.solo.runs && total.tiers.all?.multi.runs;
   const bar = (t, c, cls = "") => `<span class="pb-bar${cls}"><i style="width:${t.runs ? Math.round(t.wins / t.runs * 100) : 0}%;background-color:${c.bar || c.color}"></i></span>`;
   const runsOf = t => !t.runs ? "no runs" : `${fmtInt(t.wins)} of ${fmtInt(t.runs)} run${t.runs !== 1 ? "s" : ""} (${fmtWinPct(t.wins, t.runs)})`;
@@ -165,13 +165,13 @@ function renderPersonalBests() {
     const rate = bothKinds
       ? `<span data-tip="Solo: ${runsOf(t.solo)}\nMulti: ${runsOf(t.multi)}">${fmtWinPct(t.wins, t.runs)}</span>`
       : pct(t.wins, t.runs);
-    const bars = bothKinds || t.multi.runs
-      ? bar(t.solo, c) + bar(t.multi, c, " pb-bar-multi") : bar(t.solo, c);
+    const showSolo = t.solo.runs || !t.multi.runs;
+    const mode = (name, m, cls = "") => `<div class="pb-win-modes"><span>${name} ${fmtWinPct(m.wins, m.runs)} ${record(m)}</span></div>${bar(m, c, cls)}`;
     return `<div class="pb-win-desktop"><div class="pb-win-line"><strong style="color:${c.text || c.color}">${rate}</strong><span>${record(t)}</span></div>
-      <div class="pb-win-modes"><span>Solo ${record(t.solo)}</span><span>Multi ${record(t.multi)}</span></div>${bars}</div>
+      ${showSolo ? mode("Solo", t.solo) : ""}${t.multi.runs ? mode("Multi", t.multi, " pb-bar-multi") : ""}</div>
       <button type="button" class="pb-win-tap pb-pop-trigger" style="color:${c.text || c.color}" aria-haspopup="dialog" aria-expanded="false"
         data-record="${record(t)}" data-solo="${record(t.solo)}" data-multi="${record(t.multi)}">
-        <strong>${fmtWinPct(t.wins, t.runs)}</strong>${bars}</button>`;
+        <strong>${fmtWinPct(t.wins, t.runs)}</strong>${bar(t, c)}</button>`;
   };
 
   // [label, cell, row class]
