@@ -2036,6 +2036,7 @@ _JS_MODULES = [
     "update.js",
     "page-nav.js",
     "sticky-offsets.js",
+    "jump-bar.js",
     "cards-page.js",
     "relics-page.js",
     "events-page.js",
@@ -2553,10 +2554,26 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 
 <main id="main-content">
 <div id="page-overview">
+<!-- One button per section below, in page order: infra/tests/test_jump_bar.py fails when they drift. -->
+<nav class="detail-section-nav" id="overview-section-nav" aria-label="Overview sections">
+  <span class="detail-section-nav-label">Jump to</span>
+  <button type="button" class="toggle-btn" data-section="asc-tracker-box">Ascensions</button>
+  <button type="button" class="toggle-btn" data-section="overview-run-stats">Run statistics</button>
+  <button type="button" class="toggle-btn" data-section="helpWinBox">Drafting help</button>
+  <button type="button" class="toggle-btn" data-section="asc-readings-chart">Run readings</button>
+  <button type="button" class="toggle-btn" data-section="overview-synergies">Synergies</button>
+  <button type="button" class="toggle-btn" data-section="overview-time">Time played</button>
+  <button type="button" class="toggle-btn" data-section="overview-month">By month</button>
+  <button type="button" class="toggle-btn" data-section="overview-asc-win">By ascension</button>
+  <button type="button" class="toggle-btn" data-section="overview-final-boss">Final boss</button>
+  <button type="button" class="toggle-btn" data-section="op-board">OP runs</button>
+  <button type="button" class="toggle-btn" data-section="overview-choices">Choices</button>
+  <button type="button" class="toggle-btn" data-section="overview-fights">Fights</button>
+</nav>
 <p id="overview-history-summary"></p>
 <div class="cards" id="summary-cards"></div>
 <div class="grid-1">
-  <div class="chart-box" id="asc-tracker-box">
+  <div class="chart-box" id="asc-tracker-box" tabindex="-1">
     <div class="asc-head">
       <div>
         <h2>Ascension tracker</h2>
@@ -2568,25 +2585,25 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   </div>
 </div>
 
-<h2 class="group-head">Run statistics</h2>
+<h2 class="group-head" id="overview-run-stats" tabindex="-1">Run statistics</h2>
 <div class="chart-box" id="personal-bests-cards"></div>
 
-<div class="chart-box" id="helpWinBox">
+<div class="chart-box" id="helpWinBox" tabindex="-1">
   <h3>Wins and drafting help</h3>
   <div class="multiples multiples-help" id="helpWinGrid"></div>
 </div>
 
 <!-- Filled in by js/render-helpers.js. -->
-<section class="chart-box" id="asc-readings-chart" hidden></section>
+<section class="chart-box" id="asc-readings-chart" tabindex="-1" hidden></section>
 
-<div class="chart-box" id="overview-synergies">
+<div class="chart-box" id="overview-synergies" tabindex="-1">
   <h3>Win % by synergy</h3>
   <p class="chart-caption">Wins and losses when the final deck had these connections. A run can count toward several synergies.</p>
   <div class="overview-synergy-grid"></div>
 </div>
 
 <div class="grid-1">
-  <div class="chart-box">
+  <div class="chart-box" id="overview-time" tabindex="-1">
     <h3>Time played</h3>
     <p class="chart-caption">Hours on each character and its share of your total, and median run length in runs you lost and runs you won.</p>
     <div id="time-lanes"></div>
@@ -2595,7 +2612,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 
 <!-- A row to itself: it gains a month every month. -->
 <div class="grid-1">
-  <div class="chart-box">
+  <div class="chart-box" id="overview-month" tabindex="-1">
     <h3>Win % by month</h3>
     <p class="chart-caption">Dotted lines mark when each game build was first played.</p>
     <div class="multiples multiples-month" id="monthlyWinGrid"></div>
@@ -2603,21 +2620,21 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 </div>
 
 <div class="grid-2 grid-stretch">
-  <div class="chart-box">
+  <div class="chart-box" id="overview-asc-win" tabindex="-1">
     <h3>Win % by ascension</h3>
     <p class="chart-caption">Share of runs won at each ascension, by character.</p>
     <div class="multiples multiples-asc" id="ascWinGrid"></div>
   </div>
-  <div class="chart-box">
+  <div class="chart-box" id="overview-final-boss" tabindex="-1">
     <h3>Final boss win %</h3>
     <p class="chart-caption">Of the runs that reached the final boss, the share that beat it.<span id="final-boss-a10-note"> Ascension 10's two Act 3 bosses are shown separately.</span></p>
     <div class="pivot-wrap"><table class="pivot" id="final-boss-win-table"></table></div>
   </div>
 </div>
 
-<div class="chart-box" id="op-board" hidden></div>
+<div class="chart-box" id="op-board" tabindex="-1" hidden></div>
 
-<h2 class="group-head">Choices</h2>
+<h2 class="group-head" id="overview-choices" tabindex="-1">Choices</h2>
 <div class="grid-2">
   <div class="chart-box">
     <h3>Win % by elites defeated</h3>
@@ -2642,7 +2659,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   </div>
 </div>
 
-<h2 class="group-head">Fights</h2>
+<h2 class="group-head" id="overview-fights" tabindex="-1">Fights</h2>
 <div class="grid-1">
   <div class="chart-box">
     <h3>Fight win %</h3>

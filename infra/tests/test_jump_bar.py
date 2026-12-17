@@ -1,4 +1,4 @@
-"""The run page's Jump to bar lists every section under it, in page order.
+"""The run page's and the Overview's Jump to bars list every section under them, in page order.
 
 A section added to #detail-content without a button is how Run records and
 Suggestions went missing from the bar; this fails until the two match.
@@ -108,6 +108,117 @@ class T(unittest.TestCase):
         self.assertTrue(any("not a section" in p for p in problems(wrap('<div id="a" tabindex="-1"></div>'))))
         swapped = '<section id="b" tabindex="-1"></section><div id="a" tabindex="-1"></div>'
         self.assertTrue(any("differs from page order" in p for p in problems(wrap(swapped))))
+
+
+# ---- Overview ----
+# A group heading owns the boxes after it (Run statistics: its table; Choices and Fights: their charts).
+OWNED_BOXES = {"overview-run-stats": 1, "overview-choices": 99, "overview-fights": 99}
+# Hidden while empty: its button is hidden with it (js/jump-bar.js syncOverviewJump).
+MAY_BE_HIDDEN = {"asc-readings-chart", "op-board"}
+
+
+class _Overview(HTMLParser):
+    """The Overview's Jump to buttons and its sections: group headings and chart boxes, either
+    directly in #page-overview or one level down in a .grid-N row."""
+
+    def __init__(self):
+        super().__init__()
+        self.depth = None
+        self.in_nav = False
+        self.button = None
+        self.buttons = []
+        self.items = []            # (id, attrs, hidden) in page order
+        self.row_depth = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        cls = (attrs.get("class") or "").split()
+        if self.depth is None:
+            if attrs.get("id") == "page-overview":
+                self.depth = 0
+            return
+        if self.in_nav and "data-section" in attrs:
+            self.button = [attrs["data-section"], ""]
+        top_level = self.depth == 0 or (self.depth == 1 and self.row_depth == 1)
+        if self.depth == 0 and "detail-section-nav" in cls:
+            self.in_nav = True
+        elif top_level and ("chart-box" in cls or "group-head" in cls):
+            self.items.append((attrs.get("id"), attrs, "group-head" in cls))
+        elif self.depth == 0 and any(c.startswith("grid-") for c in cls):
+            self.row_depth = 1
+        if tag not in VOID:
+            self.depth += 1
+
+    def handle_data(self, data):
+        if self.button:
+            self.button[1] += data
+
+    def handle_endtag(self, tag):
+        if self.depth is None or tag in VOID:
+            return
+        if self.button and tag == "button":
+            self.buttons.append(tuple(self.button))
+            self.button = None
+        self.depth -= 1
+        if self.depth == 0:
+            self.in_nav = False
+            self.row_depth = None
+        if self.depth < 0:
+            self.depth = None
+
+
+def overview_problems(html):
+    page = _Overview()
+    page.feed(html)
+    found, sections, owned = [], [], 0
+    for ident, attrs, is_head in page.items:
+        if owned > 0 and not is_head:
+            owned -= 1
+            continue
+        owned = OWNED_BOXES.get(ident, 0)
+        sections.append((ident, attrs))
+    for ident, attrs in sections:
+        if not ident:
+            found.append(f"an Overview section has no id: {attrs}")
+        elif attrs.get("tabindex") != "-1":
+            found.append(f'#{ident} needs tabindex="-1" so its Jump to button can focus it')
+    ids = [i for i, _ in sections if i]
+    listed = [s for s, _ in page.buttons]
+    for ident in ids:
+        if ident not in listed:
+            found.append(f"#{ident} has no Jump to button")
+    for ident in listed:
+        if ident not in ids:
+            found.append(f"Jump to button points at #{ident}, which is not an Overview section")
+    if not found and listed != ids:
+        found.append(f"Jump to order {listed} differs from page order {ids}")
+    for ident, label in page.buttons:
+        if not label.strip():
+            found.append(f"Jump to button for #{ident} has no label")
+    return found, page
+
+
+class OverviewT(unittest.TestCase):
+    def test_overview(self):
+        source = (REPO / "run.py").read_text(encoding="utf-8")
+        html = source[source.index('<div id="page-overview"'):source.index("<!-- end #page-overview -->")]
+        found, page = overview_problems(html)
+        self.assertGreaterEqual(len(page.buttons), 12, "Overview Jump to bar not found in run.py")
+        self.assertEqual(found, [])
+
+    def test_hideable_sections_exist(self):
+        source = (REPO / "run.py").read_text(encoding="utf-8")
+        for ident in MAY_BE_HIDDEN:
+            self.assertIn(f'id="{ident}"', source)
+
+    def test_catches_drift(self):
+        nav = '<nav class="detail-section-nav"><button data-section="a">A</button><button data-section="b">B</button></nav>'
+        ok = '<div class="chart-box" id="a" tabindex="-1"></div><div class="grid-1"><div class="chart-box" id="b" tabindex="-1"><p>x</p></div></div>'
+        wrap = lambda body: f'<div id="page-overview">{nav}{body}</div>'
+        self.assertEqual(overview_problems(wrap(ok))[0], [])
+        extra = ok + '<div class="grid-2"><div class="chart-box" id="c" tabindex="-1"></div></div>'
+        self.assertTrue(any("#c has no Jump to button" in p for p in overview_problems(wrap(extra))[0]))
+        self.assertTrue(any("no id" in p for p in overview_problems(wrap(ok + '<div class="chart-box"></div>'))[0]))
 
 
 if __name__ == "__main__":

@@ -597,46 +597,8 @@ function renderDetailRunList(pageStep = 0) {
 
 // ---- Run header ----
 
-const detailSectionNav = document.querySelector(".detail-section-nav");
-detailSectionNav.addEventListener("click", event => {
-  const button = event.target.closest("[data-section]");
-  if (!button) return;
-  const section = document.getElementById(button.dataset.section);
-  section.focus({ preventScroll: true });
-  section.scrollIntoView({ block: "start" });
-});
-// Marks the section nearest the top as the current one.
-function markDetailSection() {
-  if (!detailSectionNav.offsetParent) return;
-  const line = detailSectionNav.offsetHeight + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--filter-bar-h")) || 0) + 24;
-  let current = null;
-  const buttons = detailSectionNav.querySelectorAll("[data-section]");
-  for (const b of buttons) {
-    const el = document.getElementById(b.dataset.section);
-    if (el && el.getBoundingClientRect().top <= line) current = b;
-  }
-  const moved = current && !current.classList.contains("active");
-  for (const b of buttons) b.classList.toggle("active", b === current);
-  // Where the bar is narrower than its buttons it scrolls sideways: keep the current one in it.
-  if (moved) {
-    const bar = detailSectionNav.getBoundingClientRect(), box = current.getBoundingClientRect(), pad = 40;
-    const shown = [...buttons].filter(b => !b.hidden);
-    if (current === shown[0]) detailSectionNav.scrollLeft = 0;
-    else if (current === shown[shown.length - 1]) detailSectionNav.scrollLeft = detailSectionNav.scrollWidth;
-    else if (box.left < bar.left + pad) detailSectionNav.scrollLeft -= bar.left + pad - box.left;
-    else if (box.right > bar.right - pad) detailSectionNav.scrollLeft += box.right - (bar.right - pad);
-  }
-  markDetailNavEdges();
-}
-// Fades the side of the bar that has more buttons past it.
-function markDetailNavEdges() {
-  const nav = detailSectionNav;
-  nav.classList.toggle("more-left", nav.scrollLeft > 2);
-  nav.classList.toggle("more-right", nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2);
-}
-detailSectionNav.addEventListener("scroll", markDetailNavEdges, { passive: true });
-window.addEventListener("resize", markDetailNavEdges, { passive: true });
-window.addEventListener("scroll", markDetailSection, { passive: true });
+const detailSectionNav = document.querySelector("#detail-content .detail-section-nav");
+const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJumpBar(detailSectionNav);
 
 // Shows `run` (one of this profile's) in the copy its party tabs pick: the profile's own, a
 // partner's, or the whole party's (see detailView). A partner's copy is fetched first; the tabs
