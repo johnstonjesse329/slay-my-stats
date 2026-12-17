@@ -135,7 +135,7 @@ class T(unittest.TestCase):
         # The heading is the first thing in the section it names.
         card = (REPO / "js" / "card-face.js").read_text(encoding="utf-8")
         self.assertRegex(card, r'getElementById\("detail-deck-relics"\)\.innerHTML = `\s*<h2[^>]*>Final deck</h2>')
-        # The Synergies heading opens the explorer, which fills its own section before the deck's.
+        # The Synergies heading opens the explorer, which fills its own section after the deck's.
         self.assertRegex(card, r'head = only \? [^\n]*\n\s*: `<h2 class="group-head">Synergies</h2>')
         self.assertRegex(card, r'getElementById\("detail-synergies"\)\.innerHTML = renderDeckLinksHtml')
         detail = (REPO / "js" / "run-detail.js").read_text(encoding="utf-8")

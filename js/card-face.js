@@ -549,7 +549,7 @@ function renderDetailDeckRelics(run) {
       `<button type="button" data-deck-view="${id}" aria-pressed="${view === id}">${label}</button>`).join("") + `</div>` : "";
   const relicHtml  = renderRelicTiles(relics);
 
-  // Synergies sit above the deck cards, in their own Jump to section.
+  // Synergies sit below the deck cards, in their own Jump to section.
   document.getElementById("detail-synergies").innerHTML = renderDeckLinksHtml(deck, relics, run.char);
   document.getElementById("detail-deck-relics").innerHTML = `
     <h2 class="group-head">Final deck</h2>
