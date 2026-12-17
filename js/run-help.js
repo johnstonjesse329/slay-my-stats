@@ -173,6 +173,10 @@ const helpVerdict = (followed, advised = "") => followed == null ? ""
 
 // The screen's name, shown dim after the icon on the open floor's rows; other kinds get none.
 const HELP_SCREEN_LABELS = { map: "Path", map_pick: "Path", rest: "Rest site", shop: "Shop" };
+const HELP_SELECT_LABELS = { DeckUpgrade: "Upgrade", DeckRemoval: "Remove", DeckTransform: "Transform", DeckEnchant: "Enchant" };
+
+// A card_select row is named by what the deck picker was for; any other or missing `select` reads "Deck".
+const helpScreenLabel = entry => entry.kind === "card_select" ? (HELP_SELECT_LABELS[entry.select] || "Deck") : HELP_SCREEN_LABELS[entry.kind];
 
 // One screen inside a floor: what it was for, everything on offer, and whether the pick followed the
 // suggestion. `head` is the short form for the floor's closed line: what it was for and what was taken.
@@ -257,12 +261,15 @@ function helpEntryParts(run, entry) {
   const label = asked ? HELP_WORDS.asked : HELP_WORDS.notAsked;
   const icon = `<img class="run-help-ico" src="/advice_help.png" alt="${label}" title="${label}">`;
   const cls = asked ? "" : " run-help-unasked";
-  const screen = HELP_SCREEN_LABELS[entry.kind] ? `<span class="run-help-screen">${HELP_SCREEN_LABELS[entry.kind]}</span>` : "";
+  const screenName = helpScreenLabel(entry);
+  const screen = screenName ? `<span class="run-help-screen">${screenName}</span>` : "";
+  // A card_select's logged options are only the first cards of the deck grid, not a choice screen's options: draw the taken cards instead.
+  const shown = entry.kind === "card_select" ? taken : offer;
   return {
     asked, callKey, suggested, takenNames,
     head: `<span class="run-help-head-item${cls}">${icon}${taken}${advised ? helpVerdict(false, advised) : ""}</span>`,
     body: `<div class="run-help-entry${cls}"><div class="run-help-entry-top">${icon}${screen}${followed}</div>
-      <div class="run-help-offer">${offer}</div></div>`,
+      <div class="run-help-offer">${shown}</div></div>`,
   };
 }
 
@@ -348,7 +355,9 @@ function helpPanelHtml(run) {
 // The Timeline tile's label for each kind of screen (reward is left to the detail panel). A grid is the deck screen
 // (remove, upgrade or transform a card), so it reads "Deck".
 const HELP_TILE_LABELS = { map: "Route", map_pick: "Route", card: "Card", shop: "Shop", event: "Event", rest: "Rest",
-  treasure: "Relic", card_select: "Remove", ancient: "Ancient", grid: "Deck" };
+  treasure: "Relic", card_select: "Deck", ancient: "Ancient", grid: "Deck" };
+// A tile's label: a deck picker is named by what it does (Upgrade, Remove, ...), the rest by their kind.
+const helpTileLabel = e => e.kind === "card_select" ? helpScreenLabel(e) : HELP_TILE_LABELS[e.kind];
 
 // The shown suggestions of one floor (a timeline node of the run page): entries with a call src, on the floor
 // the tile sits on (the mod's floor is index + 1; the Ancient screen is floor 0).
@@ -376,7 +385,7 @@ function helpTipHtml(run, node) {
           parts.takenNames = [same ? took[0].replace(/^\?/, "Event") : room(took[0])];
         }
       }
-      const head = [HELP_TILE_LABELS[e.kind], parts.suggested].filter(Boolean).join(" · ");
+      const head = [helpTileLabel(e), parts.suggested].filter(Boolean).join(" · ");
       const verdict = e.followedCall ? `<span class="nt-help-verdict run-help-yes">✓ Followed</span>`
         : `<span class="nt-help-verdict run-help-no">✗ Player took ${parts.takenNames.length ? escapeHtml(parts.takenNames.join(", ")) : "nothing"}</span>`;
       return `<div class="nt-help-line">${escapeHtml(head)} ${verdict}</div>`;
@@ -394,8 +403,8 @@ function helpFloorTags(run, node) {
   // One item per kind: a lone decision is "<Label> ✓" or "<Label> ✗", several are "<Label> n/m" (followed of judged).
   const groups = [];
   for (const e of here) {
-    let g = groups.find(x => x.label === HELP_TILE_LABELS[e.kind]);
-    if (!g) groups.push(g = { label: HELP_TILE_LABELS[e.kind], route: HELP_MAP_KINDS.includes(e.kind), list: [] });
+    let g = groups.find(x => x.label === helpTileLabel(e));
+    if (!g) groups.push(g = { label: helpTileLabel(e), route: HELP_MAP_KINDS.includes(e.kind), list: [] });
     g.list.push(e);
   }
   groups.sort((a, b) => b.route - a.route);  // Route first, the rest keep log order

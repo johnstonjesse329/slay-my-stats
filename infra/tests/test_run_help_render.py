@@ -230,12 +230,47 @@ class RunHelpRender(unittest.TestCase):
                "call": {"src": "bot", "pick": 1}, "taken": ["CARD.A"], "followedCall": False}
         html = render({}, 4, [sel])["floor"]
         self.assertIn("Went another way · suggested B</span>", html)
-        self.assertRegex(html, r'run-help-opt-green[^>]*>B</span>')
+        body = html.split('class="run-help-floor-body"')[1]
+        self.assertNotIn("run-help-opt-green", body)  # the logged options are a slice of the deck: no offer list
+        self.assertEqual(len(re.findall(r'run-help-opt ', body)), 1)  # only the taken card (A)
         nothing = dict(sel, call={"src": "bot", "pick": -1})
         nothing.pop("followedCall")
         html = render({}, 4, [nothing])["floor"]
         self.assertNotIn("Skip", html)
         self.assertNotIn("run-help-opt-green", html)
+
+    def test_card_select_label_per_select_and_no_offer_list(self):
+        base = {"kind": "card_select", "floor": 4, "asked": False, "options": ["CARD.A", "CARD.B"],
+                "call": {"src": "bot", "pick": 0}, "taken": ["CARD.B"], "followedCall": False}
+        for select, label in (("DeckUpgrade", "Upgrade"), ("DeckRemoval", "Remove"), ("DeckTransform", "Transform"),
+                              ("DeckEnchant", "Enchant"), ("Other", "Deck"), (None, "Deck")):
+            entry = dict(base, select=select) if select else dict(base)
+            body = render({}, 4, [entry])["floor"].split('class="run-help-floor-body"')[1]
+            self.assertIn(f'<span class="run-help-screen">{label}</span>', body, select)
+            self.assertEqual(len(re.findall(r'run-help-opt ', body)), 1, select)  # taken pill only
+            self.assertRegex(body, r'run-help-opt[^>]*>B</span>')
+
+    def test_card_select_tile_and_tooltip_label_follows_the_select(self):
+        sel = {"kind": "card_select", "floor": 4, "select": "DeckUpgrade", "asked": False, "options": ["CARD.A", "CARD.B"],
+               "call": {"src": "bot", "pick": 1}, "taken": ["CARD.A"], "followedCall": False}
+        r = render({"help": [sel]}, 4, [], node={"floor": 3})
+        self.assertIn("Upgrade ✗</span>", r["tags"])
+        self.assertNotIn("Remove", r["tags"])
+        self.assertIn("Upgrade · B <span", r["plan"])
+        self.assertNotIn("Remove", r["plan"])
+        rem = render({"help": [dict(sel, select="DeckRemoval")]}, 4, [], node={"floor": 3})
+        self.assertIn("Remove ✗</span>", rem["tags"])
+
+    def test_deck_picker_with_a_pick_past_the_logged_slice(self):
+        opts = [f"CARD.C{i}" for i in range(12)]
+        entry = {"kind": "card_select", "floor": 44, "select": "DeckUpgrade", "asked": False, "options": opts,
+                 "call": {"src": "bot", "pick": 16}, "taken": ["CARD.TYRANNY"]}
+        html = render({}, 44, [entry])["floor"]
+        body = html.split('class="run-help-floor-body"')[1]
+        self.assertIn(">Upgrade</span>", body)
+        self.assertIn("TYRANNY", body)
+        self.assertNotIn("C0", body)
+        self.assertNotIn("Went another way", html)  # the pick is past the slice: no verdict is invented
 
     def test_room_entries_with_col_row_nodes_and_the_proceed_button(self):
         run = {"maps": [{"act": 0, "nodes": [[1, 2, "Monster", []]]}]}  # [row, col, type]; the mod's "2_1" is col 2, row 1
