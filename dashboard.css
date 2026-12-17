@@ -2589,7 +2589,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   font-weight: 700;
   margin-bottom: 6px;
 }
-.synergy-explorer { margin: 8px 0 20px; container-type: inline-size; }
+.synergy-explorer { margin: 0; container-type: inline-size; }
 .synergy-explorer > .deck-group-label { font-size: var(--fs-md); margin-bottom: 10px; }
 .synergy-explorer > .synergy-intro { margin-bottom: 10px; }
 /* The archetypes are a row of tiles (five across); an open one spans the row. A closed tile is large and clickable, so it lifts on hover. */
