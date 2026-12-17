@@ -14,7 +14,7 @@ Items, all keyed by env (partition) and sk:
               (id = the sk, note, author, comment, created, and hidden / hidden_by / hidden_at)
     follow    sk = follow#<steam id>#<note id>; `at` and `seen` (unix seconds). Who gets the
               note's unread dot: written for the author, repliers and +1ers, and for every admin on each
-              new note (seen 0, so it is unread for them until they open it)
+              new note (seen 0, so it is unread for them until they open it) and each reply
     report    sk = report#<reply id>#<steam id>; `at`. One per player per reply
     FB-n      env = counter, sk = seq
 
@@ -641,7 +641,9 @@ def _comment_reply(comment):
 
 def add_reply(db, table, env, steam, note_id, comment, now=None):
     """Add a reply, bump the note's activity and reply count, and make the replier (seen now) and the
-    note's author followers, so the author is told. Returns the reply."""
+    note's author followers, so the author is told. Every admin (ADMIN_STEAM_IDS) other than the replier
+    is made a follower too if they are not already, so a note filed before admins were followed
+    on creation still badges them. Returns the reply."""
     comment = _comment_reply(comment)
     now = int(now if now is not None else time.time())
     note = json.loads(_get(db, table, env, note_id)["body"]["S"])
@@ -670,6 +672,16 @@ def add_reply(db, table, env, steam, note_id, comment, now=None):
         try:  # best effort: notes from before follows still tell their author
             db.put_item(TableName=table, ConditionExpression="attribute_not_exists(sk)",
                         Item={**follow_key(env, str(note["author"]), note_id), "at": {"N": str(now)},
+                              "seen": {"N": str(int(note.get("created", 0)))}})
+        except Exception as error:
+            if _code(error) != "ConditionalCheckFailedException":
+                raise
+    for admin in dict.fromkeys(os.environ.get("ADMIN_STEAM_IDS", "").split(",")):
+        if not admin or admin == steam:
+            continue
+        try:  # best effort: an admin with no follow row on an older note still gets the badge
+            db.put_item(TableName=table, ConditionExpression="attribute_not_exists(sk)",
+                        Item={**follow_key(env, admin, note_id), "at": {"N": str(now)},
                               "seen": {"N": str(int(note.get("created", 0)))}})
         except Exception as error:
             if _code(error) != "ConditionalCheckFailedException":

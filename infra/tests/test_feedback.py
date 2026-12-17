@@ -824,6 +824,37 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(self.unread(ADMIN), [])
         self.assertEqual(self.unread(OTHER), [mine])
 
+    def test_a_reply_badges_an_admin_who_never_followed_the_note(self):
+        legacy = self.put(1, author=OTHER)  # filed before admins were followed on creation
+        third = '76561198000000003'
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', third, legacy, 'me too')
+        self.assertEqual(self.unread(ADMIN), [legacy])
+        self.assertEqual(self.unread(OTHER), [legacy])  # the note's author, whose follow row was missing too
+        self.assertEqual(feedback.unread(self.db, TABLE_NAME, 'gamma', third), [])  # not the replier
+        self.assertEqual(self.call({'action': 'seen', 'id': legacy})[0], 200)
+        self.assertEqual(self.unread(ADMIN), [])
+        self.aged(legacy, ADMIN)
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', third, legacy, 'and again')  # a second reply by someone else stays unread
+        self.reply(legacy, 'a third', steam=OTHER)
+        self.assertEqual(self.unread(ADMIN), [legacy])
+
+    def test_a_reply_makes_a_read_note_unread_again_for_the_admin(self):
+        nid = self.put(1, author=OTHER)
+        feedback.follow(self.db, TABLE_NAME, 'gamma', ADMIN, nid, seen=1000)
+        self.assertEqual(self.unread(ADMIN), [])
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', OTHER, nid, 'hello', now=2000)
+        self.assertEqual(self.unread(ADMIN), [nid])
+        feedback.add_reply(self.db, TABLE_NAME, 'gamma', '76561198000000003', nid, 'second', now=2001)
+        self.assertEqual(self.unread(ADMIN), [nid])
+        self.assertEqual(self.call({'action': 'seen', 'id': nid})[0], 200)
+        self.assertEqual(self.unread(ADMIN), [])
+
+    def test_an_admins_reply_on_a_legacy_note_is_unread_for_the_author_only(self):
+        nid = self.put(1, author=OTHER)
+        self.reply(nid, 'answer', steam=ADMIN)
+        self.assertEqual(self.unread(ADMIN), [])
+        self.assertEqual(self.unread(OTHER), [nid])
+
     def test_an_admins_own_new_note_is_not_unread_for_the_admin(self):
         self.note({'comment': 'admin note', 'path': '/'}, steam=ADMIN)
         self.assertEqual(self.unread(ADMIN), [])

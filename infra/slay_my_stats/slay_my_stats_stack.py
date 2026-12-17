@@ -968,6 +968,7 @@ class SlayMyStatsStack(Stack):
                 "FEEDBACK_TABLE": FEEDBACK_TABLE,
                 "FEEDBACK_ENV": stage,
                 "FEEDBACK_ORIGIN": f"https://{domain_name}",
+                "ADMIN_STEAM_IDS": owner_id,
                 **({"ALLOWED_STEAM_IDS": ",".join(allowed_ids)} if gamma else {}),
             },
         )
