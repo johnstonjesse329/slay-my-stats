@@ -2991,20 +2991,20 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
         </div>
         <p class="chart-caption" id="detail-keep-play-none">No per-turn log for this run. Runs played with the mod and uploaded through it have one.</p>
       </div>
-      <div class="chart-box" id="detail-gold-box" style="margin-top:16px">
+      <div class="chart-box" id="detail-gold-box">
         <h2>Gold by Floor</h2>
         <p class="chart-caption">Your gold after each floor.</p>
         <div class="floor-legend" id="detail-gold-legend"></div>
         <div class="chart-wrap chart-wrap-floor"><canvas id="detail-gold-chart"></canvas></div>
       </div>
-      <div class="chart-box" id="detail-deck-box" style="margin-top:16px">
+      <div class="chart-box" id="detail-deck-box">
         <h2>Deck by Floor</h2>
         <div id="detail-deck-act-counts"></div>
         <p class="chart-caption">Both halves add up to the deck size on every floor. Rarity uses the game's colours (grey, blue, gold).</p>
         <div class="floor-legend" id="detail-deck-legend"></div>
         <div class="chart-wrap chart-wrap-tall"><canvas id="detail-deck-chart"></canvas></div>
       </div>
-      <div class="chart-box" id="detail-relic-box" style="margin-top:16px">
+      <div class="chart-box" id="detail-relic-box">
         <h2>Relics by Floor</h2>
         <div id="detail-relic-act-counts"></div>
         <p class="chart-caption">Same rarity colours as the deck chart; Shop, Event and Ancient relics get their own.</p>

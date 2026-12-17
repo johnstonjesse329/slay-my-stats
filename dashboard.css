@@ -773,6 +773,9 @@ html { -webkit-tap-highlight-color: transparent; }
 }
 .grid-4.grid-3 { grid-template-columns: 1fr 1fr 1fr; }
 .grid-1 { margin-bottom: 2rem; }
+/* The run page stacks its panels at the same gap as .grid-1: each section's host div (empty ones add none) and each floor-chart panel. */
+#detail-content > div[id^="detail-"]:not(:empty) { margin-bottom: 2rem; }
+#detail-floor-charts > .chart-box + .chart-box { margin-top: 2rem; }
 /* A chart beside a taller table grows to its height instead of leaving a gap. */
 .grid-stretch > .chart-box { display: flex; flex-direction: column; }
 .grid-stretch .chart-wrap { flex: 1; min-height: 300px; }
@@ -3525,6 +3528,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   body { padding: 14px; }
   .chart-box { padding: 0.85rem; }
   .grid-1, .grid-2, .grid-4 { gap: 0.9rem; margin-bottom: 1.5rem; }
+  #detail-content > div[id^="detail-"]:not(:empty) { margin-bottom: 1.5rem; }
+  #detail-floor-charts > .chart-box + .chart-box { margin-top: 1.5rem; }
 
   /* Page tabs: the four share one row, each an equal share of it. */
   .page-tabs { gap: 0.15rem; padding: 0; }
