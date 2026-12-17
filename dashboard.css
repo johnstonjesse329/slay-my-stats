@@ -875,15 +875,14 @@ html { -webkit-tap-highlight-color: transparent; }
 .multiples-asc .multiple-plot { height: 250px; }
 .multiple-plot canvas { touch-action: pan-y; }
 /* Wins and drafting help: three plots stacked in a cell (win %, highest ascension won, suggestions asked). */
-.multiple-stack { height: auto; display: flex; flex-direction: column; }
-.multiple-panel { position: relative; min-width: 0; }
-.panel-label { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; margin: 0.6rem 0 0.2rem; font-size: var(--fs-md); font-weight: 700; color: var(--text); }
+.multiple-stack { height: auto; display: flex; flex-direction: column; gap: 12px; }
+/* Each plot is its own card so the three read as separate but related charts. */
+.multiple-panel { position: relative; min-width: 0; background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; padding: 12px 14px 8px; }
+.panel-label { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; margin: 0 0 0.2rem; font-size: var(--fs-md); font-weight: 700; color: var(--text); }
 /* The panel's current value, right-aligned in the character's colour (set from js/charts.js). */
 .panel-value { font-weight: 700; text-align: right; }
 .multiple-panel .panel-canvas { position: relative; height: 150px; }   /* the three plots are one height... */
 .multiple-panel-first .panel-canvas { height: 200px; }   /* ...but room for the Dread gem above the A10 label */
-/* A thin divider and even spacing between the stacked plots. */
-.multiple-panel + .multiple-panel { margin-top: 14px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.12); }
 .multiple-panel .panel-canvas[hidden] { display: none; }
 .multiple-panel-win .panel-count { display: flex; align-items: center; height: 150px; margin: 0; padding-left: 52px; color: var(--text); font-size: var(--fs-lead); }
 .multiple-panel-win .panel-count[hidden] { display: none; }
