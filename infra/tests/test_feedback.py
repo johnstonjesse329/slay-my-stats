@@ -672,6 +672,20 @@ class FeedbackTest(unittest.TestCase):
         self.assertEqual(feedback.build_report([], now, 'weekly', 'https://gamma.test', 'Gamma')[0],
                          'Gamma feedback, this week: 0 open, 0 in, 0 resolved')
 
+    def test_daily_new_leaves_out_resolved_notes(self):
+        now, day = 1_800_000_000, 86400
+        def note(seq, created, **extra):
+            return {'created': created, 'author': ADMIN, 'comment': 'c', 'path': '/p', 'seq': seq,
+                    'resolved': False, **extra}
+        closed = note(1, now - day + 60, resolved=True, resolved_at=now - day + 70, outcome='done')
+        notes = [closed, note(2, now - 100), note(3, now - 2 * day)]
+        data = feedback.report_data(notes, now, 'daily', 'https://g.test', 'Gamma')
+        self.assertEqual((data['new'], [r['seq'] for r in data['rows']], data['resolved']), (1, [2], 1))
+        # Only a closed note came in: a quiet day, nothing sent.
+        self.assertIsNone(feedback.report_data([closed], now, 'daily', 'https://g.test', 'Gamma'))
+        # The weekly count of what came in still includes it.
+        self.assertEqual(feedback.report_data(notes, now, 'weekly', 'https://g.test', 'Gamma')['new'], 3)
+
     def test_prod_preview_lists_the_most_recently_touched(self):
         now, day = 1_800_000_000, 86400
         notes = [{'created': now - (30 - i) * day, 'author': ADMIN, 'comment': f'n{i}', 'path': '/',

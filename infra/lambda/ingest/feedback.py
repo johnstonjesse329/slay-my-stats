@@ -1243,7 +1243,7 @@ def report_data(notes, now, period, origin, label, preview=None):
     rows, or None when there is nothing worth sending. build_report writes it as text,
     digest_html as tables.
 
-    "daily" lists what came in over the last day and sends nothing on a quiet day (replies
+    "daily" lists what came in over the last day, leaving out notes already resolved, and sends nothing on a quiet day (replies
     reported by players still make a day worth sending). "weekly"
     always sends: how many notes are open, how many came in and how many were resolved over
     the week, and the open ones: all of them oldest first or, with `preview` set, that many,
@@ -1257,6 +1257,8 @@ def report_data(notes, now, period, origin, label, preview=None):
     waiting = [n for n in opened if n.get("waiting")]
     reported = [n for n in notes if (n.get("reports_pending") or 0) > 0]
     new = sorted((n for n in notes if n.get("created", 0) >= since), key=lambda n: n["created"])
+    if period == "daily":  # a note already closed (a release test, a quick fix) is not news
+        new = [n for n in new if _state(n) != "resolved"]
     closed = [n for n in notes if n.get("resolved") and n.get("resolved_at", 0) >= since]
     if period == "daily":
         if not new and not reported:
