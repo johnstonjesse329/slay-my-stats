@@ -2551,33 +2551,64 @@ class DigestTests(Uploads, unittest.TestCase):
         self.assertIn("Failed uploads: 1 (process_failed)", body)
         self.assertIn("Site total: 2 runs, 1 players.", body)
 
-    def _digest_with_builds(self, version, *builds):
+    def _digest_with_builds(self, version, *builds, snapshots=None):
         self.ingest(body_of(*(minimal_run(1700000000 + i * 100, build_id=b) for i, b in enumerate(builds))))
-        with patch.object(handler, "game_version", return_value=version):
+        with patch.object(handler, "game_version", return_value=version), \
+                patch.object(handler, "snapshot_builds", return_value=snapshots):
             data = {}
             _, body = handler.build_digest(self.store, NOW + 3600, data=data)
         return body, data
 
     def test_a_newer_build_than_the_card_data_is_flagged(self):
         body, data = self._digest_with_builds("v0.114.0", "v0.115.0", "v0.115.0", "v0.114.0", "v0.99.1")
-        self.assertIn("Runs on a newer game build than our card data (v0.114.0): v0.115.0 ×2", body)
+        self.assertIn("Card data NOT current: v0.115.0 ×2 have no snapshot (stable v0.114.0)", body)
         self.assertNotIn("v0.99.1 ×", body)
         self.assertEqual(data["newer_builds"], [("v0.115.0", 2)])
 
+    def test_a_build_with_a_snapshot_is_covered(self):
+        body, data = self._digest_with_builds("v0.114.0", "v0.115.0", "v0.115.0",
+                                              snapshots=["v0.114.0", "v0.115.0"])
+        self.assertIn("Card data: current (stable v0.114.0, newest snapshot v0.115.0)", body)
+        self.assertNotIn("NOT current", body)
+        self.assertEqual(data["newer_builds"], [])
+        self.assertEqual(data["snapshots"], ["v0.114.0", "v0.115.0"])
+        self.assertEqual(data["newest_snapshot"], "v0.115.0")
+
+    def test_a_build_beyond_the_snapshots_is_flagged_with_its_runs(self):
+        body, data = self._digest_with_builds("v0.114.0", "v0.115.0", "v0.116.0", "v0.116.0",
+                                              snapshots=["v0.114.0", "v0.115.0"])
+        self.assertIn("Card data NOT current: v0.116.0 ×2 have no snapshot "
+                      "(stable v0.114.0, newest snapshot v0.115.0)", body)
+        self.assertEqual(data["newer_builds"], [("v0.116.0", 2)])
+
+    def test_current_with_no_newer_snapshot_names_only_the_stable_build(self):
+        body, _ = self._digest_with_builds("v0.114.0", "v0.114.0", snapshots=["v0.114.0"])
+        self.assertIn("Card data: current (stable v0.114.0)", body)
+
     def test_equal_or_older_builds_are_not_flagged(self):
         body, data = self._digest_with_builds("v0.114.0", "v0.114.0", "v0.99.1")
-        self.assertNotIn("newer game build", body)
+        self.assertNotIn("NOT current", body)
         self.assertEqual(data["newer_builds"], [])
 
     def test_unknown_builds_are_ignored(self):
         body, _ = self._digest_with_builds("v0.114.0", "UNKNOWN")
-        self.assertNotIn("newer game build", body)
+        self.assertNotIn("NOT current", body)
         [key] = self.store.list("users/_uploads/")
         self.assertNotIn("builds", handler._unpack(self.store.get(key)[0]))
 
-    def test_without_a_card_data_version_the_section_is_absent(self):
+    def test_without_a_card_data_version_the_line_is_absent(self):
         body, _ = self._digest_with_builds(None, "v0.115.0")
-        self.assertNotIn("newer game build", body)
+        self.assertNotIn("Card data", body)
+
+    def test_the_snapshot_list_is_read_from_the_bundle_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "game_version.json"
+            with patch.object(handler, "_GAME_VERSION", f):
+                self.assertIsNone(handler.snapshot_builds())
+                f.write_text(json.dumps({"gameVersion": "v0.114.0"}), encoding="utf-8")
+                self.assertIsNone(handler.snapshot_builds())
+                f.write_text(json.dumps({"snapshots": ["v0.114.0", "v0.115.0"]}), encoding="utf-8")
+                self.assertEqual(handler.snapshot_builds(), ["v0.114.0", "v0.115.0"])
 
     def test_the_tally_counts_players_by_route(self):
         self.ingest(body_of(minimal_run(1700000000), minimal_run(1700000100)))
@@ -2691,13 +2722,17 @@ class DigestHtmlTests(Uploads, unittest.TestCase):
     def test_the_newer_builds_get_a_table(self):
         self.ingest(body_of(minimal_run(1700000000, build_id="v0.115.0")))
         data = {}
-        with patch.object(handler, "game_version", return_value="v0.114.0"):
+        with patch.object(handler, "game_version", return_value="v0.114.0"), \
+                patch.object(handler, "snapshot_builds", return_value=["v0.114.0"]):
             handler.build_digest(self.store, NOW + 3600, data=data)
         html = digest_html.render(data, [], None, "slay.test")
-        self.assertIn("Runs on a newer game build than our card data", html)
+        self.assertIn("Card data NOT current", html)
         self.assertIn("v0.115.0", html)
         data["newer_builds"] = []
-        self.assertNotIn("newer game build", digest_html.render(data, [], None, "slay.test"))
+        data["newest_snapshot"] = "v0.115.0"
+        html = digest_html.render(data, [], None, "slay.test")
+        self.assertNotIn("NOT current", html)
+        self.assertIn("Card data: current (stable v0.114.0, newest snapshot v0.115.0)", html)
 
     def test_the_digest_goes_by_ses_with_sns_as_fallback(self):
         sent, alerts = [], []
