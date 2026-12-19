@@ -57,6 +57,7 @@ slay-my-stats/
 │   ├── lambda/ingest/reactions.py             What's new reactions and who asked for a post, kept in the feedback table
 │   ├── lambda/ingest/views.py                 page views, counted from CloudFront's access logs for the morning digest
 │   ├── lambda/ingest/digest_html.py           the morning digest as an HTML email (tables), sent through SES
+│   ├── lambda/ingest/health.py                the morning digest's Health section: quiet failures, S3 requests, mod log health, rebuilds, scheduled jobs
 │   ├── lambda/ingest/mod_pack.py              the mod's daily stats snapshot
 │   ├── lambda/ingest/snapshots.py             which snapshot the mod rated each uploaded run on, checked against the current one (reported for trends)
 │   ├── tests/test_ingest.py, test_measured.py, test_log_health.py, test_feedback.py, test_gamma_auth.py, test_views.py, test_whats_new.py
@@ -76,7 +77,7 @@ slay-my-stats/
 │   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
 │   ├── test_whatif.py       Run Detail's "What if" panel, desktop and the iPhone 16 presets
-│   ├── smoke_site.py        loads the deployed site as a visitor would; deploy.py runs it last
+│   ├── smoke_site.py        loads the deployed site as a visitor would (on gamma, also one /auth/upload); deploy.py runs it last
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would
 │   ├── rebuild.py           rebuild profiles and recount the stats in AWS (the normal way)
 │   ├── rebuild_profiles.py  re-parse kept uploads into profiles (offline; after a parser fix)
