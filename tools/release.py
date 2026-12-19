@@ -522,7 +522,8 @@ def intent_ready(repo, cfg, branch: str, sha: str, say=print) -> dict | None:
     for kind, ref, baseline in (("branch", sha, False), ("baseline", base_sha, True)):
         say(f"intent: running {path} against {'origin/' + cfg['BASE'] + ' (baseline: new expectations must fail)' if baseline else 'the branch build'}...")
         try:
-            with intent_worktree(repo, ref, kind, say) as wt, ic.serve_local(wt, [player]) as url:
+            with intent_worktree(repo, ref, kind, say) as wt, ic.serve_local(wt, [player], rederive=obj.get("rederive") is True,
+                                                                           slug=ic.branch_slug(branch), label=kind) as url:
                 res = ic.run_spec([obj], url, shots_dir=shots, baseline=baseline)
         except ic.IntentError as e:
             raise Refused(f"the intent check could not run: {e}")
@@ -602,9 +603,18 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
                                   "(or pass --worktree).")
                 if gout(wt, "status", "--porcelain", "--untracked-files=no"):
                     raise Refused(f"{wt} has uncommitted changes: the check would not be of the release tip.")
-                players = sorted({o.get("player") or ic.DEFAULT_PLAYER for _, o in specs})
-                with ic.serve_local(wt, players) as url:
-                    res = ic.run_spec([o for _, o in specs], url, shots_dir=shots_dir, keep_shots=shots)
+                plain = [o for _, o in specs if o.get("rederive") is not True]
+                again = [o for _, o in specs if o.get("rederive") is True]
+                res = ic.Result()
+                if plain:
+                    players = sorted({o.get("player") or ic.DEFAULT_PLAYER for o in plain})
+                    with ic.serve_local(wt, players) as url:
+                        res = ic.run_spec(plain, url, shots_dir=shots_dir, keep_shots=shots)
+                # A spec that asks for re-derived data is served apart, so the others see the data they always did.
+                for o in again:
+                    with ic.serve_local(wt, [o.get("player") or ic.DEFAULT_PLAYER], rederive=True,
+                                        slug=ic.branch_slug(o["branch"]), label="release") as url:
+                        res = ic.merge_results(res, ic.run_spec([o], url, shots_dir=shots_dir, keep_shots=shots))
             else:
                 reached, seen = ic.wait_for_sha(lambda: served_sha(repo, stage), tip, wait, say, sleep)
                 if not reached:

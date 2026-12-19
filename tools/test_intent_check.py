@@ -54,6 +54,13 @@ class Validate(unittest.TestCase):
     def test_good_spec_is_valid(self):
         self.assertEqual(self.problems(), [])
 
+    def test_rederive_is_an_optional_boolean(self):
+        self.assertEqual(self.problems(lambda o: o.update(rederive=True)), [])
+        self.assertEqual(self.problems(lambda o: o.update(rederive=False)), [])
+        self.has(lambda o: o.update(rederive="yes"), "rederive must be true or false")
+        self.has(lambda o: o.update(rederive=1), "rederive must be true or false")
+        self.has(lambda o: o.update(rederived=True), "unknown key 'rederived'")
+
     def test_slug(self):
         self.assertEqual(ic.branch_slug("Feat/Both_View--2"), "feat-both-view-2")
         self.assertEqual(ic.spec_path("feat/both-view"), "intent-checks/feat-both-view.json")
@@ -368,6 +375,116 @@ class ServeLocalRefusals(unittest.TestCase):
             with self.assertRaisesRegex(ic.IntentError, "missing tools/preview.py"):
                 with ic.serve_local(d):
                     pass
+
+
+class Rederive(unittest.TestCase):
+    """serve_local's "rederive" option: a scratch copy re-derived with the worktree's own code, then removed."""
+
+    def setUp(self):
+        import gzip
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.main, self.wt, self.scratch = self.base / "main", self.base / "wt", self.base / "scratch"
+        data = self.main / "local_data"
+        (data / "users" / "pat").mkdir(parents=True)
+        (data / "ids").mkdir()
+        (data / "telemetry" / "111").mkdir(parents=True)
+        self.wt.mkdir()
+        (data / "users" / "pat.json.gz").write_bytes(b"profile")
+        (data / "users" / "pat" / "2026-12.json.gz").write_bytes(b"month")
+        (data / "users" / "other.json.gz").write_bytes(b"someone else")
+        (data / "users" / "_index.json.gz").write_bytes(b"index")
+        (data / "telemetry" / "111" / "1.json.gz").write_bytes(b"log")
+        with gzip.open(data / "ids" / "111.json.gz", "wt", encoding="utf-8") as f:
+            f.write('{"slug": "pat"}')
+        self.calls = []
+        self.during = None
+        for target, value in (("main_checkout", lambda wt: self.main), ("_python", lambda main: "py")):
+            p = mock.patch.object(ic, target, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.outcome = (0, '{"runs": 3, "added": 3, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0}\n', "")
+        p = mock.patch.object(ic.subprocess, "run", side_effect=self.fake_run)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fake_run(self, cmd, **kw):
+        self.calls.append((cmd, kw))
+        dest = Path(cmd[4])
+        self.during = sorted(str(x.relative_to(dest)).replace(os.sep, "/") for x in dest.rglob("*") if x.is_file())
+        code, out, err = self.outcome
+        return subprocess.CompletedProcess(cmd, code, out, err)
+
+    def derive(self, label="branch", slug="feat-x"):
+        with ic.rederived_users(self.wt, "pat", slug, label, scratch_root=self.scratch) as users:
+            self.users = users
+            self.existed = users.is_dir()
+        return self.calls[-1]
+
+    def test_a_scratch_copy_is_derived_with_the_worktrees_code_and_removed(self):
+        cmd, kw = self.derive("baseline")
+        self.assertEqual(kw["cwd"], self.wt.resolve())
+        self.assertEqual(cmd[4:], [str(self.scratch / "feat-x" / "baseline"), "111", "pat"])
+        self.assertEqual(cmd[3], str(self.wt.resolve()))  # the code that reads the logs is this worktree's own
+        self.assertEqual(self.during, ["telemetry/111/1.json.gz", "users/_index.json.gz", "users/pat.json.gz",
+                                       "users/pat/2026-12.json.gz"])
+        self.assertTrue(self.existed)
+        self.assertEqual(self.users, self.scratch / "feat-x" / "baseline" / "users")
+        self.assertFalse((self.scratch / "feat-x" / "baseline").exists())
+        self.assertEqual(sorted(p.name for p in (self.main / "local_data" / "users").iterdir()),
+                         ["_index.json.gz", "other.json.gz", "pat", "pat.json.gz"])  # the main checkout is only read
+
+    def test_branch_and_baseline_each_get_their_own_folder_and_code(self):
+        other = self.base / "baseline-wt"
+        other.mkdir()
+        self.derive("branch")
+        with ic.rederived_users(other, "pat", "feat-x", "baseline", scratch_root=self.scratch):
+            pass
+        (c1, k1), (c2, k2) = self.calls
+        self.assertNotEqual(c1[4], c2[4])
+        self.assertEqual((k1["cwd"], k2["cwd"]), (self.wt.resolve(), other.resolve()))
+        self.assertEqual(c2[3], str(other.resolve()))
+
+    def test_a_stale_scratch_folder_is_replaced_not_reused(self):
+        old = self.scratch / "feat-x" / "branch"
+        old.mkdir(parents=True)
+        (old / "stale.txt").write_text("x")
+        self.derive()
+        self.assertNotIn("stale.txt", self.during)
+
+    def test_a_failed_or_partial_rederivation_is_an_error_and_cleans_up(self):
+        for outcome in ((1, "", "Traceback boom"), (0, "not json", ""), (0, '{"runs": 0, "errors": 0, "exhausted": 0}', ""),
+                        (0, '{"runs": 5, "errors": 1, "exhausted": 0}', ""), (0, '{"runs": 5, "errors": 0, "exhausted": 2}', "")):
+            self.outcome = outcome
+            with self.assertRaisesRegex(ic.IntentError, "rederive"):
+                self.derive()
+            self.assertFalse((self.scratch / "feat-x" / "branch").exists(), outcome)
+
+    def test_missing_data_is_an_error(self):
+        with self.assertRaisesRegex(ic.IntentError, "no local ids"):
+            with ic.rederived_users(self.wt, "nobody", "feat-x", "branch", scratch_root=self.scratch):
+                pass
+        with self.assertRaisesRegex(ic.IntentError, "scratch folder"):
+            with ic.rederived_users(self.wt, "pat", "feat-x", "branch", scratch_root=self.base / "no-drive" / "scratch"):
+                pass
+
+    def test_serve_local_serves_the_scratch_users_only_when_asked(self):
+        seen = []
+
+        @__import__("contextlib").contextmanager
+        def fake_serve(wt, players, startup_s, users=None):
+            seen.append(users)
+            yield "http://x"
+        with mock.patch.object(ic, "_serve_local", fake_serve), \
+                mock.patch.object(ic, "SCRATCH_ROOT", self.scratch):
+            with ic.serve_local(self.wt, ["pat"]) as url:
+                self.assertEqual(url, "http://x")
+            with ic.serve_local(self.wt, ["pat"], rederive=True, slug="feat-x", label="branch") as url:
+                self.assertTrue(seen[-1].is_dir())
+        self.assertIsNone(seen[0])
+        self.assertEqual(seen[1], self.scratch / "feat-x" / "branch" / "users")
+        self.assertEqual(len(self.calls), 1)  # a plain run never re-derives
 
 
 if __name__ == "__main__":

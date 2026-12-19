@@ -14,6 +14,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
   "summary": "one line: what changes for the user",
   "acceptance": ["plain-language criterion", "..."],
   "player": "slug",                      optional; a profile that has the data the check needs
+  "rederive": true,                      optional boolean, local runs only; see "Re-derived data" below
   "checks": [
     {
       "name": "...",
@@ -47,6 +48,19 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
 - Each expectation waits up to 5 seconds for its condition; a failed assertion is never retried.
 - Write the user-visible delta: counts per mode, per-character cards for a named character, the legacy element gone,
   exact text. A positive loaded state always comes before a negative assertion.
+
+## Re-derived data
+
+The local build serves the player's STORED profile, so a change whose visible effect comes from how a run is
+derived at ingest (the per-fight numbers read from an event log, say) shows nothing locally: the branch and the
+`origin/main` baseline both read the same stored numbers. Set `"rederive": true` for such a change. In a local run
+(`release.py ready`, `release.py intent run local`) each build then gets its own scratch copy of the player's stored
+profile and event logs, re-derived with THAT worktree's own code (`rebuild_profiles.rederive_measured`, in a subprocess
+in the worktree: the baseline reproduces the old numbers, the branch the new ones), and is served from the copy. The
+copy lives under `D:\smst-intent-scratch\<slug>\<branch|baseline|release>` (`SMS_INTENT_SCRATCH` moves it), is created
+fresh and removed afterwards; the main checkout's `local_data` is only read. If the re-derivation fails or reads no
+log, the run is refused or inconclusive, never a pass. Gamma and prod runs ignore the key (they read live data, which
+the deploy re-derives). Leave it out for any change that does not alter stored numbers: those run exactly as before.
 
 ## Example (fictional selectors, for illustration only)
 

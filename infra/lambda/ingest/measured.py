@@ -479,11 +479,46 @@ def resource_numbers(events, run, solo_turns, energy_recorded):
                                 for n, t in zip(energy, turns)]} if any(turns) else {}
 
 
-def measured(log, timeline, *, run=None, build=None) -> list[dict]:
+def withheld_fights(raw_events, fights, log_health, last_is_final):
+    """Which fights of a log cannot be trusted, as {q of the fight's fight0: "incomplete" | "err" | "open"}.
+
+    A fight is withheld (it gets no row) when, in this order of reasons:
+      "incomplete"  the mod's own logHealth lists it (`incompleteFights`: 0-based, the Nth fight0 of the whole
+                    log in `q` order, abandoned attempts counted);
+      "err"         it holds an `err` event: a recorder hook failed inside it, so its numbers have holes;
+      "open"        its events do not end with `fight1` and the log was cut off there. An open fight is
+                    legitimate only when it is the LAST fight of the public log and `last_is_final` says the run
+                    has no later combat floor (the player died or quit in it). An open fight with any later
+                    fight, or an open last fight while the run went on to a later combat, was cut off.
+
+    `raw_events` is the whole log; `fights` is the public fights' events (party_fights of the projected log), in
+    order; `last_is_final` is whether the last of them sits on the timeline's final combat floor (the caller
+    knows the alignment). Old mods send no logHealth, so only "err" and "open" can fire for them."""
+    incomplete = set()
+    if isinstance(log_health, dict) and isinstance(log_health.get("incompleteFights"), list):
+        incomplete = {n for n in log_health["incompleteFights"] if type(n) is int}
+    starts = [e.get("q") for e in sorted(raw_events, key=lambda e: e.get("q", 0)) if e.get("k") == "fight0"]
+    flagged = {starts[n] for n in incomplete if 0 <= n < len(starts)}
+    out = {}
+    for i, events in enumerate(fights):
+        q = events[0].get("q")
+        if q in flagged:
+            out[q] = "incomplete"
+        elif any(e.get("k") == "err" for e in events):
+            out[q] = "err"
+        elif events[-1].get("k") != "fight1" and not (i == len(fights) - 1 and last_is_final):
+            out[q] = "open"
+    return out
+
+
+def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None) -> list[dict]:
     """One row per fight the log and the run's timeline both have, with a turn to read.
     Empty for a log in an older shape, or one nothing could be read from. Card costs and junk come from the
     run's own game build (`build`, else the run's, else the log's); for a build with no game data the rows
-    leave out what needs them (listPrice, junk, ...) and carry "unknownBuild": true."""
+    leave out what needs them (listPrice, junk, ...) and carry "unknownBuild": true.
+    A fight whose log was cut off gets no row (withheld_fights). `log_health` is the mod's logHealth for the run
+    (default: the run's own); when `cut` is a dict and a fight was withheld it gets {"floor", "reason"} of the
+    first (lowest-floor) one."""
     if not isinstance(log, dict) or log.get("v") != 3 or not log.get("log"):
         return []
     table, outcome = card_table(build or (run or {}).get("build") or log.get("build"))
@@ -511,10 +546,28 @@ def measured(log, timeline, *, run=None, build=None) -> list[dict]:
             if run is not None and fight["turns"]:
                 fight["resources"] = resource_numbers(fight_events, run, len(fight["turns"]), energy_recorded)
     rows = []
+    if log_health is None:
+        log_health = (run or {}).get("logHealth")
+    public_fights = list(party_fights(events))
+    aligned = align(dt.eligible_fights(derived["fights"]), timeline or [])
+    combats = [n["floor"] for n in timeline or [] if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
+    final = dt.eligible_fights(derived["fights"])[-1:]
+    last = aligned[-1] if aligned and final and aligned[-1][0] is final[0] else None
+    # The last public fight is the run's own end when no combat comes after the floor it sits on. A last
+    # fight the timeline has no node for makes no row anyway.
+    last_is_final = last is None or last[1]["floor"] >= max(combats, default=-1)
+    withheld = withheld_fights(log["log"], public_fights, log_health, last_is_final)
+    by_fight = {id(f): withheld.get(fe[0].get("q"))
+                for f, fe in zip(derived["fights"], public_fights) if not f["abandoned"]}
     # An attempt the player quit and replayed is never public, and goes before alignment so
     # it cannot take the floor the finished attempt belongs to.
-    for fight, node in align(dt.eligible_fights(derived["fights"]), timeline or []):
+    for fight, node in aligned:
         if not fight["turns"]:
+            continue
+        why = by_fight.get(id(fight))
+        if why:
+            if cut is not None and "floor" not in cut:
+                cut.update(floor=node["floor"] + 1, reason=why)
             continue
         row = {"floor": node["floor"] + 1}
         row.update({k: round(v, 2) if isinstance(v, float) else v

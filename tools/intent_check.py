@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gzip
 import hashlib
 import hmac
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -87,7 +89,7 @@ def spec_path(branch: str) -> str:
     return f"intent-checks/{branch_slug(branch)}.json"
 
 
-TOP_KEYS = {"branch", "summary", "acceptance", "player", "checks"}
+TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
 CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect"}
 STEP_KEYS = {"click", "select", "fill", "wait_for"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr"}
@@ -160,6 +162,8 @@ def validate_spec(obj, branch: str) -> list[str]:
         out.append("spec: acceptance must be a non-empty list of plain-language criteria")
     if "player" in obj and not (isinstance(obj["player"], str) and SLUG_RX.match(obj["player"])):
         out.append("spec: player must be a profile slug")
+    if "rederive" in obj and not isinstance(obj["rederive"], bool):
+        out.append("spec: rederive must be true or false")
     checks = obj.get("checks")
     if not (isinstance(checks, list) and checks):
         return out + ["spec: checks must be a non-empty list"]
@@ -310,8 +314,94 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.wait(timeout=15)
 
 
+SCRATCH_ROOT = Path(os.environ.get("SMS_INTENT_SCRATCH") or r"D:\smst-intent-scratch")
+REDERIVE = ("import sys, json\n"
+            "wt, root, sid, slug = sys.argv[1:5]\n"
+            "sys.path[:0] = [wt, wt + '/infra/lambda/ingest', wt + '/tools', wt + '/tools/power_curve']\n"
+            "import handler, rebuild_profiles as rp\n"
+            "print(json.dumps(rp.rederive_measured(handler.DirStore(root), sid, slug, redo=True)))\n")
+
+
+def _steam_id_of(main: Path, slug: str) -> str:
+    """The Steam id behind a profile slug, from the main checkout's local ids/ (never printed)."""
+    for f in (main / "local_data" / "ids").glob("*.json.gz"):
+        try:
+            with gzip.open(f, "rt", encoding="utf-8") as fh:
+                if json.load(fh).get("slug") == slug:
+                    return f.name.split(".")[0]
+        except (OSError, ValueError, AttributeError):
+            continue
+    raise IntentError(f"rederive: no local ids/ entry maps to the profile {slug!r} under {main / 'local_data'}")
+
+
 @contextlib.contextmanager
-def serve_local(worktree, players=(), startup_s: float = 180.0):
+def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=None):
+    """A scratch copy of `player`'s stored profile and event logs, re-derived with `worktree`'s OWN code (a subprocess
+    in the worktree: the baseline's reading for the baseline, the branch's for the branch), yielded as a users folder
+    for SMS_LOCAL_USERS. Lives at <scratch>/<slug>/<label>, created fresh and removed afterwards; the main checkout's
+    local_data is only read. Anything that stops the re-derivation raises IntentError: never a pass."""
+    wt = Path(worktree).resolve()
+    main = main_checkout(wt)
+    root = Path(scratch_root) if scratch_root else SCRATCH_ROOT
+    if not root.parent.exists():
+        raise IntentError(f"rederive: the scratch folder {root} cannot be made (its drive is missing); set SMS_INTENT_SCRATCH")
+    dest = root / slug / label
+    if dest.exists():
+        shutil.rmtree(dest)
+    try:
+        src_users = Path(os.environ.get("SMS_LOCAL_USERS") or main / "local_data" / "users")
+        sid = _steam_id_of(main, player)
+        logs = main / "local_data" / "telemetry" / sid
+        if not (src_users / f"{player}.json.gz").is_file() or not logs.is_dir():
+            raise IntentError(f"rederive: {player} has no stored profile or no stored event logs under {main / 'local_data'}")
+        (dest / "users").mkdir(parents=True)
+        for f in src_users.iterdir():
+            if f.is_file() and (f.name.startswith("_") or f.name.startswith(player + ".")):
+                shutil.copy2(f, dest / "users" / f.name)
+        shutil.copytree(src_users / player, dest / "users" / player)
+        shutil.copytree(logs, dest / "telemetry" / sid)
+        p = subprocess.run([_python(main), "-c", REDERIVE, str(wt), str(dest), sid, player], cwd=wt,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        try:
+            got = json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else None
+        except ValueError:
+            got = None
+        if not isinstance(got, dict):
+            tail = "\n".join(((p.stderr or "") + (p.stdout or "")).replace(sid, "<id>").strip().splitlines()[-6:])
+            raise IntentError(f"rederive: re-deriving {player} with {wt}'s own code failed (exit {p.returncode}):\n{tail}")
+        if got.get("errors") or got.get("exhausted") or not got.get("runs"):
+            raise IntentError(f"rederive: re-deriving {player} with {wt}'s own code did not read every log: {got}")
+        yield dest / "users"
+    finally:
+        if dest.exists() and root in dest.parents:
+            shutil.rmtree(dest, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            dest.parent.rmdir()  # the slug folder, once its last copy is gone
+
+
+@contextlib.contextmanager
+def serve_local(worktree, players=(), startup_s: float = 180.0, *, rederive: bool = False, slug: str = "intent",
+                label: str = "branch"):
+    """As _serve_local. With `rederive` (a spec's "rederive": true) the first player's stored profile is copied to a
+    scratch folder and re-derived with the worktree's own code first (rederived_users), and the build is served from
+    that copy; without it nothing changes."""
+    if not rederive:
+        with _serve_local(worktree, players, startup_s) as url:
+            yield url
+        return
+    player = (players or (DEFAULT_PLAYER,))[0]
+    with rederived_users(worktree, player, slug, label) as users, _serve_local(worktree, players, startup_s, users) as url:
+        yield url
+
+
+def merge_results(a: "Result", b: "Result") -> "Result":
+    """One verdict from two runs of the same release (plain specs, then re-derived ones)."""
+    return Result(ok=a.ok and b.ok, inconclusive=a.inconclusive or b.inconclusive, failures=a.failures + b.failures,
+                  checks=a.checks + b.checks, passed=a.passed + b.passed, shots=a.shots + b.shots)
+
+
+@contextlib.contextmanager
+def _serve_local(worktree, players=(), startup_s: float = 180.0, users_dir=None):
     """Build `worktree`'s site with its own code (tools/preview.py's borrowing of the main checkout's ignored
     data, no links) and serve it with its own tools/serve_site.py on a free port; yield the base URL, stop the
     server after. Refuses loudly (IntentError) when an input is missing; never skips."""
@@ -321,7 +411,7 @@ def serve_local(worktree, players=(), startup_s: float = 180.0):
                if not p.is_file()]
     if missing:
         raise IntentError(f"cannot serve {wt}: missing {', '.join(missing)}")
-    users = Path(os.environ.get("SMS_LOCAL_USERS") or (wt / "local_data" / "users"
+    users = Path(users_dir) if users_dir else Path(os.environ.get("SMS_LOCAL_USERS") or (wt / "local_data" / "users"
                  if (wt / "local_data" / "users").is_dir() else main / "local_data" / "users"))
     absent = [p for p in players if not (users / f"{p}.json.gz").is_file()]
     if absent:
