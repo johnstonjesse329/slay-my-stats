@@ -36,6 +36,7 @@ DRAWN = {
     "KillSwitchBudget": "AWS Budgets",
     "SteamApiKeyParam": "Parameter Store",
     "SessionKeyParam": "Parameter Store",
+    "GammaSessionKeyParam": "Parameter Store",
     "FeedbackTable": "DynamoDB",
     "AdoptionTable": "adoption",
     "EdgeAlertTopic": "Amazon SNS",

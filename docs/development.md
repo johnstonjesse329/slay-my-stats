@@ -187,6 +187,7 @@ Set up once, outside CDK:
   ingest Lambda, which only trusts the viewer address CloudFront reports when the secret matches;
 - the Steam Web API key: `aws ssm put-parameter --name /slay-my-stats/steam-api-key --type SecureString`;
 - the session key, a random 64-character hex string: `aws ssm put-parameter --name /slay-my-stats/session-key --type SecureString`;
+- gamma's session key, a random string of at least 64 characters, in two places that must hold the same value: `"gammaSessionSecret"` in `infra/cdk.context.json` (CloudFront's gate checks the cookie with it and can't read Parameter Store) and `aws ssm put-parameter --name /slay-my-stats/gamma-session-key --type SecureString`. The gamma functions read the parameter and refuse to sign when its SHA-256 differs from the context key's;
 - `cdk bootstrap` for the account and region.
 
 ### Releases

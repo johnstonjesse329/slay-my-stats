@@ -3135,9 +3135,10 @@ def viewer_ip(event: dict) -> str:
     could fake that header to dodge the per-address limit, so it counts only alongside the secret
     x-origin-verify header that CloudFront adds on the way in; without it, the caller's own address."""
     headers = event.get("headers") or {}
-    expected = os.environ.get("ORIGIN_VERIFY_SECRET", "")
-    via_cloudfront = bool(expected) and hmac.compare_digest(
-        headers.get("x-origin-verify", "").encode(), expected.encode())
+    # The function holds only the secret's SHA-256, so compare digests of both.
+    expected = os.environ.get("ORIGIN_VERIFY_SHA256", "")
+    received = hashlib.sha256(headers.get("x-origin-verify", "").encode()).hexdigest()
+    via_cloudfront = bool(expected) and hmac.compare_digest(received.encode(), expected.encode())
     address = headers.get("cloudfront-viewer-address", "") if via_cloudfront else ""
     try:
         return str(ipaddress.ip_address(address.rsplit(":", 1)[0]))

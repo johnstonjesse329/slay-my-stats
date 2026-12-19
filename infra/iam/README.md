@@ -21,8 +21,13 @@ new per-resource grant:
 
 - AWS's `ReadOnlyAccess`: every service and bucket in the account, gamma and prod.
 - `slay-my-stats-agent-readonly` ([site-agent-readonly.json](site-agent-readonly.json)): denies
-  reading secret values, which `ReadOnlyAccess` would otherwise allow.
+  reading secret values, which `ReadOnlyAccess` would otherwise allow: SSM parameters, Secrets
+  Manager, `cloudformation:GetTemplate` and `cloudfront:GetFunction` (the templates and the
+  CloudFront gate's code still contain the keys).
 
-`python tools/apply_agent_readonly.py --check` tests the access as the agent role. Lambda
-environment variables contain secrets, so always use `--query` with `get-function`,
-`get-function-configuration` and `list-functions`.
+`python tools/apply_agent_readonly.py --check` tests the access as the agent role.
+
+Lambda environment variables hold only SHA-256 fingerprints of the origin secret and gamma's
+session key, but still use `--query` with `get-function`, `get-function-configuration` and
+`list-functions`. The origin secret is still visible in CloudFront's distribution config
+(`list-distributions`, `get-distribution`), so always use `--query` there too.

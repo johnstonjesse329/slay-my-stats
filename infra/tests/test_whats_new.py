@@ -127,7 +127,7 @@ class ReactionsTest(unittest.TestCase):
         from slay_my_stats.feedback_stack import INDEXES, TABLE_NAME
         self.feedback, self.reactions, self.table = feedback, reactions, TABLE_NAME
         env = patch.dict(os.environ, {
-            'GAMMA_SESSION_SECRET': 'test-secret', 'ALLOWED_STEAM_IDS': f'{ME},{OTHER}',
+            'SESSION_SECRET': 'test-secret', 'ALLOWED_STEAM_IDS': f'{ME},{OTHER}',
             'GAMMA_ORIGIN': 'https://gamma.test', 'ADMIN_STEAM_IDS': ME,
             'FEEDBACK_TABLE': TABLE_NAME, 'FEEDBACK_ENV': 'gamma', 'FEEDBACK_READ_ENVS': 'gamma,prod',
             'AWS_DEFAULT_REGION': 'us-west-2', 'AWS_ACCESS_KEY_ID': 'test', 'AWS_SECRET_ACCESS_KEY': 'test'})

@@ -5,6 +5,7 @@
 The round-trip test uses real .run files from this machine's STS2 history
 when there are any, and is skipped otherwise.
 """
+import hashlib
 import contextlib
 import gzip
 import io
@@ -413,7 +414,7 @@ class AuthorizeTests(Uploads, unittest.TestCase):
         self.assertNotEqual(handler.ip_limit_key("2001:db8:1:2::1"), handler.ip_limit_key("2001:db8:1:3::1"))
         self.assertNotIn("203.0.113.7", handler.ip_limit_key("203.0.113.7"))
 
-    @patch.dict(os.environ, {"ORIGIN_VERIFY_SECRET": "s" * 40})
+    @patch.dict(os.environ, {"ORIGIN_VERIFY_SHA256": hashlib.sha256(b"s" * 40).hexdigest()})
     def test_viewer_ip_comes_from_cloudfront(self):
         event = {"headers": {"cloudfront-viewer-address": "198.51.100.4:51234", "x-origin-verify": "s" * 40},
                  "requestContext": {"http": {"sourceIp": "192.0.2.1"}}}
@@ -423,7 +424,7 @@ class AuthorizeTests(Uploads, unittest.TestCase):
         event["headers"]["cloudfront-viewer-address"] = "junk"
         self.assertEqual(handler.viewer_ip(event), "192.0.2.1")
 
-    @patch.dict(os.environ, {"ORIGIN_VERIFY_SECRET": "s" * 40})
+    @patch.dict(os.environ, {"ORIGIN_VERIFY_SHA256": hashlib.sha256(b"s" * 40).hexdigest()})
     def test_viewer_ip_ignores_a_faked_address(self):
         # A direct call to the Function URL: the made-up address doesn't count without the secret.
         event = {"headers": {"cloudfront-viewer-address": "198.51.100.4:51234"},
@@ -431,6 +432,16 @@ class AuthorizeTests(Uploads, unittest.TestCase):
         self.assertEqual(handler.viewer_ip(event), "192.0.2.1")
         event["headers"]["x-origin-verify"] = "wrong"
         self.assertEqual(handler.viewer_ip(event), "192.0.2.1")
+        # The fingerprint itself is not the secret: sending it back proves nothing.
+        event["headers"]["x-origin-verify"] = hashlib.sha256(b"s" * 40).hexdigest()
+        self.assertEqual(handler.viewer_ip(event), "192.0.2.1")
+
+    def test_viewer_ip_without_a_configured_fingerprint_is_never_cloudfront(self):
+        event = {"headers": {"cloudfront-viewer-address": "198.51.100.4:51234", "x-origin-verify": ""},
+                 "requestContext": {"http": {"sourceIp": "192.0.2.1"}}}
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ORIGIN_VERIFY_SHA256", None)
+            self.assertEqual(handler.viewer_ip(event), "192.0.2.1")
 
 
 TICKET = "14000000" + "ab" * 100
@@ -2976,7 +2987,7 @@ class LambdaHandlerTests(unittest.TestCase):
         handler._store = None
         handler.time.time, handler.lookup_steam_name = self.saved
 
-    @patch.dict(os.environ, {"ORIGIN_VERIFY_SECRET": "s" * 40})
+    @patch.dict(os.environ, {"ORIGIN_VERIFY_SHA256": hashlib.sha256(b"s" * 40).hexdigest()})
     def test_event_plumbing(self):
         import session
         cookie = session.session_cookie(STEAM_ID).split(";", 1)[0]

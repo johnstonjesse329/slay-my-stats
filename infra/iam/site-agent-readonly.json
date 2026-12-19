@@ -18,6 +18,12 @@
       "Effect": "Deny",
       "Action": ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"],
       "Resource": "*"
+    },
+    {
+      "Sid": "NeverReadSecretsInTemplates",
+      "Effect": "Deny",
+      "Action": ["cloudfront:GetFunction", "cloudformation:GetTemplate"],
+      "Resource": "*"
     }
   ]
 }
