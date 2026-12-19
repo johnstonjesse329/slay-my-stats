@@ -654,12 +654,25 @@ _GAME_VERSION = Path(__file__).with_name("game_version.json")
 def game_version() -> str | None:
     """The game version our card data is from ("v0.114.0"), written into the bundle from
     data_provenance.json. None when the bundle has none (or in the repo): the digest then
-    leaves out its newer-build line."""
+    leaves out its "Card data" line."""
     try:
         v = json.loads(_GAME_VERSION.read_text(encoding="utf-8")).get("gameVersion")
     except (OSError, ValueError, AttributeError):
         return None
     return v if isinstance(v, str) and v else None
+
+
+def snapshot_builds() -> list[str] | None:
+    """The builds that have a game-data snapshot, written into the bundle beside the game version.
+    None when the bundle doesn't list them (an older bundle): the digest then judges coverage by
+    the game version alone."""
+    try:
+        v = json.loads(_GAME_VERSION.read_text(encoding="utf-8")).get("snapshots")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(v, list):
+        return None
+    return [b for b in v if isinstance(b, str) and b]
 
 
 def _version_key(v) -> tuple:
@@ -3514,8 +3527,13 @@ def build_digest(store, now: float, tally: dict | None = None,
     ranked = sorted(players.items(), key=lambda kv: -kv[1]["added"])
     held_ranked = sorted(held_ids, key=lambda i: (-held_ids[i], i))
     ours = game_version()
+    snaps = snapshot_builds()
+    newest_snap = max(snaps, key=_version_key) if snaps else None
+    # Builds newer than the stable card data with no snapshot of their own (all of them, when the
+    # bundle lists no snapshots).
     newer = ([] if not ours else
-             sorted(((b, n) for b, n in builds.items() if _version_key(b) > _version_key(ours)),
+             sorted(((b, n) for b, n in builds.items()
+                     if _version_key(b) > _version_key(ours) and b not in (snaps or ())),
                     key=lambda bn: _version_key(bn[0]), reverse=True))
     lines = []
     for slug, p in ranked:
@@ -3534,9 +3552,13 @@ def build_digest(store, now: float, tally: dict | None = None,
     if held_ids:
         lines.append("\nHeld runs name content the game data doesn't have (a mod, or a newer patch):\n  "
                      + ", ".join(held_ranked[:15]))
-    if newer:
-        lines.append(f"\nRuns on a newer game build than our card data ({ours}): "
-                     + ", ".join(f"{b} ×{n}" for b, n in newer))
+    if ours:
+        where = f"stable {ours}" + (f", newest snapshot {newest_snap}" if newest_snap and newest_snap != ours else "")
+        if newer:
+            lines.append("\nCard data NOT current: " + ", ".join(f"{b} ×{n}" for b, n in newer)
+                         + f" have no snapshot ({where})")
+        else:
+            lines.append(f"\nCard data: current ({where})")
     if unverified:
         lines.append("\nPublished as Unverified (version not confirmed by a snapshot or Steam): "
                      + ", ".join(f"{v} ×{n}" for v, n in sorted(unverified.items(), key=lambda vn: -vn[1])))
@@ -3557,6 +3579,7 @@ def build_digest(store, now: float, tally: dict | None = None,
             "held_unnamed": held_unnamed, "failed": failed, "held_ids": held_ranked,
             "rejected_unnamed": rejected_unnamed, "rejected_why": sorted(rejected_why),
             "newer_builds": newer, "card_data_version": ours,
+            "snapshots": snaps or [], "newest_snapshot": newest_snap,
             "unverified": sorted(unverified.items(), key=lambda vn: -vn[1]), "version_conflicts": conflicts[:10],
             "players": [{"slug": slug, "name": p["name"], "added": p["added"], "uploads": p["uploads"],
                          "via": "/".join(sorted(p["via"])), "new": p["new"], "held": p["held"],

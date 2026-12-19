@@ -25,6 +25,9 @@ bucket's `builds/registry.json` (grow-only). A deploy seals every snapshot whose
 recorded (`tools/deploy.py seal_builds`) and prints a loud `WARNING` line when the registry paired that
 version with other build ids. A Steam build id already paired with another version is a conflict: it
 confirms nothing and the daily digest lists it, with the versions still unverified and their run counts.
+The daily digest also carries a "Card data" line: current when every run build newer than the stable
+card data has a snapshot (it names the newest snapshot), or NOT current with the uncovered builds and
+their run counts. The deploy writes the snapshot list into the bundle's `game_version.json`.
 Shipping the snapshot recounts the since-change card tallies (the known-IDs hash changes, so the deploy
 rebuilds the profiles).
 

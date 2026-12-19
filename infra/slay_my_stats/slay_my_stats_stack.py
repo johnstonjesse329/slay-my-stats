@@ -31,6 +31,7 @@ from aws_cdk import (
 import contextlib
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -147,8 +148,14 @@ class _CopyIngestSources:
             version = json.loads(PROVENANCE.read_text(encoding="utf-8")).get("gameVersion")
         except (OSError, ValueError, AttributeError):
             pass
+        # The builds that have a game-data snapshot (game_builds/v*.json) and the newest of them: the
+        # digest counts a run on a snapshotted build as covered even when it is newer than gameVersion.
+        def _bkey(b):
+            return tuple(int(n) for n in re.findall(r"\d+", b))
+        snaps = sorted((p.stem for p in (PROVENANCE.parent / "game_builds").glob("v*.json")), key=_bkey)
         (Path(output_dir) / "game_version.json").write_text(
-            json.dumps({"gameVersion": version if isinstance(version, str) else None}), encoding="utf-8")
+            json.dumps({"gameVersion": version if isinstance(version, str) else None,
+                        "snapshots": snaps, "newest": snaps[-1] if snaps else None}), encoding="utf-8")
         # The same for the showcase's synergies: without power_data.json the rows have none.
         if POWER_DATA.exists() and CARD_DATA.exists():
             sys.path.insert(0, str(SYNERGY_SOURCES[0].parent))
