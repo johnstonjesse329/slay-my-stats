@@ -60,12 +60,15 @@ def setUpModule():
     bw.DEFAULT_ARCHIVE = str(g / "no-archive")
     bw.game_builds.POLICY = g / "policy.json"
     bw.show_popup = lambda title, text: SHOWN.append((title, text))
+    _REAL["auto"] = bw._default_auto
+    bw._default_auto = lambda retry=False: None      # the real snapshot attempt never runs in these tests
     for k in ("SMS_DATA_ROOT", "SMS_BUILD_ARCHIVE"):
         os.environ.pop(k, None)
 
 
 def tearDownModule():
     bw.DEFAULT_DATA_ROOT, bw.DEFAULT_ARCHIVE, bw.show_popup, bw.game_builds.POLICY, env = _REAL["saved"]
+    bw._default_auto = _REAL["auto"]
     os.environ.clear()
     os.environ.update(env)
     after = _fingerprint()
