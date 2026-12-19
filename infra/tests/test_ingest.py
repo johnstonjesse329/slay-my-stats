@@ -4387,6 +4387,55 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
         self.assertEqual(done["exhausted"], 1)
 
+    def add_run_without_a_log(self):
+        key = handler.month_key("mrbean", handler.month_of(self.TS))
+        got = self.store.get(key)
+        doc = handler._unpack(got[0])
+        doc["runs"].append({**doc["runs"][0], "ts": self.TS + 1})
+        self.store.put(key, handler._pack(doc), {}, got[2])
+
+    def test_a_run_with_no_log_is_never_asked_for(self):
+        import rebuild_profiles
+        self.upload(self.t.attempt(101, 0))
+        self.add_run_without_a_log()
+        asked = []
+        orig = self.store.get
+        self.store.get = lambda k: (asked.append(k), orig(k))[1]
+        done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual(done["runs"], 1)
+        self.assertEqual([k for k in asked if k.startswith("telemetry/")],
+                         [handler.telemetry_key(STEAM_ID, self.TS)])
+
+    def test_a_mix_of_runs_with_and_without_a_log_gives_the_same_summary(self):
+        import rebuild_profiles
+        self.upload(self.t.attempt(101, 0))
+        self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9}]))
+        self.add_run_without_a_log()
+        done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual(done, {"runs": 1, "added": 1, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0})
+        by_ts = {r["ts"]: r for r in self.store.runs()}
+        self.assertNotEqual(by_ts[self.TS]["measured"], [{"floor": 1, "draw": 9}])
+        self.assertEqual(by_ts[self.TS + 1]["measured"], [{"floor": 1, "draw": 9}])  # no log: left alone, never cleared
+
+    def test_a_profile_with_no_logs_reads_no_month(self):
+        import rebuild_profiles
+        self.upload(self.t.attempt(101, 0))
+        for k in [k for k in self.store.objects if k.startswith("telemetry/")]:
+            del self.store.objects[k]
+        asked = []
+        orig = self.store.get
+        self.store.get = lambda k: (asked.append(k), orig(k))[1]
+        done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+        self.assertEqual(done, {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0})
+        self.assertEqual(asked, [handler.blob_key("mrbean")])
+
+    def test_a_listing_that_fails_raises_instead_of_meaning_no_logs(self):
+        import rebuild_profiles
+        self.upload(self.t.attempt(101, 0))
+        self.store.list = MagicMock(side_effect=OSError("denied"))
+        with self.assertRaises(OSError):
+            rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+
 
 if __name__ == "__main__":
     unittest.main()
