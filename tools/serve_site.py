@@ -79,7 +79,7 @@ import handler as ingest_handler  # noqa: E402
 import session  # noqa: E402
 # Sessions here are signed with a key that lives only as long as this server.
 os.environ["SESSION_SECRET"] = os.urandom(32).hex()
-for _name in ("GAMMA_SESSION_SECRET", "GAMMA_ORIGIN", "ALLOWED_STEAM_IDS"):
+for _name in ("GAMMA_ORIGIN", "ALLOWED_STEAM_IDS"):
     os.environ.pop(_name, None)
 import build_site  # noqa: E402
 _DIST = _REPO_ROOT / "dist"

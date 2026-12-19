@@ -26,7 +26,7 @@ SECRET = "a" * 64
 
 class GammaAuthTests(unittest.TestCase):
     def setUp(self):
-        self.env = patch.dict(os.environ, {"GAMMA_ORIGIN": ORIGIN, "GAMMA_SESSION_SECRET": SECRET,
+        self.env = patch.dict(os.environ, {"GAMMA_ORIGIN": ORIGIN, "SESSION_SECRET": SECRET,
                                           "ALLOWED_STEAM_IDS": SID})
         self.env.start()
         self.addCleanup(self.env.stop)

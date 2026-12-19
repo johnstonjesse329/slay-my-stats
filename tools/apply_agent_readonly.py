@@ -8,8 +8,11 @@ Two managed policies: AWS's own ReadOnlyAccess for the reads, and slay-my-stats-
 (infra/iam/site-agent-readonly.json), which denies the secret values ReadOnlyAccess would
 otherwise expose. The deny policy is attached first. Neither adds a write.
 
-Lambda environment variables still contain secrets: always pass --query to get-function and
-list-functions so they never reach the output.
+Two secrets are still readable elsewhere: Lambda environment variables hold fingerprints, but
+other settings may hold secrets, so pass --query to get-function and list-functions; and the
+origin secret sits in CloudFront's distribution config, so pass --query to list-distributions and
+get-distribution. The gate function's code and the stack templates carry keys too, which is why
+cloudfront:GetFunction and cloudformation:GetTemplate are denied.
 """
 import datetime
 import json
@@ -93,6 +96,10 @@ def check():
         f"ssm {name}": (lambda n=name: c("ssm").get_parameter(Name=n, WithDecryption=False))
         for name in ("/slay-my-stats/session-key", "/slay-my-stats/steam-api-key")
     }
+    secrets["cloudformation get-template"] = lambda: [
+        c("cloudformation").get_template(StackName=name) for name in ("SlayMyStatsStack", "SlayMyStatsGammaStack")]
+    secrets["cloudfront get-function"] = lambda: c("cloudfront").get_function(
+        Name=c("cloudfront").list_functions()["FunctionList"]["Items"][0]["Name"])
     secrets["ssm by path"] = lambda: c("ssm").get_parameters_by_path(Path="/", Recursive=True, MaxResults=1)
     failed = 0
     for group, want_denied in ((reads, False), (secrets, True)):

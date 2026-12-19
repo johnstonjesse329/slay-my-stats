@@ -29,6 +29,7 @@ from aws_cdk import (
     aws_ssm as ssm,
 )
 import contextlib
+import hashlib
 import json
 import shutil
 import subprocess
@@ -359,6 +360,9 @@ STEAM_API_KEY_PARAM_NAME ="/slay-my-stats/steam-api-key"
 # Signs prod's sign-in cookies (session.py). A SecureString created once by hand, like the
 # Steam API key (README "Deploying"); replacing its value signs everyone out.
 SESSION_KEY_PARAM_NAME = "/slay-my-stats/session-key"
+# Gamma's twin of it: the same value as the context's gammaSessionSecret, which CloudFront's
+# gate function still carries inline (it can't read Parameter Store).
+GAMMA_SESSION_KEY_PARAM_NAME = "/slay-my-stats/gamma-session-key"
 DOMAIN_NAME = "slay-my-stats.com"
 # The ACM certificate and Route 53 hosted zone are created outside CDK and
 # passed in as context ("certificateArn", "hostedZoneId"), which lives in the
@@ -759,10 +763,14 @@ class SlayMyStatsStack(Stack):
                 "ENTRY": "site",
                 # Sign-ins return here, and POSTs must come from here.
                 "SITE_ORIGIN": f"https://{domain_name}",
-                "ORIGIN_VERIFY_SECRET": origin_secret,
+                # Only the fingerprint: the header's value is checked against it, and the
+                # secret itself stays out of the function's readable configuration.
+                "ORIGIN_VERIFY_SHA256": hashlib.sha256(origin_secret.encode()).hexdigest(),
                 # The Function URL is reachable directly, past CloudFront's
                 # gate, so the handler checks the signed-in account itself.
-                **({"ALLOWED_STEAM_IDS": ",".join(allowed_ids), "GAMMA_SESSION_SECRET": session_key,
+                **({"ALLOWED_STEAM_IDS": ",".join(allowed_ids),
+                    "SESSION_SECRET_PARAM_NAME": GAMMA_SESSION_KEY_PARAM_NAME,
+                    "SESSION_SECRET_SHA256": hashlib.sha256(session_key.encode()).hexdigest(),
                     "GAMMA_ORIGIN": f"https://{domain_name}"} if gamma else {
                     "SESSION_SECRET_PARAM_NAME": SESSION_KEY_PARAM_NAME,
                     # Feedback: prod writes and reads prod's notes only; only the owner is an admin.
@@ -1200,7 +1208,8 @@ class SlayMyStatsStack(Stack):
                 memory_size=256,
                 environment={
                     "ALLOWED_STEAM_IDS": ",".join(allowed_ids),
-                    "GAMMA_SESSION_SECRET": session_key,
+                    "SESSION_SECRET_PARAM_NAME": GAMMA_SESSION_KEY_PARAM_NAME,
+                    "SESSION_SECRET_SHA256": hashlib.sha256(session_key.encode()).hexdigest(),
                     "GAMMA_ORIGIN": f"https://{domain_name}",
                     "DATA_BUCKET": data_bucket.bucket_name,
                     "PROD_DATA_BUCKET": PROD_DATA_BUCKET,
@@ -1218,6 +1227,18 @@ class SlayMyStatsStack(Stack):
             # Feedback shows authors and resolvers by Steam name, looked up with the Web API key
             # (Steam's public profile page is unreliable from AWS addresses).
             steam_api_key_param.grant_read(auth_fn)
+            # Gamma's sign-in key (also read by the ingest function, which checks the session).
+            gamma_key_param = ssm.StringParameter.from_secure_string_parameter_attributes(
+                self, "GammaSessionKeyParam", parameter_name=GAMMA_SESSION_KEY_PARAM_NAME,
+            )
+            gamma_key_param.grant_read(auth_fn)
+            gamma_key_param.grant_read(ingest_fn)
+            ingest_fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["kms:Decrypt"],
+                    resources=[self.format_arn(service="kms", resource="alias", resource_name="aws/ssm")],
+                )
+            )
             # Notes link their author's profile page, found by reading ids/<steam> and the profile
             # blob in the bucket of the note's own site (gamma's, or prod's for prod notes).
             # Read-only and only those prefixes: no ListBucket, _uploads or raw/.

@@ -15,9 +15,11 @@ The cookie is `<steam id>.<expiry>.<HMAC-SHA256 of both>`, host-only, Secure, Ht
 SameSite=Lax, so other sites can neither read it nor send it on a cross-site POST.
 
 Prod: `__Host-session`, 30 days, signed with the key in Parameter Store
-(SESSION_SECRET_PARAM_NAME), any Steam account. Gamma: `__Host-gamma`, 30 days, signed with
-GAMMA_SESSION_SECRET (CloudFront's gate checks the same cookie and can't reach Parameter Store),
-and only the ALLOWED_STEAM_IDS reviewers. SESSION_SECRET (dev server only) overrides the key.
+(SESSION_SECRET_PARAM_NAME), any Steam account. Gamma (GAMMA_ORIGIN is set): `__Host-gamma`,
+30 days, signed with a key in Parameter Store too, and only the ALLOWED_STEAM_IDS reviewers.
+CloudFront's gate checks the same cookie but can't reach Parameter Store, so it carries the key
+inline; gamma's functions get its SHA-256 (SESSION_SECRET_SHA256) and refuse to sign with a
+Parameter Store key that doesn't match. SESSION_SECRET (dev server only) overrides the key.
 """
 import hashlib
 import hmac
@@ -37,7 +39,7 @@ NEXT_RE = re.compile(r"/(?![/\\])[A-Za-z0-9\-._~/%?=&+]{0,500}")
 
 
 def _gamma() -> bool:
-    return "GAMMA_SESSION_SECRET" in os.environ
+    return "GAMMA_ORIGIN" in os.environ
 
 
 def cookie_name() -> str:
@@ -59,12 +61,19 @@ _secret = None  # read once per Lambda container
 def _key() -> bytes:
     global _secret
     if _secret is None:
-        if os.environ.get("SESSION_SECRET") or _gamma():
-            _secret = os.environ.get("SESSION_SECRET") or os.environ["GAMMA_SESSION_SECRET"]
+        if os.environ.get("SESSION_SECRET"):
+            value = os.environ["SESSION_SECRET"]
         else:
             import boto3  # only on Lambda
-            _secret = boto3.client("ssm").get_parameter(
+            value = boto3.client("ssm").get_parameter(
                 Name=os.environ["SESSION_SECRET_PARAM_NAME"], WithDecryption=True)["Parameter"]["Value"]
+            fingerprint = os.environ.get("SESSION_SECRET_SHA256")
+            if fingerprint and not hmac.compare_digest(
+                    hashlib.sha256(value.encode()).hexdigest().encode(), fingerprint.encode()):
+                raise RuntimeError(
+                    "The session key in Parameter Store differs from the key in the CloudFront "
+                    "gate (gammaSessionSecret in the CDK context). Set both to the same value.")
+        _secret = value
     return _secret.encode()
 
 

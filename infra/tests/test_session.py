@@ -1,4 +1,5 @@
 """Prod sign-in (session.py): the 30-day cookie, its key from Parameter Store, and where sign-in returns to."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -23,7 +24,7 @@ class ProdSessionTests(unittest.TestCase):
         env = patch.dict(os.environ, {"SITE_ORIGIN": ORIGIN, "SESSION_SECRET_PARAM_NAME": PARAM})
         env.start()
         self.addCleanup(env.stop)
-        for name in ("GAMMA_SESSION_SECRET", "GAMMA_ORIGIN", "SESSION_SECRET", "ALLOWED_STEAM_IDS"):
+        for name in ("SESSION_SECRET_SHA256", "GAMMA_ORIGIN", "SESSION_SECRET", "ALLOWED_STEAM_IDS"):
             os.environ.pop(name, None)
         self.ssm = MagicMock()
         self.ssm.get_parameter.return_value = {"Parameter": {"Value": "k" * 64}}
@@ -135,6 +136,46 @@ class ProdSessionTests(unittest.TestCase):
         # Without an upload handler (gamma's auth Lambda), there is no upload route.
         self.assertEqual(session.handle(self.event("/auth/upload", method="POST", cookies=[cookie],
                                                    origin=ORIGIN))["statusCode"], 405)
+
+
+class GammaKeyFingerprintTests(unittest.TestCase):
+    """Gamma reads its key from Parameter Store and checks it against the gate's (SHA-256 in env)."""
+
+    KEY = "g" * 64
+
+    def setUp(self):
+        env = patch.dict(os.environ, {"GAMMA_ORIGIN": ORIGIN, "ALLOWED_STEAM_IDS": SID,
+                                      "SESSION_SECRET_PARAM_NAME": "/slay-my-stats/gamma-session-key",
+                                      "SESSION_SECRET_SHA256": hashlib.sha256(self.KEY.encode()).hexdigest()})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("SESSION_SECRET", None)
+        self.ssm = MagicMock()
+        self.ssm.get_parameter.return_value = {"Parameter": {"Value": self.KEY}}
+        client = patch("boto3.client", return_value=self.ssm)
+        client.start()
+        self.addCleanup(client.stop)
+        session._secret = None
+        self.addCleanup(setattr, session, "_secret", None)
+
+    def test_matching_key_signs_and_cookie_name_is_unchanged(self):
+        cookie = session.session_cookie(SID)
+        self.assertTrue(cookie.startswith("__Host-gamma="))
+        event = {"cookies": [cookie.split(";", 1)[0]]}
+        self.assertEqual(session.steam_id(event), SID)
+        self.ssm.get_parameter.assert_called_once_with(Name="/slay-my-stats/gamma-session-key", WithDecryption=True)
+
+    def test_mismatched_key_raises_without_leaking_either_value(self):
+        self.ssm.get_parameter.return_value = {"Parameter": {"Value": "x" * 64}}
+        with self.assertRaises(RuntimeError) as caught:
+            session.session_cookie(SID)
+        message = str(caught.exception)
+        self.assertIn("CloudFront", message)
+        self.assertNotIn("x" * 64, message)
+        self.assertNotIn(self.KEY, message)
+        self.assertIsNone(session._secret)  # not cached: the next call checks again
+        self.ssm.get_parameter.return_value = {"Parameter": {"Value": self.KEY}}
+        self.assertTrue(session.session_cookie(SID).startswith("__Host-gamma="))
 
 
 if __name__ == "__main__":

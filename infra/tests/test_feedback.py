@@ -117,7 +117,7 @@ class FeedbackTest(unittest.TestCase):
 
     def setUp(self):
         env = patch.dict(os.environ, {
-            'GAMMA_SESSION_SECRET': 'test-secret', 'ALLOWED_STEAM_IDS': f'{ADMIN},{OTHER}',
+            'SESSION_SECRET': 'test-secret', 'ALLOWED_STEAM_IDS': f'{ADMIN},{OTHER}',
             'ADMIN_STEAM_IDS': ADMIN, 'GAMMA_ORIGIN': 'https://gamma.test',
             'FEEDBACK_TABLE': TABLE_NAME, 'FEEDBACK_ENV': 'gamma', 'FEEDBACK_READ_ENVS': 'gamma,prod',
             'AWS_DEFAULT_REGION': 'us-west-2', 'AWS_ACCESS_KEY_ID': 'test', 'AWS_SECRET_ACCESS_KEY': 'test'})
