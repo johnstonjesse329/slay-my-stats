@@ -1110,7 +1110,7 @@ class SlayMyStatsStack(Stack):
                 runtime=lambda_.Runtime.PYTHON_3_12,
                 handler="handler.digest_handler",
                 code=ingest_code,
-                timeout=Duration.seconds(60),
+                timeout=Duration.seconds(180),  # the Health section reads logs for up to ~65 s (health.py budgets)
                 memory_size=256,
                 log_group=digest_log_group,
                 environment={"DATA_BUCKET": data_bucket.bucket_name, "SITE_DOMAIN": domain_name,
@@ -1120,6 +1120,8 @@ class SlayMyStatsStack(Stack):
                              # Page views (views.py): the site's access logs, one day's at a time.
                              "ACCESS_LOG_BUCKET": log_bucket.bucket_name,
                              "ACCESS_LOG_PREFIX": f"site/{distribution.distribution_id}.",
+                             # The Health section (health.py): the data bucket's S3 server access logs.
+                             "S3_ACCESS_LOG_PREFIX": f"s3-data/{stage}-data/",
                              # The HTML email (digest_html.py); SNS text if SES refuses.
                              "DIGEST_FROM": f"digest@{domain_name}", "DIGEST_TO": alert_email},
             )
@@ -1136,7 +1138,10 @@ class SlayMyStatsStack(Stack):
             data_bucket.grant_read(digest_fn, "users/*")
             data_bucket.grant_read(digest_fn, "analytics/*")
             data_bucket.grant_put(digest_fn, "analytics/views/*")
+            data_bucket.grant_put(digest_fn, "analytics/health/*")  # the S3 request counts and its own last run
+            data_bucket.grant_read(digest_fn, "mod/v1/picks.json.gz")  # its age: the pick model's daily refresh
             log_bucket.grant_read(digest_fn, "site/*")
+            log_bucket.grant_read(digest_fn, "s3-data/*")
             alert_topic.grant_publish(digest_fn)
             scheduler.Schedule(
                 self, "DigestSchedule",
@@ -1215,6 +1220,20 @@ class SlayMyStatsStack(Stack):
                 target=scheduler_targets.LambdaInvoke(benchmark_fn),
                 description="Refresh the fight benchmark from production uploads",
             )
+            # The digest's Health section counts what each function logged as failed quietly
+            # (health.py): FilterLogEvents on exactly these log groups, nothing else.
+            health_groups = {"Ingest": ingest_log_group, "Process": process_log_group, "Mod": mod_log_group,
+                             "Rebuild": rebuild_log_group, "RebuildWorker": rebuild_worker_log_group,
+                             "Benchmark": benchmark_fn.log_group, "PickModel": pick_log_group}
+            spec = []  # "Label=<log group>,Label=<log group>", the names being tokens until deploy
+            for n, (label, group) in enumerate(health_groups.items()):
+                spec += [("," if n else "") + f"{label}=", group.log_group_name]
+            digest_fn.add_environment("HEALTH_LOG_GROUPS", Fn.join("", spec))
+            digest_fn.add_environment("HEALTH_PICKS_FRESHNESS", "1")
+            digest_fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["logs:FilterLogEvents"],
+                resources=[g.log_group_arn for g in health_groups.values()],
+            ))
 
         # No API Gateway: the handler checks the session itself, so a bare
         # public Function URL is enough and one less moving part. Pages reach
