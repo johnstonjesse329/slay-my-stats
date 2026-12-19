@@ -25,8 +25,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(_REPO_ROOT), str(_REPO_ROOT / "infra" / "lambda" / "ingest"), str(_REPO_ROOT / "tools")]
+sys.path[:0] = [str(_REPO_ROOT), str(_REPO_ROOT / "infra" / "lambda" / "ingest"), str(_REPO_ROOT / "tools"),
+                str(_REPO_ROOT / "tools" / "power_curve")]
 import handler  # noqa: E402
+import measured  # noqa: E402
+import derive_telemetry as dt  # noqa: E402
 import run  # noqa: E402
 from deploy import DATA_BUCKETS  # noqa: E402
 
@@ -40,7 +43,40 @@ def version_key(version: str) -> tuple:
     return tuple(int(n) for n in re.findall(r"\d+", version if isinstance(version, str) else ""))
 
 
-def analyse_run(data: dict, steam_id: str, cutoff: int = 0) -> dict | None:
+def explain_cut(cleaned: dict, parsed: dict) -> dict:
+    """Debug facts about a run's open fights, no ids: counts of fight0/fight1/restart in the raw log, and for each
+    fight of the public log that does not end in fight1: its index, whether a later fight0 or a restart follows it in
+    the raw log, the timeline combats after its aligned floor (None when it has no node), and the last event kind."""
+    raw = sorted(cleaned["log"], key=lambda e: e.get("q", 0))
+    kinds = Counter(e.get("k") for e in raw)
+    projected = dt.public_log(cleaned)
+    public = projected["log"]
+    fights = list(measured.party_fights(public))
+    derived = dt.derive(projected, {}, junk=frozenset())
+    eligible = dt.eligible_fights(derived["fights"])
+    aligned = {id(f): n for f, n in measured.align(eligible, parsed.get("timeline") or [])}
+    combats = [n["floor"] for n in parsed.get("timeline") or []
+               if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")]
+    last_node = [n for n in parsed.get("timeline") or [] if n.get("turns") or str(n.get("enc") or "").startswith("ENCOUNTER.")][-1:]
+    final_enc = (last_node[0].get("fight") or last_node[0].get("enc")) if last_node else None
+    open_fights = []
+    for i, (fight, events) in enumerate(zip(derived["fights"], fights)):
+        if events[-1].get("k") == "fight1":
+            continue
+        q = events[0].get("q")
+        node = aligned.get(id(fight))
+        open_fights.append({
+            "index": i, "publicFights": len(fights), "laterFight0": any(e.get("k") == "fight0" and e["q"] > q for e in raw),
+            "restartAfter": any(e.get("k") == "restart" and e["q"] > q for e in raw),
+            "combatsAfter": None if node is None else sum(1 for f in combats if f > node["floor"]),
+            "lastKind": events[-1].get("k"),
+            "sameEncAsFinalCombat": fight.get("enc") == final_enc, "unmatchedFights": len(eligible) - len(aligned)})
+    return {"mp": bool(parsed.get("mp")), "fight0": kinds["fight0"], "fight1": kinds["fight1"],
+            "restart": kinds["restart"], "combats": len(combats), "lastEventKind": raw[-1].get("k"),
+            "open": open_fights}
+
+
+def analyse_run(data: dict, steam_id: str, cutoff: int = 0, explain: bool = False) -> dict | None:
     """One run line as the numbers the report adds up, or None for a run that is not a mod run or started before
     `cutoff`. Holds no Steam ID. `cut` is the reason the ingest would withhold a fight ("open", "err" or
     "incomplete"), or None."""
@@ -50,7 +86,7 @@ def analyse_run(data: dict, steam_id: str, cutoff: int = 0) -> dict | None:
         return None
     version = mod.get("version") if isinstance(mod.get("version"), str) else "?"
     health = run._log_health(data)
-    cut = None
+    cut = why = None
     cleaned = handler.clean_telemetry(data.get("telemetry"))
     if cleaned and cleaned.get("v") == 3:
         events = cleaned["log"]
@@ -63,9 +99,11 @@ def analyse_run(data: dict, steam_id: str, cutoff: int = 0) -> dict | None:
                 found = {}
                 handler._measured_rows(cleaned, parsed, strict=True, cut=found)
                 cut = found.get("reason")
+                if explain and cut:
+                    why = explain_cut(cleaned, parsed)
             except Exception:  # noqa: BLE001 -- an unreadable run is counted, not fatal
                 cut = "unreadable"
-    return {"start": start, "version": version, "health": health, "cut": cut}
+    return {"start": start, "version": version, "health": health, "cut": cut, **({"why": why} if why else {})}
 
 
 def aggregate(runs: list[dict]) -> dict:
@@ -163,13 +201,13 @@ def list_uploads(s3, bucket: str, since: datetime.datetime) -> list[tuple[str, s
     return found
 
 
-def read_upload(s3, bucket: str, key: str, steam_id: str, cutoff: int) -> list[dict]:
+def read_upload(s3, bucket: str, key: str, steam_id: str, cutoff: int, explain: bool = False) -> list[dict]:
     body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     out = []
     for line in handler.iter_upload_lines(body):
         try:
             data = json.loads(line, parse_constant=lambda c: None)
-            found = analyse_run(data, steam_id, cutoff) if isinstance(data, dict) else None
+            found = analyse_run(data, steam_id, cutoff, explain) if isinstance(data, dict) else None
         except (ValueError, TypeError, RecursionError):
             continue
         if found:
@@ -177,14 +215,15 @@ def read_upload(s3, bucket: str, key: str, steam_id: str, cutoff: int) -> list[d
     return out
 
 
-def collect(s3, bucket: str, days: float, now: datetime.datetime | None = None, workers: int = 16) -> list[dict]:
+def collect(s3, bucket: str, days: float, now: datetime.datetime | None = None, workers: int = 16,
+            explain: bool = False) -> list[dict]:
     now = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(days=days)
     uploads = list_uploads(s3, bucket, cutoff)
     runs = []
     seen = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        for rows in pool.map(lambda u: read_upload(s3, bucket, u[0], u[1], int(cutoff.timestamp())), uploads):
+        for rows in pool.map(lambda u: read_upload(s3, bucket, u[0], u[1], int(cutoff.timestamp()), explain), uploads):
             for r in rows:  # a run lives in every upload that carried it: count it once
                 ident = (r["start"], r["version"])
                 if ident not in seen:
@@ -198,15 +237,20 @@ def main(argv=None) -> int:
     ap.add_argument("--site", choices=sorted(DATA_BUCKETS), required=True)
     ap.add_argument("--days", type=float, required=True, help="runs started in the last N days")
     ap.add_argument("--json", action="store_true", help="print the numbers as JSON (then the SUMMARY line)")
+    ap.add_argument("--explain", action="store_true", help="debug: per cut-off run, the facts behind the verdict (no ids)")
     ap.add_argument("--show-runs", action="store_true", help="also list each affected run's start time (UTC)")
     args = ap.parse_args(argv)
     try:
         import boto3
         s3 = boto3.client("s3")
-        runs = collect(s3, DATA_BUCKETS[args.site], args.days)
+        runs = collect(s3, DATA_BUCKETS[args.site], args.days, explain=args.explain)
     except Exception as e:  # noqa: BLE001 -- AWS (credentials, permissions, network) is the one failure that is not 0
         print(f"AWS failed: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
+    if args.explain:
+        for r in runs:
+            if r.get("why"):
+                print(json.dumps({"version": r["version"], "cut": r["cut"], **r["why"]}, sort_keys=True))
     report = aggregate(runs)
     if args.json:
         if not args.show_runs:

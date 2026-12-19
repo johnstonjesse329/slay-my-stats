@@ -1239,15 +1239,16 @@ class IngestTestGate(unittest.TestCase):
 
     def test_runs_when_run_py_changed(self):
         popen, printed = self.gate(["run.py"])
-        self.assertEqual(popen.call_count, 2)
+        self.assertEqual(popen.call_count, 3)
         self.assertEqual([c.args[0][1:] for c in popen.call_args_list],
                          [["-m", "unittest", "-v", "infra.tests.test_ingest"],
-                          ["-m", "unittest", "-v", "infra.tests.test_measured"]])
-        self.assertIn("Tests: 82 passed (41 + 41), 0 skipped; help invariants scanned 12 runs", printed)
+                          ["-m", "unittest", "-v", "infra.tests.test_measured"],
+                          ["-m", "unittest", "-v", "infra.tests.test_log_health"]])
+        self.assertIn("Tests: 123 passed (41 + 41 + 41), 0 skipped; help invariants scanned 12 runs", printed)
         self.assertEqual((self.root / "tests-ok").read_text(), "a" * 40)
 
     def test_runs_when_the_change_is_unknown(self):
-        self.assertEqual(self.gate(None)[0].call_count, 2)
+        self.assertEqual(self.gate(None)[0].call_count, len(deploy.TEST_MODULES))
 
     def test_skipped_for_a_site_only_push(self):
         popen, _ = self.gate([])
@@ -1270,7 +1271,7 @@ class IngestTestGate(unittest.TestCase):
     def test_an_allowlisted_skip_passes(self):
         out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'x'\nRan 41")
         with mock.patch.dict(deploy.ALLOWED_SKIPS, {"test_a": "reason"}):
-            self.assertIn("2 skipped", self.gate(["run.py"], out=out)[1])
+            self.assertIn(f"{len(deploy.TEST_MODULES)} skipped", self.gate(["run.py"], out=out)[1])
 
     def test_a_zero_or_missing_scan_aborts(self):
         for out in (self.OK.replace("scanned 12", "scanned 0"), "Ran 41 tests in 3.2s\n\nOK\n"):
@@ -1296,6 +1297,9 @@ class IngestTestGate(unittest.TestCase):
         self.assertIn("infra.tests.test_measured", deploy.TEST_MODULES)
         src = (REPO / "infra" / "tests" / "test_measured.py").read_text(encoding="utf-8")
         self.assertIn("class DerivationVersionGuard(", src)
+
+    def test_the_log_health_suite_is_in_the_gate(self):
+        self.assertIn("infra.tests.test_log_health", deploy.TEST_MODULES)
 
     def test_a_failing_second_suite_aborts_and_records_nothing(self):
         runs = iter([(0, self.OK), (1, "FAIL: test_y\nRan 5 tests in 1s\n\nFAILED (failures=1)\n")])

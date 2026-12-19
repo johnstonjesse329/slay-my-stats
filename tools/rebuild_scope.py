@@ -89,7 +89,9 @@ PARSER_SCOPES = {
     # The log reading itself moved too (DERIVATION_VERSION 4), and that re-derives every stored log's measured rows with
     # rebuild_profiles.py --measured --all, which is what reaches an older mod's cut-off log. handler.py IS touched
     # (_measured_rows passes the run's logHealth and receives logCut; spool_upload stores it), but only for what one run's
-    # measured rows derive: the month files, tallies and held logic that rebuild_profile derives are unchanged.
+    # measured rows derive: the month files, tallies and held logic that rebuild_profile derives are unchanged. handler_unchanged
+    # promises exactly that (a profile whose raw lines match no scope may be advanced without re-parsing); the run fields
+    # it adds (logHealth, logCut) come from a matched line or from the --measured --all re-read of the stored log.
     28: {"label": "mod uploads with log health", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"logHealth\"",
          "handler_unchanged": True},
 }

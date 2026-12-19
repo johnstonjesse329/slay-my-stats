@@ -153,6 +153,29 @@ class WithheldFights(unittest.TestCase):
         full = log_of(t.attempt(0, 0, finish=False), t.attempt(100, 1, enc="ENCOUNTER.Y"))
         self.assertEqual(read(full, timeline("ENCOUNTER.X", "ENCOUNTER.Y")), ([2], {}))
 
+    def test_a_restarted_attempt_in_the_middle_of_the_log_is_not_a_cut(self):
+        # an attempt quit without fight1, a restart marker, then the same fight again and the run goes on
+        full = log_of(t.attempt(0, 0), t.attempt(100, 1, enc="ENCOUNTER.Y", finish=False), [t.restart(200, 1, 1)],
+                      t.attempt(201, 2, enc="ENCOUNTER.Y", number=2), t.attempt(300, 3, enc="ENCOUNTER.Z"))
+        tl = timeline("ENCOUNTER.X", "ENCOUNTER.Y", "ENCOUNTER.Z")
+        self.assertEqual(read(full, tl), ([1, 2, 3], {}))
+
+    def test_a_restart_marker_alone_after_an_open_attempt_leaves_no_row_and_no_note(self):
+        full = log_of(t.attempt(0, 0), t.attempt(100, 1, enc="ENCOUNTER.Y", finish=False), [t.restart(200, 1, 1)])
+        self.assertEqual(read(full, timeline("ENCOUNTER.X", "ENCOUNTER.Y", "ENCOUNTER.Z")), ([1], {}))
+
+    def test_an_open_last_fight_the_timeline_has_no_combat_for_is_neither_a_row_nor_a_cut(self):
+        # alignment finds no node for it: nothing to withhold and nothing to claim
+        full = log_of(t.attempt(0, 0), t.attempt(100, 1, enc="ENCOUNTER.Q", finish=False))
+        self.assertEqual(read(full, timeline("ENCOUNTER.X", "ENCOUNTER.Y")), ([1], {}))
+
+    def test_a_cut_in_a_multiplayer_run_is_judged_the_same_way(self):
+        parsed = {"timeline": timeline("ENCOUNTER.X", "ENCOUNTER.Y", "ENCOUNTER.Z", "ENCOUNTER.W"), "build": BUILD, "mp": True,
+                  "party": ["IRONCLAD", "SILENT"]}
+        cut = {}
+        rows = handler._measured_rows(three_fights(finish_last=False), parsed, cut=cut)
+        self.assertEqual(([r["floor"] for r in rows], cut), ([1, 2], {"floor": 3, "reason": "open"}))
+
     def test_the_note_names_the_first_withheld_floor(self):
         health = {"v": 1, "incompleteFights": [2, 0]}
         self.assertEqual(read(three_fights(), TL3, health), ([2], {"floor": 1, "reason": "incomplete"}))
@@ -216,6 +239,13 @@ class Report(unittest.TestCase):
         self.assertTrue(plain.splitlines()[-1].startswith("SUMMARY:"))
         self.assertIn("run starts", report.render(rep, show_runs=True))
         self.assertIn("1970-01-01", report.render(rep, show_runs=True))
+
+    def test_explain_gives_the_facts_behind_a_cut_and_no_ids(self):
+        tl = timeline("ENCOUNTER.X", "ENCOUNTER.Y", "ENCOUNTER.Z", "ENCOUNTER.W")
+        why = report.explain_cut(handler.clean_event_log(three_fights(finish_last=False)), {"timeline": tl})
+        (o,) = why["open"]
+        self.assertEqual((why["mp"], why["fight0"], why["fight1"], why["restart"]), (False, 3, 2, 0))
+        self.assertEqual((o["index"], o["laterFight0"], o["restartAfter"], o["combatsAfter"]), (2, False, False, 1))
 
     def test_analyse_run_uses_the_ingests_verdict_and_holds_no_steam_id(self):
         data = minimal_run(1700000002, slay_my_stats_mod={"version": "0.0.19", "logHealth": {"v": 1, "incompleteFights": [0]}})

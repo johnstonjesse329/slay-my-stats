@@ -59,7 +59,7 @@ slay-my-stats/
 │   ├── lambda/ingest/digest_html.py           the morning digest as an HTML email (tables), sent through SES
 │   ├── lambda/ingest/mod_pack.py              the mod's daily stats snapshot
 │   ├── lambda/ingest/snapshots.py             which snapshot the mod rated each uploaded run on, checked against the current one (reported for trends)
-│   ├── tests/test_ingest.py, test_measured.py, test_feedback.py, test_gamma_auth.py, test_views.py, test_whats_new.py
+│   ├── tests/test_ingest.py, test_measured.py, test_log_health.py, test_feedback.py, test_gamma_auth.py, test_views.py, test_whats_new.py
 │   └── requirements.txt     CDK, boto3
 ├── tools/
 │   ├── serve_site.py        local dev server emulating CloudFront + the Lambda

@@ -110,7 +110,7 @@ diff and a y/N, when that file changes:
 
 Before anything is deployed, a push that changes run.py, `infra/lambda/` or `infra/tests/` (measured
 from the commit the tests last passed on, kept in `slay-my-stats-tests-ok` in the git directory; unknown
-means run) runs `python -m unittest infra.tests.test_ingest` and then `infra.tests.test_measured` (each in its own
+means run) runs `python -m unittest infra.tests.test_ingest` and then `infra.tests.test_measured` and `infra.tests.test_log_health` (each in its own
 process) with the infra venv's python on the build: the run.py help checks, the local-runs scan, the Lambda
 tests and the derivation-version guard (it hashes the stored-log reading, derive_telemetry.py included). It streams to the deploy log, prints
 `Tests: N passed`, and any failure, error or test that cannot load (a missing boto3 included) aborts
@@ -1959,8 +1959,9 @@ def require_feedback_table(commit: str | None) -> None:
 # A push that changes none of these (a site-only nit) skips the gate.
 TEST_FILES = ("run.py", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py")
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
-# reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes).
-TEST_MODULES = ("infra.tests.test_ingest", "infra.tests.test_measured")
+# reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes);
+# test_log_health holds the cut-off-log rule and the logHealth sanitizer.
+TEST_MODULES = ("infra.tests.test_ingest", "infra.tests.test_measured", "infra.tests.test_log_health")
 TEST_MODULE = TEST_MODULES[0]  # the run that must show the help-invariants scan
 # Tests the gate lets skip, by test name, each with the reason. A skipped test did not check anything, so
 # any other skip fails the deploy. The local-runs help scan must never be listed here.
@@ -2025,7 +2026,7 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         st.skip("no run.py, Lambda or test file changed")
         return
     python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
-    print("Tests: ingest and measured suites (" + (", ".join(changed[:6]) + (" ..." if len(changed) > 6 else "")
+    print("Tests: ingest, measured and log-health suites (" + (", ".join(changed[:6]) + (" ..." if len(changed) > 6 else "")
           if changed else "changed files unknown") + ")...", flush=True)
     counts, nskips, scanned = [], 0, None
     for module in TEST_MODULES:
