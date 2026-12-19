@@ -361,6 +361,26 @@ Run these in order, from the repo root. Each step says what you should see befor
 To take a change back, `git revert <commit>` on `gamma`, then run these steps again. A deploy never touches
 stored runs (`users/` and `raw/` in the data bucket), only the stack, the site files and the art.
 
+#### Taking a release back without the owner
+
+Use the agent role (`AWS_PROFILE=sms-claude`), from a release worktree, with the repo folder's `infra/.venv`
+python.
+
+1. Pick the last good commit `<good>` (the previous prod tip, see `git log origin/main`).
+2. Gamma first: `python tools/ship_live.py gamma --redeploy <good> --rollback` (no push). Check the deploy
+   ends with `Smoke test passed` (the signed-in upload check is part of it). If it says HTTP 429
+   `rate_limited`, the per-address cap of 5 uploads an hour is used up: wait for it to free and re-run the
+   smoke test rather than skipping it.
+3. Then prod: `python tools/ship_live.py prod --redeploy <good> --rollback --confirm-prod <good7>`
+   (`<good7>` is the first 7 characters of `<good>`). Prod refuses unless gamma last passed that commit, so
+   step 2 must come first.
+4. Check: `python tools/whats_at.py live` shows `<good>` on prod, the Lambda `CodeSha256` changed
+   (`aws lambda get-function-configuration`), the site pages return 200, a signed-out `/auth/upload` returns
+   401, and the alarms are OK.
+5. To go forward again, redeploy the newer commit the same way (gamma, then prod).
+
+This was tested on gamma (b2ab140 to 07d5d38 and back); the same two-step order applies to prod.
+
 ### Rolling a change out by hand
 
 From a change to gamma, with the commands to type. Production comes after, once you have looked at gamma.
