@@ -67,6 +67,8 @@ NOT_DRAWN = {  # plumbing inside a drawn box, or an output
     "DigestSchedule": "the 8 AM schedule is noted inside the Digest box",
     "DigestRecipientIdentity": "the sandbox recipient is part of the SES box",
     "BenchmarkSchedule": "the daily timing is noted in the benchmark box",
+    "SiteUploadRefusalsFilter": "an alarm, drawn inside the CloudWatch box (alarms)",
+    "SiteUploadRefusalsAlarm": "an alarm, drawn inside the CloudWatch box (alarms)",
 }
 OUTPUT_ID = re.compile(r"(Name|Domain\w*|Url)$")
 

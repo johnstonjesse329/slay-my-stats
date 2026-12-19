@@ -390,6 +390,11 @@ DOMAIN_NAME = "slay-my-stats.com"
 # address that isn't allowed.
 MOD_REQUESTS_ALARM = (30, Duration.minutes(5))
 MOD_REFUSALS_ALARM = (10, Duration.minutes(15))
+# The site's own upload (POST /auth/upload, prod). Signed-out 401s are answered before the handler
+# logs and never count. Two refusals an hour means the limit or the origin check is wrong (visitors
+# sharing one edge address get 429 rate_limited), or a 5xx. A player's own double click
+# (cooldown, conflict) is left out.
+SITE_UPLOAD_REFUSALS_ALARM = (2, Duration.hours(1))
 
 KILL_SWITCH_BUDGET_USD = 1
 # The data bucket alarm: far past its size (24 MB on 2026-11-17), well under the 5 GB free tier.
@@ -1038,6 +1043,33 @@ class SlayMyStatsStack(Stack):
                                   f"{period.to_minutes()} minutes. Details are in ModIngestLogGroup.",
             ).add_alarm_action(cloudwatch_actions.SnsAction(alert_topic))
 
+        # The site's /auth/upload logs one JSON line per request too, marked "via": "site".
+        # Prod only: gamma's smoke test and reviewers are testing.
+        if not gamma:
+            site_threshold, site_period = SITE_UPLOAD_REFUSALS_ALARM
+            site_refusals = logs.MetricFilter(
+                self, "SiteUploadRefusalsFilter",
+                log_group=ingest_log_group,
+                filter_pattern=logs.FilterPattern.all(
+                    logs.FilterPattern.string_value("$.via", "=", "site"),
+                    logs.FilterPattern.number_value("$.status", ">=", 400),
+                    logs.FilterPattern.string_value("$.code", "!=", "cooldown"),
+                    logs.FilterPattern.string_value("$.code", "!=", "conflict")),
+                metric_namespace=name_prefix,
+                metric_name="SiteUploadRefusals",
+            ).metric(statistic="Sum", period=site_period)
+            cloudwatch.Alarm(
+                self, "SiteUploadRefusalsAlarm",
+                metric=site_refusals,
+                threshold=site_threshold,
+                evaluation_periods=1,
+                comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+                alarm_description=f"The site's /auth/upload is refusing signed-in players on {domain_name}: "
+                                  f"{site_threshold} or more in {site_period.to_minutes()} minutes. "
+                                  "Details are in IngestLogGroup.",
+            ).add_alarm_action(cloudwatch_actions.SnsAction(alert_topic))
+
         # Every morning at 8 AM Central, an email (SES: HTML tables, plain text beside
         # them) of the day's uploads: who added how many runs, new players, failures,
         # the site's totals. It
@@ -1085,7 +1117,7 @@ class SlayMyStatsStack(Stack):
                 runtime=lambda_.Runtime.PYTHON_3_12,
                 handler="handler.digest_handler",
                 code=ingest_code,
-                timeout=Duration.seconds(60),
+                timeout=Duration.seconds(180),  # the Health section reads logs for up to ~65 s (health.py budgets)
                 memory_size=256,
                 log_group=digest_log_group,
                 environment={"DATA_BUCKET": data_bucket.bucket_name, "SITE_DOMAIN": domain_name,
@@ -1095,6 +1127,8 @@ class SlayMyStatsStack(Stack):
                              # Page views (views.py): the site's access logs, one day's at a time.
                              "ACCESS_LOG_BUCKET": log_bucket.bucket_name,
                              "ACCESS_LOG_PREFIX": f"site/{distribution.distribution_id}.",
+                             # The Health section (health.py): the data bucket's S3 server access logs.
+                             "S3_ACCESS_LOG_PREFIX": f"s3-data/{stage}-data/",
                              # The HTML email (digest_html.py); SNS text if SES refuses.
                              "DIGEST_FROM": f"digest@{domain_name}", "DIGEST_TO": alert_email},
             )
@@ -1111,7 +1145,10 @@ class SlayMyStatsStack(Stack):
             data_bucket.grant_read(digest_fn, "users/*")
             data_bucket.grant_read(digest_fn, "analytics/*")
             data_bucket.grant_put(digest_fn, "analytics/views/*")
+            data_bucket.grant_put(digest_fn, "analytics/health/*")  # the S3 request counts and its own last run
+            data_bucket.grant_read(digest_fn, "mod/v1/picks.json.gz")  # its age: the pick model's daily refresh
             log_bucket.grant_read(digest_fn, "site/*")
+            log_bucket.grant_read(digest_fn, "s3-data/*")
             alert_topic.grant_publish(digest_fn)
             scheduler.Schedule(
                 self, "DigestSchedule",
@@ -1190,6 +1227,20 @@ class SlayMyStatsStack(Stack):
                 target=scheduler_targets.LambdaInvoke(benchmark_fn),
                 description="Refresh the fight benchmark from production uploads",
             )
+            # The digest's Health section counts what each function logged as failed quietly
+            # (health.py): FilterLogEvents on exactly these log groups, nothing else.
+            health_groups = {"Ingest": ingest_log_group, "Process": process_log_group, "Mod": mod_log_group,
+                             "Rebuild": rebuild_log_group, "RebuildWorker": rebuild_worker_log_group,
+                             "Benchmark": benchmark_fn.log_group, "PickModel": pick_log_group}
+            spec = []  # "Label=<log group>,Label=<log group>", the names being tokens until deploy
+            for n, (label, group) in enumerate(health_groups.items()):
+                spec += [("," if n else "") + f"{label}=", group.log_group_name]
+            digest_fn.add_environment("HEALTH_LOG_GROUPS", Fn.join("", spec))
+            digest_fn.add_environment("HEALTH_PICKS_FRESHNESS", "1")
+            digest_fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["logs:FilterLogEvents"],
+                resources=[g.log_group_arn for g in health_groups.values()],
+            ))
 
         # No API Gateway: the handler checks the session itself, so a bare
         # public Function URL is enough and one less moving part. Pages reach
