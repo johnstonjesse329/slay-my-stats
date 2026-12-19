@@ -5,8 +5,10 @@
 Touches no AWS and no real site. The last test drives the real ingest handler to show the failure
 the check exists for: a wrong x-origin-verify header makes every visitor look like the edge address.
 """
+import contextlib
 import hashlib
 import http.server
+import io
 import ipaddress
 import json
 import os
@@ -82,12 +84,12 @@ class UploadCheckTests(unittest.TestCase):
             self.assertNotIn("secret-cookie-value", problems[0])
 
     def test_rate_limited_is_inconclusive_not_a_failure(self):
-        import contextlib
-        import io
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(self.run_check(429, {"error": "rate_limited"}), [])
-        self.assertIn("per-address hourly limit", out.getvalue())
+        self.assertTrue(out.getvalue().startswith("WARNING:"))
+        self.assertIn("viewer-address check did NOT run", out.getvalue())
+        self.assertIn("ORIGIN_VERIFY_SHA256", out.getvalue())
 
     def test_200_without_presigned_post_fails(self):
         for missing in ("url", "fields", "uploadId", "maxBytes"):
