@@ -78,6 +78,7 @@ slay-my-stats/
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
 │   ├── test_whatif.py       Run Detail's "What if" panel, desktop and the iPhone 16 presets
 │   ├── smoke_site.py        loads the deployed site as a visitor would (on gamma, also one /auth/upload); deploy.py runs it last
+│   ├── upload_check.py      gamma-only end-to-end check of the signed-in upload (minted test cookie, upload, replay, refusals)
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would
 │   ├── rebuild.py           rebuild profiles and recount the stats in AWS (the normal way)
 │   ├── rebuild_profiles.py  re-parse kept uploads into profiles (offline; after a parser fix)

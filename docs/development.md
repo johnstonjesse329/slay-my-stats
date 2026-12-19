@@ -163,6 +163,17 @@ requires a presigned POST back (never used, so no run data is stored); with `SMS
 it) it reads that upload's private analytics note and fails if the viewer address is empty or one of CloudFront's own.
 If the upload answers 429 `rate_limited` (the per-address hourly cap, used up by earlier deploys or tests) the check is inconclusive: it is skipped with a printed `WARNING:` (the viewer-address check did not run), not failed. If the warning repeats on consecutive deploys, check `ORIGIN_VERIFY_SHA256`: a broken origin-verify setting makes every visitor share one CloudFront address.
 Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
+
+`tools/upload_check.py --expect-commit <sha>` is the fuller gamma check of the signed-in upload: it mints a
+5-minute session cookie for a dedicated test Steam ID, uploads one fresh run the way the Upload page does, waits for
+the result, finds the run on the profile, replays it (expecting 0 added, 1+ duplicates) and checks that a request
+with no cookie (401) and one with another Origin (403) are refused with the exact answers. It runs only against
+gamma, first checks that `/build.json` names the expected commit, and exits 0 (proven), 1 (the site answered
+wrongly) or 2 (not proven: rate limited, timed out, config or version marker missing). Treat 2 as "not checked",
+never as a pass. It needs `gammaUploadCheckSteamId` in the ignored `infra/cdk.context.json`, and that ID must also
+be in `gammaAllowedSteamIds`. The uploaded raw object and the test profile stay on gamma (expiring that prefix is
+a follow-up, not done). Prod is not covered: its sign-in secret is not available to agents. A minted cookie skips
+Steam's login and the step that issues the cookie, so neither is tested.
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
 in the main checkout: stage, commit, whether it came from a "commit export", a "clean working tree" or a "dirty working tree", the total,

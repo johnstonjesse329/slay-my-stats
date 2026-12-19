@@ -1,0 +1,396 @@
+"""
+End-to-end check of the signed-in site upload path, on gamma only.
+
+    infra\\.venv\\Scripts\\python.exe tools/upload_check.py --expect-commit <sha>
+
+It does what the Upload page does, minus Steam's login: signs in with a short-lived cookie it mints
+itself for a dedicated test Steam ID, asks POST /auth/upload for an upload slot, sends one fresh run to
+S3 as gzip NDJSON, polls for the result file the processing writes, and reads the player's profile to
+find the run there. Then it replays the same run (the server must say it already has it) and checks
+that the refusals answer exactly as written (no cookie, wrong Origin).
+
+Steps, in order (the positive path first, so a refusal never hides a broken upload):
+  version    /build.json names the commit gamma serves; it must match --expect-commit.
+  authorize  POST /auth/upload -> 200 with uploadId, url, fields; the url must be gamma's data bucket.
+  send       POST to S3 (no site cookie goes there).
+  result     poll /users/_uploads/<id>.json.gz: status done, added 1, a slug.
+  profile    /users/<slug>.json.gz lists the run.
+  replay     after the 60 s cooldown the same run again: added 0, duplicates >= 1.
+  no cookie  POST /auth/upload without a cookie: 401 signed_out.
+  bad origin POST /auth/upload with a cookie and another Origin: 403 forbidden.
+
+Exit codes:
+  0  proven: every step passed.
+  1  failed: the site answered, and the answer was wrong.
+  2  NOT PROVEN: it could not be judged (rate limited, timeout, network, version marker missing or
+     different, config missing, host refused). Never read this as a pass.
+
+Config (infra/cdk.context.json, ignored, never edited by this tool; in a worktree the repo folder's copy is used):
+  gammaSessionSecret        signs the cookie (already there for the gamma deploy).
+  gammaUploadCheckSteamId   a dedicated 17-digit Steam ID for this check. Add it to gammaAllowedSteamIds
+                            too (and deploy gamma), or the gamma gate and the upload function refuse it.
+
+What it leaves on gamma: one raw object under raw/ for the test ID, its result file, and a test profile
+for that ID. They stay on gamma. Expiring the test prefix with a bucket lifecycle rule is a follow-up, not done.
+
+Not covered: prod (its sign-in secret is not available to agents; this tool refuses any other host), Steam's
+own login, and the cookie-issuing step (/auth/callback). A minted cookie skips both.
+Cookies, the signing key and the presigned fields are never printed; every message is redacted.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+HOST = "gamma.slay-my-stats.com"
+ORIGIN = "https://" + HOST
+DATA_BUCKET = "slay-my-stats-gamma-data"  # tools/deploy.py DATA_BUCKETS["gamma"]
+COOKIE_NAME = "__Host-gamma"
+COOKIE_SECONDS = 300
+COOLDOWN_WAIT = 63  # the per-Steam-ID cooldown is 60 s (handler.COOLDOWN_SECONDS)
+POLL_DEADLINE = 150
+STEAM_ID_RE = re.compile(r"\d{17}")
+SLUG_RE = re.compile(r"[a-z0-9]{1,32}(-[1-9][0-9]{0,5})?")
+COOKIE_SHAPE = re.compile(r"\d{17}\.\d{10}\.[a-f0-9]{64}")
+
+OK, FAILED, NOT_PROVEN = 0, 1, 2
+
+
+class Failed(Exception):
+    """The site answered and the answer was wrong (exit 1)."""
+
+
+class NotProven(Exception):
+    """The check could not be judged (exit 2)."""
+
+
+# ---- redaction ---------------------------------------------------------------
+
+class Redactor:
+    def __init__(self):
+        self.secrets: set[str] = set()
+
+    def add(self, *values):
+        self.secrets |= {str(v) for v in values if v and len(str(v)) >= 6}
+
+    def __call__(self, text) -> str:
+        text = str(text)
+        for s in sorted(self.secrets, key=len, reverse=True):
+            text = text.replace(s, "[redacted]")
+        text = COOKIE_SHAPE.sub("[redacted]", text)
+        text = re.sub(r"(__Host-[A-Za-z-]+=)[^\s;,]+", r"\1[redacted]", text)
+        return re.sub(r"([?&](?:X-Amz-[A-Za-z-]+|AWSAccessKeyId|Signature)=)[^&\s]+", r"\1[redacted]", text)
+
+
+# ---- transport -----------------------------------------------------------------
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def urllib_transport(method, url, headers, body, timeout):
+    """(status, headers, body); 3xx and 4xx/5xx are answers, not errors; redirects are never followed."""
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    try:
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as r:
+            return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
+
+
+def s3_host_ok(url: str, bucket: str = DATA_BUCKET) -> bool:
+    """Whether a presigned POST url is the gamma data bucket (virtual-hosted or path style)."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.username or parts.password or parts.port not in (None, 443):
+        return False
+    host = (parts.hostname or "").lower()
+    if re.fullmatch(re.escape(bucket) + r"\.s3(\.[a-z0-9-]+)?\.amazonaws\.com", host):
+        return True
+    return bool(re.fullmatch(r"s3(\.[a-z0-9-]+)?\.amazonaws\.com", host)
+                and parts.path.strip("/").split("/")[0] == bucket)
+
+
+class Client:
+    """Every request this tool can make: gamma's own host, and one POST to gamma's data bucket."""
+
+    def __init__(self, host: str, transport=urllib_transport, timeout: int = 30):
+        if host != HOST:
+            raise NotProven(f"refused: this check only runs against {HOST}, not {host!r}")
+        self.transport, self.timeout = transport, timeout
+
+    def site(self, method, path, headers=None, body=None):
+        if not path.startswith("/"):
+            raise ValueError("path")
+        return self.transport(method, ORIGIN + path, dict(headers or {}), body, self.timeout)
+
+    def s3_post(self, url, content_type, body):
+        if not s3_host_ok(url):
+            raise NotProven("refused: the upload URL is not gamma's data bucket; nothing was sent")
+        # Only a content type: the site cookie never goes to S3.
+        return self.transport("POST", url, {"Content-Type": content_type}, body, self.timeout)
+
+
+# ---- config, cookie, run -------------------------------------------------------
+
+def find_context(explicit: str | None = None) -> Path:
+    if explicit:
+        return Path(explicit)
+    here = Path(__file__).resolve().parent.parent
+    candidates = [here / "infra" / "cdk.context.json"]
+    try:  # a worktree: the repo folder next to .git's common dir holds the ignored files
+        common = subprocess.run(["git", "-C", str(here), "rev-parse", "--git-common-dir"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+        candidates.append(Path(common).resolve().parent / "infra" / "cdk.context.json")
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    return next((c for c in candidates if c.exists()), candidates[0])
+
+
+def load_config(path: Path) -> tuple[str, str]:
+    """(steam id, session secret), or NotProven naming what is missing (never the values)."""
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise NotProven(f"config missing or unreadable: {path.name} (set --config or create infra/cdk.context.json)")
+    steam = config.get("gammaUploadCheckSteamId")
+    if not isinstance(steam, str) or not STEAM_ID_RE.fullmatch(steam):
+        raise NotProven('config missing: "gammaUploadCheckSteamId" (a dedicated 17-digit Steam ID for this check; '
+                        'add it to "gammaAllowedSteamIds" too)')
+    secret = config.get("gammaSessionSecret")
+    if not isinstance(secret, str) or not secret:
+        raise NotProven('config missing: "gammaSessionSecret"')
+    allowed = config.get("gammaAllowedSteamIds")
+    if isinstance(allowed, list) and steam not in allowed:
+        raise NotProven('"gammaUploadCheckSteamId" is not in "gammaAllowedSteamIds": gamma would refuse it')
+    return steam, secret
+
+
+def mint_cookie(steam: str, secret: str, now: float) -> str:
+    payload = f"{steam}.{int(now) + COOKIE_SECONDS}"
+    return payload + "." + hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+
+
+def make_run(start_time: int) -> dict:
+    """The smallest run the parser accepts (infra/tests/test_ingest.py minimal_run), unique by start time and seed."""
+    return {"start_time": start_time, "run_time": 1200, "ascension": 3, "win": True,
+            "was_abandoned": False, "killed_by_encounter": "NONE.NONE", "seed": "UC" + secrets.token_hex(4).upper(),
+            "build_id": "v0.99.1", "game_mode": "standard",
+            "players": [{"character": "CHARACTER.IRONCLAD", "deck": [], "relics": []}],
+            "map_point_history": [[{}, {}, {}]]}
+
+
+def multipart(fields: dict, filename: str, data: bytes, content_type: str) -> tuple[str, bytes]:
+    boundary = "----uploadcheck" + uuid.uuid4().hex
+    out = b""
+    for k, v in fields.items():
+        out += (f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n').encode()
+    out += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+            f"Content-Type: {content_type}\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()  # file last
+    return f"multipart/form-data; boundary={boundary}", out
+
+
+def json_body(body: bytes):
+    if body[:2] == b"\x1f\x8b":
+        body = gzip.decompress(body)
+    return json.loads(body)
+
+
+# ---- the check -----------------------------------------------------------------
+
+class Check:
+    def __init__(self, client: Client, steam: str, secret: str, expect_commit: str, redact: Redactor,
+                 out=print, sleep=time.sleep, clock=time.time):
+        self.c, self.steam, self.secret, self.expect = client, steam, secret, expect_commit
+        self.redact, self.out, self.sleep, self.clock = redact, out, sleep, clock
+        self.cookie = mint_cookie(steam, secret, clock())
+        redact.add(self.cookie, secret)
+        self.slug = self.upload_id = None
+
+    def say(self, status, step, detail=""):
+        self.out(self.redact(f"{status:<5} {step}: {detail}".rstrip()))
+
+    def _cookie_header(self):
+        return {"Cookie": f"{COOKIE_NAME}={self.cookie}"}
+
+    def _post_upload(self, headers):
+        return self.c.site("POST", "/auth/upload", headers)
+
+    def _json(self, body, what):
+        try:
+            return json_body(body)
+        except (ValueError, OSError):
+            raise Failed(f"{what}: the answer is not JSON")
+
+    # steps
+    def version(self):
+        status, _, body = self.c.site("GET", f"/build.json?cb={secrets.token_hex(4)}", self._cookie_header())
+        if status != 200:
+            raise NotProven(f"version: /build.json answered {status}, so the deployed commit is unknown")
+        try:
+            commit = str(json_body(body).get("commit") or "")
+        except (ValueError, AttributeError):
+            raise NotProven("version: /build.json is not the expected JSON")
+        want = self.expect.lower()
+        if len(want) < 7 or not commit or not (commit.startswith(want) or want.startswith(commit)):
+            raise NotProven(f"version: gamma serves {commit[:7] or 'no commit'}, expected {want[:7]}")
+        self.say("PASS", "version", f"gamma serves {commit[:7]}")
+
+    def authorize(self, step):
+        status, _, body = self._post_upload({**self._cookie_header(), "Origin": ORIGIN})
+        data = self._json(body, step) if status != 429 else {}
+        if status == 429:
+            raise NotProven(f"{step}: rate limited (429 {data.get('error', '') if isinstance(data, dict) else ''})".rstrip())
+        if status != 200:
+            raise Failed(f"{step}: /auth/upload answered {status}, expected 200")
+        if not isinstance(data, dict) or not all(data.get(k) for k in ("uploadId", "url", "fields")) \
+                or not isinstance(data["fields"], dict):
+            raise Failed(f"{step}: /auth/upload 200 without uploadId, url and fields")
+        self.redact.add(data["url"], *map(str, data["fields"].values()))
+        return data
+
+    def send(self, auth, run_line):
+        body = gzip.compress(run_line.encode())
+        ctype, payload = multipart(auth["fields"], "runs.ndjson.gz", body, "application/gzip")
+        status, _, _ = self.c.s3_post(auth["url"], ctype, payload)
+        if status not in (200, 201, 204):
+            raise Failed(f"send: S3 answered {status}")
+
+    def result(self, upload_id):
+        deadline, wait, tries = self.clock() + POLL_DEADLINE, 2.0, 0
+        while True:
+            tries += 1
+            status, _, body = self.c.site("GET", f"/users/_uploads/{upload_id}.json.gz?cb={tries}-{secrets.token_hex(3)}",
+                                          self._cookie_header())
+            if status == 200:
+                data = self._json(body, "result")
+                if not isinstance(data, dict):
+                    raise Failed("result: not an object")
+                return data
+            if status == 429:
+                raise NotProven("result: rate limited (429)")
+            if status not in (403, 404):
+                raise Failed(f"result: the result file answered {status}")
+            if self.clock() + wait > deadline:
+                raise NotProven(f"TIMEOUT: no result for the upload within {POLL_DEADLINE} s (the run may still land)")
+            self.sleep(wait)
+            wait = min(wait * 1.5, 8.0)
+
+    def profile_has(self, slug, ts):
+        for attempt in range(4):
+            status, _, body = self.c.site("GET", f"/users/{slug}.json.gz?cb={attempt}-{secrets.token_hex(3)}",
+                                          self._cookie_header())
+            if status == 200:
+                doc = self._json(body, "profile")
+                months = doc.get("months")
+                found = (ts in {t for v in months.values() for t in v} if isinstance(months, dict)
+                         else ts in {r.get("ts") for r in doc.get("runs", [])})
+                if found:
+                    return
+            elif status == 429:
+                raise NotProven("profile: rate limited (429)")
+            self.sleep(3)
+        raise Failed("profile: the run is not on the player's profile")
+
+    def run(self):
+        ts = int(self.clock())
+        run = make_run(ts)
+        line = json.dumps(run)
+        self.version()
+
+        auth = self.authorize("authorize")
+        self.upload_id = auth["uploadId"]
+        first_at = self.clock()
+        self.say("PASS", "authorize", f"uploadId {self.upload_id}")
+        self.send(auth, line)
+        self.say("PASS", "send", "run sent to S3")
+        res = self.result(self.upload_id)
+        if res.get("status") != "done" or res.get("added") != 1 or not res.get("slug"):
+            raise Failed(f"result: expected done/added 1/slug, got status={res.get('status')!r} "
+                         f"added={res.get('added')!r} slug={'yes' if res.get('slug') else 'no'}")
+        slug = res["slug"]
+        if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
+            raise Failed("result: the slug is not a valid slug")
+        self.slug = slug
+        self.say("PASS", "result", f"added 1, slug {slug}")
+        self.profile_has(slug, ts)
+        self.say("PASS", "profile", f"run {ts} is on /u/{slug}")
+
+        wait = first_at + COOLDOWN_WAIT - self.clock()
+        if wait > 0:
+            self.sleep(wait)
+        auth2 = self.authorize("replay authorize")
+        self.send(auth2, line)
+        res2 = self.result(auth2["uploadId"])
+        if res2.get("status") != "done" or res2.get("added") != 0 or not (res2.get("duplicates") or 0) >= 1:
+            raise Failed(f"replay: expected done/added 0/duplicates >= 1, got status={res2.get('status')!r} "
+                         f"added={res2.get('added')!r} duplicates={res2.get('duplicates')!r}")
+        self.say("PASS", "replay", f"added 0, duplicates {res2['duplicates']}, uploadId {auth2['uploadId']}")
+
+        self.expect_refusal("no cookie", {"Origin": ORIGIN}, 401, "signed_out", "Sign in through Steam to upload.")
+        self.expect_refusal("bad origin", {**self._cookie_header(), "Origin": "https://example.invalid"},
+                            403, "forbidden", "Uploads must start from the site.")
+
+    def expect_refusal(self, step, headers, status, error, message):
+        got, _, body = self._post_upload(headers)
+        if got == 429:
+            raise NotProven(f"{step}: rate limited (429)")
+        try:
+            data = json_body(body)
+        except (ValueError, OSError):
+            data = None
+        if got != status or not isinstance(data, dict) or data.get("error") != error or data.get("message") != message:
+            raise Failed(f"{step}: expected {status} {error}, got {got} "
+                         f"{data.get('error') if isinstance(data, dict) else 'non-JSON'}")
+        self.say("PASS", step, f"{status} {error}")
+
+
+def main(argv=None, transport=urllib_transport, out=print, sleep=time.sleep, clock=time.time) -> int:
+    ap = argparse.ArgumentParser(description="Gamma-only end-to-end check of the signed-in site upload.")
+    ap.add_argument("--expect-commit", required=True, help="the commit gamma should be serving (7+ hex digits)")
+    ap.add_argument("--host", default=HOST, help=f"only {HOST} is accepted")
+    ap.add_argument("--config", help="path to cdk.context.json (default: infra/cdk.context.json, or the repo folder's)")
+    args = ap.parse_args(argv)
+    redact = Redactor()
+    summary = None
+    try:
+        client = Client(args.host, transport)
+        steam, secret = load_config(find_context(args.config))
+        redact.add(secret)
+        check = Check(client, steam, secret, args.expect_commit, redact, out, sleep, clock)
+        try:
+            check.run()
+        finally:
+            if check.upload_id or check.slug:
+                out(redact(f"INFO  uploadId {check.upload_id}, test profile slug {check.slug}; "
+                           "the raw object and test profile stay on gamma"))
+        summary, code = "PROVEN: the signed-in upload path works on gamma", OK
+    except Failed as e:
+        out(redact(f"FAIL  {e}"))
+        summary, code = "FAILED: the site answered wrongly", FAILED
+    except NotProven as e:
+        out(redact(f"STOP  {e}"))
+        summary, code = "NOT PROVEN: this run could not judge the upload path", NOT_PROVEN
+    except (OSError, ValueError, KeyError, TypeError) as e:  # network or an unexpected shape; the text is redacted
+        out(redact(f"STOP  {type(e).__name__}: {e}"))
+        summary, code = "NOT PROVEN: this run could not judge the upload path", NOT_PROVEN
+    out(summary)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
