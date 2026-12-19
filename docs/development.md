@@ -161,6 +161,7 @@ slow CDN script looked like when Chart.js still came from jsdelivr. Without Play
 a note. On gamma, where the deploy mints a session, it also asks `POST /auth/upload` for one upload slot and
 requires a presigned POST back (never used, so no run data is stored); with `SMS_SMOKE_BUCKET` set (the deploy sets
 it) it reads that upload's private analytics note and fails if the viewer address is empty or one of CloudFront's own.
+If the upload answers 429 `rate_limited` (the per-address hourly cap, used up by earlier deploys or tests) the check is inconclusive: it is skipped with a printed `WARNING:` (the viewer-address check did not run), not failed. If the warning repeats on consecutive deploys, check `ORIGIN_VERIFY_SHA256`: a broken origin-verify setting makes every visitor share one CloudFront address.
 Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`

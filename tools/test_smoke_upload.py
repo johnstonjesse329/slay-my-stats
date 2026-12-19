@@ -5,8 +5,10 @@
 Touches no AWS and no real site. The last test drives the real ingest handler to show the failure
 the check exists for: a wrong x-origin-verify header makes every visitor look like the edge address.
 """
+import contextlib
 import hashlib
 import http.server
+import io
 import ipaddress
 import json
 import os
@@ -72,7 +74,7 @@ class UploadCheckTests(unittest.TestCase):
         self.assertEqual((path, cookie, origin), ("/auth/upload", "__Host-gamma=secret-cookie-value", f"http://{self.host}"))
 
     def test_broken_answers_fail_and_name_status_and_code(self):
-        cases = [(429, {"error": "rate_limited"}, "429 rate_limited"), (429, {"error": "cooldown"}, "429 cooldown"),
+        cases = [(429, {"error": "cooldown"}, "429 cooldown"),
                  (403, {"error": "forbidden"}, "403 forbidden"), (401, {"error": "signed_out"}, "401 signed_out"),
                  (500, {"error": "internal"}, "500 internal"), (500, b"oops", "HTTP 500")]
         for status, body, text in cases:
@@ -80,6 +82,14 @@ class UploadCheckTests(unittest.TestCase):
             self.assertEqual(len(problems), 1, (status, body))
             self.assertIn(text, problems[0])
             self.assertNotIn("secret-cookie-value", problems[0])
+
+    def test_rate_limited_is_inconclusive_not_a_failure(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(self.run_check(429, {"error": "rate_limited"}), [])
+        self.assertTrue(out.getvalue().startswith("WARNING:"))
+        self.assertIn("viewer-address check did NOT run", out.getvalue())
+        self.assertIn("ORIGIN_VERIFY_SHA256", out.getvalue())
 
     def test_200_without_presigned_post_fails(self):
         for missing in ("url", "fields", "uploadId", "maxBytes"):
