@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import importlib.util
@@ -121,6 +122,55 @@ class CacheTests(unittest.TestCase):
     def test_read_unsynced_raises(self):
         with self.assertRaises(KeyError):
             self.cache.read("raw/1/a")
+
+
+class WantTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.s3 = FakeS3(OBJS)
+        self.cache = s3_cache.ObjectCache("b", "t", root=self.tmp.name, s3=self.s3)
+
+    def test_want_limits_downloads_and_the_result(self):
+        got = self.cache.sync("raw/", want=lambda k: k.endswith(("a", "b")))
+        self.assertEqual(sorted(got), ["raw/1/a", "raw/1/b"])
+        self.assertEqual(self.s3.gets, 2)
+        self.assertEqual(self.cache.last_stats["listed"], 3)
+        self.assertEqual(self.cache.read("raw/1/a"), b"aa")
+        with self.assertRaises(KeyError):
+            self.cache.read("raw/1/c")
+
+    def test_a_live_key_outside_want_is_not_deleted(self):
+        self.cache.sync("raw/")
+        self.cache.sync("raw/", want=lambda k: k.endswith("a"))
+        self.assertEqual(self.cache.last_stats["deleted"], 0)
+        self.assertTrue((self.cache.stage_dir / "raw/1/c").is_file())
+        self.s3.gets = 0
+        self.cache.sync("raw/")
+        self.assertEqual((self.s3.gets, self.cache.last_stats["reused"]), (0, 3))
+
+    def test_a_key_gone_from_the_bucket_is_deleted_even_outside_want(self):
+        self.cache.sync("raw/")
+        del self.s3.objects["raw/1/c"]
+        self.cache.sync("raw/", want=lambda k: k.endswith("a"))
+        self.assertEqual(self.cache.last_stats["deleted"], 1)
+        self.assertFalse((self.cache.stage_dir / "raw/1/c").exists())
+        self.assertTrue((self.cache.stage_dir / "raw/1/b").is_file())
+
+    def test_replace_retries_a_permission_error(self):
+        real = s3_cache.os.replace
+        calls = []
+
+        def flaky(a, b):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError("in use")
+            return real(a, b)
+        with unittest.mock.patch.object(s3_cache.os, "replace", flaky), \
+                unittest.mock.patch.object(s3_cache.time, "sleep"):
+            s3_cache._atomic_write(Path(self.tmp.name) / "x", b"1")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual((Path(self.tmp.name) / "x").read_bytes(), b"1")
 
 
 class FakeStore:

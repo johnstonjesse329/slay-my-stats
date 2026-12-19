@@ -13,7 +13,6 @@ TOOLS = Path(__file__).resolve().parent.parent.parent / "tools"
 # Existing uses that predate the cache. Do not add new scripts here; use tools/s3_cache.py.
 ALLOWLIST = {
     "find_unknown_ids.py",    # one-off scan of the unknown-ID hold; predates the cache
-    "log_health_report.py",   # reads raw/ directly; to adopt the cache when it lands
     "rebuild_profiles.py",    # deploy-time rebuild tooling: must see live data
     "rebuild_scope.py",       # deploy-time rebuild tooling: must see live data
     "validate_parser.py",     # parser validation against the live store

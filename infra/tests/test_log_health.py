@@ -12,6 +12,7 @@ import gzip
 import io
 import json
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -265,32 +266,49 @@ class Report(unittest.TestCase):
                    "raw/111/20261217T000000Z-cccc.ndjson.gz": gzip.compress(line),                # not a mod upload
                    "raw/111/20250101T000000Z-dddd.mod.ndjson.gz": gzip.compress(line)}            # too old a stamp
 
+        gets = []
+
         class Paginator:
             def paginate(self, Bucket, Prefix):
-                yield {"Contents": [{"Key": k} for k in objects]}
+                yield {"Contents": [{"Key": k, "ETag": f'"{i}"', "Size": len(v)}
+                                    for i, (k, v) in enumerate(objects.items())]}
 
         class S3:
             def get_paginator(self, name):
                 return Paginator()
 
             def get_object(self, Bucket, Key):
+                gets.append(Key)
                 return {"Body": io.BytesIO(objects[Key])}
 
-        runs = report.collect(S3(), "bucket", 14, now=now, workers=2)
-        self.assertEqual([(r["version"], r["health"], r["cut"]) for r in runs], [("0.0.19", None, None)])
+        with tempfile.TemporaryDirectory() as tmp:
+            def run_report():
+                return report.collect(report.make_cache(S3(), "bucket", "prod", root=tmp), 14, now=now, workers=2)
+
+            runs = run_report()
+            self.assertEqual([(r["version"], r["health"], r["cut"]) for r in runs], [("0.0.19", None, None)])
+            self.assertEqual(sorted(gets), sorted(k for k in objects if "-aaaa" in k or "-bbbb" in k))
+            gets.clear()
+            again = run_report()                     # a second run downloads nothing
+            self.assertEqual(gets, [])
+            self.assertEqual(again, runs)
 
     def test_main_prints_json_then_the_summary_and_returns_1_only_when_aws_fails(self):
         from unittest.mock import patch
         out = io.StringIO()
-        with patch.object(report, "collect", return_value=self.RUNS), patch("boto3.client"), redirect_stdout(out):
-            self.assertEqual(report.main(["--site", "prod", "--days", "7", "--json"]), 0)
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(report, "collect", return_value=self.RUNS), \
+                patch("boto3.client"), redirect_stdout(out), patch("sys.stderr", err):
+            self.assertEqual(report.main(["--site", "prod", "--days", "7", "--json"], cache_root=tmp), 0)
         text = out.getvalue()
+        self.assertIn("s3 cache prod:", err.getvalue())
+        self.assertNotIn("s3 cache", text)
         self.assertTrue(text.splitlines()[-1].startswith("SUMMARY:"))
         self.assertNotIn('"starts"', text)
         self.assertEqual(json.loads(text[:text.rindex("SUMMARY:")])["runs"], 6)
         with patch.object(report, "collect", side_effect=OSError("denied")), patch("boto3.client"), \
                 redirect_stdout(io.StringIO()), patch("sys.stderr", io.StringIO()):
-            self.assertEqual(report.main(["--site", "gamma", "--days", "7"]), 1)
+            self.assertEqual(report.main(["--site", "gamma", "--days", "7"], cache_root=tempfile.gettempdir()), 1)
 
 
 if __name__ == "__main__":
