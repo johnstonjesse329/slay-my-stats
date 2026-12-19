@@ -171,8 +171,15 @@ with no cookie (401) and one with another Origin (403) are refused with the exac
 gamma, first checks that `/build.json` names the expected commit, and exits 0 (proven), 1 (the site answered
 wrongly) or 2 (not proven: rate limited, timed out, config or version marker missing). Treat 2 as "not checked",
 never as a pass. It needs `gammaUploadCheckSteamId` in the ignored `infra/cdk.context.json`, and that ID must also
-be in `gammaAllowedSteamIds`. The uploaded raw object and the test profile stay on gamma (expiring that prefix is
-a follow-up, not done). Prod is not covered: its sign-in secret is not available to agents. A minted cookie skips
+be in `gammaAllowedSteamIds`. The test ID is synthetic (a negative Steam account number), so it cannot be a real
+player. Ingest asks Steam for a new player's name and answers 502 `steam_unreachable` when that fails, which it does
+for this ID, so the test player must exist first: `tools/upload_check.py --seed` (AWS profile `sms-claude`, gamma's
+data bucket only) writes the id record `ids/<id>.json.gz` and an empty profile `users/uploadchecktest.json.gz`
+with the handler's own helpers, leaves anything already there alone, and does not touch the players index. The
+default run stays HTTP-only and needs no AWS credentials. A check leaves a raw object, result files, month files, the
+profile and a players-index entry for the test player on gamma. `--cleanup` lists them (dry run);
+`--cleanup --yes` deletes them, and only objects holding the test ID, the test slug or an upload id found under the
+test raw prefix; it also drops the test entry from the index. Site-wide stats the run added are not reverted. Prod is not covered: its sign-in secret is not available to agents. A minted cookie skips
 Steam's login and the step that issues the cookie, so neither is tested.
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`

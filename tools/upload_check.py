@@ -30,8 +30,18 @@ Config (infra/cdk.context.json, ignored, never edited by this tool; in a worktre
   gammaUploadCheckSteamId   a dedicated 17-digit Steam ID for this check. Add it to gammaAllowedSteamIds
                             too (and deploy gamma), or the gamma gate and the upload function refuse it.
 
-What it leaves on gamma: one raw object under raw/ for the test ID, its result file, and a test profile
-for that ID. They stay on gamma. Expiring the test prefix with a bucket lifecycle rule is a follow-up, not done.
+The test ID is synthetic (a negative Steam account number: it cannot be a real player). Ingest asks Steam for a
+NEW player's name, which fails for it, so the player must exist first:
+
+  --seed             (needs AWS credentials, profile sms-claude) create the test player on gamma as ingest would
+                     for a returning player with no runs. Idempotent. Writes only ids/<id>.json.gz and
+                     users/<slug>.json.gz; the public players index is not touched.
+  --cleanup          list what would be deleted (dry run); --cleanup --yes deletes it. Only objects that belong
+                     to the test ID, the test slug or an upload id found under the test raw prefix.
+
+The default run is HTTP only and needs no AWS credentials. What a check leaves on gamma: one raw object under
+raw/ for the test ID, result files, month files and the profile, and an entry in the players index (ingest adds
+it); --cleanup removes all of that. Stats the run added to the site totals are not reverted.
 
 Not covered: prod (its sign-in secret is not available to agents; this tool refuses any other host), Steam's
 own login, and the cookie-issuing step (/auth/callback). A minted cookie skips both.
@@ -56,6 +66,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parent.parent
 HOST = "gamma.slay-my-stats.com"
 ORIGIN = "https://" + HOST
 DATA_BUCKET = "slay-my-stats-gamma-data"  # tools/deploy.py DATA_BUCKETS["gamma"]
@@ -69,6 +80,9 @@ SLUG_RE = re.compile(r"[a-z0-9]{1,32}(-[1-9][0-9]{0,5})?")
 COOKIE_SHAPE = re.compile(r"\d{17}\.\d{10}\.[a-f0-9]{64}")
 
 OK, FAILED, NOT_PROVEN = 0, 1, 2
+
+TEST_NAME = "Upload check (test)"
+TEST_SLUG = "uploadchecktest"  # handler.slugify(TEST_NAME): slugs are a-z0-9 only (dashes are the "-2" suffix)
 
 
 class Failed(Exception):
@@ -209,6 +223,127 @@ def json_body(body: bytes):
     if body[:2] == b"\x1f\x8b":
         body = gzip.decompress(body)
     return json.loads(body)
+
+
+# ---- seed and cleanup (the only code that touches AWS; both gamma's data bucket only) ----------------
+
+class Refused(Exception):
+    """A write or delete outside the test player's own objects, or a bucket other than gamma's (exit 2)."""
+
+
+def load_handler():
+    """The ingest handler's own key and record helpers, so the shapes cannot drift."""
+    for p in (REPO, REPO / "infra" / "lambda" / "ingest"):
+        if str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+    import handler
+    return handler
+
+
+def open_store(bucket: str = DATA_BUCKET):
+    if bucket != DATA_BUCKET:
+        raise Refused(f"refused: only {DATA_BUCKET} may be touched, not {bucket!r}")
+    return load_handler().S3Store(bucket)
+
+
+def upload_ids(h, store, steam: str) -> list[str]:
+    """Upload ids of the objects under the test raw prefix."""
+    ids = []
+    for key in store.list(f"raw/{steam}/"):
+        m = h.RAW_KEY_RE.match(key)
+        if m and m.group(1) == steam:
+            ids.append(m.group(3))
+    return sorted(set(ids))
+
+
+def in_scope(h, key: str, steam: str, slug: str, ids) -> bool:
+    """Whether a key belongs to the test player: its Steam ID, its slug, or an upload id found under its raw prefix."""
+    if key.startswith((f"raw/{steam}/", f"telemetry/{steam}/", f"users/{slug}/")):
+        return True
+    return key in {h.id_key(steam), h.blob_key(slug)} | {h.result_key(i) for i in ids}
+
+
+def check_ids(steam: str, slug: str) -> None:
+    if slug != TEST_SLUG:
+        raise Refused(f"refused: the test slug is {TEST_SLUG!r}")
+    if not STEAM_ID_RE.fullmatch(steam):
+        raise Refused("refused: not a 17-digit Steam ID")
+
+
+def seed(store, steam: str, out=print, h=None) -> list[str]:
+    """Create the test player the way ingest does for a returning player with no runs (an id record and an
+    empty profile summary). Idempotent: what is there is left as it is. Never touches the players index."""
+    h = h or load_handler()
+    check_ids(steam, TEST_SLUG)
+    if h.slugify(TEST_NAME) != TEST_SLUG:
+        raise Refused("refused: the handler no longer slugs the test name to the test slug")
+    written = []
+    rec = store.get(h.id_key(steam))
+    if rec is not None and h._unpack(rec[0]).get("slug") != TEST_SLUG:
+        raise Refused("refused: the test ID is already tied to another slug; nothing written")
+    empty = h._pack(h._summary(TEST_NAME, {}, [], h.run.PARSER_VERSION))
+    try:  # the profile first, as _claim_slug does: the must-not-exist write is what reserves the slug
+        store.put(h.blob_key(TEST_SLUG), empty, {}, None)
+        written.append(h.blob_key(TEST_SLUG))
+    except h.StoreConflict:
+        pass  # already there (an earlier seed, or a check that has run): left as it is
+    if rec is None:
+        try:
+            store.put(h.id_key(steam), h._pack({"slug": TEST_SLUG}), {}, None)
+            written.append(h.id_key(steam))
+        except h.StoreConflict:
+            pass
+    for k in written:
+        out(f"WROTE {k}")
+    if not written:
+        out("OK    the test player is already seeded; nothing written")
+    out("INFO  the players index was not touched")
+    return written
+
+
+def cleanup_plan(store, steam: str, h=None) -> dict:
+    """Everything that belongs to the test player: keys to delete, and whether the index has its entry."""
+    h = h or load_handler()
+    check_ids(steam, TEST_SLUG)
+    ids = upload_ids(h, store, steam)
+    keys = set(store.list(f"raw/{steam}/")) | set(store.list(f"telemetry/{steam}/")) | set(store.list(f"users/{TEST_SLUG}/"))
+    keys |= {k for k in (h.id_key(steam), h.blob_key(TEST_SLUG), *map(h.result_key, ids)) if store.get(k) is not None}
+    keys = sorted(keys)
+    stray = [k for k in keys if not in_scope(h, k, steam, TEST_SLUG, ids)]
+    if stray:
+        raise Refused(f"refused: {len(stray)} key(s) are not the test player's: {stray[:3]}")
+    players, _ = h._read_index(store)
+    return {"keys": keys, "uploadIds": ids, "index": any(p.get("slug") == TEST_SLUG for p in players)}
+
+
+def cleanup(store, steam: str, yes: bool, out=print, h=None) -> dict:
+    h = h or load_handler()
+    plan = cleanup_plan(store, steam, h)
+    for k in plan["keys"]:
+        out(f"{'DELETE' if yes else 'WOULD DELETE'} {k}")
+    if plan["index"]:
+        out(f"{'REMOVE' if yes else 'WOULD REMOVE'} the {TEST_SLUG!r} entry from {h.INDEX_KEY}")
+    if not plan["keys"] and not plan["index"]:
+        out("OK    nothing of the test player is on gamma")
+    if not yes:
+        out("INFO  dry run; --cleanup --yes deletes the above")
+        return plan
+    for k in plan["keys"]:
+        if not in_scope(h, k, steam, TEST_SLUG, plan["uploadIds"]):  # again, at the point of deleting
+            raise Refused(f"refused: {k} is not the test player's")
+        store.delete(k)
+    for _ in range(h.INDEX_RETRIES):
+        players, etag = h._read_index(store)
+        if all(p.get("slug") != TEST_SLUG for p in players):
+            break
+        try:
+            store.put(h.INDEX_KEY, h._pack({"v": 1, "players": [p for p in players if p.get("slug") != TEST_SLUG]}), {}, etag)
+            break
+        except h.StoreConflict:
+            continue
+    else:
+        raise Refused("the player list kept changing; run --cleanup --yes again")
+    return plan
 
 
 # ---- the check -----------------------------------------------------------------
@@ -383,12 +518,44 @@ class Check:
         self.say("PASS", step, f"{status} {error}")
 
 
-def main(argv=None, transport=urllib_transport, out=print, sleep=time.sleep, clock=time.time) -> int:
+def admin(args, out, store=None) -> int:
+    if args.seed and args.cleanup:
+        out("STOP  use --seed or --cleanup, not both")
+        return NOT_PROVEN
+    if args.yes and not args.cleanup:
+        out("STOP  --yes only goes with --cleanup")
+        return NOT_PROVEN
+    try:
+        if args.host != HOST:
+            raise Refused(f"refused: only {HOST} is accepted, not {args.host!r}")
+        steam, _ = load_config(find_context(args.config))
+        store = store or open_store()
+        if args.seed:
+            seed(store, steam, out)
+        else:
+            cleanup(store, steam, args.yes, out)
+    except (Refused, NotProven) as e:
+        out(f"STOP  {e}")
+        return NOT_PROVEN
+    except Exception as e:  # AWS denied or unreachable: name the error type and message, never a secret
+        out(f"STOP  {type(e).__name__}: {e}")
+        return NOT_PROVEN
+    return OK
+
+
+def main(argv=None, transport=urllib_transport, out=print, sleep=time.sleep, clock=time.time, store=None) -> int:
     ap = argparse.ArgumentParser(description="Gamma-only end-to-end check of the signed-in site upload.")
-    ap.add_argument("--expect-commit", required=True, help="the commit gamma should be serving (7+ hex digits)")
+    ap.add_argument("--expect-commit", help="the commit gamma should be serving (7+ hex digits)")
     ap.add_argument("--host", default=HOST, help=f"only {HOST} is accepted")
     ap.add_argument("--config", help="path to cdk.context.json (default: infra/cdk.context.json, or the repo folder's)")
+    ap.add_argument("--seed", action="store_true", help="create the test player on gamma (AWS credentials needed)")
+    ap.add_argument("--cleanup", action="store_true", help="list the test player's objects on gamma (dry run)")
+    ap.add_argument("--yes", action="store_true", help="with --cleanup: delete them")
     args = ap.parse_args(argv)
+    if args.seed or args.cleanup or args.yes:
+        return admin(args, out, store)
+    if not args.expect_commit:
+        ap.error("--expect-commit is required")
     redact = Redactor()
     summary = None
     try:

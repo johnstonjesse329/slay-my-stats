@@ -265,5 +265,138 @@ class UploadCheckTests(unittest.TestCase):
         self.assertIn(f'"gamma": ("slay-my-stats-gamma-site", "{uc.HOST}"', text)
 
 
+
+
+class FakeStore:
+    """The S3Store interface in memory: put refuses an existing key when if_match is None."""
+
+    def __init__(self, bucket=uc.DATA_BUCKET):
+        self.bucket, self.objs, self.deleted, self.writes = bucket, {}, [], []
+
+    def get(self, key):
+        v = self.objs.get(key)
+        return (v, 0.0, f'"{hash(v)}"', {}) if v is not None else None
+
+    def put(self, key, data, metadata, if_match):
+        cur = self.get(key)
+        if (cur[2] if cur else None) != if_match:
+            raise uc.load_handler().StoreConflict()
+        self.objs[key] = data
+        self.writes.append(key)
+
+    def delete(self, key, if_match=None):
+        self.objs.pop(key, None)
+        self.deleted.append(key)
+
+    def list(self, prefix):
+        return sorted(k for k in self.objs if k.startswith(prefix))
+
+
+TEST_STEAM = "76561190000000001"  # secrets-ok: synthetic test ID
+OTHER = "76561198000000002"
+
+
+class SeedCleanupTest(unittest.TestCase):
+    def setUp(self):
+        self.h = uc.load_handler()
+        self.store = FakeStore()
+        self.lines = []
+
+    def out(self, line):
+        self.lines.append(line)
+
+    def put_other(self):
+        for k in (f"ids/{OTHER}.json.gz", "users/bob.json.gz", "users/bob/2026-01.json.gz", f"raw/{OTHER}/20260101T000000Z-AAAAAAAAAAAAAAAA.ndjson.gz",
+                  "users/_uploads/ZZZZZZZZZZZZZZZZ.json.gz", "users/_index.json.gz"):
+            self.store.objs[k] = b"x"
+        self.store.objs[self.h.INDEX_KEY] = self.h._pack({"v": 1, "players": [{"slug": "bob"}, {"slug": uc.TEST_SLUG}]})
+
+    def test_seed_writes_the_handlers_shapes_and_not_the_index(self):
+        written = uc.seed(self.store, TEST_STEAM, self.out)
+        self.assertEqual(written, [f"users/{uc.TEST_SLUG}.json.gz", f"ids/{TEST_STEAM}.json.gz"])
+        self.assertEqual(self.h._unpack(self.store.objs[f"ids/{TEST_STEAM}.json.gz"]), {"slug": uc.TEST_SLUG})
+        doc = self.h._unpack(self.store.objs[f"users/{uc.TEST_SLUG}.json.gz"])
+        self.assertEqual((doc["v"], doc["name"], doc["months"], doc["noRaw"]), (2, uc.TEST_NAME, {}, []))
+        self.assertNotIn(self.h.INDEX_KEY, self.store.objs)
+        slug, _, got = self.h._read_profile(self.store, TEST_STEAM)  # ingest sees a returning player
+        self.assertEqual(slug, uc.TEST_SLUG)
+        self.assertIsNotNone(got)
+
+    def test_seed_is_idempotent(self):
+        uc.seed(self.store, TEST_STEAM, self.out)
+        before = dict(self.store.objs)
+        self.assertEqual(uc.seed(self.store, TEST_STEAM, self.out), [])
+        self.assertEqual(self.store.objs, before)
+
+    def test_seed_keeps_a_profile_that_has_runs(self):
+        self.store.objs[f"users/{uc.TEST_SLUG}.json.gz"] = b"has-runs"
+        uc.seed(self.store, TEST_STEAM, self.out)
+        self.assertEqual(self.store.objs[f"users/{uc.TEST_SLUG}.json.gz"], b"has-runs")
+        self.assertIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)
+
+    def test_seed_refuses_an_id_tied_to_another_slug(self):
+        self.store.objs[f"ids/{TEST_STEAM}.json.gz"] = self.h._pack({"slug": "someoneelse"})
+        with self.assertRaises(uc.Refused):
+            uc.seed(self.store, TEST_STEAM, self.out)
+        self.assertEqual(self.store.writes, [])
+
+    def test_other_bucket_is_refused(self):
+        with self.assertRaises(uc.Refused):
+            uc.open_store("slay-my-stats-prod-data")
+
+    def test_cleanup_dry_run_deletes_nothing(self):
+        uc.seed(self.store, TEST_STEAM, self.out)
+        before = dict(self.store.objs)
+        plan = uc.cleanup(self.store, TEST_STEAM, False, self.out)
+        self.assertEqual(self.store.objs, before)
+        self.assertEqual(self.store.deleted, [])
+        self.assertEqual(len(plan["keys"]), 2)
+        self.assertTrue(any(l.startswith("WOULD DELETE") for l in self.lines))
+
+    def test_cleanup_deletes_only_the_test_players_objects(self):
+        self.put_other()
+        up = "UPLOADIDUPLOAD01"
+        for k in (f"raw/{TEST_STEAM}/20260101T000000Z-{up}.ndjson.gz", f"users/{uc.TEST_SLUG}.json.gz",
+                  f"users/{uc.TEST_SLUG}/2026-12.json.gz", f"ids/{TEST_STEAM}.json.gz", f"users/_uploads/{up}.json.gz"):
+            self.store.objs[k] = b"x"
+        others = {k: v for k, v in self.store.objs.items() if k not in self.store.list(f"raw/{TEST_STEAM}/")
+                  and TEST_STEAM not in k and uc.TEST_SLUG not in k and up not in k and k != self.h.INDEX_KEY}
+        uc.cleanup(self.store, TEST_STEAM, True, self.out)
+        self.assertEqual(sorted(self.store.deleted), sorted([
+            f"ids/{TEST_STEAM}.json.gz", f"raw/{TEST_STEAM}/20260101T000000Z-{up}.ndjson.gz",
+            f"users/_uploads/{up}.json.gz", f"users/{uc.TEST_SLUG}.json.gz", f"users/{uc.TEST_SLUG}/2026-12.json.gz"]))
+        for k, v in others.items():
+            self.assertEqual(self.store.objs[k], v)
+        self.assertEqual([p["slug"] for p in self.h._unpack(self.store.objs[self.h.INDEX_KEY])["players"]], ["bob"])
+
+    def test_in_scope_refuses_other_keys(self):
+        ok = lambda k: uc.in_scope(self.h, k, TEST_STEAM, uc.TEST_SLUG, ["UPLOADIDUPLOAD01"])
+        for k in (f"ids/{OTHER}.json.gz", "users/bob.json.gz", "users/_index.json.gz", f"raw/{OTHER}/x",
+                  "users/_uploads/OTHERUPLOADID001.json.gz", "users/uploadchecktest2.json.gz", "stats/total.json.gz",
+                  f"users/{uc.TEST_SLUG}.json.gz.bak", "ids/"):
+            self.assertFalse(ok(k), k)
+        for k in (f"ids/{TEST_STEAM}.json.gz", f"users/{uc.TEST_SLUG}.json.gz", "users/_uploads/UPLOADIDUPLOAD01.json.gz",
+                  f"raw/{TEST_STEAM}/a.ndjson.gz", f"users/{uc.TEST_SLUG}/2026-12.json.gz"):
+            self.assertTrue(ok(k), k)
+
+    def test_cleanup_refuses_a_wrong_slug_or_id(self):
+        with self.assertRaises(uc.Refused):
+            uc.check_ids(TEST_STEAM, "bob")
+        with self.assertRaises(uc.Refused):
+            uc.cleanup_plan(self.store, "123", self.h)
+
+    def test_main_seed_and_cleanup_use_the_given_store_and_need_no_http(self):
+        cfg = Path(tempfile.mkdtemp()) / "c.json"
+        cfg.write_text(json.dumps({"gammaUploadCheckSteamId": TEST_STEAM, "gammaSessionSecret": SECRET}))
+        lines = []
+        self.assertEqual(uc.main(["--seed", "--config", str(cfg)], out=lines.append, store=self.store), 0)
+        self.assertIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)
+        self.assertEqual(uc.main(["--cleanup", "--config", str(cfg)], out=lines.append, store=self.store), 0)
+        self.assertIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)  # dry run
+        self.assertEqual(uc.main(["--cleanup", "--yes", "--config", str(cfg)], out=lines.append, store=self.store), 0)
+        self.assertNotIn(f"ids/{TEST_STEAM}.json.gz", self.store.objs)
+        self.assertEqual(uc.main(["--yes", "--config", str(cfg)], out=lines.append, store=self.store), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
