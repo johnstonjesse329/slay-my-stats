@@ -428,3 +428,33 @@ To deploy without pushing, run the same tool directly. It deploys the working tr
 infra\.venv\Scripts\python.exe tools/deploy.py --stage gamma    # gamma
 infra\.venv\Scripts\python.exe tools/deploy.py                  # production
 ```
+
+### Where the build watch runs from
+
+The task "SlayMyStats build watch" runs `tools/build_watch.py` from its own worktree, `E:\GitHub repos\smst-watch`, so it
+runs a current `main` instead of whatever the repo folder has checked out. It borrows two things from the repo folder:
+the Python (`infra\.venv\Scripts\pythonw.exe`) and the git-ignored `game_builds/` snapshots (`--data-root` defaults to the
+repo folder). Its state and alert log are `local_data\build_watch\` inside the worktree (copied across from the previous
+worktree, so builds it already covered are not alerted again).
+
+Keep it current: from `smst-watch`, `git fetch origin` then `git checkout --detach origin/main` (a detached checkout; never
+commit there). The watch's own code does not update itself.
+
+To check without writing anything:
+
+```powershell
+& 'E:\GitHub repos\slay-my-stats\infra\.venv\Scripts\python.exe' 'E:\GitHub repos\smst-watch\tools\build_watch.py' --dry-run --no-popup
+```
+
+It should report the installed build as `covered`.
+
+Undo (back to the earlier worktree `E:\GitHub repos\smst-buildwatch`, which keeps its own state):
+
+```powershell
+$a = New-ScheduledTaskAction -Execute 'E:\GitHub repos\smst-buildwatch\infra\.venv\Scripts\pythonw.exe' `
+  -Argument '"E:\GitHub repos\smst-buildwatch\tools\build_watch.py"' -WorkingDirectory 'E:\GitHub repos\smst-buildwatch'
+Set-ScheduledTask -TaskName 'SlayMyStats build watch' -Action $a
+```
+
+or point the task at the repo folder, as `tools/install_build_watch.ps1` does by default, by running that script. The
+trigger (hourly) is not changed by either.
