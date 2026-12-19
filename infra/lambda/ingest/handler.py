@@ -123,6 +123,7 @@ from pathlib import Path
 # Bundled next to this file in the Lambda asset (see the stack's bundling);
 # on the dev server the repo root is on sys.path instead.
 import digest_html
+import health
 import measured
 import records as run_records
 import snapshots
@@ -508,6 +509,7 @@ class Spool:
         self._coop = {}       # ts -> co-op entry (see coop_entry), later copies winning
         self._coop_drop = {}  # ts -> seed of a co-op run whose partners aren't shared
         self.snap = {}        # ts -> (mod version, snapshot record) the mod reported (snapshots.py)
+        self.health = {}      # ts -> (mod version, health.run_flags) of a mod run: its log's health, for the digest
 
     def add_coop(self, ts: int, seed, entry: dict | None) -> None:
         """A co-op run's entry for the private co-op index, or None when the
@@ -831,6 +833,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
             seen = snapshots.read_record(data)  # owner-only; never put on the run
             if seen:
                 spool.snap[ts] = seen
+                spool.health[ts] = (seen[0], health.run_flags(parsed))
             if parsed.get("mp"):
                 shared = parsed.get("multiplayerIdsShared") is not False
                 spool.add_coop(ts, parsed.get("seed"), coop_entry(data, parsed, steam_id) if shared else None)
@@ -2296,6 +2299,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
         added_ts = set()
         listed = doc.get("months", {}) if doc is not None else {}
         builds = {}  # game build -> runs this upload added
+        mod_health = []  # (mod version, health.run_flags) of each mod run this upload added
         for m in spool.months():
             ts, added, already, wrote = _merge_month(store, slug, m, spool.runs(m))
             months[m] = ts
@@ -2306,6 +2310,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             for r in added:
                 if snap_runs is not None and r["ts"] in spool.snap:
                     snap_runs.append((r["ts"], *spool.snap[r["ts"]]))
+                if r["ts"] in spool.health:
+                    mod_health.append(spool.health[r["ts"]])
                 b = r.get("build")
                 if isinstance(b, str) and b != "UNKNOWN":
                     builds[b] = builds.get(b, 0) + 1
@@ -2315,6 +2321,8 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
 
         if builds:
             result["builds"] = builds  # the digest flags any newer than our card data
+        if mod_health:
+            result["logHealth"] = health.tally_versions(mod_health)  # per mod version, small counts, for the digest
 
         # Before the early return below, so a copy sent again still refreshes its links.
         coop, coop_drop = spool.coop()
@@ -3351,6 +3359,8 @@ def _rebuild_pass(targets: list[str], dry_run: bool, parallel: int, links: bool 
         if r.get("error"):
             if r["error"] != "no_profile":
                 out["failed"].append({"slug": r.get("slug") or sid, "message": r.get("message", r["error"])})
+                errors = out.setdefault("errors", {})  # error code -> players, for the digest
+                errors[str(r["error"])] = errors.get(str(r["error"]), 0) + 1
             continue
         out["rebuilt"] += 1
         out["held"] += r.get("held", 0)
@@ -3396,10 +3406,26 @@ def rebuild_handler(event, context):
                                                    allow_drop=event.get("allowDrop")))
     if event.get("stats", True) and not dry_run:
         client = _worker_client(parallel)
-        summary["stats"] = recount_stats(store, parallel, read=lambda slug: _stats_from_worker(store, slug, client))
+        try:
+            summary["stats"] = recount_stats(store, parallel, read=lambda slug: _stats_from_worker(store, slug, client))
+        except Exception as e:  # noqa: BLE001
+            summary["statsError"] = type(e).__name__
+            summary["elapsedSeconds"] = round(time.time() - started, 1)
+            _record_rebuild(store, summary, started, dry_run)
+            raise
     summary["elapsedSeconds"] = round(time.time() - started, 1)
     print(json.dumps({"summary": summary}))
+    _record_rebuild(store, summary, started, dry_run)
     return summary
+
+
+def _record_rebuild(store, summary: dict, started: float, dry_run: bool) -> None:
+    """Keep the last rebuild's compact record (health.rebuild_record) for the digest's Health
+    section. Best effort: a failure here is logged and never fails the rebuild."""
+    try:
+        _put_over(store, health.REBUILD_KEY, _pack(health.rebuild_record(summary, started, dry_run)))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"rebuild_record_failed": type(e).__name__, "detail": str(e)[:200]}))
 
 
 def _alert(subject: str, message: str) -> None:
@@ -3467,6 +3493,7 @@ def build_digest(store, now: float, tally: dict | None = None,
     rejected_unnamed, rejected_why = 0, set()
     builds = {}
     unverified, conflicts = {}, []
+    log_health = {}  # mod version -> health.LOG_FIELDS counts, for the Health section
     for key, modified in store.list_modified("users/_uploads/"):
         if not since <= modified < now:  # judged from the listing, so old results are never fetched
             continue
@@ -3491,6 +3518,7 @@ def build_digest(store, now: float, tally: dict | None = None,
         for v, n in (res.get("unverified") or {}).items():
             if isinstance(n, int):
                 unverified[v] = unverified.get(v, 0) + n
+        health.merge_log_health(log_health, res.get("logHealth"))
         for c in res.get("versionConflicts") or []:
             if isinstance(c, dict) and c not in conflicts:
                 conflicts.append(c)
@@ -3556,7 +3584,7 @@ def build_digest(store, now: float, tally: dict | None = None,
             "day": day, "added": added, "total_runs": total_runs, "total_players": total_players,
             "held_unnamed": held_unnamed, "failed": failed, "held_ids": held_ranked,
             "rejected_unnamed": rejected_unnamed, "rejected_why": sorted(rejected_why),
-            "newer_builds": newer, "card_data_version": ours,
+            "newer_builds": newer, "card_data_version": ours, "log_health": log_health,
             "unverified": sorted(unverified.items(), key=lambda vn: -vn[1]), "version_conflicts": conflicts[:10],
             "players": [{"slug": slug, "name": p["name"], "added": p["added"], "uploads": p["uploads"],
                          "via": "/".join(sorted(p["via"])), "new": p["new"], "held": p["held"],
@@ -3784,6 +3812,55 @@ def cutoffs_alert(store, now: float) -> str | None:
     return None
 
 
+def health_section(store, now: float, day: str, uploads: dict, logs_client=None, s3_logs=None) -> dict:
+    """The Health section of the morning email (health.py): quiet failures in the Lambda logs,
+    yesterday's S3 requests, the mod's log health, the last profile rebuild and the scheduled
+    jobs. Each check is independent and best effort: one that fails says so in its own row.
+    HEALTH_LOG_GROUPS ("Ingest=<log group>,...") and S3_ACCESS_LOG_PREFIX (with ACCESS_LOG_BUCKET)
+    switch the first two on; without them (the dev server) they are left out. `logs_client` is a
+    CloudWatch Logs client and `s3_logs` a store over the log bucket; both are made on first use."""
+    rows = []
+    store = health.CountingStore(store)  # the S3 requests the checks themselves make are shown too
+    counted = [store]
+    groups = health.parse_groups(os.environ.get("HEALTH_LOG_GROUPS", ""))
+    if groups:
+        def quiet():
+            client = logs_client
+            if client is None:
+                import boto3  # only on Lambda
+                client = boto3.client("logs")
+            return health.quiet_failures(client, groups, now)
+        rows += health.run_check("Failed quietly", quiet)
+    prefix = os.environ.get("S3_ACCESS_LOG_PREFIX")
+    if prefix and (s3_logs is not None or os.environ.get("ACCESS_LOG_BUCKET")):
+        log_store = health.CountingStore(s3_logs or S3Store(os.environ["ACCESS_LOG_BUCKET"]))
+        counted.append(log_store)
+        rows += health.run_check("S3 requests", lambda: health.s3_requests(store, log_store, prefix, day, _put_over))
+    rows += health.run_check("Mod logs", lambda: health.mod_log_rows(uploads.get("log_health")))
+
+    def last(key):
+        got = store.get(key)
+        return _unpack(got[0]) if got else None
+    rows += health.run_check("Last profile rebuild", lambda: health.rebuild_rows(last(health.REBUILD_KEY)))
+    rows += health.run_check("Daily digest", lambda: health.digest_missed(last(health.DIGEST_KEY), now))
+
+    def picks():
+        found = store.list_modified(health.PICKS_KEY)
+        return health.freshness_rows(max((m for k, m in found if k == health.PICKS_KEY), default=None), now)
+    if os.environ.get("HEALTH_PICKS_FRESHNESS"):  # the pick model runs on prod only
+        rows += health.run_check("Pick model file", picks)
+    rows.append(health.requests_row(*counted))  # the digest's own record, written after sending, is not in it
+    return health.summary(rows)
+
+
+def _record_digest_run(store, now: float) -> None:
+    """The digest's own record, so the next one can tell a missed day. Best effort."""
+    try:
+        _put_over(store, health.DIGEST_KEY, _pack({"at": int(now)}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"digest_record_failed": type(e).__name__, "detail": str(e)[:200]}))
+
+
 def digest_handler(event, context):
     """Run by EventBridge Scheduler each morning (prod only): yesterday's uploads, then the
     feedback from both sites, then the page views, in one email (SES, HTML from digest_html with
@@ -3809,6 +3886,12 @@ def digest_handler(event, context):
         return
     tally, uploads, sites, counted = {}, {}, [], []
     subject, body = build_digest(store, now, tally, uploads)
+    try:  # owner-only: what failed quietly, S3 requests, mod logs, rebuilds, jobs (health.py)
+        health_data = health_section(store, now, tally["day"], uploads)
+    except Exception as e:  # noqa: BLE001
+        health_data = health.summary([health.row("Health", f"could not run: {type(e).__name__}", True)])
+    heading, health_text = health.text_section(health_data)
+    body += f"\n\n{heading}\n{'-' * len(heading)}\n{health_text}"
     snap = None
     try:  # owner-only: which snapshot the mod rated yesterday's runs on (snapshots.py)
         snap = snapshots.report_data(store, now)
@@ -3857,6 +3940,8 @@ def digest_handler(event, context):
         alerts.append(cutoffs)
         word = cutoffs.split(":", 1)[0].removeprefix("RATING CUTOFFS ").lower()
         subject += f" | rating cutoffs {word}"
+    if health_data["flagged"]:
+        subject += " | health: check this"
     if alerts:
         body = "\n\n".join(alerts) + "\n\n" + body
     # Page views go last and stay out of the subject.
@@ -3864,11 +3949,12 @@ def digest_handler(event, context):
     print(json.dumps({"digest": subject}))
     try:
         html = digest_html.render(uploads, sites, tuple(counted) if counted else None, SITE_DOMAIN, snap,
-                                 alerts=[cutoffs] if cutoffs else None)
+                                 alerts=[cutoffs] if cutoffs else None, health=health_data)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"digest_html_failed": type(e).__name__, "detail": str(e)[:200]}))
         html = None
     _send_digest(subject, body, html)
+    _record_digest_run(store, now)
 
 
 def _send_digest(subject: str, text: str, html: str | None) -> None:

@@ -228,11 +228,32 @@ def _snapshots(data: dict, domain: str) -> str:
     return out
 
 
+def _health(health: dict) -> str:
+    """The Health section (health.py): "All clear" or how many rows to check, then a row
+    for each check, the ones to check in orange."""
+    flagged = health["flagged"]
+    sub = (f'<span style="color:#2a7a2a">All clear</span>' if not flagged
+           else f'<span style="color:{WARN}">{flagged} to check</span>')
+    rows = []
+    for r in health["rows"]:
+        color = f"color:{WARN}" if r["flag"] else ""
+        text = escape(r["text"]) + (f' {_badge_check()}' if r["flag"] and "check this" not in r["text"] else "")
+        rows.append([f'<span style="white-space:nowrap">{escape(r["label"])}</span>',
+                     f'<span style="{color}">{text}</span>'])
+    return _section("Health", sub) + _block(_table([], rows, size=12))
+
+
+def _badge_check() -> str:
+    return ('<span style="background:#fbeedd;color:#b35c00;padding:1px 6px;border-radius:8px;'
+            'font-size:10px;white-space:nowrap">check this</span>')
+
+
 def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
-           snapshots: dict | None = None, alerts: list[str] | None = None) -> str:
+           snapshots: dict | None = None, alerts: list[str] | None = None,
+           health: dict | None = None) -> str:
     """The whole email. `up` is build_digest's data, `feedback` each site's report_data,
     `views` (today, earlier) as views_section counted them, or None when that failed,
-    `snapshots` snapshots.report_data's counts (or None), `alerts` further owner-only lines (each in the
+    `snapshots` snapshots.report_data's counts (or None), `health` health.summary's rows (or None), `alerts` further owner-only lines (each in the
     same red banner as the snapshot one). Stale, bad or override runs get a banner above the
     tiles."""
     day = datetime.strptime(up["day"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -261,6 +282,7 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
             f' · {escape(when)}</div><div style="font-size:22px;font-weight:600;margin-top:4px">'
             f'{escape(title)}</div></td></tr>' + _block(_tiles(tiles))
             + _uploads(up, domain) + (_snapshots(snapshots, domain) if snapshots else "")
+            + (_health(health) if health else "")
             + _feedback(feedback) + (_views(*views, domain) if views else "")
             + '<tr><td style="height:24px"></td></tr>')
     return ('<!doctype html><html><head><meta charset="utf-8">'

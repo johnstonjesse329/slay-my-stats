@@ -29,6 +29,7 @@ import handler  # noqa: E402
 import run  # noqa: E402
 import validate_parser  # noqa: E402
 import digest_html  # noqa: E402
+import health  # noqa: E402
 import feedback  # noqa: E402
 
 STEAM_ID = "76561198000000001"
@@ -4435,6 +4436,472 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         self.store.list = MagicMock(side_effect=OSError("denied"))
         with self.assertRaises(OSError):
             rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
+
+
+# ---------------------------------------------------------------------------
+# The digest's Health section (health.py)
+# ---------------------------------------------------------------------------
+
+class FakeLogs:
+    """A CloudWatch Logs client: each group's events, served `page` at a time with a next token."""
+    def __init__(self, groups, page=2, broken=()):
+        self.groups, self.page, self.broken, self.calls = groups, page, set(broken), []
+
+    def filter_log_events(self, **kw):
+        self.calls.append(kw)
+        if kw["logGroupName"] in self.broken:
+            raise RuntimeError("AccessDenied")
+        events = self.groups[kw["logGroupName"]]
+        start = int(kw.get("nextToken", 0))
+        chunk = events[start:start + self.page]
+        out = {"events": [{"message": m} for m in chunk]}
+        if start + self.page < len(events):
+            out["nextToken"] = str(start + self.page)
+        return out
+
+
+def failed_line(key, **extra):
+    return json.dumps({key: "ValueError", "detail": "x", **extra})
+
+
+class QuietFailureTests(unittest.TestCase):
+    def test_only_failed_and_warning_keys_of_json_lines_count(self):
+        keys = health.failure_keys
+        self.assertEqual(keys(failed_line("index_update_failed", steamId="76561198000000001")), ["index_update_failed"])
+        self.assertEqual(keys(json.dumps({"warning": "slow"}) + "\n"), ["warning"])
+        self.assertEqual(keys(json.dumps({"failed": "raw/x", "error": "t"})), [])  # failure_handler's own line
+        self.assertEqual(keys(json.dumps({"added": 1, "nested": {"x_failed": 1}})), [])
+        self.assertEqual(keys("START RequestId: abc"), [])
+        self.assertEqual(keys("{not json"), [])
+        self.assertEqual(keys("[1, 2]"), [])
+
+    def test_counts_are_grouped_by_name_across_groups_and_pages(self):
+        logs = FakeLogs({"/a": [failed_line("stats_update_failed"), "START x", failed_line("stats_update_failed"),
+                                failed_line("analytics_failed"), json.dumps({"warning": "w"})],
+                         "/b": [failed_line("stats_update_failed")]}, page=2)
+        [r] = health.quiet_failures(logs, [("Ingest", "/a"), ("Mod", "/b")], NOW)
+        self.assertTrue(r["flag"])
+        self.assertEqual(r["text"], "check this - stats_update_failed x3 (Ingest/Mod), analytics_failed x1 (Ingest), "
+                                    "warning x1 (Ingest)")
+        self.assertEqual(len([c for c in logs.calls if c["logGroupName"] == "/a"]), 3)  # paginated
+        self.assertEqual(logs.calls[0]["endTime"] - logs.calls[0]["startTime"], 24 * 3600 * 1000)
+
+    def test_nothing_failed_is_a_plain_unflagged_line(self):
+        logs = FakeLogs({"/a": ["START x", "END x"]})
+        self.assertEqual(health.quiet_failures(logs, [("Ingest", "/a")], NOW),
+                         [health.row("Failed quietly", "none in the last 24 hours")])
+
+    def test_an_unreadable_group_is_named_and_the_others_still_count(self):
+        logs = FakeLogs({"/a": [failed_line("views_failed")], "/b": []}, broken=["/b"])
+        rows = health.quiet_failures(logs, [("Ingest", "/a"), ("Mod", "/b")], NOW)
+        self.assertEqual([r["flag"] for r in rows], [True, True])
+        self.assertIn("views_failed x1", rows[0]["text"])
+        self.assertIn("Mod logs could not be read (RuntimeError)", rows[1]["text"])
+
+    def test_a_page_cap_or_time_budget_is_said_not_hidden(self):
+        logs = FakeLogs({"/a": [failed_line("x_failed")] * 10}, page=1)
+        rows = health.quiet_failures(logs, [("Ingest", "/a")], NOW, pages=3)
+        self.assertIn("x_failed x3", rows[0]["text"])
+        self.assertIn("Ingest logs only partly read", rows[1]["text"])
+        ticks = iter([0, 0, 100, 100, 100])
+        rows = health.quiet_failures(FakeLogs({"/a": [failed_line("x_failed")] * 10}, page=1),
+                                     [("Ingest", "/a")], NOW, budget_s=5, clock=lambda: next(ticks))
+        self.assertTrue(any("only partly read" in r["text"] for r in rows))
+
+    def test_group_spec_parses_labels_and_names(self):
+        self.assertEqual(health.parse_groups("Ingest=/aws/lambda/a-b,Mod=/aws/lambda/c,,bad"),
+                         [("Ingest", "/aws/lambda/a-b"), ("Mod", "/aws/lambda/c")])
+        self.assertEqual(health.parse_groups(""), [])
+
+
+def s3_line(when="18/Dec/2026:10:00:00 +0000", op="REST.GET.OBJECT", key="users/_index.json.gz", status="200",
+            error="-", ua='"aws-sdk-python/1.0 Python/3.12 Linux"'):
+    return (f'79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be slay-my-stats-data [{when}] '
+            f'203.0.113.9 arn:aws:sts::1:assumed-role/x/y 3E57427F33A59F07 {op} {key} '
+            f'"GET /slay-my-stats-data/{key}?versionId=a b HTTP/1.1" {status} {error} 1500 1500 20 19 "-" {ua} - '
+            f'abc= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader slay-my-stats-data.s3.us-west-2.amazonaws.com TLSv1.2 - -')
+
+
+class S3RequestTests(unittest.TestCase):
+    DAY = "2026-12-18"
+
+    def test_a_line_with_quoted_fields_holding_spaces_parses(self):
+        r = health.parse_s3_line(s3_line())
+        self.assertEqual(r, {"date": "2026-12-18", "op": "REST.GET.OBJECT", "status": "200", "error": "-"})
+        self.assertIsNone(health.parse_s3_line("too short"))
+        self.assertIsNone(health.parse_s3_line(s3_line(when="not a time")))
+        # No address or requester is kept.
+        self.assertNotIn("203.0.113.9", str(r))
+
+    def test_the_request_is_dated_by_its_own_time_in_utc(self):
+        late = s3_line(when="18/Dec/2026:23:30:00 -0600")  # 05:30 UTC on the 19th
+        self.assertEqual(health.parse_s3_line(late)["date"], "2026-12-19")
+
+    def test_counts_not_found_and_operations_for_the_day_only(self):
+        lines = [s3_line(), s3_line(), s3_line(status="404", error="NoSuchKey", op="REST.GET.OBJECT"),
+                 s3_line(op="REST.PUT.OBJECT"), s3_line(status="404", error="-"),
+                 s3_line(when="17/Dec/2026:23:59:59 +0000")]
+        self.assertEqual(health.count_s3(lines, self.DAY),
+                         {"total": 5, "notFound": 2, "ops": {"REST.GET.OBJECT": 4, "REST.PUT.OBJECT": 1}})
+
+    def logs_with(self, per_file, prefix="s3-data/prod-data/"):
+        store = MemStore()
+        for i, lines in enumerate(per_file):
+            store.objects[f"{prefix}2026-12-18-0{i % 9}-00-00-{i:04d}"] = ("\n".join(lines).encode(), 0, "e", {})
+        return store
+
+    def put(self, store, key, data):
+        store.objects[key] = (data, 0, "e", {})
+
+    def kept(self, store, day, total, not_found=0, partial=False):
+        self.put(store, health.S3_KEY.format(day=day), health._pack(
+            {"day": day, "total": total, "notFound": not_found, "ops": {}, "partial": partial}))
+
+    def run_day(self, logs, store=None, **kw):
+        store = store or MemStore()
+        return store, health.s3_requests(store, logs, "s3-data/prod-data/", self.DAY, self.put, **kw)
+
+    def test_the_day_is_counted_kept_and_shown_with_the_top_three_operations(self):
+        logs = self.logs_with([[s3_line()] * 5 + [s3_line(op="REST.PUT.OBJECT")] * 3,
+                               [s3_line(op="REST.HEAD.OBJECT")] * 2 + [s3_line(op="REST.DELETE.OBJECT")]])
+        store, rows = self.run_day(logs)
+        self.assertEqual(rows, [health.row("S3 requests", "11 on 2026-12-18, 0 not found, mostly REST.GET.OBJECT 5, "
+                                           "REST.PUT.OBJECT 3, REST.HEAD.OBJECT 2")])
+        self.assertEqual(health._unpack(store.objects[health.S3_KEY.format(day=self.DAY)][0])["total"], 11)
+
+    def test_the_first_hours_of_the_next_day_hold_late_requests_of_this_one(self):
+        logs = MemStore()
+        self.put(logs, "s3-data/prod-data/2026-12-19-00-05-00-AAAA", "\n".join(
+            [s3_line(when="18/Dec/2026:23:59:00 +0000"), s3_line(when="19/Dec/2026:00:01:00 +0000")]).encode())
+        self.put(logs, "s3-data/prod-data/2026-12-19-09-00-00-BBBB", s3_line().encode())  # not listed: later
+        _, rows = self.run_day(logs)
+        self.assertIn("1 on 2026-12-18", rows[0]["text"])
+
+    def test_no_log_files_says_so_and_is_flagged(self):
+        _, rows = self.run_day(MemStore())
+        self.assertEqual(rows, [health.row("S3 requests", "check this - no S3 request logs found for 2026-12-18", True)])
+
+    def test_a_spike_is_flagged_over_three_times_the_median_of_three_or_more_days(self):
+        store = MemStore()
+        for i, total in enumerate([100, 120, 90, 110]):
+            self.kept(store, f"2026-12-{17 - i}", total)
+        logs = self.logs_with([[s3_line()] * 400])
+        _, rows = self.run_day(logs, store)
+        self.assertTrue(rows[0]["flag"])
+        self.assertIn("3.8x the usual 105", rows[0]["text"])
+        # The trend: the kept days, newest first.
+        self.assertEqual(rows[1], health.row("S3 requests before", "Thu 17 Dec 100 · Wed 16 Dec 120 · Tue 15 Dec 90 · Mon 14 Dec 110"))
+
+    def test_three_times_exactly_or_fewer_than_three_earlier_days_is_not_a_spike(self):
+        store = MemStore()
+        for i, total in enumerate([100, 100, 100]):
+            self.kept(store, f"2026-12-{17 - i}", total)
+        _, rows = self.run_day(self.logs_with([[s3_line()] * 300]), store)
+        self.assertFalse(rows[0]["flag"])
+        store = MemStore()
+        self.kept(store, "2026-12-17", 10)
+        self.kept(store, "2026-12-16", 10)
+        _, rows = self.run_day(self.logs_with([[s3_line()] * 300]), store)
+        self.assertFalse(rows[0]["flag"])
+
+    def test_a_partial_earlier_day_does_not_set_the_usual(self):
+        store = MemStore()
+        for i, (total, partial) in enumerate([(100, False), (100, False), (1, True), (1, True)]):
+            self.kept(store, f"2026-12-{17 - i}", total, partial=partial)
+        _, rows = self.run_day(self.logs_with([[s3_line()] * 400]), store)
+        self.assertFalse(rows[0]["flag"])  # only two whole days: not enough to know
+
+    def test_not_found_over_a_fifth_of_more_than_500_requests_is_flagged(self):
+        missing = s3_line(status="404", error="NoSuchKey")
+        _, rows = self.run_day(self.logs_with([[s3_line()] * 400 + [missing] * 150]))
+        self.assertTrue(rows[0]["flag"])
+        self.assertIn("27% not found", rows[0]["text"])
+        _, rows = self.run_day(self.logs_with([[s3_line()] * 400 + [missing] * 100]))  # exactly 20%
+        self.assertFalse(rows[0]["flag"])
+        _, rows = self.run_day(self.logs_with([[s3_line()] * 100 + [missing] * 100]))  # high share, few requests
+        self.assertFalse(rows[0]["flag"])
+
+    def test_files_left_unread_are_said_and_the_day_is_kept_as_partial(self):
+        logs = self.logs_with([[s3_line()]] * 5)
+        store, rows = self.run_day(logs, max_files=2)
+        self.assertTrue(rows[0]["flag"])
+        self.assertIn("only 2 of 5 log files read", rows[0]["text"])
+        self.assertTrue(health._unpack(store.objects[health.S3_KEY.format(day=self.DAY)][0])["partial"])
+
+
+class ModLogHealthTests(Uploads, unittest.TestCase):
+    def mod_run(self, ts, version="0.0.19", **log):
+        extra = {"slay_my_stats_mod": {"version": version}}
+        if log:
+            extra["slay_my_stats_mod"]["logHealth"] = {"v": 1, **log}
+        return minimal_run(ts, **extra)
+
+    def stored_result(self):
+        [key] = self.store.list("users/_uploads/")
+        return handler._unpack(self.store.get(key)[0])
+
+    def test_an_upload_tallies_its_mod_runs_by_version(self):
+        self.ingest(body_of(
+            self.mod_run(1700000001),
+            self.mod_run(1700000002, recorderFatal="boom"),
+            self.mod_run(1700000003, hookFailures={"OnCombat": {"n": 2}}, truncated=True),
+            self.mod_run(1700000004, version="0.0.20", incompleteFights=[0]),
+            minimal_run(1700000005)))  # not from the mod: not counted
+        self.assertEqual(self.stored_result()["logHealth"], {
+            "0.0.19": {"runs": 3, "logHealth": 2, "hookFailures": 1, "recorderFatal": 1, "truncated": 1, "cut": 0},
+            "0.0.20": {"runs": 1, "logHealth": 1, "hookFailures": 0, "recorderFatal": 0, "truncated": 0, "cut": 0}})
+
+    def test_a_cut_off_log_is_counted(self):
+        parsed = {"logHealth": {"v": 1}, "logCut": {"0": "err"}}
+        self.assertEqual(health.run_flags(parsed)["cut"], 1)
+        self.assertEqual(health.run_flags({})["cut"], 0)
+        self.assertEqual(health.run_flags({"logHealth": {"v": 1, "truncated": False}})["truncated"], 0)
+
+    def test_a_copy_sent_again_is_not_counted_twice(self):
+        body = body_of(self.mod_run(1700000001, recorderFatal="boom"))
+        self.ingest(body)
+        self.ingest(body, now=NOW + 120)
+        results = [handler._unpack(self.store.get(k)[0]) for k in sorted(self.store.list("users/_uploads/"))]
+        self.assertEqual(sorted("logHealth" in r for r in results), [False, True])  # only the first copy added runs
+
+    def test_plain_site_uploads_add_no_key(self):
+        self.ingest(body_of(minimal_run(1700000001)))
+        self.assertNotIn("logHealth", self.stored_result())
+
+    def test_the_digest_adds_the_days_results_and_old_results_still_work(self):
+        self.store.clock = NOW
+        self.ingest(body_of(self.mod_run(1700000001, recorderFatal="x"), self.mod_run(1700000002)))
+        self.ingest(body_of(minimal_run(1700000009)), now=NOW + 120, name="Mr. Bean!")
+        [first] = [k for k in self.store.list("users/_uploads/")][:1]
+        old = {"status": "done", "slug": "old", "name": "Old", "added": 1, "total": 1}  # before logHealth existed
+        self.store.put(handler.result_key("o" * 16), handler._pack(old), {}, None)
+        bad = {"status": "done", "slug": "bad", "added": 0, "logHealth": {"0.0.19": "junk", 7: {}, "0.0.18": {"runs": "x", "cut": True}}}
+        self.store.put(handler.result_key("b" * 16), handler._pack(bad), {}, None)
+        data = {}
+        handler.build_digest(self.store, NOW + 3600, data=data)
+        self.assertEqual(data["log_health"]["0.0.19"]["runs"], 2)
+        self.assertEqual(data["log_health"]["0.0.19"]["recorderFatal"], 1)
+        self.assertEqual(data["log_health"]["0.0.18"]["runs"], 0)
+
+    def test_rows_per_version_flag_over_ten_percent_with_five_runs(self):
+        base = dict.fromkeys(health.LOG_FIELDS, 0)
+        rows = health.mod_log_rows({
+            "0.0.19": {**base, "runs": 10, "cut": 1},                       # exactly 10%: fine
+            "0.0.20": {**base, "runs": 10, "cut": 2, "hookFailures": 1},    # 20% cut
+            "0.0.21": {**base, "runs": 5, "recorderFatal": 1},              # 20% recorder
+            "0.0.22": {**base, "runs": 4, "cut": 4}})                       # too few runs to judge
+        by = {r["label"]: r for r in rows}
+        self.assertEqual([r["label"] for r in rows], ["Mod 0.0.22 logs", "Mod 0.0.21 logs", "Mod 0.0.20 logs", "Mod 0.0.19 logs"])
+        self.assertFalse(by["Mod 0.0.19 logs"]["flag"])
+        self.assertTrue(by["Mod 0.0.20 logs"]["flag"])
+        self.assertIn("20% of logs cut off", by["Mod 0.0.20 logs"]["text"])
+        self.assertIn("2 log cut off, 1 with hook failures", by["Mod 0.0.20 logs"]["text"])
+        self.assertTrue(by["Mod 0.0.21 logs"]["flag"])
+        self.assertFalse(by["Mod 0.0.22 logs"]["flag"])
+        self.assertEqual(health.mod_log_rows({}), [health.row("Mod logs", "no mod runs yesterday")])
+        self.assertEqual(health.mod_log_rows(None), [health.row("Mod logs", "no mod runs yesterday")])
+
+
+class RebuildRecordTests(unittest.TestCase):
+    def test_the_record_sums_failures_across_passes_by_code(self):
+        summary = {"passes": [{"rebuilt": 40, "failed": [{"slug": "a", "message": "m"}, {"slug": "b", "message": "m"}],
+                               "errors": {"would_drop": 1, "invoke_failed": 1}},
+                              {"rebuilt": 40, "failed": [{"slug": "a", "message": "m"}], "errors": {"would_drop": 1}}],
+                   "stats": {"players": 40}, "elapsedSeconds": 91.5}
+        rec = health.rebuild_record(summary, 1_800_000_000.4, False)
+        self.assertEqual(rec, {"at": 1_800_000_000, "dryRun": False, "players": 40, "failed": 3,
+                               "codes": {"would_drop": 2, "invoke_failed": 1}, "seconds": 91.5, "stats": True})
+
+    def test_rows_say_when_how_many_and_flag_failures(self):
+        rec = {"at": 1_800_000_000, "dryRun": False, "players": 40, "failed": 3,
+               "codes": {"would_drop": 2, "invoke_failed": 1}, "seconds": 91.5, "stats": True}
+        [r] = health.rebuild_rows(rec)
+        self.assertTrue(r["flag"])
+        self.assertEqual(r["text"], "check this - 15 Jan 2027 08:00 UTC, 40 players, 3 failed (would_drop x2, invoke_failed x1), took 91.5s")
+        [r] = health.rebuild_rows({**rec, "failed": 0, "codes": {}, "seconds": 12.0})
+        self.assertEqual((r["flag"], r["text"]), (False, "15 Jan 2027 08:00 UTC, 40 players, 0 failed, took 12s"))
+        [r] = health.rebuild_rows({**rec, "failed": 0, "codes": {}, "stats": False})
+        self.assertIn("site stats not recounted", r["text"])
+        [r] = health.rebuild_rows({**rec, "failed": 0, "codes": {}, "statsError": "StoreConflict"})
+        self.assertTrue(r["flag"])
+        self.assertIn("stats recount failed (StoreConflict)", r["text"])
+        self.assertEqual(health.rebuild_rows(None), [health.row("Last profile rebuild", "no rebuild recorded yet")])
+
+    def handler_run(self, passes, event=None, store=None, stats=None):
+        store = store or MemStore()
+        with patch.object(handler, "known_ids", return_value=frozenset()), \
+                patch.object(handler, "_get_store", return_value=store), \
+                patch.object(handler, "_rebuild_targets", return_value=["1", "2"]), \
+                patch.object(handler, "_rebuild_pass", side_effect=passes), \
+                patch.object(handler, "_worker_client"), \
+                patch.object(handler, "recount_stats", side_effect=stats or (lambda *a, **k: {"players": 2})), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return store, handler.rebuild_handler(event or {"all": True}, None)
+
+    def test_a_rebuild_keeps_its_record_in_the_data_store(self):
+        ok = {"rebuilt": 2, "failed": [{"slug": "p", "message": "m"}], "errors": {"would_drop": 1}}
+        store, out = self.handler_run([ok, {"rebuilt": 2, "failed": []}])
+        rec = store.json(health.REBUILD_KEY)
+        self.assertEqual((rec["players"], rec["failed"], rec["codes"], rec["stats"]), (2, 1, {"would_drop": 1}, True))
+        self.assertEqual(rec["seconds"], out["elapsedSeconds"])
+
+    def test_a_record_that_cannot_be_written_never_fails_the_rebuild(self):
+        class Broken(MemStore):
+            def put(self, key, data, metadata, if_match):
+                raise OSError("denied")
+        out = self.handler_run([{"rebuilt": 1, "failed": []}, {"rebuilt": 1, "failed": []}], store=Broken())[1]
+        self.assertEqual(out["passes"][0]["rebuilt"], 1)
+
+    def test_a_failed_stats_recount_is_recorded_then_raised(self):
+        def boom(*a, **k):
+            raise handler.StoreConflict()
+        store = MemStore()
+        with self.assertRaises(handler.StoreConflict):
+            self.handler_run([{"rebuilt": 1, "failed": []}, {"rebuilt": 1, "failed": []}], store=store, stats=boom)
+        self.assertEqual(store.json(health.REBUILD_KEY)["statsError"], "StoreConflict")
+
+    def test_a_pass_counts_failures_by_the_workers_error_code(self):
+        results = {"1": {"error": "would_drop", "slug": "a", "message": "would remove 2"},
+                   "2": {"error": "would_drop", "message": "x"}, "3": {"error": "invoke_failed", "message": "t"},
+                   "4": {"error": "no_profile"}, "5": {"slug": "e", "runs": 1}}
+        with patch.object(handler, "_worker_client"), \
+                patch.object(handler, "_invoke_worker", side_effect=lambda sid, *a, **k: dict(results[sid])), \
+                contextlib.redirect_stdout(io.StringIO()):
+            out = handler._rebuild_pass(sorted(results), False, 2)
+        self.assertEqual(out["errors"], {"would_drop": 2, "invoke_failed": 1})
+        self.assertEqual((out["rebuilt"], len(out["failed"])), (1, 3))
+
+
+class ScheduledJobTests(unittest.TestCase):
+    def test_a_digest_record_older_than_30_hours_means_a_missed_day(self):
+        [r] = health.digest_missed({"at": NOW - 31 * 3600}, NOW)
+        self.assertTrue(r["flag"])
+        self.assertIn("yesterday's digest did not run", r["text"])
+
+    def test_a_recent_or_absent_record_shows_nothing(self):
+        self.assertEqual(health.digest_missed({"at": NOW - 24 * 3600}, NOW), [])
+        self.assertEqual(health.digest_missed({"at": NOW - 30 * 3600}, NOW), [])
+        self.assertEqual(health.digest_missed(None, NOW), [])
+
+    def test_the_pick_model_file_is_flagged_when_not_replaced_in_36_hours(self):
+        self.assertEqual(health.freshness_rows(NOW - 5 * 3600, NOW), [health.row("Pick model file", "updated 5 h ago")])
+        [r] = health.freshness_rows(NOW - 50 * 3600, NOW)
+        self.assertTrue(r["flag"])
+        self.assertIn("last updated 50 h ago", r["text"])
+        self.assertTrue(health.freshness_rows(None, NOW)[0]["flag"])
+
+
+class HealthDigestTests(Uploads, unittest.TestCase):
+    ENV = {"HEALTH_LOG_GROUPS": "Ingest=/a,Mod=/b", "S3_ACCESS_LOG_PREFIX": "s3-data/prod-data/",
+           "HEALTH_PICKS_FRESHNESS": "1"}
+
+    def setUp(self):
+        super().setUp()
+        self.store.clock = NOW
+
+    def section(self, logs=None, s3=None, uploads=None, **env):
+        logs = logs or FakeLogs({"/a": [], "/b": []})
+        s3 = s3 if s3 is not None else MemStore()
+        with patch.dict(os.environ, {**self.ENV, **env}):
+            return handler.health_section(self.store, NOW, "2026-12-18", uploads or {}, logs_client=logs, s3_logs=s3)
+
+    def good_s3(self):
+        s3 = MemStore()
+        s3.objects["s3-data/prod-data/2026-12-18-01-00-00-AAAA"] = (s3_line().encode(), 0, "e", {})
+        return s3
+
+    def test_every_check_runs_and_the_rows_collect(self):
+        self.store.objects[health.PICKS_KEY] = (b"x", NOW - 3600, "e", {})
+        data = self.section(s3=self.good_s3())
+        labels = [r["label"] for r in data["rows"]]
+        self.assertEqual(labels, ["Failed quietly", "S3 requests", "Mod logs", "Last profile rebuild", "Pick model file", "Health checks"])
+        self.assertEqual(data["flagged"], 0)
+
+    def test_the_checks_own_s3_requests_are_counted_in_one_line(self):
+        s3 = self.good_s3()  # one file: listings (day, next day -00, -01) + one get
+        data = self.section(s3=s3)
+        by = {r["label"]: r for r in data["rows"]}
+        # Data store: rebuild record get, digest record get, the s3-<day> put, 6 earlier-day gets, picks listing = 10.
+        # Log store: 3 listings + 1 get = 4.
+        self.assertEqual(by["Health checks"], health.row("Health checks", "used 14 S3 requests"))
+        self.assertFalse(by["Health checks"]["flag"])
+
+    def test_the_counting_store_counts_every_call_kind_and_passes_results_through(self):
+        inner = MemStore()
+        c = health.CountingStore(inner)
+        c.put("k", b"v", {}, None)
+        self.assertEqual(c.get("k")[0], b"v")
+        c.etag("k"); c.list("k"); c.list_modified("k"); c.delete("k")
+        self.assertEqual(c.requests, 6)
+        self.assertEqual(inner.objects, {})
+        self.assertEqual(health.requests_row(c, health.CountingStore(inner))["text"], "used 6 S3 requests")
+
+    def test_without_the_environment_the_log_checks_are_left_out(self):
+        with patch.dict(os.environ, {}, clear=False):
+            for k in self.ENV:
+                os.environ.pop(k, None)
+            data = handler.health_section(self.store, NOW, "2026-12-18", {})
+        self.assertEqual([r["label"] for r in data["rows"]], ["Mod logs", "Last profile rebuild", "Health checks"])
+
+    def test_a_check_that_fails_says_so_and_the_rest_still_run(self):
+        logs = FakeLogs({})  # a group the fake doesn't know: KeyError inside
+        with patch.object(health, "mod_log_rows", side_effect=ValueError("x")):
+            data = self.section(logs=logs, s3=self.good_s3())
+        by = {r["label"]: r for r in data["rows"]}
+        self.assertEqual(by["Mod logs"]["text"], "could not run: ValueError")
+        self.assertIn("could not be read (KeyError)", data["rows"][0]["text"])
+        self.assertIn("S3 requests", by)
+        self.assertGreaterEqual(data["flagged"], 2)
+        self.assertIn("Mod logs could not run: ValueError", health.text_section(data)[1])
+
+    def test_a_missed_digest_and_a_stale_picks_file_flag(self):
+        self.store.put(health.DIGEST_KEY, health._pack({"at": NOW - 40 * 3600}), {}, None)
+        data = self.section(s3=self.good_s3())
+        texts = " | ".join(r["text"] for r in data["rows"])
+        self.assertIn("yesterday's digest did not run", texts)
+        self.assertIn("Pick model file", [r["label"] for r in data["rows"] if r["flag"]])
+
+    def test_the_plain_text_says_all_clear_or_how_many_to_check(self):
+        clear = health.summary([health.row("A", "fine")])
+        self.assertEqual(health.text_section(clear), ("Health", "All clear.\n- A: fine"))
+        bad = health.summary([health.row("A", "fine"), health.row("B", "check this - 3x", True), health.row("C", "could not run: X", True)])
+        self.assertEqual(health.text_section(bad)[1].split("\n"),
+                         ["2 to check.", "- A: fine", "- B: check this - 3x", "- C could not run: X  <- check this"])
+
+    def test_the_email_carries_the_section_and_notes_flags_in_the_subject(self):
+        run = CutoffsDigestTests.run_digest
+        with patch.object(handler, "health_section", return_value=health.summary(
+                [health.row("S3 requests", "check this - no S3 request logs found for 2026-12-18", True)])):
+            subject, text, html = run(self)
+        self.assertTrue(subject.endswith(" | health: check this"))
+        self.assertIn("\nHealth\n------\n1 to check.\n- S3 requests: check this - no S3 request logs", text)
+        self.assertIn("1 to check", html)
+        self.assertLess(text.index("Health\n------"), text.index("Site total") + 100)
+
+    def test_a_clear_section_adds_nothing_to_the_subject_and_the_run_is_recorded_after_sending(self):
+        run = CutoffsDigestTests.run_digest
+        self.store.objects[health.PICKS_KEY] = (b"x", NOW, "e", {})
+        with patch.object(handler, "health_section", return_value=health.summary([health.row("Mod logs", "no mod runs yesterday")])):
+            subject, text, html = run(self)
+        self.assertNotIn("health:", subject)
+        self.assertIn("All clear", html)
+        self.assertEqual(self.store.json(health.DIGEST_KEY)["at"], int(datetime(2026, 12, 15, 8, 0, tzinfo=CHICAGO).timestamp()))
+
+    def test_a_failure_in_the_whole_section_still_sends_the_email(self):
+        run = CutoffsDigestTests.run_digest
+        with patch.object(handler, "health_section", side_effect=RuntimeError("x")):
+            subject, text, html = run(self)
+        self.assertIn("Health could not run: RuntimeError", text)
+        self.assertTrue(subject.endswith(" | health: check this"))
+
+    def test_html_rows_mark_the_ones_to_check(self):
+        out = digest_html.render({"day": "2026-12-18", "players": [], "held_unnamed": 0, "rejected_unnamed": 0,
+                                  "failed": [], "held_ids": [], "rejected_why": [], "added": 0, "total_runs": 0,
+                                  "total_players": 0}, [], None, "example.com",
+                                 health=health.summary([health.row("A", "fine"), health.row("B", "could not run: X", True)]))
+        self.assertIn("1 to check", out)
+        self.assertIn("could not run: X", out)
+        self.assertIn(">check this</span>", out)
 
 
 if __name__ == "__main__":
