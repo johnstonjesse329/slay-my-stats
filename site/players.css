@@ -312,7 +312,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .site-stats h2 { color: #fff; font-size: var(--fs-sec); margin-bottom: 0.75rem; }
 /* The .site-stats prefix is deliberate: it outranks dashboard.css's .cards and
    its breakpoints regardless of which stylesheet is linked first. */
-.site-stats .site-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.site-stats .site-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; }
 .site-stats .site-cards .card {
   display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
   padding: 18px 22px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel);
