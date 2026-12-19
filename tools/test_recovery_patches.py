@@ -81,6 +81,20 @@ class PatchTest(unittest.TestCase):
             self.assertTrue(crash.endswith("}\n"))
             self.assertEqual(set(rp.apply_patches(t).values()), {"applied"})
 
+    def test_hybrid_libraryimport_wrapper_patched(self):
+        hybrid = WRAPPER_CRASH.replace("[DllImport(\"libc\", EntryPoint = \"sigaction\", SetLast",
+                                       "[LibraryImport(\"libc\", EntryPoint = \"sigaction\", SetLast")
+        hybrid = hybrid.replace("[DllImport(\"libc\", EntryPoint = \"sigaltstack\", SetLast",
+                                "[LibraryImport(\"libc\", EntryPoint = \"sigaltstack\", SetLast")
+        self.assertIn("[LibraryImport(", hybrid)
+        with tempfile.TemporaryDirectory() as t:
+            tree(t, hybrid, BROKEN_MOD)
+            self.assertEqual(rp.apply_patches(t)["src/Core/Debug/CrashSignalHandlers.cs"], "patched")
+            crash = (Path(t) / rp.PATCHES[0][0]).read_text()
+            self.assertNotIn("LibraryImport", crash)
+            self.assertNotIn("__PInvoke", crash)
+            self.assertEqual(crash.count("private static extern unsafe int"), 2)
+
     def test_wrapper_form_is_not_taken_for_fixed(self):
         with tempfile.TemporaryDirectory() as t:
             tree(t, WRAPPER_CRASH, BROKEN_MOD)
