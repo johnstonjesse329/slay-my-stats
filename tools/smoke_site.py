@@ -26,12 +26,18 @@ What it checks, and why each one exists:
 
 Set SMS_SMOKE_COOKIE to a signed gamma session for authenticated checks; this also checks that
 unauthenticated pages, scripts and profile data redirect to sign-in.
-It only reads: no uploads, no Steam logins.
+With that cookie it also asks POST /auth/upload for one upload slot and requires a presigned POST back
+(never used, so no run data is stored). That writes the rate-limit keys and a private analytics note.
+When SMS_SMOKE_BUCKET names the data bucket (deploy sets it for gamma), the note's viewer address must
+be a real address, not empty and not one of CloudFront's own: that is how a broken origin check shows
+(every visitor then looks like one edge server and the per-address limit refuses them all).
+No Steam logins.
 """
 from __future__ import annotations
 
 import argparse
 import gzip
+import ipaddress
 import json
 import os
 import re
@@ -212,11 +218,107 @@ def check_gamma_gate(host: str) -> list[str]:
     return problems
 
 
+UPLOAD_NOTE_RETRIES = 5
+CLOUDFRONT_SERVICES = ("CLOUDFRONT", "CLOUDFRONT_ORIGIN_FACING")
+
+
+def cloudfront_networks() -> list:
+    """CloudFront's published address ranges (v4 and v6)."""
+    with urllib.request.urlopen("https://ip-ranges.amazonaws.com/ip-ranges.json", timeout=30) as r:
+        data = json.load(r)
+    nets = []
+    for p in data.get("prefixes", []):
+        if p.get("service") in CLOUDFRONT_SERVICES:
+            nets.append(ipaddress.ip_network(p["ip_prefix"]))
+    for p in data.get("ipv6_prefixes", []):
+        if p.get("service") in CLOUDFRONT_SERVICES:
+            nets.append(ipaddress.ip_network(p["ipv6_prefix"]))
+    return nets
+
+
+def read_upload_note(bucket: str, upload_id: str, now: float | None = None, sleep=time.sleep) -> dict | None:
+    """The private analytics note for one handed-out upload (written just after the response)."""
+    import boto3
+    s3 = boto3.client("s3")
+    now = time.time() if now is None else now
+    this = time.gmtime(now)
+    previous = time.gmtime(now - 31 * 86400)
+    keys = [f"analytics/{t.tm_year:04d}-{t.tm_mon:02d}/{upload_id}.json.gz" for t in (this, previous)]
+    for attempt in range(UPLOAD_NOTE_RETRIES):
+        for key in keys:
+            try:
+                return json.loads(gzip.decompress(s3.get_object(Bucket=bucket, Key=key)["Body"].read()))
+            except s3.exceptions.NoSuchKey:
+                continue
+        if attempt < UPLOAD_NOTE_RETRIES - 1:
+            sleep(2)
+    return None
+
+
+def check_viewer_address(note: dict | None, networks: list) -> list[str]:
+    """The note must hold the visitor's address: not empty, not a CloudFront edge address."""
+    if note is None:
+        return ["/auth/upload: no analytics note was written for the upload"]
+    ip = note.get("ip", "")
+    if not ip:
+        return ["/auth/upload: the upload note has no viewer address"]
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ["/auth/upload: the upload note's viewer address is not an address"]
+    if any(address in net for net in networks):
+        return ["/auth/upload: the viewer address is a CloudFront edge address, so every visitor shares one "
+                "per-address limit (check the origin-verify header against ORIGIN_VERIFY_SHA256)"]
+    return []
+
+
+def check_upload(host: str, scheme: str = "https") -> list[str]:
+    """POST /auth/upload as the smoke session: expect a presigned POST (not used), then check the viewer address."""
+    url = f"{scheme}://{host}/auth/upload"
+    req = urllib.request.Request(url, data=b"", method="POST", headers={
+        "Cookie": "__Host-gamma=" + SESSION_COOKIE, "Origin": f"{scheme}://{host}",
+        "User-Agent": "slay-my-stats-smoke/1"})
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(req, timeout=30) as r:
+            status, body = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read()
+    except OSError as e:
+        raise SmokeError(f"/auth/upload: no answer ({e})")
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return [f"/auth/upload: HTTP {status}, not JSON"]
+    if status != 200:
+        return [f"/auth/upload: HTTP {status} {data.get('error', '?')}"]
+    missing = [k for k in ("uploadId", "maxBytes", "url", "fields") if not data.get(k)]
+    if missing:
+        return [f"/auth/upload: HTTP 200 without {', '.join(missing)}"]
+    bucket = os.environ.get("SMS_SMOKE_BUCKET", "")
+    try:
+        import boto3  # noqa: F401
+    except ImportError:
+        bucket = ""
+    if not bucket:
+        print("Note: SMS_SMOKE_BUCKET is not set (or boto3 is missing), so the upload's viewer-address check was skipped.")
+        return []
+    try:
+        note = read_upload_note(bucket, data["uploadId"])
+        networks = cloudfront_networks()
+    except Exception as e:  # noqa: BLE001  (S3 or the ranges file unreachable: say so, don't crash the run)
+        return [f"/auth/upload: could not check the viewer address ({type(e).__name__})"]
+    return check_viewer_address(note, networks)
+
+
 def run_once(host: str, player: str | None, browser: bool = False) -> list[str]:
     base = f"https://{host}"
     problems = check_gamma_gate(host) if SESSION_COOKIE else []
     problems += check_page(base, "/") + (check_page(base, f"/u/{player}") if player else [])
     problems += check_data(base, player)
+    if SESSION_COOKIE:
+        problems += check_upload(host)
     return problems if problems else check_browser(host, player, browser)
 
 
