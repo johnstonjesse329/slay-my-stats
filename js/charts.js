@@ -254,7 +254,7 @@ function makeMultiples(host, idPrefix, panels = null) {
       ? `<div class="multiple-plot multiple-stack">${panels.map(p =>
           `<div class="multiple-panel multiple-panel-${p.key}">${p.label ? `<span class="panel-label">${p.label}<span class="panel-value"></span></span>` : ""}<div class="panel-canvas"><canvas id="${id}-${p.key}"></canvas></div></div>`).join("")}</div>`
       : `<div class="multiple-plot"><canvas id="${id}"></canvas></div>`;
-    cell.innerHTML = `<h4>${charLabelHtml(char, true)}</h4>${plot}`;
+    cell.innerHTML = `<h4 class="multiple-head">${charLabelHtml(char, true)}</h4>${plot}`;
     host.appendChild(cell);
     const canvases = {};
     if (panels) panels.forEach(p => {
