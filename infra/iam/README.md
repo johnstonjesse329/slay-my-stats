@@ -13,3 +13,16 @@ before applying, for example:
 aws iam put-role-policy --role-name slay-my-stats-gamma-site-publisher `
   --policy-name <policy name> --policy-document file://$env:TEMP/policy.json
 ```
+
+## Read access
+
+All reads come from two managed policies on the role, so a denied read should never need a
+new per-resource grant:
+
+- AWS's `ReadOnlyAccess`: every service and bucket in the account, gamma and prod.
+- `slay-my-stats-agent-readonly` ([site-agent-readonly.json](site-agent-readonly.json)): denies
+  reading secret values, which `ReadOnlyAccess` would otherwise allow.
+
+`python tools/apply_agent_readonly.py --check` tests the access as the agent role. Lambda
+environment variables contain secrets, so always use `--query` with `get-function`,
+`get-function-configuration` and `list-functions`.
