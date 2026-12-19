@@ -185,6 +185,38 @@ class UploadCheckTests(unittest.TestCase):
         self.assertEqual(run_main(FakeSite(), expect="abc")[0], 2)
         self.assertEqual(run_main(FakeSite(), expect=COMMIT[:7])[0], 0)
 
+    def test_profile_late_is_not_proven_after_deadline(self):
+        class Late(FakeSite):
+            def __call__(s, method, url, headers, body, timeout):
+                if url[len(uc.ORIGIN):].startswith("/users/tester.json.gz"):
+                    return 200, {}, json.dumps({"months": {"2026-12": []}}).encode()
+                return super().__call__(method, url, headers, body, timeout)
+        clock = Clock()
+        code, lines = run_main(Late(), clock=clock)
+        self.assertEqual(code, 2)
+        self.assertIn("profile not updated in time", "\n".join(lines))
+        self.assertGreaterEqual(clock.t - 1_800_000_000.0, 80)
+
+    def test_profile_wrong_shape_fails_cleanly(self):
+        for doc in ([1, 2], "x", {"months": [1]}, {"months": {"2026-12": 5}}, {"months": {"a": [{"x": 1}]}},
+                    {"runs": 3}):
+            class Odd(FakeSite):
+                def __call__(s, method, url, headers, body, timeout, doc=doc):
+                    if url[len(uc.ORIGIN):].startswith("/users/tester.json.gz"):
+                        return 200, {}, json.dumps(doc).encode()
+                    return super().__call__(method, url, headers, body, timeout)
+            code, lines = run_main(Odd())
+            self.assertEqual(code, 1, doc)
+            self.assertIn("unexpected profile shape", "\n".join(lines))
+            self.assertNotIn("Traceback", "\n".join(lines))
+
+    def test_short_served_commit_is_not_proven(self):
+        for served in ("aaa", "aaaaaa", "", "zzzzzzzz"):
+            site = FakeSite(build=(200, {}, json.dumps({"commit": served}).encode()))
+            code, lines = run_main(site, expect=COMMIT)
+            self.assertEqual(code, 2, served)
+            self.assertIn("version", "\n".join(lines))
+
     def test_config_missing_is_not_proven(self):
         for config in ({}, {"gammaSessionSecret": SECRET}, {"gammaUploadCheckSteamId": "123", "gammaSessionSecret": SECRET},
                        {"gammaUploadCheckSteamId": STEAM, "gammaSessionSecret": SECRET, "gammaAllowedSteamIds": ["1" * 17]}):

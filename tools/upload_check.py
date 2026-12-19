@@ -63,6 +63,7 @@ COOKIE_NAME = "__Host-gamma"
 COOKIE_SECONDS = 300
 COOLDOWN_WAIT = 63  # the per-Steam-ID cooldown is 60 s (handler.COOLDOWN_SECONDS)
 POLL_DEADLINE = 150
+PROFILE_DEADLINE = 90  # the profile rebuild can land after the result file
 STEAM_ID_RE = re.compile(r"\d{17}")
 SLUG_RE = re.compile(r"[a-z0-9]{1,32}(-[1-9][0-9]{0,5})?")
 COOKIE_SHAPE = re.compile(r"\d{17}\.\d{10}\.[a-f0-9]{64}")
@@ -246,7 +247,11 @@ class Check:
         except (ValueError, AttributeError):
             raise NotProven("version: /build.json is not the expected JSON")
         want = self.expect.lower()
-        if len(want) < 7 or not commit or not (commit.startswith(want) or want.startswith(commit)):
+        if len(commit) < 7 or not re.fullmatch(r"[0-9a-f]+", commit.lower()):
+            raise NotProven(f"version: /build.json names {commit[:7] or 'no commit'}, which is not at least 7 hex "
+                            "characters, so it cannot be matched to --expect-commit")
+        commit = commit.lower()
+        if len(want) < 7 or not (commit.startswith(want) or want.startswith(commit)):
             raise NotProven(f"version: gamma serves {commit[:7] or 'no commit'}, expected {want[:7]}")
         self.say("PASS", "version", f"gamma serves {commit[:7]}")
 
@@ -291,20 +296,39 @@ class Check:
             wait = min(wait * 1.5, 8.0)
 
     def profile_has(self, slug, ts):
-        for attempt in range(4):
-            status, _, body = self.c.site("GET", f"/users/{slug}.json.gz?cb={attempt}-{secrets.token_hex(3)}",
+        deadline, wait, tries = self.clock() + PROFILE_DEADLINE, 2.0, 0
+        while True:
+            tries += 1
+            status, _, body = self.c.site("GET", f"/users/{slug}.json.gz?cb={tries}-{secrets.token_hex(3)}",
                                           self._cookie_header())
             if status == 200:
-                doc = self._json(body, "profile")
-                months = doc.get("months")
-                found = (ts in {t for v in months.values() for t in v} if isinstance(months, dict)
-                         else ts in {r.get("ts") for r in doc.get("runs", [])})
-                if found:
+                if self._profile_found(self._json(body, "profile"), ts):
                     return
             elif status == 429:
                 raise NotProven("profile: rate limited (429)")
-            self.sleep(3)
-        raise Failed("profile: the run is not on the player's profile")
+            elif status not in (403, 404):
+                raise Failed(f"profile: the profile answered {status}")
+            if self.clock() + wait > deadline:
+                raise NotProven(f"profile not updated in time: the run is not on the profile after {PROFILE_DEADLINE} s "
+                                "(the rebuild may still land)")
+            self.sleep(wait)
+            wait = min(wait * 1.5, 8.0)
+
+    @staticmethod
+    def _profile_found(doc, ts) -> bool:
+        shape = Failed("unexpected profile shape")
+        if not isinstance(doc, dict):
+            raise shape
+        months = doc.get("months")
+        if months is not None:
+            if not isinstance(months, dict) or not all(
+                    isinstance(v, list) and all(not isinstance(t, (dict, list)) for t in v) for v in months.values()):
+                raise shape
+            return ts in {t for v in months.values() for t in v}
+        runs = doc.get("runs", [])
+        if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
+            raise shape
+        return ts in {r.get("ts") for r in runs}
 
     def run(self):
         ts = int(self.clock())
