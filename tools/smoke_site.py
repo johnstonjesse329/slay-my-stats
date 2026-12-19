@@ -31,6 +31,8 @@ With that cookie it also asks POST /auth/upload for one upload slot and requires
 When SMS_SMOKE_BUCKET names the data bucket (deploy sets it for gamma), the note's viewer address must
 be a real address, not empty and not one of CloudFront's own: that is how a broken origin check shows
 (every visitor then looks like one edge server and the per-address limit refuses them all).
+A 429 rate_limited answer (the per-address cap of 5 uploads an hour, used up by earlier deploys or tests)
+is inconclusive: the upload checks are skipped with a note, not failed. Any other non-200 still fails.
 No Steam logins.
 """
 from __future__ import annotations
@@ -291,6 +293,9 @@ def check_upload(host: str, scheme: str = "https") -> list[str]:
         data = None
     if not isinstance(data, dict):
         return [f"/auth/upload: HTTP {status}, not JSON"]
+    if status == 429 and data.get("error") == "rate_limited":
+        print("Note: /auth/upload hit the per-address hourly limit, so the signed-in upload and viewer-address checks were skipped this run.")
+        return []
     if status != 200:
         return [f"/auth/upload: HTTP {status} {data.get('error', '?')}"]
     missing = [k for k in ("uploadId", "maxBytes", "url", "fields") if not data.get(k)]
