@@ -1,0 +1,18 @@
+{
+  "branch": "ask-trend-fix",
+  "summary": "On a phone, the zoom button in each character's chart heading sits clear of the plot card under it instead of overlapping its corner",
+  "acceptance": [
+    "The character heading row of the drafting help charts carries the multiple-head hook that gives the zoom button its own room above the card"
+  ],
+  "checks": [
+    {
+      "name": "Character heading rows reserve room for the zoom button",
+      "path": "/u/{player}",
+      "viewport": [390, 844],
+      "ready_when": "#helpWinGrid .chart-expand",
+      "expect": [
+        {"selector": "#helpWinGrid .multiple > h4.multiple-head .chart-expand", "min": 1, "new": true}
+      ]
+    }
+  ]
+}
