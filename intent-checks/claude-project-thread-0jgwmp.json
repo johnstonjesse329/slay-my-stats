@@ -18,8 +18,8 @@
       "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
       "expect": [
         {"selector": "#detail-keep-acts .ka-note", "min": 1},
-        {"selector": "#detail-keep-acts .ka-note", "text": "9.2/card", "new": true},
-        {"selector": "#detail-keep-acts .ka-note:has-text(\"7.9/card\")", "absent": true, "new": true},
+        {"selector": "#detail-keep-acts .ka-note", "text": "9.2/card"},
+        {"selector": "#detail-keep-acts .ka-note:has-text(\"7.9/card\")", "absent": true},
         {"selector": "#detail-keep-acts .ka-cut", "text": "Mod issue encountered: turn stats stop at floor 22.", "new": true},
         {"selector": "#detail-keep-acts .ka-none", "count": 1, "new": true}
       ]
@@ -31,8 +31,8 @@
       "ready_when": "#detail-keep-share-chart",
       "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
       "expect": [
-        {"selector": "#detail-keep-acts .ka-note", "text": "5.4/card", "new": true},
-        {"selector": "#detail-keep-acts .ka-note:has-text(\"4.5/card\")", "absent": true, "new": true},
+        {"selector": "#detail-keep-acts .ka-note", "text": "5.4/card"},
+        {"selector": "#detail-keep-acts .ka-note:has-text(\"4.5/card\")", "absent": true},
         {"selector": "#detail-keep-acts .ka-cut", "text": "Mod issue encountered: turn stats stop at floor 17.", "new": true},
         {"selector": "#detail-keep-acts .ka-none", "count": 1, "new": true}
       ]
