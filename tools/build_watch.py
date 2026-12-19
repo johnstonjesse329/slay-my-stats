@@ -684,11 +684,11 @@ def _default_auto(retry: bool = False):
     return lambda p, state, game, info, alerts: auto_snapshot.attempt(me, p, state, game, info, alerts, retry=retry)
 
 
-def _default_queue():
+def _default_queue(retry: bool = False):
     """The real release prep (tools/auto_queue.py), as the callable check_installed expects."""
     import auto_queue
     me = sys.modules[__name__]
-    return lambda p, state, info, alerts: auto_queue.reconcile(me, p, state, info, alerts)
+    return lambda p, state, info, alerts: auto_queue.reconcile(me, p, state, info, alerts, retry=retry)
 
 
 def dry_run(p: Paths, state: dict, game: Path, say=print) -> int:
@@ -747,7 +747,7 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
     ap.add_argument("--dry-run", action="store_true",
                     help="read the install, classify the build, print what this run would do; write nothing")
     ap.add_argument("--retry-snapshot", action="store_true",
-                    help="try the automatic snapshot again after it gave up (3 failures)")
+                    help="try the automatic snapshot and release prep again after they gave up (3 failures)")
     args = ap.parse_args(argv)
     notifier = notifier or show_popup
     if args.test_popup:
@@ -810,7 +810,7 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
             return FAILED
         auto = None if args.no_auto_snapshot else (
             _default_auto(args.retry_snapshot) if auto_snapshotter is _UNSET else auto_snapshotter)
-        queue = None if args.no_auto_queue else (_default_queue() if auto_queuer is _UNSET else auto_queuer)
+        queue = None if args.no_auto_queue else (_default_queue(args.retry_snapshot) if auto_queuer is _UNSET else auto_queuer)
         code, extra = check_installed(p, state, game, alerts, do_mod_check=do_mod_check, archiver=archiver,
                                       auto=auto, queue=queue)
         if args.prod:

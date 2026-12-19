@@ -13,8 +13,9 @@ new snapshot are card_versions.json and card_versions_changes.json (tools/build_
   4. removes the worktree again (junctions unlinked first), also on failure.
 
 Idempotent and reconciled on every run, independent of the snapshot step: nothing happens when the branch is
-already on origin (and, if this tool pushed it, in the queue) or the state file records a result. A failed git
-step is retried by the next run (the snapshot is not redone); one alert after 3 failures. It never merges,
+already on origin (and, if this tool pushed it, in the queue) or the state file records a result. Only builds auto_snapshot recorded as taken are queued (a build
+already covered at install is not). A failed git step is retried by the next run (the snapshot is not redone);
+one alert after 3 failures, then the record is marked given up until --retry-snapshot. It never merges,
 ships or touches gamma/main.
 """
 from __future__ import annotations
@@ -40,9 +41,40 @@ class QueueError(Exception):
     pass
 
 
+def kill_tree(proc) -> None:
+    """Kill `proc` and everything it started (a timed-out refresh leaves GDRE/dotnet children behind)."""
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=60)
+        else:
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
 def _run(cmd, cwd, timeout):
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout)
+    """subprocess.run, but the child gets its own process group and a timeout (or Ctrl-C) kills the whole tree
+    and waits for it, so nothing keeps running or holds the worktree after the limit."""
+    kw = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32"
+          else {"start_new_session": True})
+    proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8", errors="replace", **kw)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        proc.communicate()
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    except BaseException:
+        kill_tree(proc)
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
 
 def _python() -> str:
@@ -180,16 +212,23 @@ def _generate(wt: Path, snap_root: Path, runner) -> None:
         raise QueueError(f"build_card_versions exited {r.returncode}: {((r.stderr or '') + (r.stdout or '')).strip()[-200:]}")
 
 
+def taken_by_watch(bw, state: dict, info: dict) -> bool:
+    """True when auto_snapshot recorded that IT took this build's snapshot (a build that was already covered
+    when the task was installed has no such record and is never queued here)."""
+    rec = (state.get("auto_snapshot") or {}).get(bw.identity(info)) or {}
+    return bool(rec.get("taken"))
+
+
 def _work(p, state, version, rec, *, runner, queued, generate) -> tuple[str, dict | None]:
     repo = Path(p.snap_root)
     branch, wt = branch_name(version), worktree_path(repo, version)
+    if not (repo / "game_builds" / f"{version}.json").is_file():      # before any git call
+        raise QueueError(f"no snapshot game_builds/{version}.json")
     _git(repo, "fetch", "origin", runner=runner)
     on_origin = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}",
                      runner=runner, check=False).returncode == 0
     if queued(repo, branch) or (on_origin and not rec.get("pushed")):
         return "exists", None
-    if not (repo / "game_builds" / f"{version}.json").is_file():
-        raise QueueError(f"no snapshot game_builds/{version}.json")
     if wt.exists() and not remove_worktree(repo, wt, runner=runner):
         raise QueueError(f"{wt} is left over and could not be removed")
     local = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", runner=runner,
@@ -231,14 +270,24 @@ def _work(p, state, version, rec, *, runner, queued, generate) -> tuple[str, dic
 
 
 def reconcile(bw, p, state: dict, info: dict, alerts: list[str], *, runner=_run, queued=in_release_queue,
-              generate=None, now=time.time) -> str:
-    """Make sure the release branch for the installed build's snapshot is queued. Returns
-    queued | no-change | exists | done:<what> | failed | given-up."""
+              generate=None, now=time.time, retry=False) -> str:
+    """Make sure the release branch for the snapshot the watch took is queued. Returns
+    not-taken | queued | no-change | exists | done:<what> | failed | given-up.
+    A build whose snapshot the watch did not take (already covered at install) is never touched. After 3
+    failures and the one alert the record is marked given up and nothing runs until `retry` (--retry-snapshot)."""
     version = info["version"]
+    if not taken_by_watch(bw, state, info):
+        return "not-taken"
     recs = state.setdefault("auto_queue", {})
     rec = recs.setdefault(version, {"fails": 0})
+    if retry:
+        rec.pop("given_up", None)
+        rec["fails"] = 0
+        bw.clear_alert(state, f"autoqueue:{version}")
     if rec.get("done"):
         return "done:" + rec["done"]
+    if rec.get("given_up"):
+        return "given-up"
     try:
         what, rep = _work(p, state, version, rec, runner=runner, queued=queued, generate=generate)
     except (QueueError, OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
@@ -247,7 +296,8 @@ def reconcile(bw, p, state: dict, info: dict, alerts: list[str], *, runner=_run,
         if rec["fails"] >= FAILS_BEFORE_ALERT:
             bw.raise_alert(p, state, f"autoqueue:{version}", "failed",
                            f"DATA BRANCH data-{version} NOT QUEUED after {rec['fails']} tries (last: {rec['reason']}); "
-                           "the watch keeps retrying every run", alerts)
+                           "stopped until build_watch.py --retry-snapshot", alerts)
+            rec["given_up"] = True
             return "given-up"
         return "failed"
     rec.update(done=what, fails=0, finished=bw.now_iso())
@@ -255,7 +305,7 @@ def reconcile(bw, p, state: dict, info: dict, alerts: list[str], *, runner=_run,
     bw.clear_alert(state, f"autoqueue:{version}")
     if what == "no-change":
         bw.raise_alert(p, state, f"autoqueue-done:{version}", what,
-                       f"snapshot {version} taken, no tracked change; ships with the next deploy from the repo folder",
+                       f"snapshot {version} taken; card_versions unchanged, so no data branch was needed",
                        alerts)
     elif what == "queued":
         bw.raise_alert(p, state, f"autoqueue-done:{version}", what,
@@ -268,6 +318,10 @@ def plan(bw, p, state: dict, info: dict, *, runner=_run, queued=in_release_queue
     version, repo = info["version"], Path(p.snap_root)
     branch = branch_name(version)
     rec = (state.get("auto_queue") or {}).get(version) or {}
+    if not taken_by_watch(bw, state, info):
+        return [f"release prep: the watch did not take the snapshot of {version} (already covered); nothing to queue"]
+    if rec.get("given_up"):
+        return [f"release prep: gave up after {FAILS_BEFORE_ALERT} failures; nothing to do until --retry-snapshot"]
     if rec.get("done"):
         return [f"release prep: already recorded as '{rec['done']}'; nothing to do"]
     if not (repo / "game_builds" / f"{version}.json").is_file():
