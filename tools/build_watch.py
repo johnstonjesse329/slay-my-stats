@@ -15,8 +15,10 @@ silently. It never writes the top-level game data (card_data.json, card_final/, 
 A new build (version, commit and date not seen, and no snapshot) is archived under
 D:\\SlayMyStats\\build_archive\\<version>-<commit>\\ (--archive-root or SMS_BUILD_ARCHIVE; bulk data lives on D:) (the .pck, sts2.dll and the assemblies the data
 tools load, release_info.json; kept forever, complete only when manifest.json exists, written last),
-the mod is compiled against it, and the commands for the data-only snapshot are printed. The full asset
-refresh is never run here. A build whose release_info changes during the copy (a Steam update) is
+the mod is compiled against it, and the data-only snapshot is taken by tools/auto_snapshot.py when its
+preconditions hold (game closed, Steam settled, build unchanged; --no-auto-snapshot turns it off,
+--retry-snapshot restarts after 3 failures); otherwise the commands for it are printed. The top-level
+game data is never written and nothing is shipped. A build whose release_info changes during the copy (a Steam update) is
 discarded and retried next hour. The same version with another commit than its snapshot is a
 "collision" for the owner to review.
 
@@ -571,7 +573,7 @@ def clear_alert(state: dict, key: str) -> None:
 # The pass
 # ---------------------------------------------------------------------------
 def check_installed(p: Paths, state: dict, game: Path, alerts: list[str], *, from_folder=False,
-                    do_mod_check=mod_check, archiver=archive_build) -> tuple[int, list[str]]:
+                    do_mod_check=mod_check, archiver=archive_build, auto=None) -> tuple[int, list[str]]:
     """The cheap pass plus, for a new build, archive and mod check. Returns (exit code, extra output)."""
     info = read_release_info(game)
     if info is None:
@@ -623,6 +625,11 @@ def check_installed(p: Paths, state: dict, game: Path, alerts: list[str], *, fro
             f"archived to {dest}; {mod_txt}; next: {cmds[0].split('   ')[0]}, then "
             f"{cmds[1].split('   ')[0]}, then a deploy")
     raise_alert(p, state, f"build:{name}", "new-" + ("ok" if mod["ok"] else "modbroken"), line, alerts)
+    if auto is not None:
+        try:
+            seen["auto_snapshot"] = auto(p, state, game, info, alerts)
+        except Exception as e:  # noqa: BLE001 -- the snapshot attempt must never break the watch
+            seen["auto_snapshot"] = f"error: {type(e).__name__}: {str(e)[:120]}"
     return ACTION, extra
 
 
@@ -656,8 +663,18 @@ def resolve(state: dict, build: str) -> bool:
     return found
 
 
+def _default_auto(retry: bool = False):
+    """The real auto-snapshot attempt (tools/auto_snapshot.py), as the callable check_installed expects."""
+    import auto_snapshot
+    me = sys.modules[__name__]
+    return lambda p, state, game, info, alerts: auto_snapshot.attempt(me, p, state, game, info, alerts, retry=retry)
+
+
+_UNSET = object()
+
+
 def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, archiver=archive_build,
-         data_root: Path | None = None, notifier=None) -> int:
+         data_root: Path | None = None, notifier=None, auto_snapshotter=_UNSET) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prod", action="store_true", help="also scan prod's logs for held BUILD.* runs")
     ap.add_argument("--resolved", metavar="BUILD", help="clear a held build from the state and exit")
@@ -675,6 +692,10 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
                     help="do not show desktop popups")
     ap.add_argument("--test-popup", "--test-toast", dest="test_popup", action="store_true",
                     help="show one sample popup and exit")
+    ap.add_argument("--no-auto-snapshot", action="store_true",
+                    help="do not take the data-only snapshot of a new build by itself (print the commands)")
+    ap.add_argument("--retry-snapshot", action="store_true",
+                    help="try the automatic snapshot again after it gave up (3 failures)")
     args = ap.parse_args(argv)
     notifier = notifier or show_popup
     if args.test_popup:
@@ -729,7 +750,10 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
             notify_all(p, failure_lines(state, [msg]), notifier)
             save_state(p, state)
             return FAILED
-        code, extra = check_installed(p, state, game, alerts, do_mod_check=do_mod_check, archiver=archiver)
+        auto = None if args.no_auto_snapshot else (
+            _default_auto(args.retry_snapshot) if auto_snapshotter is _UNSET else auto_snapshotter)
+        code, extra = check_installed(p, state, game, alerts, do_mod_check=do_mod_check, archiver=archiver,
+                                      auto=auto)
         if args.prod:
             ok, msg = scan(state)
             if not ok:

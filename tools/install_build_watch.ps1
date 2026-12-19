@@ -5,7 +5,8 @@
 .DESCRIPTION
   Hourly, hidden (pythonw, no console window), working directory = the repo folder (so the job runs the
   merged code there), "run as soon as possible after a scheduled start is missed", one instance at a
-  time. Runs as the current user, only while logged on. Its output goes to
+  time. A run that takes the data-only snapshot itself (tools/auto_snapshot.py: refresh up to 40 min) may
+  last hours, so the execution limit is 4 hours; hourly starts that arrive meanwhile are ignored. Runs as the current user, only while logged on. Its output goes to
   local_data\build_watch\alerts.log and state.json in the repo folder.
 
     .\tools\install_build_watch.ps1 -DryRun     # print and validate the task XML, register nothing
@@ -36,7 +37,7 @@ $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Hourly check for a new Slay the Spire 2 build (archive, mod compile check; local only, no AWS). Output: local_data\build_watch\alerts.log</Description>
+    <Description>Hourly check for a new Slay the Spire 2 build (archive, mod compile check, data-only snapshot; local only, no AWS). Output: local_data\build_watch\alerts.log</Description>
   </RegistrationInfo>
   <Triggers>
     <TimeTrigger>
@@ -65,7 +66,7 @@ $xml = @"
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
     <Hidden>true</Hidden>
-    <ExecutionTimeLimit>PT2H</ExecutionTimeLimit>
+    <ExecutionTimeLimit>PT4H</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
@@ -85,6 +86,7 @@ $ns.AddNamespace('t', 'http://schemas.microsoft.com/windows/2004/02/mit/task')
 $checks = [ordered]@{
     'hourly repetition'           = $doc.SelectSingleNode('//t:Repetition/t:Interval', $ns).InnerText -eq 'PT1H'
     'run after a missed start'    = $doc.SelectSingleNode('//t:StartWhenAvailable', $ns).InnerText -eq 'true'
+    'multi-hour time limit'       = $doc.SelectSingleNode('//t:ExecutionTimeLimit', $ns).InnerText -eq 'PT4H'
     'hidden'                      = $doc.SelectSingleNode('//t:Hidden', $ns).InnerText -eq 'true'
     'working dir is the repo'     = $doc.SelectSingleNode('//t:WorkingDirectory', $ns).InnerText -eq $RepoFolder
     'one instance at a time'      = $doc.SelectSingleNode('//t:MultipleInstancesPolicy', $ns).InnerText -eq 'IgnoreNew'

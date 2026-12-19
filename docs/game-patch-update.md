@@ -40,7 +40,21 @@ task "SlayMyStats build watch") does the first two items below. When the install
 snapshot it copies the .pck, `sts2.dll` and its assemblies to `D:\SlayMyStats\build_archive\<version>-<commit>\`
 (`--archive-root` / `SMS_BUILD_ARCHIVE`; complete only with `manifest.json`), compiles the mod's `gamma`
 against it, runs `check_patches.py`, and writes one alert line (`local_data/build_watch/alerts.log`) with the
-data-only snapshot commands. It never runs the asset refresh and never writes the top-level data files.
+data-only snapshot commands. The hourly pass is a cheap local read; heavy work starts only for a new build with no
+snapshot. Then the watch takes the data-only snapshot itself (`tools/auto_snapshot.py`): it runs
+`refresh_game_data.py --worktree refresh-<v>` (own worktree, 40 min limit) and `game_builds.py --data-only <v>
+--from-data <worktree>\local_data\game_data\<v>` (5 min limit) and logs both to
+`local_data/build_watch/auto_snapshot_<v>.log`. It starts only when the game is not running, Steam is not mid-update
+(appmanifest `StateFlags` 4, nothing left to download) and no other auto-snapshot runs; the build (version, commit,
+sha256 of the .pck and `sts2.dll`) must be identical before and after, or the result is discarded. A skipped hour
+is quiet (reason in `state.json`) and retried the next hour, so a closed game or a PC that was off only delays it
+(the task has "run as soon as possible after a missed start" and a 4-hour limit; start `install_build_watch.ps1`
+again to re-register after changing it). A failed attempt waits 6 hours; after 3 failures one alert is raised and
+it stops until the build changes or `build_watch.py --retry-snapshot` is passed. The snapshot only adds
+`game_builds/<v>.json` in the repo folder (an existing file is never replaced) and is checked afterwards; success
+raises one `SNAPSHOT TAKEN` alert. Nothing is shipped, deployed or sent to AWS, and the top-level data files are
+never written: promoting a stable build to the top level and shipping stay manual. `--no-auto-snapshot` turns it off
+(the alert then carries the commands, as before). It never writes the top-level data files.
 The hourly task is local-only and never calls AWS (the deploy already warns about unmatched builds with run counts). `--prod` is a manual check: it also reads the process Lambda's log for held `BUILD.*` runs (the ingest no longer holds runs for their build, so this finds only holds from before that change) (players by last 4 of the Steam ID, runs per
 build); a build held on prod with no snapshot or mapping is an alert until you clear it with `--resolved <build>`.
 Exit 0 = nothing to do, 2 = action needed, 1 = a check failed (a failed prod scan is never read as zero held).
