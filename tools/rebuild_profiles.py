@@ -177,11 +177,16 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
     {"runs": with a log, "added": runs whose numbers or records changed, "unreadable":
     logs with nothing to read, "cleared": runs that had numbers or records and now have none,
     "errors": runs whose log raised while being read (left as they were, never cleared),
-    "exhausted": months whose every write try lost to an upload (left as they were)}."""
+    "exhausted": months whose every write try lost to an upload (left as they were)}.
+    The player's logs are listed once (`telemetry/<id>/`), and a run with no log there is skipped without a read;
+    a profile with no logs reads no month. A listing that fails raises, it is never taken as "no logs"."""
     summary = {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0}
     got = store.get(handler.blob_key(slug))
     doc = handler._unpack(got[0]) if got else None
     if not doc or doc.get("v", 1) < 2:
+        return summary
+    logs = set(store.list(f"telemetry/{steam_id}/"))
+    if not logs:
         return summary
     for month in sorted(doc.get("months", {})):
         key = handler.month_key(slug, month)
@@ -194,8 +199,11 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
             for r in runs:
                 if r.get("measured") and not redo:
                     continue
-                log = store.get(handler.telemetry_key(steam_id, r["ts"]))
-                if log is None:
+                log_key = handler.telemetry_key(steam_id, r["ts"])
+                if log_key not in logs:
+                    continue
+                log = store.get(log_key)
+                if log is None:  # deleted since the listing
                     continue
                 cleaned = handler._unpack(log[0])
                 if not isinstance(cleaned, dict) or cleaned.get("v") != 3:

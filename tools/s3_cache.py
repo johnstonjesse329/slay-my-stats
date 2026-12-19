@@ -27,12 +27,15 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 DEFAULT_PREFIXES = ("raw/", "telemetry/")
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ROOT = _REPO_ROOT.parent / "smst-s3-cache"
+_REPLACE_TRIES = 6
+_REPLACE_PAUSE = 0.05
 _MANIFEST = "_manifest.json"  # one per stage; a key can't collide (keys never start with "_")
 
 
@@ -41,7 +44,15 @@ def _atomic_write(path: Path, data: bytes) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
         tmp.write_bytes(data)
-        os.replace(tmp, path)
+        # On Windows another process holding the target open makes the replace fail for a moment.
+        for attempt in range(_REPLACE_TRIES):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == _REPLACE_TRIES - 1:
+                    raise
+                time.sleep(_REPLACE_PAUSE * (attempt + 1))
     finally:
         if tmp.exists():
             tmp.unlink()
@@ -106,14 +117,21 @@ class ObjectCache:
         return self._client().get_object(Bucket=self.bucket, Key=key)["Body"].read()
 
     # -- public -----------------------------------------------------------
-    def sync(self, prefix: str) -> dict:
+    def sync(self, prefix: str, want=None) -> dict:
+        """Mirror `prefix`; returns {key: Path} of the keys kept. `want(key) -> bool`, when given, limits
+        which keys are downloaded and returned. Deleting local copies still follows the full listing, so a
+        live key outside `want` keeps its file and manifest entry."""
         self._check_prefix(prefix)
         listing = self._list(prefix)
         manifest = self._load_manifest()
         live = {}
+        every = set()
         todo = []
         reused = 0
         for key, etag, size in listing:
+            every.add(key)
+            if want is not None and not want(key):
+                continue
             path = self._path(key)
             live[key] = path
             have = manifest.get(key)
@@ -140,7 +158,7 @@ class ObjectCache:
         manifest.update(downloaded)
 
         deleted = 0
-        for key in [k for k in manifest if k.startswith(prefix) and k not in live]:
+        for key in [k for k in manifest if k.startswith(prefix) and k not in every]:
             try:
                 self._path(key).unlink()
             except FileNotFoundError:

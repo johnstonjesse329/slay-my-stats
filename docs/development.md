@@ -56,12 +56,17 @@ parse against the game's own labels.
 Analysis scripts read `raw/` and `telemetry/` through `tools/s3_cache.py`, never straight from S3 on every
 run. Those objects are written once under their own keys, so a local copy stays valid. Each run makes one
 live listing of the prefix, compares ETag and size, downloads only new or changed keys, and deletes cached
-files that left the bucket (erased uploads disappear this way). Frequently changing prefixes (`users/`,
+files that left the bucket (erased uploads disappear this way). `sync(prefix, want=...)` takes an optional
+test on the key: only wanted keys are downloaded and returned, while deletion still follows the full listing,
+so a live key outside `want` keeps its file. `tools/log_health_report.py` uses it to fetch only the recent mod
+uploads, and prints the cache's one-line count to stderr. Two processes may sync at once; a file replace that
+Windows refuses because the other process has it open is retried briefly. Frequently changing prefixes (`users/`,
 stats, indexes) are refused. `CachedStore` wraps `handler.S3Store` for tools written against it.
 
 The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the repo, outside git;
 override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
-reading live data. `infra/tests/test_s3_reads_guard.py` fails when a new tool reads those prefixes without
+reading live data, but `rebuild_profiles.py --measured` lists a player's `telemetry/<id>/` once and only
+fetches the logs that exist, instead of asking for one per stored run. `infra/tests/test_s3_reads_guard.py` fails when a new tool reads those prefixes without
 the cache.
 
 ### Deploying

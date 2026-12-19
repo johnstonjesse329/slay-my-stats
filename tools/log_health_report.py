@@ -1,7 +1,8 @@
 """tools/log_health_report.py -- How healthy the mod's event logs are, from the raw uploads (read-only).
 
 Every upload from mod v0.0.19 carries `slay_my_stats_mod.logHealth` (hook failures, fights left open, ...).
-This reads the recent mod uploads under raw/ in a stage's data bucket and prints, by mod version: how many
+This reads the recent mod uploads under raw/ in a stage's data bucket (through the local cache, tools/s3_cache.py:
+one listing, and only uploads not seen before are downloaded; the cache's one-line count goes to stderr) and prints, by mod version: how many
 runs sent logHealth, which hooks failed (runs, total failures, one sample message), recorder failures,
 incomplete fights, ignored-event totals, truncated logs, and the runs whose log was cut off, as the ingest
 decides it (the same code: handler._measured_rows -> measured.withheld_fights). Old mods send no logHealth;
@@ -30,6 +31,7 @@ sys.path[:0] = [str(_REPO_ROOT), str(_REPO_ROOT / "infra" / "lambda" / "ingest")
 import handler  # noqa: E402
 import measured  # noqa: E402
 import derive_telemetry as dt  # noqa: E402
+import s3_cache  # noqa: E402
 import run  # noqa: E402
 from deploy import DATA_BUCKETS  # noqa: E402
 
@@ -186,23 +188,19 @@ def render(report: dict, show_runs: bool = False) -> str:
     return "\n".join(out)
 
 
-def list_uploads(s3, bucket: str, since: datetime.datetime) -> list[tuple[str, str]]:
-    """(key, steam id) of the mod uploads under raw/ stamped at or after `since`."""
-    found = []
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=RAW_PREFIX):
-        for obj in page.get("Contents", []):
-            key = obj["Key"]
-            stamp = _STAMP.search(key)
-            if not key.endswith(MOD_SUFFIX) or not stamp:
-                continue
-            when = datetime.datetime.strptime(stamp.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
-            if when >= since:
-                found.append((key, key.split("/")[1]))
-    return found
+def wanted_upload(since: datetime.datetime):
+    """The cache's `want` predicate: a mod upload under raw/ stamped at or after `since`."""
+    def want(key: str) -> bool:
+        stamp = _STAMP.search(key)
+        if not key.endswith(MOD_SUFFIX) or not stamp:
+            return False
+        when = datetime.datetime.strptime(stamp.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+        return when >= since
+    return want
 
 
-def read_upload(s3, bucket: str, key: str, steam_id: str, cutoff: int, explain: bool = False) -> list[dict]:
-    body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+def read_upload(cache, key: str, steam_id: str, cutoff: int, explain: bool = False) -> list[dict]:
+    body = cache.read(key)
     out = []
     for line in handler.iter_upload_lines(body):
         try:
@@ -215,15 +213,21 @@ def read_upload(s3, bucket: str, key: str, steam_id: str, cutoff: int, explain: 
     return out
 
 
-def collect(s3, bucket: str, days: float, now: datetime.datetime | None = None, workers: int = 16,
+def make_cache(s3, bucket: str, stage: str, root=None) -> s3_cache.ObjectCache:
+    return s3_cache.ObjectCache(bucket, stage, root=root, s3=s3)
+
+
+def collect(cache, days: float, now: datetime.datetime | None = None, workers: int = 16,
             explain: bool = False) -> list[dict]:
+    """The recent mod runs, read through the local cache (`cache`: an s3_cache.ObjectCache for the stage's
+    bucket), so only uploads not seen before are downloaded."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     cutoff = now - datetime.timedelta(days=days)
-    uploads = list_uploads(s3, bucket, cutoff)
+    uploads = [(key, key.split("/")[1]) for key in cache.sync(RAW_PREFIX, want=wanted_upload(cutoff))]
     runs = []
     seen = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        for rows in pool.map(lambda u: read_upload(s3, bucket, u[0], u[1], int(cutoff.timestamp()), explain), uploads):
+        for rows in pool.map(lambda u: read_upload(cache, u[0], u[1], int(cutoff.timestamp()), explain), uploads):
             for r in rows:  # a run lives in every upload that carried it: count it once
                 ident = (r["start"], r["version"])
                 if ident not in seen:
@@ -232,7 +236,7 @@ def collect(s3, bucket: str, days: float, now: datetime.datetime | None = None, 
     return runs
 
 
-def main(argv=None) -> int:
+def main(argv=None, cache_root=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--site", choices=sorted(DATA_BUCKETS), required=True)
     ap.add_argument("--days", type=float, required=True, help="runs started in the last N days")
@@ -242,8 +246,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         import boto3
-        s3 = boto3.client("s3")
-        runs = collect(s3, DATA_BUCKETS[args.site], args.days, explain=args.explain)
+        cache = make_cache(boto3.client("s3"), DATA_BUCKETS[args.site], args.site, root=cache_root)
+        runs = collect(cache, args.days, explain=args.explain)
+        print(cache.describe(), file=sys.stderr)
     except Exception as e:  # noqa: BLE001 -- AWS (credentials, permissions, network) is the one failure that is not 0
         print(f"AWS failed: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
