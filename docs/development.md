@@ -51,6 +51,19 @@ These tests stub Steam and S3. They include a round trip of your real local hist
 must match `run.py`'s output exactly, and `tools/validate_parser.py` over that same history, which checks the
 parse against the game's own labels.
 
+### Reading raw uploads and telemetry from S3
+
+Analysis scripts read `raw/` and `telemetry/` through `tools/s3_cache.py`, never straight from S3 on every
+run. Those objects are written once under their own keys, so a local copy stays valid. Each run makes one
+live listing of the prefix, compares ETag and size, downloads only new or changed keys, and deletes cached
+files that left the bucket (erased uploads disappear this way). Frequently changing prefixes (`users/`,
+stats, indexes) are refused. `CachedStore` wraps `handler.S3Store` for tools written against it.
+
+The cache lives in `E:\GitHub repos\smst-s3-cache\<stage>\<key>` (a sibling of the repo, outside git;
+override with `SMST_S3_CACHE`). It is bulk data: keep it on E:, never C:. Deploy-time rebuild tools keep
+reading live data. `infra/tests/test_s3_reads_guard.py` fails when a new tool reads those prefixes without
+the cache.
+
 ### Deploying
 
 **Deploy with `tools/ship.py`**, not a hand-typed `git push`:

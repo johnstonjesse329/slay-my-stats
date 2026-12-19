@@ -1,0 +1,212 @@
+"""
+tools/s3_cache.py - A local read cache for the write-once S3 prefixes.
+
+Analysis scripts that re-read raw run uploads (raw/) and mod telemetry
+(telemetry/) on every run once caused ~40,000 GETs in a night. Those objects are
+written once under their own keys, so a copy keyed by key + ETag + size stays
+valid. Each sync() makes ONE live paginated listing, reuses every key whose
+ETag and size still match (no GET), downloads new or changed keys, and deletes
+cached keys that left the bucket (erased uploads disappear this way).
+
+Files that change often (users/, stats, indexes) are refused: only the
+prefixes passed as `prefixes` can be synced.
+
+    cache = ObjectCache("slay-my-stats-data", "prod")
+    paths = cache.sync("raw/")        # {key: Path}
+    data = cache.read(key)            # bytes, from disk
+
+    store = CachedStore(handler.S3Store(bucket), cache)   # drop-in for S3Store reads
+
+The cache is bulk data on E:, outside git: <root>/<stage>/<key>. Root defaults
+to the sibling folder `smst-s3-cache` next to the repo; override with the
+SMST_S3_CACHE environment variable or the `root` argument. Credentials come
+from the caller's boto3 session (set AWS_PROFILE).
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path, PurePosixPath
+
+DEFAULT_PREFIXES = ("raw/", "telemetry/")
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ROOT = _REPO_ROOT.parent / "smst-s3-cache"
+_MANIFEST = "_manifest.json"  # one per stage; a key can't collide (keys never start with "_")
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+class ObjectCache:
+    def __init__(self, bucket, stage, prefixes=DEFAULT_PREFIXES, root=None, s3=None, workers=8):
+        self.bucket = bucket
+        self.stage = stage
+        self.prefixes = tuple(prefixes)
+        self.workers = workers
+        self._s3 = s3
+        base = root if root is not None else os.environ.get("SMST_S3_CACHE") or DEFAULT_ROOT
+        self.root = Path(base)
+        self.stage_dir = self.root / stage
+        self._synced: dict[str, Path] = {}
+        self.last_stats = {"listed": 0, "reused": 0, "downloaded": 0, "deleted": 0}
+
+    # -- plumbing ---------------------------------------------------------
+    def _client(self):
+        if self._s3 is None:
+            import boto3
+            self._s3 = boto3.client("s3")
+        return self._s3
+
+    def _path(self, key: str) -> Path:
+        p = PurePosixPath(key)
+        if (not key or key.startswith(("/", "\\")) or ".." in p.parts or "\\" in key
+                or ":" in key or p.name == _MANIFEST):
+            raise ValueError(f"unsafe cache key: {key!r}")
+        path = (self.stage_dir / key).resolve()
+        if self.stage_dir.resolve() not in path.parents:
+            raise ValueError(f"cache key escapes the cache folder: {key!r}")
+        return path
+
+    def _check_prefix(self, prefix: str) -> None:
+        if not any(prefix.startswith(p) for p in self.prefixes):
+            raise ValueError(f"prefix {prefix!r} is not cacheable; allowed prefixes: {', '.join(self.prefixes)}")
+
+    def _manifest_path(self) -> Path:
+        return self.stage_dir / _MANIFEST
+
+    def _load_manifest(self) -> dict:
+        try:
+            return json.loads(self._manifest_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _save_manifest(self, manifest: dict) -> None:
+        _atomic_write(self._manifest_path(), json.dumps(manifest, separators=(",", ":")).encode("utf-8"))
+
+    def _list(self, prefix: str):
+        s3 = self._client()
+        out = []
+        pages = s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix)
+        for page in pages:
+            for o in page.get("Contents", []):
+                out.append((o["Key"], o["ETag"], o["Size"]))
+        return out
+
+    def _download(self, key: str) -> bytes:
+        return self._client().get_object(Bucket=self.bucket, Key=key)["Body"].read()
+
+    # -- public -----------------------------------------------------------
+    def sync(self, prefix: str) -> dict:
+        self._check_prefix(prefix)
+        listing = self._list(prefix)
+        manifest = self._load_manifest()
+        live = {}
+        todo = []
+        reused = 0
+        for key, etag, size in listing:
+            path = self._path(key)
+            live[key] = path
+            have = manifest.get(key)
+            if have and have.get("etag") == etag and have.get("size") == size and path.is_file():
+                reused += 1
+            else:
+                todo.append((key, etag, size))
+
+        def fetch(item):
+            key, etag, size = item
+            _atomic_write(self._path(key), self._download(key))
+            return key, {"etag": etag, "size": size}
+
+        downloaded = {}
+        if todo:
+            with ThreadPoolExecutor(max_workers=max(1, self.workers)) as pool:
+                try:
+                    for key, meta in pool.map(fetch, todo):
+                        downloaded[key] = meta
+                finally:
+                    # keep what did arrive, so an interrupted run resumes cheaply
+                    manifest.update(downloaded)
+                    self._save_manifest(manifest)
+        manifest.update(downloaded)
+
+        deleted = 0
+        for key in [k for k in manifest if k.startswith(prefix) and k not in live]:
+            try:
+                self._path(key).unlink()
+            except FileNotFoundError:
+                pass
+            except ValueError:
+                pass
+            del manifest[key]
+            deleted += 1
+        if todo or deleted:
+            self._save_manifest(manifest)
+
+        self._synced.update(live)
+        for k in [k for k in self._synced if k.startswith(prefix) and k not in live]:
+            del self._synced[k]
+        self.last_stats = {"listed": len(listing), "reused": reused,
+                           "downloaded": len(downloaded), "deleted": deleted}
+        return live
+
+    def read(self, key: str) -> bytes:
+        path = self._synced.get(key)
+        if path is None:
+            raise KeyError(f"{key!r} was not synced in this run (call sync() for its prefix first, "
+                           f"or it is no longer in the bucket)")
+        return path.read_bytes()
+
+    def describe(self) -> str:
+        s = self.last_stats
+        return (f"s3 cache {self.stage}: listed {s['listed']}, reused {s['reused']}, "
+                f"downloaded {s['downloaded']}, deleted {s['deleted']}")
+
+
+class CachedStore:
+    """Wraps a handler.S3Store: get/list of cached prefixes come from the cache,
+    everything else (and every write) goes to the live store."""
+
+    def __init__(self, store, cache: ObjectCache):
+        self._store = store
+        self._cache = cache
+        self._meta: dict[str, tuple] = {}
+
+    def _cached(self, key: str) -> bool:
+        return any(key.startswith(p) for p in self._cache.prefixes)
+
+    def _prefix_for(self, prefix: str):
+        return prefix if any(prefix.startswith(p) for p in self._cache.prefixes) else None
+
+    def list(self, prefix):
+        if self._prefix_for(prefix) is None:
+            return self._store.list(prefix)
+        return list(self._cache.sync(prefix))
+
+    def get(self, key):
+        if not self._cached(key):
+            return self._store.get(key)
+        try:
+            path = self._cache._synced.get(key)
+            if path is None:
+                self._cache.sync(key.rsplit("/", 1)[0] + "/")
+                path = self._cache._synced.get(key)
+            if path is None:
+                return None
+            data = path.read_bytes()
+            m = self._cache._load_manifest().get(key, {})
+            return (data, path.stat().st_mtime, m.get("etag"), {})
+        except FileNotFoundError:
+            return None
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
