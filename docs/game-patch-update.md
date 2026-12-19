@@ -55,6 +55,22 @@ it stops until the build changes or `build_watch.py --retry-snapshot` is passed.
 raises one `SNAPSHOT TAKEN` alert. Nothing is shipped, deployed or sent to AWS, and the top-level data files are
 never written: promoting a stable build to the top level and shipping stay manual. `--no-auto-snapshot` turns it off
 (the alert then carries the commands, as before). It never writes the top-level data files.
+The watch also opens the data branch and queues it (`tools/auto_queue.py`), every run for the installed build once its
+snapshot exists, so a failed git step is retried without redoing the extraction. In a temporary worktree
+`../smst-wt-data-<v>` off a freshly fetched `origin/gamma` it copies the snapshots (read only), regenerates
+`card_versions.json` and `card_versions_changes.json`, stages only those two files, commits on the branch `data-<v>`
+(the message lists the changed and new cards by the game's names), pushes it (never forced) and runs
+`release.py ready data-<v> --summary "Game data snapshot <v> (<N> cards changed, <M> new): card_versions refreshed"`.
+With no tracked change there is no branch, only the alert line "snapshot <v> taken, no tracked change; ships with the
+next deploy from the repo folder". A branch already on origin or in the queue is left alone; 3 failures raise one alert
+and it keeps retrying; the worktree is removed afterwards, also on failure (the same cleanup removes the refresh
+worktree and branch of a failed snapshot). `--no-auto-queue` turns it off. Merging, shipping and promoting a stable build
+to the top level stay manual; the daily digest line is the status report.
+To look without touching anything: `python tools/build_watch.py --dry-run` classifies the installed build and prints
+what the run would do (no state, alert, popup, archive, branch or git change). To run the snapshot path once for real
+without touching the repo folder's `game_builds/`, state or alerts:
+`python tools/auto_snapshot.py --out-root <scratch dir outside the repo>` (the snapshot lands in
+`<dir>\game_builds\<v>.json`, state in `<dir>\state`; nothing is queued).
 The hourly task is local-only and never calls AWS (the deploy already warns about unmatched builds with run counts). `--prod` is a manual check: it also reads the process Lambda's log for held `BUILD.*` runs (the ingest no longer holds runs for their build, so this finds only holds from before that change) (players by last 4 of the Steam ID, runs per
 build); a build held on prod with no snapshot or mapping is an alert until you clear it with `--resolved <build>`.
 Exit 0 = nothing to do, 2 = action needed, 1 = a check failed (a failed prod scan is never read as zero held).

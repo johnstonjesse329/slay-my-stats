@@ -7,6 +7,7 @@ state (local_data/build_watch/state.json); with nothing new it records the check
 silently. It never writes the top-level game data (card_data.json, card_final/, thumbs/ ...).
 
     python tools/build_watch.py                  # the hourly pass (local only, no AWS)
+    python tools/build_watch.py --dry-run        # print what a run would do for the installed build; writes nothing
     python tools/build_watch.py --prod           # manual check: also scan prod's logs for held BUILD.* runs
     python tools/build_watch.py --resolved v0.113.1   # clear a held build once it is dealt with
     python tools/build_watch.py --from <folder>  # treat a Steam depot download as the install:
@@ -18,7 +19,9 @@ tools load, release_info.json; kept forever, complete only when manifest.json ex
 the mod is compiled against it, and the data-only snapshot is taken by tools/auto_snapshot.py when its
 preconditions hold (game closed, Steam settled, build unchanged; --no-auto-snapshot turns it off,
 --retry-snapshot restarts after 3 failures); otherwise the commands for it are printed. The top-level
-game data is never written and nothing is shipped. A build whose release_info changes during the copy (a Steam update) is
+game data is never written and nothing is shipped. Once the snapshot exists (every run, so a failed step is
+retried) tools/auto_queue.py opens the release branch data-<v> with the regenerated card_versions files and
+queues it with release.py ready (--no-auto-queue turns it off); shipping stays manual. A build whose release_info changes during the copy (a Steam update) is
 discarded and retried next hour. The same version with another commit than its snapshot is a
 "collision" for the owner to review.
 
@@ -573,7 +576,7 @@ def clear_alert(state: dict, key: str) -> None:
 # The pass
 # ---------------------------------------------------------------------------
 def check_installed(p: Paths, state: dict, game: Path, alerts: list[str], *, from_folder=False,
-                    do_mod_check=mod_check, archiver=archive_build, auto=None) -> tuple[int, list[str]]:
+                    do_mod_check=mod_check, archiver=archive_build, auto=None, queue=None) -> tuple[int, list[str]]:
     """The cheap pass plus, for a new build, archive and mod check. Returns (exit code, extra output)."""
     info = read_release_info(game)
     if info is None:
@@ -590,6 +593,8 @@ def check_installed(p: Paths, state: dict, game: Path, alerts: list[str], *, fro
             clear_alert(state, k)
         if from_folder:
             extra.append(f"{name} already has a snapshot (commit {snaps[name].get('commit')}); nothing to do")
+        elif queue is not None:
+            _queue(queue, p, state, seen, info, alerts)     # reconcile: retries a release prep that failed earlier
         return OK, extra
     if status == "collision":
         seen["status"] = "collision"
@@ -630,7 +635,16 @@ def check_installed(p: Paths, state: dict, game: Path, alerts: list[str], *, fro
             seen["auto_snapshot"] = auto(p, state, game, info, alerts)
         except Exception as e:  # noqa: BLE001 -- the snapshot attempt must never break the watch
             seen["auto_snapshot"] = f"error: {type(e).__name__}: {str(e)[:120]}"
+        if seen.get("auto_snapshot") == "taken" and queue is not None:
+            _queue(queue, p, state, seen, info, alerts)
     return ACTION, extra
+
+
+def _queue(queue, p, state, seen, info, alerts) -> None:
+    try:
+        seen["auto_queue"] = queue(p, state, info, alerts)
+    except Exception as e:  # noqa: BLE001 -- the release prep must never break the watch
+        seen["auto_queue"] = f"error: {type(e).__name__}: {str(e)[:120]}"
 
 
 def prod_lines(state: dict, p: Paths, ok: bool, msg: str, alerts: list[str]) -> int:
@@ -670,11 +684,45 @@ def _default_auto(retry: bool = False):
     return lambda p, state, game, info, alerts: auto_snapshot.attempt(me, p, state, game, info, alerts, retry=retry)
 
 
+def _default_queue():
+    """The real release prep (tools/auto_queue.py), as the callable check_installed expects."""
+    import auto_queue
+    me = sys.modules[__name__]
+    return lambda p, state, info, alerts: auto_queue.reconcile(me, p, state, info, alerts)
+
+
+def dry_run(p: Paths, state: dict, game: Path, say=print) -> int:
+    """Print what a normal run would do for the installed build; write NOTHING (no state, alerts, popup, lock,
+    archive, git change or branch). Git is only read (local refs, as of the last fetch)."""
+    import auto_queue
+    import auto_snapshot
+    info = read_release_info(game)
+    if info is None:
+        say(f"dry run: cannot read {game / RELEASE_INFO}")
+        return FAILED
+    info.update(read_appmanifest(game))
+    state = json.loads(json.dumps(state))                      # a private copy; the real file is never saved
+    status = classify(info, snapshot_identities(p, state))
+    say(f"dry run: installed {info['version']} (commit {info.get('commit')}): {status}")
+    if status == "collision":
+        say("would raise a COLLISION alert and stop")
+    elif status == "new":
+        say(f"would archive the build under {p.archive}, check the mod, raise the NEW BUILD alert and popup")
+        for line in auto_snapshot.plan(sys.modules[__name__], p, state, game, info):
+            say(line)
+        say("then, once the snapshot is taken: release prep (data-branch) as the next pass reports")
+    else:
+        for line in auto_queue.plan(sys.modules[__name__], p, state, info):
+            say(line)
+    say("dry run: nothing was written")
+    return OK
+
+
 _UNSET = object()
 
 
 def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, archiver=archive_build,
-         data_root: Path | None = None, notifier=None, auto_snapshotter=_UNSET) -> int:
+         data_root: Path | None = None, notifier=None, auto_snapshotter=_UNSET, auto_queuer=_UNSET) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--prod", action="store_true", help="also scan prod's logs for held BUILD.* runs")
     ap.add_argument("--resolved", metavar="BUILD", help="clear a held build from the state and exit")
@@ -694,6 +742,10 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
                     help="show one sample popup and exit")
     ap.add_argument("--no-auto-snapshot", action="store_true",
                     help="do not take the data-only snapshot of a new build by itself (print the commands)")
+    ap.add_argument("--no-auto-queue", action="store_true",
+                    help="do not open and queue the data branch (card_versions) after a snapshot")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="read the install, classify the build, print what this run would do; write nothing")
     ap.add_argument("--retry-snapshot", action="store_true",
                     help="try the automatic snapshot again after it gave up (3 failures)")
     args = ap.parse_args(argv)
@@ -711,6 +763,12 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
     droot = Path(args.data_root or os.environ.get("SMS_DATA_ROOT") or data_root or DEFAULT_DATA_ROOT)
     p = Paths(root, droot, Path(args.archive_root) if args.archive_root else None,
               Path(args.state_dir) if args.state_dir else None)
+    if args.dry_run:
+        game = Path(args.game) if args.game else find_game()
+        if game is None or not game.exists():
+            print("dry run: the game install was not found")
+            return FAILED
+        return dry_run(p, load_state(p), game)
     lock = Lock(p.lock)
     if not lock.acquire():
         print("build watch: another run is in progress; skipped")
@@ -752,8 +810,9 @@ def main(argv=None, root: Path = ROOT, scan=prod_scan, do_mod_check=mod_check, a
             return FAILED
         auto = None if args.no_auto_snapshot else (
             _default_auto(args.retry_snapshot) if auto_snapshotter is _UNSET else auto_snapshotter)
+        queue = None if args.no_auto_queue else (_default_queue() if auto_queuer is _UNSET else auto_queuer)
         code, extra = check_installed(p, state, game, alerts, do_mod_check=do_mod_check, archiver=archiver,
-                                      auto=auto)
+                                      auto=auto, queue=queue)
         if args.prod:
             ok, msg = scan(state)
             if not ok:

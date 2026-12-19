@@ -100,7 +100,7 @@ slay-my-stats/
 │   ├── diff_game_data.py    what changed in the cards, relics and potions between two game versions
 │   ├── game_builds.py       per-build game data: snapshots (art by content hash + catalog), the index, the guard
 │   ├── game_builds_policy.json  owner-approved build -> build mappings and the beta builds
-│   ├── build_watch.py       hourly: spots a new game build, archives its files, compiles the mod, takes the data-only snapshot itself via `auto_snapshot.py`, local only (`--prod` is a manual scan of held BUILD.* runs on prod) (see docs/game-patch-update.md); install_build_watch.ps1 registers the task
+│   ├── build_watch.py       hourly: spots a new game build, archives its files, compiles the mod, takes the data-only snapshot itself via `auto_snapshot.py` and queues the card_versions data branch via `auto_queue.py`, local only (`--prod` is a manual scan of held BUILD.* runs on prod) (see docs/game-patch-update.md); install_build_watch.ps1 registers the task
 │   ├── extract_power_data.py  power_data.json, from the game DLL
 │   ├── derive_encounter_slots.py  encounter_slots.json: which monster stands in each encounter slot, from the game code
 │   ├── synergy_precision.py   trims the broad card-text synergy matches to the ones a deck's play justifies
