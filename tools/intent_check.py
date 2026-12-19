@@ -597,7 +597,7 @@ def _stub_upload(page, stub: dict) -> str:
         if path == "/auth/me":
             return j({"steamId": "7656"})
         if path == "/auth/upload":
-            return j({"url": "http://upload-stub.test/up", "fields": {"k": "v"}, "uploadId": "U1", "maxBytes": 10**6, "slug": "stub"})
+            return j({"url": "https://upload-stub.test/up", "fields": {"k": "v"}, "uploadId": "U1", "maxBytes": 10**6, "slug": "stub"})
         if path == "/users/stub.json.gz":
             return j({}, 404)
         if path == "/users/_uploads/U1.json.gz":
@@ -609,7 +609,7 @@ def _stub_upload(page, stub: dict) -> str:
     page.route("**/auth/upload", answer)
     page.route("**/users/stub.json.gz", answer)
     page.route("**/users/_uploads/U1.json.gz", answer)
-    page.route("http://upload-stub.test/**", answer)
+    page.route("https://upload-stub.test/**", answer)
     return folder
 
 
