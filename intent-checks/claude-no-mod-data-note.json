@@ -1,0 +1,31 @@
+{
+  "branch": "claude/no-mod-data-note",
+  "summary": "A run the mod never reported on says \"No mod data for this run.\" under its first act, in place of silently lacking turn stats",
+  "acceptance": [
+    "A run played before the mod was installed (run 1774183631) shows 'No mod data for this run.' under its first act",
+    "A run with a whole mod log (run 1796682970) does not show the note"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Run with no mod data says so",
+      "path": "/u/{player}#detail/1774183631",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "expect": [
+        {"selector": "#detail-keep-acts .keep-act", "min": 1},
+        {"selector": "#detail-keep-acts .ka-cut", "text": "No mod data for this run.", "new": true}
+      ]
+    },
+    {
+      "name": "Run with a whole mod log does not",
+      "path": "/u/{player}#detail/1796682970",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "expect": [
+        {"selector": "#detail-keep-acts .keep-act", "min": 1},
+        {"selector": "#detail-keep-acts .ka-cut", "absent": true}
+      ]
+    }
+  ]
+}
