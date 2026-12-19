@@ -998,10 +998,16 @@ class SlayMyStatsStack(Stack):
         mod_alarms = {
             "ModRequests": (from_mod, MOD_REQUESTS_ALARM, "Mod upload requests are coming in fast"),
             "ModRefusals": (
+                # Refused or failing: 401, 403, any 5xx, and 429 unless it is the
+                # mod's own 5-second cooldown (ordinary). 400 and 409 stay out.
                 logs.FilterPattern.all(from_mod, logs.FilterPattern.any(
                     logs.FilterPattern.number_value("$.status", "=", 401),
-                    logs.FilterPattern.number_value("$.status", "=", 403))),
-                MOD_REFUSALS_ALARM, "Mod upload requests are being refused",
+                    logs.FilterPattern.number_value("$.status", "=", 403),
+                    logs.FilterPattern.number_value("$.status", ">=", 500),
+                    logs.FilterPattern.all(
+                        logs.FilterPattern.number_value("$.status", "=", 429),
+                        logs.FilterPattern.string_value("$.code", "!=", "cooldown")))),
+                MOD_REFUSALS_ALARM, "Mod upload requests are being refused or failing",
             ),
         }
         # Prod only: gamma's mod traffic is testing.
