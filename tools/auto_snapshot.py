@@ -15,7 +15,8 @@ run tries again:
 
 The action is the two commands the build watch used to print:
   tools/refresh_game_data.py --worktree refresh-<v>      (own worktree, 40 min limit)
-  tools/game_builds.py --data-only <v> --from-data <worktree>/local_data/game_data/<v>   (5 min limit)
+  tools/data_only_snapshot.py <v> <worktree>/local_data/game_data/<v> <data root>   (5 min limit;
+    calls game_builds.snapshot_data_only)
 The snapshot is written only to the repo folder's game_builds/<v>.json, and only when that file does not
 exist (additive: nothing existing is replaced, the top-level game data is never written). Afterwards the
 snapshot is checked (game_builds.data_only_problems empty and the build classifies as covered) and one
@@ -208,9 +209,9 @@ def _take(bw, p, version: str, target: Path, runner, out_root: Path | None = Non
     steps = [
         ("refresh", [_python(), str(TOOLS / "refresh_game_data.py"), "--worktree", branch],
          REFRESH_TIMEOUT),
-        ("snapshot", [_python(), str(TOOLS / "game_builds.py"), "--data-only", version,
-                      "--from-data", str(wt / "local_data" / "game_data" / version),
-                      "--out", str(out_root or root)], SNAPSHOT_TIMEOUT),
+        ("snapshot", [_python(), str(TOOLS / "data_only_snapshot.py"), version,
+                      str(wt / "local_data" / "game_data" / version), str(out_root or root)],
+         SNAPSHOT_TIMEOUT),
     ]
     try:
         return _steps(bw, steps, log, target, runner, version, TOOLS.parent)
@@ -277,7 +278,7 @@ def plan(bw, p, state: dict, game: Path, info: dict, *, running=game_running, st
     if (p.dir / "auto_snapshot.lock").exists():
         return ["auto-snapshot: would skip if another auto-snapshot holds the lock (lock file present)"]
     return [f"auto-snapshot: every precondition holds; would run refresh_game_data.py --worktree refresh-{version} "
-            f"(40 min limit), then game_builds.py --data-only {version} (5 min limit), check it, and remove the "
+            f"(40 min limit), then data_only_snapshot.py {version} (5 min limit), check it, and remove the "
             "refresh worktree and branch"]
 
 

@@ -42,8 +42,8 @@ snapshot it copies the .pck, `sts2.dll` and its assemblies to `D:\SlayMyStats\bu
 against it, runs `check_patches.py`, and writes one alert line (`local_data/build_watch/alerts.log`) with the
 data-only snapshot commands. The hourly pass is a cheap local read; heavy work starts only for a new build with no
 snapshot. Then the watch takes the data-only snapshot itself (`tools/auto_snapshot.py`): it runs
-`refresh_game_data.py --worktree refresh-<v>` (own worktree, 40 min limit) and `game_builds.py --data-only <v>
---from-data <worktree>\local_data\game_data\<v>` (5 min limit) and logs both to
+`refresh_game_data.py --worktree refresh-<v>` (own worktree, 40 min limit) and `data_only_snapshot.py <v>
+<worktree>\local_data\game_data\<v> <data root>` (5 min limit; it calls `game_builds.snapshot_data_only`) and logs both to
 `local_data/build_watch/auto_snapshot_<v>.log`. It starts only when the game is not running, Steam is not mid-update
 (appmanifest `StateFlags` exactly 4 and `TargetBuildID` 0 or equal to `buildid`; `BytesToDownload` is ignored because Steam leaves stale values there) and no other auto-snapshot runs; the build (version, commit,
 sha256 of the .pck and `sts2.dll`) must be identical before and after, or the result is discarded. A skipped hour

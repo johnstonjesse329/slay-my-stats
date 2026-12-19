@@ -57,7 +57,7 @@ class Fixture(unittest.TestCase):
 
     def runner(self, fail_at=None, change_build=False):
         """Fake subprocess runner: the refresh makes nothing; the snapshot step writes the file as the real
-        game_builds.py would."""
+        data_only_snapshot.py would."""
         def run(cmd, cwd, timeout):
             self.calls.append((Path(cmd[1]).name, timeout, cwd))
             name = Path(cmd[1]).name
@@ -65,7 +65,7 @@ class Fixture(unittest.TestCase):
                 return SimpleNamespace(returncode=1, stdout="boom", stderr="")
             if fail_at == "timeout" and name == "refresh_game_data.py":
                 raise subprocess.TimeoutExpired(cmd, timeout)
-            if name == "game_builds.py":
+            if name == "data_only_snapshot.py":
                 (self.root / "game_builds" / f"{V}.json").write_text(json.dumps(full_snapshot(V)), encoding="utf-8")
             if change_build and name == "refresh_game_data.py":
                 self.write_game("bbb")
@@ -86,7 +86,7 @@ class Attempt(Fixture):
     def test_success_runs_both_commands_in_order_and_alerts_once(self):
         res, alerts = self.go()
         self.assertEqual(res, "taken")
-        self.assertEqual([c[0] for c in self.calls], ["refresh_game_data.py", "game_builds.py"])
+        self.assertEqual([c[0] for c in self.calls], ["refresh_game_data.py", "data_only_snapshot.py"])
         self.assertEqual([c[1] for c in self.calls], [40 * 60, 5 * 60])
         self.assertEqual(len(alerts), 1)
         self.assertTrue(alerts[0].startswith(f"SNAPSHOT TAKEN {V} (commit aaa): data-only, not shipped"))
@@ -99,8 +99,8 @@ class Attempt(Fixture):
 
         def run(cmd, cwd, timeout):
             seen.append((Path(cmd[1]), Path(cwd)))
-            if Path(cmd[1]).name == "game_builds.py":
-                self.assertEqual(Path(cmd[cmd.index("--out") + 1]), self.root)      # written to the data root
+            if Path(cmd[1]).name == "data_only_snapshot.py":
+                self.assertEqual(Path(cmd[4]), self.root)      # written to the data root
                 (self.root / "game_builds" / f"{V}.json").write_text(json.dumps(full_snapshot(V)), encoding="utf-8")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         self.assertEqual(self.go(runner=run)[0], "taken")
@@ -193,7 +193,7 @@ class Attempt(Fixture):
 
     def test_a_bad_snapshot_fails_verification_and_is_removed(self):
         def run(cmd, cwd, timeout):
-            if Path(cmd[1]).name == "game_builds.py":
+            if Path(cmd[1]).name == "data_only_snapshot.py":
                 (self.root / "game_builds" / f"{V}.json").write_text(json.dumps(
                     {"build": V, "provenance": {"gameVersion": V}, "catalog": {}}), encoding="utf-8")
             return SimpleNamespace(returncode=0, stdout="", stderr="")

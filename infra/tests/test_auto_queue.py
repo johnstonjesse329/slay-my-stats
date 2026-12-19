@@ -290,8 +290,8 @@ class RefreshCleanup(Fixture):
                     raise subprocess.TimeoutExpired(cmd, timeout)
                 if mode == "interrupt":
                     raise KeyboardInterrupt
-            if name == "game_builds.py":
-                out = Path(cmd[cmd.index("--out") + 1]) if "--out" in cmd else self.root
+            if name == "data_only_snapshot.py":
+                out = Path(cmd[4])
                 (out / "game_builds").mkdir(parents=True, exist_ok=True)
                 (out / "game_builds" / f"{V}.json").write_text(json.dumps(
                     {"build": V, "art": False, "provenance": {"gameVersion": V, "buildCommit": None, "buildDate": None},

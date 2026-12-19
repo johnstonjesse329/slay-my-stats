@@ -765,8 +765,6 @@ def main(argv=None) -> int:
     ap.add_argument("--data-only", metavar="VERSION", help="write a data-only snapshot (no art) of VERSION "
                     "from --from-data")
     ap.add_argument("--from-data", metavar="DIR", help="with --data-only: the game_data/<version> folder")
-    ap.add_argument("--out", metavar="DIR", help="with --data-only: write DIR/game_builds/<v>.json instead of "
-                    "this checkout's game_builds/ (a scratch run)")
     ap.add_argument("--materialise", action="store_true", help="rebuild the top-level game data from the "
                     "newest stable (non-beta) snapshot")
     ap.add_argument("--check", action="store_true")
@@ -786,7 +784,7 @@ def main(argv=None) -> int:
     if args.data_only:
         if not args.from_data:
             raise SystemExit("--data-only needs --from-data DIR.")
-        print(f"data-only snapshot -> {snapshot_data_only(args.data_only, Path(args.from_data), out=Path(args.out) if args.out else ROOT, force=args.force)}")
+        print(f"data-only snapshot -> {snapshot_data_only(args.data_only, Path(args.from_data), force=args.force)}")
         return 0
     if args.materialise:
         build, written, removed = materialise(ROOT, load_policy(ROOT / "tools" / "game_builds_policy.json"))
