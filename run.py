@@ -805,7 +805,7 @@ def parse_run(path: Path) -> dict:
 # v27 affects only: mod uploads whose help log holds "clicks"; every other run parses the same.
 # v28: "slay_my_stats_mod"."logHealth" (the mod's account of its own event log: hook failures, fights left open) is kept,
 # sanitized, as the run's "logHealth"; the handler withholds the measured rows of fights whose log was cut off and records
-# why in "logCut" (owner-only, never drawn). An older stored run is re-read from its raw upload.
+# why in "logCut" (the run page notes where the turn stats stop). An older stored run is re-read from its raw upload.
 # v28 affects only: mod uploads whose run line holds "logHealth" (mod v0.0.19 on); every other run parses the same. A cut-off log
 # of an older mod is reached by the log-reading bump (handler.DERIVATION_VERSION 4), not by this one.
 PARSER_VERSION = 28

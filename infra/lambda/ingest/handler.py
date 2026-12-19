@@ -579,7 +579,7 @@ def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False, cut: di
     to read" from "could not read" before it replaces what a run published.
     A fight whose log was cut off (measured.withheld_fights, using the run's `logHealth`) gets no row;
     a `cut` dict, when given, receives {"floor", "reason"} of the first one, which the caller keeps as the
-    run's owner-only `logCut`."""
+    run's `logCut`."""
     try:
         return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut)
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
@@ -818,7 +818,7 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                 if rows:
                     parsed["measured"] = rows
                 if cut:
-                    parsed["logCut"] = cut  # owner-only: why a fight has no row; never drawn
+                    parsed["logCut"] = cut  # why a fight has no row; the run page says where the turn stats stop
                 # The run's largest numbers, read from the same log (the Run records panel).
                 found = _run_records(cleaned, data, steam_id)
                 if found:

@@ -4704,6 +4704,9 @@ function partyRatingGridHtml(full, players) {
     `<tbody>${row("Party average", full.acts, full.reading)}${rows.join("")}</tbody></table>`;
 }
 
+// The one line a run with a cut-off log gets, under the first act that lost its per-turn stats.
+const logCutNote = floor => `Turn stats stop at floor ${floor}.`;
+
 function renderKeepActs(run, nodes, measured) {
   const box = document.getElementById("detail-keep-acts");
   const party = detailParty?.length ? detailParty : null;
@@ -4787,6 +4790,11 @@ function renderKeepActs(run, nodes, measured) {
     `<div class="kr-meters">${totals(whole).map(m => `<div class="ka-half ka-main">${m}</div>`).join("")}</div></div>` : "";
   const unratedCards = acts.unrated.map(u => `<div class="keep-act"><h3><span class="ka-title">Act ${u.act}</span></h3>` +
     `<p class="keep-note">Fur Coat: ${u.n} marked ${u.n === 1 ? "fight" : "fights"} left out (enemies started at 1 HP each), too few other fights to rate this act.</p></div>`).join("");
+  // A run whose log was cut off (logCut: the first floor whose per-turn stats were withheld): its acts without
+  // readings show a dash, and the first act the cut touches carries the note. A multiplayer run draws its own halves.
+  const cutFloor = !run.mp && Number.isInteger(run.logCut?.floor) ? run.logCut.floor : null;
+  const cutAct = cutFloor === null ? null : nodes.find(n => n.floor + 1 === cutFloor)?.act ?? acts.find(a => !a.log)?.act ?? null;
+  const noteAct = cutAct === null ? null : acts.find(a => a.act >= cutAct)?.act;
   box.innerHTML = wholeCard + acts.map(a => {
     const log = a.log;
     const perTurn = v => (v / log.turns).toFixed(1);
@@ -4801,8 +4809,10 @@ function renderKeepActs(run, nodes, measured) {
         perTurnRow(keepIcon("draw", KEEP_LINES.drawn.color), "Draw", log.drawn, "") +
         perTurnRow(keepIcon("played", KEEP_LINES.played.color), "Cards played", log.played, "") +
         Object.entries(KEEP_RESOURCE_LINES).filter(([key]) => log[key]).map(([key, metric]) =>
-          row(keepIcon(metric.icon, metric.color), metric.label, `${(log[key].value / log[key].turns).toFixed(1)}<small>/turn</small>`, {})).join("") + `</div>` : "") +
+          row(keepIcon(metric.icon, metric.color), metric.label, `${(log[key].value / log[key].turns).toFixed(1)}<small>/turn</small>`, {})).join("") + `</div>`
+        : cutFloor !== null ? `<div class="ka-half ka-flow ka-none"><span aria-label="Unavailable" role="img">—</span></div>` : "") +
       `</div>` +
+      (a.act === noteAct ? `<p class="ka-sub ka-cut">${logCutNote(cutFloor)}</p>` : "") +
       (a.furCoatOmitted ? `<p class="keep-note">Fur Coat: ${a.furCoatOmitted} marked ${a.furCoatOmitted === 1 ? "fight" : "fights"} (enemies started at 1 HP each) left out of this act's averages and rating; the other ${a.fights} still count.</p>` : "") +
       `</div>`;
   }).join("") + unratedCards;
