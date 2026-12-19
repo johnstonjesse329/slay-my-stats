@@ -260,7 +260,7 @@ def _named(note, env=None):
 
 
 def _valid_path(path) -> bool:
-    """A path on this site: one leading slash, and no backslash or control character a browser
+    r"""A path on this site: one leading slash, and no backslash or control character a browser
     could read as a second slash (so "/\evil.example" never becomes a link off the site)."""
     return (isinstance(path, str) and path.startswith("/") and not path.startswith("//") and len(path) <= 3000
             and "\\" not in path and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in path))
