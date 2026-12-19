@@ -4705,7 +4705,7 @@ function partyRatingGridHtml(full, players) {
 }
 
 // The one line a run with a cut-off log gets, under the first act that lost its per-turn stats.
-const logCutNote = floor => `Turn stats stop at floor ${floor}.`;
+const logCutNote = floor => `Mod issue encountered: turn stats stop at floor ${floor}.`;
 
 function renderKeepActs(run, nodes, measured) {
   const box = document.getElementById("detail-keep-acts");
