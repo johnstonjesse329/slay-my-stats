@@ -21,6 +21,9 @@ A whole patch, from the repo folder (own worktree, then synced back):
     python tools/refresh_game_data.py --sync-to-repo <worktree>     # dry run: what would be copied
     python tools/refresh_game_data.py --sync-to-repo <worktree> --apply
 
+Test knob: SMS_REFRESH_BASE=<ref> makes --worktree branch from <ref> instead of origin/gamma, so a
+change to the tools can be exercised from its local branch before it reaches gamma.
+
 Recovery is skipped automatically when the .pck hash matches what produced the
 current extraction, so a re-run costs seconds rather than minutes.
 
@@ -321,15 +324,22 @@ def ignored_inputs(src):
     return sorted(dirs), sorted(files)
 
 
+def refresh_base():
+    """Ref the refresh worktree branches from: origin/gamma, or $SMS_REFRESH_BASE (a test knob,
+    e.g. a local branch, so a change to the tools can be run before it reaches gamma)."""
+    return os.environ.get("SMS_REFRESH_BASE") or "origin/gamma"
+
+
 def setup_worktree(branch, src=None):
-    """Create ../smst-wt-<branch> off a fresh origin/gamma and copy the ignored inputs in
+    """Create ../smst-wt-<branch> off a fresh origin/gamma (or $SMS_REFRESH_BASE, see
+    refresh_base) and copy the ignored inputs in
     (real copies, never junctions: removing a worktree must not reach the originals)."""
     src = src or main_checkout()
     dst = src.parent / f"smst-wt-{branch}"
     if dst.exists():
         raise SystemExit(f"{dst} already exists.")
     subprocess.run(["git", "fetch", "origin"], cwd=src, check=True)
-    subprocess.run(["git", "worktree", "add", "-b", branch, str(dst), "origin/gamma"],
+    subprocess.run(["git", "worktree", "add", "-b", branch, str(dst), refresh_base()],
                    cwd=src, check=True)
     dirs, files = ignored_inputs(src)
     for name in dirs:

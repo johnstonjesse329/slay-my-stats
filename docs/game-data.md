@@ -13,7 +13,7 @@ python tools/refresh_game_data.py --worktree refresh-vNNN
 python tools/refresh_game_data.py --sync-to-repo ..\smst-wt-refresh-vNNN --apply
 ```
 
-The first creates `../smst-wt-refresh-vNNN` from a fresh `origin/gamma`, copies the ignored inputs in (art
+The first creates `../smst-wt-refresh-vNNN` from a fresh `origin/gamma` (test knob: `SMS_REFRESH_BASE=<ref>` branches from that ref instead), copies the ignored inputs in (art
 folders including `enchantment_images/`, `card_chrome/` and the data JSONs), and runs the refresh there. It
 stops early if `pythonnet` is missing, carries cards the game removed forward (their last entry, faces,
 portraits and thumbnails) so old runs still render, stops if a field vanished from many entries
