@@ -330,8 +330,8 @@
       status.prepend(list);
     }
     list.replaceChildren(...STEPS.map(([key, doing, did], i) => {
-      const state = i >= skipFrom ? "skip" : i < at ? "done" : i > at ? "wait" : status.stage.halted ? "halt" : "now";
-      const mark = { done: "✓", now: "◐", halt: "•", wait: "○", skip: "–" }[state];
+      const state = i >= skipFrom ? "skip" : i < at ? "done" : i > at ? "wait" : status.stage.halted || "now";
+      const mark = { done: "✓", now: "◐", fail: "✕", late: "–", wait: "○", skip: "–" }[state];
       const item = el("li", { className: state }, [el("i", { textContent: mark, ariaHidden: "true" }),
                       document.createTextNode(state === "done" ? did : doing)]);
       const detail = status.stage.details[key];
@@ -342,10 +342,12 @@
   }
 
   // A message below the steps. Once something has been said the current stage
-  // stops spinning: it either failed or there is nothing left for it to do.
-  function setStatus(status, text, link) {
+  // stops spinning and shows how it ended: "fail" (the default, a cross) or
+  // "late" (sent but not confirmed yet, a dash). A stage that finished is
+  // closed with stepsDone/stepsEndAt first, so it keeps its tick.
+  function setStatus(status, text, link, outcome = "fail") {
     if (status.stage) {
-      status.stage.halted = true;
+      status.stage.halted = outcome;
       renderSteps(status);
     }
     const note = noteOf(status);
@@ -471,7 +473,7 @@
     const profileLink = (result && result.slug) || slug
       ? { href: `/u/${(result && result.slug) || slug}`, text: "View profile" } : null;
     if (!result) {
-      setStatus(status, "Your runs are uploaded but still being added. Check your profile in a few minutes.", profileLink);
+      setStatus(status, "Your runs are uploaded but still being added. Check your profile in a few minutes.", profileLink, "late");
       return;
     }
     if (result.status !== "done") {
@@ -491,8 +493,10 @@
         stepsDone(status, "0 new");
         finishAtProfile(status, [alreadyThere(result.duplicates), held, early].filter(Boolean).join(" "), result.slug || slug);
       } else if (held || early) {
+        stepsDone(status, "0 new");
         setStatus(status, [held, early].filter(Boolean).join(" "), profileLink);
       } else {
+        stepsDone(status, "0 new");
         setStatus(status, "None of those files could be read as runs.", profileLink);
       }
       return;
