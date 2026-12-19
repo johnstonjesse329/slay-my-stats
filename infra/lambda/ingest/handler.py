@@ -572,13 +572,16 @@ class Spool:
             return [json.loads(line) for line in f]
 
 
-def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False) -> list[dict]:
+def _measured_rows(cleaned: dict, parsed: dict, *, strict: bool = False, cut: dict | None = None) -> list[dict]:
     """The run's per-floor numbers from its event log, or none: a log in an older
     shape has nothing to read, and a log this can't read costs the run's charts, not
     the run. `strict` lets the exception through, for a re-read that must tell "nothing
-    to read" from "could not read" before it replaces what a run published."""
+    to read" from "could not read" before it replaces what a run published.
+    A fight whose log was cut off (measured.withheld_fights, using the run's `logHealth`) gets no row;
+    a `cut` dict, when given, receives {"floor", "reason"} of the first one, which the caller keeps as the
+    run's owner-only `logCut`."""
     try:
-        return measured.measured(cleaned, parsed.get("timeline"), run=parsed)
+        return measured.measured(cleaned, parsed.get("timeline"), run=parsed, cut=cut)
     except Exception:  # noqa: BLE001 -- derived from game-process input; never fail an upload over it
         if strict:
             raise
@@ -810,9 +813,12 @@ def spool_upload(body: bytes, steam_id: str, spool: Spool,
                     spool.add_telemetry(ts, cleaned)
                 # What each fight did, read once here and kept on the run, so the page
                 # draws its energy and card-draw charts without fetching the log.
-                rows = _measured_rows(cleaned, parsed)
+                cut = {}
+                rows = _measured_rows(cleaned, parsed, cut=cut)
                 if rows:
                     parsed["measured"] = rows
+                if cut:
+                    parsed["logCut"] = cut  # owner-only: why a fight has no row; never drawn
                 # The run's largest numbers, read from the same log (the Run records panel).
                 found = _run_records(cleaned, data, steam_id)
                 if found:
@@ -1523,7 +1529,7 @@ LAST_ACT = 3
 # deploy treats it as a rebuild input, re-deriving every run's per-floor numbers and records
 # from its stored log (tools/rebuild_profiles.py --measured), so a published month never keeps
 # what an older reading wrote.
-DERIVATION_VERSION = 3  # 2: costs and junk come from the run's own game build (unknown builds leave them out); 3: a turn's damage counts overkill, like the largest hit
+DERIVATION_VERSION = 4  # 2: costs and junk come from the run's own game build (unknown builds leave them out); 3: a turn's damage counts overkill, like the largest hit; 4: a fight whose log was cut off (logHealth, an err event, or an open fight with later combats) gets no row, and the run gets a logCut note
 EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 # 2: Touch of Orobas' starter upgrade (Black Blood...) is a relic handed over, not an offered one

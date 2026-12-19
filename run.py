@@ -803,7 +803,12 @@ def parse_run(path: Path) -> dict:
 # v27: a help entry's "clicks" (the mod's count of suggestion-button clicks on that screen) is kept when it is a whole number
 # from 0 to MAX_HELP_CLICKS, and dropped otherwise (it was copied as sent before). Old runs carry no "clicks": they parse the same.
 # v27 affects only: mod uploads whose help log holds "clicks"; every other run parses the same.
-PARSER_VERSION = 27
+# v28: "slay_my_stats_mod"."logHealth" (the mod's account of its own event log: hook failures, fights left open) is kept,
+# sanitized, as the run's "logHealth"; the handler withholds the measured rows of fights whose log was cut off and records
+# why in "logCut" (owner-only, never drawn). An older stored run is re-read from its raw upload.
+# v28 affects only: mod uploads whose run line holds "logHealth" (mod v0.0.19 on); every other run parses the same. A cut-off log
+# of an older mod is reached by the log-reading bump (handler.DERIVATION_VERSION 4), not by this one.
+PARSER_VERSION = 28
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1367,6 +1372,76 @@ def _bot_health(data):
     raw = reported.get("bot_health") if isinstance(reported, dict) else None
     ok, kept = _help_json(raw) if isinstance(raw, dict) else (False, None)
     return kept if ok and kept else None
+
+
+_LOG_HEALTH_INTS = ("events", "fightsStarted", "fightsEnded", "lastFloor", "skippedWhilePaused")
+_LOG_HEALTH_HOOK_INTS = ("n", "firstSeq", "lastSeq", "firstFloor")
+_LOG_HEALTH_MAX_HOOKS = 32
+_LOG_HEALTH_MAX_FIGHTS = 50
+_LOG_HEALTH_MAX_INT = 10 ** 9
+_LOG_HEALTH_MAX_TEXT = 80  # the longest string check_safe lets a run hold
+_LOG_HEALTH_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")
+
+
+def _log_int(value):
+    """A whole number from 0 to 10**9 (a bool and anything else is None; a larger one is clamped)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return max(0, min(value, _LOG_HEALTH_MAX_INT))
+
+
+def _log_text(value):
+    """A string as a run may hold it: every character outside A-Za-z0-9_.- becomes "_", cut to 80. None for
+    anything but a non-empty string (the site's upload check refuses other characters, and a longer string)."""
+    if not isinstance(value, str) or not value:
+        return None
+    return _LOG_HEALTH_UNSAFE.sub("_", value)[:_LOG_HEALTH_MAX_TEXT]
+
+
+def _log_health(data):
+    """The mod's account of its own event log ("slay_my_stats_mod"."logHealth", v 1), reduced to the known keys:
+    the counts as whole numbers (0 to 10**9), "incompleteFights" (0-based fight indexes in log order, 50 at most),
+    "hookFailures" ({hook: {n, firstSeq, lastSeq, firstFloor, first}}, 32 hooks at most), "ignoredPreview"
+    ({kind: count}, 32 at most), "recorderFatal" and "truncated". Text is made safe and cut to 80 characters.
+    Anything malformed is left out, and the whole thing is None when it is not an object of version 1 or holds
+    nothing readable: this never fails a run."""
+    reported = data.get("slay_my_stats_mod")
+    raw = reported.get("logHealth") if isinstance(reported, dict) else None
+    if not isinstance(raw, dict) or raw.get("v") != 1:
+        return None
+    out = {"v": 1}
+    for key in _LOG_HEALTH_INTS:
+        n = _log_int(raw.get(key))
+        if n is not None:
+            out[key] = n
+    if isinstance(raw.get("truncated"), bool):
+        out["truncated"] = raw["truncated"]
+    fatal = _log_text(raw.get("recorderFatal"))
+    if fatal:
+        out["recorderFatal"] = fatal
+    fights = raw.get("incompleteFights")
+    if isinstance(fights, list):
+        out["incompleteFights"] = [n for n in map(_log_int, fights[:_LOG_HEALTH_MAX_FIGHTS]) if n is not None]
+    hooks = raw.get("hookFailures")
+    if isinstance(hooks, dict):
+        kept = {}
+        for name, entry in list(hooks.items())[:_LOG_HEALTH_MAX_HOOKS]:
+            name = _log_text(name)
+            if not name or not isinstance(entry, dict):
+                continue
+            row = {k: n for k in _LOG_HEALTH_HOOK_INTS if (n := _log_int(entry.get(k))) is not None}
+            text = _log_text(entry.get("first"))
+            if text:
+                row["first"] = text
+            if row:
+                kept[name] = row
+        out["hookFailures"] = kept
+    ignored = raw.get("ignoredPreview")
+    if isinstance(ignored, dict):
+        out["ignoredPreview"] = {name: n for name, n in
+                                 ((_log_text(k), _log_int(v)) for k, v in list(ignored.items())[:_LOG_HEALTH_MAX_HOOKS])
+                                 if name and n is not None}
+    return out if len(out) > 1 else None
 
 
 def _help_run_picks(cards_offered: dict) -> tuple[dict, dict]:
@@ -1967,6 +2042,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     maps = _act_maps(data)
     help_used = _help_used(data, cards_offered, maps)
     bot_health = _bot_health(data)
+    log_health = _log_health(data)
     for problem in help_violations(help_used):
         logging.getLogger("run").error("run.help invariant broken (%s): %s", help_run_name(data, steam_id), problem)
 
@@ -2011,6 +2087,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
         **({"help": help_used} if help_used else {}),
         **({"helpEvery": True} if help_used and _help_every(data) else {}),
         **({"botHealth": bot_health} if bot_health else {}),
+        **({"logHealth": log_health} if log_health else {}),
     }
 
 

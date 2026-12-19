@@ -83,6 +83,15 @@ PARSER_SCOPES = {
     # untouched in this commit.
     27: {"label": "mod uploads with suggestion clicks", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"clicks\"",
          "handler_unchanged": True},
+    # 28: "slay_my_stats_mod"."logHealth" is kept, sanitized, as the run's "logHealth", and the run's measured rows now skip a
+    # fight whose log was cut off (a hook failure, a log that stops mid-fight with later floors played), leaving a "logCut"
+    # note. Only a raw line that carries logHealth (mod v0.0.19 and later) parses differently: no older upload holds the key.
+    # The log reading itself moved too (DERIVATION_VERSION 4), and that re-derives every stored log's measured rows with
+    # rebuild_profiles.py --measured --all, which is what reaches an older mod's cut-off log. handler.py IS touched
+    # (_measured_rows passes the run's logHealth and receives logCut; spool_upload stores it), but only for what one run's
+    # measured rows derive: the month files, tallies and held logic that rebuild_profile derives are unchanged.
+    28: {"label": "mod uploads with log health", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"logHealth\"",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

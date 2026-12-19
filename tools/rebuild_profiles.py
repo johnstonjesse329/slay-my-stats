@@ -202,7 +202,8 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                     continue
                 summary["runs"] += 1
                 try:
-                    rows = handler._measured_rows(cleaned, r, strict=True)
+                    cut = {}
+                    rows = handler._measured_rows(cleaned, r, strict=True, cut=cut)
                     found = handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True)
                 except Exception:  # noqa: BLE001 -- a log that could not be read must not clear what the run published
                     summary["errors"] += 1
@@ -211,15 +212,15 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                     summary["unreadable"] += 1
                 if not redo and not rows:
                     continue
-                before = (r.get("measured"), r.get("records"))
-                for name, value in (("measured", rows), ("records", found)):
+                before = (r.get("measured"), r.get("records"), r.get("logCut"))
+                for name, value in (("measured", rows), ("records", found), ("logCut", cut)):
                     if name == "records" and not redo:
                         continue  # a first fill gives numbers only; records are re-read by a redo
                     if value:
                         r[name] = value
                     else:
                         r.pop(name, None)
-                if (r.get("measured"), r.get("records")) == before:
+                if (r.get("measured"), r.get("records"), r.get("logCut")) == before:
                     continue
                 if not (r.get("measured") or r.get("records")):
                     summary["cleared"] += 1

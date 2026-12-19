@@ -785,7 +785,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (3, "3c1da39ab37592627550157de4835fd4e2270e0e3816d73a92c54e0e8510469f")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (4, "d49b77e16ab5942587cc1f44a04c4867a7ab797ec5d42521190659f375b8de58")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
