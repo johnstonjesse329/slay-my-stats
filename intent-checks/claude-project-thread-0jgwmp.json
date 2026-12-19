@@ -1,0 +1,46 @@
+{
+  "branch": "claude/project-thread-0jgwmp",
+  "summary": "On a run whose mod event log was cut off mid-fight, the cut-off fight no longer feeds the per-turn readings of its act",
+  "acceptance": [
+    "On a run whose event log stops inside a fight while later floors were played, the act summary's per-card reading is computed without that fight (run 1796765467: 9.2/card, not 7.9/card; run 1796792673: 5.4/card, not 4.5/card)",
+    "On a run whose event log is whole, the act summary's per-turn readings still render as before (run 1796682970: 7.5/card)",
+    "No text is added to the page"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Cut-off fight is left out of its act's per-turn readings (first run)",
+      "path": "/u/{player}#detail/1796765467",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
+      "expect": [
+        {"selector": "#detail-keep-acts .ka-note", "min": 1},
+        {"selector": "#detail-keep-acts .ka-note", "text": "9.2/card", "new": true},
+        {"selector": "#detail-keep-acts .ka-note:has-text(\"7.9/card\")", "absent": true, "new": true}
+      ]
+    },
+    {
+      "name": "Cut-off fight is left out of its act's per-turn readings (second run)",
+      "path": "/u/{player}#detail/1796792673",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
+      "expect": [
+        {"selector": "#detail-keep-acts .ka-note", "text": "5.4/card", "new": true},
+        {"selector": "#detail-keep-acts .ka-note:has-text(\"4.5/card\")", "absent": true, "new": true}
+      ]
+    },
+    {
+      "name": "A run with a whole log keeps its per-turn readings",
+      "path": "/u/{player}#detail/1796682970",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
+      "expect": [
+        {"selector": "#detail-keep-acts .ka-note", "text": "7.5/card"},
+        {"selector": "#detail-keep-acts .ka-note", "min": 2}
+      ]
+    }
+  ]
+}
