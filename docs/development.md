@@ -153,7 +153,10 @@ nothing that blocks rendering comes from another host, and `catalog.json` parses
 (`pip install playwright`, `playwright install chromium`) it also opens the home page in Chromium with every
 request to another host left hanging and fails unless content is on screen within two seconds; that is what a
 slow CDN script looked like when Chart.js still came from jsdelivr. Without Playwright that step is skipped with
-a note. Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
+a note. On gamma, where the deploy mints a session, it also asks `POST /auth/upload` for one upload slot and
+requires a presigned POST back (never used, so no run data is stored); with `SMS_SMOKE_BUCKET` set (the deploy sets
+it) it reads that upload's private analytics note and fails if the viewer address is empty or one of CloudFront's own.
+Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
 in the main checkout: stage, commit, whether it came from a "commit export", a "clean working tree" or a "dirty working tree", the total,

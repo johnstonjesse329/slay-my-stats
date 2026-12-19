@@ -383,6 +383,11 @@ DOMAIN_NAME = "slay-my-stats.com"
 # address that isn't allowed.
 MOD_REQUESTS_ALARM = (30, Duration.minutes(5))
 MOD_REFUSALS_ALARM = (10, Duration.minutes(15))
+# The site's own upload (POST /auth/upload, prod). Signed-out 401s are answered before the handler
+# logs and never count. Two refusals an hour means the limit or the origin check is wrong (visitors
+# sharing one edge address get 429 rate_limited), or a 5xx. A player's own double click
+# (cooldown, conflict) is left out.
+SITE_UPLOAD_REFUSALS_ALARM = (2, Duration.hours(1))
 
 KILL_SWITCH_BUDGET_USD = 1
 # The data bucket alarm: far past its size (24 MB on 2026-11-17), well under the 5 GB free tier.
@@ -1023,6 +1028,33 @@ class SlayMyStatsStack(Stack):
                 treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
                 alarm_description=f"{what} on {domain_name}: {threshold} or more in "
                                   f"{period.to_minutes()} minutes. Details are in ModIngestLogGroup.",
+            ).add_alarm_action(cloudwatch_actions.SnsAction(alert_topic))
+
+        # The site's /auth/upload logs one JSON line per request too, marked "via": "site".
+        # Prod only: gamma's smoke test and reviewers are testing.
+        if not gamma:
+            site_threshold, site_period = SITE_UPLOAD_REFUSALS_ALARM
+            site_refusals = logs.MetricFilter(
+                self, "SiteUploadRefusalsFilter",
+                log_group=ingest_log_group,
+                filter_pattern=logs.FilterPattern.all(
+                    logs.FilterPattern.string_value("$.via", "=", "site"),
+                    logs.FilterPattern.number_value("$.status", ">=", 400),
+                    logs.FilterPattern.string_value("$.code", "!=", "cooldown"),
+                    logs.FilterPattern.string_value("$.code", "!=", "conflict")),
+                metric_namespace=name_prefix,
+                metric_name="SiteUploadRefusals",
+            ).metric(statistic="Sum", period=site_period)
+            cloudwatch.Alarm(
+                self, "SiteUploadRefusalsAlarm",
+                metric=site_refusals,
+                threshold=site_threshold,
+                evaluation_periods=1,
+                comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+                treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+                alarm_description=f"The site's /auth/upload is refusing signed-in players on {domain_name}: "
+                                  f"{site_threshold} or more in {site_period.to_minutes()} minutes. "
+                                  "Details are in IngestLogGroup.",
             ).add_alarm_action(cloudwatch_actions.SnsAction(alert_topic))
 
         # Every morning at 8 AM Central, an email (SES: HTML tables, plain text beside
