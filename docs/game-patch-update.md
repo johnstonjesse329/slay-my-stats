@@ -45,7 +45,7 @@ snapshot. Then the watch takes the data-only snapshot itself (`tools/auto_snapsh
 `refresh_game_data.py --worktree refresh-<v>` (own worktree, 40 min limit) and `game_builds.py --data-only <v>
 --from-data <worktree>\local_data\game_data\<v>` (5 min limit) and logs both to
 `local_data/build_watch/auto_snapshot_<v>.log`. It starts only when the game is not running, Steam is not mid-update
-(appmanifest `StateFlags` 4, nothing left to download) and no other auto-snapshot runs; the build (version, commit,
+(appmanifest `StateFlags` exactly 4 and `TargetBuildID` 0 or equal to `buildid`; `BytesToDownload` is ignored because Steam leaves stale values there) and no other auto-snapshot runs; the build (version, commit,
 sha256 of the .pck and `sts2.dll`) must be identical before and after, or the result is discarded. A skipped hour
 is quiet (reason in `state.json`) and retried the next hour, so a closed game or a PC that was off only delays it
 (the task has "run as soon as possible after a missed start" and a 4-hour limit; start `install_build_watch.ps1`
