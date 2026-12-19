@@ -7,7 +7,7 @@ every precondition holds, otherwise it skips quietly (the reason goes in the sta
 run tries again:
 
   * the game is not running (SlayTheSpire2 process),
-  * Steam is not mid-update (appmanifest StateFlags 4 and BytesToDownload 0),
+  * Steam is not mid-update (appmanifest StateFlags exactly 4 and TargetBuildID 0 or equal to buildid),
   * no other auto-snapshot is running (lock file with a pid, stale-lock aware),
   * backoff: after a failed attempt wait at least 6 hours; after 3 failures raise ONE alert and stop until
     the build changes or build_watch.py --retry-snapshot is passed,
@@ -58,21 +58,25 @@ def game_running(name: str = GAME_PROCESS) -> bool:
 
 
 def steam_update_state(game: Path, app_id: str) -> dict:
-    """{"StateFlags": int|None, "BytesToDownload": int|None} from Steam's appmanifest (empty = unreadable)."""
+    """{"StateFlags", "TargetBuildID", "buildid"} (ints or None) from Steam's appmanifest (empty = unreadable)."""
     f = game.parent.parent / f"appmanifest_{app_id}.acf"
     try:
         text = f.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return {}
     out = {}
-    for key in ("StateFlags", "BytesToDownload"):
-        m = re.search(r'"%s"\s+"(\d+)"' % key, text)
+    for key in ("StateFlags", "TargetBuildID", "buildid"):
+        m = re.search(r'"%s"\s+"(\d+)"' % key, text, re.I)
         out[key] = int(m.group(1)) if m else None
     return out
 
 
 def steam_settled(state: dict) -> bool:
-    return state.get("StateFlags") == 4 and (state.get("BytesToDownload") or 0) == 0
+    """Fully installed (StateFlags exactly 4: no update, validate or other bit) and no other build targeted
+    (TargetBuildID 0 or the installed buildid). BytesToDownload is not used: Steam leaves stale values in it."""
+    target = state.get("TargetBuildID")
+    return (state.get("StateFlags") == 4 and target is not None
+            and (target == 0 or target == state.get("buildid")))
 
 
 def _sha(path: Path, chunk: int = 8 << 20) -> str:

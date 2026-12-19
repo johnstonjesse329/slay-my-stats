@@ -20,7 +20,7 @@ import auto_snapshot as asn  # noqa: E402
 import build_watch as bw  # noqa: E402
 
 V = "v0.116.0"
-SETTLED = {"StateFlags": 4, "BytesToDownload": 0}
+SETTLED = {"StateFlags": 4, "TargetBuildID": 0, "buildid": 27301894}
 
 
 def full_snapshot(version, art_from="v0.100.0"):
@@ -101,7 +101,7 @@ class Attempt(Fixture):
         self.assertIn("running", self.state["auto_snapshot"][bw.identity(self.info)]["skipped"])
 
     def test_skipped_when_steam_not_settled(self):
-        for st in ({"StateFlags": 1026, "BytesToDownload": 0}, {"StateFlags": 4, "BytesToDownload": 5}, {}):
+        for st in ({"StateFlags": 1026, "TargetBuildID": 0, "buildid": 1}, {"StateFlags": 4, "TargetBuildID": 2, "buildid": 1}, {}):
             res, alerts = self.go(steam=lambda st=st: st)
             self.assertTrue(res.startswith("skipped:Steam"), res)
         self.assertEqual((self.calls, alerts), ([], []))
@@ -199,10 +199,14 @@ class Attempt(Fixture):
         game = steam / "common" / "Slay the Spire 2"
         game.mkdir(parents=True)
         (steam / f"appmanifest_{bw.APP_ID}.acf").write_text(
-            '"AppState"\n{\n\t"StateFlags"\t\t"4"\n\t"BytesToDownload"\t\t"0"\n}\n', encoding="utf-8")
+            '"AppState"\n{\n\t"StateFlags"\t\t"4"\n\t"buildid"\t\t"27301894"\n\t"TargetBuildID"\t\t"0"\n\t"BytesToDownload"\t\t"917872"\n\t"BytesToStage"\t\t"2015676"\n}\n', encoding="utf-8")
         st = asn.steam_update_state(game, bw.APP_ID)
-        self.assertEqual(st, {"StateFlags": 4, "BytesToDownload": 0})
+        self.assertEqual(st, {"StateFlags": 4, "TargetBuildID": 0, "buildid": 27301894})   # stale BytesToDownload ignored
         self.assertTrue(asn.steam_settled(st))
+        for bad in ({"StateFlags": 1026, "TargetBuildID": 0, "buildid": 27301894},
+                    {"StateFlags": 4, "TargetBuildID": 27301895, "buildid": 27301894}, {"StateFlags": 4}):
+            self.assertFalse(asn.steam_settled(bad), bad)
+        self.assertTrue(asn.steam_settled({"StateFlags": 4, "TargetBuildID": 27301894, "buildid": 27301894}))
         self.assertEqual(asn.steam_update_state(self.tmp / "nowhere" / "x" / "y", bw.APP_ID), {})
 
 
