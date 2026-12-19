@@ -1,0 +1,17 @@
+{
+  "branch": "dread-gem-label",
+  "summary": "The players page Dread wins tile uses the shared Dread icon style, so the gem sits level with its label",
+  "acceptance": [
+    "The Dread wins tile on the players page carries the same Dread icon class as every other Dread label"
+  ],
+  "checks": [
+    {
+      "name": "Players page Dread wins tile uses the shared icon style",
+      "path": "/players",
+      "ready_when": ".roster-card",
+      "expect": [
+        {"selector": ".roster-card .rs-label-gem.detail-run-dread", "min": 1, "new": true}
+      ]
+    }
+  ]
+}
