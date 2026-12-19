@@ -699,7 +699,7 @@
     // A sign-in that arrived on /#upload has taken #main-content in the meantime.
     if (window.uploadPanelActive) return;
     if (players && players.length) {
-      const charts = await showSiteStats(main);
+      const charts = await showSiteStats(main, players);
       showRecentUploads(main, players);
       await showShowcase(main, dashboard);
       if (charts) main.append(charts);
@@ -949,7 +949,7 @@
     return out;
   }
 
-  async function showSiteStats(main) {
+  async function showSiteStats(main, players) {
     let stats, catalog;
     try {
       const [s, c] = await Promise.all([
@@ -985,6 +985,10 @@
     // remainder or the breakdown reads as if the headline total is wrong.
     const daily = Math.max(0, (stats.allRuns || 0) - (solo.runs || 0) - (multi.runs || 0));
     const cards = [
+      // Every profile in the finder's list (the Players page), so the tile and that page always agree.
+      // The sub counts players with at least one A10 / Dread win, from the same entries (a10 and dread are win counts).
+      card("Players", num(players.length),
+        `${num(players.filter(p => p.a10 > 0).length)} with an A10 win · ${num(players.filter(p => p.dread > 0).length)} with a Dread win`),
       card("Runs uploaded", num(stats.allRuns),
         `${num(solo.runs)} solo · ${num(multi.runs)} multiplayer${daily ? ` · ${num(daily)} daily` : ""}`),
       card("Hours played", num(Math.round(((solo.minutes || 0) + (multi.minutes || 0)) / 60))),
