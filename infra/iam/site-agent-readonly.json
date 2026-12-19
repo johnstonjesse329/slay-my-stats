@@ -2,57 +2,22 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadConfigAndMetrics",
-      "Effect": "Allow",
-      "Action": [
-        "lambda:Get*", "lambda:List*",
-        "cloudformation:Describe*", "cloudformation:List*", "cloudformation:GetTemplate*",
-        "logs:Describe*", "logs:Get*", "logs:List*", "logs:FilterLogEvents", "logs:StartQuery", "logs:StopQuery",
-        "cloudwatch:Describe*", "cloudwatch:Get*", "cloudwatch:List*",
-        "cloudfront:Get*", "cloudfront:List*",
-        "events:Describe*", "events:List*", "scheduler:Get*", "scheduler:List*",
-        "dynamodb:Describe*", "dynamodb:List*",
-        "sns:GetTopicAttributes", "sns:ListTopics", "sns:ListTagsForResource",
-        "wafv2:Get*", "wafv2:List*", "wafv2:Describe*",
-        "acm:Describe*", "acm:List*", "route53:Get*", "route53:List*",
-        "kms:Describe*", "kms:List*", "kms:GetKeyRotationStatus",
-        "iam:Get*", "iam:List*",
-        "ssm:DescribeParameters", "secretsmanager:ListSecrets", "secretsmanager:DescribeSecret",
-        "cloudtrail:LookupEvents", "cloudtrail:DescribeTrails", "cloudtrail:GetTrailStatus",
-        "tag:Get*", "pricing:Get*", "pricing:Describe*"
-      ],
+      "Sid": "NeverReadSecretParameters",
+      "Effect": "Deny",
+      "Action": ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory"],
+      "Resource": "arn:aws:ssm:*:ACCOUNT_ID:parameter/slay-my-stats/*"
+    },
+    {
+      "Sid": "NeverReadParametersByPath",
+      "Effect": "Deny",
+      "Action": "ssm:GetParametersByPath",
       "Resource": "*"
     },
     {
-      "Sid": "ReadCostAndBudgets",
-      "Effect": "Allow",
-      "Action": [
-        "ce:Get*", "ce:Describe*", "ce:List*",
-        "budgets:ViewBudget", "budgets:Describe*",
-        "cur:Describe*", "billing:Get*", "billing:List*"
-      ],
+      "Sid": "NeverReadSecretValues",
+      "Effect": "Deny",
+      "Action": ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"],
       "Resource": "*"
-    },
-    {
-      "Sid": "ReadBucketSettings",
-      "Effect": "Allow",
-      "Action": [
-        "s3:ListAllMyBuckets", "s3:GetBucket*", "s3:GetLifecycleConfiguration",
-        "s3:GetEncryptionConfiguration", "s3:GetMetricsConfiguration",
-        "s3:GetAnalyticsConfiguration", "s3:GetInventoryConfiguration",
-        "s3:GetAccelerateConfiguration", "s3:GetReplicationConfiguration"
-      ],
-      "Resource": "arn:aws:s3:::slay-my-stats-*"
-    },
-    {
-      "Sid": "ReadAllAccessLogs",
-      "Effect": "Allow",
-      "Action": ["s3:ListBucket", "s3:GetObject"],
-      "Resource": [
-        "arn:aws:s3:::slay-my-stats-access-logs", "arn:aws:s3:::slay-my-stats-access-logs/*",
-        "arn:aws:s3:::slay-my-stats-gamma-access-logs", "arn:aws:s3:::slay-my-stats-gamma-access-logs/*"
-      ],
-      "Condition": {"StringEquals": {"s3:ResourceAccount": "ACCOUNT_ID"}}
     }
   ]
 }
