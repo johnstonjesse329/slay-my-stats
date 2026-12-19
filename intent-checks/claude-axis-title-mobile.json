@@ -1,0 +1,23 @@
+{
+  "branch": "claude/axis-title-mobile",
+  "summary": "On a short phone screen the expanded Wins and drafting help plots keep their page heights, so the Highest ascension won axis title no longer overlaps the run-number ticks",
+  "acceptance": [
+    "Opened large on a 402x680 screen, the Highest ascension won plot stays 200px tall instead of being squeezed"
+  ],
+  "checks": [
+    {
+      "name": "Expanded Highest ascension won plot keeps its height on a phone",
+      "path": "/u/{player}",
+      "viewport": [402, 680],
+      "ready_when": "#helpWinGrid .multiple-panel-first canvas",
+      "steps": [
+        {"click": "#helpWinGrid .chart-expand"},
+        {"wait_for": ".chart-expand-body .multiple-panel-first canvas"}
+      ],
+      "expect": [
+        {"selector": ".chart-expand-body .multiple-panel-first .panel-canvas", "min": 1},
+        {"selector": ".chart-expand-body .multiple-panel-first canvas", "attr": ["style", "display: block; box-sizing: border-box; height: 200px; width: 344px;"], "new": true}
+      ]
+    }
+  ]
+}
