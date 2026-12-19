@@ -94,6 +94,22 @@ class Attempt(Fixture):
         self.assertTrue((self.p.dir / f"auto_snapshot_{V}.log").exists())
         self.assertFalse((self.p.dir / "auto_snapshot.lock").exists())
 
+    def test_scripts_come_from_the_modules_tools_not_the_data_root(self):
+        seen = []
+
+        def run(cmd, cwd, timeout):
+            seen.append((Path(cmd[1]), Path(cwd)))
+            if Path(cmd[1]).name == "game_builds.py":
+                self.assertEqual(Path(cmd[cmd.index("--out") + 1]), self.root)      # written to the data root
+                (self.root / "game_builds" / f"{V}.json").write_text(json.dumps(full_snapshot(V)), encoding="utf-8")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        self.assertEqual(self.go(runner=run)[0], "taken")
+        self.assertEqual(len(seen), 2)
+        for script, cwd in seen:
+            self.assertEqual(script.parent, Path(asn.__file__).resolve().parent)
+            self.assertNotIn(self.root.resolve(), script.resolve().parents)
+            self.assertNotIn(self.root.resolve(), [cwd.resolve(), *cwd.resolve().parents])
+
     def test_skipped_when_game_running(self):
         res, alerts = self.go(running=lambda: True)
         self.assertEqual(res, "skipped:game is running")

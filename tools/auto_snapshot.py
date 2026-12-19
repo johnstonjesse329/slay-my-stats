@@ -37,6 +37,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import auto_queue  # noqa: E402
 from auto_queue import _python, _run, remove_worktree  # noqa: E402,F401
 
+# The scripts run are this module's own (a worktree may be newer than the data root); only data, the ignored
+# inputs and game_builds/ come from the data root (p.snap_root).
+TOOLS = Path(__file__).resolve().parent
 GAME_PROCESS = "SlayTheSpire2.exe"
 REFRESH_TIMEOUT = 40 * 60
 SNAPSHOT_TIMEOUT = 5 * 60
@@ -203,14 +206,14 @@ def _take(bw, p, version: str, target: Path, runner, out_root: Path | None = Non
     branch = worktree_branch(version, root)
     wt = root.parent / f"smst-wt-{branch}"
     steps = [
-        ("refresh", [_python(), str(root / "tools" / "refresh_game_data.py"), "--worktree", branch],
+        ("refresh", [_python(), str(TOOLS / "refresh_game_data.py"), "--worktree", branch],
          REFRESH_TIMEOUT),
-        ("snapshot", [_python(), str(root / "tools" / "game_builds.py"), "--data-only", version,
+        ("snapshot", [_python(), str(TOOLS / "game_builds.py"), "--data-only", version,
                       "--from-data", str(wt / "local_data" / "game_data" / version),
-                      *(["--out", str(out_root)] if out_root else [])], SNAPSHOT_TIMEOUT),
+                      "--out", str(out_root or root)], SNAPSHOT_TIMEOUT),
     ]
     try:
-        return _steps(bw, steps, log, target, runner, version, root)
+        return _steps(bw, steps, log, target, runner, version, TOOLS.parent)
     finally:       # success, failure, timeout or Ctrl-C: the refresh worktree and branch do not stay behind
         if not remove_worktree(root, wt, branch, runner=_run):
             with open(log, "a", encoding="utf-8") as f:
