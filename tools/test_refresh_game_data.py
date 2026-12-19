@@ -21,6 +21,17 @@ def put(root, rel, text="x"):
     return p
 
 
+class RefreshBaseTest(unittest.TestCase):
+    def test_default_and_override(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ):
+            os.environ.pop("SMS_REFRESH_BASE", None)
+            self.assertEqual(rgd.refresh_base(), "origin/gamma")
+            os.environ["SMS_REFRESH_BASE"] = "my-branch"
+            self.assertEqual(rgd.refresh_base(), "my-branch")
+
+
 class RetiredTest(unittest.TestCase):
     def test_carry_entries_and_art_incl_portrait_and_thumbs(self):
         with tempfile.TemporaryDirectory() as t:
