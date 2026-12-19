@@ -212,6 +212,13 @@ and `checks`, each with a `path` (`{player}` is replaced), a required `ready_whe
 (`click`, `select`, `fill`, `wait_for`) and `expect` entries (`count`, `min`, `max`, `absent`, `visible`, `text`,
 `attr`), at least one marked `"new": true`.
 
+A change whose visible effect comes from how a run is derived at ingest (numbers read from a stored event log) shows
+nothing in a local run, because both builds serve the same stored profile. Such a spec sets `"rederive": true`: the
+local runs (branch and baseline) then each re-derive a scratch copy of the player's profile with their own worktree's
+code (under `D:\smst-intent-scratch`, removed afterwards) and serve that. It changes nothing on gamma and prod, and
+a spec without it runs exactly as before; see "Re-derived data" in `intent-checks/README.md`. The gate code that runs
+is the `tools/` of the checkout `release.py` is started from.
+
 What to assert: the delta a user would see, not that the page still works. Element counts per mode, the per-character
 cards for a named character with a player who has two or more, the legacy element gone, an exact piece of text.
 Always give the check a positive loaded state (`ready_when`) before a negative assertion: an `absent` on a page that

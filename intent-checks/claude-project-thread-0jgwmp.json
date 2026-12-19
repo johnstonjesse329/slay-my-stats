@@ -7,6 +7,7 @@
     "No text is added to the page"
   ],
   "player": "splitswigs",
+  "rederive": true,
   "checks": [
     {
       "name": "Cut-off fight is left out of its act's per-turn readings (first run)",
