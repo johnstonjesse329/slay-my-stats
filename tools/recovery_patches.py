@@ -8,7 +8,8 @@ export_game_data.py applies them before building:
     two broken forms, and both are rewritten to a plain
     `[DllImport("libc", EntryPoint = "...", SetLastError = true)] private static extern ...;`:
       - [LibraryImport] on non-partial methods (SYSLIB1050): the attribute is swapped back;
-      - the LibraryImport generator's output (CS0601, a [DllImport] on a method with a body,
+      - the LibraryImport generator's output (CS0601, a [DllImport] (or a leftover
+        [LibraryImport]) on a method with a body,
         plus [GeneratedCode]/[SkipLocalsInit] and a nested `__PInvoke` extern): the whole
         wrapper is replaced by the extern declaration, keeping EntryPoint and SetLastError.
   * ModStorage.cs: a lambda over a named tuple comes out with unnamed `(string, string)`
@@ -25,10 +26,10 @@ import re
 import sys
 from pathlib import Path
 
-# Generator-output wrapper: [DllImport(.. SetLastError ..)] + generated attributes + a method
+# Generator-output wrapper: [DllImport( (or [LibraryImport(, as some recoveries keep it).. SetLastError ..)] + generated attributes + a method
 # with a body that calls a nested __PInvoke extern. The body ends at the closing brace that
 # sits at the method's own indent.
-_WRAPPER = (r"^(?P<ind>[ \t]*)\[DllImport\((?P<args>[^\]\r\n]*SetLastError = true)\)\](?P<nl>\r?\n)"
+_WRAPPER = (r"^(?P<ind>[ \t]*)\[(?:DllImport|LibraryImport)\((?P<args>[^\]\r\n]*SetLastError = true)\)\](?P<nl>\r?\n)"
             r"(?:[ \t]*\[(?:GeneratedCode|SkipLocalsInit)[^\r\n]*\]\r?\n)+"
             r"[ \t]*(?:(?:private|public|internal|unsafe|static)\s+)+(?P<ret>[\w<>*\[\]?.]+)\s+"
             r"(?P<name>\w+)\((?P<params>[^)]*)\)\s*\{(?s:.*?)^(?P=ind)\}")
@@ -47,7 +48,7 @@ def _fix_crash(m):
 # A replacement of None means ModStorage's own fixer; a callable gets the match.
 PATCHES = [
     ("src/Core/Debug/CrashSignalHandlers.cs",
-     r"(?m)\[LibraryImport\(|" + _WRAPPER, _fix_crash,
+     r"(?m)" + _WRAPPER + r"|\[LibraryImport\(", _fix_crash,
      # a libc DllImport whose method is `extern` (the wrapper's inner __PInvoke has no
      # SetLastError, and its outer method has a body, so neither counts)
      r"\[DllImport\(\"libc\", EntryPoint = \"[^\"]*\", SetLastError = true\)\][^;{]*\bextern\b"),
