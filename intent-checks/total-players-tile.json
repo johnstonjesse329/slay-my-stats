@@ -1,0 +1,20 @@
+{
+  "branch": "total-players-tile",
+  "summary": "Across all players opens with a Players tile counting every profile",
+  "acceptance": [
+    "The first tile in Across all players is labelled Players",
+    "It shows how many players have an A10 win and how many have a Dread win"
+  ],
+  "checks": [
+    {
+      "name": "Players tile leads the section",
+      "path": "/",
+      "ready_when": ".site-cards .card",
+      "expect": [
+        {"selector": ".site-cards .card:first-child .label", "text": "Players", "new": true},
+        {"selector": ".site-cards .card:first-child .sub", "text": "with a Dread win", "new": true},
+        {"selector": ".site-cards .card", "min": 4}
+      ]
+    }
+  ]
+}
