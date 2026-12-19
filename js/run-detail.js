@@ -4706,6 +4706,9 @@ function partyRatingGridHtml(full, players) {
 
 // The one line a run with a cut-off log gets, under the first act that lost its per-turn stats.
 const logCutNote = floor => `Mod issue encountered: turn stats stop at floor ${floor}.`;
+// A run the mod never reported on (played before it was installed, or uploaded from the game's history) has
+// neither mods nor a turn log: its first act says so, in the same caption.
+const NO_MOD_DATA_NOTE = "No mod data for this run.";
 
 function renderKeepActs(run, nodes, measured) {
   const box = document.getElementById("detail-keep-acts");
@@ -4795,6 +4798,7 @@ function renderKeepActs(run, nodes, measured) {
   const cutFloor = !run.mp && Number.isInteger(run.logCut?.floor) ? run.logCut.floor : null;
   const cutAct = cutFloor === null ? null : nodes.find(n => n.floor + 1 === cutFloor)?.act ?? acts.find(a => !a.log)?.act ?? null;
   const noteAct = cutAct === null ? null : acts.find(a => a.act >= cutAct)?.act;
+  const noModAct = cutFloor === null && !(run.mods || []).length && !acts.some(a => a.log) ? acts[0]?.act : null;
   box.innerHTML = wholeCard + acts.map(a => {
     const log = a.log;
     const perTurn = v => (v / log.turns).toFixed(1);
@@ -4813,6 +4817,7 @@ function renderKeepActs(run, nodes, measured) {
         : cutFloor !== null ? `<div class="ka-half ka-flow ka-none"><span aria-label="Unavailable" role="img">—</span></div>` : "") +
       `</div>` +
       (a.act === noteAct ? `<p class="ka-sub ka-cut">${logCutNote(cutFloor)}</p>` : "") +
+      (a.act === noModAct ? `<p class="ka-sub ka-cut">${NO_MOD_DATA_NOTE}</p>` : "") +
       (a.furCoatOmitted ? `<p class="keep-note">Fur Coat: ${a.furCoatOmitted} marked ${a.furCoatOmitted === 1 ? "fight" : "fights"} (enemies started at 1 HP each) left out of this act's averages and rating; the other ${a.fights} still count.</p>` : "") +
       `</div>`;
   }).join("") + unratedCards;
