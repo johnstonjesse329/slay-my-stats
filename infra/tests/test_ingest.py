@@ -4849,7 +4849,7 @@ class HealthDigestTests(Uploads, unittest.TestCase):
         self.store.objects[health.PICKS_KEY] = (b"x", NOW - 3600, "e", {})
         data = self.section(s3=self.good_s3())
         labels = [r["label"] for r in data["rows"]]
-        self.assertEqual(labels, ["Failed quietly", "S3 requests", "Mod logs", "Last profile rebuild", "Pick model file", "Health checks"])
+        self.assertEqual(labels, ["Failed quietly", "Upload stalls", "S3 requests", "Mod logs", "Last profile rebuild", "Pick model file", "Health checks"])
         self.assertEqual(data["flagged"], 0)
 
     def test_the_checks_own_s3_requests_are_counted_in_one_line(self):

@@ -10,6 +10,7 @@ Routes, all under /auth/ on the site's own origin (CloudFront sends them here):
     GET/POST /auth/feedback       -> feedback.handle
     GET/POST /auth/reactions      -> reactions.handle (What's new; reading needs no sign-in)
     POST /auth/upload             -> an upload URL (handler.authorize), only where `upload` is given
+    POST /auth/upload-report      -> counts a page that stopped by itself, only where `report` is given
 
 The cookie is `<steam id>.<expiry>.<HMAC-SHA256 of both>`, host-only, Secure, HttpOnly and
 SameSite=Lax, so other sites can neither read it nor send it on a cross-site POST.
@@ -139,8 +140,9 @@ def same_origin(event) -> bool:
     return (event.get("headers") or {}).get("origin") == origin()
 
 
-def handle(event, upload=None) -> dict:
-    """Answer one /auth/ request. `upload(event, steam)` serves /auth/upload where given."""
+def handle(event, upload=None, report=None) -> dict:
+    """Answer one /auth/ request. `upload(event, steam)` serves /auth/upload and
+    `report(event, steam)` serves /auth/upload-report where given."""
     import handler  # the OpenID check and IngestError live there
     path = event.get("rawPath", "").rstrip("/")
     method = event.get("requestContext", {}).get("http", {}).get("method")
@@ -161,6 +163,15 @@ def handle(event, upload=None) -> dict:
         if not same_origin(event):
             return _json(403, {"error": "forbidden", "message": "Uploads must start from the site."})
         return upload(event, steam)
+    if path == "/auth/upload-report" and report:
+        if method != "POST":
+            return _json(405, {"error": "method_not_allowed", "message": "POST only."})
+        steam = steam_id(event)
+        if not steam:
+            return _json(401, {"error": "signed_out"})
+        if not same_origin(event):
+            return _json(403, {"error": "forbidden"})
+        return report(event, steam)
     if path == "/auth/logout":
         if method != "POST" or not same_origin(event):
             return _json(405, {"error": "method_not_allowed"})

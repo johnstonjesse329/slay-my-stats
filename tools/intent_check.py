@@ -578,13 +578,15 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
     return res
 
 
-def _stub_upload(page, stub: dict) -> str:
+def _stub_upload(page, stub: dict, url: str = "") -> str:
     """Answer the upload page's network calls (sign-in check, upload URL, the S3 post,
     the result poll) so its steps can be driven on any stage without a real sign-in or
     a real upload. `stub`: {"files": [{"name", "text"}], "result": {...} | null}.
+    The fake upload host follows the page's scheme (https pages block http as mixed content).
     Returns a temp folder holding the files, for the pick_files step."""
     import tempfile
     from pathlib import Path
+    scheme = "https" if url.startswith("https") else "http"
     folder = tempfile.mkdtemp(prefix="smst-intent-upload-")
     for f in stub.get("files", []):
         (Path(folder) / f["name"]).write_text(f["text"], encoding="utf-8")
@@ -597,7 +599,7 @@ def _stub_upload(page, stub: dict) -> str:
         if path == "/auth/me":
             return j({"steamId": "7656"})
         if path == "/auth/upload":
-            return j({"url": "https://upload-stub.test/up", "fields": {"k": "v"}, "uploadId": "U1", "maxBytes": 10**6, "slug": "stub"})
+            return j({"url": f"{scheme}://upload-stub.test/up", "fields": {"k": "v"}, "uploadId": "U1", "maxBytes": 10**6, "slug": "stub"})
         if path == "/users/stub.json.gz":
             return j({}, 404)
         if path == "/users/_uploads/U1.json.gz":
@@ -609,12 +611,12 @@ def _stub_upload(page, stub: dict) -> str:
     page.route("**/auth/upload", answer)
     page.route("**/users/stub.json.gz", answer)
     page.route("**/users/_uploads/U1.json.gz", answer)
-    page.route("https://upload-stub.test/**", answer)
+    page.route(f"{scheme}://upload-stub.test/**", answer)
     return folder
 
 
 def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result) -> None:
-    folder = _stub_upload(page, chk["upload_stub"]) if chk.get("upload_stub") else None
+    folder = _stub_upload(page, chk["upload_stub"], url) if chk.get("upload_stub") else None
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:

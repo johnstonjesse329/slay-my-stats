@@ -1,0 +1,42 @@
+{
+  "branch": "upload-stall-report",
+  "summary": "When the upload page stops because no run files were found, it quietly tells the server; nothing changes on screen",
+  "acceptance": [
+    "Picking a folder with no .run files shows the same message as before",
+    "The page records that the stop was reported, without showing anything"
+  ],
+  "checks": [
+    {
+      "name": "No run files is reported",
+      "path": "/upload",
+      "ready_when": ".upload-btn",
+      "upload_stub": {
+        "files": [
+          {
+            "name": "a.txt",
+            "text": "x"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "pick_files": "#upload-folder"
+        },
+        {
+          "wait_for": ".upload-progress-note"
+        }
+      ],
+      "expect": [
+        {
+          "selector": ".upload-progress-note",
+          "text": "No .run files found"
+        },
+        {
+          "selector": ".upload-progress-note[data-stall-reported=\"no_files\"]",
+          "count": 1,
+          "new": true
+        }
+      ]
+    }
+  ]
+}

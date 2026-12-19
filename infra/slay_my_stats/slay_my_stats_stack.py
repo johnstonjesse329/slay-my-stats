@@ -1250,7 +1250,7 @@ class SlayMyStatsStack(Stack):
         # CloudFront-Viewer-Address (the rate limit's address) is among the viewer headers this
         # policy forwards; the Host header isn't, since the Function URL answers only its own.
         # x-origin-verify vouches for that address (see viewer_ip in the handler).
-        # Behaviors match in the order they're added, so gamma's auth/upload goes before auth/*.
+        # Behaviors match in the order they're added, so gamma's auth/upload and auth/upload-report go before auth/*.
         def auth_behavior(path, url):
             distribution.add_behavior(
                 path, origins.HttpOrigin(Fn.select(2, Fn.split("/", url)),
@@ -1261,6 +1261,8 @@ class SlayMyStatsStack(Stack):
                 origin_request_policy=cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
             )
         auth_behavior("auth/upload" if gamma else "auth/*", fn_url.url)
+        if gamma:  # prod's auth/* already covers the upload page's stall report
+            auth_behavior("auth/upload-report", fn_url.url)
 
         if gamma:
             auth_fn = lambda_.Function(
