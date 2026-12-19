@@ -375,6 +375,8 @@ def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=N
     finally:
         if dest.exists() and root in dest.parents:
             shutil.rmtree(dest, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            dest.parent.rmdir()  # the slug folder, once its last copy is gone
 
 
 @contextlib.contextmanager

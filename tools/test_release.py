@@ -976,6 +976,7 @@ class Intent(Env):
         import intent_check
         self.ic = intent_check
         self.calls = []
+        self.serves = []   # the extra keywords each serve_local got (rederive, slug, label)
         self.verdicts = []   # Results returned by run_spec in order; default ok
         self.worktrees = []
 
@@ -985,7 +986,8 @@ class Intent(Env):
             yield self.root / f"wt-{kind}"
 
         @contextlib.contextmanager
-        def fake_serve(wt, players=()):
+        def fake_serve(wt, players=(), **kw):
+            self.serves.append(kw)
             yield "http://127.0.0.1:1"
 
         def fake_run(specs, url, **kw):
@@ -1027,6 +1029,16 @@ class Intent(Env):
         self.assertEqual((it["local_ok_sha"], it["checks"]), (sha, ["c1"]))
         self.assertEqual(it["baseline_sha"], sh(self.work, "git", "rev-parse", "origin/main"))
         self.assertEqual(it["acceptance"], ["the new thing shows"])
+        self.assertEqual([k.get("rederive") for k in self.serves], [False, False])  # a plain spec never re-derives
+
+    def test_a_rederive_spec_asks_each_local_build_to_rederive_with_its_own_label(self):
+        name = "feat/ui"
+        spec = json.loads(spec_json(name))
+        spec["rederive"] = True
+        self.branch(name, {"js/new.js": "x", self.ic.spec_path(name): json.dumps(spec)})
+        self.ready(name)
+        self.assertEqual([(k["rederive"], k["label"], k["slug"]) for k in self.serves],
+                         [(True, "branch", "feat-ui"), (True, "baseline", "feat-ui")])
 
     def test_a_failing_local_run_or_baseline_is_a_refusal_and_nothing_is_queued(self):
         self.ui_branch()
