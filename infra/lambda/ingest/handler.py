@@ -3180,6 +3180,51 @@ def _site_upload(event: dict, steam_id: str) -> dict:
     return _response(200, result)
 
 
+STALL_REASONS = ("no_files", "send_failed", "no_answer", "unreachable")
+STALL_MAX_BODY = 256
+STALL_LIMIT, STALL_WINDOW_S = 5, 600
+_stall_seen: dict = {}  # steam id -> times of recent accepted reports (this container only)
+
+
+def _stall_allowed(steam_id: str, now: float) -> bool:
+    for k in [k for k, v in _stall_seen.items() if not v or v[-1] <= now - STALL_WINDOW_S]:
+        del _stall_seen[k]
+    recent = [t for t in _stall_seen.get(steam_id, []) if t > now - STALL_WINDOW_S]
+    if len(recent) >= STALL_LIMIT:
+        _stall_seen[steam_id] = recent
+        return False
+    recent.append(now)
+    _stall_seen[steam_id] = recent
+    return True
+
+
+def _site_stall_report(event: dict, steam_id: str) -> dict:
+    """POST /auth/upload-report from a signed-in page that stopped by itself (session.handle
+    checked the session). Counts the stop in the logs and nothing else: no store, no Steam id
+    or address in the line, and no "via"/"status" key, so no alarm or quiet-failure scan sees it."""
+    def answer(status):
+        return {"statusCode": status, "headers": {"cache-control": "no-store"}, "body": ""}
+    raw = event.get("body") or ""
+    try:
+        if event.get("isBase64Encoded"):
+            if len(raw) > STALL_MAX_BODY * 2:
+                return answer(400)
+            raw = base64.b64decode(raw, validate=True)
+        else:
+            raw = raw.encode()
+        if len(raw) > STALL_MAX_BODY:
+            return answer(400)
+        body = json.loads(raw)
+    except (ValueError, TypeError):
+        return answer(400)
+    reason = body.get("reason") if isinstance(body, dict) else None
+    if not isinstance(reason, str) or reason not in STALL_REASONS:
+        return answer(400)
+    if _stall_allowed(steam_id, time.time()):
+        print(json.dumps({"upload_stall": reason}))
+    return answer(204)
+
+
 def lambda_handler(event, context):
     """The Function URL (payload format 2.0). The site's way in (ENTRY "site") serves /auth/*
     through CloudFront: Steam sign-in, uploads and, on prod, feedback (session.py). The mod's
@@ -3189,7 +3234,7 @@ def lambda_handler(event, context):
     entry = os.environ.get("ENTRY", "")
     if path.startswith("/auth/") and entry != "mod":
         import session
-        return session.handle(event, upload=_site_upload)
+        return session.handle(event, upload=_site_upload, report=_site_stall_report)
     if http.get("method") != "POST":
         return _response(405, {"error": "method_not_allowed", "message": "POST only."})
     # Log lines from the mod's way in say so: the stack counts them, and
@@ -3855,6 +3900,14 @@ def health_section(store, now: float, day: str, uploads: dict, logs_client=None,
                 client = boto3.client("logs")
             return health.quiet_failures(client, groups, now)
         rows += health.run_check("Failed quietly", quiet)
+
+        def stalls():
+            client = logs_client
+            if client is None:
+                import boto3  # only on Lambda
+                client = boto3.client("logs")
+            return health.upload_stall_rows(client, groups, now)
+        rows += health.run_check("Upload stalls", stalls)
     prefix = os.environ.get("S3_ACCESS_LOG_PREFIX")
     if prefix and (s3_logs is not None or os.environ.get("ACCESS_LOG_BUCKET")):
         log_store = health.CountingStore(s3_logs or S3Store(os.environ["ACCESS_LOG_BUCKET"]))

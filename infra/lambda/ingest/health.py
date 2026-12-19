@@ -11,6 +11,8 @@ The checks:
   quiet_failures    upload code that catches an error and only logs it (a log line with a key
                     ending "_failed", or a "warning" key), counted over the last day in the
                     Lambda log groups.
+  upload_stall_rows pages of the upload page that stopped by themselves (counted from the
+                    {"upload_stall": reason} lines of /auth/upload-report); never flagged.
   s3_requests       yesterday's S3 requests to the data bucket from the S3 server access logs,
                     next to the days kept before (analytics/health/s3-<day>.json.gz).
   mod_log_rows      how many mod runs' own logs were cut off or reported trouble, per mod
@@ -201,6 +203,57 @@ def quiet_failures(client, groups: list[tuple[str, str]], now: float, pages: int
     for p in problems:
         rows.append(row("Failed quietly", f"{CHECK} - {p}", True))
     return rows
+
+
+STALL_PATTERN = "{ $.upload_stall = * }"
+STALL_GROUP = "Ingest"
+STALL_LABEL = "Upload stalls"
+
+
+def upload_stall_rows(client, groups: list[tuple[str, str]], now: float, pages: int = LOG_PAGES_PER_GROUP,
+                      budget_s: float = LOG_BUDGET_S, clock=time.monotonic) -> list[dict]:
+    """One row counting the upload page's self-reported stops over the last 24 hours, by reason,
+    read from the group labelled "Ingest". Counts are advisory, so the row is never flagged: a
+    read that fails says so in the row, and one that stopped early says "partly read"."""
+    try:
+        group = next((name for label, name in groups if label == STALL_GROUP), None)
+        if group is None:
+            return []
+        start, end = int((now - DAY_S) * 1000), int(now * 1000)
+        counts = collections.Counter()
+        deadline = clock() + budget_s
+        token, read, stopped = None, 0, False
+        while True:
+            if read >= pages or clock() > deadline:
+                stopped = True
+                break
+            args = {"logGroupName": group, "startTime": start, "endTime": end, "limit": 10000,
+                    "filterPattern": STALL_PATTERN}
+            if token:
+                args["nextToken"] = token
+            page = client.filter_log_events(**args)
+            read += 1
+            for event in page.get("events", []):
+                try:
+                    obj = json.loads(event.get("message", ""))
+                except ValueError:
+                    continue
+                reason = obj.get("upload_stall") if isinstance(obj, dict) else None
+                if isinstance(reason, str) and _KEY_OK.fullmatch(reason):
+                    counts[reason] += 1
+            token = page.get("nextToken")
+            if not token:
+                break
+        total = sum(counts.values())
+        if total:
+            text = f"{_n(total)} (" + ", ".join(f"{k} x{_n(n)}" for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))) + ")"
+        else:
+            text = "none in the last 24 hours"
+        if stopped:
+            text += " - partly read"
+        return [row(STALL_LABEL, text)]
+    except Exception as e:  # noqa: BLE001
+        return [row(STALL_LABEL, f"could not be read ({type(e).__name__})")]
 
 
 # ---------------------------------------------------------------------------

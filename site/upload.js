@@ -355,6 +355,24 @@
     if (link) note.append(" ", el("a", { href: link.href, textContent: link.text }));
   }
 
+  // Tell the server, without a word to the player, that this page stopped by itself
+  // (no_files | send_failed | no_answer | unreachable), so the stops can be counted.
+  // Fire and forget: never awaited, never allowed to change or delay what the page does.
+  // At most 3 per page load; data-stall-reported on the note lets a browser check see it.
+  let stallReports = 0;
+  function reportStall(status, reason) {
+    try {
+      if (stallReports >= 3) return;
+      stallReports += 1;
+      noteOf(status).setAttribute("data-stall-reported", reason);
+      const sent = fetch("/auth/upload-report", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reason }), keepalive: true,
+      });
+      if (sent && sent.catch) sent.catch(() => {});
+    } catch (e) { /* never in the player's way */ }
+  }
+
   // An upload URL handed out for this sign-in and not yet used: a send that
   // failed on the way to S3 can try again with it, without a new sign-in.
   let pending = null;  // {auth, at}
@@ -374,6 +392,7 @@
       result = await resp.json();
     } catch (e) {
       setStatus(status, "Upload failed — couldn't reach the server. Try again in a moment.");
+      reportStall(status, "unreachable");
       return null;
     }
     if (!resp.ok) {
@@ -404,6 +423,7 @@
     const { runs, unreadable } = await readRuns(files);
     if (!runs.length) {
       setStatus(status, "No .run files found there. Pick the history folder itself (the one full of numbered .run files).");
+      reportStall(status, "no_files");
       return;
     }
 
@@ -464,6 +484,7 @@
     }
     if (!resp || !resp.ok) {
       setStatus(status, "Upload failed — couldn't send the file. Pick the folder again to retry.");
+      reportStall(status, "send_failed");
       return;
     }
     pending = null;
@@ -474,6 +495,7 @@
       ? { href: `/u/${(result && result.slug) || slug}`, text: "View profile" } : null;
     if (!result) {
       setStatus(status, "Your runs are uploaded but still being added. Check your profile in a few minutes.", profileLink, "late");
+      reportStall(status, "no_answer");
       return;
     }
     if (result.status !== "done") {
