@@ -3152,9 +3152,9 @@ def _site_upload(event: dict, steam_id: str) -> dict:
     try:
         result = authorize(steam_id, viewer_ip(event), store, store.presign_post)
     except IngestError as e:
-        print(json.dumps({"status": e.status, "code": e.code}))
+        print(json.dumps({"via": "site", "status": e.status, "code": e.code}))
         return _response(e.status, {"error": e.code, "message": e.message})
-    print(json.dumps({"status": 200, "uploadId": result["uploadId"]}))
+    print(json.dumps({"via": "site", "status": 200, "uploadId": result["uploadId"]}))
     record_upload(store, event, result, "site")
     return _response(200, result)
 

@@ -2211,6 +2211,8 @@ def smoke_test_site() -> None:
         payload = config["gammaAllowedSteamIds"][0] + "." + str(int(time.time()) + 600)
         signature = hmac.new(config["gammaSessionSecret"].encode(), payload.encode(), hashlib.sha256).hexdigest()
         smoke_env["SMS_SMOKE_COOKIE"] = payload + "." + signature
+        # Lets the upload check read the private analytics note it just caused (viewer address).
+        smoke_env["SMS_SMOKE_BUCKET"] = DATA_BUCKETS["gamma"]
     r = subprocess.run([sys.executable, str(SRC / "tools" / "smoke_site.py"), DOMAIN_NAME],
                        env=smoke_env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
