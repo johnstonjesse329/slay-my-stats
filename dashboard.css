@@ -2142,6 +2142,9 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .ka-note { color: var(--text-dim); font-size: var(--fs-sm); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ka-sub { grid-column: 1 / -1; margin-top: -0.3rem; color: var(--text-dim); font-size: var(--fs-sm); }
 .ka-sub:empty { display: none; }
+.ka-cut { margin: 0.7rem 0 0; }
+/* No per-turn readings on a run whose log was cut off: one dash holds the half's place. */
+.ka-none { display: flex; align-items: center; justify-content: center; color: var(--text-dim); }
 /* Damage taken against the average win's two cut points: Hype, Mid and Low as three zones
    (mark and word inside, the word dropped when a zone is narrow), a pointer with the act's
    figure, and each cut number under the edge it belongs to. The top margin keeps the

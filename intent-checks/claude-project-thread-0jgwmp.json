@@ -1,10 +1,11 @@
 {
   "branch": "claude/project-thread-0jgwmp",
-  "summary": "On a run whose mod event log was cut off mid-fight, the cut-off fight no longer feeds the per-turn readings of its act",
+  "summary": "On a run whose mod event log was cut off mid-fight, the cut-off fight no longer feeds the per-turn readings of its act, and the run page says where the turn stats stop",
   "acceptance": [
     "On a run whose event log stops inside a fight while later floors were played, the act summary's per-card reading is computed without that fight (run 1796765467: 9.2/card, not 7.9/card; run 1796792673: 5.4/card, not 4.5/card)",
     "On a run whose event log is whole, the act summary's per-turn readings still render as before (run 1796682970: 7.5/card)",
-    "No text is added to the page"
+    "A run with a cut-off log shows 'Mod issue encountered: turn stats stop at floor N.' under its first affected act and a dash in each later act with no readings (run 1796765467: floor 22; run 1796792673: floor 17)",
+    "A run with a whole log shows neither the note nor a dash (run 1796682970)"
   ],
   "player": "splitswigs",
   "rederive": true,
@@ -17,8 +18,10 @@
       "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
       "expect": [
         {"selector": "#detail-keep-acts .ka-note", "min": 1},
-        {"selector": "#detail-keep-acts .ka-note", "text": "9.2/card", "new": true},
-        {"selector": "#detail-keep-acts .ka-note:has-text(\"7.9/card\")", "absent": true, "new": true}
+        {"selector": "#detail-keep-acts .ka-note", "text": "9.2/card"},
+        {"selector": "#detail-keep-acts .ka-note:has-text(\"7.9/card\")", "absent": true},
+        {"selector": "#detail-keep-acts .ka-cut", "text": "Mod issue encountered: turn stats stop at floor 22.", "new": true},
+        {"selector": "#detail-keep-acts .ka-none", "count": 1, "new": true}
       ]
     },
     {
@@ -28,8 +31,10 @@
       "ready_when": "#detail-keep-share-chart",
       "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
       "expect": [
-        {"selector": "#detail-keep-acts .ka-note", "text": "5.4/card", "new": true},
-        {"selector": "#detail-keep-acts .ka-note:has-text(\"4.5/card\")", "absent": true, "new": true}
+        {"selector": "#detail-keep-acts .ka-note", "text": "5.4/card"},
+        {"selector": "#detail-keep-acts .ka-note:has-text(\"4.5/card\")", "absent": true},
+        {"selector": "#detail-keep-acts .ka-cut", "text": "Mod issue encountered: turn stats stop at floor 17.", "new": true},
+        {"selector": "#detail-keep-acts .ka-none", "count": 1, "new": true}
       ]
     },
     {
@@ -40,7 +45,9 @@
       "steps": [{"wait_for": "#detail-keep-acts .ka-note"}],
       "expect": [
         {"selector": "#detail-keep-acts .ka-note", "text": "7.5/card"},
-        {"selector": "#detail-keep-acts .ka-note", "min": 2}
+        {"selector": "#detail-keep-acts .ka-note", "min": 2},
+        {"selector": "#detail-keep-acts .ka-cut", "absent": true},
+        {"selector": "#detail-keep-acts .ka-none", "absent": true}
       ]
     }
   ]
