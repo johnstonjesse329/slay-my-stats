@@ -1,0 +1,82 @@
+{
+  "branch": "upload-steps-endings",
+  "summary": "Every ending of the upload page closes its step list: no step is left looking in progress",
+  "acceptance": [
+    "After an upload that added nothing (runs skipped for ending before floor 3) all five steps show a tick",
+    "When no run files are found the stopped step shows a cross, not a bullet"
+  ],
+  "checks": [
+    {
+      "name": "Skipped-only upload ticks every step",
+      "path": "/upload",
+      "ready_when": ".upload-btn",
+      "upload_stub": {
+        "files": [
+          {
+            "name": "1.run",
+            "text": "{\"start_time\": 1}"
+          }
+        ],
+        "result": {
+          "status": "done",
+          "slug": "stub",
+          "total": 5,
+          "added": 0,
+          "duplicates": 0,
+          "skippedEarly": 1
+        }
+      },
+      "steps": [
+        {
+          "pick_files": "#upload-folder"
+        },
+        {
+          "wait_for": ".upload-progress-note"
+        }
+      ],
+      "expect": [
+        {
+          "selector": ".upload-progress li",
+          "count": 5
+        },
+        {
+          "selector": ".upload-progress li.done",
+          "count": 5,
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "No run files marks the step failed",
+      "path": "/upload",
+      "ready_when": ".upload-btn",
+      "upload_stub": {
+        "files": [
+          {
+            "name": "a.txt",
+            "text": "x"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "pick_files": "#upload-folder"
+        },
+        {
+          "wait_for": ".upload-progress-note"
+        }
+      ],
+      "expect": [
+        {
+          "selector": ".upload-progress li",
+          "count": 5
+        },
+        {
+          "selector": ".upload-progress li.fail",
+          "count": 1,
+          "new": true
+        }
+      ]
+    }
+  ]
+}

@@ -90,8 +90,8 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect"}
-STEP_KEYS = {"click", "select", "fill", "wait_for"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub"}
+STEP_KEYS = {"click", "select", "fill", "wait_for", "pick_files"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
 SLUG_RX = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -115,9 +115,9 @@ def _validate_step(where: str, s) -> list[str]:
     out = _unknown(where, s, STEP_KEYS)
     ops = [k for k in s if k in STEP_KEYS]
     if len(ops) != 1:
-        return out + [f"{where}: exactly one of click/select/fill/wait_for per step (got {len(ops)})"]
+        return out + [f"{where}: exactly one of click/select/fill/wait_for/pick_files per step (got {len(ops)})"]
     k, v = ops[0], s[ops[0]]
-    if k in ("click", "wait_for"):
+    if k in ("click", "wait_for", "pick_files"):
         if not _is_str(v):
             out.append(f"{where}: {k} needs a selector string")
     elif not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) and _is_str(v[0])):
@@ -175,6 +175,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out.append(f"{where}: a check is an object")
             continue
         out += _unknown(where, c, CHECK_KEYS)
+        if "upload_stub" in c and not (isinstance(c["upload_stub"], dict) and isinstance(c["upload_stub"].get("files"), list)):
+            out.append(f"{where}: upload_stub needs {{\"files\": [{{\"name\", \"text\"}}], \"result\": {{...}}}}")
         if not _is_str(c.get("name")):
             out.append(f"{where}: name must be a non-empty string")
         path = c.get("path")
@@ -576,7 +578,43 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
     return res
 
 
+def _stub_upload(page, stub: dict) -> str:
+    """Answer the upload page's network calls (sign-in check, upload URL, the S3 post,
+    the result poll) so its steps can be driven on any stage without a real sign-in or
+    a real upload. `stub`: {"files": [{"name", "text"}], "result": {...} | null}.
+    Returns a temp folder holding the files, for the pick_files step."""
+    import tempfile
+    from pathlib import Path
+    folder = tempfile.mkdtemp(prefix="smst-intent-upload-")
+    for f in stub.get("files", []):
+        (Path(folder) / f["name"]).write_text(f["text"], encoding="utf-8")
+
+    def answer(route):
+        u = route.request.url.split("?")[0]
+        path = "/" + u.split("//", 1)[-1].split("/", 1)[-1]
+        def j(o, code=200):
+            route.fulfill(status=code, content_type="application/json", body=json.dumps(o))
+        if path == "/auth/me":
+            return j({"steamId": "7656"})
+        if path == "/auth/upload":
+            return j({"url": "http://upload-stub.test/up", "fields": {"k": "v"}, "uploadId": "U1", "maxBytes": 10**6, "slug": "stub"})
+        if path == "/users/stub.json.gz":
+            return j({}, 404)
+        if path == "/users/_uploads/U1.json.gz":
+            return j(stub["result"]) if stub.get("result") else j({}, 404)
+        if "upload-stub.test" in u:
+            return route.fulfill(status=204, body="")
+        route.fallback()
+    page.route("**/auth/me", answer)
+    page.route("**/auth/upload", answer)
+    page.route("**/users/stub.json.gz", answer)
+    page.route("**/users/_uploads/U1.json.gz", answer)
+    page.route("http://upload-stub.test/**", answer)
+    return folder
+
+
 def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result) -> None:
+    folder = _stub_upload(page, chk["upload_stub"]) if chk.get("upload_stub") else None
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -594,6 +632,8 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
                 page.locator(s["click"]).first.click(timeout=EXPECT_TIMEOUT_MS)
             elif "select" in s:
                 page.locator(s["select"][0]).first.select_option(s["select"][1], timeout=EXPECT_TIMEOUT_MS)
+            elif "pick_files" in s:
+                page.locator(s["pick_files"]).first.set_input_files(folder, timeout=EXPECT_TIMEOUT_MS)
             elif "fill" in s:
                 page.locator(s["fill"][0]).first.fill(s["fill"][1], timeout=EXPECT_TIMEOUT_MS)
             else:
