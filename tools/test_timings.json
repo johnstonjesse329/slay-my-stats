@@ -1,89 +1,361 @@
 {
-  "infra/tests/test_auto_queue.py": 43,
-  "infra/tests/test_auto_snapshot.py": 36,
-  "infra/tests/test_benchmark.py": 4,
-  "infra/tests/test_build_watch.py": 3,
-  "infra/tests/test_builds.py": 3,
-  "infra/tests/test_check_popups.py": 9,
-  "infra/tests/test_check_run_data.py": 2,
-  "infra/tests/test_check_styles.py": 4,
-  "infra/tests/test_deck_links.py": 2,
-  "infra/tests/test_deploy.py": 47,
-  "infra/tests/test_deploy_lanes.py": 7,
-  "infra/tests/test_deploy_reuse.py": 2,
-  "infra/tests/test_deploy_timings.py": 7,
-  "infra/tests/test_dread_icon_labels.py": 2,
-  "infra/tests/test_feedback.py": 83,
-  "infra/tests/test_gamma_auth.py": 3,
-  "infra/tests/test_ingest.py": 46,
-  "infra/tests/test_jump_bar.py": 2,
-  "infra/tests/test_lambda_errors.py": 2,
-  "infra/tests/test_log_health.py": 3,
-  "infra/tests/test_measured.py": 2,
-  "infra/tests/test_mod_pack.py": 2,
-  "infra/tests/test_mod_refusals_filter.py": 39,
-  "infra/tests/test_no_syntax_warnings.py": 2,
-  "infra/tests/test_pick_layer_cache.py": 77,
-  "infra/tests/test_pick_model.py": 195,
-  "infra/tests/test_pick_screens.py": 2,
-  "infra/tests/test_prod_lambda_errors_alarm.py": 41,
-  "infra/tests/test_rebuild.py": 3,
-  "infra/tests/test_rebuild_pool.py": 2,
-  "infra/tests/test_rebuild_scope.py": 4,
-  "infra/tests/test_run_help_asks.py": 4,
-  "infra/tests/test_run_help_render.py": 7,
-  "infra/tests/test_s3_burst_report.py": 8,
-  "infra/tests/test_s3_cache.py": 6,
-  "infra/tests/test_s3_reads_guard.py": 2,
-  "infra/tests/test_secrets_not_in_lambda_env.py": 40,
-  "infra/tests/test_session.py": 3,
-  "infra/tests/test_ship.py": 184,
-  "infra/tests/test_showcase.py": 2,
-  "infra/tests/test_since_tally.py": 3,
-  "infra/tests/test_snapshots.py": 3,
-  "infra/tests/test_stack_env.py": 41,
-  "infra/tests/test_tips.py": 4,
-  "infra/tests/test_tips_report.py": 2,
-  "infra/tests/test_upload_check.py": 2,
-  "infra/tests/test_upload_stall_report.py": 40,
-  "infra/tests/test_views.py": 2,
-  "infra/tests/test_whats_new.py": 33,
-  "tools/power_curve/test_derive_telemetry.py": 7,
-  "tools/power_curve/test_local_data.py": 3,
-  "tools/test_ancient_handed_over.py": 3,
-  "tools/test_art_manifest.py": 2,
-  "tools/test_build_card_versions.py": 2,
-  "tools/test_check_beta_not_filtering.py": 3,
-  "tools/test_check_owner_quotes.py": 2,
-  "tools/test_check_pushed_history.py": 42,
-  "tools/test_check_whatsnew_shots.py": 6,
-  "tools/test_command_contract.py": 11,
-  "tools/test_deploy_lock.py": 8,
-  "tools/test_derive_shop_prices.py": 2,
-  "tools/test_diff_game_data.py": 2,
-  "tools/test_feedback_batch.py": 28,
-  "tools/test_game_builds.py": 5,
-  "tools/test_install_shared_hooks.py": 170,
-  "tools/test_intent_check.py": 52,
-  "tools/test_no_detached_process.py": 2,
-  "tools/test_partners.py": 9,
-  "tools/test_post_checkout.py": 16,
-  "tools/test_preview.py": 3,
-  "tools/test_prod_check.py": 2,
-  "tools/test_recovery_patches.py": 2,
-  "tools/test_refresh_fight_demand.py": 2,
-  "tools/test_refresh_game_data.py": 2,
-  "tools/test_release.py": 608,
-  "tools/test_run_db.py": 133,
-  "tools/test_run_records_overkill.py": 2,
-  "tools/test_run_tests.py": 179,
-  "tools/test_ship_live.py": 9,
-  "tools/test_smoke_upload.py": 4,
-  "tools/test_synergy.py": 2,
-  "tools/test_synergy_roles.py": 2,
-  "tools/test_upload_stall_page.py": 13,
-  "tools/test_versioned_game_data.py": 7,
-  "tools/test_whats_at.py": 25,
-  "tools/test_worktree_remove.py": 95,
-  "tools/test_worktree_setup.py": 1
+  "infra/tests/test_auto_queue.py": {
+    "seconds": 43,
+    "basis": "estimated"
+  },
+  "infra/tests/test_auto_snapshot.py": {
+    "seconds": 36,
+    "basis": "estimated"
+  },
+  "infra/tests/test_benchmark.py": {
+    "seconds": 4,
+    "basis": "estimated"
+  },
+  "infra/tests/test_build_watch.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_builds.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_check_popups.py": {
+    "seconds": 9,
+    "basis": "estimated"
+  },
+  "infra/tests/test_check_run_data.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_check_styles.py": {
+    "seconds": 4,
+    "basis": "estimated"
+  },
+  "infra/tests/test_deck_links.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_deploy.py": {
+    "seconds": 22,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:32:09-0600"
+  },
+  "infra/tests/test_deploy_lanes.py": {
+    "seconds": 7,
+    "basis": "estimated"
+  },
+  "infra/tests/test_deploy_reuse.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_deploy_timings.py": {
+    "seconds": 7,
+    "basis": "estimated"
+  },
+  "infra/tests/test_dread_icon_labels.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_feedback.py": {
+    "seconds": 19,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:32:28-0600"
+  },
+  "infra/tests/test_gamma_auth.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_ingest.py": {
+    "seconds": 20,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:32:48-0600"
+  },
+  "infra/tests/test_jump_bar.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_lambda_errors.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_log_health.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_measured.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_mod_pack.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_mod_refusals_filter.py": {
+    "seconds": 39,
+    "basis": "estimated"
+  },
+  "infra/tests/test_no_syntax_warnings.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_pick_layer_cache.py": {
+    "seconds": 23,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:33:11-0600"
+  },
+  "infra/tests/test_pick_model.py": {
+    "seconds": 50,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:28:43-0600"
+  },
+  "infra/tests/test_pick_screens.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_prod_lambda_errors_alarm.py": {
+    "seconds": 41,
+    "basis": "estimated"
+  },
+  "infra/tests/test_rebuild.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_rebuild_pool.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_rebuild_scope.py": {
+    "seconds": 4,
+    "basis": "estimated"
+  },
+  "infra/tests/test_run_help_asks.py": {
+    "seconds": 4,
+    "basis": "estimated"
+  },
+  "infra/tests/test_run_help_render.py": {
+    "seconds": 7,
+    "basis": "estimated"
+  },
+  "infra/tests/test_s3_burst_report.py": {
+    "seconds": 8,
+    "basis": "estimated"
+  },
+  "infra/tests/test_s3_cache.py": {
+    "seconds": 6,
+    "basis": "estimated"
+  },
+  "infra/tests/test_s3_reads_guard.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_secrets_not_in_lambda_env.py": {
+    "seconds": 40,
+    "basis": "estimated"
+  },
+  "infra/tests/test_session.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_ship.py": {
+    "seconds": 109,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:30:32-0600"
+  },
+  "infra/tests/test_showcase.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_since_tally.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_snapshots.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "infra/tests/test_stack_env.py": {
+    "seconds": 41,
+    "basis": "estimated"
+  },
+  "infra/tests/test_tips.py": {
+    "seconds": 4,
+    "basis": "estimated"
+  },
+  "infra/tests/test_tips_report.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_upload_check.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_upload_stall_report.py": {
+    "seconds": 40,
+    "basis": "estimated"
+  },
+  "infra/tests/test_views.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "infra/tests/test_whats_new.py": {
+    "seconds": 33,
+    "basis": "estimated"
+  },
+  "tools/power_curve/test_derive_telemetry.py": {
+    "seconds": 7,
+    "basis": "estimated"
+  },
+  "tools/power_curve/test_local_data.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "tools/test_ancient_handed_over.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "tools/test_art_manifest.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_build_card_versions.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_check_beta_not_filtering.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "tools/test_check_owner_quotes.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_check_pushed_history.py": {
+    "seconds": 42,
+    "basis": "estimated"
+  },
+  "tools/test_check_whatsnew_shots.py": {
+    "seconds": 6,
+    "basis": "estimated"
+  },
+  "tools/test_command_contract.py": {
+    "seconds": 11,
+    "basis": "estimated"
+  },
+  "tools/test_deploy_lock.py": {
+    "seconds": 8,
+    "basis": "estimated"
+  },
+  "tools/test_derive_shop_prices.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_diff_game_data.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_feedback_batch.py": {
+    "seconds": 28,
+    "basis": "estimated"
+  },
+  "tools/test_game_builds.py": {
+    "seconds": 5,
+    "basis": "estimated"
+  },
+  "tools/test_install_shared_hooks.py": {
+    "seconds": 58,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:34:09-0600"
+  },
+  "tools/test_intent_check.py": {
+    "seconds": 24,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:34:33-0600"
+  },
+  "tools/test_no_detached_process.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_partners.py": {
+    "seconds": 9,
+    "basis": "estimated"
+  },
+  "tools/test_post_checkout.py": {
+    "seconds": 16,
+    "basis": "estimated"
+  },
+  "tools/test_preview.py": {
+    "seconds": 3,
+    "basis": "estimated"
+  },
+  "tools/test_prod_check.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_recovery_patches.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_refresh_fight_demand.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_refresh_game_data.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_release.py": {
+    "seconds": 260,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:27:29-0600",
+    "capped": true
+  },
+  "tools/test_run_db.py": {
+    "seconds": 40,
+    "basis": "alone",
+    "calibrated": "2026-12-20T14:35:13-0600"
+  },
+  "tools/test_run_records_overkill.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_run_tests.py": {
+    "seconds": 179,
+    "basis": "estimated"
+  },
+  "tools/test_ship_live.py": {
+    "seconds": 9,
+    "basis": "estimated"
+  },
+  "tools/test_smoke_upload.py": {
+    "seconds": 4,
+    "basis": "estimated"
+  },
+  "tools/test_synergy.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_synergy_roles.py": {
+    "seconds": 2,
+    "basis": "estimated"
+  },
+  "tools/test_upload_stall_page.py": {
+    "seconds": 13,
+    "basis": "estimated"
+  },
+  "tools/test_versioned_game_data.py": {
+    "seconds": 7,
+    "basis": "estimated"
+  },
+  "tools/test_whats_at.py": {
+    "seconds": 25,
+    "basis": "estimated"
+  },
+  "tools/test_worktree_remove.py": {
+    "seconds": 95,
+    "basis": "estimated"
+  },
+  "tools/test_worktree_setup.py": {
+    "seconds": 1,
+    "basis": "estimated"
+  }
 }

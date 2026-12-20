@@ -13,8 +13,11 @@ by name, and any such file makes the exit code non-zero: a run that hit the
 deadline is never green. A preflight line estimates the wall time (the longer of
 the longest shard and total/workers) and warns above 60% of the deadline.
 
-Sharding: tools/test_timings.json maps file -> seconds from the last quiet, complete
-run (refreshed by --update-timings). A file recorded above --shard-over (default
+Sharding: tools/test_timings.json maps file -> {"seconds", "basis"} (basis alone, run or
+estimated; plain numbers from the old format read as estimated). --update-timings records
+whole-file seconds only for files that ran unsharded and never overwrites a sharded file's
+entry with its inflated shard-time sum; --calibrate FILE... runs each file alone to record
+a trustworthy "alone" figure. A file recorded above --shard-over (default
 30 s) is collected with --collect-only, grouped by class (module-level functions
 form one group), and the groups are bin-packed by test count into shards of about
 --shard-target seconds (default 45: every shard
@@ -702,6 +705,47 @@ def measure_startup(root: Path, tmp: Path, cap: float) -> float:
     return time.monotonic() - t
 
 
+def load_timings(path: Path) -> dict[str, dict]:
+    """file -> {"seconds": N, "basis": "alone"|"run"|"estimated", ...}; the old plain-number format reads as "estimated"."""
+    raw = json.loads(path.read_text(encoding="utf-8") or "{}") if path.exists() else {}
+    out = {}
+    for k, v in raw.items():
+        if isinstance(v, dict):
+            out[k] = {**v, "seconds": v.get("seconds", 0), "basis": v.get("basis", "estimated")}
+        else:
+            out[k] = {"seconds": v, "basis": "estimated"}
+    return out
+
+
+def calibrate(files: list[Path], root: Path, a) -> int:
+    """Run each file ALONE (serial, whole file) and record its wall seconds under basis "alone"."""
+    scratch_parent = root / "local_data"
+    scratch_parent.mkdir(exist_ok=True)
+    tmp = scratch_parent / f"run_tests_{os.getpid()}_{int(time.time())}"
+    tmp.mkdir()
+    tpath = Path(a.timings)
+    entries = load_timings(tpath)
+    try:
+        for i, f in enumerate(files):
+            rel = f.relative_to(root).as_posix()
+            r = run_file(f, root, tmp, i, a.cap, time.monotonic() + a.cap + 30, None, rel, rel)
+            if r["status"] in ("NOT RUN", "CRASH"):
+                print(f"{rel}: {r['status']}, entry unchanged {r.get('detail', '')}", file=sys.stderr)
+                continue
+            capped = r["status"] == "TIMEOUT"
+            secs = round(a.cap if capped else r["secs"])
+            entries[rel] = {"seconds": secs, "basis": "alone",
+                            "calibrated": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+            if capped:
+                entries[rel]["capped"] = True
+            print(f"{rel}: {secs}s alone" + (f" (hit the {a.cap:.0f}s cap, cap recorded)" if capped else "")
+                  + f" [{r['status']}]")
+            tpath.write_text(json.dumps(dict(sorted(entries.items())), indent=2) + "\n", encoding="utf-8")
+    finally:
+        remove_run_dir(tmp)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Parallel per-file pytest runner")
     ap.add_argument("--files", nargs="+", help="run only these files")
@@ -720,6 +764,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stale-floor", type=float, default=5, help=argparse.SUPPRESS)
     ap.add_argument("--update-timings", action="store_true",
                     help="after a complete run, rewrite tools/test_timings.json")
+    ap.add_argument("--calibrate", nargs="+", metavar="FILE",
+                    help="run each listed file ALONE, one at a time, and record its whole-file seconds "
+                         "(basis alone) in the timings file; --cap applies per file")
     ap.add_argument("--timings", default=str(DEFAULT_TIMINGS), help=argparse.SUPPRESS)
     ap.add_argument("--no-baseline", action="store_true")
     ap.add_argument("--update-baseline", action="store_true")
@@ -739,6 +786,14 @@ def main(argv: list[str] | None = None) -> int:
 
     discovered = discover(root)
     files = discovered
+    if a.calibrate:
+        want = {Path(f).resolve() for f in a.calibrate}
+        cal = [p for p in discovered if p.resolve() in want]
+        if len(cal) != len(want):
+            print("ERROR: not test files the runner discovers: "
+                  + ", ".join(str(m) for m in sorted(want - {p.resolve() for p in cal})), file=sys.stderr)
+            return 2
+        return calibrate(cal, root, a)
     if a.files:
         want = {Path(f).resolve() for f in a.files}
         files = [p for p in discovered if p.resolve() in want]
@@ -812,7 +867,8 @@ def main(argv: list[str] | None = None) -> int:
     cleaned: list[str] = []
     try:
         tpath = Path(a.timings)
-        timings = json.loads(tpath.read_text(encoding="utf-8") or "{}") if tpath.exists() else {}
+        timing_entries = load_timings(tpath)
+        timings = {k: v["seconds"] for k, v in timing_entries.items()}
         rel_of = {f: f.relative_to(root).as_posix() for f in files}
         unrecorded = [rel_of[f] for f in files if rel_of[f] not in timings]
         if unrecorded:
@@ -942,8 +998,18 @@ def main(argv: list[str] | None = None) -> int:
         if bad_status or unclean or wall >= a.deadline:
             print("REFUSED: run was not complete, timings unchanged.", file=sys.stderr)
         else:
-            fresh_t = {r["file"]: round(r.get("total_secs", r["secs"]))
-                       for r in sorted(results, key=lambda r: r["file"]) if r["status"] != "NO DATA"}
+            fresh_t = dict(timing_entries)
+            for r in sorted(results, key=lambda r: r["file"]):
+                if r["status"] == "NO DATA":
+                    continue
+                if r.get("shards"):
+                    # a sum of shard times is inflated by contention and by repeated start-up: never record it
+                    if r["file"] not in fresh_t:
+                        est = round(min(r["secs"] * r["shards"], r["total_secs"]))
+                        fresh_t[r["file"]] = {"seconds": est, "basis": "estimated"}
+                else:
+                    fresh_t[r["file"]] = {"seconds": round(r["secs"]), "basis": "run"}
+            fresh_t = dict(sorted(fresh_t.items()))
             Path(a.timings).write_text(json.dumps(fresh_t, indent=2) + "\n", encoding="utf-8")
             print(f"Timings updated -> {a.timings}")
 
