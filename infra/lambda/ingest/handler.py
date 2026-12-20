@@ -3007,11 +3007,6 @@ class S3Store:
     def list(self, prefix):
         return [key for key, _ in self.list_modified(prefix)]
 
-    def list_sizes(self, prefix):
-        """[(key, bytes)] under the prefix, from the listing alone."""
-        pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
-        return [(o["Key"], o["Size"]) for page in pages for o in page.get("Contents", [])]
-
     def list_modified(self, prefix):
         """[(key, last-modified timestamp)] under the prefix, from the listing alone."""
         pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
@@ -3886,18 +3881,18 @@ def cutoffs_alert(store, now: float) -> str | None:
     return None
 
 
-def health_section(store, now: float, day: str, uploads: dict, logs_client=None, s3_logs=None, account: str = "") -> dict:
-    """The Health section of the morning email (health.py): quiet failures in the Lambda logs,
-    yesterday's S3 requests, the kill-switch budget, the mod's log health, the last profile rebuild and the scheduled
-    jobs. Each check is independent and best effort: one that fails says so in its own row.
-    HEALTH_LOG_GROUPS ("Ingest=<log group>,...") and S3_ACCESS_LOG_PREFIX (with ACCESS_LOG_BUCKET)
-    switch the first two on; without them (the dev server) they are left out. `logs_client` is a
-    CloudWatch Logs client and `s3_logs` a store over the log bucket; both are made on first use."""
+def health_section(store, now: float, day: str, uploads: dict, logs_client=None, account: str = "") -> dict:
+    """The Health section of the morning email (health.py): the kill-switch budget (the burst
+    alarm), quiet failures in the Lambda logs, the mod's log health, the last profile rebuild and
+    the scheduled jobs. Each check is independent and best effort: one that fails says so in its
+    own row. HEALTH_LOG_GROUPS ("Ingest=<log group>,...") switches the log checks on, and
+    KILL_SWITCH_BUDGET_NAME the budget row; without them (the dev server) they are left out.
+    `logs_client` is a CloudWatch Logs client, made on first use."""
     rows = []
     store = health.CountingStore(store)  # the S3 requests the checks themselves make are shown too
     counted = [store]
     budget_name = os.environ.get("KILL_SWITCH_BUDGET_NAME")
-    if budget_name:  # first: the slow checks below must never starve it
+    if budget_name:  # first, so the slower log checks below never starve it
         rows += health.run_check("Kill-switch budget", lambda: health.budget_rows(account, budget_name))
     groups = health.parse_groups(os.environ.get("HEALTH_LOG_GROUPS", ""))
     if groups:
@@ -3916,11 +3911,6 @@ def health_section(store, now: float, day: str, uploads: dict, logs_client=None,
                 client = boto3.client("logs")
             return health.upload_stall_rows(client, groups, now)
         rows += health.run_check("Upload stalls", stalls)
-    prefix = os.environ.get("S3_ACCESS_LOG_PREFIX")
-    if prefix and (s3_logs is not None or os.environ.get("ACCESS_LOG_BUCKET")):
-        log_store = health.CountingStore(s3_logs or S3Store(os.environ["ACCESS_LOG_BUCKET"]))
-        counted.append(log_store)
-        rows += health.run_check("S3 requests", lambda: health.s3_requests(store, log_store, prefix, day, _put_over))
     rows += health.run_check("Mod logs", lambda: health.mod_log_rows(uploads.get("log_health")))
 
     def last(key):
@@ -3977,7 +3967,7 @@ def digest_handler(event, context):
         return
     tally, uploads, sites, counted = {}, {}, [], []
     subject, body = build_digest(store, now, tally, uploads)
-    try:  # owner-only: what failed quietly, S3 requests, mod logs, rebuilds, jobs (health.py)
+    try:  # owner-only: spend, what failed quietly, mod logs, rebuilds, jobs (health.py)
         health_data = health_section(store, now, tally["day"], uploads,
                                      account=_account_id(context))
     except Exception as e:  # noqa: BLE001

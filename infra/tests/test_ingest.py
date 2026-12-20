@@ -97,9 +97,6 @@ class MemStore:
     def list_modified(self, prefix):
         return [(k, self.objects[k][1]) for k in self.objects if k.startswith(prefix)]
 
-    def list_sizes(self, prefix):
-        return [(k, len(self.objects[k][0])) for k in self.objects if k.startswith(prefix)]
-
     def etag(self, key):
         return self.objects[key][2] if key in self.objects else None
 
@@ -4552,189 +4549,6 @@ class QuietFailureTests(unittest.TestCase):
         self.assertEqual(health.parse_groups(""), [])
 
 
-def s3_line(when="18/Dec/2026:10:00:00 +0000", op="REST.GET.OBJECT", key="users/_index.json.gz", status="200",
-            error="-", ua='"aws-sdk-python/1.0 Python/3.12 Linux"'):
-    return (f'79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be slay-my-stats-data [{when}] '
-            f'203.0.113.9 arn:aws:sts::1:assumed-role/x/y 3E57427F33A59F07 {op} {key} '
-            f'"GET /slay-my-stats-data/{key}?versionId=a b HTTP/1.1" {status} {error} 1500 1500 20 19 "-" {ua} - '
-            f'abc= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader slay-my-stats-data.s3.us-west-2.amazonaws.com TLSv1.2 - -')
-
-
-class S3RequestTests(unittest.TestCase):
-    DAY = "2026-12-18"
-
-    def test_a_line_with_quoted_fields_holding_spaces_parses(self):
-        r = health.parse_s3_line(s3_line())
-        self.assertEqual(r, {"date": "2026-12-18", "op": "REST.GET.OBJECT", "status": "200", "error": "-"})
-        self.assertIsNone(health.parse_s3_line("too short"))
-        self.assertIsNone(health.parse_s3_line(s3_line(when="not a time")))
-        # No address or requester is kept.
-        self.assertNotIn("203.0.113.9", str(r))
-
-    def test_the_request_is_dated_by_its_own_time_in_utc(self):
-        late = s3_line(when="18/Dec/2026:23:30:00 -0600")  # 05:30 UTC on the 19th
-        self.assertEqual(health.parse_s3_line(late)["date"], "2026-12-19")
-
-    def test_counts_not_found_and_operations_for_the_day_only(self):
-        lines = [s3_line(), s3_line(), s3_line(status="404", error="NoSuchKey", op="REST.GET.OBJECT"),
-                 s3_line(op="REST.PUT.OBJECT"), s3_line(status="404", error="-"),
-                 s3_line(when="17/Dec/2026:23:59:59 +0000")]
-        self.assertEqual(health.count_s3(lines, self.DAY),
-                         {"total": 5, "notFound": 2, "ops": {"REST.GET.OBJECT": 4, "REST.PUT.OBJECT": 1}})
-
-    def logs_with(self, per_file, prefix="s3-data/prod-data/"):
-        store = MemStore()
-        for i, lines in enumerate(per_file):
-            store.objects[f"{prefix}2026-12-18-0{i % 9}-00-00-{i:04d}"] = ("\n".join(lines).encode(), 0, "e", {})
-        return store
-
-    def put(self, store, key, data):
-        store.objects[key] = (data, 0, "e", {})
-
-    def kept(self, store, day, total, not_found=0, partial=False, estimate=True):
-        record = {"day": day, "total": total, "notFound": not_found, "ops": {}, "partial": partial}
-        if estimate:
-            record["estimate"] = health.S3_ESTIMATE_VERSION
-        self.put(store, health.S3_KEY.format(day=day), health._pack(record))
-
-    def run_day(self, logs, store=None, **kw):
-        store = store or MemStore()
-        return store, health.s3_requests(store, logs, "s3-data/prod-data/", self.DAY, self.put, **kw)
-
-    def test_the_day_is_counted_kept_and_shown_with_the_top_three_operations(self):
-        logs = self.logs_with([[s3_line()] * 5 + [s3_line(op="REST.PUT.OBJECT")] * 3,
-                               [s3_line(op="REST.HEAD.OBJECT")] * 2 + [s3_line(op="REST.DELETE.OBJECT")]])
-        store, rows = self.run_day(logs)
-        self.assertEqual(rows, [health.row("S3 requests", "11 on 2026-12-18, 0 not found, mostly REST.GET.OBJECT 5, "
-                                           "REST.PUT.OBJECT 3, REST.HEAD.OBJECT 2")])
-        self.assertEqual(health._unpack(store.objects[health.S3_KEY.format(day=self.DAY)][0])["total"], 11)
-
-    def test_the_first_hours_of_the_next_day_hold_late_requests_of_this_one(self):
-        logs = MemStore()
-        self.put(logs, "s3-data/prod-data/2026-12-19-00-05-00-AAAA", "\n".join(
-            [s3_line(when="18/Dec/2026:23:59:00 +0000"), s3_line(when="19/Dec/2026:00:01:00 +0000")]).encode())
-        self.put(logs, "s3-data/prod-data/2026-12-19-09-00-00-BBBB", s3_line().encode())  # not listed: later
-        _, rows = self.run_day(logs)
-        self.assertIn("1 on 2026-12-18", rows[0]["text"])
-
-    def test_no_log_files_says_so_and_is_flagged(self):
-        _, rows = self.run_day(MemStore())
-        self.assertEqual(rows, [health.row("S3 requests", "check this - no S3 request logs found for 2026-12-18", True)])
-
-    def test_a_spike_is_flagged_over_three_times_the_median_of_three_or_more_days(self):
-        store = MemStore()
-        for i, total in enumerate([100, 120, 90, 110]):
-            self.kept(store, f"2026-12-{17 - i}", total)
-        logs = self.logs_with([[s3_line()] * 400])
-        _, rows = self.run_day(logs, store)
-        self.assertTrue(rows[0]["flag"])
-        self.assertIn("3.8x the usual 105", rows[0]["text"])
-        # The trend: the kept days, newest first.
-        self.assertEqual(rows[1], health.row("S3 requests before", "Thu 17 Dec 100 · Wed 16 Dec 120 · Tue 15 Dec 90 · Mon 14 Dec 110"))
-
-    def test_three_times_exactly_or_fewer_than_three_earlier_days_is_not_a_spike(self):
-        store = MemStore()
-        for i, total in enumerate([100, 100, 100]):
-            self.kept(store, f"2026-12-{17 - i}", total)
-        _, rows = self.run_day(self.logs_with([[s3_line()] * 300]), store)
-        self.assertFalse(rows[0]["flag"])
-        store = MemStore()
-        self.kept(store, "2026-12-17", 10)
-        self.kept(store, "2026-12-16", 10)
-        _, rows = self.run_day(self.logs_with([[s3_line()] * 300]), store)
-        self.assertFalse(rows[0]["flag"])
-
-    def test_old_unscaled_records_do_not_set_the_usual(self):
-        store = MemStore()
-        for i, (total, estimate) in enumerate([(100, True), (100, True), (1, False), (1, False)]):
-            self.kept(store, f"2026-12-{17 - i}", total, estimate=estimate)
-        _, rows = self.run_day(self.logs_with([[s3_line()] * 400]), store)
-        self.assertFalse(rows[0]["flag"])  # only two whole days: not enough to know
-
-    def test_not_found_over_a_fifth_of_more_than_500_requests_is_flagged(self):
-        missing = s3_line(status="404", error="NoSuchKey")
-        _, rows = self.run_day(self.logs_with([[s3_line()] * 400 + [missing] * 150]))
-        self.assertTrue(rows[0]["flag"])
-        self.assertIn("27% not found", rows[0]["text"])
-        _, rows = self.run_day(self.logs_with([[s3_line()] * 400 + [missing] * 100]))  # exactly 20%
-        self.assertFalse(rows[0]["flag"])
-        _, rows = self.run_day(self.logs_with([[s3_line()] * 100 + [missing] * 100]))  # high share, few requests
-        self.assertFalse(rows[0]["flag"])
-
-    def hourly(self, hours=24, files=4, big=None, **kw):
-        """Files in every hour; `big` = {hour: lines} for hours whose files carry more requests."""
-        logs = MemStore()
-        for h in range(hours):
-            for i in range(files):
-                n = (big or {}).get(h, 1)
-                line = s3_line(op=f"op{h}")
-                self.put(logs, f"s3-data/prod-data/{self.DAY}-{h:02d}-00-00-{i}", "\n".join([line] * n).encode())
-        return logs
-
-    def test_sample_reads_every_hour_and_scales_to_the_day(self):
-        logs = self.hourly()
-        counts = health.read_s3_day(logs, "s3-data/prod-data/", self.DAY, max_files=24)
-        self.assertEqual(counts["files"], 24)  # one planned per hour
-        self.assertEqual(counts["ops"], {f"op{h}": 4 for h in range(24)})  # every hour present, scaled x4
-        self.assertEqual((counts["unread"], counts["thin"]), (0, 0))
-        store, rows = self.run_day(logs, max_files=24)
-        self.assertFalse(rows[0]["flag"])
-        self.assertIn("about 96 on 2026-12-18 (sampled 24 of 96 log files)", rows[0]["text"])
-        self.assertEqual(store.json(health.S3_KEY.format(day=self.DAY))["estimate"], health.S3_ESTIMATE_VERSION)
-
-    def test_each_hour_is_scaled_by_its_listed_bytes(self):
-        logs = MemStore()
-        # Hour 1: a 1-line file and a 9-line file (10 lines, 2 files). Reading only the small one
-        # must scale by bytes (x10 or so), not by file count (x2).
-        line = s3_line()
-        self.put(logs, f"s3-data/prod-data/{self.DAY}-01-00-00-a", line.encode())
-        self.put(logs, f"s3-data/prod-data/{self.DAY}-01-00-00-b", "\n".join([line] * 9).encode())
-        with patch.object(health.random.Random, "shuffle", lambda self_, x: x.sort()):
-            counts = health.read_s3_day(logs, "s3-data/prod-data/", self.DAY, max_files=1)
-        size_a, size_b = len(line), len(line) * 9 + 8
-        self.assertEqual(counts["files"], 1)
-        self.assertEqual(counts["total"], round((size_a + size_b) / size_a))
-
-    def test_a_clock_that_runs_out_still_touches_every_hour_before_repeating_any(self):
-        logs = self.hourly(files=6)
-        ticks = iter([0, 0, 100])  # one chunk of 2 files read, then the budget is gone
-        counts = health.read_s3_day(logs, "s3-data/prod-data/", self.DAY, threads=1, clock=ticks.__next__)
-        self.assertEqual(counts["files"], 2)
-        # Round-robin: 2 files from 2 different hours, not 2 from the same one.
-        self.assertEqual(len(counts["ops"]), 2)
-        self.assertGreater(counts["unread"], 0)
-
-    def test_undersampling_is_flagged_and_says_so(self):
-        logs = self.hourly(files=6)
-        _, rows = self.run_day(logs, threads=1, clock=iter([0, 0, 100]).__next__)
-        self.assertTrue(rows[0]["flag"])
-        self.assertIn("poor coverage", rows[0]["text"])
-        self.assertIn("hours unread", rows[0]["text"])
-
-    def test_a_few_hours_with_no_log_files_at_all_are_not_poor_coverage(self):
-        _, rows = self.run_day(self.hourly(hours=10, files=3), max_files=10)
-        self.assertFalse(rows[0]["flag"])
-
-    def test_no_requests_in_files_that_exist_is_flagged(self):
-        store, rows = self.run_day(self.logs_with([[]] * 5), max_files=2)
-        self.assertTrue(rows[0]["flag"])
-        self.assertIn("no requests dated", rows[0]["text"])
-        self.assertFalse(store.objects)
-
-    def test_the_spike_and_not_found_rules_run_on_the_scaled_numbers(self):
-        store = MemStore()
-        for day in (15, 16, 17):
-            self.kept(store, f"2026-12-{day}", 100)
-        # 12 files, 1 read: 100 lines read x 12 = 1,200 against a usual 100.
-        logs = self.logs_with([[s3_line()] * 100] * 12)
-        _, rows = self.run_day(logs, store, max_files=1)
-        self.assertTrue(rows[0]["flag"])
-        self.assertIn("12.0x the usual 100", rows[0]["text"])
-        lines = [s3_line()] * 75 + [s3_line(status="404")] * 25
-        _, rows = self.run_day(self.logs_with([lines] * 6), max_files=1)  # 600 scaled, 150 not found
-        self.assertIn("25% not found", rows[0]["text"])
-
-
 class BudgetHealthTests(unittest.TestCase):
     ACCOUNT = "111111111111"
 
@@ -4752,26 +4566,37 @@ class BudgetHealthTests(unittest.TestCase):
 
     def test_text_and_thresholds(self):
         self.assertEqual(self.check_budget("0.99", "1.58"),
-                         health.row("Kill-switch budget", "$0.99 of $3.00 (33%), forecast $1.58"))
-        self.assertFalse(self.check_budget("2.09", "2.99")["flag"])
-        self.assertTrue(self.check_budget("2.10", "2.99")["flag"])   # actual at 70%
+                         health.row("Kill-switch budget", "$0.99 of $3.00 (33%), forecast $1.58 (figures lag by up to a day)"))
+        self.assertFalse(self.check_budget("2.09", "2.99")["flag"])  # just under 70%
+        self.assertTrue(self.check_budget("2.10", "2.99")["flag"])   # actual at exactly 70%
+        self.assertFalse(self.check_budget("1", "2.99")["flag"])     # forecast just under the limit
         self.assertTrue(self.check_budget("1", "3")["flag"])         # forecast at 100%
+        self.assertTrue(self.check_budget("1", "3.50")["flag"])      # forecast over the limit
         flagged = self.check_budget("2.50", "2.60")
-        for words in ("uploads", "mod uploads", "run processing", "docs/architecture.md"):
+        for words in ("uploads", "mod uploads", "run processing", "docs/architecture.md", "lag by up to a day"):
             self.assertIn(words, flagged["text"])
 
+    def test_only_a_spend_flag_adds_the_find_what_drove_it_line(self):
+        for flagged in (self.check_budget("2.10", "2.99"), self.check_budget("1", "3"), self.check_budget("1", "3.50")):
+            self.assertTrue(flagged["text"].endswith(health.BUDGET_HELP))
+            self.assertTrue(flagged["text"].split("\n")[-1].startswith("Find what drove it:"))
+        self.assertNotIn("Find what drove it", self.check_budget("2.09", "2.99")["text"])
+        self.assertNotIn("Find what drove it", self.check_budget("0.99")["text"])
+
     def test_no_forecast_is_shown_and_does_not_flag(self):
-        self.assertEqual(self.check_budget("0.99"), health.row("Kill-switch budget", "$0.99 of $3.00 (33%), no forecast"))
+        self.assertEqual(self.check_budget("0.99"), health.row("Kill-switch budget", "$0.99 of $3.00 (33%), no forecast yet (figures lag by up to a day)"))
         self.assertTrue(self.check_budget("2.10")["flag"])
 
     def test_missing_actual_and_bad_limit_are_flagged_separately(self):
         missing = self.check_budget(None, "1")
         self.assertTrue(missing["flag"])
         self.assertIn("no actual spend", missing["text"])
+        self.assertNotIn("Find what drove it", missing["text"])
         for limit in ("0", "nope", "-1"):
             bad = self.check_budget("1", None, limit)
             self.assertTrue(bad["flag"])
             self.assertIn("limit", bad["text"])
+            self.assertNotIn("Find what drove it", bad["text"])
 
     def test_api_error_retries_a_bounded_number_of_times_then_flags(self):
         client = MagicMock()
@@ -4780,6 +4605,7 @@ class BudgetHealthTests(unittest.TestCase):
         self.assertEqual(client.describe_budget.call_count, 3)
         self.assertTrue(result["flag"])
         self.assertIn("PermissionError", result["text"])
+        self.assertNotIn("Find what drove it", result["text"])
 
     def test_one_failed_try_then_success(self):
         client = MagicMock()
@@ -4956,29 +4782,22 @@ class ScheduledJobTests(unittest.TestCase):
 
 
 class HealthDigestTests(Uploads, unittest.TestCase):
-    ENV = {"HEALTH_LOG_GROUPS": "Ingest=/a,Mod=/b", "S3_ACCESS_LOG_PREFIX": "s3-data/prod-data/",
-           "HEALTH_PICKS_FRESHNESS": "1"}
+    ENV = {"HEALTH_LOG_GROUPS": "Ingest=/a,Mod=/b", "HEALTH_PICKS_FRESHNESS": "1"}
 
     def setUp(self):
         super().setUp()
         self.store.clock = NOW
 
-    def section(self, logs=None, s3=None, uploads=None, **env):
+    def section(self, logs=None, uploads=None, **env):
         logs = logs or FakeLogs({"/a": [], "/b": []})
-        s3 = s3 if s3 is not None else MemStore()
         with patch.dict(os.environ, {**self.ENV, **env}):
-            return handler.health_section(self.store, NOW, "2026-12-18", uploads or {}, logs_client=logs, s3_logs=s3)
-
-    def good_s3(self):
-        s3 = MemStore()
-        s3.objects["s3-data/prod-data/2026-12-18-01-00-00-AAAA"] = (s3_line().encode(), 0, "e", {})
-        return s3
+            return handler.health_section(self.store, NOW, "2026-12-18", uploads or {}, logs_client=logs)
 
     def test_every_check_runs_and_the_rows_collect(self):
         self.store.objects[health.PICKS_KEY] = (b"x", NOW - 3600, "e", {})
-        data = self.section(s3=self.good_s3())
+        data = self.section()
         labels = [r["label"] for r in data["rows"]]
-        self.assertEqual(labels, ["Failed quietly", "Upload stalls", "S3 requests", "Mod logs", "Last profile rebuild", "Pick model file", "Health checks"])
+        self.assertEqual(labels, ["Failed quietly", "Upload stalls", "Mod logs", "Last profile rebuild", "Pick model file", "Health checks"])
         self.assertEqual(data["flagged"], 0)
 
     def test_budget_row_comes_first_and_reaches_the_digest(self):
@@ -4986,7 +4805,7 @@ class HealthDigestTests(Uploads, unittest.TestCase):
         with patch.object(health, "budget_rows", return_value=[failure]) as read:
             with patch.dict(os.environ, {**self.ENV, "KILL_SWITCH_BUDGET_NAME": "prod-kill-switch"}):
                 data = handler.health_section(self.store, NOW, "2026-12-18", {}, account="111111111111",
-                                              logs_client=FakeLogs({"/a": [], "/b": []}), s3_logs=self.good_s3())
+                                              logs_client=FakeLogs({"/a": [], "/b": []}))
         read.assert_called_once_with("111111111111", "prod-kill-switch")
         self.assertEqual(data["rows"][0], failure)
 
@@ -4996,12 +4815,10 @@ class HealthDigestTests(Uploads, unittest.TestCase):
         self.assertEqual(handler._account_id(None), "")
 
     def test_the_checks_own_s3_requests_are_counted_in_one_line(self):
-        s3 = self.good_s3()  # one file: listings (day, next day -00, -01) + one get
-        data = self.section(s3=s3)
+        data = self.section()
         by = {r["label"]: r for r in data["rows"]}
-        # Data store: rebuild record get, digest record get, the s3-<day> put, 6 earlier-day gets, picks listing = 10.
-        # Log store: 3 listings + 1 get = 4.
-        self.assertEqual(by["Health checks"], health.row("Health checks", "used 14 S3 requests"))
+        # Data store: rebuild record get, digest record get, picks listing = 3.
+        self.assertEqual(by["Health checks"], health.row("Health checks", "used 3 S3 requests"))
         self.assertFalse(by["Health checks"]["flag"])
 
     def test_the_counting_store_counts_every_call_kind_and_passes_results_through(self):
@@ -5014,6 +4831,22 @@ class HealthDigestTests(Uploads, unittest.TestCase):
         self.assertEqual(inner.objects, {})
         self.assertEqual(health.requests_row(c, health.CountingStore(inner))["text"], "used 6 S3 requests")
 
+    def test_the_digest_builds_with_no_access_log_bucket_and_never_reads_the_log_store(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ACCESS_LOG_BUCKET", None)
+            os.environ.pop("S3_ACCESS_LOG_PREFIX", None)
+            with patch.object(handler, "S3Store", side_effect=AssertionError("log store opened")):
+                data = self.section()
+        self.assertFalse(any(r["label"].startswith("S3 requests") for r in data["rows"]))
+        self.assertIn("Health checks", [r["label"] for r in data["rows"]])
+
+    def test_old_s3_day_records_are_left_alone_and_never_shown(self):
+        old = "analytics/health/s3-2026-12-17.json.gz"
+        self.store.objects[old] = (health._pack({"day": "2026-12-17", "total": 9, "estimate": 2}), NOW, "e", {})
+        data = self.section()
+        self.assertIn(old, self.store.objects)
+        self.assertFalse(any("S3 requests" in r["label"] or "2026-12-17" in r["text"] for r in data["rows"]))
+
     def test_without_the_environment_the_log_checks_are_left_out(self):
         with patch.dict(os.environ, {}, clear=False):
             for k in self.ENV:
@@ -5024,17 +4857,16 @@ class HealthDigestTests(Uploads, unittest.TestCase):
     def test_a_check_that_fails_says_so_and_the_rest_still_run(self):
         logs = FakeLogs({})  # a group the fake doesn't know: KeyError inside
         with patch.object(health, "mod_log_rows", side_effect=ValueError("x")):
-            data = self.section(logs=logs, s3=self.good_s3())
+            data = self.section(logs=logs)
         by = {r["label"]: r for r in data["rows"]}
         self.assertEqual(by["Mod logs"]["text"], "could not run: ValueError")
         self.assertIn("could not be read (KeyError)", data["rows"][0]["text"])
-        self.assertIn("S3 requests", by)
         self.assertGreaterEqual(data["flagged"], 2)
         self.assertIn("Mod logs could not run: ValueError", health.text_section(data)[1])
 
     def test_a_missed_digest_and_a_stale_picks_file_flag(self):
         self.store.put(health.DIGEST_KEY, health._pack({"at": NOW - 40 * 3600}), {}, None)
-        data = self.section(s3=self.good_s3())
+        data = self.section()
         texts = " | ".join(r["text"] for r in data["rows"])
         self.assertIn("yesterday's digest did not run", texts)
         self.assertIn("Pick model file", [r["label"] for r in data["rows"] if r["flag"]])
@@ -5049,10 +4881,10 @@ class HealthDigestTests(Uploads, unittest.TestCase):
     def test_the_email_carries_the_section_and_notes_flags_in_the_subject(self):
         run = CutoffsDigestTests.run_digest
         with patch.object(handler, "health_section", return_value=health.summary(
-                [health.row("S3 requests", "check this - no S3 request logs found for 2026-12-18", True)])):
+                [health.row("Kill-switch budget", "check this - over", True)])):
             subject, text, html = run(self)
         self.assertTrue(subject.endswith(" | health: check this"))
-        self.assertIn("\nHealth\n------\n1 to check.\n- S3 requests: check this - no S3 request logs", text)
+        self.assertIn("\nHealth\n------\n1 to check.\n- Kill-switch budget: check this - over", text)
         self.assertIn("1 to check", html)
         self.assertLess(text.index("Health\n------"), text.index("Site total") + 100)
 

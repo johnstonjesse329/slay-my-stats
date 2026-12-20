@@ -249,7 +249,6 @@ class DigestRow(unittest.TestCase):
             def get(self, key): return None
             def list_modified(self, key): return []
         with patch.dict(os.environ, {"HEALTH_LOG_GROUPS": "Ingest=/ingest"}, clear=False):
-            os.environ.pop("S3_ACCESS_LOG_PREFIX", None)
             os.environ.pop("HEALTH_PICKS_FRESHNESS", None)
             out = handler.health_section(Store(), NOW, "2026-12-18", {}, logs_client=logs)
         labels = [r["label"] for r in out["rows"]]
