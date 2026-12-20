@@ -51,6 +51,23 @@ These tests stub Steam and S3. They include a round trip of your real local hist
 must match `run.py`'s output exactly, and `tools/validate_parser.py` over that same history, which checks the
 parse against the game's own labels.
 
+### Running the suite
+
+`infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
+at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
+Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
+
+- **Five-minute rule.** Each file has a cap (`--cap`, 120 s) and the whole run has a deadline (`--deadline`,
+  270 s). When a limit hits, the process tree is killed and the file shows TIMEOUT, or NOT RUN if it never
+  started. Either one makes the exit code non-zero. A file that collects nothing or crashes is reported too.
+- **Baseline.** `tools/test_baseline_failures.json` lists failures that are already known, each with the first
+  line of its error. A failure counts as known only when both the test and that error line match; a
+  different error is a new failure. Entries that now pass are listed so they can be removed. The file ships
+  empty: generate the real one with `--update-baseline` after other fixes land. That only works on a
+  complete run (no `--files`, nothing timed out) and prints what was added, removed or changed.
+- **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
+  as new, `--collect-check` compares the total with `pytest --collect-only`.
+
 ### Reading raw uploads and telemetry from S3
 
 Analysis scripts read `raw/` and `telemetry/` through `tools/s3_cache.py`, never straight from S3 on every
