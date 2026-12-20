@@ -17,7 +17,9 @@ Sharding: tools/test_timings.json maps file -> seconds from the last quiet, comp
 run (refreshed by --update-timings). A file recorded above --shard-over (default
 30 s) is collected with --collect-only, grouped by class (module-level functions
 form one group), and the groups are bin-packed by test count into shards of about
---shard-target seconds (default 20). The shards' node ids must equal the file's
+--shard-target seconds (default 45: every shard
+re-pays pytest start-up and class setup, so on a quiet machine 20 s shards made 183 units and 2,531 s of
+shard time and missed the deadline, while 45 s finished the same suite in 227 s). The shards' node ids must equal the file's
 full collected ids (as a multiset) or the file is a CRASH. Each shard is its own
 pytest process under the same cap, deadline and tree-kill rules; results merge
 back under the file (secs = longest shard). A file with no entry runs whole and
@@ -28,8 +30,20 @@ Every child process gets TMP/TEMP/TMPDIR pointing at its own folder inside a
 per-run folder local_data/run_tests_<pid>_<start time> (on the repo's drive), plus
 single-threaded BLAS/OpenMP settings. The per-run folder is removed afterwards
 (retrying after a tree kill; residue is reported and fails the run). A start-up
-sweep removes only per-run folders whose runner pid is dead. After the run, any
-new top-level entry in tools/ or infra/ fails the run.
+sweep removes only per-run folders whose runner pid is dead. Every child also gets
+GIT_CEILING_DIRECTORIES set to the folder holding the per-run folders, so git run
+from a temp dir cannot walk up into the repo (which lives above local_data/); the
+runner checks this at start-up with a git probe in the temp root and stops loudly
+if git still finds a repository there.
+
+Leftover guard: before the run the runner records the top-level entries of the
+repo root, tools/ and infra/. After every run (normal, deadline kill or Ctrl-C) it
+lists the new ones loudly and, with --clean-new (default on; --no-clean-new to
+only report), deletes the new untracked ones it finds (never a name that existed
+before, never a git-tracked path). The run exits non-zero if anything new appeared.
+
+Preflight: a sharded file's units each pay pytest start-up again, so the estimate
+adds a measured per-shard start-up cost (one no-op pytest run in this repo).
 
 Every dispatched pytest process must leave a fresh, parseable JUnit XML with the
 expected number of tests, and its exit code must agree with that XML (non-zero
@@ -276,7 +290,9 @@ def child_env(tmp: Path, idx: int) -> dict:
     d.mkdir(exist_ok=True)
     env = os.environ.copy()
     env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONPYCACHEPREFIX=str(tmp / "pyc"),
-               RUN_TESTS_CHILD="1")
+               RUN_TESTS_CHILD="1",
+               # git must not walk from a temp dir up into the repo that holds local_data/
+               GIT_CEILING_DIRECTORIES=str(tmp.parent))
     env.update({v: "1" for v in THREAD_VARS})
     return env
 
@@ -588,12 +604,85 @@ def bytecode_dirs(root: Path) -> set[Path]:
 
 
 def top_level(root: Path) -> set[str]:
-    names = set()
+    """Names directly in the repo root, tools/ and infra/ (root entries have no slash)."""
+    names = {p.name for p in root.iterdir() if p.name != "__pycache__"}
     for sub in ("tools", "infra"):
         d = root / sub
         if d.is_dir():
             names.update(f"{sub}/{p.name}" for p in d.iterdir() if p.name != "__pycache__")
     return names
+
+
+def is_tracked(root: Path, name: str) -> bool:
+    """True when git tracks anything at this path (or git cannot say: then never delete)."""
+    try:
+        r = subprocess.run(["git", "ls-files", "--", name], cwd=root, capture_output=True,
+                           text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return r.returncode != 0 or bool(r.stdout.strip())
+
+
+def clean_new_entries(root: Path, before: set[str], clean: bool) -> tuple[list[str], list[str], list[str]]:
+    """Compare against the snapshot; delete new untracked entries. -> (new, deleted, kept)."""
+    new = sorted(top_level(root) - before)
+    deleted: list[str] = []
+    kept: list[str] = []
+    if new:
+        print("!! NEW top-level entries in the repo root, tools/ or infra/ after the run "
+              "(a test left files behind): " + ", ".join(new))
+    for name in new:
+        path = root / name
+        if not clean:
+            kept.append(name)
+        elif is_tracked(root, name):
+            kept.append(name)
+        else:
+            if path.is_dir() and not path.is_symlink():
+                remove_run_dir(path, tries=3)
+            else:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            (kept if path.exists() or path.is_symlink() else deleted).append(name)
+    if deleted:
+        print("!! Deleted the new entries (--clean-new): " + ", ".join(deleted))
+    if kept:
+        print("!! NOT deleted (tracked, not cleaning, or removal failed): " + ", ".join(kept))
+    return new, deleted, kept
+
+
+def check_git_ceiling(tmp: Path) -> str | None:
+    """None when git run in the per-run temp root finds no repository; else a loud message."""
+    probe = tmp / "gitprobe"
+    probe.mkdir(exist_ok=True)
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=probe, env=child_env(tmp, "g"),
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None  # no git here: the guard cannot be tested, and no test can run git either
+    if r.returncode == 0:
+        return (f"git run in the per-run temp root {tmp} finds a repository ({r.stdout.strip()}) "
+                "even with GIT_CEILING_DIRECTORIES set; tests that expect 'not a git repository' "
+                "would fail. Run from a checkout whose temp root has no .git ancestor.")
+    return None
+
+
+def measure_startup(root: Path, tmp: Path, cap: float) -> float:
+    """Seconds one no-op pytest process takes here (start-up, plugin load, empty collection)."""
+    d = tmp / "noop"
+    d.mkdir(exist_ok=True)
+    f = d / "test_noop.py"
+    f.write_text("def test_noop():\n    pass\n", encoding="utf-8")
+    cmd = [sys.executable, "-m", "pytest", str(f), "-q", "-p", "no:cacheprovider",
+           f"--rootdir={root}", f"--basetemp={d / 'bt'}"]
+    t = time.monotonic()
+    try:
+        subprocess.run(cmd, cwd=root, capture_output=True, env=child_env(tmp, "n"), timeout=min(cap, 60))
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    return time.monotonic() - t
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -604,7 +693,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--deadline", type=float, default=270, help="whole-run seconds")
     ap.add_argument("--shard-over", type=float, default=30,
                     help="shard files recorded above this many seconds")
-    ap.add_argument("--shard-target", type=float, default=20, help="target seconds per shard")
+    ap.add_argument("--shard-target", type=float, default=45,
+                    help="target seconds per shard (default 45: smaller shards re-pay pytest start-up "
+                         "and class setup and made the whole suite slower)")
+    ap.add_argument("--clean-new", action=argparse.BooleanOptionalAction, default=True,
+                    help="after the run delete new untracked entries a test left in the repo root, "
+                         "tools/ or infra/ (default on; --no-clean-new only reports them)")
     ap.add_argument("--stale-floor", type=float, default=5, help=argparse.SUPPRESS)
     ap.add_argument("--update-timings", action="store_true",
                     help="after a complete run, rewrite tools/test_timings.json")
@@ -681,6 +775,11 @@ def main(argv: list[str] | None = None) -> int:
     tmp = scratch_parent / f"run_tests_{os.getpid()}_{int(time.time())}"
     tmp.mkdir()
     set_path_tokens(root, tmp, Path(tempfile.gettempdir()))
+    gmsg = check_git_ceiling(tmp)
+    if gmsg:
+        print("ERROR: " + gmsg, file=sys.stderr)
+        remove_run_dir(tmp)
+        return 2
     before_top = top_level(root)
     before_pyc = bytecode_dirs(root)
     t0 = time.monotonic()
@@ -688,6 +787,8 @@ def main(argv: list[str] | None = None) -> int:
     parts_all: list[dict] = []
     coll = None
     residue = False
+    new_top: list[str] = []
+    cleaned: list[str] = []
     try:
         tpath = Path(a.timings)
         timings = json.loads(tpath.read_text(encoding="utf-8") or "{}") if tpath.exists() else {}
@@ -716,6 +817,10 @@ def main(argv: list[str] | None = None) -> int:
                               for i, sh in enumerate(shards, 1)]
                 else:
                     units.append((timings.get(rel_of[f], 0), f, None, rel_of[f]))
+            if any(u[2] for u in units):
+                startup = measure_startup(root, tmp, a.cap)
+                print(f"Preflight: one no-op pytest run takes {startup:.1f}s; added to every shard")
+                units = [(u[0] + startup if u[2] else u[0], *u[1:]) for u in units]
             units.sort(key=lambda u: -u[0])
             total_est = sum(u[0] for u in units)
             longest = units[0][0] if units else 0
@@ -738,10 +843,11 @@ def main(argv: list[str] | None = None) -> int:
         coll = collect_check(files, root, a.cap, child_env(tmp, "c")) if a.collect_check else None
     finally:
         residue = not remove_run_dir(tmp)
+        # runs on every exit, including a deadline kill and Ctrl-C
+        new_top, cleaned, kept_new = clean_new_entries(root, before_top, a.clean_new)
     wall = time.monotonic() - t0
     results += nodata_results
 
-    new_top = sorted(top_level(root) - before_top)
     # a child run with python -I ignores PYTHONPYCACHEPREFIX and writes bytecode next to the source: remove it
     stray = sorted(bytecode_dirs(root) - before_pyc)
     for d in stray:
@@ -793,8 +899,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"!! RESIDUE: the per-run temp folder {tmp.name} could not be removed (a process may still "
               "hold it); delete it by hand once nothing is running")
     if new_top:
-        print("!! NEW top-level entries in tools/ or infra/ after the run (a test left files behind): "
-              + ", ".join(new_top))
+        print(f"!! {len(new_top)} new top-level entr{'y' if len(new_top) == 1 else 'ies'} left by the tests "
+              f"({len(cleaned)} deleted); the run fails until the test that leaves them is fixed.")
     if stray:
         print(f"Removed {len(stray)} new __pycache__ folder(s) a test wrote next to the source (python -I ignores "
               "the cache redirect).")

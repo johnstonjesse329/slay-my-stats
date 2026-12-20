@@ -113,7 +113,8 @@ def test_collection_error_and_empty(tree):
 
 
 def test_timeout_kills_grandchild(tree):
-    pidfile = tree / "pid.txt"
+    (tree / "out").mkdir()
+    pidfile = tree / "out" / "pid.txt"
     add(tree, "test_t.py",
         "import subprocess, sys, time\n"
         "def test_hang():\n"
@@ -291,10 +292,11 @@ def test_baseline_with_a_path_is_refused_on_load_and_write(tree, monkeypatch, ca
 # --- B: temp isolation ------------------------------------------------------------------
 
 def test_children_get_their_own_temp_and_one_thread_and_it_is_removed(tree):
+    (tree / "out").mkdir()
     add(tree, "test_env.py",
         "import os, tempfile, pathlib\n"
         "def test_env():\n"
-        "    out = pathlib.Path(os.getcwd()) / 'seen.json'\n"
+        "    out = pathlib.Path(os.getcwd()) / 'out' / 'seen.json'\n"
         "    import json\n"
         "    out.write_text(json.dumps({'tmp': tempfile.gettempdir(), 'omp': os.environ['OMP_NUM_THREADS'],\n"
         "        'mkl': os.environ['MKL_NUM_THREADS'], 'ob': os.environ['OPENBLAS_NUM_THREADS'],\n"
@@ -307,7 +309,7 @@ def test_children_get_their_own_temp_and_one_thread_and_it_is_removed(tree):
         d.mkdir()
     rc, out = run(tree)
     assert rc == 0, out
-    seen = json.loads((tree / "seen.json").read_text())
+    seen = json.loads((tree / "out" / "seen.json").read_text())
     tmp = Path(seen["tmp"]).resolve()
     assert (tree / "local_data").resolve() in tmp.parents and tmp.parent.name.startswith("run_tests_")
     assert [seen[k] for k in ("omp", "mkl", "ob", "ne")] == ["1"] * 4
@@ -322,6 +324,36 @@ def test_new_top_level_entry_fails_the_run(tree):
         "    open(os.path.join(os.getcwd(), 'tools', 'leftover.txt'), 'w').write('x')\n")
     rc, out = run(tree)
     assert rc == 1 and "NEW top-level" in out and "tools/leftover.txt" in out
+    assert not (tree / "tools" / "leftover.txt").exists() and "Deleted the new entries" in out
+
+
+def test_leftover_folder_is_deleted_but_preexisting_is_kept(tree):
+    (tree / "tools" / "mine").mkdir()
+    (tree / "tools" / "mine" / "keep.txt").write_text("x")
+    add(tree, "test_leaves.py",
+        "import os\n"
+        "def test_leaves():\n"
+        "    d = os.path.join(os.getcwd(), 'tools', 'tmpabc')\n"
+        "    os.makedirs(os.path.join(d, 'gr'))\n"
+        "    open(os.path.join(d, 'cards.json'), 'w').write('{}')\n"
+        "    open(os.path.join(os.getcwd(), 'stray_root.txt'), 'w').write('x')\n")
+    rc, out = run(tree)
+    assert rc == 1 and "tools/tmpabc" in out and "stray_root.txt" in out
+    assert not (tree / "tools" / "tmpabc").exists() and not (tree / "stray_root.txt").exists()
+    assert (tree / "tools" / "mine" / "keep.txt").exists()
+    rc, out = run(tree, "--no-clean-new")
+    assert rc == 1 and "NOT deleted" in out and (tree / "tools" / "tmpabc").exists()
+
+
+def test_child_git_cannot_walk_up_from_a_temp_dir(tree):
+    add(tree, "test_git.py",
+        "import subprocess, tempfile\n"
+        "def test_git():\n"
+        "    with tempfile.TemporaryDirectory() as d:\n"
+        "        r = subprocess.run(['git', 'rev-parse'], cwd=d, capture_output=True, text=True)\n"
+        "        assert r.returncode != 0 and 'not a git repository' in r.stderr, r.stderr\n")
+    rc, out = run(tree)
+    assert rc == 0 and "passed=1" in out, out
 
 
 def test_remove_run_dir_handles_read_only_files(tree):

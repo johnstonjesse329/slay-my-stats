@@ -98,7 +98,7 @@ class RunDb(unittest.TestCase):
     @unittest.mock.patch.object(run_db, "check_column_health")
     def test_end_to_end_every_outcome(self, _health):
         import duckdb
-        with tempfile.TemporaryDirectory(dir=HERE) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             runs = [run("v0.200.0", 1), run("v0.201.0", 2), run("v0.202.0", 3), run("v0.150.0", 4),
