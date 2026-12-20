@@ -28,30 +28,55 @@ def junction(link, target):
 
 @unittest.skipUnless(sys.platform == "win32", "needs mklink /J")
 class WorktreeRemoveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """Build the fixture world once; each test gets its own copy of it."""
+        cls._tpl_tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._tpl_tmp.cleanup)
+        tpl = Path(cls._tpl_tmp.name).resolve()
+        origin, main, wt = tpl / "origin.git", tpl / "main", tpl / "wt"
+        # An empty template keeps the sample hooks out of every per-test copy.
+        notpl = tpl / "no-template"
+        notpl.mkdir()
+        sh("git", "init", f"--template={notpl}", "--bare", str(origin), cwd=tpl)
+        sh("git", "init", f"--template={notpl}", "-b", "gamma", str(main), cwd=tpl)
+        for k, v in (("user.email", "t@t"), ("user.name", "t")):
+            sh("git", "config", k, v, cwd=main)
+        (main / "a.txt").write_text("a")
+        (main / "tools").mkdir()
+        (main / "tools" / "deploy.py").write_text(
+            'BAKED_ART_DIRS = ("card_final",)\n', encoding="utf-8")
+        shutil.copy(Path(wr.__file__), main / "tools" / "worktree_remove.py")
+        sh("git", "add", ".", cwd=main)
+        sh("git", "commit", "-m", "init", cwd=main)
+        sh("git", "remote", "add", "origin", str(origin), cwd=main)
+        sh("git", "push", "origin", "gamma", cwd=main)
+        sh("git", "fetch", "origin", cwd=main)
+        art = main / "card_final"
+        art.mkdir()
+        for i in range(5):
+            (art / f"{i}.png").write_text("x")
+        sh("git", "worktree", "add", "-b", "topic", str(wt), "origin/gamma", cwd=main)
+        cls._tpl = tpl
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         tmp = Path(self._tmp.name).resolve()
-        origin, self.main, self.wt = tmp / "origin.git", tmp / "main", tmp / "wt"
-        sh("git", "init", "--bare", str(origin), cwd=tmp)
-        sh("git", "init", "-b", "gamma", str(self.main), cwd=tmp)
-        for k, v in (("user.email", "t@t"), ("user.name", "t")):
-            sh("git", "config", k, v, cwd=self.main)
-        (self.main / "a.txt").write_text("a")
-        (self.main / "tools").mkdir()
-        (self.main / "tools" / "deploy.py").write_text(
-            'BAKED_ART_DIRS = ("card_final",)\n', encoding="utf-8")
-        shutil.copy(Path(wr.__file__), self.main / "tools" / "worktree_remove.py")
-        sh("git", "add", ".", cwd=self.main)
-        sh("git", "commit", "-m", "init", cwd=self.main)
-        sh("git", "remote", "add", "origin", str(origin), cwd=self.main)
-        sh("git", "push", "origin", "gamma", cwd=self.main)
-        sh("git", "fetch", "origin", cwd=self.main)
+        shutil.copytree(self._tpl, tmp, dirs_exist_ok=True)
+        # Re-point the absolute paths git recorded in the template.
+        for f in (tmp / "main" / ".git" / "config", tmp / "wt" / ".git",
+                  tmp / "main" / ".git" / "worktrees" / "wt" / "gitdir"):
+            text = f.read_text(encoding="utf-8")
+            for old, new in ((self._tpl.as_posix(), tmp.as_posix()),
+                             (str(self._tpl), str(tmp)),
+                             (str(self._tpl).replace("\\", "\\\\"),
+                              str(tmp).replace("\\", "\\\\"))):
+                text = text.replace(old, new)
+            f.unlink()  # .git may be hidden/read-only
+            f.write_text(text, encoding="utf-8")
+        self.main, self.wt = tmp / "main", tmp / "wt"
         self.art = self.main / "card_final"
-        self.art.mkdir()
-        for i in range(5):
-            (self.art / f"{i}.png").write_text("x")
-        sh("git", "worktree", "add", "-b", "topic", str(self.wt), "origin/gamma", cwd=self.main)
         old = os.getcwd()
         os.chdir(self.main)
         self.addCleanup(os.chdir, old)
@@ -62,7 +87,6 @@ class WorktreeRemoveTests(unittest.TestCase):
         (self.main / "tools" / "deploy.py").write_text(text, encoding="utf-8")
         sh("git", "commit", "-am", "deploy", cwd=self.main)
         sh("git", "push", "origin", "gamma", cwd=self.main)
-        sh("git", "fetch", "origin", cwd=self.main)
 
     def run_capture(self, *a):
         out, err = io.StringIO(), io.StringIO()
@@ -290,7 +314,6 @@ class WorktreeRemoveTests(unittest.TestCase):
         sh("git", "rm", "-q", "tools/deploy.py", cwd=self.main)
         sh("git", "commit", "-m", "rm", cwd=self.main)
         sh("git", "push", "origin", "gamma", cwd=self.main)
-        sh("git", "fetch", "origin", cwd=self.main)
         rc, out, err = self.run_capture(self.wt)
         self.assertEqual(rc, wr.EXIT_REFUSED)
         self.assertTrue(self.wt.exists())
