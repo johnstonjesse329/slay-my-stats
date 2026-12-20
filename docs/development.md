@@ -62,7 +62,7 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
   started. Either one makes the exit code non-zero. A file that collects nothing or crashes is reported too.
 - **Baseline.** `tools/test_baseline_failures.json` lists failures that are already known, each with the first
   line of its error. A failure counts as known only when both the test and that error line match; a
-  different error is a new failure. Entries that now pass are listed so they can be removed. The file ships
+  different error is a new failure, except that an entry may list several accepted errors under `"reasons"` (for a test that fails in more than one way), and `--update-baseline` adds a new error of a known test to that list instead of replacing the old ones. Entries that now pass are listed so they can be removed. The file ships
   empty: generate the real one with `--update-baseline` after other fixes land. That only works on a
   complete run (no `--files`, nothing timed out, no collection error: those are never baselined) and prints what was added, removed or changed.
 - **Sharding.** `tools/test_timings.json` holds each file's seconds from the last complete run;
