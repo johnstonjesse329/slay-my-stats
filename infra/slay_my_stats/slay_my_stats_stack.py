@@ -405,7 +405,10 @@ PROD_LAMBDA_ERROR_TERMS = ("Traceback (most recent call last)", "Status: error",
                       "Task timed out", "Runtime.", "Runtime exited")
 PROD_ERRORS_METRIC = "ProdLambdaErrors"
 
-KILL_SWITCH_BUDGET_USD = 1
+# Monthly runaway guard on Lambda + CloudWatch + S3 spend. S3 request bursts pushed a month near
+# $1 while normal months run well under $1, so the cap is $3 (the live budgets are already $3;
+# this keeps a deploy from putting them back to $1).
+KILL_SWITCH_BUDGET_USD = 3
 # The data bucket alarm: far past its size (24 MB on 2026-11-17), well under the 5 GB free tier.
 DATA_BUCKET_ALARM_BYTES = 2**30
 # Standing reserved-concurrency caps: the most copies of each function that run at once, and
@@ -520,6 +523,7 @@ class SlayMyStatsStack(Stack):
         domain_name = f"gamma.{DOMAIN_NAME}" if gamma else DOMAIN_NAME
         # Bucket and budget names: slay-my-stats-data, slay-my-stats-gamma-data.
         name_prefix = "slay-my-stats-gamma" if gamma else "slay-my-stats"
+        budget_name = f"{name_prefix}-kill-switch"
 
         def required_context(key: str) -> str:
             value = self.node.try_get_context(key)
@@ -1137,10 +1141,15 @@ class SlayMyStatsStack(Stack):
                              "ACCESS_LOG_BUCKET": log_bucket.bucket_name,
                              "ACCESS_LOG_PREFIX": f"site/{distribution.distribution_id}.",
                              # The Health section (health.py): the data bucket's S3 server access logs.
+                             "KILL_SWITCH_BUDGET_NAME": budget_name,
                              "S3_ACCESS_LOG_PREFIX": f"s3-data/{stage}-data/",
                              # The HTML email (digest_html.py); SNS text if SES refuses.
                              "DIGEST_FROM": f"digest@{domain_name}", "DIGEST_TO": alert_email},
             )
+            digest_fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["budgets:ViewBudget"],
+                resources=[f"arn:{self.partition}:budgets::{self.account}:budget/{budget_name}"],
+            ))
             digest_fn.add_to_role_policy(iam.PolicyStatement(
                 actions=["ses:SendEmail"],
                 resources=[digest_from.email_identity_arn, digest_to.email_identity_arn],
@@ -1493,7 +1502,7 @@ class SlayMyStatsStack(Stack):
         budgets.CfnBudget(
             self, "KillSwitchBudget",
             budget=budgets.CfnBudget.BudgetDataProperty(
-                budget_name=f"{name_prefix}-kill-switch",
+                budget_name=budget_name,
                 budget_type="COST",
                 time_unit="MONTHLY",
                 budget_limit=budgets.CfnBudget.SpendProperty(

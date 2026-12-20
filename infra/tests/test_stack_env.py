@@ -35,5 +35,32 @@ class NoteFilingFunctionsKnowAdmins(unittest.TestCase):
                           f"environment at stack line {line} has FEEDBACK_TABLE but no ADMIN_STEAM_IDS")
 
 
+class DigestBudget(unittest.TestCase):
+    def test_stage_limits_and_digest_read_permission(self):
+        from test_secrets_not_in_lambda_env import synth_templates
+        for stage, template in synth_templates().items():
+            resources = template["Resources"].values()
+            name = "slay-my-stats" + ("-gamma" if stage == "gamma" else "") + "-kill-switch"
+            [budget] = [r["Properties"]["Budget"] for r in resources if r["Type"] == "AWS::Budgets::Budget"]
+            self.assertEqual(budget["BudgetName"], name)
+            self.assertEqual(budget["BudgetLimit"], {"Amount": 3, "Unit": "USD"})
+            grants = [(r["Properties"]["Roles"], stmt) for r in resources if r["Type"] == "AWS::IAM::Policy"
+                      for stmt in r["Properties"]["PolicyDocument"]["Statement"]
+                      if stmt["Action"] == "budgets:ViewBudget"]
+            if stage == "gamma":
+                self.assertEqual(grants, [])
+                continue
+            [digest] = [r["Properties"] for r in resources if r["Type"] == "AWS::Lambda::Function"
+                        and r["Properties"].get("Handler") == "handler.digest_handler"]
+            env = digest["Environment"]["Variables"]
+            self.assertEqual(env["KILL_SWITCH_BUDGET_NAME"], name)
+            self.assertNotIn("BUDGET_ACCOUNT_ID", env)
+            [(roles, statement)] = grants
+            self.assertEqual(roles, [{"Ref": digest["Role"]["Fn::GetAtt"][0]}])
+            self.assertEqual(statement["Effect"], "Allow")
+            self.assertEqual(statement["Resource"], {"Fn::Join": ["", [
+                "arn:", {"Ref": "AWS::Partition"}, f":budgets::111111111111:budget/{name}"]]})
+
+
 if __name__ == "__main__":
     unittest.main()

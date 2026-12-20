@@ -3007,6 +3007,11 @@ class S3Store:
     def list(self, prefix):
         return [key for key, _ in self.list_modified(prefix)]
 
+    def list_sizes(self, prefix):
+        """[(key, bytes)] under the prefix, from the listing alone."""
+        pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
+        return [(o["Key"], o["Size"]) for page in pages for o in page.get("Contents", [])]
+
     def list_modified(self, prefix):
         """[(key, last-modified timestamp)] under the prefix, from the listing alone."""
         pages = self._s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)
@@ -3881,9 +3886,9 @@ def cutoffs_alert(store, now: float) -> str | None:
     return None
 
 
-def health_section(store, now: float, day: str, uploads: dict, logs_client=None, s3_logs=None) -> dict:
+def health_section(store, now: float, day: str, uploads: dict, logs_client=None, s3_logs=None, account: str = "") -> dict:
     """The Health section of the morning email (health.py): quiet failures in the Lambda logs,
-    yesterday's S3 requests, the mod's log health, the last profile rebuild and the scheduled
+    yesterday's S3 requests, the kill-switch budget, the mod's log health, the last profile rebuild and the scheduled
     jobs. Each check is independent and best effort: one that fails says so in its own row.
     HEALTH_LOG_GROUPS ("Ingest=<log group>,...") and S3_ACCESS_LOG_PREFIX (with ACCESS_LOG_BUCKET)
     switch the first two on; without them (the dev server) they are left out. `logs_client` is a
@@ -3891,6 +3896,9 @@ def health_section(store, now: float, day: str, uploads: dict, logs_client=None,
     rows = []
     store = health.CountingStore(store)  # the S3 requests the checks themselves make are shown too
     counted = [store]
+    budget_name = os.environ.get("KILL_SWITCH_BUDGET_NAME")
+    if budget_name:  # first: the slow checks below must never starve it
+        rows += health.run_check("Kill-switch budget", lambda: health.budget_rows(account, budget_name))
     groups = health.parse_groups(os.environ.get("HEALTH_LOG_GROUPS", ""))
     if groups:
         def quiet():
@@ -3938,6 +3946,12 @@ def _record_digest_run(store, now: float) -> None:
         print(json.dumps({"digest_record_failed": type(e).__name__, "detail": str(e)[:200]}))
 
 
+def _account_id(context) -> str:
+    """The AWS account id from the running function's ARN (arn:aws:lambda:region:account:...)."""
+    parts = str(getattr(context, "invoked_function_arn", "") or "").split(":")
+    return parts[4] if len(parts) > 4 and parts[4].isdigit() else ""
+
+
 def digest_handler(event, context):
     """Run by EventBridge Scheduler each morning (prod only): yesterday's uploads, then the
     feedback from both sites, then the page views, in one email (SES, HTML from digest_html with
@@ -3964,7 +3978,8 @@ def digest_handler(event, context):
     tally, uploads, sites, counted = {}, {}, [], []
     subject, body = build_digest(store, now, tally, uploads)
     try:  # owner-only: what failed quietly, S3 requests, mod logs, rebuilds, jobs (health.py)
-        health_data = health_section(store, now, tally["day"], uploads)
+        health_data = health_section(store, now, tally["day"], uploads,
+                                     account=_account_id(context))
     except Exception as e:  # noqa: BLE001
         health_data = health.summary([health.row("Health", f"could not run: {type(e).__name__}", True)])
     heading, health_text = health.text_section(health_data)
