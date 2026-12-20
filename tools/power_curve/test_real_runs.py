@@ -69,8 +69,6 @@ class Run:
 
 
 def setUpModule():
-    if not tr.pc.PD:
-        raise unittest.SkipTest("power_data.json is a local, ignored file and is absent on this checkout")
     runs = tr.load_runs()
     HISTORY.update(runs)
     logs, _ = tr.load_logs(runs)

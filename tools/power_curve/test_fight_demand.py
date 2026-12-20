@@ -17,7 +17,6 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 
 import fight_demand as fd  # noqa: E402
-import power_curve as pc  # noqa: E402
 import telemetry_report as tr  # noqa: E402
 
 MONSTERS = {
@@ -676,10 +675,6 @@ class RunReading(unittest.TestCase):
         self.assertTrue(fd.run_reading(fd.act_readings(fights, ACTS, CUTS), CUTS)["op"])
 
 
-needs_power_data = unittest.skipUnless(pc.PD, "power_data.json is a local, ignored file and is absent on this checkout")
-
-
-@needs_power_data
 class HeldOut(unittest.TestCase):
     def test_a_whole_run_reads_against_the_other_half_only(self):
         # Against its own half each run would meet its own line.
@@ -733,7 +728,6 @@ class Verdict(unittest.TestCase):
         self.assertEqual([fd.verdict(1, g, CUT) for g in (0.85, 1.2)], ["meeting", "meeting"])
 
 
-@needs_power_data
 class Cuts(unittest.TestCase):
     """The quarters an act is read against: winning acts only, every tier together."""
 

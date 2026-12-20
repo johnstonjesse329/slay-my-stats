@@ -102,9 +102,7 @@ def _snapshot_data(snapshot_build):
 # CD / RD are the card and relic data of ONE game build at a time: the newest stable snapshot until a run says
 # otherwise (aggregates, exports), then the run's own build after use_build() (curve() calls it per run).
 BUILD = _gb.newest_stable(WT, _gb.load_policy(WT / "tools" / "game_builds_policy.json"))
-# A checkout without game_builds/ (a clean clone) has no newest build: leave the tables empty so the module
-# imports, and let anything that needs real game data say so (use_build raises UnknownBuild for any run).
-CD, RD = _snapshot_data(BUILD) if BUILD else ({}, {})
+CD, RD = _snapshot_data(BUILD)
 
 
 def use_build(build):
@@ -124,10 +122,7 @@ def use_build(build):
     return outcome
 
 
-# power_data.json is an ignored local file: a clean checkout has none, and the module still imports with PD empty.
-_PD_FILE = WT / "power_data.json"
-PD = json.loads(_PD_FILE.read_text(encoding="utf-8")) if _PD_FILE.exists() else {}
-HAVE_GAME_DATA = bool(BUILD and CD and PD)  # False on a clean checkout: tests that need the real data skip on it
+PD = json.loads((WT / "power_data.json").read_text(encoding="utf-8"))
 SAMPLES, TURNS, SCALE_TURNS, MAX_PLAYS, MAX_TURN_PLAYS = 300, 5, 8, 40, 200
 DEADLINE = None  # time.time() past which a run gives up (gamma_curves sets it)
 BASE_ENERGY, BASE_DRAW, HAND_MAX = 3, 5, 10
