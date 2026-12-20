@@ -34,7 +34,22 @@ def tree():
         root = Path(d)
         (root / "infra" / "tests").mkdir(parents=True)
         (root / "tools").mkdir()
+        # a repo of its own, so the nested runner's git checks work even under an outer runner's ceiling
+        subprocess.run(["git", "init", "-q", str(root)], capture_output=True, env=_clean_env())
         yield root
+
+
+_OUTER_VARS = ("GIT_CEILING_DIRECTORIES", "TMP", "TEMP", "TMPDIR", "PYTHONPYCACHEPREFIX", "RUN_TESTS_CHILD",
+               "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+               "VECLIB_MAXIMUM_THREADS")
+
+
+def _clean_env(extra=None):
+    """os.environ minus what an outer runner sets for its children, so a nested runner starts from scratch."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in _OUTER_VARS and not k.startswith(("SMST_", "PYTEST_"))}
+    env.update(extra or {})
+    return env
 
 
 def add(root, name, body):
@@ -48,7 +63,7 @@ def run(root, *args, baseline=None, env=None):
     cmd = [sys.executable, str(RUNNER), "--root", str(root), "--baseline", str(bl),
            "--workers", "4", *args]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
-                       env={**os.environ, **env} if env else None)
+                       env=_clean_env(env))
     return r.returncode, r.stdout + r.stderr
 
 
@@ -139,7 +154,7 @@ def test_deadline_marks_not_run(tree):
     add(tree, "test_s2.py", PASS)
     cmd = [sys.executable, str(RUNNER), "--root", str(tree), "--baseline", str(tree / "b.json"),
            "--workers", "1", "--deadline", "3", "--cap", "100"]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, env=_clean_env())
     out = r.stdout + r.stderr
     assert r.returncode == 1 and "TIMEOUT" in out and "NOT RUN" in out
     assert "NOT RUN: infra/tests/test_s2.py" in out and "TIMEOUT: infra/tests/test_s1.py" in out

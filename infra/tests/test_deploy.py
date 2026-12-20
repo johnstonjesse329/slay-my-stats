@@ -762,6 +762,8 @@ class ProfileRebuildGuard(unittest.TestCase):
             mock.patch("boto3.client", return_value=self.s3),
             mock.patch.object(deploy, "profile_rebuild_inputs", return_value=self.inputs),
             mock.patch.object(deploy, "run"),
+            # main() would fetch the live cutoffs and write fight_demand.json at the repo root
+            mock.patch.object(deploy, "refresh_cutoffs"),
         )
         for patcher in mocks:
             patcher.start()
@@ -950,6 +952,10 @@ class PushThenDeploy(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         p = mock.patch("boto3.client", return_value=mock.Mock())
+        p.start()
+        self.addCleanup(p.stop)
+        # main() would fetch the live cutoffs and write fight_demand.json at the repo root
+        p = mock.patch.object(deploy, "refresh_cutoffs")
         p.start()
         self.addCleanup(p.stop)
         p = mock.patch.object(deploy, "STACK_NAME", deploy.STAGES["gamma"][2])
