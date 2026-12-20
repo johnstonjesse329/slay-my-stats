@@ -3,6 +3,7 @@
     python tools/test_install_shared_hooks.py
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,9 +38,73 @@ def run(cwd, *args, check=True, input=None):
     return subprocess.run(args, cwd=cwd, check=check, env=ENV, capture_output=True, text=True, input=input)
 
 
+_TEMPLATE = {}
+
+
+def setUpModule():
+    """Build the fixture world once: origin, seed clone, main checkout with the installed hooks, one worktree.
+
+    Each test copies it to a fresh temp folder (SharedCases._copy_template) instead of rebuilding it.
+    """
+    # The temp repos live under a folder whose name contains a space, like "E:/GitHub repos".
+    _TEMPLATE["tmp"] = tempfile.TemporaryDirectory(prefix="smst hooks ")
+    root = Path(_TEMPLATE["tmp"].name)
+    bare, seed, main = root / "origin.git", root / "seed", root / "main checkout"
+    wt, delegate = root / "wt one", root / "delegate hooks"
+    run(root, "git", "init", "-q", "--bare", "-b", "main", str(bare))
+    run(root, "git", "clone", "-q", str(bare), str(seed))
+    run(seed, "git", "checkout", "-q", "-b", "main")
+    for rel in ("tools/check_pushed_history.py", "tools/check_owner_quotes.py", "githooks/post-checkout"):
+        dst = seed / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((REPO / rel).read_bytes().replace(b"\r\n", b"\n"))
+    run(seed, "git", "add", "-A")
+    run(seed, "git", "commit", "-q", "-m", "base")
+    run(seed, "git", "push", "-q", "origin", "main")
+    run(root, "git", "clone", "-q", str(bare), str(main))
+    delegate.mkdir()
+    (delegate / "pre-push").write_bytes(DELEGATE_PRE_PUSH.encode())
+    (delegate / "pre-commit").write_bytes(DELEGATE_PRE_COMMIT.encode())
+    for f in delegate.iterdir():
+        f.chmod(0o755)
+    run(main, "git", "config", "core.hooksPath", delegate.as_posix())
+    (main / ".git" / "old-history-shas.txt").write_text("", encoding="utf-8")
+    # The fixture's files do not depend on MSYS_NO_PATHCONV, so it is built with it unset.
+    saved = ENV.pop("MSYS_NO_PATHCONV", None)
+    try:
+        run(main, sys.executable, str(INSTALLER))
+    finally:
+        if saved is not None:
+            ENV["MSYS_NO_PATHCONV"] = saved
+    run(main, "git", "worktree", "add", "-q", "-b", "work", str(wt))
+    _TEMPLATE["root"] = root
+
+
+def tearDownModule():
+    _TEMPLATE["tmp"].cleanup()
+
+
 class SharedCases:
     # None: MSYS_NO_PATHCONV unset in the hook environment; "1": set, as the deploy runbook requires.
     MSYS_NO_PATHCONV = None
+
+    def _copy_template(self, root):
+        """Copy the template world to `root` and point every recorded absolute path at the new place."""
+        old = _TEMPLATE["root"]
+        shutil.copytree(old, root, symlinks=True, dirs_exist_ok=True)
+        pairs = [(str(old), str(root)), (old.as_posix(), root.as_posix()),
+                 (str(old).replace("\\", "\\\\"), str(root).replace("\\", "\\\\"))]  # git config doubles backslashes
+        common = root / "main checkout" / ".git"
+        files = [common / "config", root / "seed" / ".git" / "config", root / "wt one" / ".git",
+                 common / "shared-hooks" / "delegate-dir", common / "shared-hooks" / "state.json"]
+        files += list((common / "worktrees").glob("*/gitdir"))
+        for f in files:
+            data = f.read_bytes()
+            for o, n in pairs:
+                data = data.replace(o.encode(), n.encode())
+            with open(f, "r+b") as fh:  # r+b: git marks .git entries hidden, which blocks a plain rewrite
+                fh.truncate(0)
+                fh.write(data)
 
     def setUp(self):
         # The hooks run with ENV; the wrappers must work with and without Git Bash's path conversion.
@@ -48,8 +113,8 @@ class SharedCases:
         else:
             ENV["MSYS_NO_PATHCONV"] = self.MSYS_NO_PATHCONV
         self.addCleanup(ENV.pop, "MSYS_NO_PATHCONV", None)
-        # The temp repos live under a folder whose name contains a space, like "E:/GitHub repos".
         self._tmp = tempfile.TemporaryDirectory(prefix="smst hooks ")
+        self.addCleanup(self._tmp.cleanup)
         root = Path(self._tmp.name)
         self.root = root
         self.bare = root / "origin.git"
@@ -57,29 +122,7 @@ class SharedCases:
         self.main = root / "main checkout"
         self.wt = root / "wt one"
         self.delegate = root / "delegate hooks"
-        run(root, "git", "init", "-q", "--bare", "-b", "main", str(self.bare))
-        run(root, "git", "clone", "-q", str(self.bare), str(self.seed))
-        run(self.seed, "git", "checkout", "-q", "-b", "main")
-        for rel in ("tools/check_pushed_history.py", "tools/check_owner_quotes.py", "githooks/post-checkout"):
-            dst = self.seed / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes((REPO / rel).read_bytes().replace(b"\r\n", b"\n"))
-        run(self.seed, "git", "add", "-A")
-        run(self.seed, "git", "commit", "-q", "-m", "base")
-        run(self.seed, "git", "push", "-q", "origin", "main")
-        run(root, "git", "clone", "-q", str(self.bare), str(self.main))
-        self.delegate.mkdir()
-        (self.delegate / "pre-push").write_bytes(DELEGATE_PRE_PUSH.encode())
-        (self.delegate / "pre-commit").write_bytes(DELEGATE_PRE_COMMIT.encode())
-        for f in self.delegate.iterdir():
-            f.chmod(0o755)
-        self.g(self.main, "config", "core.hooksPath", self.delegate.as_posix())
-        (self.common / "old-history-shas.txt").write_text("", encoding="utf-8")
-        self.install()
-        self.g(self.main, "worktree", "add", "-q", "-b", "work", str(self.wt))
-
-    def tearDown(self):
-        self._tmp.cleanup()
+        self._copy_template(root)
 
     @property
     def common(self):
@@ -91,13 +134,13 @@ class SharedCases:
     def install(self, *flags, check=True):
         return run(self.main, sys.executable, str(INSTALLER), *flags, check=check)
 
-    def commit(self, cwd, name, text, msg="c"):
+    def commit(self, cwd, name, text, msg="c", sha=False):
         p = Path(cwd) / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
         self.g(cwd, "add", "-f", name)
         self.g(cwd, "commit", "-q", "--no-verify", "-m", msg)
-        return self.g(cwd, "rev-parse", "HEAD").stdout.strip()
+        return self.g(cwd, "rev-parse", "HEAD").stdout.strip() if sha else None
 
     def origin_has(self, branch):
         return run(self.bare, "git", "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).returncode == 0
@@ -105,7 +148,7 @@ class SharedCases:
     # (a)
     def test_a_new_branch_with_old_history_grandparent_refused(self):
         self.g(self.wt, "checkout", "-q", "-b", "old")
-        grand = self.commit(self.wt, "g.txt", "g\n", "grand")
+        grand = self.commit(self.wt, "g.txt", "g\n", "grand", sha=True)
         self.commit(self.wt, "p.txt", "p\n", "parent")
         self.commit(self.wt, "t.txt", "t\n", "tip")
         (self.common / "old-history-shas.txt").write_text(grand + "\n", encoding="utf-8")
@@ -172,11 +215,10 @@ class SharedCases:
         self.assertTrue((self.delegate / "precommit.ran").is_file())
 
     def _advance_origin(self):
-        run(self.seed, "git", "pull", "-q", "origin", "main")
         self._n = getattr(self, "_n", 0) + 1
-        self.commit(self.seed, f"next{self._n}.txt", "n\n", "next")
+        tip = self.commit(self.seed, f"next{self._n}.txt", "n\n", "next", sha=True)
         run(self.seed, "git", "push", "-q", "origin", "main")
-        return self.g(self.seed, "rev-parse", "HEAD").stdout.strip()
+        return tip
 
     # (f)
     def test_f_checkout_main_pulls_and_offline_only_warns(self):
