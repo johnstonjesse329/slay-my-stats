@@ -72,6 +72,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -274,7 +275,7 @@ def child_env(tmp: Path, idx: int) -> dict:
     d = tmp / f"t{idx}"
     d.mkdir(exist_ok=True)
     env = os.environ.copy()
-    env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONDONTWRITEBYTECODE="1",
+    env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONPYCACHEPREFIX=str(tmp / "pyc"),
                RUN_TESTS_CHILD="1")
     env.update({v: "1" for v in THREAD_VARS})
     return env
@@ -552,14 +553,38 @@ def sweep_dead_runs(parent: Path) -> list[str]:
     return swept
 
 
+def _force_remove(func, p, *_exc) -> None:
+    """rmtree error hook: git object files are read-only on Windows; make writable and retry."""
+    try:
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    except OSError:
+        pass
+
+
 def remove_run_dir(path: Path, tries: int = 12) -> bool:
     """Remove the per-run folder, retrying (a killed tree can hold files for a moment)."""
     for _ in range(tries):
-        shutil.rmtree(path, ignore_errors=True)
+        if sys.version_info >= (3, 12):
+            shutil.rmtree(path, onexc=_force_remove)
+        else:
+            shutil.rmtree(path, onerror=_force_remove)
         if not path.exists():
             return True
         time.sleep(1)
     return not path.exists()
+
+
+def bytecode_dirs(root: Path) -> set[Path]:
+    """__pycache__ folders under tools/ and infra/ (the venv and build output pruned)."""
+    found = set()
+    for sub in ("tools", "infra"):
+        for d, dirs, _ in os.walk(root / sub):
+            dirs[:] = [x for x in dirs if x not in (".venv", "cdk.out", "node_modules", ".git")]
+            if Path(d).name == "__pycache__":
+                found.add(Path(d))
+                dirs[:] = []
+    return found
 
 
 def top_level(root: Path) -> set[str]:
@@ -657,6 +682,7 @@ def main(argv: list[str] | None = None) -> int:
     tmp.mkdir()
     set_path_tokens(root, tmp, Path(tempfile.gettempdir()))
     before_top = top_level(root)
+    before_pyc = bytecode_dirs(root)
     t0 = time.monotonic()
     deadline_at = t0 + a.deadline
     parts_all: list[dict] = []
@@ -716,6 +742,10 @@ def main(argv: list[str] | None = None) -> int:
     results += nodata_results
 
     new_top = sorted(top_level(root) - before_top)
+    # a child run with python -I ignores PYTHONPYCACHEPREFIX and writes bytecode next to the source: remove it
+    stray = sorted(bytecode_dirs(root) - before_pyc)
+    for d in stray:
+        shutil.rmtree(d, ignore_errors=True)
     for r in results:
         if r["status"] == "EMPTY" and r["file"] in EXPECTED_EMPTY:
             r["status"] = "EMPTY (expected)"
@@ -765,6 +795,9 @@ def main(argv: list[str] | None = None) -> int:
     if new_top:
         print("!! NEW top-level entries in tools/ or infra/ after the run (a test left files behind): "
               + ", ".join(new_top))
+    if stray:
+        print(f"Removed {len(stray)} new __pycache__ folder(s) a test wrote next to the source (python -I ignores "
+              "the cache redirect).")
     unclean = bool(residue or new_top)
     if a.collect_check and coll is None:
         print("!! collect check failed or timed out")

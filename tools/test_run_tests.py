@@ -324,6 +324,15 @@ def test_new_top_level_entry_fails_the_run(tree):
     assert rc == 1 and "NEW top-level" in out and "tools/leftover.txt" in out
 
 
+def test_remove_run_dir_handles_read_only_files(tree):
+    d = tree / "run_tests_1_2" / "sub"
+    d.mkdir(parents=True)
+    f = d / "object"
+    f.write_text("x")
+    os.chmod(f, 0o444)  # like a git object file on Windows
+    assert rt.remove_run_dir(tree / "run_tests_1_2", tries=1) and not (tree / "run_tests_1_2").exists()
+
+
 def test_residue_fails_the_run_loudly(tree, monkeypatch, capsys):
     add(tree, "test_a.py", PASS)
     real = rt.remove_run_dir
