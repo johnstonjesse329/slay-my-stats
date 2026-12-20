@@ -4,9 +4,11 @@
 
 No network, no AWS. The throwaway repo has tools/ship.py, so release.py treats it as the site repo.
 """
+import atexit
 import contextlib
 import datetime
 import io
+import itertools
 import json
 import os
 import re
@@ -32,40 +34,52 @@ def sh(cwd, *args):
     return p.stdout.strip()
 
 
+_STAMP = itertools.count()
+
+
+def fast_import(repo, stream):
+    p = subprocess.run(["git", "fast-import", "--quiet", "--force"], cwd=repo, input=stream,
+                       capture_output=True, env={**os.environ, **GIT_ENV})
+    assert p.returncode == 0, p.stderr.decode()
+
+
 _TEMPLATE = []
 
 
-def tearDownModule():
-    for d in _TEMPLATE:
-        shutil.rmtree(d, ignore_errors=True)
-    _TEMPLATE.clear()
+def _rmtree(path):
+    def onerror(func, p, _exc):
+        os.chmod(p, 0o700)
+        func(p)
+    shutil.rmtree(path, onerror=onerror)
 
 
-def _build_template():
-    d = Path(tempfile.mkdtemp(prefix="smst-release-template-"))
-    _TEMPLATE.append(d)
-    origin, work = d / "origin.git", d / "work"
-    with mock.patch.dict(os.environ, GIT_ENV):
-        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(origin))
-        sh(d, "git", "clone", "-q", str(origin), str(work))
-        sh(work, "git", "checkout", "-q", "-b", "main")
-        (work / "tools").mkdir()
-        (work / "tools" / "ship.py").write_text("")
-        (work / "shared.txt").write_text("line1\nline2\nline3\n")
-        (work / "ok.py").write_text("x = 1\n")
-        sh(work, "git", "add", "-A")
-        sh(work, "git", "commit", "-qm", "base")
-        sh(work, "git", "push", "-q", "origin", "main")
-        sh(work, "git", "branch", "gamma")
-        sh(work, "git", "push", "-q", "origin", "gamma")
-    return d
+def _build_base(t):
+    """The base world: a bare origin and a clone of it holding main and gamma at one commit."""
+    origin, work = t / "origin.git", t / "work"
+    sh(t, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+    sh(t, "git", "clone", "-q", str(origin), str(work))
+    sh(work, "git", "checkout", "-q", "-b", "main")
+    (work / "tools").mkdir()
+    (work / "tools" / "ship.py").write_text("")
+    (work / "shared.txt").write_text("line1\nline2\nline3\n")
+    (work / "ok.py").write_text("x = 1\n")
+    sh(work, "git", "add", "-A")
+    sh(work, "git", "commit", "-qm", "base")
+    sh(work, "git", "push", "-q", "origin", "main")
+    sh(work, "git", "branch", "gamma")
+    sh(work, "git", "push", "-q", "origin", "gamma")
+
+
+def _template():
+    if not _TEMPLATE:
+        d = tempfile.mkdtemp(prefix="smst-release-base-")
+        atexit.register(_rmtree, d)
+        _build_base(Path(d))
+        _TEMPLATE.append(d)
+    return _TEMPLATE[0]
 
 
 class Env(unittest.TestCase):
-    @staticmethod
-    def template():
-        return _TEMPLATE[0] if _TEMPLATE else _build_template()
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -78,10 +92,8 @@ class Env(unittest.TestCase):
         q.start()
         self.addCleanup(q.stop)
         self.origin, self.work = t / "origin.git", t / "work"
-        # the base repos are built once per run and copied (git init + clone + commit + push is ~1 s a test)
-        tpl = self.template()
-        shutil.copytree(tpl / "origin.git", self.origin)
-        shutil.copytree(tpl / "work", self.work)
+        # the base world (bare origin + clone with main and gamma) is built once and copied per test
+        shutil.copytree(_template(), t, dirs_exist_ok=True)
         sh(self.work, "git", "remote", "set-url", "origin", str(self.origin))
         self.say = io.StringIO()
 
@@ -99,14 +111,22 @@ class Env(unittest.TestCase):
         return sh(self.work, "git", "rev-parse", "HEAD")
 
     def branch(self, name, files, frm="origin/main", push=True):
-        """A branch cut from `frm` with one commit per (file, text); pushed unless push=False."""
-        sh(self.work, "git", "fetch", "-q", "origin")
+        """A branch cut from `frm` with one commit per (file, text); pushed unless push=False.
+
+        The commits are written with git fast-import (identical stream into the work clone and, when pushing, into
+        the bare origin, so both hold the same objects) instead of an add/commit/push round trip per call."""
         sh(self.work, "git", "checkout", "-q", "-B", name, frm)
-        for f, text in files.items():
-            self.write(f, text)
-            self.commit(f"{name}: {f}")
+        parent = sh(self.work, "git", "rev-parse", "HEAD")
+        stamp = int(time.time()) + 100 * next(_STAMP)
+        commits = b""
+        for i, (f, text) in enumerate(files.items()):
+            msg, data = f"{name}: {f}".encode(), text.encode()
+            commits += (f"commit refs/heads/{name}\ncommitter t <t@t> {stamp + i} +0000\ndata {len(msg)}\n".encode()
+                        + msg + ((f"\nfrom {parent}" if not i else "") + f"\nM 100644 inline {f}\ndata {len(data)}\n").encode() + data + b"\n")
+        fast_import(self.work, commits + (f"reset refs/remotes/origin/{name}\nfrom refs/heads/{name}\n".encode() if push else b""))
         if push:
-            sh(self.work, "git", "push", "-q", "-f", "origin", name)
+            fast_import(self.origin, commits)
+        sh(self.work, "git", "reset", "-q", "--hard")
         return sh(self.work, "git", "rev-parse", "HEAD")
 
     def ready(self, name, **kw):
@@ -127,7 +147,35 @@ class Env(unittest.TestCase):
         return self.state()["release"]
 
 
-class Ready(Env):
+class ReadyBase(Env):
+    """Helpers shared by the Ready classes (split only so each shard stays short)."""
+
+    def fix_command(self):
+        """The `git rebase --onto ...` command the refusal prints."""
+        with self.assertRaises(release.Refused) as cm:
+            self.ready(self._fix_branch)
+        m = re.search(r"`(git rebase --onto [^`]+)`", str(cm.exception))
+        self.assertIsNotNone(m, str(cm.exception))
+        self.assertIn("git push --force-with-lease", str(cm.exception))
+        return m[1].split()
+
+    def run_fix_and_ready(self, cmd):
+        sh(self.work, "git", "checkout", "-q", self._fix_branch)
+        sh(self.work, *cmd)
+        sh(self.work, "git", "push", "-q", "-f", "origin", self._fix_branch)
+        own = sh(self.work, "git", "log", "--format=%s", "origin/main.." + self._fix_branch).splitlines()
+        self.ready(self._fix_branch)   # no longer refused
+        return own
+
+    def combined(self, with_merge="a"):
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"})
+        self.branch("combo", {"c.txt": "c"})
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge " + with_merge, "origin/" + with_merge)
+        sh(self.work, "git", "push", "-q", "-f", "origin", "combo")
+
+
+class ReadyA(ReadyBase):
     def test_pushes_local_only_branch(self):
         sha = self.branch("feat", {"f.txt": "f"}, push=False)
         self.ready("feat")
@@ -195,23 +243,6 @@ class Ready(Env):
         with self.assertRaisesRegex(release.Refused, "gamma|merge"):
             self.ready("fromgamma")
 
-    def fix_command(self):
-        """The `git rebase --onto ...` command the refusal prints."""
-        with self.assertRaises(release.Refused) as cm:
-            self.ready(self._fix_branch)
-        m = re.search(r"`(git rebase --onto [^`]+)`", str(cm.exception))
-        self.assertIsNotNone(m, str(cm.exception))
-        self.assertIn("git push --force-with-lease", str(cm.exception))
-        return m[1].split()
-
-    def run_fix_and_ready(self, cmd):
-        sh(self.work, "git", "checkout", "-q", self._fix_branch)
-        sh(self.work, *cmd)
-        sh(self.work, "git", "push", "-q", "-f", "origin", self._fix_branch)
-        own = sh(self.work, "git", "log", "--format=%s", "origin/main.." + self._fix_branch).splitlines()
-        self.ready(self._fix_branch)   # no longer refused
-        return own
-
     def test_refusal_prints_a_rebase_that_drops_a_gamma_cut(self):
         self.branch("old", {"old.txt": "o"})
         sh(self.work, "git", "checkout", "-q", "-B", "gamma", "origin/gamma")
@@ -237,6 +268,8 @@ class Ready(Env):
         cmd = self.fix_command()
         self.assertEqual(self.run_fix_and_ready(cmd), ["feat: f2.txt", "feat: f1.txt"])
 
+
+class ReadyB(ReadyBase):
     def test_refusal_prints_a_rebase_that_drops_a_merged_branch(self):
         self.branch("a", {"a.txt": "a"})
         self._fix_branch = "c"
@@ -256,13 +289,6 @@ class Ready(Env):
         sh(self.work, "git", "push", "-q", "-f", "origin", "c")
         with self.assertRaisesRegex(release.Refused, "merge"):
             self.ready("c")
-
-    def combined(self, with_merge="a"):
-        self.branch("a", {"a.txt": "a"})
-        self.branch("b", {"b.txt": "b"})
-        self.branch("combo", {"c.txt": "c"})
-        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "Merge " + with_merge, "origin/" + with_merge)
-        sh(self.work, "git", "push", "-q", "-f", "origin", "combo")
 
     def test_a_merge_of_a_declared_partner_is_accepted_and_the_group_merges(self):
         self.combined("a")
@@ -314,6 +340,8 @@ class Ready(Env):
         release.cmd_ready(self.work, "a", "", [], say=self.sayfn, requeue=True)
         self.assertEqual(self.state()["entries"]["a"]["state"], "ready")
 
+
+class ReadyC(ReadyBase):
     def test_re_ready_of_a_member_with_a_new_sha_invalidates(self):
         self.branch("a", {"a.txt": "a"})
         self.ready("a")
