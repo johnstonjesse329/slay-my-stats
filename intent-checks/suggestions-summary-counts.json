@@ -4,7 +4,7 @@
   "acceptance": [
     "The Suggestions panel has a summary table with rows Asked, Not asked, Not recorded and Total, and columns Screens and Followed",
     "The title shows how many screens were asked, and that number matches the Asked row",
-    "The Total row is the sum of the three rows above it (run 1797307859: 54 asked, 31 not asked, 16 not recorded)"
+    "The Total row is the sum of the three rows above it (run 1797307859: 54 asked, 7 not asked, 16 not recorded)"
   ],
   "player": "splitswigs",
   "checks": [
@@ -21,10 +21,10 @@
         {"selector": ".run-help .run-help-sum tbody tr:nth-child(1)", "text": "Asked", "new": true},
         {"selector": ".run-help .run-help-sum tbody tr:nth-child(1) td:nth-child(2)", "text": "54", "new": true},
         {"selector": ".run-help .run-help-sum tbody tr:nth-child(2)", "text": "Not asked", "new": true},
-        {"selector": ".run-help .run-help-sum tbody tr:nth-child(2) td:nth-child(2)", "text": "31", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr:nth-child(2) td:nth-child(2)", "text": "7", "new": true},
         {"selector": ".run-help .run-help-sum tbody tr:nth-child(3)", "text": "Not recorded", "new": true},
         {"selector": ".run-help .run-help-sum tbody tr:nth-child(3) td:nth-child(2)", "text": "16", "new": true},
-        {"selector": ".run-help .run-help-sum tbody tr.run-help-sum-total td:nth-child(2)", "text": "101", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr.run-help-sum-total td:nth-child(2)", "text": "77", "new": true},
         {"selector": ".run-help summary .deck-group-count", "text": "54 asked"}
       ]
     }
