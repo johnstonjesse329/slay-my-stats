@@ -10,12 +10,18 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parent.parent.parent / "tools"
 
-# Existing uses that predate the cache. Do not add new scripts here; use tools/s3_cache.py.
+# Existing exceptions, plus narrowly scoped operations that need the live bucket. Each entry
+# states its reason. New bulk readers use tools/s3_cache.py; listing a whole prefix is not a
+# reason for an exception.
 ALLOWLIST = {
     "find_unknown_ids.py",    # one-off scan of the unknown-ID hold; predates the cache
     "rebuild_profiles.py",    # deploy-time rebuild tooling: must see live data
     "rebuild_scope.py",       # deploy-time rebuild tooling: must see live data
     "validate_parser.py",     # parser validation against the live store
+    # gamma-only; lists one test player's raw/ and telemetry/ keys to clean them up, reads no
+    # raw/ or telemetry/ bodies, and must see the live bucket. The exemption covers only that
+    # single-player listing.
+    "upload_check.py",
     "build_showcase.py",      # reads single telemetry keys for the showcase build
 }
 
@@ -35,6 +41,13 @@ class S3ReadsGuard(unittest.TestCase):
         self.assertEqual(offenders, [],
                          "These scripts read raw/ or telemetry/ from S3 without the local cache. "
                          "Use tools/s3_cache.py (ObjectCache / CachedStore) so repeat runs make no GETs.")
+
+    def test_allowlist_entries_match_scanned_files(self):
+        scanned = {path.name for path in TOOLS.rglob("*.py")}
+        stale = sorted(ALLOWLIST - scanned)
+        self.assertEqual(stale, [],
+                         "These ALLOWLIST entries match no file under tools/; remove them: "
+                         + ", ".join(stale))
 
 
 if __name__ == "__main__":
