@@ -75,17 +75,19 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
 - **No data.** `tools/power_curve/local_data.py` says whether the ignored game data is there. Without it the
   files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
   the run stops with an error. With all of it, those tests run and none may skip for lack of data.
-- **Baseline.** `tools/test_baseline_failures.json` lists the failures that are already known. A failure counts
-  as known only when both the test and the first line of its error match; a different error is a new failure.
-  An entry may accept several errors under `"reasons"`, and `--update-baseline` adds a new error of a known test
-  to that list instead of replacing the old ones. Entries that now pass are listed so they can be removed.
-  Reasons never contain checkout-specific text: the repo folder, the run's temp folder and the system temp
-  folder become `<repo>`, `<run-tmp>` and `<tmp>`, other drive paths `<path>`; a baseline with a drive letter,
-  a `\Users\` fragment or an absolute path is refused on load and on write. The file's `"_state"` key (`no-data`
-  or `full-data`) records the data state it was generated in; a run in the other state warns that the other
-  state's entries are "not checked". Regenerate it with `--update-baseline` on a complete run (no `--files`, no
-  timeout, no collection error: those are never baselined) in each state you need; it prints the state and what was
-  added, removed or changed.
+- **Baseline.** `tools/test_baseline_failures.json` lists the tests known to fail in a checkout without local
+  data, each with its normalized failure reason. A test fails the run unless both its id and its reason match
+  an entry; a different reason is a new failure. Fixed tests are reported so their entries can be removed.
+  - Reasons never hold checkout-specific text: the repo folder, the run's temp folder and the system temp
+    folder become `<repo>`, `<run-tmp>` and `<tmp>`, and other drive paths become `<path>`. A baseline with a
+    drive letter, a `\Users\` fragment or an absolute path is refused on load and on write.
+  - An entry may accept several reasons under `"reasons"`; `--update-baseline` adds a new reason for a known
+    test instead of replacing the old ones.
+  - The `"_state"` key (`no-data` or `full-data`) records the data state the file was generated in. A run in
+    the other state warns that the other state's entries are "not checked".
+  - To regenerate, do a complete unfiltered run (no `--files`, no timeout, no collection error; those are
+    never baselined) with `--update-baseline`, once in each data state you need. It prints the state and what
+    it added, removed or changed.
 - **Sharding and timings.** `tools/test_timings.json` holds each file's seconds from a quiet, complete run;
   regenerate it with `--update-timings` (complete run only, on an idle machine). A file recorded over
   `--shard-over` (30 s) is collected, grouped by class (module-level functions are one group) and packed by
@@ -96,6 +98,8 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
 - **Expected empty.** `EXPECTED_EMPTY` in the runner lists browser scripts named `test_*.py` that define no
   pytest tests; they show "EMPTY (expected)" and do not fail the run. Add a file only after checking it has
   no `def test_`, `class Test` or unittest.
+- **Browser checks.** The browser checks live in `tools/browser_checks` and are run by hand; the suite does
+  not run them.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`.
 
