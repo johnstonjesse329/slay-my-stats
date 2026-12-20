@@ -81,7 +81,12 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    (what the mod said was installed at upload, else the run's own build; never replaces build),
                    deck_aligned, seed, build, floors, last_act, final_deck_size, killed_by,
                    tel_run_key, ...). solo_standard = mode standard, not multiplayer, no
-                   modifiers or party; mods do not rule a run out. Our own mod (id SlayMyStats) is still a mod, so modded is
+                   modifiers or party; mods do not rule a run out, except an auto-play mod
+                   (run.ASSISTED_MOD_IDS): `assisted` is true for a run whose mod list names one
+                   (derived at load from the same list the site uses; NULL counts as false), and
+                   such a run is not solo_standard, so every study that reads solo_standard, the
+                   *_v views and act3_boss_runs leave it out. Raw tables still hold its rows
+                   (a study that wants them says WHERE assisted). Our own mod (id SlayMyStats) is still a mod, so modded is
                    true for any mod list, ours included; but it does not rule a run out of
                    solo_standard. own_mod is true when ours was loaded; n_mods / mods cover
                    the other mods, gameplay_mods those of them that say they change gameplay.
@@ -343,7 +348,7 @@ FLOOR_LISTS = (("cardsSkipped", "card_skipped"), ("cardsBought", "card_bought"),
 
 # Bump when parse_run / the tables change what a given input file produces: every database built before is
 # then rebuilt in full (the schema is hashed in as well, so a column change needs no bump).
-TOOL_VERSION = 4  # 4: advice_asked.asked of a map_pick comes from its clicks; 3: card version hash is of the normalised payload; 2: per-run joins go through the run's own build's game data (card_defs / relic_defs)
+TOOL_VERSION = 5  # 5: runs.assisted (auto-play mods) and solo_standard leaves them out; 4: advice_asked.asked of a map_pick comes from its clicks; 3: card version hash is of the normalised payload; 2: per-run joins go through the run's own build's game data (card_defs / relic_defs)
 
 # Our own mod is a mod, but it does not rule a run out of the standard-run population.
 OWN_MOD = "SlayMyStats"
@@ -368,7 +373,8 @@ SCHEMA = {
         seed VARCHAR, build VARCHAR, floors INTEGER, last_act INTEGER, minutes DOUBLE, gold_gained INTEGER,
         final_deck_size INTEGER, final_relics INTEGER, strikes INTEGER, defends INTEGER, killed_by VARCHAR, own_mod BOOLEAN, mods VARCHAR, gameplay_mods INTEGER,
         tel_run_key VARCHAR, abandoned BOOLEAN, end_room_type VARCHAR, end_room_id VARCHAR,
-        killed_by_encounter VARCHAR, killed_by_event VARCHAR, beta BOOLEAN, installed_game_version VARCHAR""",
+        killed_by_encounter VARCHAR, killed_by_event VARCHAR, beta BOOLEAN, installed_game_version VARCHAR,
+        assisted BOOLEAN""",
     "timeline": """run_id VARCHAR, idx INTEGER, act INTEGER, floor INTEGER, type VARCHAR, encounter VARCHAR,
         fight VARCHAR, hp_before INTEGER, hp_after INTEGER, max_hp INTEGER, damage_taken INTEGER, healed INTEGER,
         turns INTEGER, gold INTEGER, gold_gained INTEGER, card_picked VARCHAR, relic_picked VARCHAR,
@@ -702,7 +708,9 @@ def parse_run(profile, r):
     asc = _int(r.get("asc")) or 0
     # Other mods do not rule a run out: ingestion already parks runs whose mods change characters, cards,
     # relics or potions, so every run that reaches this data is in scope.
-    solo_std = r.get("mode") == "standard" and not mp and not modifiers and not party
+    import run as site_run  # the site's list of auto-play mods (run.ASSISTED_MOD_IDS)
+    assisted = site_run.run_is_assisted(r)
+    solo_std = r.get("mode") == "standard" and not mp and not modifiers and not party and not assisted
     # The beta flag (tools/game_builds_policy.json) is information only: a beta build's runs stay in
     # solo_standard and every study (tools/check_beta_not_filtering.py).
     beta = is_beta(r.get("build"))  # beta-info-ok: fills the runs.beta column only
@@ -724,7 +732,7 @@ def parse_run(profile, r):
         _int(r.get("defends")), killed, len(mods) < len(all_mods), ",".join(mod_ids) or None,
         sum(1 for m in mods if isinstance(m, dict) and m.get("gameplay")), None,
         end.get("abandoned"), end.get("room_type"), end.get("room_id"),
-        end.get("killed_by_encounter"), end.get("killed_by_event"), beta, r.get("installedGameVersion") or r.get("build")))
+        end.get("killed_by_encounter"), end.get("killed_by_event"), beta, r.get("installedGameVersion") or r.get("build"), assisted))
     for i, t in enumerate(tl):
         out["timeline"].append((
             run_id, i, t.get("act"), t.get("floor"), t.get("type"), t.get("enc"), t.get("fight"),
@@ -924,7 +932,7 @@ def create_data_views(con):
         con.execute(f"""CREATE VIEW {t}_v AS SELECT t.*, r.build AS run_build,
             CASE WHEN b.resolved_build IS NULL THEN 'unknown_build' WHEN d.{col} IS NULL THEN 'missing_id' ELSE b.outcome END AS data_outcome,
             d.version AS {ver}
-            FROM {t} t JOIN runs r ON r.run_id = t.run_id
+            FROM {t} t JOIN runs r ON r.run_id = t.run_id AND NOT coalesce(r.assisted, false)
             LEFT JOIN data_build b ON b.build IS NOT DISTINCT FROM r.build
             LEFT JOIN {defs} d ON d.build = b.resolved_build AND d.{col} = t.{key}""")
     obs = " UNION ALL ".join(f"SELECT run_build, data_outcome, '{k}' AS kind, {c} AS item FROM {t}_v" for t, k, c in (

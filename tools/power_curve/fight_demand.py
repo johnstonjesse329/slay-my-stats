@@ -178,6 +178,16 @@ def _off_map_rooms(raw):
     return False
 
 
+def _assisted(raw) -> bool:
+    """A game with an auto-play mod loaded (run.ASSISTED_MOD_IDS), whose play says nothing about a person's."""
+    try:
+        import run as run_module
+    except ImportError:  # a tool run from another folder: run.py sits at the repo root
+        sys.path.insert(0, str(ROOT))
+        import run as run_module
+    return run_module.is_assisted_upload(raw)
+
+
 def run_fights(runs, any_mode=False):
     """One list of fights per run. A co-op fight's damage taken is the party's mean,
     which is what its averages are built from; the page reads the local player's, and each
@@ -207,6 +217,8 @@ def run_fights(runs, any_mode=False):
         # dropped in); the mod passes that on. Older mods can't, so rooms off the map path
         # and a fight with no encounter ID (what the room/fight/event commands leave) count too.
         if (raw.get("slay_my_stats_mod") or {}).get("used_debug_command") is True:
+            continue
+        if _assisted(raw):  # same as a debug run: left out whole
             continue
         if any(room.get("monster_ids") and room.get("turns_taken") and not room.get("model_id")
                for points in raw.get("map_point_history") or [] for point in points

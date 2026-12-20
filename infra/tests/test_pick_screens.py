@@ -118,6 +118,14 @@ class PickRuns(unittest.TestCase):
         self.assertNotIn("pick", runs[6])
         self.assertEqual(runs[5]["pick"]["screens"][0]["offered"][0], ["CARD.X", 0, True])
 
+    def test_an_assisted_run_carries_no_screens_or_fights(self):
+        auto = {**self.raw(5), "slay_my_stats_mod": {"mods": [{"id": "SpireAdvisor", "version": "1"}]}}
+        base = {**self.raw(6), "slay_my_stats_mod": {"mods": [{"id": "BaseLib", "version": "1"}]}}
+        store = MemStore({raw_key(PLAYER_A, 1): upload(auto, base)})
+        runs = benchmark.upload_fights(store, raw_key(PLAYER_A, 1))
+        self.assertEqual(runs[5], {"fights": [], "assisted": True})
+        self.assertIn("pick", runs[6])
+
     def test_a_broken_run_keeps_its_fights(self):
         with mock.patch.object(benchmark.pick_screens, "run_screens", side_effect=KeyError("x")), \
                 contextlib.redirect_stdout(io.StringIO()):

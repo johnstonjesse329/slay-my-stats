@@ -211,6 +211,12 @@ def upload_fights(store, key, showcase_since=0):
                 continue
             if (isinstance(raw, dict) and isinstance(raw.get("start_time"), int)
                     and raw.get("map_point_history") and raw.get("players")):
+                # A game with an auto-play mod loaded feeds no benchmark, showcase, OP page or pick data.
+                # The entry stays, with no fights, so a newer assisted copy replaces an older clean one,
+                # and the mark stays whichever copy of the run comes later (refresh drops it everywhere).
+                if run_module.is_assisted_upload(raw) or runs.get(raw["start_time"], {}).get("assisted"):
+                    runs[raw["start_time"]] = {"fights": [], "assisted": True}
+                    continue
                 try:
                     parsed = run_fights({(steam_id, raw["start_time"]): raw})
                 except Exception as e:  # noqa: BLE001 -- one odd run must not cost the whole refresh
@@ -336,6 +342,7 @@ def refresh(event, context):
     _log_memory("cache loaded")
     keys =sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
     by_run, facts, tiles, picks = {}, {}, {}, {}
+    assisted_runs = set()  # (steam id, start) of a run any copy of which had an auto-play mod
     skipped = 0
     showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
 
@@ -365,6 +372,7 @@ def refresh(event, context):
                         if start in published[steam_id] and "facts" in entry}
         upload_tiles = {(steam_id, start): entry["tile"] for start, entry in runs.items()
                         if start in published[steam_id] and "tile" in entry}
+        assisted_runs.update((steam_id, start) for start, entry in runs.items() if entry.get("assisted"))
         by_run.update(fights)
         upload_picks = {(steam_id, start): entry["pick"] for start, entry in runs.items()
                         if start in published[steam_id] and "pick" in entry}
@@ -377,6 +385,9 @@ def refresh(event, context):
         for run_id in fights.keys() - upload_tiles.keys():
             tiles.pop(run_id, None)
         tiles.update(upload_tiles)
+    for run_id in assisted_runs:  # sticky: a later copy without the mod list cannot bring the run back
+        for kept_by_run in (by_run, facts, tiles, picks):
+            kept_by_run.pop(run_id, None)
     runs = [fights for fights in by_run.values() if fights]
     encounters = table(runs)
     cuts = cuts_of(runs, encounters)

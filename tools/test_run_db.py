@@ -292,6 +292,33 @@ class Build(unittest.TestCase):
                              [(113001,), (None,)])
             con.close()
 
+    def test_assisted_run_is_flagged_and_left_out_of_solo_standard_and_the_views(self):
+        import duckdb
+        assisted = dict(run_two(), ts=3000, seed="S3", mods=[{"id": "SpeedX", "version": "1"}])
+        clean = dict(run_two(), ts=4000, seed="S4", mods=[{"id": "Rewind", "version": "1"}, {"id": "BaseLib", "version": "1"}])
+        self.assertTrue(run_db.parse_run("p", assisted)["runs"][0][-1])
+        self.assertFalse(run_db.parse_run("p", assisted)["runs"][0][14])
+        self.assertFalse(run_db.parse_run("p", clean)["runs"][0][-1])
+        self.assertTrue(run_db.parse_run("p", clean)["runs"][0][14])
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            tmp = Path(tmp)
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [assisted, clean]}, fh)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic",
+                                                            "energy": 1, "vars": {"Damage": 6}}}))
+            (tmp / "news.json").write_text(json.dumps({"appnews": {"newsitems": NEWS}}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"),
+                                        "telemetry": "none", "notes": str(tmp / "news.json"), "db": str(db)}))
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select run_id, assisted, solo_standard from runs order by run_id").fetchall(),
+                             [("alice-3000", True, False), ("alice-4000", False, True)])
+            self.assertEqual(con.execute("select count(*) from final_deck where run_id = 'alice-3000'").fetchone()[0], 1)  # raw rows stay
+            self.assertEqual(con.execute("select count(*) from final_deck_v where run_id = 'alice-3000'").fetchone()[0], 0)
+            self.assertEqual(con.execute("select count(*) from final_deck_v where run_id = 'alice-4000'").fetchone()[0], 1)
+            con.close()
+
     def test_builds_gain_steam_dates(self):
         import duckdb
         dates = {"builds": [

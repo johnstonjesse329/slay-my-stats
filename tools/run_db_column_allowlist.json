@@ -1,4 +1,5 @@
 {
+ "runs.assisted": "False for every run until a profile holds a run from a game with an auto-play mod loaded (run.ASSISTED_MOD_IDS); constant by design when none does.",
  "tel_runs.p_turn_rounds": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design (see the run_db docstring).",
  "tel_runs.p_hp": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design.",
  "tel_runs.p_pool": "Projection columns only the retired telemetry file filled; raw-log runs carry NULL by design.",
