@@ -85,25 +85,44 @@ class HelpAsks(unittest.TestCase):
     def test_header_counts_unknown_apart(self):
         r = run_js(FIXTURE)
         self.assertEqual(r["counts"], {"asked": 1, "notAsked": 1, "unknown": 1})
-        self.assertEqual(rows(r), [["Asked", 1, "1 of 1"], ["Not asked", 1, "0 of 1 matched the logged pick"],
-                                   ["Not recorded", 1, "–"], ["Total", 3, ""]])
-        self.assertIn('<tr><th scope="row">Not asked</th><td>1</td><td>0 of 1 matched the logged pick</td></tr>', r["panel"])
-        self.assertIn("<h2>Suggestions</h2>", r["panel"])
-        self.assertNotIn("deck-group-count", r["panel"])
+        self.assertEqual(rows(r), [["Asked", 1, "1 of 1"], ["Not asked", 1, "0 of 1"],
+                                   ["Not recorded", 1, "–"], ["Total", 3, "–"]])
+        self.assertIn('<tr><th scope="row">Not asked</th><td>1</td><td>0 of 1</td></tr>', r["panel"])
+        self.assertIn('<summary><h2>Suggestions <span class="deck-group-count">1 asked</span></h2></summary>', r["panel"])
 
     def test_header_string_without_unknown_or_unasked(self):
         entries = [pick(floor=f, clicks=1, followedCall=f % 2 == 0) for f in range(2, 8)]
-        self.assertEqual(rows(run_js(entries)), [["Asked", 6, "3 of 6"], ["Not asked", 0, "–"], ["Not recorded", 0, "–"], ["Total", 6, ""]])
+        self.assertEqual(rows(run_js(entries)), [["Asked", 6, "3 of 6"], ["Not asked", 0, "–"], ["Not recorded", 0, "–"], ["Total", 6, "–"]])
         r = run_js(entries + [pick(floor=f) for f in range(10, 14)])
-        self.assertEqual(rows(r), [["Asked", 6, "3 of 6"], ["Not asked", 0, "–"], ["Not recorded", 4, "–"], ["Total", 10, ""]])
+        self.assertEqual(rows(r), [["Asked", 6, "3 of 6"], ["Not asked", 0, "–"], ["Not recorded", 4, "–"], ["Total", 10, "–"]])
 
     def test_summary_table_sums_zero_asked_unknown_and_not_asked(self):
         unknown = [pick(floor=f) for f in range(2, 10)]  # 8 map_picks with no click count
         unasked = [pick(floor=f, clicks=0, followedCall=f < 22) for f in range(12, 30)]  # 18, 10 matched
         r = run_js(unknown + unasked)
-        self.assertEqual(rows(r), [["Asked", 0, "–"], ["Not asked", 18, "10 of 18 matched the logged pick"],
-                                   ["Not recorded", 8, "–"], ["Total", 26, ""]])
+        self.assertEqual(rows(r), [["Asked", 0, "–"], ["Not asked", 18, "10 of 18"],
+                                   ["Not recorded", 8, "–"], ["Total", 26, "–"]])
         self.assertIn('<tr class="run-help-sum-total"><th scope="row">Total</th><td>26</td>', r["panel"])
+
+    def test_every_entry_lands_in_exactly_one_row_and_numerators_stay_under_denominators(self):
+        mixed = [pick(floor=2, clicks=3), pick(floor=3, clicks=0), pick(floor=4), pick(floor=5, clicks=1, followedCall=False),
+                 {"kind": "card", "floor": 6, "asked": True, "options": [{"id": "A"}, {"id": "B"}], "call": {"src": "bot", "pick": 0}, "taken": ["A"], "followedCall": True},
+                 {"kind": "card", "floor": 7, "asked": False, "options": [{"id": "A"}, {"id": "B"}], "call": {"src": "bot", "pick": 0}, "taken": ["B"], "followedCall": False},
+                 {"kind": "map", "floor": 2, "asked": True, "options": ["1_1", "2_1"], "taken": "1_1"}]  # legacy twin of floor 2's click
+        r = run_js(mixed)
+        c = r["counts"]
+        self.assertEqual(c, {"asked": 3, "notAsked": 2, "unknown": 1})  # the legacy map on floor 2 counts once
+        self.assertEqual([x["count"] for x in r["summary"]], [3, 2, 1, 6])
+        self.assertEqual(r["summary"][3]["count"], sum(c.values()))
+        for x in r["summary"][:2]:
+            m = re.fullmatch(r"(\d+) of (\d+)", x["followed"])
+            self.assertTrue(m and int(m[1]) <= int(m[2]) <= x["count"], x)
+
+    def test_all_silent_run_shows_a_dash_for_asked_not_zero_of_zero(self):
+        r = run_js([pick(floor=f, clicks=0) for f in range(2, 5)])
+        self.assertEqual(rows(r)[0], ["Asked", 0, "–"])
+        self.assertNotIn("0 of 0", r["panel"])
+        self.assertIn('<span class="deck-group-count">0 asked</span>', r["panel"])
 
     def test_unknown_row_reads_not_recorded_and_is_not_judged(self):
         html = run_js([pick(asked=True)])["floors"]["4"]  # shown on the next floor
@@ -119,7 +138,7 @@ class HelpAsks(unittest.TestCase):
     def test_header_chart_and_tooltip_agree_on_one_mixed_run(self):
         entries = [pick(floor=f, clicks=1) for f in range(2, 13)] + [pick(floor=f) for f in range(14, 18)]  # 11 asked, 4 unknown
         r = run_js(entries)
-        self.assertEqual(rows(r), [["Asked", 11, "11 of 11"], ["Not asked", 0, "–"], ["Not recorded", 4, "–"], ["Total", 15, ""]])
+        self.assertEqual(rows(r), [["Asked", 11, "11 of 11"], ["Not asked", 0, "–"], ["Not recorded", 4, "–"], ["Total", 15, "–"]])
         self.assertEqual(r["counts"], {"asked": 11, "notAsked": 0, "unknown": 4})
         self.assertEqual(r["dot"], "Run 12: 11 asked · 4 screens not recorded")
         self.assertEqual(r["summary"][0]["count"], r["counts"]["asked"])
@@ -131,7 +150,7 @@ class HelpAsks(unittest.TestCase):
         entries = [pick(floor=2, clicks=1), pick(floor=3), no_choice, reward]
         r = run_js(entries)
         self.assertEqual(r["counts"], {"asked": 1, "notAsked": 0, "unknown": 1})
-        self.assertEqual(rows(r), [["Asked", 1, "1 of 1"], ["Not asked", 0, "–"], ["Not recorded", 1, "–"], ["Total", 2, ""]])
+        self.assertEqual(rows(r), [["Asked", 1, "1 of 1"], ["Not asked", 0, "–"], ["Not recorded", 1, "–"], ["Total", 2, "–"]])
         self.assertEqual(r["dot"], "Run 12: 1 asked · 1 screen not recorded")
         # in a multiplayer run the reward screen is a decision and both sides count it
         mp = run_js(entries, mp=True)

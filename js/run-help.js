@@ -11,7 +11,7 @@
 // it is unknown, and counted as neither (helpState, the one place that decides; the Overview chart uses it too).
 // A "map_pick" with clicks and a legacy "map" entry on the same floor are one ask (helpDedupe). Not-asked screens are
 // listed too, muted with a dashed edge and a dimmed icon, and counted apart, and an unknown one reads "Not recorded";
-// the "followed x of y" is about asked screens (not-asked ones show how many matched the logged pick). The section
+// the "followed x of y" is about asked screens (not-asked ones show how many matched the logged pick, as "x of y" in the same column). The section
 // starts open on desktop and closed on a phone; each floor starts closed: a closed floor shows what was
 // taken, an open one everything on offer.
 //
@@ -64,6 +64,7 @@ const HELP_STYLE = `
 .run-help > summary { cursor: pointer; list-style: none; }
 .run-help > summary::-webkit-details-marker { display: none; }
 .run-help > summary h2 { margin: 0; display: flex; align-items: baseline; gap: 0.5rem; }
+.run-help > summary .deck-group-count { font-family: "Segoe UI", system-ui, sans-serif; font-size: var(--fs-sm); font-weight: 500; color: var(--text-dim); }
 .run-help > summary h2::after { content: "+"; margin-left: auto; color: var(--text-dim); }
 .run-help[open] > summary h2::after { content: "−"; }
 .run-help[open] > summary { margin-bottom: 0.75rem; }
@@ -92,8 +93,8 @@ const HELP_STYLE = `
 @media (max-width: 640px) { .run-help-floor-body { padding-left: 0.2rem; } }
 `;
 
-// The only new visible words (DRAFT): the section title, the two labels and the expand/collapse control.
-const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", notRecorded: "Not recorded", screens: "Screens", followed: "Followed", total: "Total", matched: "matched the logged pick", expandAll: "Expand all", collapseAll: "Collapse all" };
+// The only new visible words (DRAFT): the section title, the table labels, the collapsed "N asked" count and the expand/collapse control.
+const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", notRecorded: "Not recorded", screens: "Screens", followed: "Followed", total: "Total", askedCount: "asked", expandAll: "Expand all", collapseAll: "Collapse all" };
 // Whether the player asked for the suggestion on this screen: "asked", "notAsked" or "unknown" (a map_pick from a build
 // that did not count clicks: its "asked" only says the screen opened). Every count of asks goes through here.
 function helpState(e) {
@@ -125,9 +126,9 @@ function helpSummaryRows(entries) {
   const t = helpTally(entries, entries.map(e => e.kind));
   return [
     { label: HELP_WORDS.asked, count: n.asked, followed: t.judged ? `${t.followed} of ${t.judged}` : "–" },
-    { label: HELP_WORDS.notAsked, count: n.notAsked, followed: t.unaskedJudged ? `${t.unaskedFollowed} of ${t.unaskedJudged} ${HELP_WORDS.matched}` : "–" },
+    { label: HELP_WORDS.notAsked, count: n.notAsked, followed: t.unaskedJudged ? `${t.unaskedFollowed} of ${t.unaskedJudged}` : "–" },
     { label: HELP_WORDS.notRecorded, count: n.unknown, followed: "–" },
-    { label: HELP_WORDS.total, count: n.asked + n.notAsked + n.unknown, followed: "", total: true },
+    { label: HELP_WORDS.total, count: n.asked + n.notAsked + n.unknown, followed: "–", total: true },
   ];
 }
 function helpSummaryHtml(entries) {
@@ -400,7 +401,7 @@ function helpPanelHtml(run) {
     if (last && last.floor === e.floor) last.entries.push(e);
     else floors.push({ floor: e.floor, entries: [e] });
   }
-  return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title}</h2></summary>
+  return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title} <span class="deck-group-count">${helpAskCounts(entries).asked} ${HELP_WORDS.askedCount}</span></h2></summary>
     ${helpSummaryHtml(entries)}
     <div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
