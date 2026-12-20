@@ -1,6 +1,6 @@
 """The deploy lock and building a commit from an export (tools/deploy.py), against a throwaway repo.
 
-    python tools/test_deploy.py
+    python tools/test_deploy_lock.py
 
 Touches no AWS: only deploy_lock(), lock_status(), export_commit()/finish_export() and check_pre_push().
 """
