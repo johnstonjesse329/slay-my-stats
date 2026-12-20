@@ -1,0 +1,628 @@
+"""One command that checks prod's health with a fixed list of numbered checks.
+
+    python tools/prod_check.py [--since 24h|90m|2d|<ISO time>] [--json]
+
+Read-only: AWS reads through the aws CLI (profile AWS_PROFILE, default sms-claude; region us-west-2, and
+us-east-1 for the two CloudFront edge alarms), plain GETs of the public site, git fetches, and the local
+Task Scheduler. Nothing is written and no secret is read or printed.
+
+Why it exists: ad-hoc checks missed the CloudWatch alarm history and the SNS sends, so a LambdaErrors alarm
+fired and was only found later. The list below is fixed and numbered (CHECKS); every run prints one
+PASS / FAIL / SKIP line with one line of evidence per check, then a summary that says how many checks ran
+against how many are expected. A check that raises counts as a FAIL for that check, and a check missing from
+the run fails the whole run. Exit code 0 only when nothing FAILed.
+
+Prod and gamma tell apart by name: prod's resources start "SlayMyStatsStack-", gamma's "SlayMyStatsGammaStack-".
+Gamma problems are reported as notes, never failures; prod's fail the run.
+
+Checks: 1 versions, 2 site, 3 alarms now, 4 alarm history, 5 SNS, 6 Lambda errors/throttles, 7 log error scan,
+8 upload stalls, 9 mod and site upload counts, 10 hourly build watch (Task Scheduler "SlayMyStats build watch").
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import collections
+import datetime as dt
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(HERE))
+
+PASS, FAIL, SKIP = "PASS", "FAIL", "SKIP"
+REGION, EDGE_REGION = "us-west-2", "us-east-1"
+PROD_PREFIX, GAMMA_PREFIX = "SlayMyStatsStack-", "SlayMyStatsGammaStack-"
+SITE = "https://slay-my-stats.com"
+GAMMA_HOST = "gamma.slay-my-stats.com"
+TASK_NAME = "SlayMyStats build watch"
+WATCH_MAX_AGE_S = 2 * 3600
+# What a failed prod invocation leaves in its log. The stack's ProdLambdaErrors metric filter
+# (PROD_LAMBDA_ERROR_TERMS in infra/slay_my_stats/slay_my_stats_stack.py) counts exactly these terms, so this
+# list and the stack's must match; tools/test_prod_check.py fails when they differ. The routine
+# "run.help invariant broken" ERROR lines carry none of them and are counted apart (INVARIANT_PATTERN).
+FAILURE_TERMS = ("Traceback (most recent call last)", "Status: error", "Status: timeout",
+                 "Task timed out", "Runtime.", "Runtime exited")
+ERROR_PATTERN = " ".join(f'?"{t}"' for t in FAILURE_TERMS)
+PROD_ERRORS_METRIC = "ProdLambdaErrors"
+METRIC_NAMESPACE = "slay-my-stats"
+INVARIANT_PATTERN = '"run.help invariant"'
+STALL_PATTERN = "{ $.upload_stall = * }"
+REQUEST_PATTERN = "{ $.status = * }"
+MAX_EVENTS = 20000   # more events than this in one group fails the check; nothing is cut off silently
+STACK_FILE = ROOT / "infra" / "slay_my_stats" / "slay_my_stats_stack.py"
+EDGE_FILE = ROOT / "infra" / "slay_my_stats" / "edge_alarms_stack.py"
+
+
+def stage_of(name: str) -> str:
+    """Gamma's prefix first: "SlayMyStatsStack-" is not a prefix of "SlayMyStatsGammaStack-"."""
+    n = name.lstrip("/").removeprefix("aws/lambda/")
+    if n.startswith(GAMMA_PREFIX):
+        return "gamma"
+    if n.startswith(PROD_PREFIX):
+        return "prod"
+    return "other"
+
+
+def module_constants(path: Path, *names: str) -> dict:
+    """Constants read from a stack file's source (no CDK import), so the names follow the code."""
+    out = {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id in names:
+            try:
+                out[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                pass
+    missing = [n for n in names if n not in out]
+    if missing:
+        raise RuntimeError(f"{path.name}: could not read {', '.join(missing)}")
+    return out
+
+
+def stack_alarm_thresholds() -> dict:
+    """ModRefusals / SiteUploadRefusals thresholds as (count, minutes), read from the stack source."""
+    src = STACK_FILE.read_text(encoding="utf-8")
+    out = {}
+    for name, key in (("MOD_REFUSALS_ALARM", "mod"), ("SITE_UPLOAD_REFUSALS_ALARM", "site")):
+        m = re.search(rf"^{name}\s*=\s*\((\d+),\s*Duration\.(minutes|hours)\((\d+)\)\)", src, re.M)
+        if not m:
+            raise RuntimeError(f"stack: could not read {name}")
+        out[key] = (int(m.group(1)), int(m.group(3)) * (60 if m.group(2) == "hours" else 1))
+    return out
+
+
+def expected_alarms() -> dict:
+    """The prod alarm inventory read from the stack source: {"west": [names], "edge": [full names]}.
+    A west alarm's real name is SlayMyStatsStack-<name>Alarm<8 hex>-<suffix>."""
+    src = STACK_FILE.read_text(encoding="utf-8")
+    names = set(re.findall(r'^\s+"(Mod\w+)": \(', src, re.M))                      # mod_alarms keys
+    names |= set(re.findall(r'^\s+self, "(\w+)Alarm",', src, re.M))                  # SiteUploadRefusals
+    block = re.search(r"# \(name, metric, threshold, what\)\n\s+alarms = \((.*?)\n\s+\)\n\s+for name,", src, re.S)
+    if not block:
+        raise RuntimeError("stack: could not find the alarms list")
+    names |= set(re.findall(r'^\s+\("(\w+)",', block.group(1), re.M))
+    # Mod alarms are created in a loop: keep only ModRequests / ModRefusals (the dict keys), not other "Mod..." text.
+    names = {n for n in names if not n.startswith("Mod") or n in ("ModRequests", "ModRefusals")}
+    edge = module_constants(EDGE_FILE, "EDGE_ALARM_PREFIX", "EDGE_ALARMS")
+    return {"west": sorted(names), "edge": [edge["EDGE_ALARM_PREFIX"] + n for n in edge["EDGE_ALARMS"]]}
+
+
+def west_alarm_regex(name: str) -> re.Pattern:
+    return re.compile(rf"^{re.escape(PROD_PREFIX)}{re.escape(name)}Alarm[0-9A-F]{{8}}-[A-Za-z0-9]+$")
+
+
+def metric_period(since: dt.datetime, now: dt.datetime) -> int:
+    """A get-metric-statistics period valid for the window: a multiple of 60, at most 1440 datapoints, and a
+    multiple of 3600 once the start is more than 15 days old (CloudWatch keeps finer data only that long)."""
+    window = max(60, int((now - since).total_seconds()))
+    period = max(300, math.ceil(window / 1440 / 60) * 60)
+    if (now - since).days >= 15:
+        period = math.ceil(period / 3600) * 3600
+    return period
+
+
+def parse_since(text: str, now: dt.datetime) -> dt.datetime:
+    m = re.fullmatch(r"(\d+)([mhd])", text.strip())
+    if m:
+        unit = {"m": "minutes", "h": "hours", "d": "days"}[m.group(2)]
+        return now - dt.timedelta(**{unit: int(m.group(1))})
+    t = dt.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+
+
+def iso(t: dt.datetime) -> str:
+    return t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ms(t: dt.datetime) -> int:
+    return int(t.timestamp() * 1000)
+
+
+def parse_ts(value) -> dt.datetime:
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(value, dt.timezone.utc)
+    return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# What the checks read. Tests swap these for fakes; nothing else touches the outside world.
+
+def aws_cli(region: str, *args: str):
+    """One read-only aws CLI call, its JSON parsed. The profile comes from AWS_PROFILE (default sms-claude)."""
+    env = {**os.environ, "AWS_PROFILE": os.environ.get("AWS_PROFILE", "sms-claude"), "AWS_PAGER": ""}
+    r = subprocess.run(["aws", *args, "--region", region, "--output", "json"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", env=env, timeout=300, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        err = [ln for ln in (r.stderr or "").splitlines() if ln.strip()]
+        raise RuntimeError(f"aws {' '.join(args[:2])} failed: {(err[-1] if err else 'exit ' + str(r.returncode))[:200]}")
+    return json.loads(r.stdout) if r.stdout.strip() else {}
+
+
+def http_get(url: str):
+    import smoke_site
+    return smoke_site.get(url)
+
+
+def site_problems(base: str, path: str | None) -> list[str]:
+    import smoke_site
+    if path is None:
+        return smoke_site.check_data(base, None)
+    return smoke_site.check_page(base, path)
+
+
+def gate_problems(host: str) -> list[str]:
+    import smoke_site
+    return smoke_site.check_gamma_gate(host)
+
+
+def git_tip(branch: str) -> str:
+    import whats_at
+    return whats_at.fetch_branch(branch)
+
+
+def served_stamp(stage: str) -> dict:
+    import whats_at
+    return whats_at.read_stamp(stage)
+
+
+def task_info() -> dict:
+    """LastRunTime (UTC ISO) and LastTaskResult of the build watch's scheduled task, from PowerShell."""
+    script = (f"$t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction Stop; "
+              "$i = $t | Get-ScheduledTaskInfo; "
+              "@{state=[string]$t.State; last=$i.LastRunTime.ToUniversalTime().ToString('o'); "
+              "result=[int]$i.LastTaskResult} | ConvertTo-Json -Compress")
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True,
+                       text=True, timeout=60, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        msg = (r.stderr or "").strip().splitlines()
+        raise LookupError(msg[0][:160] if msg else "task not found")
+    return json.loads(r.stdout)
+
+
+@dataclass
+class Ctx:
+    since: dt.datetime
+    now: dt.datetime
+    aws: Callable = aws_cli
+    http_get: Callable = http_get
+    site_problems: Callable = site_problems
+    gate_problems: Callable = gate_problems
+    git_tip: Callable = git_tip
+    served_stamp: Callable = served_stamp
+    task_info: Callable = task_info
+    cache: dict = field(default_factory=dict)
+
+    def once(self, key, fn):
+        if key not in self.cache:
+            self.cache[key] = fn()
+        return self.cache[key]
+
+    # shared reads -----------------------------------------------------------
+    def alarms(self) -> list[dict]:
+        """One entry per expected prod alarm: the real alarm (plus _region) or a MISSING stand-in."""
+        def read():
+            inv = expected_alarms()
+            west = self.aws(REGION, "cloudwatch", "describe-alarms").get("MetricAlarms", [])
+            out = []
+            for name in inv["west"]:
+                hits = [a for a in west if west_alarm_regex(name).match(a["AlarmName"])]
+                out.append({**hits[0], "_region": REGION, "_expected": name} if len(hits) == 1 else
+                           {"AlarmName": name, "StateValue": "MISSING" if not hits else f"DUPLICATE x{len(hits)}",
+                            "_region": REGION, "_expected": name})
+            edge = {a["AlarmName"]: a for a in
+                    self.aws(EDGE_REGION, "cloudwatch", "describe-alarms", "--alarm-names", *inv["edge"]).get("MetricAlarms", [])}
+            for name in inv["edge"]:
+                out.append({**edge[name], "_region": EDGE_REGION, "_expected": name} if name in edge else
+                           {"AlarmName": name, "StateValue": "MISSING", "_region": EDGE_REGION, "_expected": name})
+            return out
+        return self.once("alarms", read)
+
+    def log_groups(self) -> list[str]:
+        return self.once("groups", lambda: sorted(
+            g["logGroupName"] for g in self.aws(REGION, "logs", "describe-log-groups").get("logGroups", [])))
+
+    def prod_group(self, part: str) -> str:
+        """The one prod log group whose name is SlayMyStatsStack-<part><8 hex>-<suffix>; zero or several is an error."""
+        rx = re.compile(rf"^{re.escape(PROD_PREFIX)}{re.escape(part)}[0-9A-F]{{8}}-[A-Za-z0-9]+$")
+        hits = [g for g in self.log_groups() if rx.match(g)]
+        if len(hits) != 1:
+            raise RuntimeError(f"expected exactly one prod {part}, found {len(hits)}")
+        return hits[0]
+
+    def filter_events(self, group: str, pattern: str) -> list[dict]:
+        """Every matching event in the window (the CLI follows NextToken). Hitting MAX_EVENTS is a failure."""
+        out = self.aws(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
+                       str(ms(self.since)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern)
+        events = out.get("events", [])
+        if len(events) >= MAX_EVENTS or out.get("NextToken"):
+            raise RuntimeError(f"truncated at {len(events)} events in {group}")
+        return events
+
+    def metric(self, region: str, namespace: str, metric: str, dimension: tuple[str, str] | None) -> tuple[float, int]:
+        """(sum, datapoint count) over the window. A count of 0 means CloudWatch returned nothing, which callers
+        must say out loud rather than treat as a quiet zero where datapoints are expected."""
+        dims = ["--dimensions", f"Name={dimension[0]},Value={dimension[1]}"] if dimension else []
+        out = self.aws(region, "cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name",
+                       metric, *dims, "--start-time", iso(self.since), "--end-time", iso(self.now), "--period",
+                       str(metric_period(self.since, self.now)), "--statistics", "Sum")
+        points = out.get("Datapoints", [])
+        return sum(d.get("Sum", 0) for d in points), len(points)
+
+    def metric_sum(self, region, namespace, metric, dimension) -> float:
+        return self.metric(region, namespace, metric, dimension)[0]
+
+    def history(self) -> list[dict]:
+        """StateUpdate and Action items for the expected prod alarms only, in both regions."""
+        def read():
+            mine = {(a["_region"], a["AlarmName"]) for a in self.alarms() if a["StateValue"] != "MISSING" and not a["StateValue"].startswith("DUPLICATE")}
+            items = []
+            for region in (REGION, EDGE_REGION):
+                for kind in ("StateUpdate", "Action"):
+                    out = self.aws(region, "cloudwatch", "describe-alarm-history", "--history-item-type", kind,
+                                   "--start-date", iso(self.since), "--end-date", iso(self.now))
+                    items += [{**i, "_region": region} for i in out.get("AlarmHistoryItems", [])
+                              if (region, i["AlarmName"]) in mine]
+            return items
+        return self.once("history", read)
+
+
+# ---------------------------------------------------------------------------
+# The checks. Each returns (status, one evidence line).
+
+def check_versions(ctx: Ctx):
+    """Prod must serve origin/main's tip. Gamma drifting from origin/gamma is a note, not a prod failure."""
+    main, gamma = ctx.git_tip("main"), ctx.git_tip("gamma")
+    notes, prod_bad, drift, unreadable = [], [], [], []
+    for stage, tip, branch in (("prod", main, "origin/main"), ("gamma", gamma, "origin/gamma")):
+        try:
+            served = ctx.served_stamp(stage)["commit"]
+        except Exception as e:  # noqa: BLE001 - gamma sits behind a sign-in gate; say why it could not be read
+            notes.append(f"{stage} deployed UNREADABLE ({str(e)[:80]})")
+            (prod_bad if stage == "prod" else unreadable).append(stage)
+            continue
+        if served == tip:
+            notes.append(f"{stage} {served[:7]} == {branch}")
+        else:
+            notes.append(f"{stage} serves {served[:7]} but {branch} is {tip[:7]}")
+            (prod_bad if stage == "prod" else drift).append(notes[-1])
+    if prod_bad:
+        return FAIL, "; ".join(notes)
+    if unreadable:
+        return SKIP, "; ".join(notes) + " (gamma's build.json needs the gamma session cookie from the main checkout)"
+    if drift:
+        return PASS, "; ".join(notes) + " (gamma drift: not a prod failure)"
+    return PASS, "; ".join(notes)
+
+
+def check_site(ctx: Ctx):
+    problems = []
+    for path in ("/", "/u/smoke"):
+        problems += [f"{path}: {p}" for p in ctx.site_problems(SITE, path)]
+    problems += ctx.site_problems(SITE, None)
+    try:
+        gate = ctx.gate_problems(GAMMA_HOST)
+        gamma = "gamma sign-in gate holds" if not gate else f"gamma note: {gate[0][:80]}"
+    except Exception as e:  # noqa: BLE001
+        gamma = f"gamma note: unreachable ({str(e)[:60]})"
+    if problems:
+        return FAIL, f"{len(problems)} problem(s): {problems[0][:160]}"
+    return PASS, f"home, /u/ page and catalog.json answer 200 on slay-my-stats.com; {gamma}"
+
+
+def check_alarms_now(ctx: Ctx):
+    """Every alarm in the stack's inventory (8 west + 2 edge) exists, has actions enabled and is OK."""
+    alarms = ctx.alarms()
+    bad = []
+    for a in alarms:
+        if a["StateValue"] in ("MISSING",) or a["StateValue"].startswith("DUPLICATE"):
+            bad.append(f"{a['_expected']}={a['StateValue']}")
+        else:
+            if a["StateValue"] != "OK":
+                bad.append(f"{a['AlarmName']}={a['StateValue']}")
+            if a.get("ActionsEnabled") is False:
+                bad.append(f"{a['AlarmName']} actions DISABLED")
+    if bad:
+        return FAIL, f"{len(bad)} problem(s) in {len(alarms)} expected alarms: " + ", ".join(bad)
+    return PASS, f"all {len(alarms)} expected alarms present, actions enabled, OK ({len(alarms) - 2} us-west-2 + 2 edge in us-east-1)"
+
+
+def _to_alarm(item: dict) -> bool:
+    try:
+        return json.loads(item.get("HistoryData") or "{}")["newState"]["stateValue"] == "ALARM"
+    except (ValueError, KeyError, TypeError):
+        return bool(re.search(r"to ALARM\b", item.get("HistorySummary", "")))
+
+
+def history_findings(ctx: Ctx):
+    """(ALARM transitions, successful SNS actions, failed actions), each as (alarm, time, summary)."""
+    to_alarm, sent, failed = [], [], []
+    for i in ctx.history():
+        row = (i["AlarmName"], parse_ts(i["Timestamp"]).strftime("%Y-%m-%d %H:%M:%SZ"), i.get("HistorySummary", ""))
+        summary = row[2]
+        if i.get("HistoryItemType") == "StateUpdate" and _to_alarm(i):
+            to_alarm.append(row)
+        elif i.get("HistoryItemType") == "Action":
+            if summary.startswith("Failed to execute action"):
+                failed.append(row)
+            elif summary.startswith("Successfully executed action") and ":sns:" in summary:
+                sent.append(row)
+    return to_alarm, sent, failed
+
+
+def check_alarm_history(ctx: Ctx):
+    to_alarm, sent, failed = history_findings(ctx)
+    if to_alarm or failed:
+        bits = [f"{n} {t} {s[:70]}" for n, t, s in to_alarm + failed]
+        return FAIL, f"{len(to_alarm)} ALARM transition(s), {len(sent)} sns action(s) ok, {len(failed)} failed: " + " | ".join(bits[:5])
+    return PASS, f"no ALARM transitions and no failed actions since {iso(ctx.since)} ({len(ctx.history())} history items read)"
+
+
+def alert_topics(ctx: Ctx) -> list[tuple[str, str]]:
+    out = ctx.aws(REGION, "sns", "list-topics").get("Topics", [])
+    names = [t["TopicArn"].rsplit(":", 1)[-1] for t in out]
+    rx = re.compile(rf"^{re.escape(PROD_PREFIX)}AlertTopic[0-9A-F]{{8}}-[A-Za-z0-9]+$")
+    return [(REGION, n) for n in names if rx.match(n)]
+
+
+def check_sns(ctx: Ctx):
+    topics = alert_topics(ctx)
+    if len(topics) != 1:
+        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}"
+    region, name = topics[0]
+    published, p_points = ctx.metric(region, "AWS/SNS", "NumberOfMessagesPublished", ("TopicName", name))
+    failed_n, f_points = ctx.metric(region, "AWS/SNS", "NumberOfNotificationsFailed", ("TopicName", name))
+    to_alarm, sent, _ = history_findings(ctx)
+    line = (f"published {int(published)}{'' if p_points else ' (no datapoints)'}, failed {int(failed_n)}"
+            f"{'' if f_points else ' (no datapoints)'}; expected-alarm history: {len(to_alarm)} ALARM, {len(sent)} sns sends")
+    if failed_n:
+        return FAIL, line
+    if published and not to_alarm and not sent:
+        return FAIL, line + " (messages published with no matching alarm history)"
+    if (to_alarm or sent) and not published:
+        return FAIL, line + " (alarm history shows sends but the topic published none)"
+    return PASS, line
+
+
+def lambda_names(ctx: Ctx) -> list[str]:
+    return ctx.once("fns", lambda: sorted(
+        f["FunctionName"] for f in ctx.aws(REGION, "lambda", "list-functions").get("Functions", [])))
+
+
+def check_lambda(ctx: Ctx):
+    """Errors/Throttles per prod function. A response with no datapoints is how CloudWatch says zero for
+    these two metrics, and the evidence says so. Gamma's are a note. ProdLambdaErrors is the metric behind
+    the (prod-scoped) LambdaErrors alarm."""
+    prod = silent = 0
+    gamma_errors = 0
+    problems = []
+    for fn in lambda_names(ctx):
+        stage = stage_of(fn)
+        if stage == "other":
+            continue
+        errs, e_pts = ctx.metric(REGION, "AWS/Lambda", "Errors", ("FunctionName", fn))
+        thr, t_pts = ctx.metric(REGION, "AWS/Lambda", "Throttles", ("FunctionName", fn))
+        if stage == "prod":
+            prod += 1
+            silent += (not e_pts) + (not t_pts)
+            if errs or thr:
+                problems.append(f"{fn.removeprefix(PROD_PREFIX)[:40]} errors={int(errs)} throttles={int(thr)}")
+        else:
+            gamma_errors += int(errs + thr)
+    metric, m_pts = ctx.metric(REGION, METRIC_NAMESPACE, PROD_ERRORS_METRIC, None)
+    metric_text = f"{PROD_ERRORS_METRIC} {int(metric)}" + ("" if m_pts else " (no datapoints: none logged, or the metric is not deployed yet)")
+    note = f"gamma errors: {gamma_errors}; {metric_text}"
+    if not prod:
+        return FAIL, "no prod Lambda functions found"
+    if problems or metric:
+        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}"
+    return PASS, (f"0 errors and 0 throttles across {prod} prod functions (no datapoints = zero for these metrics: "
+                  f"{silent} empty answers); {note}")
+
+
+def check_log_scan(ctx: Ctx):
+    prod_counts, gamma_counts, scanned = {}, 0, 0
+    for g in ctx.log_groups():
+        stage = stage_of(g)
+        if stage == "other":
+            continue
+        scanned += 1
+        n = len(ctx.filter_events(g, ERROR_PATTERN))
+        if stage == "prod":
+            if n:
+                prod_counts[g] = n
+        else:
+            gamma_counts += n
+    invariants = len(ctx.filter_events(ctx.prod_group("ProcessLogGroup"), INVARIANT_PATTERN))
+    info = f"INFO run.help invariant lines (prod Process): {invariants}; gamma matches: {gamma_counts}"
+    if not scanned:
+        return FAIL, "no log groups found"
+    if prod_counts:
+        top = ", ".join(f"{g.split('-')[1][:28]}={n}" for g, n in prod_counts.items())
+        return FAIL, f"{sum(prod_counts.values())} failure line(s) in prod groups: {top}; {info}"
+    return PASS, f"none of {len(FAILURE_TERMS)} failure terms in {scanned} groups; {info}"
+
+
+def check_stalls(ctx: Ctx):
+    group = ctx.prod_group("IngestLogGroup")
+    reasons = collections.Counter()
+    for e in ctx.filter_events(group, STALL_PATTERN):
+        try:
+            reasons[str(json.loads(e["message"]).get("upload_stall"))] += 1
+        except (ValueError, AttributeError, KeyError):
+            continue
+    total = sum(reasons.values())
+    detail = ", ".join(f"{k} x{n}" for k, n in reasons.most_common(5)) or "none"
+    # The ingest code treats stall counts as advisory (health.upload_stall_rows never flags them): INFO only.
+    return PASS, f"INFO {total} upload_stall report(s) ({detail}); advisory, the code never flags them"
+
+
+def classify(line: dict, via: str):
+    s, code = line.get("status"), line.get("code")
+    if not isinstance(s, int):
+        return None
+    if s < 400:
+        return "accepted"
+    if s >= 500:
+        return "failed"
+    if via == "mod" and s == 429 and code == "cooldown":
+        return "cooldown"
+    if code in ("cooldown", "conflict") and via == "site":
+        return "cooldown"
+    return "refused"
+
+
+def counts_alarm_refusal(line: dict, via: str) -> bool:
+    """The stack's own metric filters: what ModRefusals / SiteUploadRefusals count."""
+    s, code = line.get("status"), line.get("code")
+    if not isinstance(s, int):
+        return False
+    if via == "mod":
+        return s in (401, 403) or s >= 500 or (s == 429 and code != "cooldown")
+    return s >= 400 and code not in ("cooldown", "conflict")
+
+
+def worst_window(times_ms: list[int], minutes: int) -> int:
+    ts = sorted(times_ms)
+    width, best, lo = minutes * 60000, 0, 0
+    for hi, t in enumerate(ts):
+        while t - ts[lo] >= width:
+            lo += 1
+        best = max(best, hi - lo + 1)
+    return best
+
+
+def check_uploads(ctx: Ctx):
+    thresholds = stack_alarm_thresholds()
+    parts, bad = [], []
+    for via, group_part in (("mod", "ModIngestLogGroup"), ("site", "IngestLogGroup")):
+        group = ctx.prod_group(group_part)
+        tally, refusal_times = collections.Counter(), []
+        for e in ctx.filter_events(group, REQUEST_PATTERN):
+            try:
+                line = json.loads(e["message"])
+            except ValueError:
+                continue
+            if not isinstance(line, dict) or line.get("via") != via:
+                continue
+            kind = classify(line, via)
+            if kind:
+                tally[kind] += 1
+            if counts_alarm_refusal(line, via):
+                refusal_times.append(e["timestamp"])
+        limit, minutes = thresholds[via]
+        worst = worst_window(refusal_times, minutes)
+        parts.append(f"{via}: {tally['accepted']} accepted, {tally['refused']} refused, {tally['failed']} failed"
+                     f" ({tally['cooldown']} cooldown/conflict), worst {worst} per {minutes}m")
+        if worst >= limit:
+            bad.append(f"{via} refusals hit the alarm threshold ({worst} >= {limit} per {minutes}m)")
+        if tally["failed"]:
+            bad.append(f"{via}: {tally['failed']} server-side (5xx) answers")
+    return (FAIL if bad else PASS), "; ".join(parts + bad)
+
+
+def check_build_watch(ctx: Ctx):
+    try:
+        info = ctx.task_info()
+    except LookupError as e:
+        return SKIP, f"build watch task '{TASK_NAME}' not found on this machine ({e})"
+    last = parse_ts(info["last"])
+    age = (ctx.now - last).total_seconds()
+    result = info["result"]
+    ev = f"last run {last.strftime('%Y-%m-%d %H:%M:%SZ')} ({int(age // 60)} min ago), task result {result}"
+    if result not in (0, 2):  # build_watch.py: 0 nothing to do, 2 action needed, 1 a check failed
+        return FAIL, ev + " (build_watch exits 0 or 2 when its checks ran)"
+    if age > WATCH_MAX_AGE_S:
+        return FAIL, ev + " (older than 2h)"
+    return PASS, ev + (" (exit 2: a game build needs action, see local_data/build_watch/alerts.log)" if result == 2 else "")
+
+
+CHECKS = [
+    (1, "versions", check_versions),
+    (2, "site", check_site),
+    (3, "alarms now", check_alarms_now),
+    (4, "alarm history", check_alarm_history),
+    (5, "SNS", check_sns),
+    (6, "Lambda errors and throttles", check_lambda),
+    (7, "log error scan", check_log_scan),
+    (8, "upload stalls", check_stalls),
+    (9, "mod and site uploads", check_uploads),
+    (10, "hourly build watch", check_build_watch),
+]
+EXPECTED_CHECKS = 10
+
+
+def run_checks(ctx: Ctx, checks=None, expected: int = EXPECTED_CHECKS) -> dict:
+    checks = CHECKS if checks is None else checks
+    results = []
+    for number, name, fn in checks:
+        try:
+            status, evidence = fn(ctx)
+            if status not in (PASS, FAIL, SKIP):
+                status, evidence = FAIL, f"check returned status {status!r}"
+        except Exception as e:  # noqa: BLE001 - one check's crash is that check's FAIL, never the run's end
+            status, evidence = FAIL, f"check raised {type(e).__name__}: {str(e)[:200]}"
+        results.append({"n": number, "name": name, "status": status, "evidence": evidence})
+    counts = collections.Counter(r["status"] for r in results)
+    ok = counts[FAIL] == 0
+    dropped = len(results) != expected or [r["n"] for r in results] != list(range(1, expected + 1))
+    if dropped:
+        ok = False
+    return {"since": iso(ctx.since), "now": iso(ctx.now), "ran": len(results), "expected": expected,
+            "dropped": dropped, "counts": dict(counts), "ok": ok, "checks": results}
+
+
+def render(report: dict) -> str:
+    lines = [f"prod check, since {report['since']} (now {report['now']})"]
+    for r in report["checks"]:
+        lines.append(f"{r['n']:>2}. {r['status']:<4} {r['name']}: {r['evidence']}")
+    c = report["counts"]
+    lines.append(f"ran {report['ran']} of {report['expected']} checks: {c.get(PASS, 0)} PASS, {c.get(FAIL, 0)} FAIL, "
+                 f"{c.get(SKIP, 0)} SKIP")
+    if report["dropped"]:
+        lines.append("FAIL: the check list is not the fixed ten; a check was dropped or renumbered")
+    lines.append("RESULT: " + ("OK" if report["ok"] else "NOT OK"))
+    return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--since", default="24h", help="Nh, Nm, Nd or an ISO time (default 24h)")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    args = ap.parse_args(argv)
+    now = dt.datetime.now(dt.timezone.utc)
+    report = run_checks(Ctx(since=parse_since(args.since, now), now=now))
+    print(json.dumps(report, indent=2) if args.json else render(report))
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

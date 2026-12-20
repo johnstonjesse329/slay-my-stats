@@ -217,6 +217,19 @@ Set up once, outside CDK:
 - gamma's session key, a random string of at least 64 characters, in two places that must hold the same value: `"gammaSessionSecret"` in `infra/cdk.context.json` (CloudFront's gate checks the cookie with it and can't read Parameter Store) and `aws ssm put-parameter --name /slay-my-stats/gamma-session-key --type SecureString`. The gamma functions read the parameter and refuse to sign when its SHA-256 differs from the context key's;
 - `cdk bootstrap` for the account and region.
 
+### Checking prod's health
+
+    infra\.venv\Scripts\python.exe tools/prod_check.py [--since 24h] [--json]
+
+One read-only command, ten fixed numbered checks, each with PASS / FAIL / SKIP and one line of evidence:
+deployed versions against `origin/main` and `origin/gamma`, the site, alarm states, alarm history
+(every move to ALARM and every SNS action, sent or failed), the SNS alert topic's counts, Lambda
+errors and throttles, a scan of every log group for failures, upload stall reports, mod and site upload
+counts against the refusal alarms' thresholds, and the hourly build watch's last run. It uses profile
+`sms-claude` (`AWS_PROFILE` overrides) and exits 0 only when nothing failed. Prod problems fail the
+run; gamma's are notes. The summary says how many checks ran of the ten expected, and a dropped check
+fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
+
 ### Releases
 
 Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
