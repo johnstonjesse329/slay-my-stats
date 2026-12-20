@@ -10,7 +10,7 @@
   "checks": [
     {
       "name": "Only the patched run is marked in the run list",
-      "path": "/u/{player}",
+      "path": "/u/{player}#detail",
       "viewport": [1920, 1080],
       "ready_when": ".detail-run-item .detail-run-char",
       "patch_runs": {"mod": "SpeedX", "which": "newest"},
@@ -21,7 +21,7 @@
     },
     {
       "name": "The patched run's header carries the tag and the note",
-      "path": "/u/{player}",
+      "path": "/u/{player}#detail",
       "viewport": [1920, 1080],
       "ready_when": ".detail-run-item .detail-run-char",
       "patch_runs": {"mod": "SpeedX", "which": "newest"},
