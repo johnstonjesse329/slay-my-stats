@@ -20,8 +20,12 @@ SHA_MAIN, SHA_GAMMA = "a" * 40, "b" * 40
 P, G = pc.PROD_PREFIX, pc.GAMMA_PREFIX
 PROD_TOPIC = P + "AlertTopic2720D535-x"
 PROD_FN, GAMMA_FN = P + "IngestFunction-1", G + "IngestFunction-2"
-GROUPS = [P + "IngestLogGroup-1", P + "ModIngestLogGroup-1", P + "ProcessLogGroup-1", G + "IngestLogGroup-2"]
-EDGE = ["slay-my-stats-edge-Prod5xx", "slay-my-stats-edge-ProdRequestSpike"]
+GROUPS = [P + "IngestLogGroup131E2484-a1", P + "ModIngestLogGroup2615CD2B-b2", P + "ProcessLogGroup7A881554-c3",
+          G + "IngestLogGroup131E2484-d4", P + "ProcessFailureLogGroupD4C92C47-e5"]
+WEST = pc.expected_alarms()["west"]
+EDGE = pc.expected_alarms()["edge"]
+WEST_NAMES = [f"{P}{n}Alarm{'0123ABCD'}-xyz123" for n in WEST]
+LAMBDA_ALARM = WEST_NAMES[WEST.index("LambdaErrors")]
 
 
 class Fake:
@@ -38,17 +42,20 @@ class Fake:
         self.calls.append((region, args))
         a = list(args)
         if a[:2] == ["cloudwatch", "describe-alarms"]:
-            names = a[a.index("--alarm-names") + 1:] if "--alarm-names" in a else [P + "LambdaErrorsAlarm-1", P + "ModRefusalsAlarm-1"]
-            return {"MetricAlarms": [{"AlarmName": n, "StateValue": self.alarm_state} for n in names]}
+            names = a[a.index("--alarm-names") + 1:] if "--alarm-names" in a else WEST_NAMES + [G + "GammaOnlyAlarm0123ABCD-q"]
+            return {"MetricAlarms": [{"AlarmName": n, "StateValue": self.alarm_state, "ActionsEnabled": True}
+                                     for n in names]}
         if a[:2] == ["cloudwatch", "describe-alarm-history"]:
             kind = a[a.index("--history-item-type") + 1]
             return {"AlarmHistoryItems": [i for i in self.history if i["HistoryItemType"] == kind and region == pc.REGION]}
+
         if a[:2] == ["sns", "list-topics"]:
             return {"Topics": [{"TopicArn": "arn:aws:sns:us-west-2:1:" + PROD_TOPIC},
                                {"TopicArn": "arn:aws:sns:us-west-2:1:" + G + "AlertTopic2720D535-y"}]}
         if a[:2] == ["cloudwatch", "get-metric-statistics"]:
             metric = a[a.index("--metric-name") + 1]
             dim = a[a.index("--dimensions") + 1].split("Value=")[1] if "--dimensions" in a else ""
+            self.periods = getattr(self, "periods", []) + [int(a[a.index("--period") + 1])]
             total = self.metrics.get((metric, dim), 0)
             return {"Datapoints": [{"Sum": total}] if total else []}
         if a[:2] == ["lambda", "list-functions"]:
@@ -65,7 +72,7 @@ class Fake:
         raise AssertionError(f"unexpected aws call {args}")
 
 
-def history_item(kind, summary, name=P + "LambdaErrorsAlarm-1", new_state=None):
+def history_item(kind, summary, name=LAMBDA_ALARM, new_state=None):
     item = {"AlarmName": name, "Timestamp": "2026-12-20T05:00:00+00:00", "HistoryItemType": kind, "HistorySummary": summary}
     if new_state:
         item["HistoryData"] = json.dumps({"newState": {"stateValue": new_state}})
@@ -105,12 +112,18 @@ class OneFailPerCheck(unittest.TestCase):
         self.assertTrue(evidence)
         return s
 
-    def test_1_versions_differ(self):
-        ctx = make_ctx(served_stamp=lambda stage: {"commit": "c" * 40})
+    def test_1_prod_differs(self):
+        ctx = make_ctx(served_stamp=lambda stage: {"commit": "c" * 40 if stage == "prod" else SHA_GAMMA})
         s, ev = run_one(1, ctx)
         self.assertEqual(s, "FAIL")
         self.assertIn("origin/main", ev)
         self.assertIn("cccccc", ev)
+
+    def test_1_gamma_drift_alone_passes_with_note(self):
+        ctx = make_ctx(served_stamp=lambda stage: {"commit": SHA_MAIN if stage == "prod" else "c" * 40})
+        s, ev = run_one(1, ctx)
+        self.assertEqual(s, "PASS")
+        self.assertIn("gamma drift", ev)
 
     def test_1_gamma_unreadable_is_skip_with_reason(self):
         def stamp(stage):
@@ -248,6 +261,135 @@ class OneFailPerCheck(unittest.TestCase):
         s, ev = run_one(10, make_ctx(task_info=missing))
         self.assertEqual(s, "SKIP")
         self.assertIn("not found", ev)
+
+
+class RevisionTests(unittest.TestCase):
+    def test_inventory_from_stack_source(self):
+        self.assertEqual(WEST, ["DataBucketSize", "FeedbackReadThrottles", "FeedbackWriteThrottles", "LambdaErrors",
+                                "LambdaThrottles", "ModRefusals", "ModRequests", "SiteUploadRefusals"])
+        self.assertEqual(len(EDGE), 2)
+
+    def test_3_missing_expected_alarm_fails(self):
+        class Lacking(Fake):
+            def __call__(self, region, *args):
+                out = super().__call__(region, *args)
+                if args[:2] == ("cloudwatch", "describe-alarms") and region == pc.REGION:
+                    out["MetricAlarms"] = [a for a in out["MetricAlarms"] if "ModRequests" not in a["AlarmName"]]
+                return out
+        s, ev = run_one(3, make_ctx(Lacking()))
+        self.assertEqual(s, "FAIL")
+        self.assertIn("ModRequests=MISSING", ev)
+
+    def test_3_actions_disabled_fails(self):
+        class Disabled(Fake):
+            def __call__(self, region, *args):
+                out = super().__call__(region, *args)
+                if args[:2] == ("cloudwatch", "describe-alarms"):
+                    for a in out["MetricAlarms"]:
+                        a["ActionsEnabled"] = False
+                return out
+        s, ev = run_one(3, make_ctx(Disabled()))
+        self.assertEqual(s, "FAIL")
+        self.assertIn("DISABLED", ev)
+
+    def test_3_gamma_alarm_in_alarm_is_ignored_and_history_restricted(self):
+        fake = Fake(history=[history_item("StateUpdate", "x", name=G + "GammaOnlyAlarm0123ABCD-q", new_state="ALARM"),
+                             history_item("StateUpdate", "y", name="somebody-elses-alarm", new_state="ALARM")])
+        self.assertEqual(run_one(3, make_ctx(fake))[0], "PASS")
+        self.assertEqual(run_one(4, make_ctx(fake))[0], "PASS")
+
+    def test_truncation_fails_not_silent(self):
+        class Big(Fake):
+            def __call__(self, region, *args):
+                if args[:2] == ("logs", "filter-log-events"):
+                    return {"events": [{"timestamp": 1, "message": "x"}] * pc.MAX_EVENTS}
+                return super().__call__(region, *args)
+        for n in (7, 8, 9):
+            with self.assertRaises(RuntimeError) as cm:
+                run_one(n, make_ctx(Big()))
+            self.assertIn("truncated at", str(cm.exception))
+        report = pc.run_checks(make_ctx(Big()))
+        self.assertIn("truncated at", report["checks"][6]["evidence"])
+        self.assertEqual(report["checks"][6]["status"], "FAIL")
+
+    def test_next_token_is_truncation(self):
+        class Paged(Fake):
+            def __call__(self, region, *args):
+                if args[:2] == ("logs", "filter-log-events"):
+                    return {"events": [], "NextToken": "t"}
+                return super().__call__(region, *args)
+        with self.assertRaises(RuntimeError):
+            run_one(8, make_ctx(Paged()))
+
+    def test_metric_period_valid(self):
+        for hours in (1, 24, 24 * 14, 24 * 20, 24 * 80):
+            since = NOW - dt.timedelta(hours=hours)
+            period = pc.metric_period(since, NOW)
+            self.assertEqual(period % 60, 0)
+            self.assertLessEqual(hours * 3600 / period, 1440)
+            if hours >= 24 * 15:
+                self.assertEqual(period % 3600, 0)
+
+    def test_period_reaches_the_cli(self):
+        fake = Fake()
+        run_one(6, make_ctx(fake))
+        self.assertTrue(all(p % 60 == 0 and 86400 / p <= 1440 for p in fake.periods))
+
+    def test_5_no_datapoints_is_explicit(self):
+        s, ev = run_one(5, make_ctx(Fake()))
+        self.assertIn("no datapoints", ev)
+
+    def test_6_empty_errors_explicit_and_metric_included(self):
+        s, ev = run_one(6, make_ctx(Fake()))
+        self.assertEqual(s, "PASS")
+        self.assertIn("no datapoints = zero", ev)
+        self.assertIn("ProdLambdaErrors 0", ev)
+        self.assertNotIn("gamma included", ev)
+
+    def test_6_prod_errors_metric_fails(self):
+        fake = Fake(metrics={("ProdLambdaErrors", ""): 2})
+        s, ev = run_one(6, make_ctx(fake))
+        self.assertEqual(s, "FAIL")
+        self.assertIn("ProdLambdaErrors 2", ev)
+
+    def test_group_boundary_exact(self):
+        ctx = make_ctx()
+        self.assertEqual(ctx.prod_group("IngestLogGroup"), GROUPS[0])
+        self.assertEqual(ctx.prod_group("ModIngestLogGroup"), GROUPS[1])
+        self.assertEqual(ctx.prod_group("ProcessLogGroup"), GROUPS[2])
+
+    def test_group_zero_or_two_matches_fail(self):
+        ctx = make_ctx()
+        ctx.cache["groups"] = [g for g in GROUPS if "ModIngest" not in g]
+        with self.assertRaises(RuntimeError):
+            ctx.prod_group("ModIngestLogGroup")
+        ctx2 = make_ctx()
+        ctx2.cache["groups"] = GROUPS + [P + "IngestLogGroup131E2484-zz"]
+        with self.assertRaises(RuntimeError):
+            ctx2.prod_group("IngestLogGroup")
+
+    def test_pattern_list_matches_stack(self):
+        """prod_check's failure terms must be the stack's PROD_FAILURE_TERMS (the ProdLambdaErrors filter)."""
+        candidates = [pc.STACK_FILE, HERE.parents[1] / "smst-wt-prod-alarm-scope" / "infra" / "slay_my_stats" / "slay_my_stats_stack.py"]
+        for path in candidates:
+            if path.exists():
+                for terms_name in ("PROD_LAMBDA_ERROR_TERMS", "PROD_FAILURE_TERMS"):
+                    try:
+                        consts = pc.module_constants(path, terms_name, "PROD_ERRORS_METRIC")
+                        break
+                    except RuntimeError:
+                        consts = None
+                if consts is None:
+                    continue
+                self.assertEqual(tuple(consts[terms_name]), pc.FAILURE_TERMS)
+                self.assertEqual(consts["PROD_ERRORS_METRIC"], pc.PROD_ERRORS_METRIC)
+                return
+        self.skipTest("PROD_FAILURE_TERMS is not in this checkout's stack yet and the prod-alarm-scope worktree is absent")
+
+    def test_pattern_literal(self):
+        self.assertEqual(pc.FAILURE_TERMS, ("Traceback (most recent call last)", "Status: error", "Status: timeout",
+                                            "Task timed out", "Runtime.", "Runtime exited"))
+        self.assertNotIn("invariant", pc.ERROR_PATTERN)
 
 
 class Harness(unittest.TestCase):

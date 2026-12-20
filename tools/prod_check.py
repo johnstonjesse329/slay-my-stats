@@ -45,11 +45,19 @@ SITE = "https://slay-my-stats.com"
 GAMMA_HOST = "gamma.slay-my-stats.com"
 TASK_NAME = "SlayMyStats build watch"
 WATCH_MAX_AGE_S = 2 * 3600
-ERROR_PATTERN = '?Traceback ?"Task timed out" ?"Runtime." ?"Out of memory"'
+# What a failed prod invocation leaves in its log. The stack's ProdLambdaErrors metric filter
+# (PROD_LAMBDA_ERROR_TERMS in infra/slay_my_stats/slay_my_stats_stack.py) counts exactly these terms, so this
+# list and the stack's must match; tools/test_prod_check.py fails when they differ. The routine
+# "run.help invariant broken" ERROR lines carry none of them and are counted apart (INVARIANT_PATTERN).
+FAILURE_TERMS = ("Traceback (most recent call last)", "Status: error", "Status: timeout",
+                 "Task timed out", "Runtime.", "Runtime exited")
+ERROR_PATTERN = " ".join(f'?"{t}"' for t in FAILURE_TERMS)
+PROD_ERRORS_METRIC = "ProdLambdaErrors"
+METRIC_NAMESPACE = "slay-my-stats"
 INVARIANT_PATTERN = '"run.help invariant"'
 STALL_PATTERN = "{ $.upload_stall = * }"
 REQUEST_PATTERN = "{ $.status = * }"
-MAX_EVENTS = 20000
+MAX_EVENTS = 20000   # more events than this in one group fails the check; nothing is cut off silently
 STACK_FILE = ROOT / "infra" / "slay_my_stats" / "slay_my_stats_stack.py"
 EDGE_FILE = ROOT / "infra" / "slay_my_stats" / "edge_alarms_stack.py"
 
@@ -90,6 +98,36 @@ def stack_alarm_thresholds() -> dict:
             raise RuntimeError(f"stack: could not read {name}")
         out[key] = (int(m.group(1)), int(m.group(3)) * (60 if m.group(2) == "hours" else 1))
     return out
+
+
+def expected_alarms() -> dict:
+    """The prod alarm inventory read from the stack source: {"west": [names], "edge": [full names]}.
+    A west alarm's real name is SlayMyStatsStack-<name>Alarm<8 hex>-<suffix>."""
+    src = STACK_FILE.read_text(encoding="utf-8")
+    names = set(re.findall(r'^\s+"(Mod\w+)": \(', src, re.M))                      # mod_alarms keys
+    names |= set(re.findall(r'^\s+self, "(\w+)Alarm",', src, re.M))                  # SiteUploadRefusals
+    block = re.search(r"# \(name, metric, threshold, what\)\n\s+alarms = \((.*?)\n\s+\)\n\s+for name,", src, re.S)
+    if not block:
+        raise RuntimeError("stack: could not find the alarms list")
+    names |= set(re.findall(r'^\s+\("(\w+)",', block.group(1), re.M))
+    # Mod alarms are created in a loop: keep only ModRequests / ModRefusals (the dict keys), not other "Mod..." text.
+    names = {n for n in names if not n.startswith("Mod") or n in ("ModRequests", "ModRefusals")}
+    edge = module_constants(EDGE_FILE, "EDGE_ALARM_PREFIX", "EDGE_ALARMS")
+    return {"west": sorted(names), "edge": [edge["EDGE_ALARM_PREFIX"] + n for n in edge["EDGE_ALARMS"]]}
+
+
+def west_alarm_regex(name: str) -> re.Pattern:
+    return re.compile(rf"^{re.escape(PROD_PREFIX)}{re.escape(name)}Alarm[0-9A-F]{{8}}-[A-Za-z0-9]+$")
+
+
+def metric_period(since: dt.datetime, now: dt.datetime) -> int:
+    """A get-metric-statistics period valid for the window: a multiple of 60, at most 1440 datapoints, and a
+    multiple of 3600 once the start is more than 15 days old (CloudWatch keeps finer data only that long)."""
+    window = max(60, int((now - since).total_seconds()))
+    period = max(300, math.ceil(window / 1440 / 60) * 60)
+    if (now - since).days >= 15:
+        period = math.ceil(period / 3600) * 3600
+    return period
 
 
 def parse_since(text: str, now: dt.datetime) -> dt.datetime:
@@ -189,26 +227,22 @@ class Ctx:
         return self.cache[key]
 
     # shared reads -----------------------------------------------------------
-    def window_s(self) -> int:
-        return max(60, int((self.now - self.since).total_seconds()) // 60 * 60)
-
-    def alarm_regions(self):
-        edge = module_constants(EDGE_FILE, "EDGE_ALARM_PREFIX", "EDGE_ALARMS")
-        names = [edge["EDGE_ALARM_PREFIX"] + n for n in edge["EDGE_ALARMS"]]
-        return [(REGION, []), (EDGE_REGION, names)]
-
     def alarms(self) -> list[dict]:
+        """One entry per expected prod alarm: the real alarm (plus _region) or a MISSING stand-in."""
         def read():
+            inv = expected_alarms()
+            west = self.aws(REGION, "cloudwatch", "describe-alarms").get("MetricAlarms", [])
             out = []
-            for region, names in self.alarm_regions():
-                args = ["cloudwatch", "describe-alarms"] + (["--alarm-names", *names] if names else [])
-                for a in self.aws(region, *args).get("MetricAlarms", []):
-                    out.append({**a, "_region": region})
-                if names:
-                    found = {a["AlarmName"] for a in out if a["_region"] == region}
-                    for n in names:
-                        if n not in found:
-                            out.append({"AlarmName": n, "StateValue": "MISSING", "_region": region})
+            for name in inv["west"]:
+                hits = [a for a in west if west_alarm_regex(name).match(a["AlarmName"])]
+                out.append({**hits[0], "_region": REGION, "_expected": name} if len(hits) == 1 else
+                           {"AlarmName": name, "StateValue": "MISSING" if not hits else f"DUPLICATE x{len(hits)}",
+                            "_region": REGION, "_expected": name})
+            edge = {a["AlarmName"]: a for a in
+                    self.aws(EDGE_REGION, "cloudwatch", "describe-alarms", "--alarm-names", *inv["edge"]).get("MetricAlarms", [])}
+            for name in inv["edge"]:
+                out.append({**edge[name], "_region": EDGE_REGION, "_expected": name} if name in edge else
+                           {"AlarmName": name, "StateValue": "MISSING", "_region": EDGE_REGION, "_expected": name})
             return out
         return self.once("alarms", read)
 
@@ -216,29 +250,47 @@ class Ctx:
         return self.once("groups", lambda: sorted(
             g["logGroupName"] for g in self.aws(REGION, "logs", "describe-log-groups").get("logGroups", [])))
 
-    def filter_events(self, group: str, pattern: str) -> list[dict]:
-        out = self.aws(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
-                       str(ms(self.since)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern,
-                       "--max-items", str(MAX_EVENTS))
-        return out.get("events", [])
+    def prod_group(self, part: str) -> str:
+        """The one prod log group whose name is SlayMyStatsStack-<part><8 hex>-<suffix>; zero or several is an error."""
+        rx = re.compile(rf"^{re.escape(PROD_PREFIX)}{re.escape(part)}[0-9A-F]{{8}}-[A-Za-z0-9]+$")
+        hits = [g for g in self.log_groups() if rx.match(g)]
+        if len(hits) != 1:
+            raise RuntimeError(f"expected exactly one prod {part}, found {len(hits)}")
+        return hits[0]
 
-    def metric_sum(self, region: str, namespace: str, metric: str, dimension: tuple[str, str] | None) -> float:
-        """Sum over the window; dimension None is the account-wide metric (what the LambdaErrors alarm watches)."""
+    def filter_events(self, group: str, pattern: str) -> list[dict]:
+        """Every matching event in the window (the CLI follows NextToken). Hitting MAX_EVENTS is a failure."""
+        out = self.aws(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
+                       str(ms(self.since)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern)
+        events = out.get("events", [])
+        if len(events) >= MAX_EVENTS or out.get("NextToken"):
+            raise RuntimeError(f"truncated at {len(events)} events in {group}")
+        return events
+
+    def metric(self, region: str, namespace: str, metric: str, dimension: tuple[str, str] | None) -> tuple[float, int]:
+        """(sum, datapoint count) over the window. A count of 0 means CloudWatch returned nothing, which callers
+        must say out loud rather than treat as a quiet zero where datapoints are expected."""
         dims = ["--dimensions", f"Name={dimension[0]},Value={dimension[1]}"] if dimension else []
         out = self.aws(region, "cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name",
-                       metric, *dims, "--start-time",
-                       iso(self.since), "--end-time", iso(self.now), "--period", str(self.window_s()),
-                       "--statistics", "Sum")
-        return sum(d.get("Sum", 0) for d in out.get("Datapoints", []))
+                       metric, *dims, "--start-time", iso(self.since), "--end-time", iso(self.now), "--period",
+                       str(metric_period(self.since, self.now)), "--statistics", "Sum")
+        points = out.get("Datapoints", [])
+        return sum(d.get("Sum", 0) for d in points), len(points)
+
+    def metric_sum(self, region, namespace, metric, dimension) -> float:
+        return self.metric(region, namespace, metric, dimension)[0]
 
     def history(self) -> list[dict]:
+        """StateUpdate and Action items for the expected prod alarms only, in both regions."""
         def read():
+            mine = {(a["_region"], a["AlarmName"]) for a in self.alarms() if a["StateValue"] != "MISSING" and not a["StateValue"].startswith("DUPLICATE")}
             items = []
-            for region, _ in self.alarm_regions():
+            for region in (REGION, EDGE_REGION):
                 for kind in ("StateUpdate", "Action"):
                     out = self.aws(region, "cloudwatch", "describe-alarm-history", "--history-item-type", kind,
                                    "--start-date", iso(self.since), "--end-date", iso(self.now))
-                    items += [{**i, "_region": region} for i in out.get("AlarmHistoryItems", [])]
+                    items += [{**i, "_region": region} for i in out.get("AlarmHistoryItems", [])
+                              if (region, i["AlarmName"]) in mine]
             return items
         return self.once("history", read)
 
@@ -247,25 +299,27 @@ class Ctx:
 # The checks. Each returns (status, one evidence line).
 
 def check_versions(ctx: Ctx):
+    """Prod must serve origin/main's tip. Gamma drifting from origin/gamma is a note, not a prod failure."""
     main, gamma = ctx.git_tip("main"), ctx.git_tip("gamma")
-    notes, bad = [], []
+    notes, prod_bad, drift, unreadable = [], [], [], []
     for stage, tip, branch in (("prod", main, "origin/main"), ("gamma", gamma, "origin/gamma")):
         try:
             served = ctx.served_stamp(stage)["commit"]
         except Exception as e:  # noqa: BLE001 - gamma sits behind a sign-in gate; say why it could not be read
             notes.append(f"{stage} deployed UNREADABLE ({str(e)[:80]})")
-            if stage == "prod":
-                bad.append("prod deployed version unreadable")
+            (prod_bad if stage == "prod" else unreadable).append(stage)
             continue
         if served == tip:
             notes.append(f"{stage} {served[:7]} == {branch}")
         else:
-            bad.append(f"{stage} serves {served[:7]} but {branch} is {tip[:7]}")
-            notes.append(f"{stage} {served[:7]} != {branch} {tip[:7]}")
-    if bad:
-        return FAIL, "; ".join(bad)
-    if any("UNREADABLE" in n for n in notes):
+            notes.append(f"{stage} serves {served[:7]} but {branch} is {tip[:7]}")
+            (prod_bad if stage == "prod" else drift).append(notes[-1])
+    if prod_bad:
+        return FAIL, "; ".join(notes)
+    if unreadable:
         return SKIP, "; ".join(notes) + " (gamma's build.json needs the gamma session cookie from the main checkout)"
+    if drift:
+        return PASS, "; ".join(notes) + " (gamma drift: not a prod failure)"
     return PASS, "; ".join(notes)
 
 
@@ -285,11 +339,20 @@ def check_site(ctx: Ctx):
 
 
 def check_alarms_now(ctx: Ctx):
+    """Every alarm in the stack's inventory (8 west + 2 edge) exists, has actions enabled and is OK."""
     alarms = ctx.alarms()
-    bad = [f"{a['AlarmName']}={a['StateValue']}" for a in alarms if a["StateValue"] != "OK"]
+    bad = []
+    for a in alarms:
+        if a["StateValue"] in ("MISSING",) or a["StateValue"].startswith("DUPLICATE"):
+            bad.append(f"{a['_expected']}={a['StateValue']}")
+        else:
+            if a["StateValue"] != "OK":
+                bad.append(f"{a['AlarmName']}={a['StateValue']}")
+            if a.get("ActionsEnabled") is False:
+                bad.append(f"{a['AlarmName']} actions DISABLED")
     if bad:
-        return FAIL, f"{len(bad)} of {len(alarms)} alarms not OK: " + ", ".join(bad)
-    return PASS, f"all {len(alarms)} alarms OK (us-west-2 + {len([a for a in alarms if a['_region'] == EDGE_REGION])} edge in us-east-1)"
+        return FAIL, f"{len(bad)} problem(s) in {len(alarms)} expected alarms: " + ", ".join(bad)
+    return PASS, f"all {len(alarms)} expected alarms present, actions enabled, OK ({len(alarms) - 2} us-west-2 + 2 edge in us-east-1)"
 
 
 def _to_alarm(item: dict) -> bool:
@@ -326,35 +389,27 @@ def check_alarm_history(ctx: Ctx):
 def alert_topics(ctx: Ctx) -> list[tuple[str, str]]:
     out = ctx.aws(REGION, "sns", "list-topics").get("Topics", [])
     names = [t["TopicArn"].rsplit(":", 1)[-1] for t in out]
-    return [(REGION, n) for n in names if n.startswith(PROD_PREFIX + "AlertTopic")]
+    rx = re.compile(rf"^{re.escape(PROD_PREFIX)}AlertTopic[0-9A-F]{{8}}-[A-Za-z0-9]+$")
+    return [(REGION, n) for n in names if rx.match(n)]
 
 
 def check_sns(ctx: Ctx):
     topics = alert_topics(ctx)
-    if not topics:
-        return FAIL, "prod AlertTopic not found in the topic list"
-    published = failed_n = 0
-    for region, name in topics:
-        published += ctx.metric_sum(region, "AWS/SNS", "NumberOfMessagesPublished", ("TopicName", name))
-        failed_n += ctx.metric_sum(region, "AWS/SNS", "NumberOfNotificationsFailed", ("TopicName", name))
+    if len(topics) != 1:
+        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}"
+    region, name = topics[0]
+    published, p_points = ctx.metric(region, "AWS/SNS", "NumberOfMessagesPublished", ("TopicName", name))
+    failed_n, f_points = ctx.metric(region, "AWS/SNS", "NumberOfNotificationsFailed", ("TopicName", name))
     to_alarm, sent, _ = history_findings(ctx)
-    west_alarms = [r for r in to_alarm if ctx_region(ctx, r[0]) == REGION and stage_of(r[0]) == "prod"]
-    west_sent = [r for r in sent if ctx_region(ctx, r[0]) == REGION and stage_of(r[0]) == "prod"]
-    line = f"published {int(published)}, failed {int(failed_n)}; prod alarm history: {len(west_alarms)} ALARM, {len(west_sent)} sns sends"
+    line = (f"published {int(published)}{'' if p_points else ' (no datapoints)'}, failed {int(failed_n)}"
+            f"{'' if f_points else ' (no datapoints)'}; expected-alarm history: {len(to_alarm)} ALARM, {len(sent)} sns sends")
     if failed_n:
         return FAIL, line
-    if published and not west_alarms and not west_sent:
+    if published and not to_alarm and not sent:
         return FAIL, line + " (messages published with no matching alarm history)"
-    if (west_alarms or west_sent) and not published:
+    if (to_alarm or sent) and not published:
         return FAIL, line + " (alarm history shows sends but the topic published none)"
     return PASS, line
-
-
-def ctx_region(ctx: Ctx, alarm_name: str) -> str:
-    for a in ctx.alarms():
-        if a["AlarmName"] == alarm_name:
-            return a["_region"]
-    return REGION
 
 
 def lambda_names(ctx: Ctx) -> list[str]:
@@ -363,33 +418,38 @@ def lambda_names(ctx: Ctx) -> list[str]:
 
 
 def check_lambda(ctx: Ctx):
-    prod = 0
+    """Errors/Throttles per prod function. A response with no datapoints is how CloudWatch says zero for
+    these two metrics, and the evidence says so. Gamma's are a note. ProdLambdaErrors is the metric behind
+    the (prod-scoped) LambdaErrors alarm."""
+    prod = silent = 0
     gamma_errors = 0
     problems = []
-    account = int(ctx.metric_sum(REGION, "AWS/Lambda", "Errors", None))
     for fn in lambda_names(ctx):
         stage = stage_of(fn)
         if stage == "other":
             continue
-        errs = ctx.metric_sum(REGION, "AWS/Lambda", "Errors", ("FunctionName", fn))
-        thr = ctx.metric_sum(REGION, "AWS/Lambda", "Throttles", ("FunctionName", fn))
+        errs, e_pts = ctx.metric(REGION, "AWS/Lambda", "Errors", ("FunctionName", fn))
+        thr, t_pts = ctx.metric(REGION, "AWS/Lambda", "Throttles", ("FunctionName", fn))
         if stage == "prod":
             prod += 1
+            silent += (not e_pts) + (not t_pts)
             if errs or thr:
                 problems.append(f"{fn.removeprefix(PROD_PREFIX)[:40]} errors={int(errs)} throttles={int(thr)}")
         else:
             gamma_errors += int(errs + thr)
+    metric, m_pts = ctx.metric(REGION, METRIC_NAMESPACE, PROD_ERRORS_METRIC, None)
+    metric_text = f"{PROD_ERRORS_METRIC} {int(metric)}" + ("" if m_pts else " (no datapoints: none logged, or the metric is not deployed yet)")
+    note = f"gamma errors: {gamma_errors}; {metric_text}"
     if not prod:
         return FAIL, "no prod Lambda functions found"
-    if problems:
-        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; gamma errors: {gamma_errors}; account-wide errors: {account}"
-    return PASS, (f"0 errors and 0 throttles across {prod} prod functions; gamma errors: {gamma_errors}; "
-                  f"account-wide errors: {account} (what the LambdaErrors alarm counts, gamma included)")
+    if problems or metric:
+        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}"
+    return PASS, (f"0 errors and 0 throttles across {prod} prod functions (no datapoints = zero for these metrics: "
+                  f"{silent} empty answers); {note}")
 
 
 def check_log_scan(ctx: Ctx):
-    prod_counts, gamma_counts, invariants = {}, 0, 0
-    scanned = 0
+    prod_counts, gamma_counts, scanned = {}, 0, 0
     for g in ctx.log_groups():
         stage = stage_of(g)
         if stage == "other":
@@ -399,27 +459,20 @@ def check_log_scan(ctx: Ctx):
         if stage == "prod":
             if n:
                 prod_counts[g] = n
-            if "ProcessLogGroup" in g:
-                invariants += len(ctx.filter_events(g, INVARIANT_PATTERN))
         else:
             gamma_counts += n
+    invariants = len(ctx.filter_events(ctx.prod_group("ProcessLogGroup"), INVARIANT_PATTERN))
     info = f"INFO run.help invariant lines (prod Process): {invariants}; gamma matches: {gamma_counts}"
     if not scanned:
         return FAIL, "no log groups found"
     if prod_counts:
         top = ", ".join(f"{g.split('-')[1][:28]}={n}" for g, n in prod_counts.items())
         return FAIL, f"{sum(prod_counts.values())} failure line(s) in prod groups: {top}; {info}"
-    return PASS, f"no Traceback/timeout/Runtime./out-of-memory lines in {scanned} groups; {info}"
-
-
-def prod_group(ctx: Ctx, part: str) -> str | None:
-    return next((g for g in ctx.log_groups() if stage_of(g) == "prod" and part in g), None)
+    return PASS, f"none of {len(FAILURE_TERMS)} failure terms in {scanned} groups; {info}"
 
 
 def check_stalls(ctx: Ctx):
-    group = prod_group(ctx, "IngestLogGroup")
-    if not group:
-        return FAIL, "prod IngestLogGroup not found"
+    group = ctx.prod_group("IngestLogGroup")
     reasons = collections.Counter()
     for e in ctx.filter_events(group, STALL_PATTERN):
         try:
@@ -471,9 +524,7 @@ def check_uploads(ctx: Ctx):
     thresholds = stack_alarm_thresholds()
     parts, bad = [], []
     for via, group_part in (("mod", "ModIngestLogGroup"), ("site", "IngestLogGroup")):
-        group = prod_group(ctx, group_part)
-        if not group:
-            return FAIL, f"prod {group_part} not found"
+        group = ctx.prod_group(group_part)
         tally, refusal_times = collections.Counter(), []
         for e in ctx.filter_events(group, REQUEST_PATTERN):
             try:
