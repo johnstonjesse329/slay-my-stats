@@ -395,6 +395,15 @@ MOD_REFUSALS_ALARM = (10, Duration.minutes(15))
 # sharing one edge address get 429 rate_limited), or a 5xx. A player's own double click
 # (cooldown, conflict) is left out.
 SITE_UPLOAD_REFUSALS_ALARM = (2, Duration.hours(1))
+# What a failed prod invocation leaves in its function's log (checked against real prod events):
+# an uncaught Python exception is one event "[ERROR] KeyError: ...\nTraceback (most recent call
+# last)..."; a timeout or out-of-memory ends in a REPORT line with "Status: timeout" or
+# "Status: error"; the runtime's own failures say "Runtime." (import errors) or "Runtime exited".
+# The routine ERROR lines the code logs ("[ERROR]<TAB>time<TAB>request<TAB>run.help invariant
+# broken ...") carry none of these, so they stay out. Nothing in the code logs a traceback it handled.
+PROD_FAILURE_TERMS = ("Traceback (most recent call last)", "Status: error", "Status: timeout",
+                      "Task timed out", "Runtime.", "Runtime exited")
+PROD_ERRORS_METRIC = "ProdLambdaErrors"
 
 KILL_SWITCH_BUDGET_USD = 1
 # The data bucket alarm: far past its size (24 MB on 2026-11-17), well under the 5 GB free tier.
@@ -1368,17 +1377,30 @@ class SlayMyStatsStack(Stack):
         kill_switch_fn.add_event_source(lambda_event_sources.SnsEventSource(kill_switch_topic))
 
         # Prod only. CloudWatch's free tier is 10 alarm metrics per account, and an alarm on
-        # metric math pays for every metric inside it, so each alarm here watches one metric:
-        # the two mod alarms above, the two CloudFront ones (edge_alarms_stack), and these five,
-        # leaving one spare. Lambda's region-wide Errors and Throttles cover every function, both
-        # stages', in one metric each: an uncaught error anywhere (sign-in, uploads, feedback,
-        # processing, the digest, the kill switch) or a throttle (the kill switch fired, or the
-        # a function hit its own reserved cap, or the account's concurrency ran out).
+        # metric math (or a Metrics Insights query) pays for every metric inside it, so each alarm
+        # here watches one metric: the three log-metric alarms above, the two CloudFront ones
+        # (edge_alarms_stack), and these five make all ten. LambdaErrors can't use Lambda's own
+        # region-wide Errors metric: gamma's functions feed it too, and a gamma test paged the
+        # owner. Instead a metric filter on each prod function's log group counts the failures
+        # the function logged (PROD_FAILURE_TERMS) into one custom metric. That misses a failure
+        # that leaves no log (a function that never ran, say), which Errors would have counted.
+        # LambdaThrottles stays region-wide (gamma throttles page too): a throttled call never
+        # runs, so it leaves nothing in a log to count. To go back to Lambda's own Errors metric,
+        # git revert the commit that added this and redeploy.
         if not gamma:
             five = Duration.minutes(5)
             def lambda_total(name):
                 return cloudwatch.Metric(namespace="AWS/Lambda", metric_name=name,
                                          statistic="Sum", period=five)
+            prod_log_groups = (ingest_log_group, mod_log_group, process_log_group, failure_log_group,
+                               rebuild_log_group, rebuild_worker_log_group, kill_switch_log_group,
+                               digest_log_group, pick_log_group, benchmark_fn.log_group)
+            prod_failures = [
+                logs.MetricFilter(
+                    self, f"ProdLambdaErrorsFilter{n}", log_group=group,
+                    filter_pattern=logs.FilterPattern.any_term(*PROD_FAILURE_TERMS),
+                    metric_namespace=name_prefix, metric_name=PROD_ERRORS_METRIC,
+                ) for n, group in enumerate(prod_log_groups)]
             def feedback_metric(name):
                 return cloudwatch.Metric(namespace="AWS/DynamoDB", metric_name=name, statistic="Sum",
                                          period=five, dimensions_map={"TableName": FEEDBACK_TABLE})
@@ -1388,8 +1410,8 @@ class SlayMyStatsStack(Stack):
                 dimensions_map={"BucketName": data_bucket.bucket_name, "StorageType": "StandardStorage"})
             # (name, metric, threshold, what)
             alarms = (
-                ("LambdaErrors", lambda_total("Errors"), 1,
-                 "A function (prod or gamma) is failing"),
+                ("LambdaErrors", prod_failures[0].metric(statistic="Sum", period=five), 1,
+                 "A prod function is failing (an uncaught error, a timeout or out of memory)"),
                 ("LambdaThrottles", lambda_total("Throttles"), 1,
                  "Functions are being turned away (kill switch, a function's own cap or the account limit)"),
                 ("FeedbackWriteThrottles", feedback_metric("WriteThrottleEvents"), 1,
