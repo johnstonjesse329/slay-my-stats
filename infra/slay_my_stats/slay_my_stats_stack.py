@@ -405,7 +405,10 @@ PROD_LAMBDA_ERROR_TERMS = ("Traceback (most recent call last)", "Status: error",
                       "Task timed out", "Runtime.", "Runtime exited")
 PROD_ERRORS_METRIC = "ProdLambdaErrors"
 
-KILL_SWITCH_BUDGET_USD = 1
+# Monthly runaway guard on Lambda + CloudWatch + S3 spend. S3 request bursts pushed a month near
+# $1 while normal months run well under $1, so the cap is $3 (the live budgets are already $3;
+# this keeps a deploy from putting them back to $1).
+KILL_SWITCH_BUDGET_USD = 3
 # The data bucket alarm: far past its size (24 MB on 2026-11-17), well under the 5 GB free tier.
 DATA_BUCKET_ALARM_BYTES = 2**30
 # Standing reserved-concurrency caps: the most copies of each function that run at once, and
