@@ -63,7 +63,11 @@ class SmokeTest(unittest.TestCase):
     def test_fails_when_nothing_answers(self):
         url, stop = serve(401)
         stop()  # the port is closed by the time it is asked
-        with self.assertRaises(deploy.DeployError):
+        real = deploy.urllib.request.urlopen
+        # The real connect to the closed port is still made; only the 30 s patience is cut to 2 s.
+        with mock.patch.object(deploy.urllib.request, "urlopen",
+                               lambda req, timeout: real(req, timeout=2)), \
+                self.assertRaises(deploy.DeployError):
             deploy.smoke_test_ingest(url)
 
 
@@ -114,8 +118,8 @@ class GammaGate(unittest.TestCase):
 
     def test_the_hotfix_override(self):
         self.head("a" * 40)
-        os.environ["DEPLOY_SKIP_GAMMA"] = "1"
-        deploy.require_gamma_ok(None)
+        with mock.patch.dict(os.environ, {"DEPLOY_SKIP_GAMMA": "1"}):
+            deploy.require_gamma_ok(None)
 
 
 class UiCheckGate(unittest.TestCase):
@@ -131,6 +135,9 @@ class UiCheckGate(unittest.TestCase):
             p = mock.patch.object(deploy, target, new)
             p.start()
             self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {}, clear=False)   # the pops below are undone after each test
+        env.start()
+        self.addCleanup(env.stop)
         for var in ("DEPLOY_SKIP_OVERFLOW", "DEPLOY_SKIP_POPUPS", "DEPLOY_SKIP_PARTNERS"):
             os.environ.pop(var, None)
 
@@ -396,6 +403,9 @@ class UiBaselineRecordedByCheckUi(unittest.TestCase):
             p = mock.patch.object(deploy, target, root)
             p.start()
             self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {}, clear=False)   # the pops below are undone after each test
+        env.start()
+        self.addCleanup(env.stop)
         for var in ("DEPLOY_SKIP_OVERFLOW", "DEPLOY_SKIP_POPUPS", "DEPLOY_SKIP_PARTNERS"):
             os.environ.pop(var, None)
 
@@ -732,8 +742,9 @@ class FeedbackTableGuard(unittest.TestCase):
 
     def test_a_declined_change_deploys_and_records_nothing(self):
         self.cdk_diff = "[+] AWS::DynamoDB::GlobalTable"
-        os.environ["DEPLOY_YES"] = "1"  # gamma's skip does not reach the table
-        with mock.patch.object(deploy, "ask", return_value=False), self.assertRaises(deploy.DeployError):
+        # gamma's skip does not reach the table
+        with mock.patch.dict(os.environ, {"DEPLOY_YES": "1"}), \
+                mock.patch.object(deploy, "ask", return_value=False), self.assertRaises(deploy.DeployError):
             deploy.deploy_feedback_table()
         self.assertFalse(self.file.exists())
 
