@@ -68,9 +68,9 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
   and also errors in teardown counts once. A sharded file's shards must together cover exactly the ids that
   `--collect-only` lists, or the file is a CRASH.
 - **Temp folders and load.** Each child gets its own `TMP`/`TEMP`/`TMPDIR` inside `local_data/run_tests_<pid>_<start>/`
-  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr. The folder is removed after
+  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr (bytecode goes there too). The folder is removed after
   the run (residue is reported and fails the run); a start-up sweep removes only folders whose runner is dead.
-  After the run, any new top-level entry in `tools/` or `infra/` fails it. Tests that pass `dir=` to `tempfile` write
+  After the run, any new top-level entry in `tools/` or `infra/` fails it (a new `__pycache__` written by a test that runs `python -I` is removed and mentioned). Tests that pass `dir=` to `tempfile` write
   where they say and must clean up after themselves.
 - **No data.** `tools/power_curve/local_data.py` says whether the ignored game data is there. Without it the
   files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
