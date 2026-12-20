@@ -7,6 +7,7 @@ is a fake child process.
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,10 @@ import deploy  # noqa: E402
 import ship  # noqa: E402
 
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+
+
+def tearDownModule():
+    Repos.drop_template()
 
 
 def git(cwd, *args):
@@ -40,18 +45,43 @@ def commit(cwd, name, msg=None):
 class Repos:
     """A bare origin, a work clone (main = gamma = A), and a second clone for moving the remote."""
 
+    _template = None   # one built set of repos per test run, copied for each test (git init + clone + push is ~2 s)
+
+    @classmethod
+    def _build(cls, root: Path):
+        origin, work, other = root / "slay-my-stats-origin.git", root / "work", root / "other"
+        git(root, "init", "--bare", "-b", "main", str(origin))
+        git(root, "clone", str(origin), str(work))
+        git(work, "checkout", "-b", "main")
+        a = commit(work, "a")
+        git(work, "push", "origin", "main")
+        git(work, "branch", "gamma")
+        git(work, "push", "origin", "gamma")
+        git(root, "clone", str(origin), str(other))
+        return a
+
+    @classmethod
+    def build_template(cls):
+        if cls._template is None:
+            d = tempfile.mkdtemp(prefix="smst-ship-template-")
+            cls._template = (Path(d), cls._build(Path(d)))
+        return cls._template
+
+    @classmethod
+    def drop_template(cls):
+        if cls._template is not None:
+            shutil.rmtree(cls._template[0], ignore_errors=True)
+            cls._template = None
+
     def __init__(self, root: Path):
         self.origin = root / "slay-my-stats-origin.git"
         self.work = root / "work"
         self.other = root / "other"
-        git(root, "init", "--bare", "-b", "main", str(self.origin))
-        git(root, "clone", str(self.origin), str(self.work))
-        git(self.work, "checkout", "-b", "main")
-        self.a = commit(self.work, "a")
-        git(self.work, "push", "origin", "main")
-        git(self.work, "branch", "gamma")
-        git(self.work, "push", "origin", "gamma")
-        git(root, "clone", str(self.origin), str(self.other))
+        tpl, self.a = self.build_template()
+        for name in ("slay-my-stats-origin.git", "work", "other"):
+            shutil.copytree(tpl / name, root / name)
+        for clone in (self.work, self.other):   # the copies still point at the template's origin
+            git(clone, "remote", "set-url", "origin", str(self.origin))
 
     def gamma_ahead(self, with_merge=True):
         """Put gamma one merge ahead of main, on the remote; the work clone ends up on gamma."""

@@ -3076,6 +3076,8 @@ class LambdaHandlerTests(unittest.TestCase):
                      "rawPath": path, "rawQueryString": "", "body": body, **extra}
             resp = handler.lambda_handler(event, None)
             return resp["statusCode"], json.loads(resp["body"])
+        env_patch = patch.dict(os.environ, {}, clear=False)   # ENTRY is undone when the test ends
+        env_patch.start()
         try:
             good = json.dumps({"steamId": STEAM_ID, "ticket": TICKET})
             status, auth = post(good)
@@ -3116,7 +3118,7 @@ class LambdaHandlerTests(unittest.TestCase):
             self.assertEqual(len(lines), calls)
             self.assertEqual(post(good, path="/mod/runs")[0], 200)
         finally:
-            os.environ.pop("ENTRY", None)
+            env_patch.stop()
             handler.verify_ticket = saved
             if orig_print is None:
                 del handler.print

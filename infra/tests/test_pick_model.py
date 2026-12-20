@@ -17,6 +17,20 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE / "lambda" / "pick_model"))
 sys.path.insert(0, str(HERE))
 import train  # noqa: E402
+from threadpoolctl import threadpool_limits  # noqa: E402
+
+_LIMIT = None
+
+
+def setUpModule():
+    # These fits are tiny: OpenMP's thread start-up costs more than the work, so one thread is about twice as
+    # fast. Every fit in this file (and the determinism check) runs under the same limit; it is lifted after.
+    global _LIMIT
+    _LIMIT = threadpool_limits(limits=1)
+
+
+def tearDownModule():
+    _LIMIT.unregister()
 
 # [type, rarity, cost, kind, makes, uses]
 CARDS = {"cards": {
