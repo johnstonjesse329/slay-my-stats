@@ -45,9 +45,6 @@
   "infra.tests.test_measured.PartySupport::test_one_observer_measures_both_seats_and_credits_only_attributable_effects": {
     "reason": "AssertionError: Lists differ: [{'fr[N chars] N, 'energySaved': N, 'damage': N}] != [{'fr[N chars] N, 'generated': N, 'energySaved': N, 'freePla[N chars]: N}]"
   },
-  "infra.tests.test_ship.Guard::test_only_slay_my_stats_repos_are_guarded": {
-    "reason": "AssertionError: True is not false"
-  },
   "tools.test_build_card_versions.StalenessUsesTrackedInputsOnly::test_check_passes_with_local_data_patch_notes_absent": {
     "reason": "AssertionError: Lists differ: ['card_versions.json / card_versions_chang[N chars].py'] != []"
   },
