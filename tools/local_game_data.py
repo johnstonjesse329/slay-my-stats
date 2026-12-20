@@ -4,16 +4,16 @@ power_curve.py reads these when it is imported, so a checkout without them canno
   - game_builds/v*.json  the game-build snapshots (the newest stable one supplies the card and relic data)
   - power_data.json      the per-encounter HP and attack data
 
-Stdlib only and no import of power_curve, so conftest.py (and a test runner) can load it by path before
+Stdlib only and no import of power_curve, so tools/conftest.py (and a test runner) can load it by path before
 anything is collected: `status()` returns ("present", []), ("absent", [names]) or ("partial", [missing names]).
 """
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]
 
 # Test modules whose import crashes without the inputs above (found by collecting without them).
-# test_local_data.py checks this list against what really happens.
-DATA_DEPENDENT = (
+# tools/test_local_game_data.py checks this list against what really happens.
+DATA_DEPENDENT = tuple("tools/power_curve/" + n for n in (
     "test_ablate_boss_development.py",
     "test_act_readiness.py",
     "test_act_targets.py",
@@ -35,12 +35,12 @@ DATA_DEPENDENT = (
     "test_shadow_explanatory_grades.py",
     "test_six_character_boss_study.py",
     "test_validate_existing_readings.py",
-)
+))
 
 # Single tests in an otherwise data-free module that import power_curve (through telemetry_report) inside
 # the test body: "Class::test" within test_derive_telemetry.py.
 DATA_DEPENDENT_TESTS = {
-    "test_derive_telemetry.py": (
+    "tools/power_curve/test_derive_telemetry.py": (
         "Throughput::test_a_card_played_for_free_still_costs_at_list_price",
         "Throughput::test_list_price_counts_what_the_plays_would_have_cost",
         "Joining::test_a_combat_the_log_missed_is_skipped_too",

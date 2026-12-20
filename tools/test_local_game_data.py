@@ -1,4 +1,4 @@
-"""local_data.status() and the conftest that skips power curve tests needing ignored local game data."""
+"""local_game_data.status() and the conftest that skips power curve tests needing ignored local game data."""
 import subprocess
 import sys
 import tempfile
@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import local_data  # noqa: E402
+import local_game_data as local_data  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
@@ -47,15 +47,15 @@ class Status(unittest.TestCase):
 class Listing(unittest.TestCase):
     def test_every_listed_module_exists(self):
         for name in local_data.DATA_DEPENDENT:
-            self.assertTrue((HERE / name).is_file(), name)
+            self.assertTrue((HERE.parent / name).is_file(), name)
 
     def test_a_module_not_listed_imports_without_local_data(self):
         """Collect the folder in a checkout with no data: anything that crashes at import and is not in
         DATA_DEPENDENT shows up as a collection error. Run it where the data is absent (a clean worktree)."""
         if local_data.status()[0] != "absent":
             self.skipTest("this checkout has local game data, so a crash at import cannot be simulated here")
-        r = subprocess.run([sys.executable, "-m", "pytest", str(HERE), "--collect-only", "-q",
-                            "-p", "no:cacheprovider", "--deselect", Path(__file__).name],
+        r = subprocess.run([sys.executable, "-m", "pytest", str(HERE / "power_curve"), "--collect-only", "-q",
+                            "-p", "no:cacheprovider"],
                            capture_output=True, text=True, timeout=200)
         self.assertEqual(r.returncode, 0, "a power_curve test file needs local data but is not in "
                          "local_data.DATA_DEPENDENT:\n" + "\n".join(
