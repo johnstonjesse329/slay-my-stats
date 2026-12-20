@@ -22,14 +22,14 @@ const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight" }, DATA: {}, document:
 vm.createContext(ctx);
 const [helpJs, chartsJs] = process.argv.slice(1);
 const asks = /^const helpAsks = .*;$/m.exec(fs.readFileSync(chartsJs, "utf8"))[0];
-vm.runInContext(fs.readFileSync(helpJs, "utf8") + "\n" + asks + "\nthis.o = { helpFloorTags, helpTipHtml, helpState, helpDedupe, helpAsks, helpDotText, helpPanelHtml, helpFloorHtml, helpDrawn, helpHeaderText };", ctx);
+vm.runInContext(fs.readFileSync(helpJs, "utf8") + "\n" + asks + "\nthis.o = { helpFloorTags, helpTipHtml, helpState, helpDedupe, helpAsks, helpDotText, helpPanelHtml, helpFloorHtml, helpDrawn, helpSummaryRows };", ctx);
 const o = ctx.o, input = JSON.parse(fs.readFileSync(0, "utf8")), run = input.run;
 const entries = o.helpDrawn(run);
 const out = {
   states: (run.help || []).map(o.helpState),
   deduped: o.helpDedupe(run.help).length,
   counts: o.helpAsks(run),
-  header: o.helpHeaderText(entries),
+  summary: o.helpSummaryRows(entries),
   panel: o.helpPanelHtml(run),
   dot: o.helpDotText(12, o.helpAsks(run)),
   tags: Object.fromEntries((input.nodes || []).map(f => [f, o.helpFloorTags(run, { floor: f })])),
@@ -45,6 +45,10 @@ def run_js(help_entries, nodes=(), **extra):
                          input=json.dumps({"run": dict({"help": help_entries}, **extra), "nodes": list(nodes)}),
                          capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout)
+
+
+def rows(r):
+    return [[x["label"], x["count"], x["followed"]] for x in r["summary"]]
 
 
 def pick(floor=3, **kw):
@@ -81,14 +85,25 @@ class HelpAsks(unittest.TestCase):
     def test_header_counts_unknown_apart(self):
         r = run_js(FIXTURE)
         self.assertEqual(r["counts"], {"asked": 1, "notAsked": 1, "unknown": 1})
-        self.assertEqual(r["header"], "1 · followed 1 of 1 · not recorded 1 · Not asked 1 · followed 0 of 1")
-        self.assertIn("<span class=\"deck-group-count\">" + r["header"], r["panel"])
+        self.assertEqual(rows(r), [["Asked", 1, "1 of 1"], ["Not asked", 1, "0 of 1 matched the logged pick"],
+                                   ["Not recorded", 1, "–"], ["Total", 3, ""]])
+        self.assertIn('<tr><th scope="row">Not asked</th><td>1</td><td>0 of 1 matched the logged pick</td></tr>', r["panel"])
+        self.assertIn("<h2>Suggestions</h2>", r["panel"])
+        self.assertNotIn("deck-group-count", r["panel"])
 
     def test_header_string_without_unknown_or_unasked(self):
         entries = [pick(floor=f, clicks=1, followedCall=f % 2 == 0) for f in range(2, 8)]
-        self.assertEqual(run_js(entries)["header"], "6 · followed 3 of 6")
+        self.assertEqual(rows(run_js(entries)), [["Asked", 6, "3 of 6"], ["Not asked", 0, "–"], ["Not recorded", 0, "–"], ["Total", 6, ""]])
         r = run_js(entries + [pick(floor=f) for f in range(10, 14)])
-        self.assertEqual(r["header"], "6 · followed 3 of 6 · not recorded 4")
+        self.assertEqual(rows(r), [["Asked", 6, "3 of 6"], ["Not asked", 0, "–"], ["Not recorded", 4, "–"], ["Total", 10, ""]])
+
+    def test_summary_table_sums_zero_asked_unknown_and_not_asked(self):
+        unknown = [pick(floor=f) for f in range(2, 10)]  # 8 map_picks with no click count
+        unasked = [pick(floor=f, clicks=0, followedCall=f < 22) for f in range(12, 30)]  # 18, 10 matched
+        r = run_js(unknown + unasked)
+        self.assertEqual(rows(r), [["Asked", 0, "–"], ["Not asked", 18, "10 of 18 matched the logged pick"],
+                                   ["Not recorded", 8, "–"], ["Total", 26, ""]])
+        self.assertIn('<tr class="run-help-sum-total"><th scope="row">Total</th><td>26</td>', r["panel"])
 
     def test_unknown_row_reads_not_recorded_and_is_not_judged(self):
         html = run_js([pick(asked=True)])["floors"]["4"]  # shown on the next floor
@@ -104,10 +119,10 @@ class HelpAsks(unittest.TestCase):
     def test_header_chart_and_tooltip_agree_on_one_mixed_run(self):
         entries = [pick(floor=f, clicks=1) for f in range(2, 13)] + [pick(floor=f) for f in range(14, 18)]  # 11 asked, 4 unknown
         r = run_js(entries)
-        self.assertEqual(r["header"], "11 · followed 11 of 11 · not recorded 4")
+        self.assertEqual(rows(r), [["Asked", 11, "11 of 11"], ["Not asked", 0, "–"], ["Not recorded", 4, "–"], ["Total", 15, ""]])
         self.assertEqual(r["counts"], {"asked": 11, "notAsked": 0, "unknown": 4})
         self.assertEqual(r["dot"], "Run 12: 11 asked · 4 screens not recorded")
-        self.assertTrue(r["header"].startswith(str(r["counts"]["asked"])))
+        self.assertEqual(r["summary"][0]["count"], r["counts"]["asked"])
 
     def test_chart_and_header_use_one_filter_for_no_choice_and_reward_entries(self):
         no_choice = pick(floor=20, clicks=1, options=["1_1"])  # a src call on a one-option screen: no decision
@@ -116,12 +131,12 @@ class HelpAsks(unittest.TestCase):
         entries = [pick(floor=2, clicks=1), pick(floor=3), no_choice, reward]
         r = run_js(entries)
         self.assertEqual(r["counts"], {"asked": 1, "notAsked": 0, "unknown": 1})
-        self.assertEqual(r["header"], "1 · followed 1 of 1 · not recorded 1")
+        self.assertEqual(rows(r), [["Asked", 1, "1 of 1"], ["Not asked", 0, "–"], ["Not recorded", 1, "–"], ["Total", 2, ""]])
         self.assertEqual(r["dot"], "Run 12: 1 asked · 1 screen not recorded")
         # in a multiplayer run the reward screen is a decision and both sides count it
         mp = run_js(entries, mp=True)
         self.assertEqual(mp["counts"]["asked"], 2)
-        self.assertTrue(mp["header"].startswith("2 "))
+        self.assertEqual(mp["summary"][0]["count"], 2)
 
     def test_unknown_map_pick_is_no_timeline_verdict(self):
         unknown, asked = pick(floor=3), pick(floor=5, clicks=1)

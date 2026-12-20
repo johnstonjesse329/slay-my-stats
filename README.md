@@ -19,7 +19,7 @@ Hundreds of short gameplay tips pulled from guide videos and creators, each link
 
 The mod brings in [spirenet](https://github.com/YuuLuo/spirenet) by YuuLuo (MIT licensed), a bot trained to play Slay the Spire 2. At Ascension 10 it wins most of its games on every character (see its [published results](https://github.com/YuuLuo/spirenet#results-v21-on-game-v01140)). Click Suggestion in the game's top bar and it shows its pick for your next choice: pathing, cards, shops and events, each with a short reason.
 
-Every run logs what the bot would have picked, even when you don't ask. When you do ask, the run also logs what you picked and whether you went another way. The site lays it out floor by floor: for each screen, what the bot picked, what you took, and whether you followed it, with a count in the header for the screens you asked about and the ones you didn't. The bot doesn't win every run, so lean on it less as you improve.
+Every run logs what the bot would have picked, even when you don't ask. When you do ask, the run also logs what you picked and whether you went another way. The site lays it out floor by floor: for each screen, what the bot picked, what you took, and whether you followed it, with a small table at the top counting the screens you asked about, the ones you didn't and the ones not recorded. The bot doesn't win every run, so lean on it less as you improve.
 
 <img src="images/game-map-suggestion.webp" alt="In-game map with the bot's suggested route in green" width="49%"> <img src="images/game-card-reward-suggestion.webp" alt="In-game card reward with the bot's suggested card" width="49%">
 
