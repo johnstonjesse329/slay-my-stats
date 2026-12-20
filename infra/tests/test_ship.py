@@ -4,6 +4,7 @@ is a fake child process.
 
     infra\\.venv\\Scripts\\python.exe -m unittest infra.tests.test_ship
 """
+import atexit
 import io
 import json
 import os
@@ -25,10 +26,6 @@ import ship  # noqa: E402
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
 
-def tearDownModule():
-    Repos.drop_template()
-
-
 def git(cwd, *args):
     p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env={**os.environ, **GIT_ENV})
     assert p.returncode == 0, f"git {args}: {p.stderr}"
@@ -39,64 +36,135 @@ def commit(cwd, name, msg=None):
     Path(cwd, name).write_text(name)
     git(cwd, "add", name)
     git(cwd, "commit", "-m", msg or f"add {name}")
-    return git(cwd, "rev-parse", "HEAD")
+    return head_sha(cwd)
+
+
+def head_sha(cwd):
+    """HEAD's commit read from the plain-clone .git folder (what `git rev-parse HEAD` prints), no spawn."""
+    gd = Path(cwd, ".git")
+    head = (gd / "HEAD").read_text().strip()
+    if not head.startswith("ref: "):
+        return head
+    ref = gd / head[5:]
+    return ref.read_text().strip() if ref.exists() else git(cwd, "rev-parse", "HEAD")
+
+
+def _build_repos(root: Path):
+    origin, work, other = root / "slay-my-stats-origin.git", root / "work", root / "other"
+    git(root, "init", "--bare", "-b", "main", str(origin))
+    git(root, "clone", str(origin), str(work))
+    git(work, "checkout", "-b", "main")
+    commit(work, "a")
+    git(work, "push", "origin", "main")
+    git(work, "branch", "gamma")
+    git(work, "push", "origin", "gamma")
+    git(root, "clone", str(origin), str(other))
+
+
+_TEMPLATE = {}
+
+
+def _template(kind="base"):
+    """The fixture world, built once per process with real git (init/clone/push, and for "ahead" the real
+    gamma_ahead) and copied per test."""
+    if kind not in _TEMPLATE:
+        d = Path(tempfile.mkdtemp(prefix=f"smst-ship-{kind}-")).resolve()
+        _build_repos(d)
+        if kind in ("ahead", "released"):
+            r = Repos.__new__(Repos)
+            r.root, r.origin, r.work, r.other = d, d / "slay-my-stats-origin.git", d / "work", d / "other"
+            if kind == "ahead":
+                r.gamma_ahead_real()
+            else:
+                import release
+                with mock.patch.dict(release.MOD, {"ENTRY_CHECK": [sys.executable, "-c", "pass"]}):
+                    ReleaseGate.release_built_real(r, d)
+        _TEMPLATE[kind] = d
+        atexit.register(shutil.rmtree, str(d), True, )
+    return _TEMPLATE[kind]
+
+
+def _rm(path):
+    def onerr(fn, p, exc):
+        os.chmod(p, 0o700)
+        fn(p)
+    shutil.rmtree(path, onerror=onerr)
+
+
+def _fix_urls(src, dst):
+    """Rewrite the folder name in the few text files that carry it (remote URLs, worktree pointers)."""
+    old, new = str(src), str(dst)
+    pairs = ((old.replace("\\", "\\\\"), new.replace("\\", "\\\\")), (old, new), (Path(old).as_posix(), Path(new).as_posix()))
+    files = [dst / "work" / ".git" / "config", dst / "other" / ".git" / "config", dst / "work" / ".git" / "FETCH_HEAD",
+             dst / "release-wt" / ".git", dst / "work" / ".git" / "worktrees" / "release-wt" / "gitdir"]
+    for f in files:
+        if f.is_file():
+            text = f.read_text(encoding="utf-8")
+            for o, n in pairs:
+                text = text.replace(o, n)
+            os.chmod(f, 0o600)
+            with open(f, "r+b") as fh:   # r+: a hidden .git file refuses a truncating open on Windows
+                fh.seek(0)
+                fh.write(text.encode("utf-8"))
+                fh.truncate()
 
 
 class Repos:
-    """A bare origin, a work clone (main = gamma = A), and a second clone for moving the remote."""
+    """A bare origin, a work clone (main = gamma = A), and a second clone for moving the remote.
 
-    _template = None   # one built set of repos per test run, copied for each test (git init + clone + push is ~2 s)
-
-    @classmethod
-    def _build(cls, root: Path):
-        origin, work, other = root / "slay-my-stats-origin.git", root / "work", root / "other"
-        git(root, "init", "--bare", "-b", "main", str(origin))
-        git(root, "clone", str(origin), str(work))
-        git(work, "checkout", "-b", "main")
-        a = commit(work, "a")
-        git(work, "push", "origin", "main")
-        git(work, "branch", "gamma")
-        git(work, "push", "origin", "gamma")
-        git(root, "clone", str(origin), str(other))
-        return a
-
-    @classmethod
-    def build_template(cls):
-        if cls._template is None:
-            d = tempfile.mkdtemp(prefix="smst-ship-template-")
-            cls._template = (Path(d), cls._build(Path(d)))
-        return cls._template
-
-    @classmethod
-    def drop_template(cls):
-        if cls._template is not None:
-            shutil.rmtree(cls._template[0], ignore_errors=True)
-            cls._template = None
+    Built once per process and copied into a fresh folder per test; only the clones' remote URLs name the
+    folder, so those two config files are rewritten (no mutable state is shared between tests)."""
 
     def __init__(self, root: Path):
+        self.root = root
         self.origin = root / "slay-my-stats-origin.git"
         self.work = root / "work"
         self.other = root / "other"
-        tpl, self.a = self.build_template()
+        self._copy("base")
+        self.a = head_sha(self.work)
+
+    def _copy(self, kind):
+        tpl = _template(kind)
         for name in ("slay-my-stats-origin.git", "work", "other"):
-            shutil.copytree(tpl / name, root / name)
-        for clone in (self.work, self.other):   # the copies still point at the template's origin
-            git(clone, "remote", "set-url", "origin", str(self.origin))
+            shutil.copytree(tpl / name, self.root / name, symlinks=True)
+        if kind == "released":
+            shutil.copytree(tpl / "release-wt", self.root / "release-wt", symlinks=True)
+        _fix_urls(tpl, self.root)
+
+    def checkout_gamma(self):
+        """`git checkout gamma` from a clean main that equals gamma: only HEAD moves, so write it."""
+        gd = self.work / ".git"
+        if (gd / "HEAD").read_text().strip() == "ref: refs/heads/gamma":
+            return
+        if (gd / "HEAD").read_text().strip() == "ref: refs/heads/main" and \
+                (gd / "refs/heads/main").read_text() == (gd / "refs/heads/gamma").read_text():
+            (gd / "HEAD").write_text("ref: refs/heads/gamma\n")
+        else:
+            git(self.work, "checkout", "gamma")
 
     def gamma_ahead(self, with_merge=True):
-        """Put gamma one merge ahead of main, on the remote; the work clone ends up on gamma."""
+        """Put gamma one merge ahead of main, on the remote; the work clone ends up on gamma. Copied from a
+        fixture built once by gamma_ahead_real."""
+        for name in ("slay-my-stats-origin.git", "work", "other"):
+            _rm(self.root / name)
+        self._copy("ahead")
+        self.a = self.remote("main")   # the ahead fixture has its own A (same shape, different timestamps)
+        return head_sha(self.work)
+
+    def gamma_ahead_real(self):
         git(self.work, "checkout", "-b", "feat")
         commit(self.work, "f")
-        git(self.work, "checkout", "gamma")
+        self.checkout_gamma()
         git(self.work, "merge", "--no-ff", "feat", "-m", "Merge feat into gamma")
         git(self.work, "push", "origin", "gamma")
-        return git(self.work, "rev-parse", "HEAD")
+        return head_sha(self.work)
 
     def marker(self, sha):
-        (Path(git(self.work, "rev-parse", "--absolute-git-dir")) / ship.GAMMA_OK_FILE).write_text(sha)
+        (self.work / ".git" / ship.GAMMA_OK_FILE).write_text(sha)
 
     def remote(self, branch):
-        return git(self.origin, "rev-parse", branch)
+        ref = self.origin / "refs" / "heads" / branch   # loose after a push; packed refs fall back to git
+        return ref.read_text().strip() if ref.exists() else git(self.origin, "rev-parse", branch)
 
     def move_remote(self, branch, name):
         git(self.other, "fetch", "origin")
@@ -263,7 +331,7 @@ class Plan(Base):
 
     def test_rewrite_without_the_flag_is_refused_and_lists_what_it_drops(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "mine")
         r.move_remote("gamma", "theirs")   # another session shipped in between
         git(r.work, "checkout", "-b", "cut", r.a)
@@ -296,7 +364,7 @@ class Plan(Base):
 
     def test_a_fast_forward_needs_no_flag(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         plan = ship.make_plan("gamma", ship.Git(r.work))
         self.assertEqual((plan.rewrites, plan.dropped), (False, []))
@@ -308,7 +376,7 @@ class Plan(Base):
 
     def test_gamma_ships_head(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         head = commit(r.work, "g1")
         plan = ship.make_plan("gamma", ship.Git(r.work))
         self.assertEqual((plan.target, plan.tip, plan.rewrites), (head, r.a, False))
@@ -327,7 +395,7 @@ class Redeploy(Base):
 
     def test_redeploy_of_a_commit_not_on_the_branch_is_refused(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         stray = commit(r.work, "stray")  # local only
         with self.assertRaises(ship.ShipError):
             ship.make_plan("gamma", ship.Git(r.work), redeploy=stray)
@@ -361,7 +429,7 @@ class Redeploy(Base):
 
     def test_the_plan_text_has_no_doubled_push(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         text = ship.make_plan("gamma", ship.Git(r.work)).text()
         self.assertNotIn("push push", text)
@@ -570,7 +638,7 @@ class Confirm(Base):
 
     def test_gamma_sets_deploy_yes_1_and_logs_in_full(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         rc, out = self.run_ship(r, "gamma", deploy_cmd=lambda p: py("import os;print('YES='+os.environ['DEPLOY_YES'])"))
         self.assertEqual(rc, 0)
@@ -581,7 +649,7 @@ class Confirm(Base):
 
     def test_real_pushes_land_the_pinned_shas(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         head = commit(r.work, "g1")
         self.assertEqual(self.run_ship(r, "gamma")[0], 0)
         self.assertEqual(r.remote("gamma"), head)
@@ -592,7 +660,7 @@ class Confirm(Base):
 
     def test_the_lease_rejects_a_push_when_the_remote_moved_after_planning(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
 
         def moved(plan):
@@ -600,11 +668,11 @@ class Confirm(Base):
             return plan.command()
         rc, out = self.run_ship(r, "gamma", build_cmd=moved)
         self.assertNotEqual(rc, 0)
-        self.assertNotEqual(r.remote("gamma"), git(r.work, "rev-parse", "HEAD"))
+        self.assertNotEqual(r.remote("gamma"), head_sha(r.work))
 
     def test_a_push_that_did_not_land_deploys_nothing(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         deployed = []
         rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("pass"),
@@ -615,7 +683,7 @@ class Confirm(Base):
 
     def test_the_deploy_runs_after_the_push_has_landed_on_exactly_that_sha(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         head = commit(r.work, "g1")
         seen = []
 
@@ -629,7 +697,7 @@ class Confirm(Base):
 
     def test_the_deploy_command_checks_the_tip_and_names_the_exact_sha(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         head = commit(r.work, "g1")
         cmd = ship.make_plan("gamma", ship.Git(r.work)).deploy_command()
         self.assertIn("--shipped", cmd)
@@ -637,7 +705,7 @@ class Confirm(Base):
 
     def test_a_failed_push_deploys_nothing(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         deployed = []
         rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("import sys;sys.exit(1)"),
@@ -646,7 +714,7 @@ class Confirm(Base):
 
     def test_a_plain_failure_is_not_reported_as_a_rejected_push(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         rc, out = self.run_ship(r, "gamma", build_cmd=lambda p: py("import sys;print('Deploy failed: x');sys.exit(1)"))
         self.assertEqual(rc, 1)
@@ -666,18 +734,33 @@ class ReleaseGate(Base):
         p.start()
         self.addCleanup(p.stop)
 
-    def release_built(self, r):
+    @staticmethod
+    def release_built_real(r, root):
+        import release
         git(r.work, "checkout", "-b", "feat", "origin/main")
-        sha = commit(r.work, "feat.txt")
+        commit(r.work, "feat.txt")
         git(r.work, "push", "origin", "feat")
-        self.release.cmd_ready(r.work, "feat", "a feature", [], say=lambda m: None)
-        wt = self.root / "release-wt"
-        self.assertEqual(self.release.cmd_merge(r.work, wt, say=lambda m: None), 0)
+        release.cmd_ready(r.work, "feat", "a feature", [], say=lambda m: None)
+        wt = root / "release-wt"
+        assert release.cmd_merge(r.work, wt, say=lambda m: None) == 0
+        return wt
+
+    def release_built(self, r):
+        """A fresh fixture gets the release built once per process and copied; a fixture whose gamma already
+        moved is built for real."""
+        if r.remote("gamma") == r.a:
+            for name in ("slay-my-stats-origin.git", "work", "other"):
+                _rm(r.root / name)
+            r._copy("released")
+            r.a = r.remote("main")
+            wt = r.root / "release-wt"
+        else:
+            wt = self.release_built_real(r, self.root)
         return wt, self.release.read_state(r.work)["release"]
 
     def test_gamma_refuses_a_head_that_is_not_the_release(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         ran = []
         rc, out = self.run_ship(r, "gamma", env_extra={}, build_cmd=lambda p: ran.append(p) or py("pass"))
@@ -793,7 +876,7 @@ class ReleaseGate(Base):
 
     def test_the_hatch_bypasses_with_a_loud_warning_in_console_and_log(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         rc, out = self.run_ship(r, "gamma")   # the default test env sets the hatch
         self.assertEqual(rc, 0, out)
@@ -803,7 +886,7 @@ class ReleaseGate(Base):
 
     def test_dry_run_prints_the_verdict_and_does_not_fail(self):
         r = self.repos()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         commit(r.work, "g1")
         out = io.StringIO()
         rc = ship.run_ship("gamma", None, repo=r.work, dry_run=True, out=out, env={**os.environ}, read_marker=lambda s: None)
@@ -928,7 +1011,7 @@ class Guard(Base):
         super().setUp()
         self.r = Repos(self.root)
         self.cwd = str(self.r.work)
-        git(self.r.work, "checkout", "gamma")
+        self.r.checkout_gamma()
 
     def blocked(self, cmd, cwd=None):
         return guard.check(cmd, cwd or self.cwd) is not None
@@ -1023,7 +1106,7 @@ class Guard(Base):
 
     def test_a_bare_push_resolves_through_push_then_upstream(self):
         r = self.r
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         self.assertTrue(self.blocked("git push"))          # branch gamma, upstream origin/gamma
         self.assertTrue(self.blocked("git push origin HEAD"))
         git(r.work, "checkout", "-b", "feat2")
@@ -1044,7 +1127,7 @@ class Guard(Base):
         r = self.r
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()
-        git(r.work, "checkout", "gamma")
+        r.checkout_gamma()
         # session cwd is somewhere harmless; the command points at the repo on gamma
         self.assertTrue(self.blocked(f'git -C "{r.work}" push', str(elsewhere)))
         self.assertTrue(self.blocked(f'git -C "{r.work}" push origin gamma', str(elsewhere)))
