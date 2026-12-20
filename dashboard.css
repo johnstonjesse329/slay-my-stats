@@ -1770,8 +1770,26 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   border-radius: 3px;
   white-space: nowrap;
 }
-.detail-run-char .run-assisted-tag { margin-left: 0.3rem; }
-@media (max-width: 700px) { .detail-run-char .run-assisted-tag { display: inline-block; margin: 0.15rem 0 0; } }
+/* Run-list marker: a calm circled "i" after the character name; the padding and negative margin
+   widen the tap target without changing the row height. */
+.run-assisted-mark {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0.5rem 0.4rem;
+  margin: -0.5rem -0.4rem -0.5rem -0.1rem;
+  vertical-align: middle;
+  font-size: var(--fs-xs);
+  color: var(--text-faint);
+}
+.run-assisted-mark svg {
+  width: 1em;
+  height: 1em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+}
 .rh-assisted-note { margin: 0.4rem 0 0; font-size: var(--fs-sm); color: var(--text-dim); }
 
 /* "Custom" in the run header: a run set up with the custom run screen. Its modifiers

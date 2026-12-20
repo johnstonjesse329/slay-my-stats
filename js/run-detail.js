@@ -152,7 +152,8 @@ const ASSISTED_RUN_NOTE = "A mod that can play for you was loaded, so this run s
 function assistedTagHtml(run, { compact = false, focusable = false } = {}) {
   if (!runIsAssisted(run)) return "";
   const label = escapeHtml(ASSISTED_TAG_LABEL);
-  return `<span class="run-assisted-tag" data-tip="${label}" aria-label="${label}"${focusable ? ` tabindex="0"` : ""}>${compact ? "!" : label}</span>`;
+  if (compact) return `<span class="run-assisted-mark" data-tip="${label}" aria-label="${label}" role="img"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.2v4M8 4.6v.1"/></svg></span>`;
+  return `<span class="run-assisted-tag" data-tip="${label}" aria-label="${label}"${focusable ? ` tabindex="0"` : ""}>${label}</span>`;
 }
 const assistedNoteHtml = run => runIsAssisted(run) ? `<p class="rh-assisted-note">${escapeHtml(ASSISTED_RUN_NOTE)}</p>` : "";
 
