@@ -90,7 +90,7 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs"}
 STEP_KEYS = {"click", "select", "fill", "wait_for", "pick_files"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
@@ -122,6 +122,21 @@ def _validate_step(where: str, s) -> list[str]:
             out.append(f"{where}: {k} needs a selector string")
     elif not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) and _is_str(v[0])):
         out.append(f"{where}: {k} needs [selector, text]")
+    return out
+
+
+PATCH_KEYS = {"mod", "which"}
+PATCH_WHICH = {"newest"}
+
+
+def _validate_patch_runs(where: str, v) -> list[str]:
+    if not isinstance(v, dict):
+        return [f"{where}: patch_runs must be {{\"mod\": \"SpeedX\", \"which\": \"newest\"}}"]
+    out = _unknown(f"{where} patch_runs", v, PATCH_KEYS)
+    if not (isinstance(v.get("mod"), str) and SLUG_RX.match(v["mod"])):
+        out.append(f"{where}: patch_runs.mod must be a mod id (letters, digits, _ . -)")
+    if v.get("which") not in PATCH_WHICH:
+        out.append(f"{where}: patch_runs.which must be one of {', '.join(sorted(PATCH_WHICH))}")
     return out
 
 
@@ -177,6 +192,8 @@ def validate_spec(obj, branch: str) -> list[str]:
         out += _unknown(where, c, CHECK_KEYS)
         if "upload_stub" in c and not (isinstance(c["upload_stub"], dict) and isinstance(c["upload_stub"].get("files"), list)):
             out.append(f"{where}: upload_stub needs {{\"files\": [{{\"name\", \"text\"}}], \"result\": {{...}}}}")
+        if "patch_runs" in c:
+            out += _validate_patch_runs(where, c["patch_runs"])
         if not _is_str(c.get("name")):
             out.append(f"{where}: name must be a non-empty string")
         path = c.get("path")
@@ -562,7 +579,7 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
                                               "secure": True, "httpOnly": True, "sameSite": "Lax"}])
                     page = context.new_page()
                     try:
-                        _run_check(page, chk, url, label, baseline, res)
+                        _run_check(page, chk, url, label, baseline, res, player)
                     finally:
                         failed = len(res.failures) > before
                         if shots and (failed or keep_shots):
@@ -615,8 +632,78 @@ def _stub_upload(page, stub: dict, url: str = "") -> str:
     return folder
 
 
-def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result) -> None:
+# ---- Patched runs ----
+#
+# `patch_runs` adds {"id": mod, "version": "1.0"} to the `mods` list of ONE run in the browser's in-flight copy of a
+# profile's month file. Nothing is written to disk or S3. The site reads /users/<slug>.json.gz (the summary, whose
+# "months" keys name the month files) and then /users/<slug>/<YYYY-MM>.json.gz?v=... with fetch(...).json(), which
+# decodes gzip transparently, so the route serves the patched copy as plain JSON.
+
+class PatchError(Exception):
+    pass
+
+
+def gunzip_if_needed(body: bytes) -> bytes:
+    """The bytes of a response body, decompressed when it is still gzip (magic 1f 8b)."""
+    return gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body
+
+
+def newest_month(summary: dict) -> str:
+    """The newest month key of a profile summary; PatchError when it lists none."""
+    months = summary.get("months") if isinstance(summary, dict) else None
+    if not (isinstance(months, dict) and months):
+        raise PatchError("the profile summary lists no month files, so there is no run to patch")
+    return sorted(months)[-1]
+
+
+def patch_month(doc: dict, mod: str, which: str = "newest") -> dict:
+    """A copy of a decoded month file whose newest run (highest ts, last on a tie) also lists `mod`.
+    The original is untouched. PatchError when the file holds no run or `which` is unsupported."""
+    if which != "newest":
+        raise PatchError(f"unsupported which {which!r}")
+    runs = doc.get("runs") if isinstance(doc, dict) else None
+    if not (isinstance(runs, list) and runs):
+        raise PatchError("the month file holds no run to patch")
+    idx = max(range(len(runs)), key=lambda i: (runs[i].get("ts") or 0, i))
+    out = json.loads(json.dumps(doc))
+    run = out["runs"][idx]
+    mods = [m for m in (run.get("mods") or []) if not (isinstance(m, dict) and m.get("id") == mod)]
+    run["mods"] = mods + [{"id": mod, "version": "1.0"}]
+    return out
+
+
+def encode_gz(doc: dict) -> bytes:
+    return gzip.compress(json.dumps(doc).encode("utf-8"))
+
+
+def _patch_runs_route(page, url: str, player: str, cfg: dict) -> dict:
+    """Install the month-file route for a check. Returns a state dict: `applied` counts patched files, `error` holds
+    the first reason the patch could not be made (the caller fails the check on either)."""
+    state = {"applied": 0, "error": None}
+    origin = "/".join(url.split("/", 3)[:3])
+    rx = re.compile(r"/users/" + re.escape(player) + r"/(\d{4}-\d{2})\.json\.gz(\?.*)?$")
+
+    def answer(route):
+        try:
+            month = rx.search(route.request.url).group(1)
+            summary = json.loads(gunzip_if_needed(page.context.request.get(f"{origin}/users/{player}.json.gz").body()))
+            if month != newest_month(summary):
+                return route.fallback()
+            real = route.fetch()
+            doc = json.loads(gunzip_if_needed(real.body()))
+            body = json.dumps(patch_month(doc, cfg["mod"], cfg["which"])).encode("utf-8")
+            state["applied"] += 1
+            route.fulfill(status=real.status, content_type="application/json", body=body)
+        except Exception as e:
+            state["error"] = state["error"] or f"{type(e).__name__}: {str(e).splitlines()[0][:160] if str(e) else ''}"
+            route.fallback()
+    page.route(rx, answer)
+    return state
+
+
+def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result, player: str = DEFAULT_PLAYER) -> None:
     folder = _stub_upload(page, chk["upload_stub"], url) if chk.get("upload_stub") else None
+    patch = _patch_runs_route(page, url, player, chk["patch_runs"]) if chk.get("patch_runs") else None
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -627,6 +714,10 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
     except Exception:
         res.fail(f"{label}: {url}: {chk['ready_when']} never became visible: the page never reached its loaded state, "
                  "so nothing was asserted", True)
+        return
+    if patch is not None and (patch["applied"] < 1 or patch["error"]):
+        res.fail(f"{label}: {url}: patch_runs could not patch the newest run (patched {patch['applied']}"
+                 + (f", {patch['error']}" if patch["error"] else "") + "): inconclusive, nothing was asserted", True)
         return
     for s in chk.get("steps", []):
         try:

@@ -264,7 +264,8 @@ criteria; `release.py status` prints them next to the checks that assert them, s
 with what is asserted), an optional `player` (a profile with the data the check needs, such as two or more characters),
 and `checks`, each with a `path` (`{player}` is replaced), a required `ready_when` selector, optional `steps`
 (`click`, `select`, `fill`, `wait_for`) and `expect` entries (`count`, `min`, `max`, `absent`, `visible`, `text`,
-`attr`), at least one marked `"new": true`.
+`attr`), at least one marked `"new": true`. A check may also set `patch_runs` to add a mod to the newest run in the
+browser's copy of the data (see "Patched runs" in `intent-checks/README.md`).
 
 A change whose visible effect comes from how a run is derived at ingest (numbers read from a stored event log) shows
 nothing in a local run, because both builds serve the same stored profile. Such a spec sets `"rederive": true`: the
