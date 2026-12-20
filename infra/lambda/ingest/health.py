@@ -42,7 +42,7 @@ CHECK = "check this"
 LOG_PAGES_PER_GROUP = 30       # filter_log_events pages (up to 10,000 events each) read per log group
 LOG_BUDGET_S = 25              # the whole log scan stops here
 BUDGET_TRIES = 3
-# Draft wording (the owner has not approved it); no repo tool attributes spend, so it names where to look.
+# No repo tool attributes spend, so this names where to look.
 BUDGET_HELP = ("Find what drove it: the S3 access logs (log bucket, s3-data/, kept 14 days) and Cost Explorer "
                "by service and usage type, for the days since the 1st")
 BUDGET_ACTUAL_FLAG = Decimal("0.70")      # flag actual spend at this share of the budget's limit
@@ -259,8 +259,8 @@ def upload_stall_rows(client, groups: list[tuple[str, str]], now: float, pages: 
 
 def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES, sleep=time.sleep) -> list[dict]:
     """The kill-switch budget's actual and forecast spend against its limit (budgets:DescribeBudget,
-    us-east-1). Run first in the Health section, with a few quick tries, so a slow S3 scan can
-    never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or the forecast at the limit,
+    us-east-1). Run first in the Health section, with a few quick tries, so the slower log checks
+    can never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or the forecast at the limit,
     and flags a call that fails, a missing actual or an unusable limit. Only a spend flag adds the
     BUDGET_HELP line; the other flags are about the check itself, not about spend. Billing figures
     lag by up to a day, and the text says so."""
