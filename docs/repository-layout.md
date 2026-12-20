@@ -73,6 +73,7 @@ slay-my-stats/
 │   ├── intent_check.py      the intent-check runner: validates a spec, serves a worktree, asserts on the page (see "Releases")
 │   ├── test_intent_check.py intent_check.py's spec rules, UI classification and runner, on a tiny local page
 │   ├── whats_at.py          what origin/<branch> or the live site holds right now, from a fresh fetch or the served build.json
+│   ├── s3_burst_report.py   what drove S3 request cost on a day: Cost Explorer next to the data bucket's access logs (read-only, sampled; see "Health" in architecture.md)
 │   ├── claude_push_guard.py Claude Code hook that blocks raw pushes to gamma/main and direct deploys
 │   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
 │   ├── test_deploy.py       the deploy lock and commit export, on a throwaway repo
