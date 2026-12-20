@@ -8,17 +8,38 @@ each process's JUnit XML, never from parsing text.
 Time limits: every file has a cap (--cap, default 120 s) and the whole run has a
 wall-clock deadline (--deadline, default 270 s, under the five-minute rule). On
 either limit the whole process tree is killed and the file is reported TIMEOUT
-(or NOT RUN if it never started). Nothing is skipped silently; any such file
-makes the exit code non-zero.
+(or NOT RUN if it never started). Every file or shard that did not run is listed
+by name, and any such file makes the exit code non-zero: a run that hit the
+deadline is never green. A preflight line estimates the wall time (the longer of
+the longest shard and total/workers) and warns above 60% of the deadline.
 
-Sharding: tools/test_timings.json maps file -> seconds from the last complete run
-(refreshed by --update-timings). A file recorded above --shard-over (default 30 s)
-is collected with --collect-only, grouped by class (module-level functions form one
-group), and the groups are bin-packed by test count into shards of about
---shard-target seconds. Each shard is its own pytest process under the same cap,
-deadline and tree-kill rules; results merge back under the file (secs = longest
-shard). A shard that times out makes the file TIMEOUT. A file with no entry runs
-whole. Slowest units are scheduled first.
+Sharding: tools/test_timings.json maps file -> seconds from the last quiet, complete
+run (refreshed by --update-timings). A file recorded above --shard-over (default
+30 s) is collected with --collect-only, grouped by class (module-level functions
+form one group), and the groups are bin-packed by test count into shards of about
+--shard-target seconds (default 20). The shards' node ids must equal the file's
+full collected ids (as a multiset) or the file is a CRASH. Each shard is its own
+pytest process under the same cap, deadline and tree-kill rules; results merge
+back under the file (secs = longest shard). A file with no entry runs whole and
+prints a warning; an entry whose actual time is over 3x the recorded one prints
+a stale-timing warning. Longest units are scheduled first.
+
+Every child process gets TMP/TEMP/TMPDIR pointing at its own folder inside a
+per-run folder local_data/run_tests_<pid>_<start time> (on the repo's drive), plus
+single-threaded BLAS/OpenMP settings. The per-run folder is removed afterwards
+(retrying after a tree kill; residue is reported and fails the run). A start-up
+sweep removes only per-run folders whose runner pid is dead. After the run, any
+new top-level entry in tools/ or infra/ fails the run.
+
+Every dispatched pytest process must leave a fresh, parseable JUnit XML with the
+expected number of tests, and its exit code must agree with that XML (non-zero
+exit without a failure in the XML, or exit 0 with one, is a CRASH). A test with a
+failure and a teardown error counts once.
+
+NO DATA: when tools/power_curve/local_data.py exists the runner loads it by path
+and asks status(). "absent": the files it lists as DATA_DEPENDENT are reported
+NO DATA (counted, not run, not failures); "partial": the run stops, non-zero;
+"present": none of them may skip for lack of data.
 
 EXPECTED_EMPTY lists browser-script files named test_*.py that hold no pytest
 tests; they report "EMPTY (expected)" and do not fail the run.
@@ -27,18 +48,24 @@ Baseline: tools/test_baseline_failures.json maps a test id (or a file with a
 collection error) to {"reason": <normalized first line of the error>}, optionally
 with "reasons": [..] for a test that fails with more than one signature. A failure
 is "known" only when the id matches and its reason equals "reason" or is in "reasons";
-any other reason is a NEW failure. --update-baseline keeps existing reasons and adds
-a new signature of a known test to "reasons" (printing a line); it never drops one. TIMEOUT, NOT RUN, crashes, empty collections and
+any other reason is a NEW failure. Reasons never hold checkout-specific text: the
+repo root, the run's temp folder and the system temp dir become <repo>, <run-tmp>
+and <tmp>, other drive paths <path>; a baseline with a drive letter, a \\Users\\
+fragment or an absolute path in a reason is refused on load and on write. The file's
+top-level "_state" key ("no-data" or "full-data") records the data state it was
+generated in; a different current state prints a warning. --update-baseline keeps
+existing reasons and adds a new signature of a known test to "reasons" (printing a
+line); it never drops one. TIMEOUT, NOT RUN, crashes, empty collections and
 collection errors can never be baselined: --update-baseline refuses a run that has
-one (naming the file), and a collect-error key in the baseline file is ignored. The file ships as {}: the owner generates the real one with
---update-baseline after other fixes land.
+one (naming the file), and a collect-error key in the baseline file is ignored.
 
-Exit code 0 only when there are no new failures and nothing timed out or was
-left unrun.
+Exit code 0 only when there are no new failures and nothing timed out, was
+left unrun, crashed or left residue.
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import os
@@ -48,9 +75,9 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -76,6 +103,10 @@ EXPECTED_EMPTY = (
     "tools/test_whatif.py",
 )
 PATTERNS = ("infra/tests/test_*.py", "tools/test_*.py", "tools/power_curve/test_*.py")
+THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+RUN_DIR_RE = re.compile(r"^run_tests_(\d+)_(\d+)$")
+NO_DATA_SKIP = "no local game data"  # the skip message tools/power_curve/conftest.py uses
+GOOD_STATUS = ("OK", "FAILED", "COLLECT ERROR", "EMPTY (expected)", "NO DATA")
 
 
 def discover(root: Path) -> list[Path]:
@@ -85,8 +116,28 @@ def discover(root: Path) -> list[Path]:
     return sorted(found)
 
 
+def pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return k32.GetLastError() == 5  # access denied: it exists
+        code = ctypes.c_ulong()
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def kill_tree(proc: subprocess.Popen) -> None:
-    """Kill a process and everything it spawned."""
+    """Kill a process and everything it spawned, then wait for it to be gone."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
                        capture_output=True, check=False)
@@ -99,15 +150,78 @@ def kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
     except OSError:
         pass
+    end = time.monotonic() + 10
+    while pid_alive(proc.pid) and time.monotonic() < end:
+        time.sleep(0.2)
+
+
+# --- reason normalization -------------------------------------------------------------
+
+_PATH_TOKENS: list[tuple[re.Pattern, str]] = []
+
+
+def _root_pattern(p: Path | str) -> str:
+    """Regex for a folder in either slash style (doubled backslashes included); spaces literal."""
+    s = str(p).rstrip("\\/")
+    lead = r"[\\/]" if s[:1] in "\\/" else ""
+    segs = [x for x in re.split(r"[\\/]+", s) if x]
+    return lead + r"[\\/]+".join(re.escape(x) for x in segs)
+
+
+def set_path_tokens(repo: Path, run_tmp: Path | None, system_tmp: Path | None) -> None:
+    """Folders that name this checkout or run; replaced first by normalize_reason."""
+    _PATH_TOKENS.clear()
+    pairs = [(run_tmp, "<run-tmp>"), (repo, "<repo>"), (system_tmp, "<tmp>")]
+    for folder, token in pairs:
+        if not folder:
+            continue
+        variants = {str(folder)}
+        try:
+            variants.add(str(Path(folder).resolve()))
+        except OSError:
+            pass
+        for v in sorted(variants, key=len, reverse=True):
+            pat = re.compile(r"(?<![\w.\-])" + _root_pattern(v) + r"(?=[\\/'\"\s]|$)((?:[\\/]+[\w.\-]+)*)",
+                             re.IGNORECASE)
+            _PATH_TOKENS.append((pat, token))
+
+
+def _tok_sub(token: str):
+    def fn(m: re.Match) -> str:
+        return token + re.sub(r"[\\/]+", "/", m.group(1))
+    return fn
 
 
 def normalize_reason(text: str) -> str:
-    """First line of an error, with volatile parts (addresses, paths, numbers) masked."""
+    """First line of an error, with volatile parts (checkout paths, addresses, numbers) masked."""
     line = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    for pat, token in _PATH_TOKENS:  # first: before any other rule can break up a path with a space
+        line = pat.sub(_tok_sub(token), line)
     line = re.sub(r"0x[0-9a-fA-F]+", "0xADDR", line)
-    line = re.sub(r"[A-Za-z]:[\\/][^\s'\"]*|/[\w.\-]+(?:/[\w.\-]+)+", "<path>", line)
+    line = re.sub(r"[A-Za-z]:[\\/](?:[^\s'\"<>|]| (?=[\w.\-]+[\\/]))*|(?<![\w<>.:\-])/[\w.\-]+(?:/[\w.\-]+)+",
+                  "<path>", line)
     line = re.sub(r"\d+(\.\d+)?", "N", line)
     return re.sub(r"\s+", " ", line).strip()[:300]
+
+
+_BAD_REASON = re.compile(r"[A-Za-z]:[\\/]|[\\/]Users[\\/]|(?<![\w<>.:\-])/[\w.\-]+(?:/[\w.\-]+)+", re.IGNORECASE)
+
+
+def baseline_path_problems(baseline: dict) -> list[str]:
+    """Entries whose reasons name a drive, a user folder or an absolute path."""
+    bad = []
+    for key, entry in baseline.items():
+        if key == "_state" or not isinstance(entry, dict):
+            continue
+        for r in entry_reasons(entry):
+            if _BAD_REASON.search(r):
+                bad.append(f"{key}: {r}")
+    return bad
+
+
+# --- JUnit ----------------------------------------------------------------------------
+
+_RANK = {"passed": 0, "skipped": 1, "errors": 2, "failed": 3}
 
 
 def parse_junit(xml_path: Path, rel: str) -> dict | None:
@@ -117,7 +231,8 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
     except (ET.ParseError, OSError):
         return None
     res = {"collected": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0,
-           "failures": {}, "collect_error": False, "collect_keys": []}
+           "failures": {}, "collect_error": False, "collect_keys": [], "nodata_skips": 0}
+    seen: dict[str, tuple[str, str]] = {}
     for case in tree.getroot().iter("testcase"):
         cname, name = case.get("classname", ""), case.get("name", "")
         bad = case.find("failure")
@@ -131,25 +246,52 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
             res["collect_keys"].append(rel)
             res["failures"][rel] = normalize_reason(node.get("message") or node.text or "")
             continue
-        res["collected"] += 1
+        key = f"{cname}::{name}"
         if node is not None:
-            key = f"{cname}::{name}"
-            res["failed" if bad is not None else "errors"] += 1
-            res["failures"][key] = normalize_reason(node.get("message") or node.text or "")
+            state = "failed" if bad is not None else "errors"
+            reason = normalize_reason(node.get("message") or node.text or "")
         elif skip is not None:
-            res["skipped"] += 1
+            state, reason = "skipped", ""
+            if NO_DATA_SKIP in (skip.get("message") or ""):
+                res["nodata_skips"] += 1
         else:
-            res["passed"] += 1
+            state, reason = "passed", ""
+        # a test with a call failure and a teardown error appears twice: count it once,
+        # as its worst outcome
+        prev = seen.get(key)
+        if prev is None or _RANK[state] > _RANK[prev[0]]:
+            seen[key] = (state, reason)
+    for key, (state, reason) in seen.items():
+        res["collected"] += 1
+        res[state] += 1
+        if state in ("failed", "errors"):
+            res["failures"][key] = reason
     return res
+
+
+def child_env(tmp: Path, idx: int) -> dict:
+    """Environment for one child: its own temp folder, one thread per numeric library."""
+    d = tmp / f"t{idx}"
+    d.mkdir(exist_ok=True)
+    env = os.environ.copy()
+    env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONDONTWRITEBYTECODE="1",
+               RUN_TESTS_CHILD="1")
+    env.update({v: "1" for v in THREAD_VARS})
+    return env
+
+
+def blank(rel: str, label: str | None = None) -> dict:
+    return {"file": rel, "label": label or rel, "collected": 0, "passed": 0, "failed": 0,
+            "skipped": 0, "errors": 0, "secs": 0.0, "status": "", "failures": {},
+            "collect_keys": [], "nodata_skips": 0}
 
 
 def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
              deadline_at: float, targets: list[str] | None = None,
-             rel: str | None = None) -> dict:
+             rel: str | None = None, label: str | None = None) -> dict:
     """Run one pytest process: the whole file, or just the given node ids."""
     rel = rel or path.relative_to(root).as_posix()
-    out = {"file": rel, "collected": 0, "passed": 0, "failed": 0, "skipped": 0,
-           "errors": 0, "secs": 0.0, "status": "", "failures": {}, "collect_keys": []}
+    out = blank(rel, label)
     remaining = deadline_at - time.monotonic()
     if remaining <= 0:
         out["status"] = "NOT RUN"
@@ -168,10 +310,12 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
            f"--junitxml={xml_path}", f"--basetemp={tmp / f'bt{idx}'}",
            "-o", "junit_family=xunit2"]
     kw = {"start_new_session": True} if os.name != "nt" else {}
+    start_wall = time.time()
     start = time.monotonic()
     with open(log_path, "wb") as log:
         try:
-            proc = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, **kw)
+            proc = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                                    env=child_env(tmp, idx), **kw)
         except OSError as e:
             out["status"] = "CRASH"
             out["detail"] = f"could not start pytest: {e}"
@@ -185,15 +329,35 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
             out["status"] = "TIMEOUT"
             return out
     out["secs"] = time.monotonic() - start
-    parsed = parse_junit(xml_path, rel) if xml_path.exists() else None
-    if rc == 5:
+    problem = None
+    parsed = None
+    if not xml_path.exists():
+        problem = "no JUnit XML written"
+    elif xml_path.stat().st_mtime < start_wall - 2:
+        problem = "JUnit XML is stale (older than this process)"
+    else:
+        parsed = parse_junit(xml_path, rel)
+        if parsed is None:
+            problem = "JUnit XML is truncated or unparseable"
+    if parsed is not None:
+        bad_in_xml = parsed["failed"] + parsed["errors"]
+        if rc not in (0, 1, 2, 5) or (rc == 2 and not parsed["collect_error"]):
+            problem = f"pytest exit code {rc}"
+        elif rc == 0 and bad_in_xml:
+            problem = "pytest exit code 0 but the XML records failures"
+        elif rc == 1 and not bad_in_xml:
+            problem = "pytest exit code 1 but the XML records no failure"
+        elif targets and not parsed["collect_error"] and parsed["collected"] != len(targets):
+            problem = f"shard ran {parsed['collected']} of {len(targets)} tests"
+    if rc == 5 and problem is None and not targets and (parsed is None or parsed["collected"] == 0):
         out["status"] = "EMPTY"
-    elif parsed is None or (rc not in (0, 1) and not (rc == 2 and parsed["collect_error"])):
+    elif problem is not None:
         out["status"] = "CRASH"
         tail = log_path.read_text(errors="replace").splitlines()[-5:]
-        out["detail"] = " | ".join(tail)
+        out["detail"] = problem + (": " + " | ".join(tail) if tail else "")
     else:
-        out.update({k: parsed[k] for k in ("collected", "passed", "failed", "skipped", "errors", "failures", "collect_keys")})
+        out.update({k: parsed[k] for k in ("collected", "passed", "failed", "skipped", "errors",
+                                           "failures", "collect_keys", "nodata_skips")})
         if parsed["collected"] == 0 and not parsed["collect_error"]:
             out["status"] = "EMPTY"
         elif parsed["collect_error"]:
@@ -203,53 +367,82 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
     return out
 
 
-def plan_shards(path: Path, root: Path, secs: float, target: float, cap: float) -> list[list[str]]:
+class PlanError(Exception):
+    pass
+
+
+def verify_partition(full: list[str], shards: list[list[str]]) -> None:
+    """The shards' node ids must equal the full collected ids, as a multiset."""
+    got = Counter(i for sh in shards for i in sh)
+    want = Counter(full)
+    if any(not sh for sh in shards):
+        raise PlanError("empty shard")
+    if got != want:
+        lost = sum((want - got).values())
+        extra = sum((got - want).values())
+        raise PlanError(f"shards do not match the collected ids ({lost} missing, {extra} extra)")
+
+
+def plan_shards(path: Path, root: Path, secs: float, target: float, cap: float,
+                env: dict | None = None) -> list[list[str]]:
     """Split a slow file into node-id lists, one per shard; [] means run it whole."""
     rel = path.relative_to(root).as_posix()
     cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", str(path)]
     kw = {"start_new_session": True} if os.name != "nt" else {}
     proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace", **kw)
+                            text=True, errors="replace", env=env, **kw)
     try:
         text, _ = proc.communicate(timeout=min(cap, 60))
     except subprocess.TimeoutExpired:
         kill_tree(proc)
         proc.communicate()
+        print(f"WARNING: collecting {rel} timed out; it runs whole", file=sys.stderr)
         return []
-    groups: dict[str, list[str]] = {}
+    if proc.returncode != 0:
+        # exit 5 (nothing collected) or a collection error: the whole-file run reports it as a failure
+        print(f"WARNING: collecting {rel} exited {proc.returncode}; it runs whole", file=sys.stderr)
+        return []
+    ids = []
     for line in text.splitlines():
         line = line.strip()
         parts = line.split("::")
-        if len(parts) < 2 or not parts[0].endswith(".py"):
-            continue
+        if len(parts) >= 2 and parts[0].endswith(".py"):
+            ids.append(line)
+    m = re.search(r"(\d+)(?:/\d+)? tests? collected", text)
+    if not m or int(m[1]) != len(ids):
+        raise PlanError(f"collect-only listed {len(ids)} ids but reported {m[1] if m else 'no count'}")
+    groups: dict[str, list[str]] = {}
+    for line in ids:
+        parts = line.split("::")
         groups.setdefault(parts[1] if len(parts) > 2 else "", []).append(line)
-    total = sum(len(v) for v in groups.values())
+    total = len(ids)
     units: list[list[str]] = []
-    for ids in groups.values():
-        k = math.ceil(secs * len(ids) / total / target) if total else 1
+    for gids in groups.values():
+        k = math.ceil(secs * len(gids) / total / target) if total else 1
         if k > 1:
             # a class over the target: split its tests across shards (each shard runs
             # the class's own setUpClass itself)
-            k = min(k, len(ids))
-            units += [ids[i::k] for i in range(k)]
+            k = min(k, len(gids))
+            units += [gids[i::k] for i in range(k)]
         else:
-            units.append(ids)
+            units.append(gids)
     n = min(len(units), max(1, math.ceil(secs / target)))
     if n < 2:
         return []
     bins: list[list[str]] = [[] for _ in range(n)]
-    for ids in sorted(units, key=len, reverse=True):
-        min(bins, key=len).extend(ids)
-    return [b for b in bins if b]
+    for gids in sorted(units, key=len, reverse=True):
+        min(bins, key=len).extend(gids)
+    shards = [b for b in bins if b]
+    verify_partition(ids, shards)
+    return shards
 
 
 def merge_shards(rel: str, parts: list[dict]) -> dict:
-    out = {"file": rel, "collected": 0, "passed": 0, "failed": 0, "skipped": 0,
-           "errors": 0, "secs": max(p["secs"] for p in parts), "failures": {},
-           "total_secs": sum(p["secs"] for p in parts), "shards": len(parts),
-           "collect_keys": []}
+    out = blank(rel)
+    out.update({"secs": max(p["secs"] for p in parts), "total_secs": sum(p["secs"] for p in parts),
+                "shards": len(parts)})
     for p in parts:
-        for k in ("collected", "passed", "failed", "skipped", "errors"):
+        for k in ("collected", "passed", "failed", "skipped", "errors", "nodata_skips"):
             out[k] += p[k]
         out["failures"].update(p["failures"])
         out["collect_keys"] += p.get("collect_keys", [])
@@ -295,7 +488,7 @@ def classify(results: list[dict], baseline: dict, use_baseline: bool):
     ran = {r["file"] for r in results if r["status"] in ("OK", "FAILED", "COLLECT ERROR")}
     ran_mods = {dotted(f) for f in ran}
     for key in baseline:
-        if key in seen_fail:
+        if key in seen_fail or key == "_state":
             continue
         file_part = key.split("::")[0]
         if file_part in ran or any(file_part == m or file_part.startswith(m + ".") for m in ran_mods):
@@ -321,12 +514,12 @@ def check_python() -> None:
               "Results may differ from the real suite.", file=sys.stderr)
 
 
-def collect_check(files: list[Path], root: Path, cap: float) -> int | None:
+def collect_check(files: list[Path], root: Path, cap: float, env: dict | None = None) -> int | None:
     cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
            *[str(f) for f in files]]
     kw = {"start_new_session": True} if os.name != "nt" else {}
     proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace", **kw)
+                            text=True, errors="replace", env=env, **kw)
     try:
         text, _ = proc.communicate(timeout=cap)
     except subprocess.TimeoutExpired:
@@ -337,6 +530,47 @@ def collect_check(files: list[Path], root: Path, cap: float) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def load_local_data(root: Path):
+    """tools/power_curve/local_data.py loaded by path, or None when this checkout has no such file."""
+    path = root / "tools" / "power_curve" / "local_data.py"
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("smst_runner_local_data", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sweep_dead_runs(parent: Path) -> list[str]:
+    """Remove per-run folders whose runner pid is dead; never touches a live run's folder."""
+    swept = []
+    for d in parent.iterdir():
+        m = RUN_DIR_RE.match(d.name)
+        if m and d.is_dir() and not pid_alive(int(m[1])):
+            shutil.rmtree(d, ignore_errors=True)
+            swept.append(d.name)
+    return swept
+
+
+def remove_run_dir(path: Path, tries: int = 12) -> bool:
+    """Remove the per-run folder, retrying (a killed tree can hold files for a moment)."""
+    for _ in range(tries):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return True
+        time.sleep(1)
+    return not path.exists()
+
+
+def top_level(root: Path) -> set[str]:
+    names = set()
+    for sub in ("tools", "infra"):
+        d = root / sub
+        if d.is_dir():
+            names.update(f"{sub}/{p.name}" for p in d.iterdir() if p.name != "__pycache__")
+    return names
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Parallel per-file pytest runner")
     ap.add_argument("--files", nargs="+", help="run only these files")
@@ -345,7 +579,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--deadline", type=float, default=270, help="whole-run seconds")
     ap.add_argument("--shard-over", type=float, default=30,
                     help="shard files recorded above this many seconds")
-    ap.add_argument("--shard-target", type=float, default=35, help="target seconds per shard")
+    ap.add_argument("--shard-target", type=float, default=20, help="target seconds per shard")
+    ap.add_argument("--stale-floor", type=float, default=5, help=argparse.SUPPRESS)
     ap.add_argument("--update-timings", action="store_true",
                     help="after a complete run, rewrite tools/test_timings.json")
     ap.add_argument("--timings", default=str(DEFAULT_TIMINGS), help=argparse.SUPPRESS)
@@ -376,48 +611,123 @@ def main(argv: list[str] | None = None) -> int:
                   + ", ".join(str(m) for m in sorted(missing)), file=sys.stderr)
             return 2
 
-    baseline = {}
+    raw_baseline = {}
     if baseline_path.exists() and not a.no_baseline:
-        baseline = json.loads(baseline_path.read_text(encoding="utf-8") or "{}")
+        raw_baseline = json.loads(baseline_path.read_text(encoding="utf-8") or "{}")
+        bad = baseline_path_problems(raw_baseline)
+        if bad:
+            print(f"ERROR: {baseline_path.name} holds checkout-specific paths in "
+                  f"{len(bad)} reason(s); regenerate it with --update-baseline:", file=sys.stderr)
+            for b in bad[:5]:
+                print(f"  {b}", file=sys.stderr)
+            return 2
+    baseline_state = raw_baseline.get("_state")
+    baseline = {k: v for k, v in raw_baseline.items() if k != "_state"}
+
+    # NO DATA: ask tools/power_curve/local_data.py (by path) which inputs this checkout has
+    ld = load_local_data(root)
+    data_state = None
+    nodata_results: list[dict] = []
+    if ld is not None:
+        st, missing_inputs = ld.status(root)
+        if st == "partial":
+            print("ERROR: local game data is incomplete, missing: " + ", ".join(missing_inputs)
+                  + ". Restore it or remove the rest; the run does not start on a half-present set.",
+                  file=sys.stderr)
+            return 2
+        data_state = "no-data" if st == "absent" else "full-data"
+        if st == "absent":
+            listed = set(ld.DATA_DEPENDENT)
+            for f in [f for f in files if f.parent == root / "tools" / "power_curve" and f.name in listed]:
+                r = blank(f.relative_to(root).as_posix())
+                r["status"] = "NO DATA"
+                r["detail"] = "missing inputs: " + ", ".join(missing_inputs)
+                nodata_results.append(r)
+            files = [f for f in files if f.relative_to(root).as_posix() not in {r["file"] for r in nodata_results}]
+    if baseline_state and data_state and baseline_state != data_state:
+        print(f"WARNING: the baseline was generated with {baseline_state}; this run has {data_state}. "
+              f'Entries for the {baseline_state} state are "not checked".', file=sys.stderr)
 
     scratch_parent = root / "local_data"
     scratch_parent.mkdir(exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix="run_tests_", dir=scratch_parent))
+    swept = sweep_dead_runs(scratch_parent)
+    if swept:
+        print(f"Swept {len(swept)} per-run folder(s) left by dead runs.")
+    tmp = scratch_parent / f"run_tests_{os.getpid()}_{int(time.time())}"
+    tmp.mkdir()
+    set_path_tokens(root, tmp, Path(tempfile.gettempdir()))
+    before_top = top_level(root)
     t0 = time.monotonic()
     deadline_at = t0 + a.deadline
+    parts_all: list[dict] = []
+    coll = None
+    residue = False
     try:
         tpath = Path(a.timings)
         timings = json.loads(tpath.read_text(encoding="utf-8") or "{}") if tpath.exists() else {}
         rel_of = {f: f.relative_to(root).as_posix() for f in files}
+        unrecorded = [rel_of[f] for f in files if rel_of[f] not in timings]
+        if unrecorded:
+            print(f"WARNING: no timing entry for {len(unrecorded)} file(s), they run whole: "
+                  + ", ".join(unrecorded[:6]) + (" ..." if len(unrecorded) > 6 else ""))
         slow = [f for f in files if timings.get(rel_of[f], 0) > a.shard_over]
         with ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
-            plans = {f: pool.submit(plan_shards, f, root, timings[rel_of[f]], a.shard_target, a.cap)
-                     for f in slow}
-            units = []  # (expected secs, file, targets or None)
+            plan_env = {f: child_env(tmp, f"p{i}") for i, f in enumerate(slow)}
+            plans = {f: pool.submit(plan_shards, f, root, timings[rel_of[f]], a.shard_target, a.cap,
+                                    plan_env[f]) for f in slow}
+            units = []  # (expected secs, file, targets or None, label)
+            plan_failed: dict[Path, dict] = {}
             for f in files:
-                shards = plans[f].result() if f in plans else []
+                try:
+                    shards = plans[f].result() if f in plans else []
+                except PlanError as e:
+                    r = blank(rel_of[f])
+                    r["status"], r["detail"] = "CRASH", f"shard plan: {e}"
+                    plan_failed[f] = r
+                    continue
                 if shards:
-                    units += [(timings[rel_of[f]] / len(shards), f, sh) for sh in shards]
+                    units += [(timings[rel_of[f]] / len(shards), f, sh, f"{rel_of[f]} [shard {i}/{len(shards)}]")
+                              for i, sh in enumerate(shards, 1)]
                 else:
-                    units.append((timings.get(rel_of[f], 0), f, None))
+                    units.append((timings.get(rel_of[f], 0), f, None, rel_of[f]))
             units.sort(key=lambda u: -u[0])
-            futs = [(f, pool.submit(run_file, f, root, tmp, i, a.cap, deadline_at, sh, rel_of[f]))
-                    for i, (_, f, sh) in enumerate(units)]
-            by_file: dict[Path, list[dict]] = {}
+            total_est = sum(u[0] for u in units)
+            longest = units[0][0] if units else 0
+            est = max(longest, total_est / max(1, a.workers))
+            print(f"Preflight: {len(units)} unit(s), longest {longest:.0f}s, total {total_est:.0f}s on "
+                  f"{max(1, a.workers)} worker(s): estimated wall {est:.0f}s of the {a.deadline:.0f}s deadline")
+            if est > 0.6 * a.deadline:
+                print(f"!! WARNING: estimated wall {est:.0f}s is over 60% of the {a.deadline:.0f}s deadline; "
+                      "this run is likely to time out. Split the slowest files or lower the load.")
+            futs = [(f, pool.submit(run_file, f, root, tmp, i, a.cap, deadline_at, sh, rel_of[f], lab))
+                    for i, (_, f, sh, lab) in enumerate(units)]
+            by_file: dict[Path, list[dict]] = {f: [r] for f, r in plan_failed.items()}
             for f, fut in futs:
                 by_file.setdefault(f, []).append(fut.result())
         results = []
         for f in files:
             parts = by_file[f]
+            parts_all += parts
             results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
-        coll = collect_check(files, root, a.cap) if a.collect_check else None
+        coll = collect_check(files, root, a.cap, child_env(tmp, "c")) if a.collect_check else None
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        residue = not remove_run_dir(tmp)
     wall = time.monotonic() - t0
+    results += nodata_results
 
+    new_top = sorted(top_level(root) - before_top)
     for r in results:
         if r["status"] == "EMPTY" and r["file"] in EXPECTED_EMPTY:
             r["status"] = "EMPTY (expected)"
+        if r["status"] in ("OK", "FAILED") and data_state == "full-data" and r.get("nodata_skips"):
+            r["status"] = "DATA SKIPPED"
+            r["detail"] = f"{r['nodata_skips']} test(s) skipped for lack of data although the data is present"
+    for r in results:
+        rec = timings.get(r["file"])
+        actual = r.get("total_secs", r["secs"])
+        if rec is not None and actual > a.stale_floor and actual > 3 * max(rec, 1):
+            print(f"WARNING: stale timing for {r['file']}: took {actual:.0f}s, recorded {rec}s "
+                  "(or the machine is loaded); refresh with --update-timings on a quiet complete run")
     results.sort(key=lambda r: r["secs"])
     new, known, stale = classify(results, baseline, not a.no_baseline)
     w = max([len(r["file"]) for r in results] + [4])
@@ -432,13 +742,30 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nTOTAL collected={tot['collected']} passed={tot['passed']} failed={tot['failed']} "
           f"skipped={tot['skipped']} errors={tot['errors']}  wall={wall:.1f}s")
     n_coll = sum(1 for r in results if r["collected"] > 0)
-    print(f"Discovered {len(files)} files; {n_coll} collected tests"
+    print(f"Discovered {len(files) + len(nodata_results)} files; {n_coll} collected tests"
           + (f"; pytest --collect-only reports {coll} tests (runner counted {tot['collected']})"
              if a.collect_check else ""))
+    if nodata_results:
+        print(f"NO DATA: {len(nodata_results)} file(s) not run (no local game data: "
+              f"{', '.join(missing_inputs)}); not failures, nothing baselined for them.")
+    elif data_state:
+        print(f"Data state: {data_state}")
 
-    bad_status = [r for r in results if r["status"] not in ("OK", "FAILED", "COLLECT ERROR", "EMPTY (expected)")]
+    bad_status = [r for r in results if r["status"] not in GOOD_STATUS]
     for r in bad_status:
         print(f"!! {r['status']}: {r['file']}")
+    not_run = [p for p in parts_all if p["status"] in ("NOT RUN", "TIMEOUT")]
+    if not_run:
+        print(f"!! {len(not_run)} file(s)/shard(s) did not finish, so this run is not green:")
+        for p in not_run:
+            print(f"   {p['status']}: {p['label']}")
+    if residue:
+        print(f"!! RESIDUE: the per-run temp folder {tmp.name} could not be removed (a process may still "
+              "hold it); delete it by hand once nothing is running")
+    if new_top:
+        print("!! NEW top-level entries in tools/ or infra/ after the run (a test left files behind): "
+              + ", ".join(new_top))
+    unclean = bool(residue or new_top)
     if a.collect_check and coll is None:
         print("!! collect check failed or timed out")
     elif a.collect_check and coll != tot["collected"]:
@@ -452,17 +779,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"STALE baseline entry now passes, remove it: {key}")
 
     if a.update_timings:
-        if bad_status or wall >= a.deadline:
+        if bad_status or unclean or wall >= a.deadline:
             print("REFUSED: run was not complete, timings unchanged.", file=sys.stderr)
         else:
             fresh_t = {r["file"]: round(r.get("total_secs", r["secs"]))
-                       for r in sorted(results, key=lambda r: r["file"])}
+                       for r in sorted(results, key=lambda r: r["file"]) if r["status"] != "NO DATA"}
             Path(a.timings).write_text(json.dumps(fresh_t, indent=2) + "\n", encoding="utf-8")
             print(f"Timings updated -> {a.timings}")
 
     if a.update_baseline:
         coll_err = [r["file"] for r in results if r["status"] == "COLLECT ERROR"]
-        if bad_status or coll_err or wall >= a.deadline:
+        if bad_status or coll_err or unclean or wall >= a.deadline:
             why = ("collection error in " + ", ".join(coll_err)) if coll_err else "run was not complete"
             print(f"REFUSED: {why}, baseline unchanged.", file=sys.stderr)
             return 2
@@ -477,13 +804,24 @@ def main(argv: list[str] | None = None) -> int:
                     # known test, new signature: keep the old ones, add this one
                     fresh[k] = {**old, "reasons": entry_reasons(old) + [v]}
                     extended.append((k, v))
+        bad_paths = baseline_path_problems(fresh)
+        if bad_paths:
+            print("REFUSED: these reasons name a checkout-specific path, baseline unchanged:", file=sys.stderr)
+            for b in bad_paths[:10]:
+                print(f"  {b}", file=sys.stderr)
+            return 2
         added = sorted(set(fresh) - set(baseline))
         removed = sorted(set(baseline) - set(fresh))
         changed = sorted(k for k, _ in extended)
-        baseline_path.write_text(json.dumps(dict(sorted(fresh.items())), indent=2) + "\n",
-                                 encoding="utf-8")
+        out_data = dict(sorted(fresh.items()))
+        if data_state:
+            out_data = {"_state": data_state, **out_data}
+        baseline_path.write_text(json.dumps(out_data, indent=2) + "\n", encoding="utf-8")
         print(f"Baseline updated: +{len(added)} added, -{len(removed)} removed, "
               f"~{len(changed)} changed -> {baseline_path}")
+        if data_state:
+            print(f"Baseline state: {data_state}"
+                  + (f" ({len(nodata_results)} NO DATA file(s) have nothing recorded)" if nodata_results else ""))
         for tag, ks in (("+", added), ("-", removed)):
             for k in ks:
                 print(f"  {tag} {k}")
@@ -491,7 +829,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ~ {k}: added new reason (kept the existing ones): {v}")
         return 0
 
-    return 1 if (new or bad_status) else 0
+    return 1 if (new or bad_status or unclean or not_run) else 0
 
 
 if __name__ == "__main__":

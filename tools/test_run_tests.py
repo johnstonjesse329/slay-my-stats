@@ -1,5 +1,7 @@
 """Tests for tools/run_tests.py using a tiny fake test tree."""
+import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,10 +17,20 @@ PASS = "def test_ok():\n    assert True\n"
 FAIL = "def test_bad():\n    assert 1 == 2, 'boom 5'\n"
 
 
+_spec = importlib.util.spec_from_file_location("run_tests_under_test", RUNNER)
+rt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(rt)
+
+
 @pytest.fixture()
 def tree():
-    (REPO / "local_data").mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=REPO / "local_data", prefix="fake_") as d:
+    # under the runner a child's temp dir is already inside its per-run folder; run by hand, keep it on the repo drive
+    if os.environ.get("RUN_TESTS_CHILD"):
+        base = tempfile.gettempdir()
+    else:
+        (REPO / "local_data").mkdir(exist_ok=True)
+        base = REPO / "local_data"
+    with tempfile.TemporaryDirectory(dir=base, prefix="fake_") as d:
         root = Path(d)
         (root / "infra" / "tests").mkdir(parents=True)
         (root / "tools").mkdir()
@@ -31,11 +43,12 @@ def add(root, name, body):
     return p
 
 
-def run(root, *args, baseline=None):
+def run(root, *args, baseline=None, env=None):
     bl = baseline or (root / "baseline.json")
     cmd = [sys.executable, str(RUNNER), "--root", str(root), "--baseline", str(bl),
            "--workers", "4", *args]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                       env={**os.environ, **env} if env else None)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -107,7 +120,7 @@ def test_timeout_kills_grandchild(tree):
         "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
         f"    open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
         "    time.sleep(120)\n")
-    rc, out = run(tree, "--cap", "4")
+    rc, out = run(tree, "--cap", "3")
     assert rc == 1 and "TIMEOUT" in out
     pid = int(pidfile.read_text())
     time.sleep(0.5)
@@ -124,10 +137,11 @@ def test_deadline_marks_not_run(tree):
     add(tree, "test_s1.py", "import time\ndef test_s():\n    time.sleep(60)\n")
     add(tree, "test_s2.py", PASS)
     cmd = [sys.executable, str(RUNNER), "--root", str(tree), "--baseline", str(tree / "b.json"),
-           "--workers", "1", "--deadline", "4", "--cap", "100"]
+           "--workers", "1", "--deadline", "3", "--cap", "100"]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     out = r.stdout + r.stderr
     assert r.returncode == 1 and "TIMEOUT" in out and "NOT RUN" in out
+    assert "NOT RUN: infra/tests/test_s2.py" in out and "TIMEOUT: infra/tests/test_s1.py" in out
 
 
 def test_update_baseline_refused_when_filtered(tree):
@@ -223,3 +237,245 @@ def test_huge_shard_uses_args_file_and_odd_ids(tree):
     row = [l for l in out.splitlines() if "test_slow.py" in l][0]
     assert rc == 0 and "shards)" in row
     assert "collected=1502 passed=1502" in out
+
+
+# --- A: reasons carry nothing checkout-specific ---------------------------------------
+
+def _reason(root, text, run_tmp=None):
+    rt.set_path_tokens(Path(root), Path(run_tmp) if run_tmp else None, Path("D:/sys tmp"))
+    return rt.normalize_reason(text)
+
+
+def test_same_failure_from_two_checkouts_normalizes_equal():
+    msg = "FileNotFoundError: [Errno 2] No such file or directory: '{}'"
+    a = _reason("D:/work/my clone", msg.format("D:\\\\work\\\\my clone\\\\dist\\\\build.json"))
+    b = _reason("D:/other/clone", msg.format("D:\\other\\clone\\dist\\build.json"))
+    c = _reason("/srv/ci/clone", msg.format("/srv/ci/clone/dist/build.json"))
+    assert a == b == c
+    assert a.endswith("<repo>/dist/build.json'") and "work" not in a
+    # a path in another folder with a space still collapses to one token
+    assert "Some Folder" not in _reason("D:/x", msg.format("C:\\Some Folder\\other-wt\\dist\\build.json"))
+
+
+def test_different_missing_files_stay_different():
+    msg = "FileNotFoundError: [Errno 2] No such file or directory: '{}'"
+    a = _reason("D:/work/my clone", msg.format("D:\\work\\my clone\\dist\\build.json"))
+    b = _reason("D:/work/my clone", msg.format("D:\\work\\my clone\\dist\\other.json"))
+    assert a != b
+
+
+def test_run_tmp_and_system_tmp_get_their_own_tokens():
+    got = _reason("D:/work/clone", "No such file: 'D:\\work\\clone\\local_data\\run_tests_1_2\\t3\\x.txt'",
+                  run_tmp="D:/work/clone/local_data/run_tests_1_2")
+    assert got == "No such file: '<run-tmp>/tN/x.txt'"
+    assert "<tmp>/a.db" in _reason("D:/work/clone", "cannot open D:\\sys tmp\\a.db")
+
+
+def test_baseline_with_a_path_is_refused_on_load_and_write(tree, monkeypatch, capsys):
+    add(tree, "test_a.py", PASS)
+    bl = tree / "baseline.json"
+    for reason in ("missing C:\\Users\\someone\\x", "missing D:/work/x", "missing /opt/app/data.json"):
+        bl.write_text(json.dumps({"infra.tests.test_a::t": {"reason": reason}}))
+        rc, out = run(tree, baseline=bl)
+        assert rc == 2 and "checkout-specific" in out
+    assert rt.baseline_path_problems({"k": {"reason": "<repo>/dist/a.json text/html"}}) == []
+    # --update-baseline refuses to write one (force the failure reason past the normalizer)
+    add(tree, "test_b.py", FAIL)
+    bl.unlink()
+    monkeypatch.setattr(rt, "normalize_reason", lambda t: "boom at D:\\work\\x")
+    rc = rt.main(["--root", str(tree), "--baseline", str(bl), "--workers", "2", "--update-baseline"])
+    assert rc == 2 and not bl.exists()
+    assert "REFUSED" in capsys.readouterr().err
+
+
+# --- B: temp isolation ------------------------------------------------------------------
+
+def test_children_get_their_own_temp_and_one_thread_and_it_is_removed(tree):
+    add(tree, "test_env.py",
+        "import os, tempfile, pathlib\n"
+        "def test_env():\n"
+        "    out = pathlib.Path(os.getcwd()) / 'seen.json'\n"
+        "    import json\n"
+        "    out.write_text(json.dumps({'tmp': tempfile.gettempdir(), 'omp': os.environ['OMP_NUM_THREADS'],\n"
+        "        'mkl': os.environ['MKL_NUM_THREADS'], 'ob': os.environ['OPENBLAS_NUM_THREADS'],\n"
+        "        'ne': os.environ['NUMEXPR_NUM_THREADS']}))\n")
+    (tree / "local_data").mkdir()
+    dead = tree / "local_data" / "run_tests_99999999_1"
+    live = tree / "local_data" / f"run_tests_{os.getpid()}_1"
+    other = tree / "local_data" / "keep_me"
+    for d in (dead, live, other):
+        d.mkdir()
+    rc, out = run(tree)
+    assert rc == 0, out
+    seen = json.loads((tree / "seen.json").read_text())
+    tmp = Path(seen["tmp"]).resolve()
+    assert (tree / "local_data").resolve() in tmp.parents and tmp.parent.name.startswith("run_tests_")
+    assert [seen[k] for k in ("omp", "mkl", "ob", "ne")] == ["1"] * 4
+    assert not tmp.parent.exists()  # the per-run folder is gone
+    assert not dead.exists() and live.exists() and other.exists()  # only dead runs are swept
+
+
+def test_new_top_level_entry_fails_the_run(tree):
+    add(tree, "test_leaves.py",
+        "import os\n"
+        "def test_leaves():\n"
+        "    open(os.path.join(os.getcwd(), 'tools', 'leftover.txt'), 'w').write('x')\n")
+    rc, out = run(tree)
+    assert rc == 1 and "NEW top-level" in out and "tools/leftover.txt" in out
+
+
+def test_residue_fails_the_run_loudly(tree, monkeypatch, capsys):
+    add(tree, "test_a.py", PASS)
+    real = rt.remove_run_dir
+    monkeypatch.setattr(rt, "remove_run_dir", lambda p, tries=12: (real(p), False)[1])
+    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--workers", "2"])
+    assert rc == 1 and "RESIDUE" in capsys.readouterr().out
+
+
+# --- C: load robustness -----------------------------------------------------------------
+
+def test_timing_warnings_and_preflight(tree):
+    add(tree, "test_a.py", PASS)
+    add(tree, "test_b.py", "import time\ndef test_b():\n    time.sleep(3.1)\n")
+    add(tree, "test_c.py", PASS)
+    t = tree / "t.json"
+    t.write_text(json.dumps({"infra/tests/test_a.py": 100, "infra/tests/test_b.py": 1}))
+    rc, out = run(tree, "--timings", str(t), "--deadline", "150", "--shard-over", "1000",
+                  "--stale-floor", "0")
+    assert rc == 0, out
+    assert "stale timing for infra/tests/test_b.py" in out
+    assert "estimated wall 100s" in out and "over 60%" in out
+    assert "no timing entry for 1 file(s)" in out and "test_c.py" in out
+
+
+# --- D: correctness -----------------------------------------------------------------------
+
+def test_shards_must_equal_the_collected_ids():
+    full = ["f.py::A::t1", "f.py::A::t2", "f.py::t3", "f.py::t3"]
+    rt.verify_partition(full, [full[:2], full[2:]])
+    for bad in ([full[:2], full[2:3]], [full[:2], full[2:], ["f.py::A::t1"]], [full[:2], full[2:], []],
+                [full[:2], ["f.py::t3", "f.py::A::t2"]]):
+        with pytest.raises(rt.PlanError):
+            rt.verify_partition(full, bad)
+
+
+CONFTEST = """
+import os, time, pytest
+FAULT = os.environ.get("RUNNER_FAULT", "")
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    xml = getattr(session.config.option, "xmlpath", None)
+    if not xml or not os.path.exists(xml):
+        return
+    if FAULT == "truncate":
+        data = open(xml, "rb").read()
+        open(xml, "wb").write(data[: len(data) // 2])
+    elif FAULT == "stale":
+        old = time.time() - 3600
+        os.utime(xml, (old, old))
+    elif FAULT == "exit":
+        session.exitstatus = 1
+
+def pytest_collection_modifyitems(config, items):
+    if FAULT == "empty" and getattr(config.option, "xmlpath", None):
+        items[:] = []
+"""
+
+
+@pytest.mark.parametrize("fault,detail", [("truncate", "truncated"), ("stale", "stale"),
+                                           ("exit", "exit code 1 but"), ("empty", "ran 0 of")])
+def test_fault_injection_never_passes(tree, fault, detail):
+    sharded_tree(tree)
+    (tree / "conftest.py").write_text(CONFTEST)
+    rc, out = run(tree, "--timings", str(tree / "timings.json"), "--shard-target", "15",
+                  env={"RUNNER_FAULT": fault})
+    assert rc == 1 and "CRASH" in out and detail in out, out
+
+
+def test_a_child_that_dies_is_a_crash(tree):
+    add(tree, "test_die.py", "import os\ndef test_die():\n    os._exit(137)\n")
+    rc, out = run(tree)
+    assert rc == 1 and "CRASH" in out and "no JUnit XML" in out
+
+
+def test_teardown_error_counts_once(tree):
+    add(tree, "test_td.py",
+        "import pytest\n"
+        "@pytest.fixture\n"
+        "def f():\n    yield\n    raise RuntimeError('teardown boom')\n"
+        "def test_x(f):\n    assert False, 'call boom'\n")
+    rc, out = run(tree)
+    assert rc == 1 and "collected=1 passed=0 failed=1" in out
+    assert len([l for l in out.splitlines() if l.startswith("NEW FAILURE")]) == 1
+
+
+# --- E: NO DATA -------------------------------------------------------------------------------
+
+LOCAL_DATA = """
+from pathlib import Path
+DATA_DEPENDENT = ("test_needs.py",)
+def status(root=None):
+    root = Path(root)
+    have = [(root / n).exists() for n in ("a.flag", "b.flag")]
+    if all(have):
+        return "present", []
+    missing = [n for n, h in zip(("a.flag", "b.flag"), have) if not h]
+    return ("absent" if not any(have) else "partial"), missing
+"""
+
+
+def data_tree(root, flags=()):
+    pc = root / "tools" / "power_curve"
+    pc.mkdir(parents=True, exist_ok=True)
+    (pc / "local_data.py").write_text(LOCAL_DATA)
+    (pc / "test_needs.py").write_text("import not_there_without_data\ndef test_n():\n    pass\n")
+    (pc / "test_free.py").write_text(PASS)
+    for f in ("a.flag", "b.flag"):
+        (root / f).unlink(missing_ok=True)
+    for f in flags:
+        (root / f).write_text("")
+
+
+def test_no_data_files_are_listed_not_run_and_not_failures(tree):
+    data_tree(tree)
+    rc, out = run(tree)
+    assert rc == 0, out
+    row = [l for l in out.splitlines() if "test_needs.py" in l][0]
+    assert row.rstrip().endswith("NO DATA")
+    assert "NO DATA: 1 file(s) not run" in out and "a.flag, b.flag" in out
+    assert "test_free.py" in out and "collected=1 passed=1" in out
+
+
+def test_partial_data_stops_the_run(tree):
+    data_tree(tree, ("a.flag",))
+    rc, out = run(tree)
+    assert rc == 2 and "incomplete" in out and "b.flag" in out
+
+
+def test_present_data_runs_them_and_no_skip_for_lack_of_data(tree):
+    data_tree(tree, ("a.flag", "b.flag"))
+    (tree / "tools" / "power_curve" / "test_needs.py").write_text(
+        "import pytest\ndef test_n():\n    pytest.skip('no local game data (x)')\n")
+    rc, out = run(tree)
+    assert rc == 1 and "DATA SKIPPED" in out
+    (tree / "tools" / "power_curve" / "test_needs.py").write_text(PASS)
+    rc, out = run(tree)
+    assert rc == 0 and "Data state: full-data" in out
+
+
+def test_baseline_records_its_state_and_warns_on_another(tree):
+    data_tree(tree)
+    add(tree, "test_b.py", FAIL)
+    bl = tree / "baseline.json"
+    rc, out = run(tree, "--update-baseline", baseline=bl)
+    assert rc == 0 and "Baseline state: no-data" in out
+    data = json.loads(bl.read_text())
+    assert data["_state"] == "no-data" and len(data) == 2
+    rc, out = run(tree, baseline=bl)
+    assert rc == 0 and "not checked" not in out and "1 known failure" in out
+    data_tree(tree, ("a.flag", "b.flag"))
+    (tree / "tools" / "power_curve" / "test_needs.py").write_text(PASS)
+    rc, out = run(tree, baseline=bl)
+    assert rc == 0 and 'WARNING: the baseline was generated with no-data; this run has full-data' in out
+    assert '"not checked"' in out

@@ -57,21 +57,42 @@ parse against the game's own labels.
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
-- **Five-minute rule.** Each file has a cap (`--cap`, 120 s) and the whole run has a deadline (`--deadline`,
-  270 s). When a limit hits, the process tree is killed and the file shows TIMEOUT, or NOT RUN if it never
-  started. Either one makes the exit code non-zero. A file that collects nothing or crashes is reported too.
-- **Baseline.** `tools/test_baseline_failures.json` lists failures that are already known, each with the first
-  line of its error. A failure counts as known only when both the test and that error line match; a
-  different error is a new failure, except that an entry may list several accepted errors under `"reasons"` (for a test that fails in more than one way), and `--update-baseline` adds a new error of a known test to that list instead of replacing the old ones. Entries that now pass are listed so they can be removed. The file ships
-  empty: generate the real one with `--update-baseline` after other fixes land. That only works on a
-  complete run (no `--files`, nothing timed out, no collection error: those are never baselined) and prints what was added, removed or changed.
-- **Sharding.** `tools/test_timings.json` holds each file's seconds from the last complete run;
-  `--update-timings` rewrites it (complete run only, like `--update-baseline`). A file recorded over
+- **Five-minute rule.** Every command stays under five minutes. Each file has a cap (`--cap`, 120 s) and
+  the whole run has a deadline (`--deadline`, 270 s); neither is ever raised. When a limit hits, the process
+  tree is killed and the file shows TIMEOUT, or NOT RUN if it never started. Every file or shard that did
+  not run is listed by name and the exit code is non-zero, so a run that hit the deadline is never green.
+  A preflight line prints the estimated wall time (the longer of the longest shard and total/workers) and
+  warns above 60% of the deadline. A file that collects nothing or crashes is reported too.
+- **Checking each process.** Every pytest process must leave a fresh, parseable JUnit XML with the expected
+  number of tests, and its exit code must agree with the XML; anything else is a CRASH. A test that fails
+  and also errors in teardown counts once. A sharded file's shards must together cover exactly the ids that
+  `--collect-only` lists, or the file is a CRASH.
+- **Temp folders and load.** Each child gets its own `TMP`/`TEMP`/`TMPDIR` inside `local_data/run_tests_<pid>_<start>/`
+  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr. The folder is removed after
+  the run (residue is reported and fails the run); a start-up sweep removes only folders whose runner is dead.
+  After the run, any new top-level entry in `tools/` or `infra/` fails it. Tests that pass `dir=` to `tempfile` write
+  where they say and must clean up after themselves.
+- **No data.** `tools/power_curve/local_data.py` says whether the ignored game data is there. Without it the
+  files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
+  the run stops with an error. With all of it, those tests run and none may skip for lack of data.
+- **Baseline.** `tools/test_baseline_failures.json` lists the failures that are already known. A failure counts
+  as known only when both the test and the first line of its error match; a different error is a new failure.
+  An entry may accept several errors under `"reasons"`, and `--update-baseline` adds a new error of a known test
+  to that list instead of replacing the old ones. Entries that now pass are listed so they can be removed.
+  Reasons never contain checkout-specific text: the repo folder, the run's temp folder and the system temp
+  folder become `<repo>`, `<run-tmp>` and `<tmp>`, other drive paths `<path>`; a baseline with a drive letter,
+  a `\Users\` fragment or an absolute path is refused on load and on write. The file's `"_state"` key (`no-data`
+  or `full-data`) records the data state it was generated in; a run in the other state warns that the other
+  state's entries are "not checked". Regenerate it with `--update-baseline` on a complete run (no `--files`, no
+  timeout, no collection error: those are never baselined) in each state you need; it prints the state and what was
+  added, removed or changed.
+- **Sharding and timings.** `tools/test_timings.json` holds each file's seconds from a quiet, complete run;
+  regenerate it with `--update-timings` (complete run only, on an idle machine). A file recorded over
   `--shard-over` (30 s) is collected, grouped by class (module-level functions are one group) and packed by
-  test count into shards of about `--shard-target` (35 s). Each shard is its own pytest process under the
-  same cap and deadline; results merge under the file (secs = longest shard, "(N shards)" shown), and a
-  timed-out shard makes the file TIMEOUT. A file with no entry runs whole. A class whose share is over the
-  target is split across shards by test count (each shard runs the class's own `setUpClass`).
+  test count into shards of about `--shard-target` (20 s); a class over the target is split by test count (each
+  shard runs the class's own `setUpClass`). Results merge under the file ("(N shards)"). A file with no entry
+  runs whole and prints a warning; an entry whose actual time is over three times the recorded one prints a
+  stale-timing warning. The longest units start first.
 - **Expected empty.** `EXPECTED_EMPTY` in the runner lists browser scripts named `test_*.py` that define no
   pytest tests; they show "EMPTY (expected)" and do not fail the run. Add a file only after checking it has
   no `def test_`, `class Test` or unittest.
