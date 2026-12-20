@@ -58,6 +58,19 @@ def _atomic_write(path: Path, data: bytes) -> None:
             tmp.unlink()
 
 
+def _plain(p: Path) -> str:
+    s = str(p)
+    if s.startswith("\\\\?\\UNC\\"):
+        s = "\\\\" + s[8:]
+    elif s.startswith("\\\\?\\"):
+        s = s[4:]
+    return os.path.normcase(s)
+
+
+def _inside(path: str, root: str) -> bool:
+    return path.startswith(root.rstrip("\\/") + os.sep)
+
+
 class ObjectCache:
     def __init__(self, bucket, stage, prefixes=DEFAULT_PREFIXES, root=None, s3=None, workers=8):
         self.bucket = bucket
@@ -86,15 +99,22 @@ class ObjectCache:
         # Resolve the root once and join the key onto the resolved root, so both
         # sides share one spelling of the prefix (8.3 short names, junctions,
         # drive-letter case on Windows). Then test containment with pathlib.
-        root = self.stage_dir.resolve()
+        # Windows spells a resolved path with a "\\?\" prefix only some of the
+        # time (depending on whether parts exist yet, and when other threads
+        # create them). So: create the folder before resolving, cache the root,
+        # and compare with the prefix stripped and case folded.
+        root = self._resolved_root()
         path = (root / key).resolve()
-        try:
-            rel = path.relative_to(root)
-        except ValueError:
-            rel = None
-        if rel is None or rel == Path("."):
+        if _plain(path) == _plain(root) or not _inside(_plain(path), _plain(root)):
             raise ValueError(f"cache key escapes the cache folder: {key!r}")
         return path
+
+    def _resolved_root(self) -> Path:
+        root = self.__dict__.get("_root_resolved")
+        if root is None:
+            self.stage_dir.mkdir(parents=True, exist_ok=True)
+            root = self._root_resolved = self.stage_dir.resolve()
+        return root
 
     def _check_prefix(self, prefix: str) -> None:
         if not any(prefix.startswith(p) for p in self.prefixes):

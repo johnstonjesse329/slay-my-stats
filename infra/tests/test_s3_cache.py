@@ -142,6 +142,37 @@ class CacheTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.cache._path("raw/1/b")
 
+    @unittest.skipUnless(sys.platform == "win32", "extended-length prefix is Windows only")
+    def test_extended_prefix_spelling_is_not_an_escape(self):
+        # Windows sometimes resolves a child with a \\?\ prefix while the root
+        # came back plain (seen when threads create folders at the same time).
+        real = Path.resolve
+        stage = self.cache.stage_dir
+
+        def flaky(p, *a, **k):
+            r = real(p, *a, **k)
+            return r if r == real(stage) else Path("\\\\?\\" + str(r))
+
+        with unittest.mock.patch.object(Path, "resolve", flaky):
+            got = self.cache._path("raw/1/c")
+        self.assertTrue(str(got).endswith("raw\\1\\c"))
+
+    def test_concurrent_path_on_fresh_cache_folder(self):
+        # Threads create directories while others resolve keys; the containment
+        # check must not depend on whether the folder exists yet.
+        from concurrent.futures import ThreadPoolExecutor
+        for rep in range(40):
+            cache = s3_cache.ObjectCache("b", f"fresh{rep}", root=self.tmp.name, s3=self.s3)
+
+            def work(i, cache=cache):
+                p = cache._path(f"raw/{i}/c")
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"x")
+                return cache._path(f"raw/{i}/c")
+
+            with ThreadPoolExecutor(max_workers=16) as pool:
+                list(pool.map(work, range(64)))
+
     def test_failed_download_leaves_no_partial_file(self):
         self.s3.fail_on = "raw/1/b"
         with self.assertRaises(RuntimeError):
