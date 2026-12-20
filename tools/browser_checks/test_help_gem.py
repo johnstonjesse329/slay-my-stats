@@ -5,7 +5,7 @@ The highest-ascension plot's scale is 0..16 for every character, with the labels
 tick, the tick's text empty, never on the line); its first Dread win is a plain point at that level. Each
 character's cell has an expand button that opens its three plots large, and the same rule holds there.
 
-Run with infra/.venv/Scripts/python tools/test_help_gem.py [--base URL] [--slugs a,b,...]
+Run with infra/.venv/Scripts/python tools/browser_checks/test_help_gem.py [--base URL] [--slugs a,b,...]
 Needs tools/preview.py's server (or SMS_SITE) and local profiles; passes only when at least one character with a
 Dread win and one without were seen, so a profile list that proves nothing fails.
 """

@@ -7,7 +7,7 @@ in the browser's request, nothing on disk or in the bucket changes), then holds 
 draws one dataset per character to DATA.characters mapped through fmtCharName, and the
 character picker to the same list.
 
-Run with infra/.venv/Scripts/python tools/test_chart_roster.py
+Run with infra/.venv/Scripts/python tools/browser_checks/test_chart_roster.py
 Needs tools/serve_site.py on 8000 (or SMS_SITE) and splitswigs' local profile.
 """
 import copy
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BASE = os.environ.get("SMS_SITE", "http://127.0.0.1:8000")
 SLUG = "splitswigs"
 UNKNOWN = "TESTBOT"

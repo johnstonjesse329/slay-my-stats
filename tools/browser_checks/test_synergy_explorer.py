@@ -1,12 +1,12 @@
 """Check the built local synergy explorer on desktop and mobile.
 
-Run with infra/.venv/Scripts/python tools/test_synergy_explorer.py
+Run with infra/.venv/Scripts/python tools/browser_checks/test_synergy_explorer.py
 Requires tools/serve_site.py on port 8123 and synced local profiles.
 """
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def capture_explorer(page, path):

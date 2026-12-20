@@ -6,7 +6,7 @@ drags the Keeping Up damage chart over floors it knows changed the deck, holds t
 run file (the floors, fights and damage, the cards that came in and the relics), checks the band
 is drawn on every floor chart, and that a click clears it.
 
-Run with infra/.venv/Scripts/python tools/test_range_select.py
+Run with infra/.venv/Scripts/python tools/browser_checks/test_range_select.py
 Needs tools/serve_site.py on 8000 (or SMS_SITE) and splitswigs' local profile (local_data/users, or SMS_LOCAL_USERS).
 """
 import gzip
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RUN_FILE = Path(os.environ.get("SMS_LOCAL_USERS") or ROOT / "local_data" / "users") / "splitswigs" / "2026-11.json.gz"
 RUN_TS = 1793922945
 BASE = os.environ.get("SMS_SITE", "http://127.0.0.1:8000")

@@ -2,7 +2,7 @@
 asked, win %, highest ascension won) puts a crosshair at the same run on all three and shows one box with the three
 stats of that run. Run on the page, opened large, and at phone width.
 
-Run with infra/.venv/Scripts/python tools/test_help_hover.py [--base URL] [--slug NAME]
+Run with infra/.venv/Scripts/python tools/browser_checks/test_help_hover.py [--base URL] [--slug NAME]
 Needs tools/preview.py's server (or SMS_SITE) and a local profile.
 """
 import argparse

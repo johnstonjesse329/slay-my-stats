@@ -11,7 +11,7 @@ This scans the code that handles runs (js/, site/, run.py, the ingest Lambda, bu
 tools that are not game-data tooling) for the ways that list is read. A line that reads it for
 information only carries `beta-info-ok` and says why. tools/game_builds.py, refresh_game_data.py
 and build_watch.py work on game-data snapshots, not runs, and are not scanned.
-The browser check (tools/test_default_view_shows_all_runs.py) and the unit tests prove the behaviour;
+The browser check (tools/browser_checks/test_default_view_shows_all_runs.py) and the unit tests prove the behaviour;
 this keeps the code from growing a new read of the list.
 """
 import re

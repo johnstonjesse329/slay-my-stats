@@ -1,12 +1,12 @@
 """Check the What if panel on desktop and mobile.
 
-Run with infra/.venv/Scripts/python tools/test_whatif.py
+Run with infra/.venv/Scripts/python tools/browser_checks/test_whatif.py
 Requires tools/serve_site.py on port 8123 and synced local profiles.
 """
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BASE = "http://127.0.0.1:8123"
 PROFILE = "splitswigs"
 

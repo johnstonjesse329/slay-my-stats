@@ -148,7 +148,7 @@ Verification:
 ```powershell
 infra/.venv/Scripts/python.exe build_site.py
 infra/.venv/Scripts/python.exe -m unittest infra.tests.test_feedback infra.tests.test_gamma_auth
-infra/.venv/Scripts/python.exe tools/test_feedback_browser.py
+infra/.venv/Scripts/python.exe tools/browser_checks/test_feedback_browser.py
 ```
 
 Admin commands in `tools/feedback_batch.py`, each with `--env gamma|prod` (the admin id comes from

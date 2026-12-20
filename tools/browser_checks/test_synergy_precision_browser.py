@@ -1,12 +1,12 @@
 """Verify the precision pass on real runs at the project's review baselines.
 
 Requires synced local profiles and tools/serve_site.py on port 8123.
-Run with infra/.venv/Scripts/python tools/test_synergy_precision_browser.py.
+Run with infra/.venv/Scripts/python tools/browser_checks/test_synergy_precision_browser.py.
 """
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RUNS = [
     ('ironclad', 'rightneow', 1789961608, 'Exhaust', ['exhaust', 'exhaust skills', 'exhaust attacks', 'card Block', 'power:Strength']),
     ('silent', 'smallpurplemexican', 1794516659, 'Discard', ['discard', 'shiv', 'power:Poison']),

@@ -74,8 +74,8 @@ Validation commands:
 
 ```
 python -m unittest discover -s tools -p test_synergy.py
-infra/.venv/Scripts/python tools/test_synergy_explorer.py
-infra/.venv/Scripts/python tools/test_synergy_precision_browser.py
+infra/.venv/Scripts/python tools/browser_checks/test_synergy_explorer.py
+infra/.venv/Scripts/python tools/browser_checks/test_synergy_precision_browser.py
 ```
 
 The first command covers positive pairs, known false pairs, independent upgrade
@@ -135,7 +135,7 @@ shop rolls each price within about 10%), not what that visit paid; upgrades made
 later land on the cards the run kept, not on a path's new ones; and the synergy
 table is potential mechanics, not simulated play.
 
-Validation: `infra/.venv/Scripts/python tools/test_whatif.py` picks the deepest
+Validation: `infra/.venv/Scripts/python tools/browser_checks/test_whatif.py` picks the deepest
 run in the local fixtures that both swaps a reward and buys at a shop, then
 checks the path chips, prices, deck change, connections and path switching at
 1920×1080 and the named iPhone 16 presets.
