@@ -64,14 +64,14 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
   line of its error. A failure counts as known only when both the test and that error line match; a
   different error is a new failure. Entries that now pass are listed so they can be removed. The file ships
   empty: generate the real one with `--update-baseline` after other fixes land. That only works on a
-  complete run (no `--files`, nothing timed out) and prints what was added, removed or changed.
+  complete run (no `--files`, nothing timed out, no collection error: those are never baselined) and prints what was added, removed or changed.
 - **Sharding.** `tools/test_timings.json` holds each file's seconds from the last complete run;
   `--update-timings` rewrites it (complete run only, like `--update-baseline`). A file recorded over
   `--shard-over` (30 s) is collected, grouped by class (module-level functions are one group) and packed by
   test count into shards of about `--shard-target` (35 s). Each shard is its own pytest process under the
   same cap and deadline; results merge under the file (secs = longest shard, "(N shards)" shown), and a
-  timed-out shard makes the file TIMEOUT. A file with no entry runs whole. A class bigger than the target
-  stays in one shard.
+  timed-out shard makes the file TIMEOUT. A file with no entry runs whole. A class whose share is over the
+  target is split across shards by test count (each shard runs the class's own `setUpClass`).
 - **Expected empty.** `EXPECTED_EMPTY` in the runner lists browser scripts named `test_*.py` that define no
   pytest tests; they show "EMPTY (expected)" and do not fail the run. Add a file only after checking it has
   no `def test_`, `class Test` or unittest.
