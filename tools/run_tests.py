@@ -51,8 +51,8 @@ expected number of tests, and its exit code must agree with that XML (non-zero
 exit without a failure in the XML, or exit 0 with one, is a CRASH). A test with a
 failure and a teardown error counts once.
 
-NO DATA: when tools/power_curve/local_data.py exists the runner loads it by path
-and asks status(). "absent": the files it lists as DATA_DEPENDENT are reported
+NO DATA: when tools/local_game_data.py (else the older tools/power_curve/local_data.py)
+exists the runner loads it by path and asks status(). "absent": the files it lists as DATA_DEPENDENT are reported
 NO DATA (counted, not run, not failures); "partial": the run stops, non-zero;
 "present": none of them may skip for lack of data.
 
@@ -549,14 +549,14 @@ def collect_check(files: list[Path], root: Path, cap: float, env: dict | None = 
 
 
 def load_local_data(root: Path):
-    """tools/power_curve/local_data.py loaded by path, or None when this checkout has no such file."""
-    path = root / "tools" / "power_curve" / "local_data.py"
-    if not path.is_file():
-        return None
-    spec = importlib.util.spec_from_file_location("smst_runner_local_data", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    """tools/local_game_data.py loaded by path, else the older tools/power_curve/local_data.py, else None."""
+    for path in (root / "tools" / "local_game_data.py", root / "tools" / "power_curve" / "local_data.py"):
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("smst_runner_local_data", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
 
 
 def sweep_dead_runs(parent: Path) -> list[str]:
@@ -761,7 +761,7 @@ def main(argv: list[str] | None = None) -> int:
     baseline_state = raw_baseline.get("_state")
     baseline = {k: v for k, v in raw_baseline.items() if k != "_state"}
 
-    # NO DATA: ask tools/power_curve/local_data.py (by path) which inputs this checkout has
+    # NO DATA: ask tools/local_game_data.py (or the older power_curve/local_data.py, by path) which inputs this checkout has
     ld = load_local_data(root)
     data_state = None
     nodata_results: list[dict] = []
@@ -774,8 +774,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         data_state = "no-data" if st == "absent" else "full-data"
         if st == "absent":
+            # tools/local_game_data.py lists repo-relative paths; the older module listed bare file names
             listed = set(ld.DATA_DEPENDENT)
-            for f in [f for f in files if f.parent == root / "tools" / "power_curve" and f.name in listed]:
+            for f in [f for f in files if f.parent == root / "tools" / "power_curve"
+                      and (f.name in listed or f.relative_to(root).as_posix() in listed)]:
                 r = blank(f.relative_to(root).as_posix())
                 r["status"] = "NO DATA"
                 r["detail"] = "missing inputs: " + ", ".join(missing_inputs)

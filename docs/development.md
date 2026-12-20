@@ -72,7 +72,7 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
   the run (residue is reported and fails the run); a start-up sweep removes only folders whose runner is dead.
   After the run, any new top-level entry in `tools/` or `infra/` fails it (a new `__pycache__` written by a test that runs `python -I` is removed and mentioned). Tests that pass `dir=` to `tempfile` write
   where they say and must clean up after themselves.
-- **No data.** `tools/power_curve/local_data.py` says whether the ignored game data is there. Without it the
+- **No data.** `tools/local_game_data.py` says whether the ignored game data is there. Without it the
   files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
   the run stops with an error. With all of it, those tests run and none may skip for lack of data.
 - **Baseline.** `tools/test_baseline_failures.json` lists the tests known to fail in a checkout without local

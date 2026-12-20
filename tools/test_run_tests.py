@@ -488,10 +488,16 @@ def status(root=None):
 """
 
 
-def data_tree(root, flags=()):
+def data_tree(root, flags=(), where="new"):
+    """where: "new" writes tools/local_game_data.py (repo-relative paths), "old" the earlier
+    tools/power_curve/local_data.py (bare names)."""
     pc = root / "tools" / "power_curve"
     pc.mkdir(parents=True, exist_ok=True)
-    (pc / "local_data.py").write_text(LOCAL_DATA)
+    if where == "new":
+        (root / "tools" / "local_game_data.py").write_text(
+            LOCAL_DATA.replace('("test_needs.py",)', '("tools/power_curve/test_needs.py",)'))
+    else:
+        (pc / "local_data.py").write_text(LOCAL_DATA)
     (pc / "test_needs.py").write_text("import not_there_without_data\ndef test_n():\n    pass\n")
     (pc / "test_free.py").write_text(PASS)
     for f in ("a.flag", "b.flag"):
@@ -508,6 +514,22 @@ def test_no_data_files_are_listed_not_run_and_not_failures(tree):
     assert row.rstrip().endswith("NO DATA")
     assert "NO DATA: 1 file(s) not run" in out and "a.flag, b.flag" in out
     assert "test_free.py" in out and "collected=1 passed=1" in out
+
+
+def test_the_old_local_data_location_still_works(tree):
+    data_tree(tree, where="old")
+    rc, out = run(tree)
+    assert rc == 0, out
+    assert [l for l in out.splitlines() if "test_needs.py" in l][0].rstrip().endswith("NO DATA")
+
+
+def test_the_new_location_wins_over_the_old_one(tree):
+    data_tree(tree, where="old")
+    data_tree(tree, where="new")
+    (tree / "tools" / "power_curve" / "local_data.py").write_text(
+        "def status(root=None):\n    return 'present', []\nDATA_DEPENDENT = ()\n")
+    rc, out = run(tree)
+    assert rc == 0 and "NO DATA: 1 file(s) not run" in out, out
 
 
 def test_partial_data_stops_the_run(tree):
