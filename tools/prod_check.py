@@ -4,7 +4,7 @@
 
 Read-only: AWS reads through the aws CLI (profile AWS_PROFILE, default sms-claude; region us-west-2, and
 us-east-1 for the two CloudFront edge alarms), plain GETs of the public site, git fetches, and the local
-Task Scheduler. Nothing is written and no secret is read or printed.
+Task Scheduler. Nothing is written. Check 1 reads gamma's session key to mint a cookie for the gate probe; it is never printed.
 
 Why it exists: ad-hoc checks missed the CloudWatch alarm history and the SNS sends, so a LambdaErrors alarm
 fired and was only found later. The list below is fixed and numbered (CHECKS); every run prints one
@@ -246,9 +246,18 @@ class Ctx:
             return out
         return self.once("alarms", read)
 
+    def log_group_records(self) -> list[dict]:
+        return self.once("group_records", lambda: self.aws(REGION, "logs", "describe-log-groups").get("logGroups", []))
+
     def log_groups(self) -> list[str]:
-        return self.once("groups", lambda: sorted(
-            g["logGroupName"] for g in self.aws(REGION, "logs", "describe-log-groups").get("logGroups", [])))
+        return self.once("groups", lambda: sorted(g["logGroupName"] for g in self.log_group_records()))
+
+    def retention_days(self, group: str):
+        """The group's retentionInDays, or None when it never expires (the field is absent)."""
+        for g in self.log_group_records():
+            if g["logGroupName"] == group:
+                return g.get("retentionInDays")
+        return None
 
     def prod_group(self, part: str) -> str:
         """The one prod log group whose name is SlayMyStatsStack-<part><8 hex>-<suffix>; zero or several is an error."""
@@ -259,7 +268,13 @@ class Ctx:
         return hits[0]
 
     def filter_events(self, group: str, pattern: str) -> list[dict]:
-        """Every matching event in the window (the CLI follows NextToken). Hitting MAX_EVENTS is a failure."""
+        """Every matching event in the window (the CLI follows NextToken). Hitting MAX_EVENTS is a failure.
+        CloudWatch silently returns nothing for expired events, so a prod group whose retention is shorter than
+        the window cannot be judged: that raises (the check FAILs) instead of reporting a quiet log."""
+        days = self.retention_days(group)
+        if days and stage_of(group) == "prod" and self.since < self.now - dt.timedelta(days=days):
+            raise RuntimeError(f"window starts {iso(self.since)}, before {group} retention of {days} days; "
+                               f"events older than that are gone, so the log cannot be judged")
         out = self.aws(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
                        str(ms(self.since)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern)
         events = out.get("events", [])
