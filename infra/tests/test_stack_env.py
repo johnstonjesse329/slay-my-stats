@@ -7,6 +7,7 @@ badges the admin. A function with FEEDBACK_TABLE but no ADMIN_STEAM_IDS files no
 about (the mod ingest function once did). The read-only digest function is the one exception.
 """
 import ast
+import json
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,43 @@ class NoteFilingFunctionsKnowAdmins(unittest.TestCase):
                 continue
             self.assertIn("ADMIN_STEAM_IDS", keys,
                           f"environment at stack line {line} has FEEDBACK_TABLE but no ADMIN_STEAM_IDS")
+
+
+class DigestBudget(unittest.TestCase):
+    def test_stage_limits_and_digest_read_permission(self):
+        from test_secrets_not_in_lambda_env import synth_templates
+        for stage, template in synth_templates().items():
+            resources = template["Resources"].values()
+            name = "slay-my-stats" + ("-gamma" if stage == "gamma" else "") + "-kill-switch"
+            [budget] = [r["Properties"]["Budget"] for r in resources if r["Type"] == "AWS::Budgets::Budget"]
+            self.assertEqual(budget["BudgetName"], name)
+            self.assertEqual(budget["BudgetLimit"], {"Amount": 3, "Unit": "USD"})
+            grants = [(r["Properties"]["Roles"], stmt) for r in resources if r["Type"] == "AWS::IAM::Policy"
+                      for stmt in r["Properties"]["PolicyDocument"]["Statement"]
+                      if stmt["Action"] == "budgets:ViewBudget"]
+            if stage == "gamma":
+                self.assertEqual(grants, [])
+                continue
+            [digest] = [r["Properties"] for r in resources if r["Type"] == "AWS::Lambda::Function"
+                        and r["Properties"].get("Handler") == "handler.digest_handler"]
+            env = digest["Environment"]["Variables"]
+            self.assertEqual(env["KILL_SWITCH_BUDGET_NAME"], name)
+            self.assertNotIn("BUDGET_ACCOUNT_ID", env)
+            self.assertNotIn("S3_ACCESS_LOG_PREFIX", env)  # the digest no longer scans the S3 access logs
+            self.assertIn("ACCESS_LOG_BUCKET", env)  # page views still read the site's logs
+            self.assertNotIn("s3-data", json.dumps(digest_policy(resources, digest)))
+            [(roles, statement)] = grants
+            self.assertEqual(roles, [{"Ref": digest["Role"]["Fn::GetAtt"][0]}])
+            self.assertEqual(statement["Effect"], "Allow")
+            self.assertEqual(statement["Resource"], {"Fn::Join": ["", [
+                "arn:", {"Ref": "AWS::Partition"}, f":budgets::111111111111:budget/{name}"]]})
+
+
+def digest_policy(resources, digest):
+    """The statements of the digest Lambda's role policy."""
+    role = digest["Role"]["Fn::GetAtt"][0]
+    return [r["Properties"]["PolicyDocument"]["Statement"] for r in resources
+            if r["Type"] == "AWS::IAM::Policy" and {"Ref": role} in r["Properties"]["Roles"]]
 
 
 if __name__ == "__main__":

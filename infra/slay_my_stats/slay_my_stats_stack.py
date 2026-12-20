@@ -523,6 +523,7 @@ class SlayMyStatsStack(Stack):
         domain_name = f"gamma.{DOMAIN_NAME}" if gamma else DOMAIN_NAME
         # Bucket and budget names: slay-my-stats-data, slay-my-stats-gamma-data.
         name_prefix = "slay-my-stats-gamma" if gamma else "slay-my-stats"
+        budget_name = f"{name_prefix}-kill-switch"
 
         def required_context(key: str) -> str:
             value = self.node.try_get_context(key)
@@ -1139,11 +1140,15 @@ class SlayMyStatsStack(Stack):
                              # Page views (views.py): the site's access logs, one day's at a time.
                              "ACCESS_LOG_BUCKET": log_bucket.bucket_name,
                              "ACCESS_LOG_PREFIX": f"site/{distribution.distribution_id}.",
-                             # The Health section (health.py): the data bucket's S3 server access logs.
-                             "S3_ACCESS_LOG_PREFIX": f"s3-data/{stage}-data/",
+                             # The Health section (health.py): the burst alarm is the kill-switch budget's spend.
+                             "KILL_SWITCH_BUDGET_NAME": budget_name,
                              # The HTML email (digest_html.py); SNS text if SES refuses.
                              "DIGEST_FROM": f"digest@{domain_name}", "DIGEST_TO": alert_email},
             )
+            digest_fn.add_to_role_policy(iam.PolicyStatement(
+                actions=["budgets:ViewBudget"],
+                resources=[f"arn:{self.partition}:budgets::{self.account}:budget/{budget_name}"],
+            ))
             digest_fn.add_to_role_policy(iam.PolicyStatement(
                 actions=["ses:SendEmail"],
                 resources=[digest_from.email_identity_arn, digest_to.email_identity_arn],
@@ -1157,10 +1162,9 @@ class SlayMyStatsStack(Stack):
             data_bucket.grant_read(digest_fn, "users/*")
             data_bucket.grant_read(digest_fn, "analytics/*")
             data_bucket.grant_put(digest_fn, "analytics/views/*")
-            data_bucket.grant_put(digest_fn, "analytics/health/*")  # the S3 request counts and its own last run
+            data_bucket.grant_put(digest_fn, "analytics/health/*")  # its own last run
             data_bucket.grant_read(digest_fn, "mod/v1/picks.json.gz")  # its age: the pick model's daily refresh
             log_bucket.grant_read(digest_fn, "site/*")
-            log_bucket.grant_read(digest_fn, "s3-data/*")
             alert_topic.grant_publish(digest_fn)
             scheduler.Schedule(
                 self, "DigestSchedule",
@@ -1496,7 +1500,7 @@ class SlayMyStatsStack(Stack):
         budgets.CfnBudget(
             self, "KillSwitchBudget",
             budget=budgets.CfnBudget.BudgetDataProperty(
-                budget_name=f"{name_prefix}-kill-switch",
+                budget_name=budget_name,
                 budget_type="COST",
                 time_unit="MONTHLY",
                 budget_limit=budgets.CfnBudget.SpendProperty(

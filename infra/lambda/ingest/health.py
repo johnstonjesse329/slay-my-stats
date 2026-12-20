@@ -13,8 +13,8 @@ The checks:
                     Lambda log groups.
   upload_stall_rows pages of the upload page that stopped by themselves (counted from the
                     {"upload_stall": reason} lines of /auth/upload-report); never flagged.
-  s3_requests       yesterday's S3 requests to the data bucket from the S3 server access logs,
-                    next to the days kept before (analytics/health/s3-<day>.json.gz).
+  budget_rows       actual and forecast monthly spend against the upload kill switch; it is the
+                    burst alarm (the digest no longer scans the S3 access logs).
   mod_log_rows      how many mod runs' own logs were cut off or reported trouble, per mod
                     version (counted as each upload is merged: handler.Spool.health).
   rebuild_rows      the last profile rebuild (handler.rebuild_handler keeps its record).
@@ -27,15 +27,13 @@ import collections
 import gzip
 import json
 import re
-import statistics
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from datetime import datetime, timezone
 
 DAY_S = 24 * 3600
 HEALTH_PREFIX = "analytics/health/"
-S3_KEY = HEALTH_PREFIX + "s3-{day}.json.gz"
 REBUILD_KEY = HEALTH_PREFIX + "rebuild-latest.json.gz"
 DIGEST_KEY = HEALTH_PREFIX + "digest-last.json.gz"
 PICKS_KEY = "mod/v1/picks.json.gz"
@@ -43,13 +41,11 @@ PICKS_KEY = "mod/v1/picks.json.gz"
 CHECK = "check this"
 LOG_PAGES_PER_GROUP = 30       # filter_log_events pages (up to 10,000 events each) read per log group
 LOG_BUDGET_S = 25              # the whole log scan stops here
-S3_BUDGET_S = 40               # the S3 log files are read for this long at most
-S3_MAX_FILES = 3000
-S3_THREADS = 16
-S3_SPIKE = 3                   # a day with more than this many times the usual requests
-S3_SPIKE_MIN_DAYS = 3          # needs this many earlier days to know what usual is
-S3_NOT_FOUND_SHARE = 0.20      # not found on more than this share of requests ...
-S3_NOT_FOUND_MIN = 500         # ... when there are more than this many requests
+BUDGET_TRIES = 3
+# No repo tool attributes spend, so this names where to look.
+BUDGET_HELP = ("Find what drove it: the S3 access logs (log bucket, s3-data/, kept 14 days) and Cost Explorer "
+               "by service and usage type, for the days since the 1st")
+BUDGET_ACTUAL_FLAG = Decimal("0.70")      # flag actual spend at this share of the budget's limit
 MOD_MIN_RUNS = 5               # a mod version needs this many runs before its share is judged
 MOD_BAD_SHARE = 0.10
 DIGEST_MISSED_AFTER_S = 30 * 3600
@@ -257,126 +253,61 @@ def upload_stall_rows(client, groups: list[tuple[str, str]], now: float, pages: 
 
 
 # ---------------------------------------------------------------------------
-# 2. S3 requests: the data bucket's server access logs
+# 2. Kill-switch budget: the burst alarm
 # ---------------------------------------------------------------------------
 
-_TOKEN = re.compile(r'\[[^\]]*\]|"(?:[^"\\]|\\.)*"|\S+')
 
-
-def parse_s3_line(line: str) -> dict | None:
-    """One S3 server access log line: owner, bucket, [time], ip, requester, request id,
-    operation, key, "request uri", status, error code ... (space separated; [time] and
-    "request uri" and the later quoted fields hold spaces). Returns the fields used, or None
-    for a line that doesn't have them. No address or requester is kept."""
-    fields = _TOKEN.findall(line)
-    if len(fields) < 11:
-        return None
+def budget_rows(account: str, name: str, client=None, tries: int = BUDGET_TRIES, sleep=time.sleep) -> list[dict]:
+    """The kill-switch budget's actual and forecast spend against its limit (budgets:DescribeBudget,
+    us-east-1). Run first in the Health section, with a few quick tries, so the slower log checks
+    can never starve it. Flags at BUDGET_ACTUAL_FLAG of the limit actual or the forecast at the limit,
+    and flags a call that fails, a missing actual or an unusable limit. Only a spend flag adds the
+    BUDGET_HELP line; the other flags are about the check itself, not about spend. Billing figures
+    lag by up to a day, and the text says so."""
+    label = "Kill-switch budget"
+    if not account:
+        return [row(label, f"{CHECK} - could not read the budget (account id unknown)", True)]
+    last = None
+    for attempt in range(max(1, tries)):
+        try:
+            if client is None:
+                import boto3
+                from botocore.config import Config
+                client = boto3.client("budgets", region_name="us-east-1",
+                                      config=Config(connect_timeout=2, read_timeout=4, retries={"max_attempts": 1}))
+            budget = client.describe_budget(AccountId=account, BudgetName=name)["Budget"]
+            break
+        except Exception as e:  # noqa: BLE001
+            last = e
+            if attempt + 1 < tries:
+                sleep(1 + attempt)
+    else:
+        return [row(label, f"{CHECK} - could not read the budget ({type(last).__name__})", True)]
     try:
-        when = datetime.strptime(fields[2].strip("[]"), "%d/%b/%Y:%H:%M:%S %z").astimezone(timezone.utc)
-    except ValueError:
-        return None
-    return {"date": when.strftime("%Y-%m-%d"), "op": fields[6], "status": fields[9], "error": fields[10]}
+        limit = Decimal(str(budget["BudgetLimit"]["Amount"]))
+    except (KeyError, TypeError, ArithmeticError):
+        limit = Decimal(0)
+    if not limit.is_finite() or limit <= 0:
+        return [row(label, f"{CHECK} - the budget's limit is missing or not above zero", True)]
+    spend = budget.get("CalculatedSpend") or {}
 
-
-def count_s3(lines, day: str) -> dict:
-    """{"total", "notFound", "ops": {operation: n}} over the requests dated `day` (UTC)."""
-    total, missing, ops = 0, 0, collections.Counter()
-    for line in lines:
-        r = parse_s3_line(line)
-        if not r or r["date"] != day:
-            continue
-        total += 1
-        ops[r["op"]] += 1
-        if r["status"] == "404" or r["error"] == "NoSuchKey":
-            missing += 1
-    return {"total": total, "notFound": missing, "ops": dict(ops)}
-
-
-def _merge_counts(into: dict, part: dict) -> None:
-    into["total"] += part["total"]
-    into["notFound"] += part["notFound"]
-    for op, n in part["ops"].items():
-        into["ops"][op] = into["ops"].get(op, 0) + n
-
-
-def _next_day(day: str) -> str:
-    return (datetime.strptime(day, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
-
-
-def read_s3_day(logs, prefix: str, day: str, budget_s: float = S3_BUDGET_S, max_files: int = S3_MAX_FILES,
-                threads: int = S3_THREADS, clock=time.monotonic) -> dict:
-    """The day's request counts from the log files under `prefix` (S3 names each file
-    <prefix>YYYY-MM-DD-HH-MM-SS-<id>, by delivery time, so the first hours of the next day are
-    read too and each request is counted by its own time). `logs` is a store over the log
-    bucket. Adds "files" (read), "found" (listed) and "partial" (some left unread)."""
-    keys = logs.list(prefix + day) + logs.list(prefix + _next_day(day) + "-00") \
-        + logs.list(prefix + _next_day(day) + "-01")
-    found = len(keys)
-    keys = keys[:max_files]
-    total = {"total": 0, "notFound": 0, "ops": {}}
-    deadline = clock() + budget_s
-
-    def one(key):
-        got = logs.get(key)
-        return count_s3(got[0].decode("utf-8", "replace").splitlines(), day) if got else None
-
-    read = 0
-    with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
-        for i in range(0, len(keys), threads * 4):
-            if clock() > deadline:
-                break
-            chunk = keys[i:i + threads * 4]
-            for part in pool.map(one, chunk):
-                if part:
-                    _merge_counts(total, part)
-            read += len(chunk)
-    return {**total, "files": read, "found": found, "partial": read < found}
-
-
-def _day_name(day: str) -> str:
-    return datetime.strptime(day, "%Y-%m-%d").strftime("%a %d %b")
-
-
-def s3_requests(store, logs, prefix: str, day: str, put, back: int = 6, **limits) -> list[dict]:
-    """Yesterday's S3 requests to the data bucket: total, "not found", the top three
-    operations, kept as analytics/health/s3-<day>.json.gz and shown next to up to six earlier
-    days that were kept. Flagged when the total is over 3x the median of the earlier days
-    (at least 3 of them), or "not found" is over 20% of more than 500 requests. `put(store,
-    key, bytes)` writes a key whether or not it exists."""
-    counted = read_s3_day(logs, prefix, day, **limits)
-    if not counted["found"] or (not counted["total"] and not counted["partial"]):
-        return [row("S3 requests", f"{CHECK} - no S3 request logs found for {day}", True)]
-    record = {"day": day, "total": counted["total"], "notFound": counted["notFound"],
-              "ops": dict(sorted(counted["ops"].items(), key=lambda kv: (-kv[1], kv[0]))[:10]),
-              "partial": counted["partial"]}
-    put(store, S3_KEY.format(day=day), _pack(record))
-    earlier = []
-    start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
-    for n in range(1, back + 1):
-        d = datetime.fromtimestamp(start - n * DAY_S, timezone.utc).strftime("%Y-%m-%d")
-        got = store.get(S3_KEY.format(day=d))
-        if got:
-            earlier.append(_unpack(got[0]))
-    top = sorted(counted["ops"].items(), key=lambda kv: (-kv[1], kv[0]))[:3]
-    text = f"{_n(counted['total'])} on {day}, {_n(counted['notFound'])} not found"
-    if top:
-        text += ", mostly " + ", ".join(f"{op} {_n(n)}" for op, n in top)
-    reasons = []
-    usual = [d["total"] for d in earlier if not d.get("partial")]
-    if len(usual) >= S3_SPIKE_MIN_DAYS:
-        median = statistics.median(usual)
-        if median > 0 and counted["total"] > S3_SPIKE * median:
-            reasons.append(f"{counted['total'] / median:.1f}x the usual {_n(round(median))}")
-    if counted["total"] > S3_NOT_FOUND_MIN and counted["notFound"] > S3_NOT_FOUND_SHARE * counted["total"]:
-        reasons.append(f"{counted['notFound'] * 100 // counted['total']}% not found")
-    if counted["partial"]:
-        reasons.append(f"only {_n(counted['files'])} of {_n(counted['found'])} log files read (ran out of time)")
-    rows = [row("S3 requests", (f"{CHECK} - " if reasons else "") + text + (f" ({'; '.join(reasons)})" if reasons else ""),
-                bool(reasons))]
-    if earlier:
-        rows.append(row("S3 requests before",
-                        " · ".join(f"{_day_name(d['day'])} {_n(d['total'])}" for d in earlier)))
-    return rows
+    def amount(field):
+        try:
+            value = Decimal(str((spend.get(field) or {})["Amount"]))
+            return value if value.is_finite() and value >= 0 else None
+        except (KeyError, TypeError, ArithmeticError):
+            return None
+    actual, forecast = amount("ActualSpend"), amount("ForecastedSpend")
+    if actual is None:
+        return [row(label, f"{CHECK} - the budget has no actual spend figure", True)]
+    text = f"${actual:.2f} of ${limit:.2f} ({actual / limit:.0%})"
+    text += f", forecast ${forecast:.2f}" if forecast is not None else ", no forecast yet"
+    text += " (figures lag by up to a day)"
+    flag = actual >= limit * BUDGET_ACTUAL_FLAG or (forecast is not None and forecast >= limit)
+    if flag:
+        text = (f"{CHECK} - {text}. Past the limit, uploads, mod uploads and run processing stop on prod "
+                "until the functions' concurrency is restored (undo steps: docs/architecture.md).\n" + BUDGET_HELP)
+    return [row(label, text, flag)]
 
 
 # ---------------------------------------------------------------------------
