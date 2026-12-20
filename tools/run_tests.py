@@ -26,8 +26,9 @@ tests; they report "EMPTY (expected)" and do not fail the run.
 Baseline: tools/test_baseline_failures.json maps a test id (or a file with a
 collection error) to {"reason": <normalized first line of the error>}. A failure
 is "known" only when both id and reason match; a different reason is a NEW
-failure. TIMEOUT, NOT RUN, crashes and empty collections can never be
-baselined. The file ships as {}: the owner generates the real one with
+failure. TIMEOUT, NOT RUN, crashes, empty collections and
+collection errors can never be baselined: --update-baseline refuses a run that has
+one (naming the file), and a collect-error key in the baseline file is ignored. The file ships as {}: the owner generates the real one with
 --update-baseline after other fixes land.
 
 Exit code 0 only when there are no new failures and nothing timed out or was
@@ -114,7 +115,7 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
     except (ET.ParseError, OSError):
         return None
     res = {"collected": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0,
-           "failures": {}, "collect_error": False}
+           "failures": {}, "collect_error": False, "collect_keys": []}
     for case in tree.getroot().iter("testcase"):
         cname, name = case.get("classname", ""), case.get("name", "")
         bad = case.find("failure")
@@ -125,6 +126,7 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
             # a collection error: reported against the file, not a test
             res["errors"] += 1
             res["collect_error"] = True
+            res["collect_keys"].append(rel)
             res["failures"][rel] = normalize_reason(node.get("message") or node.text or "")
             continue
         res["collected"] += 1
@@ -145,7 +147,7 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
     """Run one pytest process: the whole file, or just the given node ids."""
     rel = rel or path.relative_to(root).as_posix()
     out = {"file": rel, "collected": 0, "passed": 0, "failed": 0, "skipped": 0,
-           "errors": 0, "secs": 0.0, "status": "", "failures": {}}
+           "errors": 0, "secs": 0.0, "status": "", "failures": {}, "collect_keys": []}
     remaining = deadline_at - time.monotonic()
     if remaining <= 0:
         out["status"] = "NOT RUN"
@@ -176,7 +178,7 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
         tail = log_path.read_text(errors="replace").splitlines()[-5:]
         out["detail"] = " | ".join(tail)
     else:
-        out.update({k: parsed[k] for k in ("collected", "passed", "failed", "skipped", "errors", "failures")})
+        out.update({k: parsed[k] for k in ("collected", "passed", "failed", "skipped", "errors", "failures", "collect_keys")})
         if parsed["collected"] == 0 and not parsed["collect_error"]:
             out["status"] = "EMPTY"
         elif parsed["collect_error"]:
@@ -206,11 +208,22 @@ def plan_shards(path: Path, root: Path, secs: float, target: float, cap: float) 
         if len(parts) < 2 or not parts[0].endswith(".py"):
             continue
         groups.setdefault(parts[1] if len(parts) > 2 else "", []).append(line)
-    n = min(len(groups), max(1, math.ceil(secs / target)))
+    total = sum(len(v) for v in groups.values())
+    units: list[list[str]] = []
+    for ids in groups.values():
+        k = math.ceil(secs * len(ids) / total / target) if total else 1
+        if k > 1:
+            # a class over the target: split its tests across shards (each shard runs
+            # the class's own setUpClass itself)
+            k = min(k, len(ids))
+            units += [ids[i::k] for i in range(k)]
+        else:
+            units.append(ids)
+    n = min(len(units), max(1, math.ceil(secs / target)))
     if n < 2:
         return []
     bins: list[list[str]] = [[] for _ in range(n)]
-    for ids in sorted(groups.values(), key=len, reverse=True):
+    for ids in sorted(units, key=len, reverse=True):
         min(bins, key=len).extend(ids)
     return [b for b in bins if b]
 
@@ -218,11 +231,13 @@ def plan_shards(path: Path, root: Path, secs: float, target: float, cap: float) 
 def merge_shards(rel: str, parts: list[dict]) -> dict:
     out = {"file": rel, "collected": 0, "passed": 0, "failed": 0, "skipped": 0,
            "errors": 0, "secs": max(p["secs"] for p in parts), "failures": {},
-           "total_secs": sum(p["secs"] for p in parts), "shards": len(parts)}
+           "total_secs": sum(p["secs"] for p in parts), "shards": len(parts),
+           "collect_keys": []}
     for p in parts:
         for k in ("collected", "passed", "failed", "skipped", "errors"):
             out[k] += p[k]
         out["failures"].update(p["failures"])
+        out["collect_keys"] += p.get("collect_keys", [])
     statuses = {p["status"] for p in parts}
     for st in ("TIMEOUT", "NOT RUN", "CRASH", "COLLECT ERROR", "FAILED", "EMPTY"):
         if st in statuses:
@@ -246,7 +261,9 @@ def classify(results: list[dict], baseline: dict, use_baseline: bool):
     for r in results:
         for key, reason in r["failures"].items():
             seen_fail.add(key)
-            entry = baseline.get(key) if use_baseline else None
+            # a collection error is never known, even if a baseline names it
+            entry = (baseline.get(key) if use_baseline and key not in r.get("collect_keys", ())
+                     else None)
             if entry is not None and entry.get("reason") == reason:
                 known.append(key)
             else:
@@ -411,8 +428,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Timings updated -> {a.timings}")
 
     if a.update_baseline:
-        if bad_status or wall >= a.deadline:
-            print("REFUSED: run was not complete, baseline unchanged.", file=sys.stderr)
+        coll_err = [r["file"] for r in results if r["status"] == "COLLECT ERROR"]
+        if bad_status or coll_err or wall >= a.deadline:
+            why = ("collection error in " + ", ".join(coll_err)) if coll_err else "run was not complete"
+            print(f"REFUSED: {why}, baseline unchanged.", file=sys.stderr)
             return 2
         fresh = {k: {"reason": v} for r in results for k, v in r["failures"].items()}
         added = sorted(set(fresh) - set(baseline))

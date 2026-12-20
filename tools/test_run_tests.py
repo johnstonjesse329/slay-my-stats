@@ -135,14 +135,38 @@ def test_sharding_splits_by_class_and_merges(tree):
     assert "shards" not in [l for l in out.splitlines() if "test_fast" in l][0]
 
 
-def test_big_class_stays_one_shard(tree):
-    t = sharded_tree(tree)
-    body = ("class TestBig:\n" + "".join(f"    def test_{i}(self):\n        assert True\n" for i in range(9))
-            + "class TestSmall:\n    def test_x(self):\n        assert True\n")
+def test_big_class_is_split_across_shards(tree):
+    t = tree / "timings.json"
+    t.write_text(json.dumps({"infra/tests/test_slow.py": 40}))
+    ok = "    def test_{i}(self):\n        assert True\n"
+    body = ("import unittest\nCOUNT = []\n"
+            "class TestBig(unittest.TestCase):\n"
+            "    @classmethod\n    def setUpClass(cls):\n        COUNT.append(1)\n"
+            + "".join(ok.format(i=i) for i in range(12)))
     add(tree, "test_slow.py", body)
-    rc, out = run(tree, "--timings", str(t), "--shard-target", "10")
+    rc, whole = run(tree, "--timings", str(tree / "none.json"))
+    rc2, out = run(tree, "--timings", str(t), "--shard-target", "14")
     row = [l for l in out.splitlines() if "test_slow.py" in l][0]
-    assert rc == 0 and "(2 shards)" in row and "collected=11 passed=11" in out
+    assert rc == 0 and rc2 == 0 and "(3 shards)" in row
+    assert "collected=12 passed=12" in out and "collected=12 passed=12" in whole
+
+
+def test_update_baseline_refused_on_collection_error(tree):
+    add(tree, "test_c.py", "import no_such_module_xyz\n")
+    bl = tree / "baseline.json"
+    rc, out = run(tree, "--update-baseline", baseline=bl)
+    assert rc == 2 and "REFUSED" in out and "test_c.py" in out
+    assert not bl.exists()
+
+
+def test_baselined_collection_error_does_not_pass(tree):
+    add(tree, "test_c.py", "import no_such_module_xyz\n")
+    bl = tree / "baseline.json"
+    rc, out = run(tree, baseline=bl)
+    key, reason = [l for l in out.splitlines() if l.startswith("NEW FAILURE")][0][len("NEW FAILURE "):].split(": ", 1)
+    bl.write_text(json.dumps({key: {"reason": reason}}))
+    rc, out = run(tree, baseline=bl)
+    assert rc == 1 and "NEW FAILURE" in out
 
 
 def test_update_timings_and_expected_empty(tree):
