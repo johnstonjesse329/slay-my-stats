@@ -267,7 +267,7 @@ class Notes(unittest.TestCase):
 class Build(unittest.TestCase):
     def test_end_to_end(self):
         import duckdb
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
@@ -300,7 +300,7 @@ class Build(unittest.TestCase):
             {"buildId": 4, "date": "2026-11-10T08:30Z", "version": "v0.111.1", "public": True},
             {"buildId": 3, "date": "2026-11-12T08:30Z", "version": "v0.111.1", "public": False},
             {"buildId": 2, "date": "2026-10-01T00:00Z", "version": "v0.110.0", "public": True}]}
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
@@ -331,7 +331,7 @@ class Build(unittest.TestCase):
 
     def test_jobs_tables_and_deck_view(self):
         import duckdb
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
@@ -497,7 +497,7 @@ class AncientScreens(unittest.TestCase):
     def test_build_fails_on_a_bad_screen_and_passes_on_good_ones(self):
         import duckdb
         for bad in (False, True):
-            with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
                 (tmp / "users" / "alice").mkdir(parents=True)
                 recs = []
@@ -619,7 +619,7 @@ class Shop(unittest.TestCase):
                           run_db.removal_price(10, 2)], [75, 125, 100, 200])
 
     def test_tables(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             con = self.build_shop(tmp)
             self.assertEqual(con.execute("select count(*) from shop_price_rules").fetchone()[0], len(run_db.SHOP_RULES))
             self.assertEqual(con.execute("select relic, percent from shop_discounts order by 1").fetchall(),
@@ -651,7 +651,7 @@ class Shop(unittest.TestCase):
             con.close()
 
     def test_unaffordable_at_the_top_of_the_roll(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             r = run_shop()
             r["timeline"][1]["gold"] = 78  # 79 at the top of the roll, 75 at the middle: not affordable
@@ -673,7 +673,7 @@ class Shop(unittest.TestCase):
             con.close()
 
     def test_no_discount_before_the_relic(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             r = run_shop()
             r["relicsAdded"] = [3]  # obtained in room 2, the shop's own room: not held on arrival
@@ -809,7 +809,7 @@ class CardFlow(unittest.TestCase):
 
 class Incremental(unittest.TestCase):
     def setUp(self):
-        self.tmpdir = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp = Path(self.tmpdir.name)
         (self.tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"}}))
         self.addCleanup(self.tmpdir.cleanup)
@@ -996,7 +996,7 @@ class IntentFromLogs(unittest.TestCase):
     PLAYER = "76561198000000001"
 
     def setUp(self):
-        self.tmpdir = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp = Path(self.tmpdir.name)
         (self.tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"}}))
         self.addCleanup(self.tmpdir.cleanup)
@@ -1209,7 +1209,7 @@ class RatingsMatchTheSite(unittest.TestCase):
         coat["measured"] = [{"floor": f + 1, "removed": 1} for f in range(1, 10)]  # one-turn fights Fur Coat marked
         runs.append(coat)
         runs.append(rating_run(ts + 4, [1, 1, 1], [0, 0, 0]))  # the same fights with no Fur Coat: rated
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike"}}))
             write_month(tmp, "alice", "2026-01", [dict(r) for r in runs])
@@ -1235,7 +1235,7 @@ class RatingsMatchTheSite(unittest.TestCase):
 
     def test_missing_fight_demand_leaves_ratings_null_and_says_so(self):
         import duckdb
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike"}}))
             write_month(tmp, "alice", "2026-01", [run_one()])
