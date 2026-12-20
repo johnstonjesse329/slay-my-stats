@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,40 @@ def sh(cwd, *args):
     return p.stdout.strip()
 
 
+_TEMPLATE = []
+
+
+def tearDownModule():
+    for d in _TEMPLATE:
+        shutil.rmtree(d, ignore_errors=True)
+    _TEMPLATE.clear()
+
+
+def _build_template():
+    d = Path(tempfile.mkdtemp(prefix="smst-release-template-"))
+    _TEMPLATE.append(d)
+    origin, work = d / "origin.git", d / "work"
+    with mock.patch.dict(os.environ, GIT_ENV):
+        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+        sh(d, "git", "clone", "-q", str(origin), str(work))
+        sh(work, "git", "checkout", "-q", "-b", "main")
+        (work / "tools").mkdir()
+        (work / "tools" / "ship.py").write_text("")
+        (work / "shared.txt").write_text("line1\nline2\nline3\n")
+        (work / "ok.py").write_text("x = 1\n")
+        sh(work, "git", "add", "-A")
+        sh(work, "git", "commit", "-qm", "base")
+        sh(work, "git", "push", "-q", "origin", "main")
+        sh(work, "git", "branch", "gamma")
+        sh(work, "git", "push", "-q", "origin", "gamma")
+    return d
+
+
 class Env(unittest.TestCase):
+    @staticmethod
+    def template():
+        return _TEMPLATE[0] if _TEMPLATE else _build_template()
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -44,17 +78,11 @@ class Env(unittest.TestCase):
         q.start()
         self.addCleanup(q.stop)
         self.origin, self.work = t / "origin.git", t / "work"
-        sh(t, "git", "init", "-q", "--bare", "-b", "main", str(self.origin))
-        sh(t, "git", "clone", "-q", str(self.origin), str(self.work))
-        sh(self.work, "git", "checkout", "-q", "-b", "main")
-        (self.work / "tools").mkdir()
-        (self.work / "tools" / "ship.py").write_text("")
-        self.write("shared.txt", "line1\nline2\nline3\n")
-        self.write("ok.py", "x = 1\n")
-        self.commit("base")
-        sh(self.work, "git", "push", "-q", "origin", "main")
-        sh(self.work, "git", "branch", "gamma")
-        sh(self.work, "git", "push", "-q", "origin", "gamma")
+        # the base repos are built once per run and copied (git init + clone + commit + push is ~1 s a test)
+        tpl = self.template()
+        shutil.copytree(tpl / "origin.git", self.origin)
+        shutil.copytree(tpl / "work", self.work)
+        sh(self.work, "git", "remote", "set-url", "origin", str(self.origin))
         self.say = io.StringIO()
 
     def out(self):
