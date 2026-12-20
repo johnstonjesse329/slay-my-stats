@@ -89,6 +89,26 @@ class ProdLambdaErrorsAlarm(unittest.TestCase):
             for sample in ROUTINE:
                 self.assertFalse(matches(p, sample), sample[:60])
 
+    def test_alarm_depends_on_every_filter(self):
+        alarm = self.of_type("prod", "AWS::CloudWatch::Alarm")
+        alarm = [r for k, r in alarm.items() if k.startswith("LambdaErrorsAlarm")][0]
+        filters = {k for k, r in self.of_type("prod", "AWS::Logs::MetricFilter").items()
+                   if r["Properties"]["MetricTransformations"][0]["MetricName"] == stack.PROD_ERRORS_METRIC}
+        self.assertEqual(len(filters), 10)
+        self.assertTrue(filters <= set(alarm.get("DependsOn", [])))
+
+    def test_pattern_is_built_from_the_shared_terms(self):
+        self.assertEqual(stack.PROD_LAMBDA_ERROR_TERMS, (
+            "Traceback (most recent call last)", "Status: error", "Status: timeout",
+            "Task timed out", "Runtime.", "Runtime exited"))
+        want = " ".join('?"%s"' % t for t in stack.PROD_LAMBDA_ERROR_TERMS)
+        for f in self.error_filters():
+            self.assertEqual(f["FilterPattern"], want)
+
+    def test_benchmark_log_group_adds_no_resource(self):
+        kinds = [r["Type"] for r in self.prod.values()]
+        self.assertEqual(kinds.count("Custom::LogRetention"), 1)  # the benchmark's, there before the filters
+
     def test_alarm_metrics_stay_inside_the_free_ten(self):
         n = len(self.of_type("prod", "AWS::CloudWatch::Alarm")) + len(EDGE_ALARMS)
         self.assertLessEqual(n, 10)

@@ -401,7 +401,7 @@ SITE_UPLOAD_REFUSALS_ALARM = (2, Duration.hours(1))
 # "Status: error"; the runtime's own failures say "Runtime." (import errors) or "Runtime exited".
 # The routine ERROR lines the code logs ("[ERROR]<TAB>time<TAB>request<TAB>run.help invariant
 # broken ...") carry none of these, so they stay out. Nothing in the code logs a traceback it handled.
-PROD_FAILURE_TERMS = ("Traceback (most recent call last)", "Status: error", "Status: timeout",
+PROD_LAMBDA_ERROR_TERMS = ("Traceback (most recent call last)", "Status: error", "Status: timeout",
                       "Task timed out", "Runtime.", "Runtime exited")
 PROD_ERRORS_METRIC = "ProdLambdaErrors"
 
@@ -1382,11 +1382,13 @@ class SlayMyStatsStack(Stack):
         # (edge_alarms_stack), and these five make all ten. LambdaErrors can't use Lambda's own
         # region-wide Errors metric: gamma's functions feed it too, and a gamma test paged the
         # owner. Instead a metric filter on each prod function's log group counts the failures
-        # the function logged (PROD_FAILURE_TERMS) into one custom metric. That misses a failure
+        # the function logged (PROD_LAMBDA_ERROR_TERMS) into one custom metric. That misses a failure
         # that leaves no log (a function that never ran, say), which Errors would have counted.
         # LambdaThrottles stays region-wide (gamma throttles page too): a throttled call never
         # runs, so it leaves nothing in a log to count. To go back to Lambda's own Errors metric,
-        # git revert the commit that added this and redeploy.
+        # git revert the commit that added this and redeploy. The alarm depends on every filter, so
+        # CloudFormation creates the filters first; on a rollback the alarm reverts first and the
+        # filters are deleted after it.
         if not gamma:
             five = Duration.minutes(5)
             def lambda_total(name):
@@ -1398,7 +1400,7 @@ class SlayMyStatsStack(Stack):
             prod_failures = [
                 logs.MetricFilter(
                     self, f"ProdLambdaErrorsFilter{n}", log_group=group,
-                    filter_pattern=logs.FilterPattern.any_term(*PROD_FAILURE_TERMS),
+                    filter_pattern=logs.FilterPattern.any_term(*PROD_LAMBDA_ERROR_TERMS),
                     metric_namespace=name_prefix, metric_name=PROD_ERRORS_METRIC,
                 ) for n, group in enumerate(prod_log_groups)]
             def feedback_metric(name):
@@ -1423,12 +1425,16 @@ class SlayMyStatsStack(Stack):
                  f"The data bucket is past {DATA_BUCKET_ALARM_BYTES // 2**30} GB"),
             )
             for name, metric, threshold, what in alarms:
-                cloudwatch.Alarm(
+                alarm = cloudwatch.Alarm(
                     self, f"{name}Alarm", metric=metric, threshold=threshold, evaluation_periods=1,
                     comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
                     treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
                     alarm_description=f"{what} on {domain_name}. Dashboard: {name_prefix}.",
-                ).add_alarm_action(cloudwatch_actions.SnsAction(alert_topic))
+                )
+                alarm.add_alarm_action(cloudwatch_actions.SnsAction(alert_topic))
+                if name == "LambdaErrors":
+                    for f in prod_failures:
+                        alarm.node.add_dependency(f)
 
             # The dashboard: adoption and page views (from the morning digest), usage, and every alarm.
             day = Duration.days(1)
