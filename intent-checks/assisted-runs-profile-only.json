@@ -26,7 +26,7 @@
       "ready_when": ".detail-run-item .detail-run-char",
       "patch_runs": {"mod": "SpeedX", "which": "newest"},
       "steps": [
-        {"click": ".detail-run-item:has(.run-assisted-mark)"},
+        {"click": ".detail-run-rows .detail-run-item:first-child"},
         {"wait_for": "#detail-run-header span.run-assisted-tag"}
       ],
       "expect": [
