@@ -14,11 +14,11 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO / "tools")]
 import upload_check as uc  # noqa: E402
 
-STEAM = "76561198000000001"
+STEAM = "76561190000000001"  # secrets-ok: synthetic, below the real account range
 SECRET = "test-session-secret-value"
 COMMIT = "a" * 40
 S3_URL = "https://slay-my-stats-gamma-data.s3.amazonaws.com/"
-FIELDS = {"key": "raw/76561198000000001/xyz", "policy": "POLICYVALUE123", "x-amz-signature": "SIGVALUE456789"}
+FIELDS = {"key": "raw/76561190000000001/xyz", "policy": "POLICYVALUE123", "x-amz-signature": "SIGVALUE456789"}  # secrets-ok
 
 
 class FakeSite:
@@ -359,6 +359,7 @@ class SeedCleanupTest(unittest.TestCase):
         for k in (f"raw/{TEST_STEAM}/20260101T000000Z-{up}.ndjson.gz", f"users/{uc.TEST_SLUG}.json.gz",
                   f"users/{uc.TEST_SLUG}/2026-12.json.gz", f"ids/{TEST_STEAM}.json.gz", f"users/_uploads/{up}.json.gz"):
             self.store.objs[k] = b"x"
+        self.store.objs[f"ids/{TEST_STEAM}.json.gz"] = self.h._pack({"slug": uc.TEST_SLUG})
         others = {k: v for k, v in self.store.objs.items() if k not in self.store.list(f"raw/{TEST_STEAM}/")
                   and TEST_STEAM not in k and uc.TEST_SLUG not in k and up not in k and k != self.h.INDEX_KEY}
         uc.cleanup(self.store, TEST_STEAM, True, self.out)
@@ -384,6 +385,53 @@ class SeedCleanupTest(unittest.TestCase):
             uc.check_ids(TEST_STEAM, "bob")
         with self.assertRaises(uc.Refused):
             uc.cleanup_plan(self.store, "123", self.h)
+
+    def test_real_range_id_is_refused_everywhere(self):
+        real = str(uc.FIRST_REAL_ID)
+        for sid in (real, "76561198000000001"):
+            with self.assertRaises(uc.Refused):
+                uc.check_ids(sid, uc.TEST_SLUG)
+            with self.assertRaises(uc.Refused):
+                uc.seed(self.store, sid, self.out)
+            with self.assertRaises(uc.Refused):
+                uc.cleanup_plan(self.store, sid, self.h)
+            cfg = Path(tempfile.mkdtemp()) / "c.json"
+            cfg.write_text(json.dumps({"gammaUploadCheckSteamId": sid, "gammaSessionSecret": SECRET}))
+            with self.assertRaises(uc.NotProven):
+                uc.load_config(cfg)
+            lines = []
+            site = FakeSite()
+            self.assertEqual(uc.main(["--expect-commit", COMMIT, "--config", str(cfg)], transport=site, out=lines.append), 2)
+            self.assertEqual(site.calls, [])
+            for args in (["--seed"], ["--cleanup"], ["--cleanup", "--yes"]):
+                self.assertEqual(uc.main([*args, "--config", str(cfg)], out=lines.append, store=self.store), 2)
+            self.assertNotIn(sid, "\n".join(lines))
+        self.assertEqual((self.store.writes, self.store.deleted), ([], []))
+        below = str(uc.FIRST_REAL_ID - 1)
+        uc.check_ids(below, uc.TEST_SLUG)
+
+    def test_cleanup_refuses_a_record_naming_another_slug(self):
+        self.put_other()
+        self.store.objs[f"ids/{TEST_STEAM}.json.gz"] = self.h._pack({"slug": "bob"})
+        self.store.objs[f"raw/{TEST_STEAM}/20260101T000000Z-AAAAAAAAAAAAAAAB.ndjson.gz"] = b"x"
+        for yes in (False, True):
+            with self.assertRaises(uc.Refused):
+                uc.cleanup(self.store, TEST_STEAM, yes, self.out)
+        self.assertEqual(self.store.deleted, [])
+
+    def test_cleanup_refuses_an_unreadable_record(self):
+        for bad in (b"not gzip", self.h._pack(["no", "slug"]), self.h._pack({})):
+            self.store.objs[f"ids/{TEST_STEAM}.json.gz"] = bad
+            with self.assertRaises(uc.Refused):
+                uc.cleanup(self.store, TEST_STEAM, True, self.out)
+        self.assertEqual(self.store.deleted, [])
+
+    def test_cleanup_works_with_a_missing_record(self):
+        up = "UPLOADIDUPLOAD01"
+        self.store.objs[f"raw/{TEST_STEAM}/20260101T000000Z-{up}.ndjson.gz"] = b"x"
+        self.store.objs[f"users/{uc.TEST_SLUG}.json.gz"] = b"x"
+        uc.cleanup(self.store, TEST_STEAM, True, self.out)
+        self.assertEqual(len(self.store.deleted), 2)
 
     def test_main_seed_and_cleanup_use_the_given_store_and_need_no_http(self):
         cfg = Path(tempfile.mkdtemp()) / "c.json"

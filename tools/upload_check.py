@@ -30,7 +30,7 @@ Config (infra/cdk.context.json, ignored, never edited by this tool; in a worktre
   gammaUploadCheckSteamId   a dedicated 17-digit Steam ID for this check. Add it to gammaAllowedSteamIds
                             too (and deploy gamma), or the gamma gate and the upload function refuse it.
 
-The test ID is synthetic (a negative Steam account number: it cannot be a real player). Ingest asks Steam for a
+The test ID must be synthetic: every mode refuses an ID in the real individual account range (FIRST_REAL_ID and up). Ingest asks Steam for a
 NEW player's name, which fails for it, so the player must exist first:
 
   --seed             (needs AWS credentials, profile sms-claude) create the test player on gamma as ingest would
@@ -41,7 +41,8 @@ NEW player's name, which fails for it, so the player must exist first:
 
 The default run is HTTP only and needs no AWS credentials. What a check leaves on gamma: one raw object under
 raw/ for the test ID, result files, month files and the profile, and an entry in the players index (ingest adds
-it); --cleanup removes all of that. Stats the run added to the site totals are not reverted.
+it); --cleanup removes all of that, and refuses if the stored ids/<id> record names another slug or cannot be
+read. It leaves limits/steam/<id> in place. Stats the run added to the site totals are not reverted.
 
 Not covered: prod (its sign-in secret is not available to agents; this tool refuses any other host), Steam's
 own login, and the cookie-issuing step (/auth/callback). A minted cookie skips both.
@@ -77,6 +78,9 @@ POLL_DEADLINE = 150
 PROFILE_DEADLINE = 90  # the profile rebuild can land after the result file
 STEAM_ID_RE = re.compile(r"\d{17}")
 SLUG_RE = re.compile(r"[a-z0-9]{1,32}(-[1-9][0-9]{0,5})?")
+FIRST_REAL_ID = 76561197960265728  # secrets-ok: not an ID, a range bound. The first individual account ID: anything at or above it can be a real player
+SYNTHETIC_MSG = ("the upload check needs a synthetic Steam ID (below the real account range), never a real player's; "
+                 "change gammaUploadCheckSteamId")
 COOKIE_SHAPE = re.compile(r"\d{17}\.\d{10}\.[a-f0-9]{64}")
 
 OK, FAILED, NOT_PROVEN = 0, 1, 2
@@ -186,6 +190,8 @@ def load_config(path: Path) -> tuple[str, str]:
     if not isinstance(steam, str) or not STEAM_ID_RE.fullmatch(steam):
         raise NotProven('config missing: "gammaUploadCheckSteamId" (a dedicated 17-digit Steam ID for this check; '
                         'add it to "gammaAllowedSteamIds" too)')
+    if int(steam) >= FIRST_REAL_ID:
+        raise NotProven("refused: " + SYNTHETIC_MSG)
     secret = config.get("gammaSessionSecret")
     if not isinstance(secret, str) or not secret:
         raise NotProven('config missing: "gammaSessionSecret"')
@@ -268,6 +274,8 @@ def check_ids(steam: str, slug: str) -> None:
         raise Refused(f"refused: the test slug is {TEST_SLUG!r}")
     if not STEAM_ID_RE.fullmatch(steam):
         raise Refused("refused: not a 17-digit Steam ID")
+    if int(steam) >= FIRST_REAL_ID:
+        raise Refused("refused: " + SYNTHETIC_MSG)
 
 
 def seed(store, steam: str, out=print, h=None) -> list[str]:
@@ -305,6 +313,13 @@ def cleanup_plan(store, steam: str, h=None) -> dict:
     """Everything that belongs to the test player: keys to delete, and whether the index has its entry."""
     h = h or load_handler()
     check_ids(steam, TEST_SLUG)
+    try:  # the stored record must name the test slug; a missing one (partly cleaned) is fine
+        rec = store.get(h.id_key(steam))
+        stored = None if rec is None else h._unpack(rec[0]).get("slug")
+    except Exception:
+        raise Refused("refused: the test ID's stored record cannot be read; nothing deleted")
+    if rec is not None and stored != TEST_SLUG:
+        raise Refused("refused: the test ID is tied to another slug (or has none); nothing deleted")
     ids = upload_ids(h, store, steam)
     keys = set(store.list(f"raw/{steam}/")) | set(store.list(f"telemetry/{steam}/")) | set(store.list(f"users/{TEST_SLUG}/"))
     keys |= {k for k in (h.id_key(steam), h.blob_key(TEST_SLUG), *map(h.result_key, ids)) if store.get(k) is not None}
