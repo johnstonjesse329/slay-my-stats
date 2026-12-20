@@ -156,13 +156,26 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
         return out
     xml_path = tmp / f"{idx}.xml"
     log_path = tmp / f"{idx}.log"
-    cmd = [sys.executable, "-m", "pytest", *(targets or [str(path)]), "-q", "-p", "no:cacheprovider",
+    if targets:
+        # node ids go through an args file (one per line): a big shard would pass the
+        # Windows 32,767-character command-line limit
+        args_path = tmp / f"{idx}.args"
+        args_path.write_text("\n".join(targets) + "\n", encoding="utf-8")
+        selection = [f"@{args_path}"]
+    else:
+        selection = [str(path)]
+    cmd = [sys.executable, "-m", "pytest", *selection, "-q", "-p", "no:cacheprovider",
            f"--junitxml={xml_path}", f"--basetemp={tmp / f'bt{idx}'}",
            "-o", "junit_family=xunit2"]
     kw = {"start_new_session": True} if os.name != "nt" else {}
     start = time.monotonic()
     with open(log_path, "wb") as log:
-        proc = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, **kw)
+        try:
+            proc = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT, **kw)
+        except OSError as e:
+            out["status"] = "CRASH"
+            out["detail"] = f"could not start pytest: {e}"
+            return out
         try:
             rc = proc.wait(timeout=min(cap, remaining))
         except subprocess.TimeoutExpired:
@@ -290,6 +303,14 @@ def classify(results: list[dict], baseline: dict, use_baseline: bool):
     return new, known, stale
 
 
+def check_pytest_version() -> None:
+    """@file arguments need pytest 8.2+; fail clearly instead of mis-reading ids."""
+    import pytest
+    nums = re.match(r"(\d+)\.(\d+)", pytest.__version__)
+    if not nums or (int(nums[1]), int(nums[2])) < (8, 2):
+        raise SystemExit(f"ERROR: run_tests.py needs pytest 8.2 or newer (found {pytest.__version__}).")
+
+
 def check_python() -> None:
     venv = REPO / "infra" / ".venv"
     exe = Path(sys.executable).resolve()
@@ -338,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(a.root).resolve()
     baseline_path = Path(a.baseline)
     check_python()
+    check_pytest_version()
     if (a.update_baseline or a.update_timings) and (a.files or a.no_baseline):
         print("REFUSED: --update-baseline/--update-timings need a complete, unfiltered run "
               "(no --files, no --no-baseline).", file=sys.stderr)

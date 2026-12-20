@@ -205,3 +205,21 @@ def test_update_timings_and_expected_empty(tree):
     rc, out = run(tree, "--update-timings", "--timings", str(t))
     assert rc == 0 and "EMPTY (expected)" in out
     assert "infra/tests/test_slow.py" in json.loads(t.read_text())
+
+
+def test_huge_shard_uses_args_file_and_odd_ids(tree):
+    # 1,500 long ids (about 500k characters) exceed the Windows command-line limit;
+    # ids with a space and a colon must survive the @file round trip
+    body = ("import pytest\n"
+            "LONG = 'x' * 300\n"
+            "@pytest.mark.parametrize('v', [f'{LONG}{i}' for i in range(1500)])\n"
+            "def test_long(v):\n    assert v\n"
+            "@pytest.mark.parametrize('v', ['a b:c', 'd[e] f'])\n"
+            "def test_odd(v):\n    assert v\n")
+    add(tree, "test_slow.py", body)
+    t = tree / "timings.json"
+    t.write_text(json.dumps({"infra/tests/test_slow.py": 40}))
+    rc, out = run(tree, "--timings", str(t), "--shard-target", "15")
+    row = [l for l in out.splitlines() if "test_slow.py" in l][0]
+    assert rc == 0 and "shards)" in row
+    assert "collected=1502 passed=1502" in out
