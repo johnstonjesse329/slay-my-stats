@@ -23,7 +23,7 @@ Every run logs what the bot would have picked, even when you don't ask. When you
 
 <img src="images/game-map-suggestion.webp" alt="In-game map with the bot's suggested route in green" width="49%"> <img src="images/game-card-reward-suggestion.webp" alt="In-game card reward with the bot's suggested card" width="49%">
 
-![A run's Suggestions section: followed 78 of 82 on screens asked, 5 of 5 not asked, and a floor expanded to show the bot's pick against yours](images/site-suggestions-followed.png)
+![A run's Suggestions section: a summary table of screens asked, not asked and not recorded, then the floors, each expandable to show the bot's pick against yours](images/site-suggestions-followed.png)
 
 ### Trends that show your improvement
 
