@@ -63,6 +63,13 @@ class SinceTally(unittest.TestCase):
         for i, n in enumerate(p["cardsSince"]["CARD.CHANGED"]):
             self.assertLessEqual(n, p["cards"]["CARD.CHANGED"][i])
 
+    def test_an_assisted_run_adds_nothing_to_any_card_tally(self):
+        auto = {**run("v0.114.0"), "mods": [{"id": "SpeedX", "version": "1"}]}
+        other = {**run("v0.114.0"), "mods": [{"id": "Rewind", "version": "1"}, {"id": "BaseLib", "version": "1"}]}
+        self.assertEqual(self.tally(auto)["allRuns"], 0)
+        self.assertEqual(self.tally(auto, other), self.tally(other))
+        self.assertEqual(self.tally({**run("v0.114.0"), "assisted": True})["allRuns"], 0)
+
     def test_rule(self):
         for build, want in (("v0.112.9", False), ("v0.113.0", True), ("v0.113.1", True), ("v0.115.0", True),
                             ("UNKNOWN", False), (None, False), ("v0.200.0", True)):

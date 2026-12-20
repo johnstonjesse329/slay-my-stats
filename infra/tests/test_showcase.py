@@ -128,6 +128,18 @@ class Build(unittest.TestCase):
         self.assertEqual([e["ts"] for e in out["modes"]["solo"]["boss_no_damage"]], [solo["ts"]])
         self.assertEqual([e["ts"] for e in out["modes"]["multiplayer"]["boss_no_damage"]], [coop["ts"]])
 
+    def test_an_assisted_run_has_no_facts_so_the_showcase_never_sees_it(self):
+        # publish_showcase reads only runs that have "facts" (benchmark.upload_fights); assisted ones carry none
+        from unittest import mock
+        import benchmark
+        from test_benchmark import MemStore, PLAYER_A, raw_key, run_doc, upload
+        key = raw_key(PLAYER_A, 1)
+        docs = [{**run_doc(100), "slay_my_stats_mod": {"mods": [{"id": "SpeedX", "version": "1"}]}}, run_doc(200)]
+        with mock.patch.object(benchmark.fight_demand, "monster_data", return_value={}):
+            got = benchmark.upload_fights(MemStore({key: upload(*docs)}), key, showcase_since=0)
+        self.assertNotIn("facts", got[100])
+        self.assertIn("facts", got[200])
+
     def test_handful(self):
         out = showcase.build([run(NOW - i, deck=i + 1) for i in range(1, 20)], NOW, per_tab=3)
         self.assertEqual(len(out["deck"]), 3)

@@ -1091,6 +1091,39 @@ def _loaded_mods(data: dict) -> list[dict]:
     return out
 
 
+# Mods that play or decide for the player (auto-play / auto-decision). A run from a game
+# where one was loaded says nothing about how a person plays, so it stays on the player's
+# own profile and feeds no site-wide number, seed, benchmark, showcase or study. Ids are
+# matched case-insensitively. Add only verified ones; this list is the only place to edit.
+# Applied at recount time (no parser bump, no PARSER_SCOPES entry), so it covers past runs.
+ASSISTED_MOD_IDS = frozenset({"SpireAdvisor", "SpeedX"})
+_ASSISTED_LOWER = frozenset(i.lower() for i in ASSISTED_MOD_IDS)
+
+
+def is_assisted(mods) -> bool:
+    """True when a mod list (as parsed: [{"id", "version"}], bare id strings tolerated; None or
+    anything malformed is not assisted) names an auto-play mod."""
+    if not isinstance(mods, (list, tuple)):
+        return False
+    for mod in mods:
+        mod_id = mod.get("id") if isinstance(mod, dict) else mod
+        if isinstance(mod_id, str) and mod_id.strip().lower() in _ASSISTED_LOWER:
+            return True
+    return False
+
+
+def is_assisted_upload(raw) -> bool:
+    """is_assisted for a raw upload dict (the mod's list is under "slay_my_stats_mod"."mods")."""
+    reported = raw.get("slay_my_stats_mod") if isinstance(raw, dict) else None
+    return is_assisted(reported.get("mods") if isinstance(reported, dict) else None)
+
+
+def run_is_assisted(parsed) -> bool:
+    """Whether a parsed run counts as assisted: it carries an auto-play mod in "mods", or was
+    flagged "assisted" when a later copy without the mod list replaced it (see merge_runs)."""
+    return isinstance(parsed, dict) and (parsed.get("assisted") is True or is_assisted(parsed.get("mods")))
+
+
 _MAP_TYPES = {"Unknown", "Shop", "Treasure", "RestSite", "Monster", "Elite", "Boss", "Ancient"}
 MAX_MAP_ACTS = 4
 MAX_MAP_NODES = 120
