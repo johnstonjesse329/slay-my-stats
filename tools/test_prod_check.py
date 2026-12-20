@@ -21,7 +21,9 @@ P, G = pc.PROD_PREFIX, pc.GAMMA_PREFIX
 PROD_TOPIC = P + "AlertTopic2720D535-x"
 PROD_FN, GAMMA_FN = P + "IngestFunction-1", G + "IngestFunction-2"
 GROUPS = [P + "IngestLogGroup131E2484-a1", P + "ModIngestLogGroup2615CD2B-b2", P + "ProcessLogGroup7A881554-c3",
-          G + "IngestLogGroup131E2484-d4", P + "ProcessFailureLogGroupD4C92C47-e5"]
+          G + "IngestLogGroup131E2484-d4", P + "ProcessFailureLogGroupD4C92C47-e5",
+          "/aws/lambda/" + P + "LogRetentionaae0aa3c5b4d4f87b02d8-drJLZweAJRsf"]
+HELPER = GROUPS[-1]
 WEST = pc.expected_alarms()["west"]
 EDGE = pc.expected_alarms()["edge"]
 WEST_NAMES = [f"{P}{n}Alarm{'0123ABCD'}-xyz123" for n in WEST]
@@ -292,6 +294,32 @@ class RetentionTests(unittest.TestCase):
     def test_no_retention_passes_long_window(self):
         for n in (7, 8, 9):
             self.assertEqual(self.judge(n, self.ctx({}, self.LONG))[0], "PASS", n)
+
+    def test_helper_group_at_one_day_is_scanned_for_its_day_only(self):
+        ret = {g: 7 for g in GROUPS}
+        ret[HELPER] = 1
+        ctx = self.ctx(ret, dt.timedelta(hours=48))
+        s, ev = self.judge(7, ctx)
+        self.assertEqual(s, "PASS", ev)
+        self.assertIn("LogRetention helper scanned for its last 1 day only", ev)
+        starts = [int(c[1][c[1].index("--start-time") + 1]) for c in ctx.aws.calls
+                  if "filter-log-events" in c[1] and c[1][c[1].index("--log-group-name") + 1] == HELPER]
+        self.assertEqual(starts, [pc.ms(NOW - dt.timedelta(days=1))])
+
+    def test_error_in_helper_readable_day_still_fails(self):
+        ret = {g: 7 for g in GROUPS}
+        ret[HELPER] = 1
+        fake = Fake(retention=ret, events={(HELPER, pc.ERROR_PATTERN): ["boom"]})
+        s, ev = self.judge(7, make_ctx(fake, since=NOW - dt.timedelta(hours=48)))
+        self.assertEqual(s, "FAIL", ev)
+
+    def test_other_prod_group_at_one_day_still_fails_48h(self):
+        ret = {g: 7 for g in GROUPS}
+        ret[HELPER] = 1
+        ret[GROUPS[2]] = 1
+        s, ev = self.judge(7, self.ctx(ret, dt.timedelta(hours=48)))
+        self.assertEqual(s, "FAIL", ev)
+        self.assertIn("ProcessLogGroup", ev)
 
     def test_gamma_retention_does_not_fail_prod_check(self):
         ctx = self.ctx({g: 7 for g in GROUPS if g.startswith(G)}, self.LONG)

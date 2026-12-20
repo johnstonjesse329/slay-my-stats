@@ -62,6 +62,9 @@ STACK_FILE = ROOT / "infra" / "slay_my_stats" / "slay_my_stats_stack.py"
 EDGE_FILE = ROOT / "infra" / "slay_my_stats" / "edge_alarms_stack.py"
 
 
+LOG_RETENTION_HELPER = re.compile(r"^/aws/lambda/SlayMyStatsStack-LogRetention[0-9a-f]+-[A-Za-z0-9]+$")
+
+
 def stage_of(name: str) -> str:
     """Gamma's prefix first: "SlayMyStatsStack-" is not a prefix of "SlayMyStatsGammaStack-"."""
     n = name.lstrip("/").removeprefix("aws/lambda/")
@@ -220,6 +223,7 @@ class Ctx:
     served_stamp: Callable = served_stamp
     task_info: Callable = task_info
     cache: dict = field(default_factory=dict)
+    notes: set = field(default_factory=set)
 
     def once(self, key, fn):
         if key not in self.cache:
@@ -272,11 +276,17 @@ class Ctx:
         CloudWatch silently returns nothing for expired events, so a prod group whose retention is shorter than
         the window cannot be judged: that raises (the check FAILs) instead of reporting a quiet log."""
         days = self.retention_days(group)
+        start = self.since
         if days and stage_of(group) == "prod" and self.since < self.now - dt.timedelta(days=days):
-            raise RuntimeError(f"window starts {iso(self.since)}, before {group} retention of {days} days; "
-                               f"events older than that are gone, so the log cannot be judged")
+            if LOG_RETENTION_HELPER.match(group):
+                # The CDK helper only runs during deploys and keeps one day: scan what it still holds.
+                start = self.now - dt.timedelta(days=days)
+                self.notes.add(f"LogRetention helper scanned for its last {days} day{'s' if days != 1 else ''} only")
+            else:
+                    raise RuntimeError(f"window starts {iso(self.since)}, before {group} retention of {days} days; "
+                                   f"events older than that are gone, so the log cannot be judged")
         out = self.aws(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
-                       str(ms(self.since)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern)
+                       str(ms(start)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern)
         events = out.get("events", [])
         if len(events) >= MAX_EVENTS or out.get("NextToken"):
             raise RuntimeError(f"truncated at {len(events)} events in {group}")
@@ -483,7 +493,8 @@ def check_log_scan(ctx: Ctx):
     if prod_counts:
         top = ", ".join(f"{g.split('-')[1][:28]}={n}" for g, n in prod_counts.items())
         return FAIL, f"{sum(prod_counts.values())} failure line(s) in prod groups: {top}; {info}"
-    return PASS, f"none of {len(FAILURE_TERMS)} failure terms in {scanned} groups; {info}"
+    note = "".join(f"; {n}" for n in sorted(ctx.notes))
+    return PASS, f"none of {len(FAILURE_TERMS)} failure terms in {scanned} groups; {info}{note}"
 
 
 def check_stalls(ctx: Ctx):
