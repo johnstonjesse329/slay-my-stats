@@ -38,9 +38,10 @@ if git still finds a repository there.
 
 Leftover guard: before the run the runner records the top-level entries of the
 repo root, tools/ and infra/. After every run (normal, deadline kill or Ctrl-C) it
-lists the new ones loudly and, with --clean-new (default on; --no-clean-new to
-only report), deletes the new untracked ones it finds (never a name that existed
-before, never a git-tracked path). The run exits non-zero if anything new appeared.
+lists the new ones loudly and, only reports them and never deletes (another session may create files there). With
+--clean-new (opt-in) it deletes just top-level folders of tools/ or infra/ named like a
+tempfile folder (tmp + 8 of a-z0-9_) that are untracked and newer than the run's start;
+it prints what it kept and why. The run exits non-zero if anything new appeared.
 
 Preflight: a sharded file's units each pay pytest start-up again, so the estimate
 adds a measured per-shard start-up cost (one no-op pytest run in this repo).
@@ -623,33 +624,49 @@ def is_tracked(root: Path, name: str) -> bool:
     return r.returncode != 0 or bool(r.stdout.strip())
 
 
-def clean_new_entries(root: Path, before: set[str], clean: bool) -> tuple[list[str], list[str], list[str]]:
-    """Compare against the snapshot; delete new untracked entries. -> (new, deleted, kept)."""
+TEMPFILE_RESIDUE = re.compile(r"(?:tools|infra)/tmp[a-z0-9_]{8}")
+
+
+def clean_new_entries(root: Path, before: set[str], clean: bool,
+                      started: float = 0.0) -> tuple[list[str], list[str], list[str]]:
+    """Compare against the snapshot and report new entries. -> (new, deleted, kept).
+
+    Report-only unless clean is set (another session may legitimately create a file here during
+    a run). Even then only a top-level folder of tools/ or infra/ named like a tempfile folder
+    (tmp + 8 of [a-z0-9_]) that is untracked and was created or changed since `started` is deleted.
+    """
     new = sorted(top_level(root) - before)
     deleted: list[str] = []
     kept: list[str] = []
     if new:
         print("!! NEW top-level entries in the repo root, tools/ or infra/ after the run "
-              "(a test left files behind): " + ", ".join(new))
+              "(look for a test that wrote into the repo instead of its temp folder, or for another "
+              "session's work): " + ", ".join(new))
     for name in new:
         path = root / name
+        why = ""
         if not clean:
-            kept.append(name)
+            why = "report-only (--clean-new not given)"
+        elif not TEMPFILE_RESIDUE.fullmatch(name):
+            why = "name is not a tempfile folder (tools/ or infra/ + tmpXXXXXXXX)"
+        elif not path.is_dir() or path.is_symlink():
+            why = "not a plain folder"
+        elif max(path.stat().st_mtime, path.stat().st_ctime) < started - 1:
+            why = "older than this run's start"
         elif is_tracked(root, name):
-            kept.append(name)
+            why = "tracked by git"
         else:
-            if path.is_dir() and not path.is_symlink():
-                remove_run_dir(path, tries=3)
+            remove_run_dir(path, tries=3)
+            if path.exists() or path.is_symlink():
+                why = "removal failed"
             else:
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-            (kept if path.exists() or path.is_symlink() else deleted).append(name)
+                deleted.append(name)
+                continue
+        kept.append(f"{name} ({why})")
     if deleted:
-        print("!! Deleted the new entries (--clean-new): " + ", ".join(deleted))
+        print("!! Deleted the new tempfile folders (--clean-new): " + ", ".join(deleted))
     if kept:
-        print("!! NOT deleted (tracked, not cleaning, or removal failed): " + ", ".join(kept))
+        print("!! KEPT (never deleted unless opted in and recognised as test residue): " + "; ".join(kept))
     return new, deleted, kept
 
 
@@ -696,9 +713,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--shard-target", type=float, default=45,
                     help="target seconds per shard (default 45: smaller shards re-pay pytest start-up "
                          "and class setup and made the whole suite slower)")
-    ap.add_argument("--clean-new", action=argparse.BooleanOptionalAction, default=True,
-                    help="after the run delete new untracked entries a test left in the repo root, "
-                         "tools/ or infra/ (default on; --no-clean-new only reports them)")
+    ap.add_argument("--clean-new", action="store_true",
+                    help="after the run delete new untracked tempfile folders (tools/tmpXXXXXXXX or "
+                         "infra/tmpXXXXXXXX, created since the run started); default is report-only, and "
+                         "nothing else is ever deleted")
     ap.add_argument("--stale-floor", type=float, default=5, help=argparse.SUPPRESS)
     ap.add_argument("--update-timings", action="store_true",
                     help="after a complete run, rewrite tools/test_timings.json")
@@ -781,6 +799,7 @@ def main(argv: list[str] | None = None) -> int:
         remove_run_dir(tmp)
         return 2
     before_top = top_level(root)
+    started_wall = time.time()
     before_pyc = bytecode_dirs(root)
     t0 = time.monotonic()
     deadline_at = t0 + a.deadline
@@ -844,7 +863,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         residue = not remove_run_dir(tmp)
         # runs on every exit, including a deadline kill and Ctrl-C
-        new_top, cleaned, kept_new = clean_new_entries(root, before_top, a.clean_new)
+        new_top, cleaned, kept_new = clean_new_entries(root, before_top, a.clean_new, started_wall)
     wall = time.monotonic() - t0
     results += nodata_results
 

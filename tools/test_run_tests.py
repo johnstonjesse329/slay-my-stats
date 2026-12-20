@@ -332,32 +332,39 @@ def test_children_get_their_own_temp_and_one_thread_and_it_is_removed(tree):
     assert not dead.exists() and live.exists() and other.exists()  # only dead runs are swept
 
 
-def test_new_top_level_entry_fails_the_run(tree):
+def test_new_top_level_entry_fails_the_run_and_stays(tree):
     add(tree, "test_leaves.py",
         "import os\n"
         "def test_leaves():\n"
         "    open(os.path.join(os.getcwd(), 'tools', 'leftover.txt'), 'w').write('x')\n")
     rc, out = run(tree)
     assert rc == 1 and "NEW top-level" in out and "tools/leftover.txt" in out
-    assert not (tree / "tools" / "leftover.txt").exists() and "Deleted the new entries" in out
+    assert (tree / "tools" / "leftover.txt").exists() and "Deleted" not in out
 
 
-def test_leftover_folder_is_deleted_but_preexisting_is_kept(tree):
-    (tree / "tools" / "mine").mkdir()
-    (tree / "tools" / "mine" / "keep.txt").write_text("x")
+def test_default_leaves_new_folder_in_place(tree):
     add(tree, "test_leaves.py",
         "import os\n"
         "def test_leaves():\n"
-        "    d = os.path.join(os.getcwd(), 'tools', 'tmpabc')\n"
-        "    os.makedirs(os.path.join(d, 'gr'))\n"
-        "    open(os.path.join(d, 'cards.json'), 'w').write('{}')\n"
-        "    open(os.path.join(os.getcwd(), 'stray_root.txt'), 'w').write('x')\n")
+        "    os.makedirs(os.path.join(os.getcwd(), 'tools', 'newdir'))\n")
     rc, out = run(tree)
-    assert rc == 1 and "tools/tmpabc" in out and "stray_root.txt" in out
-    assert not (tree / "tools" / "tmpabc").exists() and not (tree / "stray_root.txt").exists()
-    assert (tree / "tools" / "mine" / "keep.txt").exists()
-    rc, out = run(tree, "--no-clean-new")
-    assert rc == 1 and "NOT deleted" in out and (tree / "tools" / "tmpabc").exists()
+    assert rc == 1 and "tools/newdir" in out and (tree / "tools" / "newdir").is_dir()
+
+
+def test_clean_new_removes_only_tempfile_folder(tree):
+    (tree / "tools" / "mine").mkdir()
+    add(tree, "test_leaves.py",
+        "import os\n"
+        "def test_leaves():\n"
+        "    d = os.path.join(os.getcwd(), 'tools', 'tmpab12_x9z')\n"
+        "    os.makedirs(os.path.join(d, 'gr'))\n"
+        "    os.makedirs(os.path.join(os.getcwd(), 'tools', 'other_new'))\n"
+        "    open(os.path.join(os.getcwd(), 'stray_root.txt'), 'w').write('x')\n")
+    rc, out = run(tree, "--clean-new")
+    assert rc == 1 and "tools/tmpab12_x9z" in out
+    assert not (tree / "tools" / "tmpab12_x9z").exists()
+    assert (tree / "tools" / "other_new").is_dir() and (tree / "stray_root.txt").exists()
+    assert (tree / "tools" / "mine").is_dir() and "KEPT" in out and "other_new" in out
 
 
 def test_child_git_cannot_walk_up_from_a_temp_dir(tree):
