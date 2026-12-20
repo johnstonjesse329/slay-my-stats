@@ -416,14 +416,14 @@ class Rederive(unittest.TestCase):
         code, out, err = self.outcome
         return subprocess.CompletedProcess(cmd, code, out, err)
 
-    def derive(self, label="branch", slug="feat-x"):
+    def run_derive(self, label="branch", slug="feat-x"):
         with ic.rederived_users(self.wt, "pat", slug, label, scratch_root=self.scratch) as users:
             self.users = users
             self.existed = users.is_dir()
         return self.calls[-1]
 
     def test_a_scratch_copy_is_derived_with_the_worktrees_code_and_removed(self):
-        cmd, kw = self.derive("baseline")
+        cmd, kw = self.run_derive("baseline")
         self.assertEqual(kw["cwd"], self.wt.resolve())
         self.assertEqual(cmd[4:], [str(self.scratch / "feat-x" / "baseline"), "111", "pat"])
         self.assertEqual(cmd[3], str(self.wt.resolve()))  # the code that reads the logs is this worktree's own
@@ -438,7 +438,7 @@ class Rederive(unittest.TestCase):
     def test_branch_and_baseline_each_get_their_own_folder_and_code(self):
         other = self.base / "baseline-wt"
         other.mkdir()
-        self.derive("branch")
+        self.run_derive("branch")
         with ic.rederived_users(other, "pat", "feat-x", "baseline", scratch_root=self.scratch):
             pass
         (c1, k1), (c2, k2) = self.calls
@@ -450,7 +450,7 @@ class Rederive(unittest.TestCase):
         old = self.scratch / "feat-x" / "branch"
         old.mkdir(parents=True)
         (old / "stale.txt").write_text("x")
-        self.derive()
+        self.run_derive()
         self.assertNotIn("stale.txt", self.during)
 
     def test_a_failed_or_partial_rederivation_is_an_error_and_cleans_up(self):
@@ -458,7 +458,7 @@ class Rederive(unittest.TestCase):
                         (0, '{"runs": 5, "errors": 1, "exhausted": 0}', ""), (0, '{"runs": 5, "errors": 0, "exhausted": 2}', "")):
             self.outcome = outcome
             with self.assertRaisesRegex(ic.IntentError, "rederive"):
-                self.derive()
+                self.run_derive()
             self.assertFalse((self.scratch / "feat-x" / "branch").exists(), outcome)
 
     def test_missing_data_is_an_error(self):

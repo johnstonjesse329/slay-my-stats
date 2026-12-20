@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote as urlquote, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 DIST = Path(os.environ.get('FEEDBACK_TEST_DIST') or ROOT / 'dist')  # a copy of dist/ can stand in
 
 

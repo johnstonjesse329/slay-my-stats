@@ -1,7 +1,7 @@
 """Playwright regression checks for Overview scope and saved/shared filters.
 
-    infra/.venv/Scripts/python tools/test_profile_filters.py --local-assets
-    infra/.venv/Scripts/python tools/test_profile_filters.py --base https://gamma.slay-my-stats.com
+    infra/.venv/Scripts/python tools/browser_checks/test_profile_filters.py --local-assets
+    infra/.venv/Scripts/python tools/browser_checks/test_profile_filters.py --base https://gamma.slay-my-stats.com
 
 Read-only against the site: changes only isolated browser storage. --local-assets
 serves the built HTML/JS/CSS from dist while reading public profile data remotely.
@@ -13,7 +13,7 @@ from urllib.parse import urlencode, urlsplit
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def main():

@@ -245,7 +245,7 @@ ALLOWED = {
     "rebuild_profiles.py": "needs the current data to rebuild profiles (docs / guard message)",
     "run_db.py": "the `cards` reference table = current data (patch-note names, never joined per run); per-run joins use card_defs",
     "worktree_setup.py": "copies the ignored files into a worktree",
-    "test_build_card_versions.py": "test", "test_deploy.py": "test", "test_game_builds.py": "test", "test_refresh_game_data.py": "test",
+    "test_build_card_versions.py": "test", "test_deploy_lock.py": "test", "test_game_builds.py": "test", "test_refresh_game_data.py": "test",
     "test_synergy.py": "test",
     "test_versioned_game_data.py": "this guard",
     "power_curve/export_strength.py": "doc line",

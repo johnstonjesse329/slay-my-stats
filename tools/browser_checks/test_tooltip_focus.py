@@ -18,7 +18,7 @@ focus) and a static inventory: every focusin / focus / :focus / :focus-within op
 and the CSS is listed below. A newcomer that is not on the list fails the test by name, so a new
 opener has to be added to the list, which means it has been looked at.
 
-Run with infra/.venv/Scripts/python tools/test_tooltip_focus.py [--base URL] [--only NAME]
+Run with infra/.venv/Scripts/python tools/browser_checks/test_tooltip_focus.py [--base URL] [--only NAME]
 Needs a local preview: `python build_site.py`, then `python tools/serve_site.py --port 8249`
 (SMS_SITE or --base set another address), and beerozz's local profile (run 1796580199).
 """
@@ -31,7 +31,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BASE = os.environ.get("SMS_SITE", "http://127.0.0.1:8249")
 RUN_URL = "/u/beerozz#detail/1796580199"
 

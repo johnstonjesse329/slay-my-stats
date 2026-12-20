@@ -1725,7 +1725,7 @@ def popup_files_changed(commit: str | None, files: tuple[str, ...] = ()) -> list
 
 # Paths whose change cannot alter dist/ (checked against build_site.py, run.py, tools/game_builds.py and
 # tools/power_curve, which never read docs/, a .md file or infra/): the Lambda code, the CDK stack and
-# infra tests, docs, Markdown anywhere, and tools/test_*.py. Everything else (run.py, build_site.py, js/,
+# infra tests, docs, Markdown anywhere, and tools/test_*.py (and tools/browser_checks/test_*.py). Everything else (run.py, build_site.py, js/,
 # site/, css, other tools/*.py, JSON data) can, so a change to it runs the checks.
 UI_SKIP_PREFIXES = ("infra/", "docs/")
 
@@ -1733,7 +1733,7 @@ UI_SKIP_PREFIXES = ("infra/", "docs/")
 def ui_skippable_path(path: str) -> bool:
     d, _, name = path.rpartition("/")
     return (path.startswith(UI_SKIP_PREFIXES) or path.endswith(".md")
-            or (d == "tools" and name.startswith("test_") and name.endswith(".py")))
+            or (d in ("tools", "tools/browser_checks") and name.startswith("test_") and name.endswith(".py")))
 
 
 def _ui_baseline_file() -> Path:

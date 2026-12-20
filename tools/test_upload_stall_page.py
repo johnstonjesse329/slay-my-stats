@@ -1,6 +1,6 @@
 """site/upload.js reports a page that stopped by itself (POST /auth/upload-report), invisibly.
 
-    infra\\.venv\\Scripts\\python.exe tools/test_upload_stall_report.py   (without Playwright the tests skip)
+    infra\\.venv\\Scripts\\python.exe tools/test_upload_stall_page.py   (without Playwright the tests skip)
 
 No network, no AWS. A tiny harness page loads the real site/upload.js in Chromium; the sign-in check, the upload
 URL, S3 and the result poll are stubbed in the browser, and the outgoing /auth/upload-report requests are captured.

@@ -6,7 +6,7 @@ test recomputes the two series in Python from the run's profile and fight_demand
 holds the page to them, then checks the ticks, the stacked multi-enemy icons, the legend, and
 the phone layout.
 
-Run with infra/.venv/Scripts/python tools/test_keep_share_chart.py
+Run with infra/.venv/Scripts/python tools/browser_checks/test_keep_share_chart.py
 Needs tools/serve_site.py on 8000 (or SMS_SITE) and splitswigs' local profile.
 """
 import gzip
@@ -16,7 +16,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 RUN_FILE = ROOT / "local_data" / "users" / "splitswigs" / "2026-11.json.gz"
 DEMAND = ROOT / "fight_demand.json"
 RUN_TS = 1793922945

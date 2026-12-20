@@ -16,7 +16,7 @@ vanilla, standard / dread / daily, on several dates. It then checks, with empty 
   5. a saved filter from before the fix (every build but the beta ones, no version stamp) opens on all builds,
      and an explicit choice saved by the current version stays as chosen.
 
-    infra/.venv/Scripts/python tools/test_default_view_shows_all_runs.py
+    infra/.venv/Scripts/python tools/browser_checks/test_default_view_shows_all_runs.py
 Needs tools/serve_site.py on 8000 (or SMS_SITE) and a profile in local_data/users (SMS_LOCAL_USERS, SLUG).
 """
 import copy

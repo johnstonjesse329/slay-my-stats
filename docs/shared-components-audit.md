@@ -4,7 +4,7 @@ Read-only audit of where the site repeats the same thing, so edge cases (a missi
 character, wrapping names, clipped tooltips) stop recurring. Line numbers are a
 snapshot; `js/run-detail.js` was being edited at the time.
 
-No existing test catches a chart that omits a character. `tools/test_profile_filters.py`
+No existing test catches a chart that omits a character. `tools/browser_checks/test_profile_filters.py`
 counts character columns in two tables only.
 
 ## Ranked
@@ -28,6 +28,6 @@ text sizes can't read the CSS type tokens.
 
 ## Test (done)
 
-`tools/test_chart_roster.py`: a Playwright check that every per-character chart has
+`tools/browser_checks/test_chart_roster.py`: a Playwright check that every per-character chart has
 `datasets.map(label) == DATA.characters.map(fmtCharName)`, run against a fixture with an
 unknown sixth character.
