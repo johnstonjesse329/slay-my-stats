@@ -395,6 +395,39 @@ def test_residue_fails_the_run_loudly(tree, monkeypatch, capsys):
     assert rc == 1 and "RESIDUE" in capsys.readouterr().out
 
 
+def test_sharded_run_does_not_overwrite_timing(tree):
+    sharded_tree(tree)
+    t = tree / "t.json"
+    t.write_text(json.dumps({"infra/tests/test_slow.py": {"seconds": 40, "basis": "alone"}}))
+    rc, out = run(tree, "--update-timings", "--timings", str(t), "--shard-target", "15")
+    assert rc == 0 and "(3 shards)" in out, out
+    d = json.loads(t.read_text())
+    assert d["infra/tests/test_slow.py"] == {"seconds": 40, "basis": "alone"}
+    assert d["infra/tests/test_fast.py"]["basis"] == "run"
+    t.write_text(json.dumps({"infra/tests/test_slow.py": 40}))  # old format, no new entry needed
+    run(tree, "--update-timings", "--timings", str(t), "--shard-target", "15")
+    assert json.loads(t.read_text())["infra/tests/test_slow.py"] == {"seconds": 40, "basis": "estimated"}
+
+
+def test_calibrate_records_alone_seconds(tree):
+    sharded_tree(tree)
+    t = tree / "t.json"
+    t.write_text(json.dumps({"infra/tests/test_fast.py": 9}))
+    rc, out = run(tree, "--calibrate", str(tree / "infra" / "tests" / "test_slow.py"), "--timings", str(t))
+    assert rc == 0 and "alone" in out, out
+    d = json.loads(t.read_text())
+    assert d["infra/tests/test_slow.py"]["basis"] == "alone" and "calibrated" in d["infra/tests/test_slow.py"]
+    assert d["infra/tests/test_fast.py"] == {"seconds": 9, "basis": "estimated"} or d["infra/tests/test_fast.py"] == 9
+
+
+def test_old_plain_number_timings_load(tmp_path):
+    p = tmp_path / "t.json"
+    p.write_text(json.dumps({"a.py": 12, "b.py": {"seconds": 3, "basis": "alone"}}))
+    got = rt.load_timings(p)
+    assert got["a.py"] == {"seconds": 12, "basis": "estimated"}
+    assert got["b.py"]["basis"] == "alone"
+
+
 # --- C: load robustness -----------------------------------------------------------------
 
 def test_timing_warnings_and_preflight(tree):
