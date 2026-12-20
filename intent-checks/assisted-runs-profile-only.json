@@ -25,10 +25,7 @@
       "viewport": [1920, 1080],
       "ready_when": ".detail-run-item .detail-run-char",
       "patch_runs": {"mod": "SpeedX", "which": "newest"},
-      "steps": [
-        {"click": ".detail-run-rows .detail-run-item:first-child"},
-        {"wait_for": "#detail-run-header span.run-assisted-tag"}
-      ],
+      "steps": [{"click": ".detail-run-rows .detail-run-item:first-child"}],
       "expect": [
         {"selector": "#detail-run-header span.run-assisted-tag", "text": "Play-assisting mod detected", "new": true},
         {"selector": "#detail-run-header p.rh-assisted-note", "text": "A mod that can play for you was loaded, so this run stays on this profile and is left out of site-wide stats.", "new": true}
