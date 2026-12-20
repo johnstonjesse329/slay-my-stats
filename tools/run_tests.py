@@ -24,9 +24,11 @@ EXPECTED_EMPTY lists browser-script files named test_*.py that hold no pytest
 tests; they report "EMPTY (expected)" and do not fail the run.
 
 Baseline: tools/test_baseline_failures.json maps a test id (or a file with a
-collection error) to {"reason": <normalized first line of the error>}. A failure
-is "known" only when both id and reason match; a different reason is a NEW
-failure. TIMEOUT, NOT RUN, crashes, empty collections and
+collection error) to {"reason": <normalized first line of the error>}, optionally
+with "reasons": [..] for a test that fails with more than one signature. A failure
+is "known" only when the id matches and its reason equals "reason" or is in "reasons";
+any other reason is a NEW failure. --update-baseline keeps existing reasons and adds
+a new signature of a known test to "reasons" (printing a line); it never drops one. TIMEOUT, NOT RUN, crashes, empty collections and
 collection errors can never be baselined: --update-baseline refuses a run that has
 one (naming the file), and a collect-error key in the baseline file is ignored. The file ships as {}: the owner generates the real one with
 --update-baseline after other fixes land.
@@ -255,6 +257,15 @@ def dotted(rel: str) -> str:
     return rel[:-3].replace("/", ".")
 
 
+def entry_reasons(entry: dict | None) -> list[str]:
+    """Every signature a baseline entry accepts: "reason" plus the "reasons" list."""
+    if not entry:
+        return []
+    out = [entry["reason"]] if entry.get("reason") else []
+    out += [r for r in entry.get("reasons", []) if r not in out]
+    return out
+
+
 def classify(results: list[dict], baseline: dict, use_baseline: bool):
     new, known, stale = [], [], []
     seen_fail: set[str] = set()
@@ -264,10 +275,10 @@ def classify(results: list[dict], baseline: dict, use_baseline: bool):
             # a collection error is never known, even if a baseline names it
             entry = (baseline.get(key) if use_baseline and key not in r.get("collect_keys", ())
                      else None)
-            if entry is not None and entry.get("reason") == reason:
+            if entry is not None and reason in entry_reasons(entry):
                 known.append(key)
             else:
-                new.append((key, reason, entry["reason"] if entry else None))
+                new.append((key, reason, " | ".join(entry_reasons(entry)) if entry else None))
     ran = {r["file"] for r in results if r["status"] in ("OK", "FAILED", "COLLECT ERROR")}
     ran_mods = {dotted(f) for f in ran}
     for key in baseline:
@@ -433,17 +444,29 @@ def main(argv: list[str] | None = None) -> int:
             why = ("collection error in " + ", ".join(coll_err)) if coll_err else "run was not complete"
             print(f"REFUSED: {why}, baseline unchanged.", file=sys.stderr)
             return 2
-        fresh = {k: {"reason": v} for r in results for k, v in r["failures"].items()}
+        fresh = {}
+        extended = []
+        for r in results:
+            for k, v in r["failures"].items():
+                old = baseline.get(k)
+                if old is None or k in r.get("collect_keys", ()) or v in entry_reasons(old):
+                    fresh[k] = old if (old is not None and k not in r.get("collect_keys", ())) else {"reason": v}
+                else:
+                    # known test, new signature: keep the old ones, add this one
+                    fresh[k] = {**old, "reasons": entry_reasons(old) + [v]}
+                    extended.append((k, v))
         added = sorted(set(fresh) - set(baseline))
         removed = sorted(set(baseline) - set(fresh))
-        changed = sorted(k for k in set(fresh) & set(baseline) if fresh[k] != baseline[k])
+        changed = sorted(k for k, _ in extended)
         baseline_path.write_text(json.dumps(dict(sorted(fresh.items())), indent=2) + "\n",
                                  encoding="utf-8")
         print(f"Baseline updated: +{len(added)} added, -{len(removed)} removed, "
               f"~{len(changed)} changed -> {baseline_path}")
-        for tag, ks in (("+", added), ("-", removed), ("~", changed)):
+        for tag, ks in (("+", added), ("-", removed)):
             for k in ks:
                 print(f"  {tag} {k}")
+        for k, v in extended:
+            print(f"  ~ {k}: added new reason (kept the existing ones): {v}")
         return 0
 
     return 1 if (new or bad_status) else 0

@@ -65,6 +65,30 @@ def test_known_and_changed_reason(tree):
     assert rc == 0 and "STALE" in out
 
 
+def test_reasons_list_and_update_adds(tree):
+    add(tree, "test_b.py", FAIL)
+    bl = tree / "baseline.json"
+    assert run(tree, "--update-baseline", baseline=bl)[0] == 0
+    key, entry = next(iter(json.loads(bl.read_text()).items()))
+    first = entry["reason"]
+    # known with either reason
+    bl.write_text(json.dumps({key: {"reason": "other", "reasons": [first]}}))
+    rc, out = run(tree, baseline=bl)
+    assert rc == 0 and "1 known failure" in out
+    bl.write_text(json.dumps({key: {"reasons": [first, "other"]}}))
+    assert run(tree, baseline=bl)[0] == 0
+    # a third reason is new
+    add(tree, "test_b.py", FAIL.replace("boom 5", "third problem"))
+    rc, out = run(tree, baseline=bl)
+    assert rc == 1 and "NEW FAILURE" in out
+    # update adds it, keeping the old ones, and says so
+    rc, out = run(tree, "--update-baseline", baseline=bl)
+    assert rc == 0 and "added new reason" in out
+    got = json.loads(bl.read_text())[key]
+    assert got["reasons"] == [first, "other", "AssertionError: third problem"]
+    assert run(tree, baseline=bl)[0] == 0
+
+
 def test_collection_error_and_empty(tree):
     add(tree, "test_c.py", "import no_such_module_xyz\n")
     rc, out = run(tree)
