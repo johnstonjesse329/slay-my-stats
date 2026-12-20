@@ -1,0 +1,6 @@
+{
+  "infra/tests/test_deploy.py": 65,
+  "infra/tests/test_ship.py": 72,
+  "tools/test_release.py": 228,
+  "tools/pick_model/test_pick_model.py": 41
+}

@@ -11,6 +11,18 @@ either limit the whole process tree is killed and the file is reported TIMEOUT
 (or NOT RUN if it never started). Nothing is skipped silently; any such file
 makes the exit code non-zero.
 
+Sharding: tools/test_timings.json maps file -> seconds from the last complete run
+(refreshed by --update-timings). A file recorded above --shard-over (default 30 s)
+is collected with --collect-only, grouped by class (module-level functions form one
+group), and the groups are bin-packed by test count into shards of about
+--shard-target seconds. Each shard is its own pytest process under the same cap,
+deadline and tree-kill rules; results merge back under the file (secs = longest
+shard). A shard that times out makes the file TIMEOUT. A file with no entry runs
+whole. Slowest units are scheduled first.
+
+EXPECTED_EMPTY lists browser-script files named test_*.py that hold no pytest
+tests; they report "EMPTY (expected)" and do not fail the run.
+
 Baseline: tools/test_baseline_failures.json maps a test id (or a file with a
 collection error) to {"reason": <normalized first line of the error>}. A failure
 is "known" only when both id and reason match; a different reason is a NEW
@@ -25,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -40,6 +53,25 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = Path(__file__).resolve().parent / "test_baseline_failures.json"
+DEFAULT_TIMINGS = Path(__file__).resolve().parent / "test_timings.json"
+# Browser scripts that match test_*.py but define no pytest tests (checked: no
+# "def test_", "class Test" or unittest in them). Add a path here only after the
+# same check; anything else that collects nothing is still a failure.
+EXPECTED_EMPTY = (
+    "tools/test_chart_roster.py",
+    "tools/test_default_view_shows_all_runs.py",
+    "tools/test_feedback_browser.py",
+    "tools/test_help_gem.py",
+    "tools/test_help_hover.py",
+    "tools/test_keep_share_chart.py",
+    "tools/test_profile_filters.py",
+    "tools/test_range_select.py",
+    "tools/test_roster.py",
+    "tools/test_synergy_explorer.py",
+    "tools/test_synergy_precision_browser.py",
+    "tools/test_tooltip_focus.py",
+    "tools/test_whatif.py",
+)
 PATTERNS = ("infra/tests/test_*.py", "tools/test_*.py", "tools/power_curve/test_*.py")
 
 
@@ -108,8 +140,10 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
 
 
 def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
-             deadline_at: float) -> dict:
-    rel = path.relative_to(root).as_posix()
+             deadline_at: float, targets: list[str] | None = None,
+             rel: str | None = None) -> dict:
+    """Run one pytest process: the whole file, or just the given node ids."""
+    rel = rel or path.relative_to(root).as_posix()
     out = {"file": rel, "collected": 0, "passed": 0, "failed": 0, "skipped": 0,
            "errors": 0, "secs": 0.0, "status": "", "failures": {}}
     remaining = deadline_at - time.monotonic()
@@ -118,7 +152,7 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
         return out
     xml_path = tmp / f"{idx}.xml"
     log_path = tmp / f"{idx}.log"
-    cmd = [sys.executable, "-m", "pytest", str(path), "-q", "-p", "no:cacheprovider",
+    cmd = [sys.executable, "-m", "pytest", *(targets or [str(path)]), "-q", "-p", "no:cacheprovider",
            f"--junitxml={xml_path}", f"--basetemp={tmp / f'bt{idx}'}",
            "-o", "junit_family=xunit2"]
     kw = {"start_new_session": True} if os.name != "nt" else {}
@@ -149,6 +183,56 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
             out["status"] = "COLLECT ERROR"
         else:
             out["status"] = "OK" if rc == 0 else "FAILED"
+    return out
+
+
+def plan_shards(path: Path, root: Path, secs: float, target: float, cap: float) -> list[list[str]]:
+    """Split a slow file into node-id lists, one per shard; [] means run it whole."""
+    rel = path.relative_to(root).as_posix()
+    cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", str(path)]
+    kw = {"start_new_session": True} if os.name != "nt" else {}
+    proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", **kw)
+    try:
+        text, _ = proc.communicate(timeout=min(cap, 60))
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        proc.communicate()
+        return []
+    groups: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        parts = line.split("::")
+        if len(parts) < 2 or not parts[0].endswith(".py"):
+            continue
+        groups.setdefault(parts[1] if len(parts) > 2 else "", []).append(line)
+    n = min(len(groups), max(1, math.ceil(secs / target)))
+    if n < 2:
+        return []
+    bins: list[list[str]] = [[] for _ in range(n)]
+    for ids in sorted(groups.values(), key=len, reverse=True):
+        min(bins, key=len).extend(ids)
+    return [b for b in bins if b]
+
+
+def merge_shards(rel: str, parts: list[dict]) -> dict:
+    out = {"file": rel, "collected": 0, "passed": 0, "failed": 0, "skipped": 0,
+           "errors": 0, "secs": max(p["secs"] for p in parts), "failures": {},
+           "total_secs": sum(p["secs"] for p in parts), "shards": len(parts)}
+    for p in parts:
+        for k in ("collected", "passed", "failed", "skipped", "errors"):
+            out[k] += p[k]
+        out["failures"].update(p["failures"])
+    statuses = {p["status"] for p in parts}
+    for st in ("TIMEOUT", "NOT RUN", "CRASH", "COLLECT ERROR", "FAILED", "EMPTY"):
+        if st in statuses:
+            out["status"] = st
+            break
+    else:
+        out["status"] = "OK"
+    details = [p["detail"] for p in parts if p.get("detail")]
+    if details:
+        out["detail"] = " | ".join(details)
     return out
 
 
@@ -210,6 +294,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
     ap.add_argument("--cap", type=float, default=120, help="per-file seconds")
     ap.add_argument("--deadline", type=float, default=270, help="whole-run seconds")
+    ap.add_argument("--shard-over", type=float, default=30,
+                    help="shard files recorded above this many seconds")
+    ap.add_argument("--shard-target", type=float, default=35, help="target seconds per shard")
+    ap.add_argument("--update-timings", action="store_true",
+                    help="after a complete run, rewrite tools/test_timings.json")
+    ap.add_argument("--timings", default=str(DEFAULT_TIMINGS), help=argparse.SUPPRESS)
     ap.add_argument("--no-baseline", action="store_true")
     ap.add_argument("--update-baseline", action="store_true")
     ap.add_argument("--collect-check", action="store_true",
@@ -220,8 +310,8 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(a.root).resolve()
     baseline_path = Path(a.baseline)
     check_python()
-    if a.update_baseline and (a.files or a.no_baseline):
-        print("REFUSED: --update-baseline needs a complete, unfiltered run "
+    if (a.update_baseline or a.update_timings) and (a.files or a.no_baseline):
+        print("REFUSED: --update-baseline/--update-timings need a complete, unfiltered run "
               "(no --files, no --no-baseline).", file=sys.stderr)
         return 2
 
@@ -246,22 +336,46 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     deadline_at = t0 + a.deadline
     try:
+        tpath = Path(a.timings)
+        timings = json.loads(tpath.read_text(encoding="utf-8") or "{}") if tpath.exists() else {}
+        rel_of = {f: f.relative_to(root).as_posix() for f in files}
+        slow = [f for f in files if timings.get(rel_of[f], 0) > a.shard_over]
         with ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
-            futs = [pool.submit(run_file, f, root, tmp, i, a.cap, deadline_at)
-                    for i, f in enumerate(files)]
-            results = [f.result() for f in futs]
+            plans = {f: pool.submit(plan_shards, f, root, timings[rel_of[f]], a.shard_target, a.cap)
+                     for f in slow}
+            units = []  # (expected secs, file, targets or None)
+            for f in files:
+                shards = plans[f].result() if f in plans else []
+                if shards:
+                    units += [(timings[rel_of[f]] / len(shards), f, sh) for sh in shards]
+                else:
+                    units.append((timings.get(rel_of[f], 0), f, None))
+            units.sort(key=lambda u: -u[0])
+            futs = [(f, pool.submit(run_file, f, root, tmp, i, a.cap, deadline_at, sh, rel_of[f]))
+                    for i, (_, f, sh) in enumerate(units)]
+            by_file: dict[Path, list[dict]] = {}
+            for f, fut in futs:
+                by_file.setdefault(f, []).append(fut.result())
+        results = []
+        for f in files:
+            parts = by_file[f]
+            results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
         coll = collect_check(files, root, a.cap) if a.collect_check else None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     wall = time.monotonic() - t0
 
+    for r in results:
+        if r["status"] == "EMPTY" and r["file"] in EXPECTED_EMPTY:
+            r["status"] = "EMPTY (expected)"
     results.sort(key=lambda r: r["secs"])
     new, known, stale = classify(results, baseline, not a.no_baseline)
     w = max([len(r["file"]) for r in results] + [4])
     print(f"{'file':<{w}} {'coll':>5} {'pass':>5} {'fail':>5} {'skip':>5} {'err':>4} {'secs':>6}  status")
     for r in results:
         print(f"{r['file']:<{w}} {r['collected']:>5} {r['passed']:>5} {r['failed']:>5} "
-              f"{r['skipped']:>5} {r['errors']:>4} {r['secs']:>6.1f}  {r['status']}")
+              f"{r['skipped']:>5} {r['errors']:>4} {r['secs']:>6.1f}  {r['status']}"
+              + (f" ({r['shards']} shards)" if r.get("shards") else ""))
         if r.get("detail"):
             print(f"    {r['detail']}")
     tot = {k: sum(r[k] for r in results) for k in ("collected", "passed", "failed", "skipped", "errors")}
@@ -272,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
           + (f"; pytest --collect-only reports {coll} tests (runner counted {tot['collected']})"
              if a.collect_check else ""))
 
-    bad_status = [r for r in results if r["status"] not in ("OK", "FAILED", "COLLECT ERROR")]
+    bad_status = [r for r in results if r["status"] not in ("OK", "FAILED", "COLLECT ERROR", "EMPTY (expected)")]
     for r in bad_status:
         print(f"!! {r['status']}: {r['file']}")
     if a.collect_check and coll is None:
@@ -286,6 +400,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(known)} known failure(s) from baseline")
     for key in stale:
         print(f"STALE baseline entry now passes, remove it: {key}")
+
+    if a.update_timings:
+        if bad_status or wall >= a.deadline:
+            print("REFUSED: run was not complete, timings unchanged.", file=sys.stderr)
+        else:
+            fresh_t = {r["file"]: round(r.get("total_secs", r["secs"]))
+                       for r in sorted(results, key=lambda r: r["file"])}
+            Path(a.timings).write_text(json.dumps(fresh_t, indent=2) + "\n", encoding="utf-8")
+            print(f"Timings updated -> {a.timings}")
 
     if a.update_baseline:
         if bad_status or wall >= a.deadline:

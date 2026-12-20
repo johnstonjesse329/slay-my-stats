@@ -111,3 +111,49 @@ def test_update_baseline_refused_when_filtered(tree):
     rc, out = run(tree, "--update-baseline", "--files", str(p))
     assert rc == 2 and "REFUSED" in out
     assert not (tree / "baseline.json").exists()
+
+
+def sharded_tree(root):
+    body = "\n".join(
+        f"class Test{c}:\n" + "".join(f"    def test_{i}(self):\n        assert True\n" for i in range(n))
+        for c, n in (("A", 3), ("B", 3), ("C", 3))) + "\ndef test_mod():\n    assert True\n"
+    add(root, "test_slow.py", body)
+    add(root, "test_fast.py", PASS)
+    t = root / "timings.json"
+    t.write_text(json.dumps({"infra/tests/test_slow.py": 40}))
+    return t
+
+
+def test_sharding_splits_by_class_and_merges(tree):
+    t = sharded_tree(tree)
+    rc, whole = run(tree, "--timings", str(tree / "none.json"))
+    rc2, out = run(tree, "--timings", str(t), "--shard-target", "15")
+    assert rc == 0 and rc2 == 0
+    row = [l for l in out.splitlines() if "test_slow.py" in l][0]
+    assert "(3 shards)" in row
+    assert "collected=11 passed=11" in out and "collected=11 passed=11" in whole
+    assert "shards" not in [l for l in out.splitlines() if "test_fast" in l][0]
+
+
+def test_big_class_stays_one_shard(tree):
+    t = sharded_tree(tree)
+    body = ("class TestBig:\n" + "".join(f"    def test_{i}(self):\n        assert True\n" for i in range(9))
+            + "class TestSmall:\n    def test_x(self):\n        assert True\n")
+    add(tree, "test_slow.py", body)
+    rc, out = run(tree, "--timings", str(t), "--shard-target", "10")
+    row = [l for l in out.splitlines() if "test_slow.py" in l][0]
+    assert rc == 0 and "(2 shards)" in row and "collected=11 passed=11" in out
+
+
+def test_update_timings_and_expected_empty(tree):
+    sharded_tree(tree)
+    add(tree, "test_script.py", "x = 1\n")
+    t = tree / "t.json"
+    t.write_text("{}")
+    rc, out = run(tree, "--update-timings", "--timings", str(t))
+    assert rc == 1 and "EMPTY" in out  # unlisted empty file is still a failure
+    (tree / "infra" / "tests" / "test_script.py").unlink()
+    (tree / "tools" / "test_roster.py").write_text("x = 1\n")  # listed in EXPECTED_EMPTY
+    rc, out = run(tree, "--update-timings", "--timings", str(t))
+    assert rc == 0 and "EMPTY (expected)" in out
+    assert "infra/tests/test_slow.py" in json.loads(t.read_text())
