@@ -83,8 +83,16 @@ class ObjectCache:
         if (not key or key.startswith(("/", "\\")) or ".." in p.parts or "\\" in key
                 or ":" in key or p.name == _MANIFEST):
             raise ValueError(f"unsafe cache key: {key!r}")
-        path = (self.stage_dir / key).resolve()
-        if self.stage_dir.resolve() not in path.parents:
+        # Resolve the root once and join the key onto the resolved root, so both
+        # sides share one spelling of the prefix (8.3 short names, junctions,
+        # drive-letter case on Windows). Then test containment with pathlib.
+        root = self.stage_dir.resolve()
+        path = (root / key).resolve()
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            rel = None
+        if rel is None or rel == Path("."):
             raise ValueError(f"cache key escapes the cache folder: {key!r}")
         return path
 

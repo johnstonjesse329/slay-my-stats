@@ -107,6 +107,41 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.cache._path(bad)
 
+    def test_escape_shapes_rejected_and_normal_keys_accepted(self):
+        for bad in ("../x", "raw/../../x", "a/../../b", "a\\..\\..\\b", "C:/x", "C:\\x", "\\x", "/abs/x", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                self.cache._path(bad)
+        stage = (Path(self.tmp.name) / "gamma").resolve()
+        for good in ("raw/1/b", "telemetry/1/t", "raw/1/a.json"):
+            p = self.cache._path(good)
+            self.assertEqual(p, stage / good)
+
+    def test_relative_root_accepts_normal_keys(self):
+        import os
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.tmp.name)
+        cache = s3_cache.ObjectCache("b", "gamma", root="rel_cache", s3=self.s3)
+        self.assertEqual(cache._path("raw/1/b"), (Path(self.tmp.name) / "rel_cache" / "gamma" / "raw/1/b").resolve())
+
+    def test_link_pointing_outside_is_rejected(self):
+        import subprocess
+        stage = Path(self.tmp.name) / "gamma"
+        stage.mkdir()
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        link = stage / "raw"
+        try:
+            if sys.platform == "win32":
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                               check=True, capture_output=True)
+            else:
+                link.symlink_to(outside, target_is_directory=True)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("cannot create a directory link here")
+        with self.assertRaises(ValueError):
+            self.cache._path("raw/1/b")
+
     def test_failed_download_leaves_no_partial_file(self):
         self.s3.fail_on = "raw/1/b"
         with self.assertRaises(RuntimeError):
