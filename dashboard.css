@@ -1758,6 +1758,22 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   border-radius: 3px;
 }
 
+/* "Play-assisting mod detected" (a "!" in the run list, the full label in the run header) and its
+   one-line note under the header bar. */
+.run-assisted-tag {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 0 0.3rem;
+  color: var(--ember);
+  border: 1px solid var(--ember);
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.detail-run-char .run-assisted-tag { margin-left: 0.3rem; }
+@media (max-width: 700px) { .detail-run-char .run-assisted-tag { display: inline-block; margin: 0.15rem 0 0; } }
+.rh-assisted-note { margin: 0.4rem 0 0; font-size: var(--fs-sm); color: var(--text-dim); }
+
 /* "Custom" in the run header: a run set up with the custom run screen. Its modifiers
    are the data-tip. */
 .run-mode-tag {
