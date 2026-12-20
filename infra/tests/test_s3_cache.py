@@ -107,6 +107,72 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.cache._path(bad)
 
+    def test_escape_shapes_rejected_and_normal_keys_accepted(self):
+        for bad in ("../x", "raw/../../x", "a/../../b", "a\\..\\..\\b", "C:/x", "C:\\x", "\\x", "/abs/x", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                self.cache._path(bad)
+        stage = (Path(self.tmp.name) / "gamma").resolve()
+        for good in ("raw/1/b", "telemetry/1/t", "raw/1/a.json"):
+            p = self.cache._path(good)
+            self.assertEqual(p, stage / good)
+
+    def test_relative_root_accepts_normal_keys(self):
+        import os
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.tmp.name)
+        cache = s3_cache.ObjectCache("b", "gamma", root="rel_cache", s3=self.s3)
+        self.assertEqual(cache._path("raw/1/b"), (Path(self.tmp.name) / "rel_cache" / "gamma" / "raw/1/b").resolve())
+
+    def test_link_pointing_outside_is_rejected(self):
+        import subprocess
+        stage = Path(self.tmp.name) / "gamma"
+        stage.mkdir()
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        link = stage / "raw"
+        try:
+            if sys.platform == "win32":
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                               check=True, capture_output=True)
+            else:
+                link.symlink_to(outside, target_is_directory=True)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("cannot create a directory link here")
+        with self.assertRaises(ValueError):
+            self.cache._path("raw/1/b")
+
+    @unittest.skipUnless(sys.platform == "win32", "extended-length prefix is Windows only")
+    def test_extended_prefix_spelling_is_not_an_escape(self):
+        # Windows sometimes resolves a child with a \\?\ prefix while the root
+        # came back plain (seen when threads create folders at the same time).
+        real = Path.resolve
+        stage = self.cache.stage_dir
+
+        def flaky(p, *a, **k):
+            r = real(p, *a, **k)
+            return r if r == real(stage) else Path("\\\\?\\" + str(r))
+
+        with unittest.mock.patch.object(Path, "resolve", flaky):
+            got = self.cache._path("raw/1/c")
+        self.assertTrue(str(got).endswith("raw\\1\\c"))
+
+    def test_concurrent_path_on_fresh_cache_folder(self):
+        # Threads create directories while others resolve keys; the containment
+        # check must not depend on whether the folder exists yet.
+        from concurrent.futures import ThreadPoolExecutor
+        for rep in range(40):
+            cache = s3_cache.ObjectCache("b", f"fresh{rep}", root=self.tmp.name, s3=self.s3)
+
+            def work(i, cache=cache):
+                p = cache._path(f"raw/{i}/c")
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"x")
+                return cache._path(f"raw/{i}/c")
+
+            with ThreadPoolExecutor(max_workers=16) as pool:
+                list(pool.map(work, range(64)))
+
     def test_failed_download_leaves_no_partial_file(self):
         self.s3.fail_on = "raw/1/b"
         with self.assertRaises(RuntimeError):
