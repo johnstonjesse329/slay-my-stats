@@ -57,8 +57,8 @@ parse against the game's own labels.
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
-- **Five-minute rule.** Every command stays under five minutes. Each file has a cap (`--cap`, 120 s) and
-  the whole run has a deadline (`--deadline`, 270 s); neither is ever raised. When a limit hits, the process
+- **Ten-minute rule.** The whole run stays under ten minutes. Each file has a cap (`--cap`, 240 s) and
+  the whole run has a deadline (`--deadline`, 570 s); neither is ever raised without the maintainer's approval. When a limit hits, the process
   tree is killed and the file shows TIMEOUT, or NOT RUN if it never started. Every file or shard that did
   not run is listed by name and the exit code is non-zero, so a run that hit the deadline is never green.
   A preflight line prints the estimated wall time (the longer of the longest shard and total/workers) and

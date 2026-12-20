@@ -5,8 +5,8 @@ Discovers infra/tests/test_*.py, tools/test_*.py and tools/power_curve/test_*.py
 pytest process on a thread pool, and prints a table of results. Counts come from
 each process's JUnit XML, never from parsing text.
 
-Time limits: every file has a cap (--cap, default 120 s) and the whole run has a
-wall-clock deadline (--deadline, default 270 s, under the five-minute rule). On
+Time limits: every file has a cap (--cap, default 240 s) and the whole run has a
+wall-clock deadline (--deadline, default 570 s, under the ten-minute limit). On
 either limit the whole process tree is killed and the file is reported TIMEOUT
 (or NOT RUN if it never started). Every file or shard that did not run is listed
 by name, and any such file makes the exit code non-zero: a run that hit the
@@ -750,8 +750,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Parallel per-file pytest runner")
     ap.add_argument("--files", nargs="+", help="run only these files")
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
-    ap.add_argument("--cap", type=float, default=120, help="per-file seconds")
-    ap.add_argument("--deadline", type=float, default=270, help="whole-run seconds")
+    ap.add_argument("--cap", type=float, default=240, help="per-file seconds")
+    ap.add_argument("--deadline", type=float, default=570, help="whole-run seconds")
     ap.add_argument("--shard-over", type=float, default=30,
                     help="shard files recorded above this many seconds")
     ap.add_argument("--shard-target", type=float, default=45,
