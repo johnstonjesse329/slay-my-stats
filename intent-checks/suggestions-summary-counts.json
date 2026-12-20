@@ -1,0 +1,32 @@
+{
+  "branch": "suggestions-summary-counts",
+  "summary": "The run page Suggestions panel opens with a table of screens asked, not asked and not recorded (with followed counts) and shows an 'N asked' count beside the title",
+  "acceptance": [
+    "The Suggestions panel has a summary table with rows Asked, Not asked, Not recorded and Total, and columns Screens and Followed",
+    "The title shows how many screens were asked, and that number matches the Asked row",
+    "The Total row is the sum of the three rows above it (run 1797307859: 54 asked, 7 not asked, 16 not recorded)"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Suggestions summary table with counts",
+      "path": "/u/{player}#detail/1797307859",
+      "viewport": [1920, 1080],
+      "ready_when": ".run-help",
+      "expect": [
+        {"selector": ".run-help .run-help-sum thead th", "count": 3, "new": true},
+        {"selector": ".run-help .run-help-sum thead th:nth-child(2)", "text": "Screens", "new": true},
+        {"selector": ".run-help .run-help-sum thead th:nth-child(3)", "text": "Followed", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr", "count": 4, "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr:nth-child(1)", "text": "Asked", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr:nth-child(1) td:nth-child(2)", "text": "54", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr:nth-child(2)", "text": "Not asked", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr:nth-child(2) td:nth-child(2)", "text": "7", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr:nth-child(3)", "text": "Not recorded", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr:nth-child(3) td:nth-child(2)", "text": "16", "new": true},
+        {"selector": ".run-help .run-help-sum tbody tr.run-help-sum-total td:nth-child(2)", "text": "77", "new": true},
+        {"selector": ".run-help summary .deck-group-count", "text": "54 asked", "new": true}
+      ]
+    }
+  ]
+}

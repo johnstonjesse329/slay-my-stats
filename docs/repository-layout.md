@@ -14,7 +14,7 @@ slay-my-stats/
 │   ├── fight-tables.js      Overview page: per-boss and per-elite fight lanes
 │   ├── run-detail.js        Runs page
 │   ├── run-records.js       Runs page: Run records and win badges
-│   ├── run-help.js          Runs page: the suggestions the mod made on a run, asked or not (card picks, shops, map moves and the bot-pick kinds; one total in the header, asked, not recorded and not asked split; a shown call with a `src` is drawn as the suggested pick, whoever made it, with no bars)
+│   ├── run-help.js          Runs page: the suggestions the mod made on a run, asked or not (card picks, shops, map moves and the bot-pick kinds; a small table of screens asked, not asked and not recorded with how many were followed; a shown call with a `src` is drawn as the suggested pick, whoever made it, with no bars)
 │   ├── cards-page.js        Cards page (and the favorites tallies the Relics page shares)
 │   ├── relics-page.js       Relics page
 │   ├── events-page.js       Events page: each option taken at an event, how often, what it handed over;

@@ -11,7 +11,7 @@
 // it is unknown, and counted as neither (helpState, the one place that decides; the Overview chart uses it too).
 // A "map_pick" with clicks and a legacy "map" entry on the same floor are one ask (helpDedupe). Not-asked screens are
 // listed too, muted with a dashed edge and a dimmed icon, and counted apart, and an unknown one reads "Not recorded";
-// the counts and "followed x of y" are about asked screens only. The section
+// the "followed x of y" is about asked screens (not-asked ones show how many matched the logged pick, as "x of y" in the same column). The section
 // starts open on desktop and closed on a phone; each floor starts closed: a closed floor shows what was
 // taken, an open one everything on offer.
 //
@@ -25,8 +25,8 @@
 // counts) says whether it was followed, for asked and not-asked screens alike. The new kinds (ancient, event, map_pick, rest,
 // reward, treasure) are drawn the same way. An entry with no src keeps its bars and its mark-based verdict exactly as before.
 //
-// This is a count of help asked for, not a score. The header holds one total (followed x of y, then the not recorded
-// and not asked counts). A
+// This is a count of help asked for, not a score. The top of the open panel holds a small table (helpSummaryHtml): screens
+// asked, not asked and not recorded with followed x of y for the first two, and their total. A
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
 
 const HELP_STYLE = `
@@ -44,6 +44,16 @@ const HELP_STYLE = `
 .run-help-opt[data-card-pop] { cursor: help; }
 .run-help-opt .keep-bars { height: 1em; margin: 0; flex: none; }
 
+.run-help-sum { border-collapse: collapse; margin: 0 0 0.6rem; max-width: 100%; font-size: var(--fs-md); }
+.run-help-sum th, .run-help-sum td { padding: 0.25rem 0.9rem 0.25rem 0; border-bottom: 1px solid var(--hairline); text-align: left; }
+.run-help-sum thead th { color: var(--text-dim); font-weight: 500; }
+.run-help-sum tbody th { color: var(--text-dim); font-weight: 500; white-space: nowrap; }
+.run-help-sum td:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
+.run-help-sum td { color: var(--text); font-weight: 600; }
+.run-help-sum thead th:nth-child(2) { text-align: right; }
+.run-help-sum td:nth-child(3), .run-help-sum thead th:nth-child(3) { padding-left: 0.9rem; padding-right: 0; }
+.run-help-sum-total th, .run-help-sum-total td { color: var(--text); font-weight: 700; border-bottom: 0; }
+@media (max-width: 640px) { .run-help-sum { width: 100%; font-size: var(--fs-sm); } .run-help-sum th, .run-help-sum td { padding-right: 0.5rem; } }
 .run-help-tools { display: flex; justify-content: flex-end; margin-bottom: 0.4rem; }
 .run-help-tools .run-tag-btn { margin: 0; }
 .run-help-yes { color: var(--win); }
@@ -54,6 +64,7 @@ const HELP_STYLE = `
 .run-help > summary { cursor: pointer; list-style: none; }
 .run-help > summary::-webkit-details-marker { display: none; }
 .run-help > summary h2 { margin: 0; display: flex; align-items: baseline; gap: 0.5rem; }
+.run-help > summary .deck-group-count { font-family: "Segoe UI", system-ui, sans-serif; font-size: var(--fs-sm); font-weight: 500; color: var(--text-dim); }
 .run-help > summary h2::after { content: "+"; margin-left: auto; color: var(--text-dim); }
 .run-help[open] > summary h2::after { content: "−"; }
 .run-help[open] > summary { margin-bottom: 0.75rem; }
@@ -82,8 +93,8 @@ const HELP_STYLE = `
 @media (max-width: 640px) { .run-help-floor-body { padding-left: 0.2rem; } }
 `;
 
-// The only new visible words (DRAFT): the section title, the two labels and the expand/collapse control.
-const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", notRecorded: "Not recorded", expandAll: "Expand all", collapseAll: "Collapse all" };
+// The only new visible words (DRAFT): the section title, the table labels, the collapsed "N asked" count and the expand/collapse control.
+const HELP_WORDS = { title: "Suggestions", asked: "Asked", notAsked: "Not asked", notRecorded: "Not recorded", screens: "Screens", followed: "Followed", total: "Total", askedCount: "asked", expandAll: "Expand all", collapseAll: "Collapse all" };
 // Whether the player asked for the suggestion on this screen: "asked", "notAsked" or "unknown" (a map_pick from a build
 // that did not count clicks: its "asked" only says the screen opened). Every count of asks goes through here.
 function helpState(e) {
@@ -108,16 +119,22 @@ function helpAskCounts(entries) {
 // The Overview chart's tooltip text for a run's dot.
 const helpDotText = (no, n) => `Run ${no}: ${n.asked} asked` + (n.unknown ? ` · ${n.unknown} screen${n.unknown === 1 ? "" : "s"} not recorded` : "");
 
-// The panel's header count: "11 · followed 4 of 9 · not recorded 4 · Not asked 2 · followed 1 of 2".
-function helpHeaderText(entries) {
+// The panel's summary rows (shown at the top of the open panel): Asked, Not asked and Not recorded with their screen
+// counts and, for the first two, how many were followed, then a Total. Always all rows, even at 0; "–" for no verdict.
+function helpSummaryRows(entries) {
   const n = helpAskCounts(entries);
-  const total = helpTally(entries, entries.map(e => e.kind));
-  const said = total.judged ? ` · followed ${total.followed} of ${total.judged}` : "";
-  const saidUnasked = total.unaskedJudged ? ` · followed ${total.unaskedFollowed} of ${total.unaskedJudged}` : "";
-  return `${n.asked}${said}${n.unknown ? ` · not recorded ${n.unknown}` : ""}${n.notAsked ? ` · ${HELP_WORDS.notAsked} ${n.notAsked}${saidUnasked}` : ""}`;
+  const t = helpTally(entries, entries.map(e => e.kind));
+  return [
+    { label: HELP_WORDS.asked, count: n.asked, followed: t.judged ? `${t.followed} of ${t.judged}` : "–" },
+    { label: HELP_WORDS.notAsked, count: n.notAsked, followed: t.unaskedJudged ? `${t.unaskedFollowed} of ${t.unaskedJudged}` : "–" },
+    { label: HELP_WORDS.notRecorded, count: n.unknown, followed: "–" },
+    { label: HELP_WORDS.total, count: n.asked + n.notAsked + n.unknown, followed: "–", total: true },
+  ];
 }
-
-// The header is one total, no boxes: "Suggestions N · followed x of y · Not asked M · followed x of y".
+function helpSummaryHtml(entries) {
+  const rows = helpSummaryRows(entries).map(r => `<tr${r.total ? ' class="run-help-sum-total"' : ""}><th scope="row">${r.label}</th><td>${r.count}</td><td>${r.followed}</td></tr>`).join("");
+  return `<table class="run-help-sum"><thead><tr><th></th><th scope="col">${HELP_WORDS.screens}</th><th scope="col">${HELP_WORDS.followed}</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
 
 // What the player did with the shown suggestion: an entry with a call src has the parser's followedCall, every other entry the
 // mark-based "followed" it always had.
@@ -384,8 +401,8 @@ function helpPanelHtml(run) {
     if (last && last.floor === e.floor) last.entries.push(e);
     else floors.push({ floor: e.floor, entries: [e] });
   }
-  return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title}
-      <span class="deck-group-count">${helpHeaderText(entries)}</span></h2></summary>
+  return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title} <span class="deck-group-count">${helpAskCounts(entries).asked} ${HELP_WORDS.askedCount}</span></h2></summary>
+    ${helpSummaryHtml(entries)}
     <div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
     <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
 }

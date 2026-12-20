@@ -33,6 +33,11 @@ def render(run, floor, entries, node=None):
     return json.loads(out.stdout)
 
 
+def table(panel):
+    """The summary table of a panel as {row label: (screens, followed cell)}."""
+    return {m[0]: (m[1], m[2]) for m in re.findall(r'<tr[^>]*><th scope="row">([^<]*)</th><td>([^<]*)</td><td>([^<]*)</td></tr>', panel)}
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class RunHelpRender(unittest.TestCase):
     CARD = {"kind": "card", "floor": 2, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}],
@@ -171,8 +176,8 @@ class RunHelpRender(unittest.TestCase):
         self.assertNotIn("Followed", r["floor"])  # the panel draws neither verdict
         self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', r["panel"])), 1)  # the Heal; the Proceed and the single node are not drawn at all
         self.assertNotIn("Proceed", r["panel"])
-        self.assertNotIn("followed 1 of", r["panel"].replace("followed 1 of 1", ""))
-        self.assertIn("followed 1 of 1", render({"help": [heal, rest, one]}, 3, [heal, rest, one])["panel"])
+        self.assertEqual(table(r["panel"])["Asked"][1], "1 of 1")  # only the Heal is judged
+        self.assertEqual(table(render({"help": [heal, rest, one]}, 3, [heal, rest, one])["panel"])["Asked"][1], "1 of 1")
 
     def test_a_screen_asked_again_after_each_pickup_is_one_decision(self):
         ask = lambda opts, taken, pick, ok: {"kind": "card", "floor": 4, "asked": False, "options": [{"id": i} for i in opts],
@@ -183,7 +188,7 @@ class RunHelpRender(unittest.TestCase):
         r = render(run, 4, [], node={"floor": 3})
         self.assertEqual(r["panel"].count("run-help-floor-body"), 1)
         self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', r["panel"])), 1)  # one row, the first ask's full option set
-        self.assertIn("followed 1 of 1", r["panel"])  # the first pick (A) was taken during the visit
+        self.assertEqual(table(r["panel"])["Not asked"][1], "1 of 1")  # the first pick (A) was taken during the visit
         self.assertIn("Card \u2713", r["tags"])
         self.assertNotIn("Card 2", r["tags"])
         missed = [dict(asks[0], taken=["CARD.B"]), ask(["CARD.A", "CARD.C"], ["CARD.C"], 0, False)]
@@ -197,7 +202,7 @@ class RunHelpRender(unittest.TestCase):
         helped = [reward("POTION", 1), reward("CARD", 1), reward("SKIP", -1), reward("CARD", 0, call=False)]
         panel = render({"help": helped}, 5, [])["panel"]
         self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', panel)), 1)  # only the Skip pick stays; pickups and the bare row go
-        self.assertIn("followed 1 of 1", panel)  # the Skip pick, taken
+        self.assertEqual(table(panel)["Not asked"][1], "1 of 1")  # the Skip pick, taken
         multi = render({"mp": True, "help": helped[:2]}, 5, [])["panel"]
         self.assertEqual(len(re.findall(r'class="run-help-entry[ "]', multi)), 1)  # a party's pickups are kept (the two asks collapse into one decision)
 
@@ -315,7 +320,8 @@ class RunHelpRender(unittest.TestCase):
         old = {"kind": "card", "floor": 5, "asked": False, "options": [{"id": "CARD.A"}]}
         run = {"help": [asked, missed, unasked, old], "maps": []}
         b = render(run, 2, [])["panel"]
-        self.assertRegex(b, r'deck-group-count">2 · followed 1 of 2 · Not asked 2 · followed 1 of 1<')
+        self.assertEqual(table(b), {"Asked": ("2", "1 of 2"), "Not asked": ("2", "1 of 1"), "Not recorded": ("0", "–"), "Total": ("4", "–")})
+        self.assertIn('<span class="deck-group-count">2 asked</span></h2></summary>', b)
         self.assertNotIn("run-help-counts", b)
 
 
