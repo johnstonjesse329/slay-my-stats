@@ -55,23 +55,6 @@ class RecountTests(Uploads, unittest.TestCase):
         self.assertIn("[2/2]", lines[1])
 
 
-class AssistedRecountTests(Uploads, unittest.TestCase):
-    def test_recount_rewrites_stats_acts_seeds_and_index_without_the_assisted_run(self):
-        self.ingest(body_of(minimal_run(1700000001, seed="CLEAN"),
-                            minimal_run(1700000002, seed="AUTO", slay_my_stats_mod={"mods": [{"id": "SpeedX", "version": "1"}]}),
-                            minimal_run(1700000003, seed="BASE", slay_my_stats_mod={"mods": [{"id": "BaseLib", "version": "1"}]})))
-        slug = handler._read_index(self.store)[0][0]["slug"]
-        for key in (handler.STATS_KEY, handler.ACTS_KEY, handler.seeds_key(slug)):
-            self.store.delete(key)
-        out = handler.recount_stats(self.store, workers=1)
-        self.assertEqual(out["allRuns"], 2)
-        self.assertEqual(self.store.json(handler.STATS_KEY)["allRuns"], 2)
-        self.assertIn(handler.ACTS_KEY, self.store.objects)
-        self.assertEqual(sorted(s["s"] for s in self.store.json(handler.seeds_key(slug))["runs"]), ["BASE", "CLEAN"])
-        self.assertEqual(handler._read_index(self.store)[0][0]["runs"], 2)
-        self.assertEqual(len(self.store.runs()), 3)  # the month file still holds all three
-
-
 class RawOrderTests(Uploads, unittest.TestCase):
     def test_raw_uploads_come_in_key_order_however_the_reads_finish(self):
         keys = [f"raw/{STEAM_ID}/2026010{i}T000000Z-{i:016d}.ndjson.gz" for i in range(1, 8)]

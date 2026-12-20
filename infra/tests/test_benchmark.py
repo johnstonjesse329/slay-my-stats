@@ -124,17 +124,6 @@ class UploadFights(unittest.TestCase):
         self.assertIn(KEY, out.getvalue())
 
 
-class AssistedUploads(unittest.TestCase):
-    def test_assisted_uploads_leave_no_fights_but_other_mods_do(self):
-        key = raw_key(PLAYER_A, 1)
-        docs = [{**run_doc(100), "slay_my_stats_mod": {"mods": [{"id": "SpeedX", "version": "1"}]}},
-                {**run_doc(200), "slay_my_stats_mod": {"mods": [{"id": "Rewind", "version": "1"}]}}]
-        with mock.patch.object(benchmark.fight_demand, "monster_data", return_value={}):
-            got = benchmark.upload_fights(MemStore({key: upload(*docs)}), key)
-        self.assertEqual(got[100], {"fights": [], "assisted": True})
-        self.assertTrue(got[200]["fights"])
-
-
 class BadRuns(unittest.TestCase):
     def test_fight_room_without_model_id_is_dropped(self):
         good = run_doc(5)

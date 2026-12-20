@@ -55,11 +55,6 @@ if git diff --cached --name-only | grep -qE '^(js/.*\.js|site/.*\.js|run\.py|bui
     "$py" "$root/tools/check_beta_not_filtering.py" || exit 1
 fi
 
-# The page's list of play-assisting mod ids matches run.py's (see tools/check_assisted_mods.py).
-if git diff --cached --name-only | grep -qE '^(js/update\.js|run\.py|tools/check_assisted_mods\.py)$'; then
-    "$py" "$root/tools/check_assisted_mods.py" || exit 1
-fi
-
 # What's new screenshots stay newer than the page code they show (see
 # tools/check_whatsnew_shots.py): run when a post, a screenshot or a declared source is in the commit.
 staged=$(git diff --cached --name-only)

@@ -21,7 +21,6 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
       "path": "/u/{player}",             {player} is replaced by "player" (default splitswigs)
       "viewport": [1920, 1080],          optional
       "ready_when": "css selector",      required; visible only once the page has loaded its data
-      "patch_runs": {"mod": "SpeedX", "which": "newest"},   optional; see "Patched runs" below
       "upload_stub": {"files": [{"name": "1.run", "text": "{}"}], "result": {...}},   optional: for the /upload page, stands in for sign-in, the upload URL, S3 and the result poll, so a pick_files step can run on any stage
       "steps": [                         optional, run in order
         {"click": "selector"},
@@ -64,29 +63,6 @@ copy lives under `D:\smst-intent-scratch\<slug>\<branch|baseline|release>` (`SMS
 fresh and removed afterwards; the main checkout's `local_data` is only read. If the re-derivation fails or reads no
 log, the run is refused or inconclusive, never a pass. Gamma and prod runs ignore the key (they read live data, which
 the deploy re-derives). Leave it out for any change that does not alter stored numbers: those run exactly as before.
-
-## Patched runs
-
-A change that only shows on a run made with a particular mod (`mods` list of the run) can't be proved when no stored
-profile has such a run. A check may carry `"patch_runs": {"mod": "SpeedX", "which": "newest"}`. Before the page loads,
-the runner intercepts the player's month files (`/users/<player>/<YYYY-MM>.json.gz`) in the browser and adds
-`{"id": "SpeedX", "version": "1.0"}` to the `mods` list of exactly one run: the newest run (highest `ts`) of the newest
-month (last key of the summary's `months`). The patch is the same on every build and stage (branch, baseline, gamma,
-prod); it edits only the browser's in-flight copy, nothing is written to disk or S3, and `rederive` is unaffected.
-
-- Only `"which": "newest"` exists. `mod` is a mod id (`A-Za-z0-9_.-`). Unknown keys or values are errors.
-- If the player has no month file or no run to patch, the check FAILS (inconclusive on the baseline), never passes.
-- The patched run is a stand-in: write expectations about what the page does with such a run, not about its real data.
-
-```json
-{
-  "name": "A SpeedX run shows the mod chip",
-  "path": "/u/{player}",
-  "ready_when": ".example-run-list .example-row",
-  "patch_runs": {"mod": "SpeedX", "which": "newest"},
-  "expect": [{"selector": ".example-run-row .example-mod-chip", "min": 1, "new": true}]
-}
-```
 
 ## Example (fictional selectors, for illustration only)
 

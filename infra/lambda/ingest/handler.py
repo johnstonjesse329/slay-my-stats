@@ -1317,18 +1317,6 @@ def _coop_runs(runs) -> list[tuple[str, int]]:
     return [(r["seed"], r["ts"]) for r in runs if r.get("mp") and isinstance(r.get("seed"), str) and r["seed"]]
 
 
-def _withhold_assisted(coop: list, drop: list, runs) -> tuple[list, list]:
-    """(co-op entries, (seed, ts) to take off) without the profile's own runs from an auto-play game: only
-    the player's own entry goes, a partner's copy of the same game stays listed and counted. `runs` are
-    the profile's stored runs (the flag is sticky across copies, see merge_runs)."""
-    flagged = [r for r in runs if run.run_is_assisted(r)]
-    if not flagged:
-        return coop, drop
-    gone = {r["ts"] for r in flagged}
-    off = _coop_runs(flagged)
-    return [e for e in coop if e["ts"] not in gone], list(dict.fromkeys([*drop, *off]))
-
-
 def refresh_profile_links(store, steam_id: str, timings: dict | None = None) -> dict:
     """Only a player's multiplayer links (users/<slug>/_coop.json.gz), refreshed from
     coop/<seed> as it stands, for every multiplayer run on their stored months.
@@ -1417,19 +1405,10 @@ def _claim_slug(store, steam_id: str, name: str, data: bytes, meta: dict) -> str
     return slug
 
 
-# Stored with every month tally; a cached tally without it (or with an older number) was
-# counted before auto-play runs were left out and is recomputed (_tallies_for).
-TALLY_VERSION = 2
-
-
 def month_tally(runs: list[dict]) -> dict:
-    """The roster figures of one month's runs (see run_totals). Runs from a game with an
-    auto-play mod loaded are left out of every figure, including "n", the runs counted."""
-    out = {"v": TALLY_VERSION, "n": 0, "wins": 0, "a10": 0, "low": 0, "dread": 0, "last": 0, "chars": {}}
+    """The roster figures of one month's runs (see run_totals)."""
+    out = {"wins": 0, "a10": 0, "low": 0, "dread": 0, "last": 0, "chars": {}}
     for r in runs:
-        if run.run_is_assisted(r):
-            continue
-        out["n"] += 1
         out["last"] = max(out["last"], int(r.get("ts") or 0))
         cell = out["chars"].setdefault(r.get("char"), [None, 0])
         if not r.get("won"):
@@ -1453,11 +1432,10 @@ def run_totals(tallies) -> dict:
     """A player's roster figures from their per-month tallies (month_tally).
     wins: won runs, all modes; a10: won asc-10 runs, standard or dread;
     low: won standard-mode runs below asc 10; dread: won dread runs; last: newest run's ts; chars: {character: [highest
-    asc of a won standard run or None, 1 if a dread run was won]}; n: runs counted (the player
-    list's run count; a run from an auto-play game is in none of these)."""
-    out = {"n": 0, "wins": 0, "a10": 0, "low": 0, "dread": 0, "last": 0, "chars": {}}
+    asc of a won standard run or None, 1 if a dread run was won]}."""
+    out = {"wins": 0, "a10": 0, "low": 0, "dread": 0, "last": 0, "chars": {}}
     for t in tallies:
-        for k in ("n", "wins", "a10", "low", "dread"):
+        for k in ("wins", "a10", "low", "dread"):
             out[k] += t.get(k, 0)
         out["last"] = max(out["last"], t.get("last", 0))
         for c, (asc, dread) in t.get("chars", {}).items():
@@ -1473,10 +1451,10 @@ def _tallies_for(store, slug: str, months, known: dict) -> dict:
     """month -> tally for every month in `months`: from `known` where it has
     one, otherwise read from the month file (a profile from before tallies
     needs this once; the summary written next keeps them). A known tally
-    not stamped with TALLY_VERSION (written before a figure was added) counts as missing."""
+    without "low" (written before that figure) counts as missing."""
     out = {}
     for m in months:
-        if m in known and known[m].get("v") == TALLY_VERSION:
+        if m in known and "low" in known[m]:
             out[m] = known[m]
         else:
             got = store.get(month_key(slug, m))
@@ -1496,30 +1474,11 @@ def _update_index(store, slug: str, name: str, runs: int, now: float, totals: di
         players = [p for p in players if p["slug"] != slug]
         entry = {k: old[k] for k in ("wins", "a10", "low", "dread", "last", "chars") if k in old}
         entry.update(totals or {})
-        counted = entry.pop("n", None)  # runs that count; the list shows these, not every stored run
-        if counted is not None:
-            if counted == 0 and runs > 0:
-                return _drop_from_index(store, slug)  # every run is from an auto-play game
-            runs = counted
         updated = old["updated"] if keep_updated and "updated" in old else int(now)
         players.append({"slug": slug, "name": name, "runs": runs, "updated": updated, **entry})
         players.sort(key=lambda p: p["slug"])
         try:
             store.put(INDEX_KEY, _pack({"v": 1, "players": players}), {}, etag)
-            return
-        except StoreConflict:
-            continue
-    print(json.dumps({"warning": "index_update_failed", "slug": slug}))
-
-
-def _drop_from_index(store, slug: str) -> None:
-    """Take a player off the public list (their profile and month files stay reachable by link)."""
-    for _ in range(INDEX_RETRIES):
-        players, etag = _read_index(store)
-        if all(p["slug"] != slug for p in players):
-            return
-        try:
-            store.put(INDEX_KEY, _pack({"v": 1, "players": [p for p in players if p["slug"] != slug]}), {}, etag)
             return
         except StoreConflict:
             continue
@@ -1591,9 +1550,7 @@ EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 # 2: Touch of Orobas' starter upgrade (Black Blood...) is a relic handed over, not an offered one
 # (run.ancient_handed_over), so its offer, pick and skip counts change.
-# 3: runs from a game with an auto-play mod loaded (run.ASSISTED_MOD_IDS) are left out of every site-wide figure, seed
-# list and player-list count; the recount (stats, seeds and the player list) is the whole change: no parser bump.
-OFFERS_VERSION = 3
+OFFERS_VERSION = 2
 PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
 # picks[char]["cardsSince"][id]: the same slots as picks[char]["cards"][id], counting only the runs of a build at
 # or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds included, for
@@ -1784,9 +1741,6 @@ def tally(runs: list[dict], slug: str) -> dict:
     for r in runs:
         # Runs that stop this early are abandoned and should not count as losses.
         if _ends_before_floor_three(r):
-            continue
-        # A game with an auto-play mod loaded says nothing about play: it feeds no site-wide figure.
-        if run.run_is_assisted(r):
             continue
         stats["allRuns"] += 1
         if r.get("mode") in ("daily", "blitz", "custom"):
@@ -1991,8 +1945,7 @@ def seed_entry(r: dict) -> dict | None:
 
 
 def seed_entries(runs: list[dict]) -> list[dict]:
-    return [entry for r in runs if not _ends_before_floor_three(r) and not run.run_is_assisted(r)
-            and (entry := seed_entry(r))]
+    return [entry for r in runs if not _ends_before_floor_three(r) and (entry := seed_entry(r))]
 
 
 def merge_seeds(have: list[dict], new: list[dict]) -> list[dict]:
@@ -2210,17 +2163,9 @@ def merge_runs(old_runs: list[dict], new_runs: list[dict]) -> tuple[list[dict], 
     """
     by_ts = {r["ts"]: r for r in old_runs}
     added, already = [], 0
-    fresh = {}
-    for r in new_runs:  # later copies win, but an auto-play flag from any copy stays
-        prev = fresh.get(r["ts"])
-        if prev is not None and run.run_is_assisted(prev) and not run.run_is_assisted(r):
-            r = {**r, "assisted": True}
-        fresh[r["ts"]] = r
-    for r in fresh.values():
+    for r in {r["ts"]: r for r in new_runs}.values():
         if r["ts"] in by_ts:
             already += 1
-            if run.run_is_assisted(by_ts[r["ts"]]) and not run.run_is_assisted(r):
-                r = {**r, "assisted": True}  # a copy without the mod list cannot un-flag the run
         else:
             added.append(r)
         by_ts[r["ts"]] = r
@@ -2393,7 +2338,7 @@ def _merge_upload(store, steam_id: str, body: bytes, now: float, lookup_name,
             result["logHealth"] = health.tally_versions(mod_health)  # per mod version, small counts, for the digest
 
         # Before the early return below, so a copy sent again still refreshes its links.
-        coop, coop_drop = _withhold_assisted(*spool.coop(), stored)
+        coop, coop_drop = spool.coop()
         if coop or coop_drop:
             _update_coop(store, slug, coop, coop_drop)
 
@@ -2677,7 +2622,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
                 yield m, []
 
         # First pass, nothing written: the final run set of every month, and what would go.
-        months, dropped, early_coop, tally, kept_runs = {}, 0, [], {}, []
+        months, dropped, early_coop, tally = {}, 0, [], {}
         published, proposed = set(), {}
         snap = {}  # month -> ETag the first pass read; the second pass writes only over that
         for m, old in every_month(snap):
@@ -2696,7 +2641,6 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
             if runs:
                 months[m] = [r["ts"] for r in runs]
                 tally[m] = month_tally(runs)
-                kept_runs += [r for r in runs if run.run_is_assisted(r)]
         summary = {"slug": slug, "runs": sum(len(ts) for ts in months.values()),
                    "fromRaw": len(spool.ts), "noRaw": len(no_raw), "dropped": dropped,
                    "unreadableUploads": unreadable, "held": len(held_ts),
@@ -2731,7 +2675,7 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
                 except StoreConflict:
                     raise _MonthMoved() from None
         with _Clock(timings, "coop"):
-            coop, coop_drop = _withhold_assisted(*spool.coop(), kept_runs)
+            coop, coop_drop = spool.coop()
             _update_coop(store, slug, coop, [*coop_drop, *early_coop])
     with _Clock(timings, "put_summary"):
         try:
@@ -2746,33 +2690,6 @@ def _rebuild_profile_once(store, steam_id: str, now: float | None = None, dry_ru
     return summary
 
 
-def _refresh_index(store, roster: dict) -> None:
-    """Rewrite the roster figures of the listed players from a recount's run_totals, in one write: the
-    run count shown is the runs counted, and a player with none (every run from an auto-play game)
-    leaves the list. Their profile and month files stay where they were."""
-    if not roster:
-        return
-    for _ in range(INDEX_RETRIES):
-        players, etag = _read_index(store)
-        out = []
-        for p in players:
-            got = roster.get(p["slug"])
-            if got is None:
-                out.append(p)
-                continue
-            stored, totals = got
-            counted = totals.get("n", stored)
-            if counted == 0 and stored > 0:
-                continue
-            out.append({**p, "runs": counted, **{k: v for k, v in totals.items() if k != "n"}})
-        try:
-            store.put(INDEX_KEY, _pack({"v": 1, "players": out}), {}, etag)
-            return
-        except StoreConflict:
-            continue
-    print(json.dumps({"warning": "index_refresh_failed"}))
-
-
 def player_stats(store, slug: str):
     """What one player adds to the site stats: (a tally per month, run count, seed entries
     listed), or None when their profile is missing. Also rewrites their seed index
@@ -2781,19 +2698,14 @@ def player_stats(store, slug: str):
     got = store.get(blob_key(slug))
     if got is None:
         return None
-    tallies, seeded, count, months, off = [], [], 0, [], []
+    tallies, seeded, count = [], [], 0
     for _, runs in stored_months(store, slug, _unpack(got[0])):
         tallies.append(tally(runs, slug))
         seeded += seed_entries(runs)
         count += len(runs)
-        months.append(month_tally(runs))
-        off += _coop_runs(r for r in runs if run.run_is_assisted(r))
-    if off:  # this player's own co-op entries of auto-play games leave coop/ (partners keep theirs)
-        _update_coop(store, slug, [], off)
     old = store.get(seeds_key(slug))
     store.put(seeds_key(slug), _pack({"v": 1, "runs": seeded}), {}, old[2] if old else None)
-    # run_totals rides along so the recount can refresh the player list too (see recount_stats)
-    return tallies, count, len(seeded), run_totals(months)
+    return tallies, count, len(seeded)
 
 
 def recount_stats(store, workers: int = 8, report=None, read=None) -> dict:
@@ -2813,7 +2725,6 @@ def recount_stats(store, workers: int = 8, report=None, read=None) -> dict:
     players, _ = _read_index(store)
     total = empty_stats()
     read = read or (lambda slug: player_stats(store, slug))
-    roster = {}  # slug -> (stored run count, run_totals): refreshes the player list below
 
     def one(p):
         return read(p["slug"])
@@ -2824,16 +2735,13 @@ def recount_stats(store, workers: int = 8, report=None, read=None) -> dict:
             if result is None:
                 line = f"  [{done}/{len(players)}] {p['slug']}: listed but missing, skipped"
             else:
-                tallies, count, seeded, *rest = result
-                if rest and rest[0]:
-                    roster[p["slug"]] = (count, rest[0])
+                tallies, count, seeded = result
                 for t in (tallies() if callable(tallies) else tallies):
                     merge_stats(total, t)
                 line = f"  [{done}/{len(players)}] {p['slug']}: {count} runs, {seeded} seeded"
             if report:
                 report(line)
 
-    _refresh_index(store, roster)
     acts = split_acts(total)  # the per-act picks are their own file (the home page doesn't fetch them)
     store.put(STATS_KEY, _pack(total), {}, current[2] if current else None)
     store.put(ACTS_KEY, _pack(acts), {}, current_acts[2] if current_acts else None)
@@ -3422,10 +3330,10 @@ def _worker_stats(store, slug: str) -> dict:
     got = player_stats(store, slug)
     if got is None:
         return {"slug": slug, "missing": True}
-    tallies, count, seeded, totals = got
+    tallies, count, seeded = got
     key = f"{STATS_TMP_PREFIX}{slug}.json.gz"
     _put_over(store, key, _pack(tallies))
-    return {"slug": slug, "count": count, "seeded": seeded, "tmpKey": key, "totals": totals}
+    return {"slug": slug, "count": count, "seeded": seeded, "tmpKey": key}
 
 
 def _stats_from_worker(store, slug: str, client):
@@ -3445,7 +3353,7 @@ def _stats_from_worker(store, slug: str, client):
         store.delete(out["tmpKey"])
         return _unpack(got[0])
 
-    return tallies, out["count"], out["seeded"], out.get("totals")
+    return tallies, out["count"], out["seeded"]
 
 
 def _worker_client(parallel: int):

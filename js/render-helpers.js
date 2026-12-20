@@ -70,9 +70,6 @@ function renderPersonalBests() {
     // won flag are what the player actually died to.
     const lastFight = (run.fights || []).slice(-1)[0];
     if (lastFight && lastFight.type === "elite" && !lastFight.won) b.eliteDeaths++;
-    // Plain counts above keep an assisted run; records and streaks below leave it out (it stays on the
-    // profile but earns no personal best, and neither extends nor breaks a win streak).
-    if (runIsAssisted(run)) return;
     // Every "best" below is { value, ts } rather than a bare number, so the
     // card can link straight to the specific run that produced it — see
     // statLink below, which opens the run and widens any filters hiding it.

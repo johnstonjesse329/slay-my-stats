@@ -144,19 +144,6 @@ function moddedTagHtml(run, focusable = false) {
   return `<span class="run-modded-tag" data-tip="${["Mods loaded:", ...lines].join("\n")}"${focusable ? ` tabindex="0"` : ""}>Modded</span>`;
 }
 
-// A run from a game that loaded a mod that can play for the player (runIsAssisted, js/update.js).
-// Shown on the profile that owns the run only; the server keeps it off every site-wide figure.
-const ASSISTED_TAG_LABEL = "Play-assisting mod detected";
-const ASSISTED_RUN_NOTE = "A mod that can play for you was loaded, so this run stays on this profile and is left out of site-wide stats.";
-// The run list shows a compact mark so rows don't wrap; the label is its tip and accessible name.
-function assistedTagHtml(run, { compact = false, focusable = false } = {}) {
-  if (!runIsAssisted(run)) return "";
-  const label = escapeHtml(ASSISTED_TAG_LABEL);
-  if (compact) return `<span class="run-assisted-mark" data-tip="${label}" aria-label="${label}" role="img"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.2v4M8 4.6v.1"/></svg></span>`;
-  return `<span class="run-assisted-tag" data-tip="${label}" aria-label="${label}"${focusable ? ` tabindex="0"` : ""}>${label}</span>`;
-}
-const assistedNoteHtml = run => runIsAssisted(run) ? `<p class="rh-assisted-note">${escapeHtml(ASSISTED_RUN_NOTE)}</p>` : "";
-
 // "Custom" on a run set up with the custom run screen, its rule changes (the game's
 // modifiers, "MODIFIER.SEALED_DECK" and so on) in the hover text. Custom runs stay out of
 // the site-wide stats, since the changes make them unlike a normal run.
@@ -541,7 +528,7 @@ function renderDetailRunList(pageStep = 0) {
     const partyLabel = run.mp ? (party.length ? `Party: ${(named || party.map(char => ({ char }))).map(p => (p.label || fmtCharName(p.char)) + (p.name ? ` (${p.name})` : "")).join(", ")}` : "Multiplayer") : `Solo: ${fmtCharName(run.char)}`;
     const partyHtml = party.length ? party.slice(0, 4).map(c => charIconHtml(c)).join("") : (run.mp ? "Multi" : "Solo");
     return `<div class="detail-run-item${active ? " active" : ""}" data-ts="${run.ts}" role="option" aria-selected="${active}" tabindex="${active ? 0 : -1}">
-      <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}${assistedTagHtml(run, { compact: true })}</span>
+      <span class="detail-run-char">${charLabelHtml(run.char)}${seedTryHtml(run)}</span>
       <span class="detail-run-asc" style="color:var(--text-dim)">${ascHtml(runAsc(run), "detail-run-dread", true)}</span>
       <span class="detail-run-players" title="${escapeHtml(partyLabel)}" aria-label="${escapeHtml(partyLabel)}">${partyHtml}</span>
       <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.lossText}">${won ? "W" : "L"}</span>
@@ -743,7 +730,7 @@ function runHeaderBarHtml(run, owner, party = false) {
       ${run.mode === "dread" ? "" : `<span style="color:var(--text-dim)">A${run.asc}</span>`}
       <span style="color:var(--text-dim)">${run.floor != null ? `Floor ${run.floor}` : "—"}</span>
       <span style="color:var(--text-dim)">${fmtHrsMin(run.mins)}</span>
-      ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}${approxDataTagHtml(run, true)}${unverifiedTagHtml(run, true)}${party ? "" : assistedTagHtml(owner, { focusable: true })}
+      ${modeTagHtml(run)}${customTagHtml(run, true)}${moddedTagHtml(run, true)}${approxDataTagHtml(run, true)}${unverifiedTagHtml(run, true)}
       <span class="rh-meta">
         <span class="rh-date">${fmtDate(owner.ts)}</span>
         ${owner.seed ? `<span class="rh-seed"><span class="rh-seed-label">Seed</span>${owner.seed}</span>` : ""}
@@ -908,7 +895,6 @@ function showRunCopy(run, owner, note = "", players = null) {
     <div class="rh-banner ${run.won ? "rh-victory" : "rh-defeat"}${portrait ? " rh-has-portrait" : ""}${picked ? " rh-new" : ""}">
     ${portrait ? `<img class="rh-portrait" src="${portrait}" alt="">` : ""}
     ${runHeaderBarHtml(run, owner)}
-    ${assistedNoteHtml(owner)}
     ${partyLineHtml(owner, partyViewOf(owner.ts), note)}
     <div class="detail-run-headline-stats">
       ${headlineHtml}${ancientBoonsHtml}

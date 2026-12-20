@@ -346,19 +346,6 @@ off. What ties them together for certain is the party's Steam IDs, which a copy 
   run list (Runs page only, like the archetype tags) keeps the runs that every picked player is linked to; filtering is
   by name, since Steam IDs are never public.
 
-### Runs from auto-play games
-
-A run from a game where an auto-play mod was loaded says nothing about how a person plays. It stays on the
-player's own profile (month files and the owner's pages are unchanged) and is left out of everything else:
-the site-wide stats, the seed lists, the Players page figures (the run count shown is the runs counted; a
-player with none is not listed, though their profile still loads by link), the fight benchmark, showcase, OP runs, pick screens
-and the mod pack, and the co-op links of that player's own copy (a partner's own copy of the same game is
-unaffected). The mods are one list, `run.ASSISTED_MOD_IDS`, matched by id without regard to case; add only verified
-ones. Only the mod's own upload carries a mod list, so a later hand-uploaded copy of the same run keeps the
-flag (`merge_runs` writes `assisted`; `run.run_is_assisted` is the one reader). It applies to past runs through
-a recount (`OFFERS_VERSION` makes the deploy run one; no parser bump), and `tools/run_db.py` marks them with
-`runs.assisted` and leaves them out of `solo_standard`.
-
 ### Held runs
 
 A reference for investigated missing IDs is kept in [tools/held-run-sources.md](../tools/held-run-sources.md).
