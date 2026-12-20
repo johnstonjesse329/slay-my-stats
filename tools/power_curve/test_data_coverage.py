@@ -67,6 +67,10 @@ MUST_BE_READ = ["vulnBonus", "weakBonus", "debuffDouble", "maxEnergy", "turnEffe
                 "per_attacks"]
 
 
+needs_power_data = unittest.skipUnless(pc.PD, "power_data.json is a local, ignored file and is absent on this checkout")
+
+
+@needs_power_data
 class DataCoverage(unittest.TestCase):
     def test_every_rule_flag_is_read_or_documented(self):
         unread = []
@@ -99,6 +103,7 @@ class DataCoverage(unittest.TestCase):
         self.assertEqual(sorted(set(NOT_READ) - known), [])
 
 
+@needs_power_data
 class ExtractorCoverage(unittest.TestCase):
     """The step before that: does the extractor emit the flag at all?"""
 

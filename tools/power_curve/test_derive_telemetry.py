@@ -1336,6 +1336,8 @@ class EveryDeriveCallPassesTheMoveTable(unittest.TestCase):
                 f = n.func
                 if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)) != "derive":
                     continue
+                if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id == "self":
+                    continue  # a test's own helper method named derive, not derive_telemetry.derive
                 seen += 1
                 splat = any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg is None for k in n.keywords)
                 if len(n.args) < 2 and not splat and not any(k.arg == "moves" for k in n.keywords):
