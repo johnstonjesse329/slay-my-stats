@@ -589,7 +589,8 @@ class SlayMyStatsStack(Stack):
                 allowed_headers=["*"],
             )],
             # Upload results are only read while the page waits for them.
-            # Nothing else here expires: raw/ and analytics/ are kept for good.
+            # No current object but these expires: raw/, telemetry/ and analytics/ are kept for good;
+            # only old versions go (rules below).
             lifecycle_rules=[
                 s3.LifecycleRule(prefix="users/_uploads/", expiration=Duration.days(7)),
             ] + [
