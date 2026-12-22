@@ -409,8 +409,8 @@ PROD_ERRORS_METRIC = "ProdLambdaErrors"
 # $1 while normal months run well under $1, so the cap is $3 (the live budgets are already $3;
 # this keeps a deploy from putting them back to $1).
 KILL_SWITCH_BUDGET_USD = 3
-# The data bucket alarm: far past its size (24 MB on 2026-11-17), well under the 5 GB free tier.
-DATA_BUCKET_ALARM_BYTES = 2**30
+# The data bucket alarm: past its size (1.2 GB on 2026-12-22, about half of it old versions), under 5 GB.
+DATA_BUCKET_ALARM_BYTES = 3 * 2**30
 # Standing reserved-concurrency caps: the most copies of each function that run at once, and
 # so what a flood of requests can cost. The account limit is 1,000 (raised from 10); Lambda
 # keeps 100 of it unreserved. One stack reserves 10 + 20 + 20 + 60 + 1 = 111, gamma and prod
@@ -593,13 +593,24 @@ class SlayMyStatsStack(Stack):
             lifecycle_rules=[
                 s3.LifecycleRule(prefix="users/_uploads/", expiration=Duration.days(7)),
             ] + [
-                # A month of history for everything that is rewritten often.
+                # A month of old versions, except the rebuildable files in the rules below.
                 s3.LifecycleRule(
                     prefix=prefix,
                     noncurrent_version_expiration=Duration.days(30),
                     expired_object_delete_marker=True,
                 ) for prefix in ("users/", "mod/", "ids/", "coop/", "limits/", "analytics/", "raw/",
                                  "cache/", "telemetry/", "builds/")
+            ] + [
+                # A day for the big files rewritten on every upload or every night. Each can be
+                # rebuilt (tools/rebuild.py --stats-only, the nightly benchmark), and a month of
+                # full copies outgrew the uploads. Where two rules match, S3 uses the shorter one.
+                s3.LifecycleRule(prefix=prefix, noncurrent_version_expiration=Duration.days(1))
+                for prefix in ("users/_stats", "cache/benchmark-uploads", "cache/pick-screens")
+            ] + [
+                # A stats recount (tools/rebuild.py) writes one file per player here, then deletes it.
+                # On a versioned bucket a delete leaves the old copy and a marker behind.
+                s3.LifecycleRule(prefix="rebuild-tmp/", noncurrent_version_expiration=Duration.days(1),
+                                 expired_object_delete_marker=True),
             ],
         )
         if gamma:
@@ -1427,7 +1438,8 @@ class SlayMyStatsStack(Stack):
                  "Feedback can't be saved (table write capacity)"),
                 ("FeedbackReadThrottles", feedback_metric("ReadThrottleEvents"), 1,
                  "Feedback can't be read (table read capacity)"),
-                # S3 reports its size once a day. 24 MB on 2026-11-17; the free tier is 5 GB.
+                # S3 reports its size once a day. 24 MB on 2026-11-17, 1.2 GB on 2026-12-22 (about half
+                # of it old versions). raw/ and telemetry/ grow about 14 MB a day; the free tier is 5 GB.
                 ("DataBucketSize", bucket_size, DATA_BUCKET_ALARM_BYTES,
                  f"The data bucket is past {DATA_BUCKET_ALARM_BYTES // 2**30} GB"),
             )
