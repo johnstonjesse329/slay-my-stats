@@ -4,8 +4,9 @@ Reads the published player files in local_data/users/ (<slug>/YYYY-MM.json.gz; n
 _index.json.gz, only players listed there), writes one JSON and prints each feat's winner, the
 eligible and covered counts, and the flawless final boss list checked against _showcase.json.gz.
 
-Eligible: a won standard or dread run that run.run_is_assisted does not flag. Other mods never
-drop a run. One run per feat; a tie goes to the earliest run.
+Eligible for the feats and A10: a won standard or dread run that run.run_is_assisted does not
+flag. The flawless final boss list takes wins in every mode, assisted ones still left out. Other
+mods never drop a run. One run per feat; a tie goes to the earliest run.
 
     python tools/hall_of_fame_data.py [--users DIR] [--out FILE]
 """
@@ -128,10 +129,15 @@ def main():
               f"A{r.get('asc')} {mode_of(r)}{' multiplayer' if r.get('mp') else ''}; "
               f"covered {len(covered)}/{len(pool)}, tied {tied}")
 
-    flat = [(slug, r) for slug, r in reversed(pool) if flawless(r)]
-    print(f"Flawless final boss: {len(flat)} of {len(pool)} eligible wins "
+    # The flawless list takes every mode, as the home page's table does; only assisted runs stay out.
+    wins = sorted(((slug, r) for (slug, _), r in runs.items() if r.get("won") and not run_py.run_is_assisted(r)),
+                  key=lambda x: (x[1]["ts"], x[0]), reverse=True)
+    flat = [(slug, r) for slug, r in wins if flawless(r)]
+    print(f"Flawless final boss: {len(flat)} of {len(wins)} unassisted wins in any mode "
           f"({sum(1 for _, r in flat if r.get('mp'))} multiplayer); "
-          f"{sum(1 for _, r in pool if r.get('fights'))} have fights")
+          f"{sum(1 for _, r in wins if r.get('fights'))} have fights")
+    for slug, r in flat[:6]:
+        print(f"  {names[slug]} | {r['char']} | A{r.get('asc')} | ts={r['ts']} | {mode_of(r)}{' multiplayer' if r.get('mp') else ''}")
     check = check_showcase(args.users, runs, {(slug, r["ts"]) for slug, r in flat})
     print("Showcase check: " + json.dumps(check, indent=1))
 
