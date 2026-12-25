@@ -2,11 +2,13 @@
 
 Reads the published player files in local_data/users/ (<slug>/YYYY-MM.json.gz; names from
 _index.json.gz, only players listed there), writes one JSON and prints each feat's winner, the
-eligible and covered counts, and the flawless final boss list checked against _showcase.json.gz.
+eligible and covered counts, each record's top 10 runs, and the flawless final boss list checked
+against _showcase.json.gz.
 
 Eligible for the feats and A10: a won standard or dread run that run.run_is_assisted does not
 flag. The flawless final boss list takes wins in every mode, assisted ones still left out. Other
-mods never drop a run. One run per feat; a tie goes to the earliest run.
+mods never drop a run. Each record lists the top 10 runs (a player may repeat), ties earliest
+run first; a run without the figure is not in that record.
 
     python tools/hall_of_fame_data.py [--users DIR] [--out FILE]
 """
@@ -15,6 +17,7 @@ import gzip
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,7 +27,7 @@ import run as run_py  # noqa: E402
 CHARS = ["DEFECT", "FOOL", "IRONCLAD", "NECROBINDER", "REGENT", "SILENT"]
 MODES = ("standard", "dread")
 MONTH = re.compile(r"\d{4}-\d{2}\.json\.gz")
-TILE_FIELDS = ("ts", "char", "asc", "build", "mp", "mode", "won", "mins", "finalDeck", "finalRelics", "records")
+TOP = 10
 
 
 def load(path):
@@ -63,6 +66,12 @@ def flawless(r):
         return False
     last = fights[-1]
     return last.get("type") == "boss" and bool(last.get("won")) and last.get("dmg") == 0
+
+
+def ends_on_won_boss(r):
+    fights = r.get("fights") or []
+    last = fights[-1] if fights else {}
+    return last.get("type") == "boss" and bool(last.get("won"))
 
 
 def read_runs(users):
@@ -113,21 +122,28 @@ def main():
     def player(slug):
         return {"slug": slug, "name": names[slug]}
 
-    feats = []
+    feats, failed, total = [], [], 0
     for key, section, label, figure, largest in FEATS:
         covered = [(figure(r), slug, r) for slug, r in pool if figure(r) is not None]
-        if not covered:
-            print(f"{label}: no covered runs")
-            continue
-        # pool is oldest first and max/min keep the first of equals.
-        n, slug, r = (max if largest else min)(covered, key=lambda x: x[0])
-        tied = sum(1 for c in covered if c[0] == n)
-        card = ((r.get("records") or {}).get("largestHit") or {}).get("card") if key == "hit" else None
-        feats.append({"key": key, "section": section, "label": label, "n": n, "card": card,
-                      "run": {**{f: r.get(f) for f in TILE_FIELDS}, "player": player(slug)}})
-        print(f"{label}: {n}{f' ({card})' if card else ''} - {names[slug]} ({slug}) ts={r['ts']} {r['char']} "
-              f"A{r.get('asc')} {mode_of(r)}{' multiplayer' if r.get('mp') else ''}; "
-              f"covered {len(covered)}/{len(pool)}, tied {tied}")
+        # pool is oldest first and the sort is stable, so equals stay in run order.
+        top = sorted(covered, key=lambda x: -x[0] if largest else x[0])[:TOP]
+        most = max(Counter(slug for _, slug, _ in top).values(), default=0)
+        print(f"\n{label}: covered {len(covered)}/{len(pool)}, at most {most} of {len(top)} rows one player")
+        rows = []
+        for n, slug, r in top:
+            card = ((r.get("records") or {}).get("largestHit") or {}).get("card") if key == "hit" else None
+            ok = bool(r.get("won")) and ends_on_won_boss(r)
+            total += 1
+            if not ok:
+                failed.append(f"{label}: {slug} ts={r['ts']}")
+            print(f"  {n}{f' ({card})' if card else ''} | {names[slug]} | {r['char']} A{r.get('asc')} | ts={r['ts']} | "
+                  f"{mode_of(r)}{' multiplayer' if r.get('mp') else ''} | "
+                  f"modifiers: {', '.join(r.get('modifiers') or []) or 'none'}{'' if ok else ' | NOT a won boss ending'}")
+            rows.append({**player(slug), "ts": r["ts"], "char": r["char"], "asc": r.get("asc"),
+                         "mp": bool(r.get("mp")), "n": n, "card": card})
+        feats.append({"key": key, "section": section, "label": label, "rows": rows})
+    print(f"\nWon and ending on a won boss fight: {total - len(failed)} of {total} rows"
+          + "".join(f"\n  FAILED {f}" for f in failed) + "\n")
 
     # The flawless list takes every mode, as the home page's table does; only assisted runs stay out.
     wins = sorted(((slug, r) for (slug, _), r in runs.items() if r.get("won") and not run_py.run_is_assisted(r)),
