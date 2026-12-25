@@ -86,6 +86,7 @@ import copy
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -853,6 +854,28 @@ def entry_check(cfg, wt: Path, prev_tip: str) -> tuple[bool, str]:
     return cycle_check(wt, infra)
 
 
+def ratchet_check(wt: Path) -> str:
+    """"" when the merged tree is within its UI ratchet baseline (or has no ratchet), else why not. Two branches
+    raising one count merge cleanly to a baseline that is too low, so only the merged tip shows it."""
+    script = Path(wt) / "tools" / "check_ui_ratchet.py"
+    if not script.is_file():
+        return ""
+    try:
+        p = subprocess.run([sys.executable, "-B", str(script)], cwd=wt, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"the UI ratchet did not run: {e}"
+    if p.returncode == 0:
+        return ""
+    keys = re.findall(r"(?m)^  (\S+:[\w-]+): \d+, baseline ", p.stderr or "")
+    if not keys:
+        return "UI ratchet failed: " + " | ".join((p.stderr or p.stdout or "").strip().splitlines()[-6:])
+    allow = " ".join(f"--allow {k}" for k in keys)
+    return ("UI ratchet: counts rose past the baseline on the merged tip. Once the other changes are on gamma, "
+            f"rebase onto origin/gamma, run: python tools/check_ui_ratchet.py {allow} "
+            "and commit tools/ui_ratchet_baseline.json (or reuse an existing pattern instead).")
+
+
 def next_release_id(data: dict) -> str:
     day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
     used = [c["id"] for c in data["history"] + ([data["release"]] if data.get("release") else [])]
@@ -979,6 +1002,8 @@ def _merge(repo, cfg, worktree, say) -> int:
             ok, tail = entry_check(cfg, wt, tip)
             if not ok:
                 failure = "entry check failed: " + tail.replace("\n", " | ")
+        if not failure:
+            failure = ratchet_check(wt)
         if failure:
             git(wt, "merge", "--abort", check=False)
             git(wt, "reset", "-q", "--hard", tip)

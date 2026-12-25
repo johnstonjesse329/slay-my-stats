@@ -141,6 +141,9 @@ def _write(path, counts):
     path.write_text(body + "\n", encoding="utf-8", newline="\n")
 
 
+COMMIT_NOTE = f"check_ui_ratchet: commit {BASELINE} with the change"
+
+
 def main(argv=None, root=ROOT):
     ap = argparse.ArgumentParser(description="Hand-built UI patterns may not grow.")
     g = ap.add_mutually_exclusive_group()
@@ -170,9 +173,11 @@ def main(argv=None, root=ROOT):
             base[key] = counts[key]
         _write(path, base)
         print(f"check_ui_ratchet: allowed {', '.join(args.allow)}")
+        print(COMMIT_NOTE)
         return 0
     if args.update:
         _write(path, {k: min(v, counts.get(k, 0)) for k, v in base.items()})
+        print(COMMIT_NOTE)
     over = sorted(k for k, n in counts.items() if n > base.get(k, 0))
     for key in over:
         rel, _, signal = key.rpartition(":")

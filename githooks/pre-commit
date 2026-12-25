@@ -52,6 +52,11 @@ fi
 # Hand-built UI patterns do not grow (see tools/check_ui_ratchet.py).
 if [ -f "$root/tools/check_ui_ratchet.py" ] && git diff --cached --name-only | grep -qE '^(dashboard\.css|site/[^/]*\.(css|js)|site/pages/.*\.html|js/.*\.js|run\.py|build_site\.py|tools/check_ui_ratchet\.py|tools/ui_ratchet_baseline\.json)$'; then
     "$py" "$root/tools/check_ui_ratchet.py" || exit 1
+    # The check reads the working tree: an unstaged baseline would pass here and fail at the deploy.
+    if ! git diff --quiet -- tools/ui_ratchet_baseline.json; then
+        echo "check_ui_ratchet: tools/ui_ratchet_baseline.json has unstaged changes; stage it with this commit." >&2
+        exit 1
+    fi
 fi
 
 # A beta build is a normal build: no code may read the beta list to leave runs out (see

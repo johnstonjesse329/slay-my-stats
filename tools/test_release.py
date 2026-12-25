@@ -432,6 +432,31 @@ class Merge(Env):
         self.assertEqual(sh(wt, "git", "rev-parse", "HEAD"), c["tip"])
         self.assertEqual(sh(wt, "git", "rev-parse", "HEAD^1"), c["base"])
 
+    def test_two_raises_of_one_ui_ratchet_count_bounce_the_second(self):
+        # the intent-spec gate for site changes has its own tests; off here
+        cfg = {**release.settings(self.work), "INTENT": False}
+        off = mock.patch.object(release, "settings", lambda repo: cfg)
+        off.start()
+        self.addCleanup(off.stop)
+        # both raise js/a.js from 1 table to 2 at different places, with the same baseline line: a clean merge to 3
+        src = {f"tools/check_{n}.py": (TOOLS / f"check_{n}.py").read_text(encoding="utf-8")
+               for n in ("ui_ratchet", "styles")}
+        lines = ["<table>", *(f"x{i}" for i in range(10))]
+        text = lambda ls: "\n".join(ls) + "\n"
+        baseline = "tools/ui_ratchet_baseline.json"
+        self.branch("seed", {**src, "js/a.js": text(lines), baseline: '{\n"js/a.js:table": 1\n}\n'},
+                    frm="origin/gamma", push=False)
+        sh(self.work, "git", "push", "-q", "origin", "seed:gamma", "seed:main")
+        for name, at in (("a", 3), ("b", 9)):
+            self.branch(name, {"js/a.js": text(lines[:at] + ["<table>"] + lines[at:]),
+                               baseline: '{\n"js/a.js:table": 2\n}\n'}, frm="origin/gamma")
+            self.ready(name)
+        rc, wt = self.merge()
+        c = self.rel()
+        self.assertEqual(set(c["members"]), {"a"}, self.out())
+        self.assertIn("check_ui_ratchet.py --allow js/a.js:table", c["bounced"]["b"])
+        self.assertEqual(sh(wt, "git", "rev-parse", "HEAD"), c["tip"])
+
     def test_an_unqueued_branch_never_lands_and_a_held_one_drops_off(self):
         self.branch("a", {"a.txt": "a"})
         self.branch("b", {"b.txt": "b"})
