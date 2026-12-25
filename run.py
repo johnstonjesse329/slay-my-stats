@@ -2502,10 +2502,12 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
                        for href, label, g in site_links or [] if g == group)
     browse = _links("browse")
     more = _links("more")
+    # A phone's bar has no row for the browse links: copies in the More menu stand in for them (players.css).
+    in_menu = browse.replace('class="site-link"', 'class="site-link site-link-browse"')
     links = f"""
     <div class="site-more">
       <button class="site-more-btn" type="button" aria-expanded="false" aria-controls="site-more-menu">More<span class="more-dot" aria-hidden="true"></span></button>
-      <div class="site-more-menu" id="site-more-menu">{more}
+      <div class="site-more-menu" id="site-more-menu">{in_menu}{more}
       </div>
     </div>{_links("primary")}"""
     links += f"""
