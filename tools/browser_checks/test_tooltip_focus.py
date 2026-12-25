@@ -377,8 +377,14 @@ HELP_PILL = "#detail-help .run-help-floor > summary [data-card-pop]"
 
 
 def open_help(page):
-    page.wait_for_selector("#detail-help details.run-help", state="attached", timeout=30000)
-    page.evaluate("document.querySelector('#detail-help details.run-help').open = true")
+    page.wait_for_selector("#detail-help .run-help", state="attached", timeout=30000)
+    # Desktop is a <details>; a phone has a header button instead.
+    page.evaluate("""() => {
+        const details = document.querySelector('#detail-help details.run-help');
+        if (details) { details.open = true; return; }
+        const head = document.querySelector('#detail-help .run-help-head-btn');
+        if (head.getAttribute('aria-expanded') !== 'true') head.click();
+    }""")
     page.wait_for_timeout(500)
 
 

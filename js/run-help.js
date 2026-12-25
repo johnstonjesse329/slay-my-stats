@@ -12,8 +12,8 @@
 // A "map_pick" with clicks and a legacy "map" entry on the same floor are one ask (helpDedupe). Not-asked screens are
 // listed too, muted with a dashed edge and a dimmed icon, and counted apart, and an unknown one reads "Not recorded";
 // the "followed x of y" is about asked screens (not-asked ones show how many matched the logged pick, as "x of y" in the same column). The section
-// starts open on desktop and closed on a phone; each floor starts closed: a closed floor shows what was
-// taken, an open one everything on offer.
+// starts open on desktop; on a phone only the header and the summary table show until the header is tapped. Each floor
+// starts closed: a closed floor shows what was taken, an open one everything on offer.
 //
 // A card, shop or grid entry may carry "call" (run.py, _help_call): the model's suggestion, with "pick"
 // (an index into the entry's options, -1 for Skip) and "bars" (1-3). Its confidence is drawn as bars
@@ -25,7 +25,7 @@
 // counts) says whether it was followed, for asked and not-asked screens alike. The new kinds (ancient, event, map_pick, rest,
 // reward, treasure) are drawn the same way. An entry with no src keeps its bars and its mark-based verdict exactly as before.
 //
-// This is a count of help asked for, not a score. The top of the open panel holds a small table (helpSummaryHtml): screens
+// This is a count of help asked for, not a score. The top of the panel holds a small table (helpSummaryHtml): screens
 // asked, not asked and not recorded with followed x of y for the first two, and their total. A
 // run without run.help shows nothing: an older mod, a run uploaded from files, or no calls.
 
@@ -64,10 +64,16 @@ const HELP_STYLE = `
 .run-help > summary { cursor: pointer; list-style: none; }
 .run-help > summary::-webkit-details-marker { display: none; }
 .run-help > summary h2 { margin: 0; display: flex; align-items: baseline; gap: 0.5rem; }
-.run-help > summary .deck-group-count { font-family: "Segoe UI", system-ui, sans-serif; font-size: var(--fs-sm); font-weight: 500; color: var(--text-dim); }
+.run-help > summary .deck-group-count, .run-help-head-btn .deck-group-count { font-family: "Segoe UI", system-ui, sans-serif; font-size: var(--fs-sm); font-weight: 500; color: var(--text-dim); }
 .run-help > summary h2::after { content: "+"; margin-left: auto; color: var(--text-dim); }
 .run-help[open] > summary h2::after { content: "−"; }
 .run-help[open] > summary { margin-bottom: 0.75rem; }
+/* Phone: no <details>, so the table stays visible; the header button opens the rest. */
+.run-help > h2 { margin: 0 0 0.75rem; }
+.run-help-head-btn { display: flex; align-items: baseline; gap: 0.5rem; width: 100%; margin: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer; }
+.run-help-head-btn::after { content: "+"; content: "+" / ""; margin-left: auto; color: var(--text-dim); }
+.run-help-head-btn[aria-expanded="true"]::after { content: "−"; content: "−" / ""; }
+.run-help [hidden] { display: none; }
 .run-help-floors { border-top: 1px solid var(--hairline); }
 .run-help-floor { border-bottom: 1px solid var(--hairline); }
 .run-help-floor > summary { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.45rem 0.2rem; cursor: pointer; list-style: none; }
@@ -119,7 +125,7 @@ function helpAskCounts(entries) {
 // The Overview chart's tooltip text for a run's dot.
 const helpDotText = (no, n) => `Run ${no}: ${n.asked} asked` + (n.unknown ? ` · ${n.unknown} screen${n.unknown === 1 ? "" : "s"} not recorded` : "");
 
-// The panel's summary rows (shown at the top of the open panel): Asked, Not asked and Not recorded with their screen
+// The panel's summary rows (shown at the top of the panel): Asked, Not asked and Not recorded with their screen
 // counts and, for the first two, how many were followed, then a Total. Always all rows, even at 0; "–" for no verdict.
 function helpSummaryRows(entries) {
   const n = helpAskCounts(entries);
@@ -401,10 +407,17 @@ function helpPanelHtml(run) {
     if (last && last.floor === e.floor) last.entries.push(e);
     else floors.push({ floor: e.floor, entries: [e] });
   }
-  return `<details class="run-help chart-box"${isPhone() ? "" : " open"}><summary><h2>${HELP_WORDS.title} <span class="deck-group-count">${helpAskCounts(entries).asked} ${HELP_WORDS.askedCount}</span></h2></summary>
+  const count = `<span class="deck-group-count">${helpAskCounts(entries).asked} ${HELP_WORDS.askedCount}</span>`;
+  const rest = `<div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
+    <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div>`;
+  if (isPhone()) {
+    return `<div class="run-help chart-box"><h2><button type="button" class="run-help-head-btn" aria-expanded="false" aria-controls="run-help-body">${HELP_WORDS.title} ${count}</button></h2>
     ${helpSummaryHtml(entries)}
-    <div class="run-help-tools"><button type="button" class="run-tag run-tag-btn" data-help-toggle aria-expanded="false">${HELP_WORDS.expandAll}</button></div>
-    <div class="run-help-floors">${floors.map(f => helpFloorHtml(run, f.floor, f.entries)).join("")}</div></details>`;
+    <div id="run-help-body" hidden>${rest}</div></div>`;
+  }
+  return `<details class="run-help chart-box" open><summary><h2>${HELP_WORDS.title} ${count}</h2></summary>
+    ${helpSummaryHtml(entries)}
+    ${rest}</details>`;
 }
 
 // The Timeline tile's label for each kind of screen (reward is left to the detail panel). A grid is the deck screen
@@ -487,7 +500,14 @@ function renderRunHelp(run) {
 
 // The expand/collapse-all button: opens every floor, or closes them all once every one is open, and
 // follows the floors when one is opened or closed by hand (a details' toggle event does not bubble).
+// On a phone the header button also shows and hides everything under the summary table.
 function helpWireToggle(host) {
+  const head = host.querySelector(".run-help-head-btn");
+  head?.addEventListener("click", () => {
+    const body = host.querySelector("#run-help-body");
+    body.hidden = !body.hidden;
+    head.setAttribute("aria-expanded", String(!body.hidden));
+  });
   const btn = host.querySelector("[data-help-toggle]");
   const floors = host.querySelector(".run-help-floors");
   if (!btn || !floors) return;
