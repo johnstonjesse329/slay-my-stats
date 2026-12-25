@@ -16,7 +16,7 @@ HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
 const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight", Elite: "Elite", Unknown: "?" }, DATA: {}, document: {},
   escapeHtml: s => String(s).replace(/</g, "&lt;"), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id.replace(/^RELIC\./, ""),
-  titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => !!input.phone };
+  titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", fmtInt: n => Number(n).toLocaleString(), isPhone: () => !!input.phone };
 vm.createContext(ctx);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const src = fs.readFileSync(process.argv[1], "utf8") + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags, plan: helpTipHtml };";

@@ -18,7 +18,7 @@ HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
 const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight" }, DATA: {}, document: {},
   escapeHtml: s => String(s).replace(/</g, "&lt;"), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id,
-  titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: k => `<icon:${k}>`, keepBarsHtml: () => "", isPhone: () => false };
+  titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: k => `<icon:${k}>`, keepBarsHtml: () => "", fmtInt: n => Number(n).toLocaleString(), isPhone: () => false };
 vm.createContext(ctx);
 const [helpJs, chartsJs] = process.argv.slice(1);
 const asks = /^const helpAsks = .*;$/m.exec(fs.readFileSync(chartsJs, "utf8"))[0];
