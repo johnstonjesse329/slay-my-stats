@@ -1865,7 +1865,10 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     skipped_groups = tuple(g for g, var in ui_checks.SKIP_VARS.items() if os.environ.get(f"DEPLOY_SKIP_{var}") == "1")
     for g in skipped_groups:
         print(f"Check: skipping the {g} checks (DEPLOY_SKIP_{ui_checks.SKIP_VARS[g]}=1).")
-    sel = ui_checks.select(popup_files_changed(commit))
+    changed = popup_files_changed(commit)
+    if not ui_checks.static_check(changed, cwd=SRC):
+        raise DeployError("UI ratchet failed (tools/check_ui_ratchet.py, lines above).")
+    sel = ui_checks.select(changed)
     todo = ui_checks.order_for_report(ui_checks.plan_jobs(sel, skipped_groups=skipped_groups))
     print("Check: " + ui_checks.describe(sel, skipped_groups=skipped_groups).replace("\n", "\nCheck: "), flush=True)
     if todo:

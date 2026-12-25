@@ -206,6 +206,22 @@ UI_LOOKING = ("*.css", "*.html", "js/*.js", "site/*.js")
 SMOKE_TRIGGERS = ("js/*.js", "site/*.js")
 
 
+# The static ratchet on hand-built UI patterns (no browser, about a second), run for any change to the files it counts.
+STATIC_SCRIPT = "tools/check_ui_ratchet.py"
+STATIC_TRIGGERS = ("*.css", "*.html", "js/*.js", "site/*.js", "run.py", "build_site.py",
+                   STATIC_SCRIPT, "tools/ui_ratchet_baseline.json", "tools/check_styles.py")
+
+
+def static_check(changed, cwd=ROOT, python=None) -> bool:
+    """Run the static ratchet when `changed` (None: unknown) touches what it counts. False when it failed."""
+    if changed is not None and not any(matches(f.replace("\\", "/"), STATIC_TRIGGERS) for f in changed):
+        return True
+    if not (Path(cwd) / STATIC_SCRIPT).exists():
+        return True
+    return subprocess.run([python or sys.executable, str(Path(cwd) / STATIC_SCRIPT)], cwd=cwd,
+                          stdin=subprocess.DEVNULL).returncode == 0
+
+
 _TOOLS = Path(__file__).resolve().parent
 _IMPORTERS: dict = {}     # the table's scripts -> {tools module path: names of the checks that import it}
 
@@ -628,8 +644,11 @@ def main(argv=None) -> int:
         print("NO_UI (none): " + ", ".join(NO_UI))
         print("UNMAPPED_ON_PURPOSE (every check): " + (", ".join(UNMAPPED_ON_PURPOSE) or "(none)"))
         return 0
+    static_ok = True
     if args.all:
         sel = select(None)
+        if not args.dry_run:
+            static_ok = static_check(None)
         table = CHECKS + ((CLS_FULL,) if args.full_cls else ())
         if args.full_cls:
             sel.picked[CLS_FULL.name] = []
@@ -640,18 +659,20 @@ def main(argv=None) -> int:
             print(f"ui_checks: git could not diff against {args.changed}; running everything")
         sel = select(changed)
         table = CHECKS
+        if not args.dry_run:
+            static_ok = static_check(changed)
     jobs = order_for_report(plan_jobs(sel, table), table)
     print(describe(sel, table), flush=True)
     if jobs:
         print(describe_jobs(jobs), flush=True)
     if args.dry_run or not jobs:
-        return 0
+        return 0 if static_ok else 1
     started = time.time()
     results = run_checks(jobs, env=dict(os.environ), cap=args.cap)
     failed, unrun = report(results)
     print(f"ui_checks: {len(results)} jobs in {time.time() - started:.0f} s; "
           f"failed: {', '.join(failed) or 'none'}; could not run: {', '.join(unrun) or 'none'}")
-    return 1 if failed else (2 if unrun else 0)
+    return 1 if failed or not static_ok else (2 if unrun else 0)
 
 
 if __name__ == "__main__":

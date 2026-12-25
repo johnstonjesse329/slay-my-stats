@@ -49,6 +49,11 @@ if git diff --cached --name-only | grep -qE '^(dashboard\.css|site/.*\.(css|js)|
     "$py" "$root/tools/check_styles.py" || exit 1
 fi
 
+# Hand-built UI patterns do not grow (see tools/check_ui_ratchet.py).
+if [ -f "$root/tools/check_ui_ratchet.py" ] && git diff --cached --name-only | grep -qE '^(dashboard\.css|site/[^/]*\.(css|js)|site/pages/.*\.html|js/.*\.js|run\.py|build_site\.py|tools/check_ui_ratchet\.py|tools/ui_ratchet_baseline\.json)$'; then
+    "$py" "$root/tools/check_ui_ratchet.py" || exit 1
+fi
+
 # A beta build is a normal build: no code may read the beta list to leave runs out (see
 # tools/check_beta_not_filtering.py).
 if git diff --cached --name-only | grep -qE '^(js/.*\.js|site/.*\.js|run\.py|build_site\.py|infra/lambda/ingest/.*\.py|tools/.*\.py|tools/game_builds_policy\.json)$'; then
