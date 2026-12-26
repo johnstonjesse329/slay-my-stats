@@ -194,6 +194,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out.append(f"{where}: upload_stub needs {{\"files\": [{{\"name\", \"text\"}}], \"result\": {{...}}}}")
         if "patch_runs" in c:
             out += _validate_patch_runs(where, c["patch_runs"])
+        if "touch" in c and not isinstance(c["touch"], bool):
+            out.append(f"{where}: touch must be true or false")
         if not _is_str(c.get("name")):
             out.append(f"{where}: name must be a non-empty string")
         path = c.get("path")
