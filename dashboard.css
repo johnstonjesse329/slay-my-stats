@@ -4167,6 +4167,14 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   details.event-card[open] > summary::after { content: "\25BE"; }
   .event-sum { min-width: 0; overflow-wrap: anywhere; }
   .event-sum-line { display: block; color: var(--text-dim); font-size: var(--fs-xs); }
+  #page-overview .fold-shut { display: none !important; }
+  #page-overview .fold-titled > h3 { display: none; }
+  .ov-fold-btn { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; width: 100%; min-height: 44px; padding: 0; background: none; border: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer; }
+  .ov-fold-btn[hidden] { display: none; }
+  .ov-fold-btn::after { content: "\25B8"; color: var(--text-dim); }
+  .ov-fold-btn[aria-expanded="true"]::after { content: "\25BE"; }
+  div + .ov-fold-btn, .ov-fold-btn + .grid-1, .ov-fold-btn + #op-board { margin-top: 0; }
+  button.ov-fold-btn:not(h2 > button) { font-family: var(--font-head); font-size: var(--fs-lg); color: var(--text); font-weight: 700; margin: 1rem 0 0.75rem; }
 }
 /* Cards favorites: the character and You / All players columns keep to their text,
    so the card columns take the rest instead of the table spreading its slack around. */

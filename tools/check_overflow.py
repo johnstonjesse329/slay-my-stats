@@ -331,6 +331,11 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
                     except Exception:
                         fails.append((name, "blank page", f"nothing matching {wait_for} appeared"))
                 settle(page)
+                # Phones fold sections: open them, so what is inside is checked too.
+                expand = page.locator("#overview-fold-all[aria-expanded='false']:visible")
+                if name == "overview" and expand.count():
+                    expand.click()
+                    settle(page)
                 # A long relic name without a space (a translated or modded one), whatever the data holds.
                 page.evaluate("() => document.querySelectorAll('.relic-tile-name').forEach(n => { const t = [...n.childNodes].find(c => c.nodeType === 3); if (t) t.nodeValue = 'Wiederbelebungstrankflasche'; })")
                 if name == "seeds":   # the longest character name, whatever the profile's seeds hold

@@ -783,9 +783,18 @@ def open_details_check(page, rep, who, within):
         rep.skip("details", "expanders open in the page's flow; none of their contents is absolute/fixed (checked)")
 
 
+def expand_folds(page):
+    """Phones fold sections and event cards: open them, so what is inside is checked too."""
+    button = page.locator(".fold-all[aria-expanded='false']:visible")
+    if button.count():
+        button.first.click()
+        page.wait_for_timeout(600)
+
+
 def check_profile_pages(page, rep, size):
     who = "profile"
     goto_hash(page, "overview", 1200)
+    expand_folds(page)
     run_chart_group(page, rep, size, who, "chart-tooltip", "#page-overview ", False)
     run_element_group(page, rep, size, who, "item-tip", "#page-overview [data-card-pop], #page-overview [data-encounter-tip]")
     run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-overview")
@@ -796,6 +805,7 @@ def check_profile_pages(page, rep, size):
     goto_hash(page, "relics", 1000)
     run_element_group(page, rep, size, who, "favorites", ".fav-item", "#page-relics")
     goto_hash(page, "events", 1000)
+    expand_folds(page)
     run_element_group(page, rep, size, who, "event-art", ".event-art-thumbnail", "#page-events", expect=".event-art-preview")
     run_element_group(page, rep, size, who, "data-tip", "[data-tip]", "#page-events")
     open_details_check(page, rep, who, "#page-events")
