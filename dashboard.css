@@ -2894,6 +2894,11 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   /* Same for the offered-cards panel: it can only be hovered. */
   .deck-tile-row .deck-offers-tip { display: none !important; }
 }
+/* The narrowest phones hold two cards per row, so the outer columns are the odd and even tiles. */
+@media (max-width: 340px) {
+  .deck-tile-row .card-tile:nth-child(odd) .card-tooltip-wrap { left: 0; right: auto; transform: none; }
+  .deck-tile-row .card-tile:nth-child(even) .card-tooltip-wrap { left: auto; right: 0; transform: none; }
+}
 
 .card-tile {
   position: relative;
@@ -3683,6 +3688,15 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   .detail-run-header-row > :not(:first-child, :empty) { padding-left: 0.2rem; }
 }
 
+/* The narrowest phones: smaller text and tighter spacing, so the run list's seven columns fit the width. */
+@media (max-width: 340px) {
+  .detail-run-item, .detail-run-header-row { padding-left: 4px; padding-right: 2px; font-size: var(--fs-xs); }
+  .detail-run-item > * { font-size: var(--fs-xs); }
+  #detail-run-list { scrollbar-width: thin; }
+  .detail-run-item > :not(:first-child, :empty),
+  .detail-run-header-row > :not(:first-child, :empty) { padding-left: 0.1rem; }
+}
+
 /* Narrow screens only, not a phone turned sideways: landscape has room for
    the full tables. */
 @media (max-width: 700px) {
@@ -4056,6 +4070,8 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 .act-map-head .act-maps-relic { margin: 0 0 0 -4px; display: inline-flex; vertical-align: middle; }
 
 /* Everyone's per-turn numbers on an act card: a row a player, a column a measure. */
+/* Where the card is too narrow for every column, the table scrolls inside it, never the page. */
+.ka-party-scroll { overflow-x: auto; }
 .ka-party { width: 100%; border-collapse: collapse; margin-top: 0.4rem; font-variant-numeric: tabular-nums; }
 .ka-party caption { text-align: left; color: var(--text-dim); font-size: var(--fs-sm); padding-bottom: 0.25rem; }
 .ka-party th, .ka-party td { padding: 0.2rem 0.5rem; text-align: right; font-size: var(--fs-sm); }
