@@ -177,6 +177,8 @@ def validate_spec(obj, branch: str) -> list[str]:
         out += _unknown(where, c, CHECK_KEYS)
         if "upload_stub" in c and not (isinstance(c["upload_stub"], dict) and isinstance(c["upload_stub"].get("files"), list)):
             out.append(f"{where}: upload_stub needs {{\"files\": [{{\"name\", \"text\"}}], \"result\": {{...}}}}")
+        if "touch" in c and not isinstance(c["touch"], bool):
+            out.append(f"{where}: touch must be true or false")
         if not _is_str(c.get("name")):
             out.append(f"{where}: name must be a non-empty string")
         path = c.get("path")
