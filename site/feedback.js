@@ -277,7 +277,7 @@
     <div id="view-inbox" role="tabpanel">${inboxHtml(false)}</div>
   </section>
   <div id="grip" role="separator" aria-orientation="vertical" aria-label="Drag to widen the panel to the left" title="Drag to resize" hidden></div>
-  <button id="launcher" type="button" aria-label="Feedback"><span aria-hidden="true">✎</span> <span id="launcher-label">Feedback</span><span id="launcher-count" aria-hidden="true" hidden></span><span id="launcher-unread" aria-hidden="true" hidden></span></button>`;
+  <button id="launcher" type="button"><span aria-hidden="true">✎</span> <span id="launcher-label">Feedback</span><span id="launcher-count" aria-hidden="true" hidden></span><span id="launcher-unread" aria-hidden="true" hidden></span></button>`;
   const $ = id => root.getElementById(id);
   const ORIGIN = location.origin;
   const viewportNow = () => ({width: innerWidth, height: innerHeight, scale: devicePixelRatio, ...(navigator.maxTouchPoints > 0 ? {touch: true} : {})});
