@@ -1167,7 +1167,7 @@ function renderPartySupport(owner, runs) {
       <label class="party-support-breakdown"><input type="checkbox"> Player-to-player breakdown</label>
     </div>
     <p class="chart-caption party-support-coverage"></p>
-    <div class="party-support-table"></div>`;
+    <div class="edge-fade"><div class="party-support-table"></div></div>`;
   const selector = panel.querySelector("select");
   const breakdown = panel.querySelector('input[type="checkbox"]');
   const coverage = panel.querySelector(".party-support-coverage");
@@ -1195,6 +1195,7 @@ function renderPartySupport(owner, runs) {
   };
   for (const button of actButtons) button.onclick = () => renderAct(Number(button.dataset.act));
   renderAct(0);
+  fadeMoreRight(results);
 }
 
 function clearPartyView() {

@@ -765,6 +765,30 @@ const TABLE_CHUNK_ROWS = 60;
 // onChunk (scope, trs) after each chunk, for binding tooltips and listeners to
 //         the new rows only. `scope` answers querySelectorAll over them, so a
 //         binder written against a container works unchanged.
+// Marks the .edge-fade wrapper of a sideways-scrolling box while more columns remain, for the fade on
+// its right edge. The wrapper does not scroll, so popups inside the box are never masked. Safe to call
+// on every render.
+function fadeMoreRight(scroller) {
+  if (scroller._markMore) return scroller._markMore();
+  const wrap = scroller.parentElement;
+  const sizes = new ResizeObserver(() => scroller._markMore());
+  const watch = () => {
+    const table = scroller.querySelector("table");
+    if (table) sizes.observe(table);
+  };
+  scroller._markMore = () => {
+    watch();
+    wrap.classList.toggle("more-right", scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+    // Keeps the fade off the box's own scrollbars.
+    wrap.style.setProperty("--fade-right", `${scroller.offsetWidth - scroller.clientWidth}px`);
+    wrap.style.setProperty("--fade-bottom", `${scroller.offsetHeight - scroller.clientHeight}px`);
+  };
+  scroller.addEventListener("scroll", scroller._markMore, { passive: true });
+  sizes.observe(scroller);
+  new MutationObserver(scroller._markMore).observe(scroller, { childList: true });
+  scroller._markMore();
+}
+
 function fillTableProgressively(tbody, rows, rowHtml, onChunk, chunk = TABLE_CHUNK_ROWS) {
   // A re-render (sort, filter, character switch) invalidates a load in flight.
   const token = (tbody._fillToken = (tbody._fillToken || 0) + 1);
