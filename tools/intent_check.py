@@ -90,8 +90,8 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub"}
-STEP_KEYS = {"click", "select", "fill", "wait_for", "pick_files"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "touch"}
+STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
 SLUG_RX = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -115,9 +115,9 @@ def _validate_step(where: str, s) -> list[str]:
     out = _unknown(where, s, STEP_KEYS)
     ops = [k for k in s if k in STEP_KEYS]
     if len(ops) != 1:
-        return out + [f"{where}: exactly one of click/select/fill/wait_for/pick_files per step (got {len(ops)})"]
+        return out + [f"{where}: exactly one of click/tap/select/fill/wait_for/pick_files per step (got {len(ops)})"]
     k, v = ops[0], s[ops[0]]
-    if k in ("click", "wait_for", "pick_files"):
+    if k in ("click", "tap", "wait_for", "pick_files"):
         if not _is_str(v):
             out.append(f"{where}: {k} needs a selector string")
     elif not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) and _is_str(v[0])):
@@ -556,7 +556,8 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
                     url = base_url + chk["path"].replace("{player}", player)
                     label = f"{slug}: {chk['name']}"
                     w, h = chk.get("viewport") or DEFAULT_VIEWPORT
-                    context = browser.new_context(viewport={"width": w, "height": h})
+                    touch = bool(chk.get("touch"))
+                    context = browser.new_context(viewport={"width": w, "height": h}, has_touch=touch, is_mobile=touch)
                     if cookie and host == GAMMA_HOST:
                         context.add_cookies([{"name": COOKIE_NAME, "value": cookie, "url": f"https://{GAMMA_HOST}",
                                               "secure": True, "httpOnly": True, "sameSite": "Lax"}])
@@ -632,6 +633,8 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
         try:
             if "click" in s:
                 page.locator(s["click"]).first.click(timeout=EXPECT_TIMEOUT_MS)
+            elif "tap" in s:
+                page.locator(s["tap"]).first.tap(timeout=EXPECT_TIMEOUT_MS)
             elif "select" in s:
                 page.locator(s["select"][0]).first.select_option(s["select"][1], timeout=EXPECT_TIMEOUT_MS)
             elif "pick_files" in s:

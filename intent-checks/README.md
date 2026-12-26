@@ -20,10 +20,12 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
       "name": "...",
       "path": "/u/{player}",             {player} is replaced by "player" (default splitswigs)
       "viewport": [1920, 1080],          optional
+      "touch": true,                     optional: a touchscreen context (needed for tap)
       "ready_when": "css selector",      required; visible only once the page has loaded its data
       "upload_stub": {"files": [{"name": "1.run", "text": "{}"}], "result": {...}},   optional: for the /upload page, stands in for sign-in, the upload URL, S3 and the result poll, so a pick_files step can run on any stage
       "steps": [                         optional, run in order
         {"click": "selector"},
+        {"tap": "selector"},                  a finger tap; needs "touch": true
         {"select": ["selector", "value"]},
         {"fill": ["selector", "text"]},
         {"wait_for": "selector"},
