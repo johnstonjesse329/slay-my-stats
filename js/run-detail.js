@@ -4212,10 +4212,10 @@ function partyActFlowHtml(a, nodes, run, owner, row) {
     const rows = detailParty.map(p => ({ p, f: actFlow(p.run, p.slot, nodes, a.idx, sources) })).filter(r => r.f);
     if (!rows.length) return "";
     if (!rows.some(({ f }) => f.gained !== null)) lines.pop();
-    return `<table class="ka-party"><caption>Per fight turn</caption><thead><tr><th scope="col">Player</th>` +
+    return `<div class="ka-party-scroll"><table class="ka-party"><caption>Per fight turn</caption><thead><tr><th scope="col">Player</th>` +
       lines.map(([, label]) => `<th scope="col">${label}</th>`).join("") + `</tr></thead><tbody>` +
       rows.map(({ p, f }) => `<tr><th scope="row">${partyChartSwatch(p)} ${escapeHtml(p.label)}</th>` +
-        lines.map(([key]) => `<td>${fmt(f[key])}</td>`).join("") + `</tr>`).join("") + `</tbody></table>`;
+        lines.map(([key]) => `<td>${fmt(f[key])}</td>`).join("") + `</tr>`).join("") + `</tbody></table></div>`;
   }
   const f = actFlow(run, chartPartySlot(run, owner), nodes, a.idx, sources);
   if (!f) return "";
