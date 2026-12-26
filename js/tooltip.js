@@ -58,11 +58,15 @@ function getFloatingTooltipEl(anchor = null) {
 const TIP_GRACE_MS = 150;
 let tipTrigger = null;
 let tipHideTimer = null;
+let tapTitleTrigger = null;
 function cancelTipHide() {
   clearTimeout(tipHideTimer);
   tipHideTimer = null;
 }
 function scheduleTipHide() {
+  // A tapped title's box has no hover or focus to leave: the mouseout and blur a browser sends after
+  // the tap must not close it. It closes on an outside press, Escape or a scroll.
+  if (tipTrigger && tipTrigger === tapTitleTrigger) return;
   cancelTipHide();
   tipHideTimer = setTimeout(hideSharedTooltip, TIP_GRACE_MS);
 }
@@ -70,6 +74,7 @@ function hideSharedTooltip() {
   cancelTipHide();
   if (tipTrigger?.classList.contains("party-support-example")) floatingTooltipEl?.replaceChildren();
   tipTrigger = null;
+  tapTitleTrigger = null;
   if (!floatingTooltipEl) return;
   unwatchPopup(floatingTooltipEl);
   floatingTooltipEl.style.opacity = 0;
@@ -411,6 +416,72 @@ function dismissTips() {
 document.addEventListener("keydown", e => {
   if (e.key === "Escape") dismissTips();
 });
+
+// ---- Title text on a tap -----------------------------------------------------------------------
+// A touch screen has no hover, so what lives only in a title attribute or an SVG <title> opens in the
+// shared box on a tap. A mouse keeps the browser's own title tooltip. Anything a tap already does
+// something with is left alone. The listeners are bubble-phase on purpose: the feedback element
+// picker (site/feedback.js) stops its presses in capture, so nothing here runs while it is active.
+const TAP_TITLE_SKIP = "a[href], button:not(:disabled), input, select, textarea, label, summary, " +
+  "[role=button], [role=option], [data-sort], [data-pick], [data-card-pop], [data-tip], [data-encounter-tip], " +
+  `.party-support-example, ${TOUCH_TIP_TRIGGERS}, ${TIP_FOCUS_TRIGGERS}, ${TIP_BOXES}`;
+const TAP_SLOP = 10;
+let titleTap = null, titleTipOpenedAt = 0;
+
+function titleTextOf(el) {
+  const attr = el.getAttribute("title");
+  if (attr?.trim()) return attr;
+  const svg = [...el.children].find(c => c instanceof SVGTitleElement);
+  return svg?.textContent.trim() ? svg.textContent : "";
+}
+
+function showTitleTip(target) {
+  // zoom-in: an Act map opens large on a tap, so its titles open on the large one.
+  if (!target.isConnected || target.closest(TAP_TITLE_SKIP) ||
+      ["pointer", "zoom-in"].includes(getComputedStyle(target).cursor)) return;
+  let owner = target;
+  while (owner && !titleTextOf(owner)) owner = owner.parentElement;
+  if (!owner) return;
+  const el = getFloatingTooltipEl();
+  target.closest("dialog[open]")?.appendChild(el);   // a modal dialog covers everything outside it
+  cancelTipHide();
+  unwatchPopup(el);
+  tipTrigger = tapTitleTrigger = owner;
+  el.classList.remove("chart-tooltip-rich", "tip-passive");
+  el.classList.add("tip-live");
+  // textContent only: titles carry player names.
+  el.replaceChildren(...titleTextOf(owner).split("\n").map(line => {
+    const row = document.createElement("div");
+    row.className = "tap-title-line";
+    row.textContent = line;
+    return row;
+  }));
+  el.style.opacity = 1;
+  titleTipOpenedAt = performance.now();
+  const rect = owner.getBoundingClientRect();
+  placePopup(el, rect, { sides: ["below", "above", "right", "left"], gap: 6, avoid: [rect], scrollable: true });
+}
+
+const movedTooFar = e => Math.hypot(e.clientX - titleTap.x, e.clientY - titleTap.y) >= TAP_SLOP;
+document.addEventListener("pointerdown", e => {
+  // A second finger (not primary) makes the gesture a pinch or a two-finger scroll: no tap.
+  titleTap = e.isPrimary && e.pointerType !== "mouse"
+    ? { id: e.pointerId, x: e.clientX, y: e.clientY, target: e.target } : null;
+}, { passive: true });
+document.addEventListener("pointermove", e => {
+  if (titleTap && e.pointerId === titleTap.id && movedTooFar(e)) titleTap = null;
+}, { capture: true, passive: true });
+document.addEventListener("pointercancel", () => { titleTap = null; }, { capture: true, passive: true });
+document.addEventListener("pointerup", e => {
+  if (!titleTap || e.pointerId !== titleTap.id || e.pointerType === "mouse") return;
+  const tap = titleTap, far = movedTooFar(e);
+  titleTap = null;
+  if (!far) showTitleTip(tap.target);
+});
+document.addEventListener("scroll", e => {
+  if (tipTrigger && tipTrigger === tapTitleTrigger && e.target !== floatingTooltipEl
+      && performance.now() - titleTipOpenedAt > 400) hideSharedTooltip();
+}, { capture: true, passive: true });
 
 // "IRONCLAD" -> "Ironclad", for legends, labels, and tooltips
 function fmtCharName(char) {
