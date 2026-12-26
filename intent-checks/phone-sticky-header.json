@@ -1,0 +1,20 @@
+{
+  "branch": "phone-sticky-header",
+  "summary": "On a phone the run list's column header stays on top of the rows' rating bars while the list scrolls",
+  "acceptance": [
+    "Scrolling the run list never paints a rating bar over its column header (tools/browser_checks/test_sticky_headers.py)"
+  ],
+  "checks": [
+    {
+      "name": "Run list keeps its header and rows on a phone",
+      "path": "/u/{player}",
+      "viewport": [390, 844],
+      "ready_when": "#tab-detail",
+      "steps": [{"click": "#tab-detail"}],
+      "expect": [
+        {"selector": ".detail-run-header-row", "visible": true},
+        {"selector": ".detail-run-item", "min": 1}
+      ]
+    }
+  ]
+}
