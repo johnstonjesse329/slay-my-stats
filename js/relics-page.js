@@ -209,6 +209,7 @@ function renderRelicsTable() {
   };
   fillTableProgressively(document.getElementById("relics-tbody"), rows, relicRowHtml,
     scope => bindRelicTips(scope, "[data-relic-id]", el => el.dataset.relicId));
+  fadeMoreRight(table.parentElement);
 }
 
 // The relic opens on hover, tap or focus as a floating tooltip, as on the

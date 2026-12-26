@@ -2861,11 +2861,13 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <h2>Relic offer &amp; pick rates</h2>
   <p class="chart-caption" id="relics-caption">Every relic offered under the current filters.</p>
   <input type="text" class="seeds-input" id="relics-name-filter" placeholder="Filter by relic name…" aria-label="Filter relics by name" style="max-width:260px;margin-bottom:0.75rem">
-  <div class="pivot-wrap relics-list">
-    <table class="pivot" id="relics-table">
-      <thead id="relics-thead"></thead>
-      <tbody id="relics-tbody"></tbody>
-    </table>
+  <div class="edge-fade">
+    <div class="pivot-wrap relics-list">
+      <table class="pivot" id="relics-table">
+        <thead id="relics-thead"></thead>
+        <tbody id="relics-tbody"></tbody>
+      </table>
+    </div>
   </div>
 </div>
 
