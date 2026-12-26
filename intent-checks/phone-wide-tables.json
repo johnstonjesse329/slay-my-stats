@@ -1,0 +1,20 @@
+{
+  "branch": "phone-wide-tables",
+  "summary": "On phones the wide Relics table keeps relic names in view and fades where more columns remain",
+  "acceptance": [
+    "On a phone the Relics table's right edge fades while more columns remain",
+    "Every column is still there and sortable"
+  ],
+  "checks": [
+    {
+      "name": "Relics table marks more columns on a phone",
+      "path": "/u/{player}#relics",
+      "viewport": [390, 844],
+      "ready_when": "#relics-tbody tr",
+      "expect": [
+        {"selector": ".edge-fade.more-right .relics-list", "count": 1, "new": true},
+        {"selector": "#relics-thead th[data-sort]", "min": 7}
+      ]
+    }
+  ]
+}
