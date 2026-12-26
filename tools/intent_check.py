@@ -16,6 +16,9 @@ Rules the runner follows:
   - An expectation marked "new" must FAIL on the baseline build (origin/main) and pass everywhere else. With
     --baseline, a new expectation that passes, an old one that fails, or a ready_when/step that fails, is a
     failure with its own line (the last is inconclusive: the baseline could not show anything).
+  - A {"scroll": [selector, pixels]} step sets the first match's scrollTop at once (no smooth scrolling) and fails
+    if there is no match or it did not move. A "topmost" expectation passes only when the first match is visible
+    and every point sampled across its on-screen box hits it or a descendant (nothing is painted over it).
   - Screenshots go to output/intent/<release id or branch>/ on failure (--shots keeps the passes too).
   - Playwright missing is an error, never a silent skip.
 
@@ -91,8 +94,8 @@ def spec_path(branch: str) -> str:
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
 CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "touch"}
-STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files"}
-EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr"}
+STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
+EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
 SLUG_RX = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -115,11 +118,14 @@ def _validate_step(where: str, s) -> list[str]:
     out = _unknown(where, s, STEP_KEYS)
     ops = [k for k in s if k in STEP_KEYS]
     if len(ops) != 1:
-        return out + [f"{where}: exactly one of click/tap/select/fill/wait_for/pick_files per step (got {len(ops)})"]
+        return out + [f"{where}: exactly one of click/tap/select/fill/wait_for/pick_files/scroll per step (got {len(ops)})"]
     k, v = ops[0], s[ops[0]]
     if k in ("click", "tap", "wait_for", "pick_files"):
         if not _is_str(v):
             out.append(f"{where}: {k} needs a selector string")
+    elif k == "scroll":
+        if not (isinstance(v, list) and len(v) == 2 and _is_str(v[0]) and _is_nat(v[1]) and v[1] > 0):
+            out.append(f"{where}: scroll needs [selector, pixels] with pixels a positive integer")
     elif not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) and _is_str(v[0])):
         out.append(f"{where}: {k} needs [selector, text]")
     return out
@@ -137,7 +143,7 @@ def _validate_expect(where: str, e) -> list[str]:
     op, v = ops[0], e[ops[0]]
     if op in ("count", "min", "max") and not _is_nat(v):
         out.append(f"{where}: {op} must be a non-negative integer")
-    elif op in ("absent", "visible") and v is not True:
+    elif op in ("absent", "visible", "topmost") and v is not True:
         out.append(f"{where}: {op} must be true")
     elif op == "text" and not _is_str(v):
         out.append(f"{where}: text must be a non-empty string")
@@ -493,6 +499,39 @@ def _poll(fn, timeout_ms: int):
         time.sleep(0.1)
 
 
+# Sets scrollTop at once ("instant" overrides CSS smooth scrolling); returns [before, after].
+SCROLL_JS = """(el, top) => {
+  const before = el.scrollTop;
+  el.scrollTo({top, behavior: 'instant'});
+  return [before, el.scrollTop];
+}"""
+# Hit-tests a grid of points about 4px apart over the element's box clipped to the viewport, inset from each edge
+# by 6px (a quarter of a smaller box) so an ancestor's rounded corners and border do not count as a cover.
+TOPMOST_JS = """el => {
+  el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
+  const r = el.getBoundingClientRect();
+  const left = Math.max(r.left, 0), right = Math.min(r.right, document.documentElement.clientWidth);
+  const top = Math.max(r.top, 0), bottom = Math.min(r.bottom, document.documentElement.clientHeight);
+  const w = right - left, h = bottom - top;
+  if (!(w > 0 && h > 0)) return {ok: false, why: `no area on screen (${w}x${h})`};
+  const ix = Math.min(6, w / 4), iy = Math.min(6, h / 4);
+  const cols = Math.min(Math.ceil((w - 2 * ix) / 4), 200), rows = Math.min(Math.ceil((h - 2 * iy) / 4), 100);
+  const name = n => n.tagName.toLowerCase() + (n.id ? '#' + n.id : '')
+    + [...n.classList].map(c => '.' + c).join('');
+  let points = 0;
+  for (let j = 0; j <= rows; j++) {
+    for (let i = 0; i <= cols; i++) {
+      const x = left + ix + i * (w - 2 * ix) / cols, y = top + iy + j * (h - 2 * iy) / rows;
+      const hit = document.elementFromPoint(x, y);
+      points++;
+      if (!hit || !el.contains(hit))
+        return {ok: false, why: `covered by ${hit ? name(hit) : 'nothing'} at (${Math.round(x)}, ${Math.round(y)})`};
+    }
+  }
+  return points ? {ok: true, why: `topmost at all ${points} points`} : {ok: false, why: 'no points sampled'};
+}"""
+
+
 def evaluate(page, e: dict, timeout_ms: int | None = None):
     """One expectation against the page: (ok, operator, expected, observed). Auto-waits up to timeout_ms."""
     timeout_ms = EXPECT_TIMEOUT_MS if timeout_ms is None else timeout_ms
@@ -518,6 +557,14 @@ def evaluate(page, e: dict, timeout_ms: int | None = None):
             return any(e["text"] in t for t in texts), texts
         ok, obs = _poll(seen, timeout_ms)
         return ok, "text", e["text"], (" | ".join(obs))[:200] or "(no match)"
+    if "topmost" in e:
+        def on_top():
+            if not (loc.count() > 0 and loc.first.is_visible()):
+                return False, "no visible match"
+            got = loc.first.evaluate(TOPMOST_JS, timeout=timeout_ms)
+            return got["ok"], got["why"]
+        ok, obs = _poll(on_top, timeout_ms)
+        return ok, "topmost", "nothing painted over it", obs
     name, value = e["attr"]
 
     def attrs():
@@ -643,6 +690,10 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
                 page.locator(s["pick_files"]).first.set_input_files(folder, timeout=EXPECT_TIMEOUT_MS)
             elif "fill" in s:
                 page.locator(s["fill"][0]).first.fill(s["fill"][1], timeout=EXPECT_TIMEOUT_MS)
+            elif "scroll" in s:
+                before, after = page.locator(s["scroll"][0]).first.evaluate(SCROLL_JS, s["scroll"][1], timeout=EXPECT_TIMEOUT_MS)
+                if before == after:
+                    raise RuntimeError(f"it did not move (scrollTop stayed {before})")
             else:
                 page.locator(s["wait_for"]).first.wait_for(state="visible", timeout=EXPECT_TIMEOUT_MS)
         except Exception as e:
