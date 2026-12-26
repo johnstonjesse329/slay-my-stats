@@ -4156,6 +4156,18 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   .event-head { gap: 0.8rem; }
   .event-art, .event-art-thumbnail { flex-basis: 72px; width: 72px; height: 64px; }
 }
+/* Folding, phones only (the buttons and summaries are drawn there). */
+.fold-all { display: none; }
+@media (max-width: 700px) {
+  .fold-all:not([hidden]) { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
+  details.event-card > summary { cursor: pointer; list-style: none; min-height: 44px; margin-bottom: 0; }
+  details.event-card > summary::-webkit-details-marker { display: none; }
+  details.event-card[open] > summary { margin-bottom: 0.7rem; }
+  details.event-card > summary::after { content: "\25B8"; margin-left: auto; color: var(--text-dim); }
+  details.event-card[open] > summary::after { content: "\25BE"; }
+  .event-sum { min-width: 0; overflow-wrap: anywhere; }
+  .event-sum-line { display: block; color: var(--text-dim); font-size: var(--fs-xs); }
+}
 /* Cards favorites: the character and You / All players columns keep to their text,
    so the card columns take the rest instead of the table spreading its slack around. */
 .fav-card-table .fav-char-head { width: 170px; }

@@ -2916,6 +2916,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <div class="events-filter" id="events-filter">
     <input type="search" id="events-search" placeholder="Find an event or option" aria-label="Find an event or option" autocomplete="off">
     <div class="events-act-chips" id="events-act-chips"></div>
+    <button type="button" class="run-tag run-tag-btn fold-all" id="events-fold-all" aria-expanded="false" hidden>Expand all</button>
   </div>
   <div id="events-list"></div>
 </div>

@@ -303,6 +303,19 @@ function placeEventArtPreview(thumbnail) {
   preview.style.visibility = "visible";
 }
 
+// Phones fold each card to a short summary (a <details>); the cards left open by hand are kept by
+// event id across re-renders. A search opens its matches without remembering them.
+const eventsOpen = new Set();
+
+// Draft wording, pending approval.
+function eventSummaryHtml(you, all) {
+  const visits = n => `${fmtInt(n)} visit${n !== 1 ? "s" : ""}`;
+  const count = `You ${visits(you?.visits || 0)}${all ? ` · All ${fmtInt(all[1])}` : ""}`;
+  const top = you?.options.reduce((best, o) => !best || o.taken > best.taken ? o : best, null);
+  return `<span class="event-sum-line">${count}</span>` + (top && top.taken
+    ? `<span class="event-sum-line">${escapeHtml(top.label)} · ${Math.round(top.wins / top.taken * 100)}% win of ${fmtInt(top.taken)}</span>` : "");
+}
+
 function eventCardHtml(id, you, all) {
   const art = eventArtHtml(id);
   const staged = you[id]?.staged || all?.[id]?.staged;
@@ -316,10 +329,26 @@ function eventCardHtml(id, you, all) {
   }));
   // Which steps the player's own runs reached (null when they have none to compare).
   const seenStages = you[id]?.stages.length ? new Set(you[id].stages.map(s => s.stage)) : null;
-  return `<section class="event-card${art ? " event-card-art" : ""}">
+  const cls = `event-card${art ? " event-card-art" : ""}`;
+  const cols = `<div class="event-cols">${eventColumnHtml("you", you[id], staged, forcedIntro, openStages, null)}${all ? eventColumnHtml("all", all[id], staged, forcedIntro, openStages, seenStages) : ""}</div>`;
+  if (!isPhone()) return `<section class="${cls}">
         <div class="event-head">${art}<h3>${eventName(id)}</h3></div>
-        <div class="event-cols">${eventColumnHtml("you", you[id], staged, forcedIntro, openStages, null)}${all ? eventColumnHtml("all", all[id], staged, forcedIntro, openStages, seenStages) : ""}</div>
+        ${cols}
       </section>`;
+  const open = query || eventsOpen.has(id);
+  return `<details class="${cls}" data-event="${escapeHtml(id)}"${open ? " open" : ""}>
+        <summary class="event-head">${art}<span class="event-sum"><h3>${eventName(id)}</h3>${eventSummaryHtml(you[id], all && [id, all[id]?.visits || 0])}</span></summary>
+        ${cols}
+      </details>`;
+}
+
+function syncEventsFoldAll() {
+  const btn = document.getElementById("events-fold-all");
+  const cards = [...document.querySelectorAll("#events-list details.event-card")];
+  btn.hidden = !cards.length;
+  const open = cards.length > 0 && cards.every(d => d.open);
+  btn.textContent = open ? HELP_WORDS.collapseAll : HELP_WORDS.expandAll;
+  btn.setAttribute("aria-expanded", String(open));
 }
 
 function renderEventsPage() {
@@ -342,6 +371,7 @@ function renderEventsPage() {
     ? sections.map(([a, list]) => `<h3 class="events-act-head">${a === "shared" ? "Any act" : a}</h3>`
         + list.map(id => eventCardHtml(id, you, all)).join("")).join("")
     : `<p class="event-none">${every.length ? "No events match." : "No events recorded under the current filters."} ${emptyClearButtonHtml("events")}</p>`;
+  syncEventsFoldAll();
 }
 
 document.getElementById("events-search").addEventListener("input", e => { eventsQuery = e.target.value; renderEventsPage(); });
@@ -349,11 +379,29 @@ const eventsList = document.getElementById("events-list");
 // Opening or closing a decision step does the same to its counterpart in the other column.
 eventsList.addEventListener("toggle", e => {
   const d = e.target;
+  if (d.matches?.("details.event-card")) {
+    if (!eventsQuery.trim()) eventsOpen[d.open ? "add" : "delete"](d.dataset.event);
+    syncEventsFoldAll();
+    return;
+  }
   if (!d.matches?.("details.event-stage")) return;
   d.closest(".event-card").querySelectorAll("details.event-stage").forEach(o => {
     if (o !== d && o.dataset.stage === d.dataset.stage && o.open !== d.open) o.open = d.open;
   });
 }, true);
+// Tapping the picture opens its preview, not the card around it.
+eventsList.addEventListener("click", e => {
+  if (e.target.matches(".event-art-thumbnail")) e.preventDefault();
+});
+document.getElementById("events-fold-all").addEventListener("click", () => {
+  const cards = [...eventsList.querySelectorAll("details.event-card")];
+  const open = !cards.every(d => d.open);
+  cards.forEach(d => { d.open = open; });
+});
+// The card is a different element on each side of the phone breakpoint.
+PHONE_MQ.addEventListener("change", () => {
+  if (eventsList.childElementCount) renderEventsPage();
+});
 eventsList.addEventListener("pointerover", e => {
   if (e.pointerType === "mouse" && e.target.matches(".event-art-thumbnail")) {
     requestAnimationFrame(() => placeEventArtPreview(e.target));
