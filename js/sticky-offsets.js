@@ -42,3 +42,18 @@ function syncFilterBarOffset() {
   window.addEventListener("resize", syncFilterBarOffset);
   syncFilterBarOffset();
 })();
+
+// Sticky rows under a "Jump to" bar dock at its height, which differs by page, width and font: measure it
+// into --detail-nav-h. While the bar is hidden the stylesheet's value stands.
+(function watchSectionNavOffset() {
+  if (typeof ResizeObserver !== "function") return;
+  for (const nav of document.querySelectorAll(".detail-section-nav")) {
+    const page = nav.closest("#detail-content, #page-overview");
+    if (!page) continue;
+    new ResizeObserver(() => {
+      const height = nav.getBoundingClientRect().height;
+      if (height) page.style.setProperty("--detail-nav-h", `${height}px`);
+      else page.style.removeProperty("--detail-nav-h");
+    }).observe(nav, { box: "border-box" });
+  }
+})();
