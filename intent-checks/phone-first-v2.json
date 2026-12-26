@@ -1,0 +1,38 @@
+{
+  "branch": "phone-first-v2",
+  "summary": "Phone first screen: the header is one row, with Players and OP runs in the More menu; desktop unchanged",
+  "acceptance": [
+    "On a phone the separate Players and OP runs row is gone from the header",
+    "On a phone the More menu holds Players and OP runs",
+    "On desktop Players and OP runs stay in the header row, with no copies showing in the More menu, and Feedback keeps its label"
+  ],
+  "checks": [
+    {
+      "name": "Phone header is one row and More holds Players and OP runs",
+      "path": "/u/{player}",
+      "viewport": [390, 844],
+      "ready_when": "#player-head.band-profile h1",
+      "steps": [
+        {"click": ".site-more-btn"}
+      ],
+      "expect": [
+        {"selector": ".site-browse .site-link:visible", "count": 0, "new": true},
+        {"selector": ".site-more-menu .site-link-browse:visible", "count": 2, "new": true},
+        {"selector": ".site-more-menu .site-link-browse[href='/players']:visible", "count": 1, "new": true},
+        {"selector": ".site-more-menu .site-link-browse[href='/op-runs']:visible", "count": 1, "new": true},
+        {"selector": "#launcher", "visible": true}
+      ]
+    },
+    {
+      "name": "Desktop header and Feedback are as before",
+      "path": "/u/{player}",
+      "viewport": [1920, 1080],
+      "ready_when": "#player-head.band-profile h1",
+      "expect": [
+        {"selector": ".site-browse .site-link:visible", "count": 2},
+        {"selector": ".site-more-menu .site-link-browse:visible", "count": 0},
+        {"selector": "#launcher #launcher-label", "visible": true}
+      ]
+    }
+  ]
+}
