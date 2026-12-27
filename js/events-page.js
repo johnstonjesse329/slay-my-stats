@@ -96,7 +96,6 @@ function eventGrantText(option) {
   return parts.length ? parts.join(", ") : "not recorded";
 }
 
-// Draft wording, pending approval.
 const EVENT_UNSEEN_LABEL = n => `${n} more step${n !== 1 ? "s" : ""} only other players reached`;
 
 const EVENT_FORCED_INTRO = new Set([
@@ -337,7 +336,7 @@ function eventCardHtml(id, you, all) {
       </section>`;
   const open = query || eventsOpen.has(id);
   return `<details class="${cls}" data-event="${escapeHtml(id)}"${open ? " open" : ""}>
-        <summary class="event-head">${art}<span class="event-sum"><h3>${eventName(id)}</h3>${eventSummaryHtml(you[id], all && [id, all[id]?.visits || 0])}</span></summary>
+        <summary class="event-head">${art}<div class="event-sum"><h3>${eventName(id)}</h3>${eventSummaryHtml(you[id], all && [id, all[id]?.visits || 0])}</div></summary>
         ${cols}
       </details>`;
 }

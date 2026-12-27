@@ -53,6 +53,7 @@ from preview_server import ROOT, start_server, stop_server   # noqa: E402  (the 
 
 DEFAULT_SIZES = "1100x800,1280x720,1600x790@1.25,1920x1080,390x844m"
 PAGES = ["overview", "runs", "solo", "multi", "seeds", "relics", "players", "op-runs"]
+PHONE_WIDTH = 700      # PHONE_BP in js/data.js
 LONG_NAME = "W" * 64   # unbreakable, wider than any box
 
 # What is looked at: (label, selector, container selector or None). An element must lie inside the
@@ -306,8 +307,11 @@ def choose_runs(browser, base, wanted):
     sys.exit("check_overflow: no local profile has both a solo and a linked multiplayer run")
 
 
-def expand_folds(page):
-    """Phones fold sections and event cards: open them, so what is inside is checked too."""
+def expand_folds(page, required=False):
+    """Phones fold sections and event cards: open them, so what is inside is checked too. With `required`
+    (a page that folds), returns what is wrong when a phone-width window has no Expand all button."""
+    if required and page.viewport_size["width"] <= PHONE_WIDTH and not page.locator(".fold-all:visible").count():
+        return "no Expand all button at phone width, so the folded content was not checked"
     button = page.locator(".fold-all[aria-expanded='false']:visible")
     if button.count():
         button.first.click()
@@ -339,7 +343,9 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
                     except Exception:
                         fails.append((name, "blank page", f"nothing matching {wait_for} appeared"))
                 settle(page)
-                expand_folds(page)
+                missing = expand_folds(page, required=name == "overview")
+                if missing:
+                    fails.append((name, "expected element missing", missing))
                 # A long relic name without a space (a translated or modded one), whatever the data holds.
                 page.evaluate("() => document.querySelectorAll('.relic-tile-name').forEach(n => { const t = [...n.childNodes].find(c => c.nodeType === 3); if (t) t.nodeValue = 'Wiederbelebungstrankflasche'; })")
                 if name == "seeds":   # the longest character name, whatever the profile's seeds hold

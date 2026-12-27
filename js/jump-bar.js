@@ -137,7 +137,7 @@ function applyOverviewFolds() {
     boxOf("overview-section-nav").after(all);
   }
   const open = shownOverviewFolds().every(f => overviewOpen.has(f.id));
-  all.textContent = open ? "Collapse all" : "Expand all";
+  all.textContent = open ? HELP_WORDS.collapseAll : HELP_WORDS.expandAll;
   all.setAttribute("aria-expanded", String(open));
 }
 
@@ -164,7 +164,8 @@ function setOverviewFold(id, open) {
 // that may be hidden (data-follows: their ids, space-separated) goes with them once all are hidden.
 const overviewJump = setupJumpBar(document.getElementById("overview-section-nav"), {
   anchor: section => OVERVIEW_FOLDS.find(f => f.id === section.id && f.headless)?.button || section,
-  reveal: id => setOverviewFold(id, true),
+  // Only a folded section is opened: opening resizes, which redraws the charts.
+  reveal: id => { if (isPhone() && !overviewOpen.has(id)) setOverviewFold(id, true); },
 });
 PHONE_MQ.addEventListener("change", () => { syncOverviewJump(); redrawUnfolded(); });
 function syncOverviewJump() {
