@@ -118,6 +118,7 @@ def run_size(base, slug, runs, size, verbose):
                 ctx, page, errors = co.open_profile(browser, base, slug, size, hash_, False)
                 try:
                     page.wait_for_timeout(2500)
+                    co.expand_folds(page)
                     for e in errors[:3]:
                         fails.append((name, "script error", e))
                     for c in page.evaluate(NAMES_JS):

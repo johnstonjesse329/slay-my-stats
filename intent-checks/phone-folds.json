@@ -1,0 +1,30 @@
+{
+  "branch": "phone-folds",
+  "summary": "Phones fold the Overview's longer sections and the event cards",
+  "acceptance": [
+    "On a phone each event is a folded card with a short summary",
+    "On a phone the Overview's longer sections are folded behind a button"
+  ],
+  "checks": [
+    {
+      "name": "Event cards fold on phones",
+      "path": "/u/{player}#events",
+      "viewport": [390, 844],
+      "ready_when": "#events-list .event-card",
+      "expect": [
+        {"selector": "#events-list details.event-card > summary", "min": 1, "new": true},
+        {"selector": "#events-list .event-card", "min": 1}
+      ]
+    },
+    {
+      "name": "Overview sections fold on phones",
+      "path": "/u/{player}",
+      "viewport": [390, 844],
+      "ready_when": ".asc-card",
+      "expect": [
+        {"selector": "#overview-fights button[aria-expanded='false']", "count": 1, "new": true},
+        {"selector": "#overview-fights", "visible": true}
+      ]
+    }
+  ]
+}

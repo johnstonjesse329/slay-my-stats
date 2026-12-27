@@ -474,8 +474,8 @@ class UiSelection(unittest.TestCase):
         self.assertEqual(self.names("tools/check_popups.py"), {"popups"})
         ov = self.names("tools/check_overflow.py")
         self.assertIn("overflow", ov)
-        self.assertTrue({"numbers", "cls_still", "layout_shift", "polish", "bundle_smoke"} <= ov, ov)
-        self.assertFalse({"popups", "keyboard"} & ov, ov)
+        self.assertTrue({"numbers", "cls_still", "layout_shift", "polish", "popups", "bundle_smoke"} <= ov, ov)
+        self.assertFalse({"keyboard"} & ov, ov)
         self.assertEqual(self.names("tools/preview_server.py"), {c.name for c in self.uc.CHECKS})
 
     def test_a_tools_module_imported_by_a_check_picks_that_check_without_being_mapped(self):
