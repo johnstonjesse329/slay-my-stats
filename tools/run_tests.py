@@ -81,6 +81,9 @@ one (naming the file), and a collect-error key in the baseline file is ignored.
 
 Exit code 0 only when there are no new failures and nothing timed out, was
 left unrun, crashed or left residue.
+A failed or timed-out collect check, or a count mismatch, also exits non-zero.
+Ctrl-C stops queued files and kills running ones.
+Child runs drop PYTEST_ADDOPTS, GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
 """
 from __future__ import annotations
 
@@ -586,6 +589,15 @@ def check_python() -> None:
               "Results may differ from the real suite.", file=sys.stderr)
 
 
+def parse_collect_count(text: str, returncode: int) -> int | None:
+    """Tests counted by `pytest --collect-only -q`, or None when the output gives no clean count."""
+    m = re.search(r"(\d+) tests? collected", text)
+    if m:
+        return int(m.group(1))
+    # exit 5 is a clean empty collection; with errors pytest also says "no tests collected"
+    return 0 if returncode == 5 and "no tests collected" in text else None
+
+
 def collect_check(files: list[Path], root: Path, cap: float, env: dict | None = None) -> int | None:
     cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
            *[str(f) for f in files]]
@@ -601,8 +613,7 @@ def collect_check(files: list[Path], root: Path, cap: float, env: dict | None = 
     except KeyboardInterrupt:
         kill_tree(proc)
         raise
-    m = re.search(r"(\d+) tests? collected", text)
-    return int(m.group(1)) if m else None
+    return parse_collect_count(text, proc.returncode)
 
 
 def bounded_collect_check(files: list[Path], root: Path, cap: float, deadline_at: float,

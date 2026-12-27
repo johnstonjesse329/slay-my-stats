@@ -633,6 +633,13 @@ def test_broken_collect_check_fails_the_run(tree, monkeypatch, capsys):
     assert rc == 1 and "collect check failed or timed out" in capsys.readouterr().out
 
 
+def test_parse_collect_count():
+    assert rt.parse_collect_count("3 tests collected in 0.1s", 0) == 3
+    assert rt.parse_collect_count("no tests collected in 0.1s", 5) == 0
+    assert rt.parse_collect_count("no tests collected, 1 error in 0.1s", 2) is None
+    assert rt.parse_collect_count("", 5) is None
+
+
 def test_collect_check_stays_inside_the_deadline(monkeypatch):
     caps = []
     monkeypatch.setattr(rt, "collect_check", lambda files, root, cap, env=None: caps.append(cap) or 1)

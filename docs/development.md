@@ -106,6 +106,9 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.
+- **Exit and environment.** A failed or timed-out collect check, or a count mismatch, exits non-zero.
+  Ctrl-C stops queued files and kills running ones. The child runs drop `PYTEST_ADDOPTS`, `GIT_DIR`,
+  `GIT_WORK_TREE` and `GIT_INDEX_FILE`.
 
 ### Reading raw uploads and telemetry from S3
 
