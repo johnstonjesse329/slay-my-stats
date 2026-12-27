@@ -89,11 +89,12 @@ body:not([data-page="overview"]) .player-head #overview-history-summary { displa
   max-width: 1200px; margin: 14px 0 0; padding: 28px 36px;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel);
 }
-.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#feedback-board), .site-page:has(#tips) {
+.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#feedback-board), .site-page:has(#tips),
+.site-page:has(#hall-of-fame) {
   max-width: none; padding: 0; background: none; border: 0;
 }
 .site-page:has(#feedback-board) { max-width: 1200px; }
-.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#tips) { margin-top: 0; }
+.site-page:has(#players-roster), .site-page:has(#op-runs), .site-page:has(#tips), .site-page:has(#hall-of-fame) { margin-top: 0; }
 #feedback-board { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 26px 28px; }
 .site-page .chart-box { padding: 0; background: none; border: 0; }
 .site-page a.opb-player { color: #fff; }
@@ -683,4 +684,46 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .tips-top { flex-direction: column; align-items: stretch; }
   .tips-creator-select { width: 100%; }
   .site-page .tips-row { padding: 12px; }
+}
+
+/* Hall of Fame (/hall-of-fame, site/boot.js): the showcase's table, three records to a row; on a phone
+   one record per group, picked from its select. */
+.hof-feats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.hof-feat { min-width: 0; container-type: inline-size; }
+.hof-feat h3 { margin: 0 0 8px; }
+.hof-select { display: none; }
+.hof-top .showcase-runs :is(td, th) { padding-left: 6px; padding-right: 6px; }
+.hof-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 8px; }
+.hof-chips .pill { justify-content: space-between; gap: 0.75rem; }
+.hof-chips .pill span:last-child { display: inline-flex; flex: none; }
+.hof-under { display: none; }
+/* A long name wraps inside its own width; a shorter one keeps its line. */
+.hof-top .site-row-name, .hof-flawless .site-row-name { display: inline-block; width: max-content; max-width: 16ch; white-space: normal; overflow-wrap: anywhere; }
+.hof-chips .pill { height: auto; min-height: 40px; }
+.hof-chips .pill span:first-child { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 1700px) { .hof-feats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 1100px) { .hof-feats { grid-template-columns: minmax(0, 1fr); } }
+/* The widest row (a 16ch name, Necrobinder, a card name) takes 584px with its date column: in a narrower
+   column the date goes under the player, as on a phone. */
+@container (max-width: 586px) {
+  .hof-top .showcase-runs th:last-child, .hof-top .showcase-runs td.recent-meta { display: none; }
+  .hof-top .hof-under { display: block; }
+}
+@media (max-width: 700px) {
+  .hof-select { display: block; margin: 0 0 12px; max-width: 100%; }
+  .hof-feat h3, .hof-feat:not(.hof-shown) { display: none; }
+  /* A record: the date goes under the player and the character is its head alone, or its name with no head. */
+  .hof-top .showcase-runs { table-layout: auto; }
+  .hof-top .showcase-runs th { width: auto; }
+  .hof-top .showcase-runs th:last-child, .hof-top .showcase-runs td.recent-meta, .hof-top th .hof-word, .hof-top .showcase-char-icon + .hof-word { display: none; }
+  .hof-top .showcase-runs :is(td, th) { overflow-wrap: normal; white-space: nowrap; }
+  .hof-top .showcase-runs td.showcase-figure, .hof-top .showcase-char > .hof-word:only-child { white-space: normal; }
+  .hof-top .showcase-char-icon { margin-right: 0; }
+  .hof-top .hof-under { display: block; }
+  /* Four columns break a long name inside the word: the character goes under the player. */
+  .hof-flawless .showcase-runs { table-layout: auto; }
+  .hof-flawless .showcase-runs th { width: auto; }
+  .hof-flawless .showcase-runs th:nth-child(2), .hof-flawless .showcase-runs td.showcase-char { display: none; }
+  .hof-flawless .showcase-runs :is(td, th) { overflow-wrap: normal; white-space: nowrap; }
+  .hof-flawless .hof-under { display: block; }
 }

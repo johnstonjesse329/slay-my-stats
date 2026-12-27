@@ -285,10 +285,17 @@ def main():
                     quiet(page)
                     report(name, label, page, fails, counts, shots, "op-runs", ".opb-tile")
 
+                def hall_of_fame(page, label, name, fails, counts, shots):
+                    page.goto(f"{base}/hall-of-fame", wait_until="domcontentloaded")
+                    page.wait_for_selector(".hof-feat", state="attached")
+                    quiet(page)
+                    report(name, label, page, fails, counts, shots, "hall-of-fame", ".hof-feat")
+
                 for size in parse_sizes(args.sizes):
                     label = size_label(size)
                     for name, fn in (("overview", overview), ("runs (link)", runs_link),
-                                     ("runs (multiplayer link)", runs_multi), ("runs (click)", runs_click), ("op-runs", op_runs)):
+                                     ("runs (multiplayer link)", runs_multi), ("runs (click)", runs_click), ("op-runs", op_runs),
+                                     ("hall-of-fame", hall_of_fame)):
                         one_page(browser, size, label, name, fn, fails, counts, args.shots)
             finally:
                 browser.close()

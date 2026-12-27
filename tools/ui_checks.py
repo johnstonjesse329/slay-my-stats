@@ -85,7 +85,7 @@ SPLIT_S = 40
 POPUP_SIZES = "1600x790,1920x1080"
 
 PROFILE_PAGES = ("overview", "runs", "solo-run", "multi-run", "partners", "cards", "relics", "events", "seeds")
-SITE_PAGES = ("home", "players", "op-runs", "about", "upload", "whats-new", "feedback", "tips")
+SITE_PAGES = ("home", "players", "op-runs", "hall-of-fame", "about", "upload", "whats-new", "feedback", "tips")
 PAGES = PROFILE_PAGES + SITE_PAGES
 RUN_PAGES = ("runs", "solo-run", "multi-run")
 
@@ -138,7 +138,8 @@ CLS_STILL_SIZES = ("1920x1080", "1280x720", "390x844m")
 # another page, add it here.
 CHECKS = (
     Check("overflow", "check_overflow.py",
-          pages=("overview", "runs", "solo-run", "multi-run", "seeds", "relics", "players", "op-runs"),
+          pages=("overview", "runs", "solo-run", "multi-run", "seeds", "relics", "players", "op-runs",
+                 "hall-of-fame"),
           page_flag="--pages", page_tokens=(("solo-run", ("solo",)), ("multi-run", ("multi",))),
           size_flag="--sizes", sizes=OVERFLOW_SIZES, fixed_s=2, size_s=1, unit_s=3.5, usual_s=150),
     Check("keyboard", "check_keyboard.py", pages=("runs", "solo-run"), usual_s=10),
@@ -148,7 +149,8 @@ CHECKS = (
     Check("daily_only", "check_daily_only.py", pages=("overview",), usual_s=5),
     Check("nav_overlap", "check_nav_overlap.py", pages=("home", "about"), usual_s=15),
     Check("numbers", "check_numbers.py",
-          pages=("overview", "runs", "solo-run", "partners", "cards", "relics", "events", "seeds", "players", "op-runs"),
+          pages=("overview", "runs", "solo-run", "partners", "cards", "relics", "events", "seeds", "players", "op-runs",
+                 "hall-of-fame"),
           page_flag="--pages", size_flag="--sizes", sizes=NUMBERS_SIZES, fixed_s=1, size_s=3, unit_s=2.6, usual_s=60),
     Check("cls_still", "check_cls.py", args=("--still",), pages=("overview",),
           size_flag="--still-sizes", sizes=CLS_STILL_SIZES, fixed_s=2, size_s=38, usual_s=150),

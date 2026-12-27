@@ -73,6 +73,9 @@ Storage (the data bucket; CloudFront serves users/* only):
                             nightly by benchmark.py: {"v":1, "built", "runs":[
                             {slug, name, ts, char, asc, mode, mp?, deck, relics,
                             rec?}]}.
+    users/_hall.json.gz     public: the Hall of Fame page's top runs per record,
+                            flawless final boss wins and A10 players. Written
+                            nightly by benchmark.py (hall.py has the shape).
     users/_uploads/<id>.json.gz
                             public result of one upload, polled by the page
                             that made it. Counts and the slug only; the id

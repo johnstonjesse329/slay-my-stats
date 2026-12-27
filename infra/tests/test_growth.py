@@ -326,18 +326,26 @@ class Growth(unittest.TestCase):
         self.assertEqual(set(logs), recent, f"{what}: {len(logs)} event logs read, expected the {len(recent)} "
                                             f"in the showcase window")
         self.once_each(f"{what}, event logs", logs, len(recent))
-        # Today's behaviour: each player's id and profile are read three times (published runs, then
-        # the names for the showcase and for the OP runs file).
-        everyone = 3 * (players(n) + 1)
+        # Each player's id and profile are read twice: for the published runs (whose names the OP runs
+        # and Hall of Fame files reuse) and, today, again for the showcase.
+        everyone = 2 * (players(n) + 1)
         self.expect(f"{what}, other gets by kind", {
             "ids/*.json.gz": everyone, "users/@.json.gz": everyone,
             **{kind(k): 1 for k in (benchmark.BENCHMARK_KEY, benchmark.UPLOAD_CACHE_KEY, benchmark.SHOWCASE_KEY,
-                                    benchmark.OP_RUNS_KEY, benchmark.STATS_KEY, benchmark.ACTS_KEY,
+                                    benchmark.OP_RUNS_KEY, benchmark.HALL_KEY, benchmark.STATS_KEY, benchmark.ACTS_KEY,
                                     benchmark.PICK_SCREENS_KEY, benchmark.mod_pack.PACK_KEY,
                                     benchmark.mod_pack.META_KEY)}}, cost.kinds(("raw/", "telemetry/")))
         self.expect(f"{what}, listings", [("raw/", len(store.list("raw/")))], cost.listings)
 
     def test_benchmark_refresh_reads_uploads_once_and_none_when_warm(self):
+        self.check_refreshes()
+
+    def test_benchmark_refresh_adds_no_reads_for_winners_with_no_op_run(self):
+        # With no OP run anywhere, the Hall of Fame is the only file that names these winners.
+        with mock.patch.object(benchmark.showcase, "is_op", return_value=False):
+            self.check_refreshes()
+
+    def check_refreshes(self):
         colds, warms, news = [], [], []
         for n in (SMALL, LARGE):
             store, key, at = history(n, 2 * DAY)

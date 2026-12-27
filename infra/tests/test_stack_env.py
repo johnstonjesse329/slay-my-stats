@@ -66,6 +66,17 @@ class DigestBudget(unittest.TestCase):
                 "arn:", {"Ref": "AWS::Partition"}, f":budgets::111111111111:budget/{name}"]]})
 
 
+class HallOfFameGrant(unittest.TestCase):
+    def test_only_the_benchmark_writes_the_hall_of_fame_file(self):
+        from test_secrets_not_in_lambda_env import synth_templates
+        resources = synth_templates()["prod"]["Resources"].values()
+        writers = [r["Properties"]["Roles"] for r in resources if r["Type"] == "AWS::IAM::Policy"
+                   for stmt in r["Properties"]["PolicyDocument"]["Statement"]
+                   if "users/_hall.json.gz" in json.dumps(stmt["Resource"]) and "s3:PutObject" in stmt["Action"]]
+        [[role]] = writers
+        self.assertTrue(role["Ref"].startswith("BenchmarkFunction"), role)
+
+
 def digest_policy(resources, digest):
     """The statements of the digest Lambda's role policy."""
     role = digest["Role"]["Fn::GetAtt"][0]

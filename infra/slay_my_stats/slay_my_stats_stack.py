@@ -1195,6 +1195,7 @@ class SlayMyStatsStack(Stack):
             data_bucket.grant_read(benchmark_fn, "telemetry/*")  # the showcase's turn tabs
             data_bucket.grant_read_write(benchmark_fn, "users/_showcase.json.gz")
             data_bucket.grant_read_write(benchmark_fn, "users/_op-runs.json.gz")  # the OP runs page
+            data_bucket.grant_read_write(benchmark_fn, "users/_hall.json.gz")  # the Hall of Fame page
             data_bucket.grant_read_write(benchmark_fn, "cache/benchmark-uploads.json.gz")  # parsed uploads
             data_bucket.grant_read_write(benchmark_fn, "mod/v1/*")  # the mod's snapshot
             # The mod's pick model (train.py), trained from the pick screens the benchmark just

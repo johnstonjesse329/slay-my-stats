@@ -596,10 +596,17 @@ class IncrementalRefresh(unittest.TestCase):
     def test_a_change_to_how_a_log_is_read_starts_the_next_refresh_from_an_empty_cache(self):
         # The tile's turn records and the showcase's peaks come from the stored log, so the files
         # that read it are part of the version: a cached upload read by an older reading is not reused.
-        for module in (benchmark.measured, benchmark.run_records, benchmark.measured.dt):
+        for module in (benchmark.measured, benchmark.run_records, benchmark.measured.dt, benchmark.hall):
             with self.subTest(module=module.__name__):
                 with mock.patch.object(module, "__file__", str(Path(__file__).with_name("no-such-file.py"))):
                     self.assertNotEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
+        # of handler.py, only the functions that decide an entry and the limits they read
+        for name, other in (("clean_event_log", lambda obj: None), ("_slot_records", lambda *a: None),
+                            ("TELEMETRY_MAX_NAME", 1)):
+            with self.subTest(name=name), mock.patch.object(benchmark.handler_module, name, other):
+                self.assertNotEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
+        with mock.patch.object(benchmark.handler_module, "__file__", "no-such-file.py"):
+            self.assertEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
 
 
 class BetaBuilds(unittest.TestCase):
