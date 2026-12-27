@@ -910,6 +910,61 @@ class Resume(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "after 8 resumes"):
             self.run_once({"resume": 8, "cached": 2}, Context(100))
 
+    def test_a_retried_last_resume_raises_each_time_without_writing_or_invoking(self):
+        self.run_once({}, Context(100))  # two of the three uploads are saved
+        for day in (4, 5, 6):
+            self.store.add(raw_key(PLAYER_B, day, "z"), upload(run_doc(NOW - day)))
+        saved, puts = self.store.objects[benchmark.UPLOAD_CACHE_KEY], list(self.store.puts)
+        boto3 = mock.Mock()
+        for _ in range(2):
+            with mock.patch.object(benchmark, "_get_store", return_value=self.store), \
+                    mock.patch.dict(sys.modules, {"boto3": boto3}), mock.patch.object(benchmark, "READ_CHUNK", 2), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(RuntimeError, "after 8 resumes"):
+                benchmark.refresh({"resume": 8, "cached": 2}, Context(100))
+        boto3.client.return_value.invoke.assert_not_called()
+        self.assertEqual(self.store.puts, puts)
+        self.assertEqual(self.store.objects[benchmark.UPLOAD_CACHE_KEY], saved)
+
+    def test_a_hand_typed_resume_gets_no_extra_restarts(self):
+        for typed in (-100, -1, 0, -float("inf")):
+            payloads, _ = self.run_once({"resume": typed}, Context(100), self.store_with_cache())
+            self.assertEqual([p["resume"] for p in payloads], [1], typed)
+        for typed in (8, 999, float("inf"), float("nan"), "3", None, [], {}, True):
+            store = self.store_with_cache()
+            puts = list(store.puts)
+            with self.assertRaisesRegex(RuntimeError, "after 8 resumes", msg=repr(typed)):
+                self.run_once({"resume": typed}, Context(100), store)
+            self.assertEqual(store.puts, puts, repr(typed))
+
+    def store_with_cache(self):
+        """A store holding an empty cache of this version, with every upload still to read."""
+        store = MemStore(self.store.objects)
+        store.objects.pop(benchmark.UPLOAD_CACHE_KEY, None)
+        store.etags.pop(benchmark.UPLOAD_CACHE_KEY, None)
+        benchmark.save_upload_cache(store, {}, None)
+        return store
+
+    def test_of_two_chains_on_the_same_cache_the_second_to_save_stops_quietly(self):
+        store = self.store_with_cache()
+        real_get, first = store.get, []
+
+        def get(key):
+            got = real_get(key)
+            if key == benchmark.UPLOAD_CACHE_KEY and not first:
+                first.append(None)  # the other chain loads this same etag, saves and hands off first
+                first.extend(self.run_once({}, Context(100), store)[0])
+                first.append(list(store.puts))
+            return got
+
+        store.get = get
+        payloads, invoke = self.run_once({}, Context(100), store)
+        self.assertEqual(first[1:-1], [{"resume": 1, "cached": 2}])
+        self.assertEqual(payloads, [])
+        invoke.assert_not_called()
+        self.assertEqual(store.puts, first[-1])
+        self.assertTrue(any("benchmark_handoff_conflict" in line for line in store.log))
+
     def test_a_conflict_at_hand_off_returns_quietly(self):
         self.store.add(benchmark.UPLOAD_CACHE_KEY, b"not a cache")
         real_get = self.store.get

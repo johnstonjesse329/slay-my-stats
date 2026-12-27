@@ -510,10 +510,20 @@ def save_upload_cache(store, uploads, etag):
         print(json.dumps({"benchmark_cache_save_failed": f"{type(e).__name__}: {e}"}))
 
 
+def resume_number(value):
+    """The event's "resume" held to 0..MAX_RESUMES, so a hand-typed one can't buy extra restarts. Anything
+    that isn't a finite number counts as the cap: the run still does its work but starts no other."""
+    if type(value) not in (int, float) or value != value:  # a bool is no number; NaN is the only value unequal to itself
+        return MAX_RESUMES
+    return int(min(max(value, 0), MAX_RESUMES))
+
+
 def hand_off(store, uploads, etag, context, resume):
     """Save what has been read and invoke this function again to carry on; `resume` is this
     invocation's number. Anything that would lose the rest of the rebuild raises (the LambdaErrors
     alarm). A StoreConflict means another invocation has saved since and is ahead: leave it to that one."""
+    if resume >= MAX_RESUMES:  # before the save: a run that may not hand off writes nothing
+        raise RuntimeError(f"benchmark rebuild is not done after {resume} resumes")
     try:
         _put_cache(store, uploads, etag)
     except StoreConflict:
@@ -521,8 +531,6 @@ def hand_off(store, uploads, etag, context, resume):
         return
     except Exception as e:
         raise RuntimeError(f"benchmark hand-off could not save the cache: {type(e).__name__}: {e}") from e
-    if resume >= MAX_RESUMES:
-        raise RuntimeError(f"benchmark rebuild is not done after {resume} resumes")
     import boto3
     # reserve_s is not passed on, so a hand-run test's forced hand-off happens once
     boto3.client("lambda").invoke(FunctionName=context.invoked_function_arn, InvocationType="Event",
@@ -548,7 +556,7 @@ def refresh(event, context):
             raise RuntimeError("no saved benchmark to publish the mod pack from")
         publish_mod_pack(store, _unpack(saved[0]), time.time())
         return
-    resume = event.get("resume", 0)
+    resume = resume_number(event.get("resume", 0))
     reserve_ms = event.get("reserve_s", RESERVE_S) * 1000
 
     def short_of_time():
