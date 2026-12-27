@@ -230,7 +230,10 @@ with no cookie (401) and one with another Origin (403) are refused with the exac
 gamma, first checks that `/build.json` names the expected commit, and exits 0 (proven), 1 (the site answered
 wrongly) or 2 (not proven: rate limited, timed out, config or version marker missing). Treat 2 as "not checked",
 never as a pass. It needs `gammaUploadCheckSteamId` in the ignored `infra/cdk.context.json`, and that ID must also
-be in `gammaAllowedSteamIds`. The test ID is synthetic (a negative Steam account number), so it cannot be a real
+be in `gammaAllowedSteamIds`. Gamma's upload function gets the ID as `UPLOAD_CHECK_STEAM_ID` and does not hold it to
+the 5 uploads an hour per address limit (it neither reads nor adds to that count). The 60 second cooldown per account
+still applies, and prod never gets the setting. The synth fails if the ID is malformed, is a real account number or is
+not in `gammaAllowedSteamIds`. The test ID is synthetic (a negative Steam account number), so it cannot be a real
 player. Ingest asks Steam for a new player's name and answers 502 `steam_unreachable` when that fails, which it does
 for this ID, so the test player must exist first: `tools/upload_check.py --seed` (AWS profile `sms-claude`, gamma's
 data bucket only) writes the id record `ids/<id>.json.gz` and an empty profile `users/uploadchecktest.json.gz`
@@ -460,9 +463,9 @@ python.
 
 1. Pick the last good commit `<good>` (the previous prod tip, see `git log origin/main`).
 2. Gamma first: `python tools/ship_live.py gamma --redeploy <good> --rollback` (no push). Check the deploy
-   ends with `Smoke test passed` (the signed-in upload check is part of it). If it says HTTP 429
-   `rate_limited`, the per-address cap of 5 uploads an hour is used up: wait for it to free and re-run the
-   smoke test rather than skipping it.
+   ends with `Smoke test passed` (the signed-in upload check is part of it). The upload check's test account is
+   not held to the per-address cap of 5 uploads an hour, but the deploy's smoke check still is. If the smoke test
+   says HTTP 429 `rate_limited`, wait for the cap to free and re-run it rather than skipping it.
 3. Then prod: `python tools/ship_live.py prod --redeploy <good> --rollback --confirm-prod <good7>`
    (`<good7>` is the first 7 characters of `<good>`). Prod refuses unless gamma last passed that commit, so
    step 2 must come first.

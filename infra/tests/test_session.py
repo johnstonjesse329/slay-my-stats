@@ -24,7 +24,8 @@ class ProdSessionTests(unittest.TestCase):
         env = patch.dict(os.environ, {"SITE_ORIGIN": ORIGIN, "SESSION_SECRET_PARAM_NAME": PARAM})
         env.start()
         self.addCleanup(env.stop)
-        for name in ("SESSION_SECRET_SHA256", "GAMMA_ORIGIN", "SESSION_SECRET", "ALLOWED_STEAM_IDS"):
+        for name in ("SESSION_SECRET_SHA256", "GAMMA_ORIGIN", "SESSION_SECRET", "ALLOWED_STEAM_IDS",
+                     "UPLOAD_CHECK_STEAM_ID"):
             os.environ.pop(name, None)
         self.ssm = MagicMock()
         self.ssm.get_parameter.return_value = {"Parameter": {"Value": "k" * 64}}
@@ -150,6 +151,7 @@ class GammaKeyFingerprintTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop("SESSION_SECRET", None)
+        os.environ.pop("UPLOAD_CHECK_STEAM_ID", None)
         self.ssm = MagicMock()
         self.ssm.get_parameter.return_value = {"Parameter": {"Value": self.KEY}}
         client = patch("boto3.client", return_value=self.ssm)

@@ -33,7 +33,7 @@ CONTEXT = {
 }
 
 
-def synth_templates() -> dict:
+def synth_templates(context: dict | None = None) -> dict:
     env = cdk.Environment(account="111111111111", region="us-west-2")
     def noop(_self, output_dir, *_a, **_kw):  # no pip install, no source copies
         Path(output_dir, "placeholder.txt").write_text("x")
@@ -42,7 +42,7 @@ def synth_templates() -> dict:
             patch.object(stack._CopyIngestSources, "try_bundle", noop), \
             patch.object(stack._BuildPickLayer, "try_bundle", noop), \
             patch.object(stack._CopyPickSources, "try_bundle", noop):
-        app = cdk.App(context=CONTEXT, outdir=out)
+        app = cdk.App(context=context or CONTEXT, outdir=out)
         names = {"prod": stack.SlayMyStatsStack(app, "ProdUnderTest", env=env),
                  "gamma": stack.SlayMyStatsStack(app, "GammaUnderTest", stage="gamma", env=env)}
         assembly = app.synth()
