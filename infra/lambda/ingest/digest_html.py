@@ -5,6 +5,7 @@ The morning digest as an HTML email: the same numbers the plain-text part carrie
 Mail clients ignore <style> blocks and most CSS, so everything is inline styles on
 nested tables, which every client draws the same. Only the site owner gets it.
 """
+import json
 from html import escape
 from datetime import datetime, timezone
 
@@ -250,6 +251,49 @@ def _health(health: dict) -> str:
     return _section("Health", sub) + _block(_table([], rows, size=12))
 
 
+def _workshop(report: dict) -> str:
+    """The Workshop section (workshop.py). Names, titles and comment text are players' own:
+    escaped here, and never made into links."""
+    import workshop as ws
+    date_text = report["date_text"]
+    out = [_section("Workshop", escape(ws.summary(report)))]
+    if ws.metrics_line(report):
+        out.append(_block(f'<div style="font-size:13px;padding-top:2px">{escape(ws.metrics_line(report))}</div>'))
+    if report["failed"]:
+        out.append(_block("".join(f'<div style="font-size:13px;color:{WARN};padding-top:4px">{escape(w)}</div>'
+                                  for w in ws.warnings(report))))
+    rows = []
+    for item in report["items"][:ws.SHOWN]:
+        bold, word = ws.heading(item)
+        meta = " \u00b7 ".join(p for p in (word, ws.when_line(item, date_text)) if p)
+        text = f'<div style="margin-top:2px">{escape(item["text"])}</div>' if item["text"] else ""
+        rows.append([f'<b>{escape(bold)}</b> <span style="color:{MUTED};font-size:12px">{escape(meta)}</span>{text}'])
+    if rows:
+        out.append(_block(_table([], rows)))
+    more = len(report["items"]) - ws.SHOWN
+    links = (f'and {more} more<br>' if more > 0 else "") + (
+        _a(ws.COMMENTS_PAGE_URL, "View comments on Steam") + " &nbsp;\u00b7&nbsp; "
+        + _a(ws.DISCUSSIONS_URL, "View discussions on Steam"))
+    out.append(_block(f'<div style="font-size:12px;padding-top:8px">{links}</div>'))
+    return "".join(out)
+
+
+def _workshop_parts(report: dict | None) -> tuple[str, str]:
+    """(below the tiles, below Health): the section when there is news or a failure, else one
+    quiet line with the item's numbers. An error here never drops the rest of the email."""
+    if not report:
+        return "", ""
+    try:
+        import workshop as ws
+        if ws.has_news(report):
+            return _workshop(report), ""
+        lines = "<br>".join(escape(line) for line in (ws.QUIET, ws.metrics_line(report)) if line)
+        return "", _block(f'<div style="font-size:12px;color:{MUTED};padding-top:12px">{lines}</div>')
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"digest_workshop_failed": type(e).__name__, "detail": str(e)[:200]}))
+        return "", ""
+
+
 def _badge_check() -> str:
     return ('<span style="background:#fbeedd;color:#b35c00;padding:1px 6px;border-radius:8px;'
             'font-size:10px;white-space:nowrap">check this</span>')
@@ -257,10 +301,11 @@ def _badge_check() -> str:
 
 def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
            snapshots: dict | None = None, alerts: list[str] | None = None,
-           health: dict | None = None) -> str:
+           health: dict | None = None, workshop: dict | None = None) -> str:
     """The whole email. `up` is build_digest's data, `feedback` each site's report_data,
     `views` (today, earlier) as views_section counted them, or None when that failed,
-    `snapshots` snapshots.report_data's counts (or None), `health` health.summary's rows (or None), `alerts` further owner-only lines (each in the
+    `snapshots` snapshots.report_data's counts (or None), `health` health.summary's rows (or None), `workshop` handler.workshop_report's
+    data (or None), `alerts` further owner-only lines (each in the
     same red banner as the snapshot one). Stale, bad or override runs get a banner above the
     tiles."""
     day = datetime.strptime(up["day"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
@@ -284,12 +329,13 @@ def render(up: dict, feedback: list[dict], views: tuple | None, domain: str,
     banner = "".join(_block(f'<div style="background:#fbe3e3;color:#a12a2a;padding:8px 10px;border-radius:6px;'
                             f'font-size:13px;margin-top:16px">{escape(line)}</div>')
                      for line in ([alert] if alert else []) + list(alerts or []))
+    news, quiet = _workshop_parts(workshop)
     body = (banner + f'<tr><td style="padding:20px 24px 10px"><div style="font-size:12px;color:{MUTED}">'
             f'<a href="https://{domain}/" style="color:{MUTED};text-decoration:none">{escape(domain)}</a>'
             f' · {escape(when)}</div><div style="font-size:22px;font-weight:600;margin-top:4px">'
-            f'{escape(title)}</div></td></tr>' + _block(_tiles(tiles))
+            f'{escape(title)}</div></td></tr>' + _block(_tiles(tiles)) + news
             + _uploads(up, domain) + (_snapshots(snapshots, domain) if snapshots else "")
-            + (_health(health) if health else "")
+            + (_health(health) if health else "") + quiet
             + _feedback(feedback) + (_views(*views, domain) if views else "")
             + '<tr><td style="height:24px"></td></tr>')
     return ('<!doctype html><html><head><meta charset="utf-8">'
