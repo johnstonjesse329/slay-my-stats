@@ -717,7 +717,10 @@
       ...(icon(r.char) ? [el("img", { className: "showcase-char-icon", src: icon(r.char), alt: alt ? titleCaseId(r.char) : "" })] : []),
       el("span", { className: cls || "", style: `color:${color(r.char)}`, textContent: titleCaseId(r.char) }),
     ];
-    const clock = seconds => { const s = Math.round(seconds); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+    const clock = seconds => {
+      const s = Math.round(seconds), two = n => String(n).padStart(2, "0");
+      return `${s >= 3600 ? `${Math.floor(s / 3600)}:` : ""}${two(Math.floor(s / 60) % 60)}:${two(s % 60)}`;
+    };
     const table = (heads, body) => el("table", { className: "showcase-runs" }, [
       el("thead", {}, [el("tr", {}, heads.map(t => el("th", { scope: "col" },
         [t === "Character" ? el("span", { className: "hof-word", textContent: t }) : t])))]),

@@ -9,7 +9,7 @@ users/_hall.json.gz. The page (site/boot.js, placeHallOfFame) only draws it.
      "flawless": [{"slug", "name", "ts", "asc", "char", "mp"?}, ...],   # every one, newest first
      "a10": [{"slug", "name"}, ...]}                                    # by name
 
-A run counts when it is a win, not in a mode of showcase.OWN_LIST_MODES, has no custom-run
+A run counts when it is a win in a mode of MODES (a run with no mode is standard), has no custom-run
 modifiers and no copy of it had an auto-play mod (the refresh drops those). Other mods never
 drop a run. A row is one player's run, so co-op teammates each have their own. A figure a run
 does not have (no run time, no turn log, an older mod's log) keeps it out of that record only.
@@ -17,8 +17,9 @@ does not have (no run time, no turn log, an older mod's log) keeps it out of tha
 import run as run_module
 import showcase
 
-# The game's characters, as the A10 list asks for them (tools/test_hall.py holds them to run.py's).
+# The game's characters, as the A10 list asks for them (infra/tests/test_hall.py holds them to run.py's).
 CHARS = ("DEFECT", "FOOL", "IRONCLAD", "NECROBINDER", "REGENT", "SILENT")
+MODES = ("standard", "dread")  # an allow-list: a mode added by the game stays out
 TOP = 10
 # (record key, True when the largest figure wins)
 FEATS = (("deck_big", True), ("deck_small", False), ("fastest", False), ("damage", True), ("hit", True),
@@ -29,7 +30,7 @@ TURN_RECORDS = {"damage": "damageInTurn", "hit": "largestHit", "block": "blockIn
 
 
 def eligible(raw) -> bool:
-    return (bool(raw.get("win")) and raw.get("game_mode", "standard") not in showcase.OWN_LIST_MODES
+    return (bool(raw.get("win")) and raw.get("game_mode", "standard") in MODES
             and not raw.get("modifiers"))
 
 
@@ -37,11 +38,12 @@ def _positive(value) -> bool:
     return type(value) in (int, float) and value > 0
 
 
-def entry(raw, slot, player, confirmed, found) -> dict:
+def entry(raw, slot, player, confirmed, found, no_damage) -> dict:
     """What the Hall of Fame keeps of one eligible run. `slot` is the uploader's seat in a
     multiplayer run (None for solo), `player` that seat's entry, `found` the seat's turn records.
     `confirmed` is False when a multiplayer run does not name the uploader in that seat: the run
-    then has no figure that belongs to one player."""
+    then has no figure that belongs to one player. `no_damage()` is showcase.final_boss_no_damage of that
+    seat, which the caller shares with the showcase facts."""
     out = {"asc": raw.get("ascension") or 0}
     if slot is not None:
         out["mp"] = True
@@ -61,7 +63,7 @@ def entry(raw, slot, player, confirmed, found) -> dict:
             out[key] = row["n"]
             if key == "hit" and row.get("card"):
                 out["card"] = row["card"]
-    if showcase.final_boss_no_damage(raw, slot or 0):
+    if no_damage():
         out["flawless"] = True
     return out
 

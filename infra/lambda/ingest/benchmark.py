@@ -34,8 +34,9 @@ The version is a hash of the sources that decide an entry (see _code_version), s
 changes the parsing starts the next run from an empty cache."""
 
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
+from functools import cache, partial
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -71,10 +72,16 @@ READ_WORKERS = 8
 # pack and the pick model's screens like any other (tools/check_beta_not_filtering.py guards this).
 
 
+# The handler functions that decide a cached entry: which lines of an upload are read, whose seat is the
+# uploader's, how the event log is cleaned and how its records are read. The rest of handler.py does not.
+ENTRY_FUNCTIONS = ("iter_upload_lines", "_norm_steam_id", "clean_telemetry", "clean_telemetry_summary",
+                   "clean_event_log", "_sanitize", "_whole", "_run_records", "_slot_records", "_measured_rows")
+
+
 def _code_version():
     """A hash of the files whose logic decides a cached upload: this module, the fight parser, the
     showcase facts (and the synergy table they read), the Hall of Fame's entry, run.py, and how an
-    event log is read (handler, derive_telemetry, measured, records: a tile's and the Hall of Fame's
+    event log is read (handler's ENTRY_FUNCTIONS and telemetry limits, derive_telemetry, measured, records: a tile's and the Hall of Fame's
     turn records come from the log). Each is found through its module's
     `__file__`, so it is the file in the Lambda bundle; one that can't be read counts as empty
     rather than breaking the import. power_data.json is not here: only `table` reads it, and
@@ -82,11 +89,19 @@ def _code_version():
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
                  pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.__file__, run_records.__file__,
-                 hall.__file__, handler_module.__file__):
+                 hall.__file__):
         try:
             h.update(Path(path).read_bytes())
         except Exception:  # noqa: BLE001 -- a missing file must never stop the job
             h.update(b"?")
+    for name in ENTRY_FUNCTIONS:
+        try:
+            h.update(inspect.getsource(getattr(handler_module, name)).encode())
+        except Exception:  # noqa: BLE001 -- as above
+            h.update(b"?")
+    # the limits the cleaning reads, which are not part of any function's source
+    h.update(repr(sorted((k, v) for k, v in vars(handler_module).items()
+                         if k.startswith("TELEMETRY_MAX_") or k == "MAX_SAFE_INT")).encode())
     return h.hexdigest()[:16]
 
 
@@ -147,13 +162,15 @@ def _restore(entry):
 
 
 def read_log(raw, steam_id):
-    """(cleaned event log, the uploader's turn records) of one run, each None when there is none."""
+    """(cleaned event log, the uploader's turn records) of one run, each None when there is none.
+    Records that can't be read still leave the cleaned log: a Fur Coat fight's evidence comes from it."""
+    cleaned = found = None
     try:
         cleaned = clean_telemetry(raw.get("telemetry"))
-        return cleaned, _run_records(cleaned, raw, steam_id) if cleaned else None
+        found = _run_records(cleaned, raw, steam_id) if cleaned else None
     except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh
         print(json.dumps({"op_runs_records_failed": f"{type(e).__name__}: {e}"}))
-        return None, None
+    return cleaned, found
 
 
 def tile_facts(raw, steam_id, slot, player, fights=None, rated=(), log=None):
@@ -263,9 +280,12 @@ def upload_fights(store, key, showcase_since=0):
                     tiled = raw.get("game_mode", "standard") != "dread" and isinstance(player, dict)
                     famed = hall.eligible(raw) and isinstance(player, dict)
                     log = read_log(raw, steam_id) if tiled or famed else None
+                    # worked out once, for the Hall of Fame and the showcase facts
+                    no_damage = cache(partial(showcase.final_boss_no_damage, raw,
+                                              (slot or 0) if confirmed else None))
                     if famed:
                         try:
-                            entry["hall"] = hall.entry(raw, slot, player, confirmed, log[1])
+                            entry["hall"] = hall.entry(raw, slot, player, confirmed, log[1], no_damage)
                         except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
                             print(json.dumps({"hall_entry_failed": f"{type(e).__name__}: {e}"}))
                     if tiled:
@@ -285,7 +305,7 @@ def upload_fights(store, key, showcase_since=0):
                         "slot": slot,
                         "mode": raw.get("game_mode", "standard"),
                         "standard": raw.get("game_mode", "standard") == "standard"}
-                    facts["boss_no_damage"] = showcase.final_boss_no_damage(raw, (slot or 0) if confirmed else None)
+                    facts["boss_no_damage"] = no_damage()
                     try:
                         facts["syn"] = showcase.deck_synergies(
                             player.get("character"), player.get("deck"), player.get("relics"))

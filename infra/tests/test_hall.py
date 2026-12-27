@@ -39,8 +39,9 @@ class Entries(unittest.TestCase):
     def test_a_won_standard_or_dread_run_without_modifiers_counts(self):
         docs = [won(1), won(2, game_mode="dread"), won(3, game_mode="daily"), won(4, game_mode="blitz"),
                 won(5, game_mode="custom"), won(6, modifiers=[{"id": "MODIFIER.SEALED_DECK"}]),
-                won(7, modifiers=[]), won(8, win=False), won(9, slay_my_stats_mod={"mods": [{"id": "Rewind"}]})]
-        self.assertEqual(sorted(entries(*docs)), [1, 2, 7, 9])
+                won(7, modifiers=[]), won(8, win=False), won(9, slay_my_stats_mod={"mods": [{"id": "Rewind"}]}),
+                won(10, game_mode="some_new_mode"), won(11, game_mode="standard")]
+        self.assertEqual(sorted(entries(*docs)), [1, 2, 7, 9, 11])
 
     def test_the_figures_of_a_run(self):
         found = {"damageInTurn": {"n": 40}, "largestHit": {"n": 30, "card": "CARD.B"}, "blockInTurn": None,
@@ -74,6 +75,21 @@ class Entries(unittest.TestCase):
                     mock.patch.object(benchmark, "_run_records", return_value=None) as records:
                 benchmark.upload_fights(tb.FakeStore({tb.KEY: tb.upload(won(game_mode=mode))}), tb.KEY)
             self.assertEqual((clean.call_count, records.call_count), (1, 1), mode)
+
+
+    def test_records_that_cannot_be_read_keep_the_cleaned_log(self):
+        with mock.patch.object(benchmark, "clean_telemetry", return_value={"v": 3}), \
+                mock.patch.object(benchmark, "_run_records", side_effect=ValueError("bad")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(benchmark.read_log(won(), UPLOADER), ({"v": 3}, None))
+
+    def test_the_final_boss_is_checked_once_per_run(self):
+        with mock.patch.object(benchmark, "run_fights", return_value=[[]]), \
+                mock.patch.object(benchmark.showcase, "final_boss_no_damage", return_value=True) as check:
+            got = benchmark.upload_fights(tb.FakeStore({tb.KEY: tb.upload(won())}), tb.KEY)
+        entry = got[1]
+        self.assertEqual((check.call_count, entry["hall"]["flawless"], entry["facts"]["boss_no_damage"]),
+                         (1, True, True))
 
 
 class File(unittest.TestCase):
