@@ -873,8 +873,9 @@ function partnersRowHtml(label, note, cells, title = "") {
   const have = cells.filter(c => c);
   const tds = !have.length ? `<td colspan="${cells.length}">${partnersNone}</td>` : cells.map(c => `<td>${c ? c.html : PARTNERS_NONE}</td>`).join("");
   const lbl = `${label}${note ? `<small>${note}</small>` : ""}`;
-  return `<tr class="partners-lblrow" aria-hidden="true"><th colspan="${cells.length}">${lbl}</th></tr>` +
-    `<tr><th scope="row"${title ? ` title="${escapeHtml(title)}"` : ""}>${lbl}</th>${tds}</tr>`;
+  const tip = title ? ` title="${escapeHtml(title)}"` : "";
+  return `<tr class="partners-lblrow" aria-hidden="true"><th colspan="${cells.length}"${tip}>${lbl}</th></tr>` +
+    `<tr><th scope="row"${tip}>${lbl}</th>${tds}</tr>`;
 }
 
 // A record cell: the number linking to that player's run, a muted card name, "in k of N" when short.

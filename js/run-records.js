@@ -110,7 +110,7 @@ function recordsPanelHtml(entry) {
     const info = catalog[b.id]?.[b.rarity];
     if (!info) return "";
     return `
-      <div class="run-records-badge" title="${escapeHtml(info.desc || "")}">
+      <div class="run-records-badge"${info.desc ? ` title="${escapeHtml(info.desc)}"` : ""}>
         <img src="/ui_icons/badges/${escapeHtml(b.id.toLowerCase())}_${escapeHtml(b.rarity)}.png" alt="" width="44" height="44">
         <div><strong>${escapeHtml(info.title || b.id)}</strong><small>${recordsBadgeText(info.desc)}</small></div>
       </div>`;

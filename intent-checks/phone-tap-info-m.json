@@ -1,0 +1,23 @@
+{
+  "branch": "phone-tap-info-m",
+  "summary": "On touch screens, text that only showed on mouse hover opens on a tap",
+  "acceptance": [
+    "Tapping an average win figure on a run shows its exact value",
+    "Run rows still select with one tap"
+  ],
+  "player": "beerozz",
+  "checks": [
+    {
+      "name": "A tap opens the average win's exact value",
+      "path": "/u/{player}#detail/1796580199",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": ".ka-vs[title]",
+      "steps": [{"tap": ".ka-vs[title]"}],
+      "expect": [
+        {"selector": ".detail-run-item", "min": 1},
+        {"selector": ".chart-tooltip .tap-title-line", "text": "Average win", "new": true}
+      ]
+    }
+  ]
+}
