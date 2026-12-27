@@ -503,7 +503,13 @@ def test_teardown_error_counts_once(tree):
         "def test_x(f):\n    assert False, 'call boom'\n")
     rc, out = run(tree)
     assert rc == 1 and "collected=1 passed=0 failed=1" in out
-    assert len([l for l in out.splitlines() if l.startswith("NEW FAILURE")]) == 1
+    new = [l for l in out.splitlines() if l.startswith("NEW FAILURE")]
+    assert len(new) == 2 and "[teardown]" in new[1]
+    # a baselined call failure does not hide the teardown error
+    key, reason = new[0][len("NEW FAILURE "):].split(": ", 1)
+    (tree / "baseline.json").write_text(json.dumps({key: {"reason": reason}}))
+    rc, out = run(tree)
+    assert rc == 1 and "1 known failure" in out and "teardown boom" in out
 
 
 # --- E: NO DATA -------------------------------------------------------------------------------
@@ -597,3 +603,80 @@ def test_baseline_records_its_state_and_warns_on_another(tree):
     rc, out = run(tree, baseline=bl)
     assert rc == 0 and 'WARNING: the baseline was generated with no-data; this run has full-data' in out
     assert '"not checked"' in out
+
+
+# --- F: stopping, collect check, baseline state, timings, environment --------------------------
+
+def test_ctrl_c_kills_live_children_and_starts_no_queued_unit(tree, monkeypatch):
+    for n in ("a", "b", "c"):
+        add(tree, f"test_{n}.py", "import time\ndef test_s():\n    time.sleep(60)\n")
+
+    def interrupt(fut):
+        end = time.monotonic() + 20
+        while not rt._LIVE and time.monotonic() < end:
+            time.sleep(0.05)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(rt, "wait_result", interrupt)
+    t = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--workers", "1"])
+    assert time.monotonic() - t < 40
+    assert len(rt._LIVE) == 1 and rt._LIVE[0].poll() is not None
+    assert not list((tree / "local_data").glob("run_tests_*"))
+
+
+def test_broken_collect_check_fails_the_run(tree, monkeypatch, capsys):
+    add(tree, "test_a.py", PASS)
+    monkeypatch.setattr(rt, "collect_check", lambda *a, **k: None)
+    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--collect-check"])
+    assert rc == 1 and "collect check failed or timed out" in capsys.readouterr().out
+
+
+def test_collect_check_stays_inside_the_deadline(monkeypatch):
+    caps = []
+    monkeypatch.setattr(rt, "collect_check", lambda files, root, cap, env=None: caps.append(cap) or 1)
+    got = rt.bounded_collect_check([], REPO, 240, time.monotonic() - 1)
+    assert got[0] is None and "not run" in got[1] and not caps
+    assert rt.bounded_collect_check([], REPO, 240, time.monotonic() + 5) == (1, "")
+    assert 0 < caps[0] <= 5
+
+
+def test_update_baseline_refuses_another_data_state(tree):
+    data_tree(tree)
+    add(tree, "test_b.py", FAIL)
+    bl = tree / "baseline.json"
+    assert run(tree, "--update-baseline", baseline=bl)[0] == 0
+    before = bl.read_text()
+    data_tree(tree, ("a.flag", "b.flag"))
+    (tree / "tools" / "power_curve" / "test_needs.py").write_text(PASS)
+    rc, out = run(tree, "--update-baseline", baseline=bl)
+    assert rc == 2 and "--replace-state" in out and bl.read_text() == before
+    rc, out = run(tree, "--update-baseline", "--replace-state", baseline=bl)
+    assert rc == 0 and json.loads(bl.read_text())["_state"] == "full-data", out
+
+
+def test_bad_results_keep_their_old_timing(tree):
+    add(tree, "test_c.py", "import no_such_module_xyz\n")
+    data_tree(tree)
+    t = tree / "t.json"
+    old = {"seconds": 7, "basis": "alone"}
+    needs = "tools/power_curve/test_needs.py"
+    t.write_text(json.dumps({"infra/tests/test_c.py": old, needs: old}))
+    run(tree, "--update-timings", "--timings", str(t))
+    got = json.loads(t.read_text())
+    assert got["infra/tests/test_c.py"] == old and got[needs] == old
+    assert got["tools/power_curve/test_free.py"]["basis"] == "run"
+    rc, out = run(tree, "--calibrate", str(tree / "infra" / "tests" / "test_c.py"), str(tree / needs),
+                  "--timings", str(t))
+    got = json.loads(t.read_text())
+    assert got["infra/tests/test_c.py"] == old and got[needs] == old, out
+    assert "COLLECT ERROR, entry unchanged" in out and "NO DATA, entry unchanged" in out
+
+
+def test_child_env_drops_inherited_pytest_and_git_settings(tmp_path, monkeypatch):
+    for v in ("PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "PYTEST_PLUGINS"):
+        monkeypatch.setenv(v, "x")
+    env = rt.child_env(tmp_path, 1)
+    assert not [v for v in ("PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE") if v in env]
+    assert env["PYTEST_PLUGINS"] == "x"

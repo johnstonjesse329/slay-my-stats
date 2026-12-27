@@ -65,7 +65,7 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
   warns above 60% of the deadline. A file that collects nothing or crashes is reported too.
 - **Checking each process.** Every pytest process must leave a fresh, parseable JUnit XML with the expected
   number of tests, and its exit code must agree with the XML; anything else is a CRASH. A test that fails
-  and also errors in teardown counts once. A sharded file's shards must together cover exactly the ids that
+  and also errors in teardown counts once (the teardown error is judged separately, as `<id> [teardown]`). A sharded file's shards must together cover exactly the ids that
   `--collect-only` lists, or the file is a CRASH.
 - **Temp folders and load.** Each child gets its own `TMP`/`TEMP`/`TMPDIR` inside `local_data/run_tests_<pid>_<start>/`
   (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr (bytecode goes there too). The folder is removed after
@@ -85,13 +85,16 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
     test instead of replacing the old ones.
   - The `"_state"` key (`no-data` or `full-data`) records the data state the file was generated in. A run in
     the other state warns that the other state's entries are "not checked".
+  - `--update-baseline` needs the same data state as the committed file. To rewrite it for the other state on
+    purpose, add `--replace-state`.
   - To regenerate, do a complete unfiltered run (no `--files`, no timeout, no collection error; those are
-    never baselined) with `--update-baseline`, once in each data state you need. It prints the state and what
+    never baselined) with `--update-baseline`. It prints the state and what
     it added, removed or changed.
 - **Sharding and timings.** `tools/test_timings.json` holds each file's seconds from a quiet, complete run;
-  regenerate it with `--update-timings` (complete run only, on an idle machine). A file recorded over
+  regenerate it with `--update-timings` (complete run only, on an idle machine). That does not refresh a sharded
+  file: use `--calibrate FILE...`, which runs each listed file alone and records its seconds. A file recorded over
   `--shard-over` (30 s) is collected, grouped by class (module-level functions are one group) and packed by
-  test count into shards of about `--shard-target` (20 s); a class over the target is split by test count (each
+  test count into shards of about `--shard-target` (45 s); a class over the target is split by test count (each
   shard runs the class's own `setUpClass`). Results merge under the file ("(N shards)"). A file with no entry
   runs whole and prints a warning; an entry whose actual time is over three times the recorded one prints a
   stale-timing warning. The longest units start first.
@@ -101,7 +104,8 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
 - **Browser checks.** The browser checks live in `tools/browser_checks` and are run by hand; the suite does
   not run them.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
-  as new, `--collect-check` compares the total with `pytest --collect-only`.
+  as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
+  tempfile folders in `tools/` or `infra/`; without it new entries are only reported.
 
 ### Reading raw uploads and telemetry from S3
 

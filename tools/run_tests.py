@@ -52,7 +52,8 @@ adds a measured per-shard start-up cost (one no-op pytest run in this repo).
 Every dispatched pytest process must leave a fresh, parseable JUnit XML with the
 expected number of tests, and its exit code must agree with that XML (non-zero
 exit without a failure in the XML, or exit 0 with one, is a CRASH). A test with a
-failure and a teardown error counts once.
+failure and a teardown error counts once; the error is classified under
+"<id> [teardown]".
 
 NO DATA: when tools/local_game_data.py (else the older tools/power_curve/local_data.py)
 exists the runner loads it by path and asks status(). "absent": the files it lists as DATA_DEPENDENT are reported
@@ -73,7 +74,8 @@ fragment or an absolute path in a reason is refused on load and on write. The fi
 top-level "_state" key ("no-data" or "full-data") records the data state it was
 generated in; a different current state prints a warning. --update-baseline keeps
 existing reasons and adds a new signature of a known test to "reasons" (printing a
-line); it never drops one. TIMEOUT, NOT RUN, crashes, empty collections and
+line); it never drops one. It refuses a baseline generated in the other data state
+unless --replace-state is given. TIMEOUT, NOT RUN, crashes, empty collections and
 collection errors can never be baselined: --update-baseline refuses a run that has
 one (naming the file), and a collect-error key in the baseline file is ignored.
 
@@ -94,10 +96,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -126,6 +129,13 @@ THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NU
 RUN_DIR_RE = re.compile(r"^run_tests_(\d+)_(\d+)$")
 NO_DATA_SKIP = "no local game data"  # the skip message tools/power_curve/conftest.py uses
 GOOD_STATUS = ("OK", "FAILED", "COLLECT ERROR", "EMPTY (expected)", "NO DATA")
+NO_TIMING = ("COLLECT ERROR", "CRASH", "NOT RUN", "NO DATA")  # their seconds say nothing about the file
+# inherited settings that would change what a child runs (-x truncates a file) or which repo its git sees
+DROPPED_ENV = ("PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+# every child started from the pool, so Ctrl-C can kill them and keep queued units from starting
+_LIVE: list[subprocess.Popen] = []
+_LIVE_LOCK = threading.Lock()
+_STOP = threading.Event()
 
 
 def discover(root: Path) -> list[Path]:
@@ -172,6 +182,34 @@ def kill_tree(proc: subprocess.Popen) -> None:
     end = time.monotonic() + 10
     while pid_alive(proc.pid) and time.monotonic() < end:
         time.sleep(0.2)
+
+
+def spawn(cmd: list[str], **kw) -> subprocess.Popen | None:
+    """Popen that is tracked for stop_all; None once the run is stopping."""
+    with _LIVE_LOCK:
+        if _STOP.is_set():
+            return None
+        proc = subprocess.Popen(cmd, **kw)
+        _LIVE.append(proc)
+    return proc
+
+
+def stop_all(pool: ThreadPoolExecutor) -> None:
+    """Cancel queued units, kill the live process trees and wait for the workers to let go."""
+    with _LIVE_LOCK:
+        _STOP.set()
+    pool.shutdown(wait=False, cancel_futures=True)
+    for proc in _LIVE:
+        if proc.poll() is None:
+            kill_tree(proc)
+    pool.shutdown(wait=True)
+
+
+def wait_result(fut):
+    """fut.result() that Ctrl-C can interrupt (an untimed lock wait on Windows cannot be)."""
+    while not fut.done():
+        wait_futures([fut], timeout=0.5)
+    return fut.result()
 
 
 # --- reason normalization -------------------------------------------------------------
@@ -251,7 +289,7 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
         return None
     res = {"collected": 0, "passed": 0, "failed": 0, "skipped": 0, "errors": 0,
            "failures": {}, "collect_error": False, "collect_keys": [], "nodata_skips": 0}
-    seen: dict[str, tuple[str, str]] = {}
+    seen: dict[str, dict[str, str]] = {}  # test id -> {outcome: reason}
     for case in tree.getroot().iter("testcase"):
         cname, name = case.get("classname", ""), case.get("name", "")
         bad = case.find("failure")
@@ -275,16 +313,20 @@ def parse_junit(xml_path: Path, rel: str) -> dict | None:
                 res["nodata_skips"] += 1
         else:
             state, reason = "passed", ""
+        outcomes = seen.setdefault(key, {})
+        outcomes.setdefault(state, reason)
+        if bad is not None and err is not None:
+            outcomes.setdefault("errors", normalize_reason(err.get("message") or err.text or ""))
+    for key, outcomes in seen.items():
         # a test with a call failure and a teardown error appears twice: count it once,
-        # as its worst outcome
-        prev = seen.get(key)
-        if prev is None or _RANK[state] > _RANK[prev[0]]:
-            seen[key] = (state, reason)
-    for key, (state, reason) in seen.items():
+        # as its worst outcome, but classify both (the error under its own id)
+        state = max(outcomes, key=_RANK.get)
         res["collected"] += 1
         res[state] += 1
         if state in ("failed", "errors"):
-            res["failures"][key] = reason
+            res["failures"][key] = outcomes[state]
+        if state == "failed" and "errors" in outcomes:
+            res["failures"][f"{key} [teardown]"] = outcomes["errors"]
     return res
 
 
@@ -292,7 +334,7 @@ def child_env(tmp: Path, idx: int) -> dict:
     """Environment for one child: its own temp folder, one thread per numeric library."""
     d = tmp / f"t{idx}"
     d.mkdir(exist_ok=True)
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if k.upper() not in DROPPED_ENV}
     env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONPYCACHEPREFIX=str(tmp / "pyc"),
                RUN_TESTS_CHILD="1",
                # git must not walk from a temp dir up into the repo that holds local_data/
@@ -335,14 +377,21 @@ def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
     start = time.monotonic()
     with open(log_path, "wb") as log:
         try:
-            proc = subprocess.Popen(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT,
-                                    env=child_env(tmp, idx), **kw)
+            proc = spawn(cmd, cwd=root, stdout=log, stderr=subprocess.STDOUT,
+                         env=child_env(tmp, idx), **kw)
         except OSError as e:
             out["status"] = "CRASH"
             out["detail"] = f"could not start pytest: {e}"
             return out
+        if proc is None:
+            out["status"] = "NOT RUN"
+            return out
         try:
             rc = proc.wait(timeout=min(cap, remaining))
+        except KeyboardInterrupt:
+            kill_tree(proc)
+            proc.wait()
+            raise
         except subprocess.TimeoutExpired:
             kill_tree(proc)
             proc.wait()
@@ -410,8 +459,10 @@ def plan_shards(path: Path, root: Path, secs: float, target: float, cap: float,
     rel = path.relative_to(root).as_posix()
     cmd = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", str(path)]
     kw = {"start_new_session": True} if os.name != "nt" else {}
-    proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace", env=env, **kw)
+    proc = spawn(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                 text=True, errors="replace", env=env, **kw)
+    if proc is None:
+        return []
     try:
         text, _ = proc.communicate(timeout=min(cap, 60))
     except subprocess.TimeoutExpired:
@@ -547,8 +598,31 @@ def collect_check(files: list[Path], root: Path, cap: float, env: dict | None = 
         kill_tree(proc)
         proc.communicate()
         return None
+    except KeyboardInterrupt:
+        kill_tree(proc)
+        raise
     m = re.search(r"(\d+) tests? collected", text)
     return int(m.group(1)) if m else None
+
+
+def bounded_collect_check(files: list[Path], root: Path, cap: float, deadline_at: float,
+                          env: dict | None = None) -> tuple[int | None, str]:
+    """collect_check inside what is left of the run's deadline: (count, "") or (None, why)."""
+    left = deadline_at - time.monotonic()
+    if left <= 0:
+        return None, "collect check not run: no time left before the deadline"
+    count = collect_check(files, root, min(cap, left), env)
+    return (count, "") if count is not None else (None, "collect check failed or timed out")
+
+
+def nodata_files(files: list[Path], root: Path, ld, status: str) -> list[Path]:
+    """The test files that cannot run because the local game data is absent."""
+    if ld is None or status != "absent":
+        return []
+    # tools/local_game_data.py lists repo-relative paths; the older module listed bare file names
+    listed = set(ld.DATA_DEPENDENT)
+    return [f for f in files if f.parent == root / "tools" / "power_curve"
+            and (f.name in listed or f.relative_to(root).as_posix() in listed)]
 
 
 def load_local_data(root: Path):
@@ -725,11 +799,16 @@ def calibrate(files: list[Path], root: Path, a) -> int:
     tmp.mkdir()
     tpath = Path(a.timings)
     entries = load_timings(tpath)
+    ld = load_local_data(root)
+    nodata = set(nodata_files(files, root, ld, ld.status(root)[0] if ld else ""))
     try:
         for i, f in enumerate(files):
             rel = f.relative_to(root).as_posix()
+            if f in nodata:
+                print(f"{rel}: NO DATA, entry unchanged", file=sys.stderr)
+                continue
             r = run_file(f, root, tmp, i, a.cap, time.monotonic() + a.cap + 30, None, rel, rel)
-            if r["status"] in ("NOT RUN", "CRASH"):
+            if r["status"] in NO_TIMING:
                 print(f"{rel}: {r['status']}, entry unchanged {r.get('detail', '')}", file=sys.stderr)
                 continue
             capped = r["status"] == "TIMEOUT"
@@ -770,11 +849,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timings", default=str(DEFAULT_TIMINGS), help=argparse.SUPPRESS)
     ap.add_argument("--no-baseline", action="store_true")
     ap.add_argument("--update-baseline", action="store_true")
+    ap.add_argument("--replace-state", action="store_true",
+                    help="let --update-baseline rewrite a baseline generated in another data state")
     ap.add_argument("--collect-check", action="store_true",
                     help="also run pytest --collect-only once and compare totals")
     ap.add_argument("--root", default=str(REPO), help=argparse.SUPPRESS)
     ap.add_argument("--baseline", default=str(DEFAULT_BASELINE), help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    _STOP.clear()
+    _LIVE.clear()
     root = Path(a.root).resolve()
     baseline_path = Path(a.baseline)
     check_python()
@@ -828,16 +911,18 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
         data_state = "no-data" if st == "absent" else "full-data"
-        if st == "absent":
-            # tools/local_game_data.py lists repo-relative paths; the older module listed bare file names
-            listed = set(ld.DATA_DEPENDENT)
-            for f in [f for f in files if f.parent == root / "tools" / "power_curve"
-                      and (f.name in listed or f.relative_to(root).as_posix() in listed)]:
-                r = blank(f.relative_to(root).as_posix())
-                r["status"] = "NO DATA"
-                r["detail"] = "missing inputs: " + ", ".join(missing_inputs)
-                nodata_results.append(r)
-            files = [f for f in files if f.relative_to(root).as_posix() not in {r["file"] for r in nodata_results}]
+        skipped = nodata_files(files, root, ld, st)
+        for f in skipped:
+            r = blank(f.relative_to(root).as_posix())
+            r["status"] = "NO DATA"
+            r["detail"] = "missing inputs: " + ", ".join(missing_inputs)
+            nodata_results.append(r)
+        files = [f for f in files if f not in skipped]
+    if a.update_baseline and baseline_state and baseline_state != data_state and not a.replace_state:
+        print(f"REFUSED: the baseline was generated with {baseline_state}; this run has "
+              f"{data_state or 'no data state'}. Regenerate it on a machine in the {baseline_state} state, "
+              "or pass --replace-state to rewrite it deliberately.", file=sys.stderr)
+        return 2
     if baseline_state and data_state and baseline_state != data_state:
         print(f"WARNING: the baseline was generated with {baseline_state}; this run has {data_state}. "
               f'Entries for the {baseline_state} state are "not checked".', file=sys.stderr)
@@ -861,7 +946,7 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     deadline_at = t0 + a.deadline
     parts_all: list[dict] = []
-    coll = None
+    coll, coll_why = None, ""
     residue = False
     new_top: list[str] = []
     cleaned: list[str] = []
@@ -875,7 +960,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"WARNING: no timing entry for {len(unrecorded)} file(s), they run whole: "
                   + ", ".join(unrecorded[:6]) + (" ..." if len(unrecorded) > 6 else ""))
         slow = [f for f in files if timings.get(rel_of[f], 0) > a.shard_over]
-        with ThreadPoolExecutor(max_workers=max(1, a.workers)) as pool:
+        pool = ThreadPoolExecutor(max_workers=max(1, a.workers))
+        try:
             plan_env = {f: child_env(tmp, f"p{i}") for i, f in enumerate(slow)}
             plans = {f: pool.submit(plan_shards, f, root, timings[rel_of[f]], a.shard_target, a.cap,
                                     plan_env[f]) for f in slow}
@@ -883,7 +969,7 @@ def main(argv: list[str] | None = None) -> int:
             plan_failed: dict[Path, dict] = {}
             for f in files:
                 try:
-                    shards = plans[f].result() if f in plans else []
+                    shards = wait_result(plans[f]) if f in plans else []
                 except PlanError as e:
                     r = blank(rel_of[f])
                     r["status"], r["detail"] = "CRASH", f"shard plan: {e}"
@@ -911,13 +997,18 @@ def main(argv: list[str] | None = None) -> int:
                     for i, (_, f, sh, lab) in enumerate(units)]
             by_file: dict[Path, list[dict]] = {f: [r] for f, r in plan_failed.items()}
             for f, fut in futs:
-                by_file.setdefault(f, []).append(fut.result())
+                by_file.setdefault(f, []).append(wait_result(fut))
+        except BaseException:
+            stop_all(pool)  # before the temp folder is removed: nothing may still be running in it
+            raise
+        pool.shutdown()
         results = []
         for f in files:
             parts = by_file[f]
             parts_all += parts
             results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
-        coll = collect_check(files, root, a.cap, child_env(tmp, "c")) if a.collect_check else None
+        if a.collect_check:
+            coll, coll_why = bounded_collect_check(files, root, a.cap, deadline_at, child_env(tmp, "c"))
     finally:
         residue = not remove_run_dir(tmp)
         # runs on every exit, including a deadline kill and Ctrl-C
@@ -983,7 +1074,8 @@ def main(argv: list[str] | None = None) -> int:
               "the cache redirect).")
     unclean = bool(residue or new_top)
     if a.collect_check and coll is None:
-        print("!! collect check failed or timed out")
+        print(f"!! {coll_why}")
+        bad_status.append({"status": "COLLECT CHECK"})
     elif a.collect_check and coll != tot["collected"]:
         print(f"!! collected mismatch: runner {tot['collected']} vs pytest {coll}")
         bad_status.append({"status": "MISMATCH"})
@@ -1000,8 +1092,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             fresh_t = dict(timing_entries)
             for r in sorted(results, key=lambda r: r["file"]):
-                if r["status"] == "NO DATA":
-                    continue
+                if r["status"] in NO_TIMING or r["status"] == "TIMEOUT":
+                    continue  # keep the old entry
                 if r.get("shards"):
                     # a sum of shard times is inflated by contention and by repeated start-up: never record it
                     if r["file"] not in fresh_t:

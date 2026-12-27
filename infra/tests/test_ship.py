@@ -80,7 +80,7 @@ def _template(kind="base"):
                 with mock.patch.dict(release.MOD, {"ENTRY_CHECK": [sys.executable, "-c", "pass"]}):
                     ReleaseGate.release_built_real(r, d)
         _TEMPLATE[kind] = d
-        atexit.register(shutil.rmtree, str(d), True, )
+        atexit.register(_rm, str(d))  # git objects are read-only: a plain rmtree leaves them behind
     return _TEMPLATE[kind]
 
 
