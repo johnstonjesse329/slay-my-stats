@@ -723,6 +723,7 @@ class FeedbackTest(unittest.TestCase):
         with patch.object(handler, 'build_digest', return_value=('Uploads', 'body')), \
                 patch.object(handler, '_get_store'), \
                 patch.object(handler, '_alert', side_effect=lambda *a: sent.append(a)), \
+                patch.object(handler, 'workshop_report', return_value={'items': [], 'failed': [], 'found': {}, 'state': None}), \
                 patch.object(handler, 'feedback_sections', return_value=sections):
             handler.digest_handler({}, None)
         subject, body = sent[0]

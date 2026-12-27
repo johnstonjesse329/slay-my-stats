@@ -39,7 +39,7 @@ function renderPersonalBests() {
   const chars = DATA.characters;
   const allRuns = [...filterRuns()].sort((a, b) => a.ts - b.ts);
 
-  const fresh = () => ({ gamesPlayed: 0, finalBossDeaths: 0, eliteDeaths: 0, currentStreak: 0, longestStreak: 0, _streak: 0, fastestWin: null, fewestElites: null, mostElitesWin: null, mostCards: null, fewestCards: null, mostRelics: null, fewestRelics: null, mostMaxHp: null, fewestMaxHp: null, mostFinalBossTurns: null, fewestFinalBossTurns: null, runMostMaxHp: null, runFewestMaxHp: null, runMostRelics: null, runFewestCards: null, tiers: {},
+  const fresh = () => ({ gamesPlayed: 0, finalBossDeaths: 0, eliteDeaths: 0, currentStreak: 0, longestStreak: 0, _streak: 0, fastestWin: null, fewestElites: null, mostElitesWin: null, mostCards: null, fewestCards: null, mostRelics: null, fewestRelics: null, mostMaxHp: null, fewestMaxHp: null, mostFinalBossTurns: null, fewestFinalBossTurns: null, tiers: {},
     // Every winning run's figure, for the medians the table shows before its ranges.
     won: { elites: [], cards: [], relics: [], maxHp: [], bossTurns: [] } });
   const bests = {};
@@ -76,10 +76,10 @@ function renderPersonalBests() {
     // Every "best" below is { value, ts } rather than a bare number, so the
     // card can link straight to the specific run that produced it — see
     // statLink below, which opens the run and widens any filters hiding it.
-    if (finalBoss && finalBoss.won && finalBoss.turns != null) {
+    if (run.won && finalBoss && finalBoss.won && finalBoss.turns != null) {
       if (b.mostFinalBossTurns === null || finalBoss.turns > b.mostFinalBossTurns.value) b.mostFinalBossTurns = { value: finalBoss.turns, ts: run.ts };
       if (b.fewestFinalBossTurns === null || finalBoss.turns < b.fewestFinalBossTurns.value) b.fewestFinalBossTurns = { value: finalBoss.turns, ts: run.ts };
-      if (run.won) b.won.bossTurns.push(finalBoss.turns);
+      b.won.bossTurns.push(finalBoss.turns);
     }
     if (run.won) {
       b._streak++;
@@ -97,15 +97,6 @@ function renderPersonalBests() {
         b.won.maxHp.push(finalMaxHp);
       }
     }
-    // Records over every run, lost ones included (the winning-runs ranges below are wins only).
-    // A run that ended in a death can close its timeline at 0, so the last real maximum counts.
-    const endMaxHp = (run.timeline || []).reduce((m, t) => t.maxHp > 0 ? t.maxHp : m, null);
-    if (endMaxHp != null) {
-      if (b.runMostMaxHp === null || endMaxHp > b.runMostMaxHp.value) b.runMostMaxHp = { value: endMaxHp, ts: run.ts };
-      if (b.runFewestMaxHp === null || endMaxHp < b.runFewestMaxHp.value) b.runFewestMaxHp = { value: endMaxHp, ts: run.ts };
-    }
-    if (run.relics != null && (b.runMostRelics === null || run.relics > b.runMostRelics.value)) b.runMostRelics = { value: run.relics, ts: run.ts };
-    if (run.cards != null && (b.runFewestCards === null || run.cards < b.runFewestCards.value)) b.runFewestCards = { value: run.cards, ts: run.ts };
     const elites = (run.fights || []).filter(f => f.type === "elite" && f.won).length;
     if (run.won) {
       if (b.fewestElites === null || elites < b.fewestElites.value) b.fewestElites = { value: elites, ts: run.ts };
@@ -190,10 +181,10 @@ function renderPersonalBests() {
     ["Current win streak", b => b.currentStreak, "pb-start"],
     ["Best win streak",   b => b.longestStreak],
     ["Fastest win",       b => link(b.fastestWin, fmtHrsMin)],
-    ["Most max HP",       b => link(b.runMostMaxHp)],
-    ["Least max HP",      b => link(b.runFewestMaxHp)],
-    ["Most relics",       b => link(b.runMostRelics)],
-    ["Smallest deck",     b => link(b.runFewestCards)],
+    ["Most max HP",       b => link(b.mostMaxHp)],
+    ["Least max HP",      b => link(b.fewestMaxHp)],
+    ["Most relics",       b => link(b.mostRelics)],
+    ["Smallest deck",     b => link(b.fewestCards)],
     `Winning runs<span class="pb-phone-only">, median</span>`,
     ["Elites",            b => medRange(b.won.elites, b.fewestElites, b.mostElitesWin), ],
     ["Cards",             b => medRange(b.won.cards, b.fewestCards, b.mostCards), ],
@@ -755,6 +746,36 @@ function renderRunEndLanes(pivotData) {
       lostWonLane(s, color, s.median_loss_relics, s.median_win_relics, relicsMax, v => `${v}`),
     ],
     [charLaneAxis(cardsMax), charLaneAxis(relicsMax)], LOST_WON_LEGEND);
+}
+
+// Marks the .edge-fade wrapper of a sideways-scrolling box while more columns remain, for the fade on
+// its right edge. The wrapper does not scroll, so popups inside the box are never masked. Safe to call
+// on every render. Scrolling only toggles the class; the table watch and the fade's offsets are redone
+// when the box or its table changes size or is replaced.
+function fadeMoreRight(scroller) {
+  if (scroller._markMore) return scroller._markMore();
+  const wrap = scroller.parentElement;
+  let table = null;
+  const toggle = () =>
+    wrap.classList.toggle("more-right", scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+  const refresh = () => {
+    const now = scroller.querySelector("table");
+    if (now !== table) {
+      if (table) sizes.unobserve(table);
+      table = now;
+      if (table) sizes.observe(table);
+    }
+    // Keeps the fade off the box's own scrollbars.
+    wrap.style.setProperty("--fade-right", `${scroller.offsetWidth - scroller.clientWidth}px`);
+    wrap.style.setProperty("--fade-bottom", `${scroller.offsetHeight - scroller.clientHeight}px`);
+    toggle();
+  };
+  const sizes = new ResizeObserver(refresh);
+  scroller._markMore = refresh;
+  scroller.addEventListener("scroll", toggle, { passive: true });
+  sizes.observe(scroller);
+  new MutationObserver(refresh).observe(scroller, { childList: true });
+  refresh();
 }
 
 // =========================================================================

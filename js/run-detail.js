@@ -491,6 +491,31 @@ document.querySelector("#detail-tag-filter .tag-filter-clear")?.addEventListener
   renderDetailRunList();
 });
 
+// The runs the list holds: the shared filters, then the list's own.
+function detailListRuns() {
+  return getDetailRuns().filter(r => runHasDetailTags(r) && playedWithAll(r));
+}
+
+function clearDetailListFilters() {
+  detailTags.clear();
+  detailPartners.clear();
+  detailActs.clear();
+}
+
+// The list's own filters as pills in the filter bar (activeFilterPills, js/page-nav.js).
+function detailListPills() {
+  const names = {};
+  DATA.runsData.forEach(r => r.coop?.with.forEach(w => { names[w.slug] = w.name; }));
+  return [
+    [detailTags, [...detailTags].map(tagLabel), "archetypes"],
+    [detailPartners, [...detailPartners].map(s => names[s] || s), "players"],
+    [detailActs, [...detailActs].sort().map(a => `Act ${a}`), "acts"],
+  ].filter(([set]) => set.size).map(([set, labels, plural]) => ({ label: pillNames(labels, plural), remove: () => set.clear() }));
+}
+
+// True while the list is empty, so a run still loading (its build data) is not drawn over an empty list.
+let detailListEmpty = false;
+
 function renderDetailRunList(pageStep = 0) {
   const filtered = getDetailRuns();
   renderDetailActFilter(filterRuns());
@@ -499,9 +524,15 @@ function renderDetailRunList(pageStep = 0) {
   const runs = filtered.filter(r => runHasDetailTags(r) && playedWithAll(r));
   const container = document.getElementById("detail-run-list");
   detailRunPagination.hidden = runs.length <= DETAIL_RUNS_PER_PAGE;
+  detailListEmpty = !runs.length;
+  updateFilterSummary();
 
-  if (runs.length === 0) {
-    container.innerHTML = `<div style="color:var(--text-dim);padding:1rem;font-size:var(--fs-sm)">No runs match the current filters.</div>`;
+  if (detailListEmpty) {
+    container.innerHTML = `<div style="color:var(--text-dim);padding:1rem;font-size:var(--fs-sm)">No runs match the current filters. ${emptyClearButtonHtml("detail")}</div>`;
+    // The open run is one the filters hide: put it and its Jump to bar away until the list has runs again.
+    detailRenderToken++;
+    document.getElementById("detail-content").style.display = "none";
+    document.getElementById("detail-placeholder").style.display = "none";
     return;
   }
 
@@ -618,7 +649,9 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 // say which is coming meanwhile, and a later pick wins over one still loading.
 let detailRenderToken = 0;
 function renderDetailRun(run) {
-  if (!withRunGameData(run, () => renderDetailRun(run))) return;   // the run's build data first (js/game-builds.js)
+  if (detailListEmpty) return;
+  // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
+  if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); })) return;
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");
   content.style.display = "";
@@ -1134,7 +1167,7 @@ function renderPartySupport(owner, runs) {
       <label class="party-support-breakdown"><input type="checkbox"> Player-to-player breakdown</label>
     </div>
     <p class="chart-caption party-support-coverage"></p>
-    <div class="party-support-table"></div>`;
+    <div class="edge-fade"><div class="party-support-table"></div></div>`;
   const selector = panel.querySelector("select");
   const breakdown = panel.querySelector('input[type="checkbox"]');
   const coverage = panel.querySelector(".party-support-coverage");
@@ -1162,6 +1195,7 @@ function renderPartySupport(owner, runs) {
   };
   for (const button of actButtons) button.onclick = () => renderAct(Number(button.dataset.act));
   renderAct(0);
+  fadeMoreRight(results);
 }
 
 function clearPartyView() {
@@ -4178,10 +4212,10 @@ function partyActFlowHtml(a, nodes, run, owner, row) {
     const rows = detailParty.map(p => ({ p, f: actFlow(p.run, p.slot, nodes, a.idx, sources) })).filter(r => r.f);
     if (!rows.length) return "";
     if (!rows.some(({ f }) => f.gained !== null)) lines.pop();
-    return `<table class="ka-party"><caption>Per fight turn</caption><thead><tr><th scope="col">Player</th>` +
+    return `<div class="ka-party-scroll"><table class="ka-party"><caption>Per fight turn</caption><thead><tr><th scope="col">Player</th>` +
       lines.map(([, label]) => `<th scope="col">${label}</th>`).join("") + `</tr></thead><tbody>` +
       rows.map(({ p, f }) => `<tr><th scope="row">${partyChartSwatch(p)} ${escapeHtml(p.label)}</th>` +
-        lines.map(([key]) => `<td>${fmt(f[key])}</td>`).join("") + `</tr>`).join("") + `</tbody></table>`;
+        lines.map(([key]) => `<td>${fmt(f[key])}</td>`).join("") + `</tr>`).join("") + `</tbody></table></div>`;
   }
   const f = actFlow(run, chartPartySlot(run, owner), nodes, a.idx, sources);
   if (!f) return "";

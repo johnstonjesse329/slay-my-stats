@@ -128,6 +128,7 @@ import measured
 import records as run_records
 import snapshots
 import views
+import workshop
 import builds as game_builds
 import run
 
@@ -4034,6 +4035,35 @@ def _account_id(context) -> str:
     return parts[4] if len(parts) > 4 and parts[4].isdigit() else ""
 
 
+def _workshop_date(ts: float) -> str:
+    """"Dec 21" in America/Chicago."""
+    day = datetime.fromtimestamp(ts, timezone.utc).date()
+    local = datetime.fromtimestamp(ts + 3600 * _chicago_offset_hours(day), timezone.utc)
+    return f"{local:%b} {local.day}"
+
+
+def workshop_report(store, now: float) -> dict:
+    """The digest's Workshop section data (workshop.py), dates worded. Never raises: a Workshop
+    error must never stop the email."""
+    try:
+        report = workshop.collect(workshop.read_state(store), now)
+        report["date_text"] = _workshop_date
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"workshop_failed": type(e).__name__, "detail": str(e)[:200]}))
+        report = {**workshop.failed_report(), "date_text": _workshop_date}
+    return report
+
+
+def _save_workshop(store, report: dict) -> None:
+    """Only after the email has gone, so nothing is marked seen that was never shown."""
+    if report.get("state") is None:
+        return
+    try:
+        _put_over(store, workshop.STATE_KEY, workshop.pack_state(report["state"]))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"workshop_state_save_failed": type(e).__name__, "detail": str(e)[:200]}))
+
+
 def digest_handler(event, context):
     """Run by EventBridge Scheduler each morning (prod only): yesterday's uploads, then the
     feedback from both sites, then the page views, in one email (SES, HTML from digest_html with
@@ -4044,9 +4074,17 @@ def digest_handler(event, context):
     fails is reported as an alert, never skipped.
     Invoked by hand with {"adoptionBackfill": n}, it instead records the n days before
     yesterday (at most 6: upload results are kept a week), sends no email, and leaves out
-    the site totals, which are only known for today."""
+    the site totals, which are only known for today.
+    The Workshop section (workshop_report) has the mod page's numbers, new comments and
+    discussion activity. Invoked by hand with {"workshopDryRun": true}, it only reads Steam and prints
+    counts: no email, nothing written."""
     now = time.time()
     store = _get_store()
+    if (event or {}).get("workshopDryRun"):
+        report = workshop_report(store, now)
+        counts = {"found": report["found"], "new": len(report["items"]), "failed": report["failed"]}
+        print(json.dumps({"workshop_dry_run": counts}))
+        return counts
     backfill = int((event or {}).get("adoptionBackfill", 0))
     if backfill:
         for days in range(1, min(backfill, 6) + 1):
@@ -4059,6 +4097,17 @@ def digest_handler(event, context):
         return
     tally, uploads, sites, counted = {}, {}, [], []
     subject, body = build_digest(store, now, tally, uploads)
+    try:
+        ws = workshop_report(store, now)
+        ws_text = workshop.text_section(ws, ws["date_text"])
+        piece = workshop.subject_piece(ws)
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"workshop_failed": type(e).__name__, "detail": str(e)[:200]}))
+        ws, ws_text, piece = None, "", None
+    if piece:  # before the feedback headlines: SNS cuts a subject at 99 characters
+        subject += f" | {piece}"
+    if ws and workshop.has_news(ws):
+        body = f"{ws_text}\n\n{body}"
     try:  # owner-only: spend, what failed quietly, mod logs, rebuilds, jobs (health.py)
         health_data = health_section(store, now, tally["day"], uploads,
                                      account=_account_id(context))
@@ -4066,6 +4115,8 @@ def digest_handler(event, context):
         health_data = health.summary([health.row("Health", f"could not run: {type(e).__name__}", True)])
     heading, health_text = health.text_section(health_data)
     body += f"\n\n{heading}\n{'-' * len(heading)}\n{health_text}"
+    if ws and not workshop.has_news(ws):
+        body += f"\n\n{ws_text}"
     snap = None
     try:  # owner-only: which snapshot the mod rated yesterday's runs on (snapshots.py)
         snap = snapshots.report_data(store, now)
@@ -4123,18 +4174,20 @@ def digest_handler(event, context):
     print(json.dumps({"digest": subject}))
     try:
         html = digest_html.render(uploads, sites, tuple(counted) if counted else None, SITE_DOMAIN, snap,
-                                 alerts=[cutoffs] if cutoffs else None, health=health_data)
+                                 alerts=[cutoffs] if cutoffs else None, health=health_data, workshop=ws)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"digest_html_failed": type(e).__name__, "detail": str(e)[:200]}))
         html = None
-    _send_digest(subject, body, html)
+    if _send_digest(subject, body, html) and ws:
+        _save_workshop(store, ws)
     _record_digest_run(store, now)
 
 
-def _send_digest(subject: str, text: str, html: str | None) -> None:
+def _send_digest(subject: str, text: str, html: str | None) -> bool:
     """The morning email goes through SES, so it can carry the HTML tables with the plain
     text beside them. SNS email is text only, so it stays the fallback: on the dev server
-    (no DIGEST_FROM), when the HTML couldn't be built, or when SES refuses."""
+    (no DIGEST_FROM), when the HTML couldn't be built, or when SES refuses.
+    Returns whether the email was handed to either one."""
     sender, to = os.environ.get("DIGEST_FROM"), os.environ.get("DIGEST_TO")
     if sender and to and html:
         try:
@@ -4144,7 +4197,8 @@ def _send_digest(subject: str, text: str, html: str | None) -> None:
                 Content={"Simple": {"Subject": {"Data": subject[:200], "Charset": "UTF-8"},
                                     "Body": {"Text": {"Data": text, "Charset": "UTF-8"},
                                              "Html": {"Data": html, "Charset": "UTF-8"}}}})
-            return
+            return True
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"digest_ses_failed": type(e).__name__, "detail": str(e)[:200]}))
     _alert(subject, text)
+    return bool(os.environ.get("ALERT_TOPIC_ARN"))  # _alert sends nothing without a topic

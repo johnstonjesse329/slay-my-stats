@@ -16,7 +16,7 @@ HARNESS = r"""
 const fs = require("fs"), vm = require("vm");
 const ctx = { console, MAP_TYPE_NAMES: { Monster: "Fight", Elite: "Elite", Unknown: "?" }, DATA: {}, document: {},
   escapeHtml: s => String(s).replace(/</g, "&lt;"), fmtCardLabel: id => id.replace(/^CARD\./, ""), fmtRelicLabel: id => id.replace(/^RELIC\./, ""),
-  titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => false };
+  titleCaseId: id => String(id), cardPopAttrs: () => "", nodeIconHtml: key => `<icon:${key}>`, keepBarsHtml: () => "<bars>", isPhone: () => !!input.phone };
 vm.createContext(ctx);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const src = fs.readFileSync(process.argv[1], "utf8") + "\nthis.out = { floor: helpFloorHtml, panel: helpPanelHtml, tags: helpFloorTags, plan: helpTipHtml };";
@@ -26,9 +26,10 @@ console.log(JSON.stringify({ floor: o.floor(input.run, input.floor, input.entrie
 """
 
 
-def render(run, floor, entries, node=None):
+def render(run, floor, entries, node=None, phone=False):
     out = subprocess.run([NODE, "-e", HARNESS, str(REPO / "js" / "run-help.js")], input=json.dumps(
-        {"run": run, "floor": floor, "entries": entries, "node": node or {"floor": floor - 1}}),
+        {"run": run, "floor": floor, "entries": entries, "node": node or {"floor": floor - 1},
+         "phone": phone}),
         capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(out.stdout)
 
@@ -323,6 +324,17 @@ class RunHelpRender(unittest.TestCase):
         self.assertEqual(table(b), {"Asked": ("2", "1 of 2"), "Not asked": ("2", "1 of 1"), "Not recorded": ("0", "–"), "Total": ("4", "–")})
         self.assertIn('<span class="deck-group-count">2 asked</span></h2></summary>', b)
         self.assertNotIn("run-help-counts", b)
+        self.assertIn('<details class="run-help chart-box" open>', b)
+
+    def test_phone_keeps_the_table_out_of_the_collapsed_part(self):
+        panel = render({"help": [dict(self.CARD)]}, 2, [], phone=True)["panel"]
+        self.assertNotIn('<details class="run-help ', panel)
+        self.assertNotIn('<details class="run-help"', panel)
+        self.assertIn('aria-expanded="false" aria-controls="run-help-body"', panel)
+        self.assertIn('<div id="run-help-body" hidden>', panel)
+        self.assertLess(panel.index('<table class="run-help-sum"'), panel.index('<div id="run-help-body" hidden>'))
+        self.assertLess(panel.index('<div id="run-help-body" hidden>'), panel.index("data-help-toggle"))
+        self.assertIn('<span class="deck-group-count">1 asked</span></button></h2>', panel)
 
 
 class OpenFloorSaysOnlyItsNumber(unittest.TestCase):

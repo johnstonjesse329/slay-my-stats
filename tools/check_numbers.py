@@ -95,6 +95,7 @@ def run_size(base, slug, runs, size, wanted=None):
                     continue
                 page.evaluate("h => { location.hash = h; window.scrollTo(0, 0); }", hashes[name])
                 settle(page, 1800)
+                co.expand_folds(page)
                 for h in read(page):
                     fails.append((name, h))
                 seen += 1

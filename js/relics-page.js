@@ -100,6 +100,16 @@ function globalRelicTallies() {
 
 const RELIC_RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700", Shop: "#9fe0a8", Ancient: "#e0a8ff" };
 
+function relicsPageFiltered() {
+  return !!(relicsNameFilter || activeAct());
+}
+
+function clearRelicsPageFilters() {
+  relicsNameFilter = "";
+  sharedActiveAct = 0;
+  document.getElementById("relics-name-filter").value = "";
+}
+
 function renderRelicsTable() {
   const raw = aggregateRelics();
   const global = globalRelicTallies();
@@ -140,6 +150,7 @@ function renderRelicsTable() {
   const scope = sharedActiveChar === "ALL" ? "all characters" : fmtCharName(sharedActiveChar);
   document.getElementById("relics-caption").textContent =
     `${fmtInt(rows.length)} relic${rows.length !== 1 ? "s" : ""} recorded under the current filters (${scope}).`;
+  setEmptyClearSlot("relics-empty-action", "relics", !rows.length);
 
   const cols = [
     { key: "title",      label: "Relic",         align: "left" },
@@ -209,6 +220,7 @@ function renderRelicsTable() {
   };
   fillTableProgressively(document.getElementById("relics-tbody"), rows, relicRowHtml,
     scope => bindRelicTips(scope, "[data-relic-id]", el => el.dataset.relicId));
+  fadeMoreRight(table.parentElement);
 }
 
 // The relic opens on hover, tap or focus as a floating tooltip, as on the

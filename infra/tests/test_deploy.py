@@ -474,8 +474,8 @@ class UiSelection(unittest.TestCase):
         self.assertEqual(self.names("tools/check_popups.py"), {"popups"})
         ov = self.names("tools/check_overflow.py")
         self.assertIn("overflow", ov)
-        self.assertTrue({"numbers", "cls_still", "layout_shift", "polish", "bundle_smoke"} <= ov, ov)
-        self.assertFalse({"popups", "keyboard"} & ov, ov)
+        self.assertTrue({"numbers", "cls_still", "layout_shift", "polish", "popups", "bundle_smoke"} <= ov, ov)
+        self.assertFalse({"keyboard"} & ov, ov)
         self.assertEqual(self.names("tools/preview_server.py"), {c.name for c in self.uc.CHECKS})
 
     def test_a_tools_module_imported_by_a_check_picks_that_check_without_being_mapped(self):
@@ -1250,12 +1250,13 @@ class IngestTestGate(unittest.TestCase):
 
     def test_runs_when_run_py_changed(self):
         popen, printed = self.gate(["run.py"])
-        self.assertEqual(popen.call_count, 3)
+        self.assertEqual(popen.call_count, 4)
         self.assertEqual([c.args[0][1:] for c in popen.call_args_list],
                          [["-m", "unittest", "-v", "infra.tests.test_ingest"],
                           ["-m", "unittest", "-v", "infra.tests.test_measured"],
-                          ["-m", "unittest", "-v", "infra.tests.test_log_health"]])
-        self.assertIn("Tests: 123 passed (41 + 41 + 41), 0 skipped; help invariants scanned 12 runs", printed)
+                          ["-m", "unittest", "-v", "infra.tests.test_log_health"],
+                          ["-m", "unittest", "-v", "infra.tests.test_growth"]])
+        self.assertIn("Tests: 164 passed (41 + 41 + 41 + 41), 0 skipped; help invariants scanned 12 runs", printed)
         self.assertEqual((self.root / "tests-ok").read_text(), "a" * 40)
 
     def test_runs_when_the_change_is_unknown(self):

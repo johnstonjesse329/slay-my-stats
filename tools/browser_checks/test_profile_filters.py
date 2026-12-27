@@ -105,7 +105,7 @@ def main():
         tab("detail")
         assert page.locator(".detail-run-item").count() == 34, page.evaluate("({state:currentSharedFilterState(), rows:document.querySelectorAll('.detail-run-item').length})")
         assert f"34 of {total_runs}" in page.locator("#shared-filter-summary").inner_text()
-        assert "v0.107.1" in page.locator("#shared-filter-summary").inner_text()
+        assert "v0.107.1" in page.locator("#shared-filter-pills").inner_text()
         tab("overview")
         assert page.locator(".pb-table").inner_text() == full_stats
         tab("detail")

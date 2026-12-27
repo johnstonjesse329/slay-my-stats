@@ -1,0 +1,37 @@
+{
+  "branch": "claude/project-thread-iabcsb",
+  "summary": "On phones the run page Suggestions panel always shows its summary table, with the floor list closed until the header is tapped",
+  "acceptance": [
+    "On a phone the summary table shows on load and the floor list is closed",
+    "Tapping the Suggestions header opens the floor list",
+    "Desktop still opens the panel on load"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Phone: table visible, floors closed",
+      "path": "/u/{player}#detail/1797307859",
+      "viewport": [390, 844],
+      "ready_when": "#detail-help .run-help",
+      "expect": [
+        {"selector": "#detail-help .run-help-sum", "visible": true, "new": true},
+        {"selector": "#detail-help #run-help-body[hidden]", "count": 1, "new": true}
+      ]
+    },
+    {
+      "name": "Phone: header opens the floors",
+      "path": "/u/{player}#detail/1797307859",
+      "viewport": [390, 844],
+      "ready_when": "#detail-help .run-help",
+      "steps": [{"click": "#detail-help .run-help h2"}],
+      "expect": [{"selector": "#detail-help .run-help-floors", "visible": true}]
+    },
+    {
+      "name": "Desktop: panel open on load",
+      "path": "/u/{player}#detail/1797307859",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-help .run-help",
+      "expect": [{"selector": "#detail-help details.run-help[open] .run-help-floors", "visible": true}]
+    }
+  ]
+}
