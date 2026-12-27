@@ -306,6 +306,14 @@ def choose_runs(browser, base, wanted):
     sys.exit("check_overflow: no local profile has both a solo and a linked multiplayer run")
 
 
+def expand_folds(page):
+    """Phones fold sections and event cards: open them, so what is inside is checked too."""
+    button = page.locator(".fold-all[aria-expanded='false']:visible")
+    if button.count():
+        button.first.click()
+        settle(page)
+
+
 def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
     from playwright.sync_api import sync_playwright
     fails, passes, shot_jobs = [], [], []
@@ -331,11 +339,7 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
                     except Exception:
                         fails.append((name, "blank page", f"nothing matching {wait_for} appeared"))
                 settle(page)
-                # Phones fold sections: open them, so what is inside is checked too.
-                expand = page.locator("#overview-fold-all[aria-expanded='false']:visible")
-                if name == "overview" and expand.count():
-                    expand.click()
-                    settle(page)
+                expand_folds(page)
                 # A long relic name without a space (a translated or modded one), whatever the data holds.
                 page.evaluate("() => document.querySelectorAll('.relic-tile-name').forEach(n => { const t = [...n.childNodes].find(c => c.nodeType === 3); if (t) t.nodeValue = 'Wiederbelebungstrankflasche'; })")
                 if name == "seeds":   # the longest character name, whatever the profile's seeds hold
