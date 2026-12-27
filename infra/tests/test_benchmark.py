@@ -3,7 +3,10 @@ import gzip
 import io
 import json
 import sys
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -404,7 +407,8 @@ class IncrementalRefresh(unittest.TestCase):
         return self.outputs(fresh)
 
     def cache(self):
-        return benchmark._unpack(self.store.objects[benchmark.UPLOAD_CACHE_KEY])
+        head, *lines = gzip.decompress(self.store.objects[benchmark.UPLOAD_CACHE_KEY]).splitlines()
+        return {"v": json.loads(head)["v"], "uploads": dict(json.loads(line) for line in lines)}
 
     def test_second_refresh_reads_no_uploads_and_publishes_the_same(self):
         first = self.refresh()
@@ -499,9 +503,13 @@ class IncrementalRefresh(unittest.TestCase):
     def test_another_version_or_a_corrupt_cache_is_read_in_full(self):
         self.refresh()
         good = self.outputs(self.store)
-        stale = {**self.cache(), "v": "something else"}
-        for bad in (benchmark._pack(stale), b"not a gzip", benchmark._pack({"v": benchmark.CACHE_VERSION}),
-                    benchmark._pack({"v": benchmark.CACHE_VERSION, "uploads": {self.key_a1: {"runs": 5}}})):
+        blob = self.store.objects[benchmark.UPLOAD_CACHE_KEY]
+        lines = gzip.decompress(blob).splitlines()
+        head = {"v": benchmark.CACHE_VERSION, "n": 1}
+        for bad in (jsonl({**head, "v": "something else"}, [self.key_a1, None]), b"not a gzip", jsonl(),
+                    jsonl({"v": benchmark.CACHE_VERSION}), jsonl(head, [self.key_a1, {"runs": 5}]),
+                    blob[:len(blob) // 2], blob[:-4],  # cut off
+                    gzip.compress(b"\n".join(lines[:-1]) + b"\n")):  # whole gzip, one upload short
             self.store.objects[benchmark.UPLOAD_CACHE_KEY] = bad
             self.store.gets.clear()
             result = self.refresh()
@@ -509,25 +517,26 @@ class IncrementalRefresh(unittest.TestCase):
             self.assertEqual(result["uploads_read"], 3)
             self.assertEqual(self.outputs(self.store), good)
             self.assertEqual(self.cache()["v"], benchmark.CACHE_VERSION)  # and the cache is rewritten
+            self.assertTrue(any("benchmark_cache_unreadable_failed" in line for line in self.store.log))
 
     def test_a_cache_of_another_version_is_dropped_by_its_metadata_without_being_unpacked(self):
         self.refresh()
         good = self.outputs(self.store)
         key = benchmark.UPLOAD_CACHE_KEY
         self.assertEqual(self.store.meta[key], {"v": benchmark.CACHE_VERSION})
-        real_unpack = benchmark._unpack
+        real_gzip = gzip.GzipFile
         for meta in ({"v": "something else"}, {}, {"v": None}, "not a dict"):
             self.store.meta[key] = meta
             cache_body, etag_before = self.store.objects[key], self.store.etags[key]
             unpacked = []
 
-            def unpack(raw):
-                unpacked.append(raw)
-                return real_unpack(raw)
+            def open_gzip(*args, fileobj=None, mode=None, **kwargs):
+                if mode != "wb" and fileobj is not None:
+                    unpacked.append(fileobj.getvalue())
+                return real_gzip(*args, fileobj=fileobj, mode=mode, **kwargs)
             self.store.gets.clear()
-            with mock.patch.object(benchmark, "_unpack", unpack):
+            with mock.patch.object(benchmark.gzip, "GzipFile", open_gzip):
                 self.assertEqual(benchmark.load_upload_cache(self.store), ({}, etag_before, False))
-                self.assertEqual(unpacked, [])
                 result = self.refresh()
             self.assertNotIn(cache_body, unpacked)
             self.assertEqual(result["uploads_read"], 3)
@@ -607,6 +616,194 @@ class IncrementalRefresh(unittest.TestCase):
                 self.assertNotEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
         with mock.patch.object(benchmark.handler_module, "__file__", "no-such-file.py"):
             self.assertEqual(benchmark._code_version(), benchmark.CACHE_VERSION)
+
+
+def jsonl(*docs):
+    return gzip.compress(b"".join(json.dumps(doc).encode() + b"\n" for doc in docs))
+
+
+class CacheValues(unittest.TestCase):
+    """The cache's round trip, and the sharing of repeated values on both ways into memory."""
+
+    FIGHT = {"enc": "E.A", "char": None, "kind": 7, "build": [0, 106], "ids": ["M.X", None, 3, "M.X"]}
+
+    def check(self, first, second):
+        a, b = first["fights"][0], second["fights"][0]
+        self.assertEqual(a, {**self.FIGHT, "build": (0, 106)})
+        self.assertIs(a["build"], b["build"])
+        self.assertIs(a["enc"], b["enc"])
+        self.assertIs(a["ids"][0], b["ids"][0])
+        self.assertIsNot(a["ids"], b["ids"])
+        self.assertIsNot(a, b)
+
+    def fight(self):
+        return json.loads(json.dumps(self.FIGHT))
+
+    def test_cache_round_trip_keeps_values_and_shares_repeats(self):
+        entry = {"fights": [self.fight()], "tile": {"fights": [self.fight()], "name": None}}
+        uploads = {"k1": {1: entry}, "k2": {2: {"fights": [self.fight()], "assisted": True}}, "bad": None}
+        store = MemStore()
+        benchmark.save_upload_cache(store, uploads, None)
+        got, _, usable = benchmark.load_upload_cache(store)
+        self.assertTrue(usable)
+        self.assertEqual(list(got), ["k1", "k2", "bad"])
+        self.assertIsNone(got["bad"])
+        self.assertIsNone(got["k1"][1]["tile"]["name"])
+        self.assertIs(got["k2"][2]["assisted"], True)
+        self.check(got["k1"][1], got["k2"][2])
+        self.check(got["k1"][1]["tile"], got["k2"][2])
+
+    def test_a_fresh_parse_shares_with_the_same_pool(self):
+        shared = {}
+        with mock.patch.object(benchmark, "run_fights", side_effect=lambda *a, **k: [[self.fight()]]):
+            got = [benchmark.upload_fights(FakeStore({KEY: upload(run_doc(n, win=False))}), KEY, shared=shared)[n]
+                   for n in (1, 2)]
+        self.check(*got)
+
+
+class ParseOneAtATime(unittest.TestCase):
+    def test_uploads_are_fetched_together_and_parsed_one_at_a_time(self):
+        together = threading.Barrier(4, timeout=10)  # breaks unless all four fetches are in at once
+        parsing, most = [], []
+
+        class Store(FakeStore):
+            def get(self, key):
+                together.wait()
+                return super().get(key)
+
+        def parse(*args, **kwargs):
+            parsing.append(1)
+            most.append(len(parsing))
+            time.sleep(0.02)
+            parsing.pop()
+            return []
+
+        store = Store({KEY: upload(run_doc(1, win=False))})
+        with mock.patch.object(benchmark, "run_fights", parse), ThreadPoolExecutor(4) as pool:
+            list(pool.map(lambda _: benchmark.upload_fights(store, KEY), range(4)))
+        self.assertEqual(most, [1, 1, 1, 1])
+
+
+class Context:
+    invoked_function_arn = "arn:aws:lambda:x:1:function:benchmark"
+    memory_limit_in_mb = "2048"
+
+    def __init__(self, *seconds):
+        self.seconds = list(seconds)  # the time left at each look; the last one repeats
+
+    def get_remaining_time_in_millis(self):
+        return 1000 * (self.seconds.pop(0) if len(self.seconds) > 1 else self.seconds[0])
+
+
+class Resume(unittest.TestCase):
+    """A rebuild too long for one invocation is handed to the next one."""
+
+    setUp = IncrementalRefresh.setUp
+
+    def run_once(self, event, context, store=None):
+        store = store or self.store
+        boto3, out = mock.Mock(), io.StringIO()
+        with mock.patch.object(benchmark, "_get_store", return_value=store), contextlib.redirect_stdout(out), \
+                mock.patch.object(benchmark, "READ_CHUNK", 2), mock.patch.dict(sys.modules, {"boto3": boto3}):
+            benchmark.refresh(event, context)
+        store.log = out.getvalue().splitlines()
+        invoke = boto3.client.return_value.invoke
+        return [json.loads(c.kwargs["Payload"]) for c in invoke.call_args_list], invoke
+
+    def published(self, store):
+        keys = ("BENCHMARK_KEY", "SHOWCASE_KEY", "OP_RUNS_KEY", "HALL_KEY")
+        return {name: store.objects.get(getattr(benchmark, name)) for name in keys}
+
+    def single_run(self):
+        fresh = MemStore(self.store.objects)
+        self.run_once({}, None, fresh)
+        return self.published(fresh), fresh.objects[benchmark.UPLOAD_CACHE_KEY]
+
+    def test_a_handed_off_rebuild_publishes_what_a_single_run_does(self):
+        with mock.patch.object(benchmark.showcase, "is_op", return_value=True):
+            want, cache = self.single_run()
+            self.assertNotIn(None, want.values())
+            payloads, invoke = self.run_once({"reserve_s": 800}, Context(700))
+            self.assertEqual(payloads, [{"resume": 1, "cached": 2}])  # no reserve_s
+            self.assertEqual(invoke.call_args.kwargs["InvocationType"], "Event")
+            self.assertEqual(invoke.call_args.kwargs["FunctionName"], Context.invoked_function_arn)
+            self.assertEqual(self.published(self.store), dict.fromkeys(want))
+            self.store.gets.clear()
+            payloads, _ = self.run_once(payloads[0], Context(900))
+            self.assertEqual(payloads, [])
+            self.assertEqual(self.store.raw_gets(), [self.key_b1])
+            self.assertEqual(self.published(self.store), want)
+            self.assertEqual(self.store.objects[benchmark.UPLOAD_CACHE_KEY], cache)
+
+    def test_a_hand_off_after_the_last_chunk_leaves_a_publish_only_resume(self):
+        want, _ = self.single_run()
+        payloads, _ = self.run_once({}, Context(900, 100))  # short only after the second chunk
+        self.assertEqual(payloads, [{"resume": 1, "cached": 3}])
+        self.assertEqual(self.published(self.store), dict.fromkeys(want))
+        self.store.gets.clear()
+        payloads, _ = self.run_once(payloads[0], Context(10))  # nothing to read: the clock is not looked at
+        self.assertEqual((payloads, self.store.raw_gets()), ([], []))
+        self.assertEqual(self.published(self.store), want)
+
+    def test_a_resume_without_the_saved_cache_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "resume 1 found 0"):
+            self.run_once({"resume": 1, "cached": 2}, None)  # no cache at all
+        self.run_once({}, Context(100))
+        with self.assertRaisesRegex(RuntimeError, "found 2 cached uploads, expected 3"):
+            self.run_once({"resume": 1, "cached": 3}, None)
+        for meta in ({"v": "something else"}, {"v": benchmark.CACHE_VERSION}):
+            self.store.meta[benchmark.UPLOAD_CACHE_KEY] = meta
+            self.store.objects[benchmark.UPLOAD_CACHE_KEY] = b"not a cache"
+            with self.assertRaisesRegex(RuntimeError, "resume 1 found 0"):
+                self.run_once({"resume": 1, "cached": 0}, None)
+        self.assertNotIn(benchmark.BENCHMARK_KEY, self.store.objects)
+
+    def test_a_failed_save_or_invoke_at_hand_off_raises(self):
+        self.store.fail_put.add(benchmark.UPLOAD_CACHE_KEY)
+        with self.assertRaisesRegex(RuntimeError, "could not save the cache"):
+            self.run_once({}, Context(100))
+        self.store.fail_put.clear()
+        boto3 = mock.Mock()
+        boto3.client.return_value.invoke.side_effect = OSError("denied")
+        with mock.patch.object(benchmark, "_get_store", return_value=self.store), \
+                mock.patch.dict(sys.modules, {"boto3": boto3}), mock.patch.object(benchmark, "READ_CHUNK", 2), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(OSError, "denied"):
+            benchmark.refresh({}, Context(100))
+
+    def test_no_ninth_resume(self):
+        self.run_once({}, Context(100))
+        for day in (4, 5, 6):
+            self.store.add(raw_key(PLAYER_B, day, "z"), upload(run_doc(NOW - day)))
+        self.store.objects.update(profile(PLAYER_B, [self.b1]))
+        with self.assertRaisesRegex(RuntimeError, "after 8 resumes"):
+            self.run_once({"resume": 8, "cached": 2}, Context(100))
+
+    def test_a_conflict_at_hand_off_returns_quietly(self):
+        self.store.add(benchmark.UPLOAD_CACHE_KEY, b"not a cache")
+        real_get = self.store.get
+
+        def get(key):
+            got = real_get(key)
+            if key == benchmark.UPLOAD_CACHE_KEY:
+                self.store.etags[key] = "replaced meanwhile"
+            return got
+        self.store.get = get
+        payloads, _ = self.run_once({}, Context(100))
+        self.assertEqual(payloads, [])
+        self.assertTrue(any("benchmark_handoff_conflict" in line for line in self.store.log))
+        self.assertNotIn(benchmark.BENCHMARK_KEY, self.store.objects)
+
+    def test_high_memory_is_reported_as_a_failure(self):
+        resource = mock.Mock()
+        resource.getrusage.return_value.ru_maxrss = 1600 * 1024  # past 75% of 2048 MB
+        with mock.patch.dict(sys.modules, {"resource": resource}):
+            self.run_once({}, Context(900))
+        high = [json.loads(line) for line in self.store.log if "benchmark_memory_high_failed" in line]
+        self.assertEqual((high[0]["peak_mb"], high[0]["limit_mb"], high[0]["resume"]), (1600, 2048, 0))
+        resource.getrusage.return_value.ru_maxrss = 100 * 1024
+        with mock.patch.dict(sys.modules, {"resource": resource}):
+            self.run_once({}, Context(900))
+        self.assertFalse(any("benchmark_memory_high" in line for line in self.store.log))
 
 
 class BetaBuilds(unittest.TestCase):

@@ -77,6 +77,18 @@ class HallOfFameGrant(unittest.TestCase):
         self.assertTrue(role["Ref"].startswith("BenchmarkFunction"), role)
 
 
+class BenchmarkSelfInvoke(unittest.TestCase):
+    def test_the_benchmark_may_invoke_itself(self):
+        from test_secrets_not_in_lambda_env import synth_templates
+        resources = synth_templates()["prod"]["Resources"]
+        [(name, fn)] = [(k, r["Properties"]) for k, r in resources.items() if r["Type"] == "AWS::Lambda::Function"
+                        and r["Properties"].get("Handler") == "benchmark.refresh"]
+        grants = [r["Properties"]["Roles"] for r in resources.values() if r["Type"] == "AWS::IAM::Policy"
+                  for stmt in r["Properties"]["PolicyDocument"]["Statement"]
+                  if stmt["Action"] == "lambda:InvokeFunction" and stmt["Resource"] == {"Fn::GetAtt": [name, "Arn"]}]
+        self.assertIn([{"Ref": fn["Role"]["Fn::GetAtt"][0]}], grants)
+
+
 def digest_policy(resources, digest):
     """The statements of the digest Lambda's role policy."""
     role = digest["Role"]["Fn::GetAtt"][0]

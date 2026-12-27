@@ -1200,6 +1200,11 @@ class SlayMyStatsStack(Stack):
             benchmark_fn.add_to_role_policy(iam.PolicyStatement(
                 actions=["s3:ListBucket"], resources=[data_bucket.bucket_arn],
             ))
+            # A rebuild too long for one invocation invokes this function again (benchmark.hand_off).
+            # Its own policy: in the role's default one the function would depend on its own ARN.
+            iam.Policy(self, "BenchmarkSelfInvoke", roles=[benchmark_fn.role], statements=[iam.PolicyStatement(
+                actions=["lambda:InvokeFunction"], resources=[benchmark_fn.function_arn],
+            )])
             data_bucket.grant_read(benchmark_fn, "raw/*")
             data_bucket.grant_read(benchmark_fn, "ids/*")
             data_bucket.grant_read(benchmark_fn, "users/*")
