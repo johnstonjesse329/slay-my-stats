@@ -689,7 +689,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 /* Hall of Fame (/hall-of-fame, site/boot.js): the showcase's table, three records to a row; on a phone
    one record per group, picked from its select. */
 .hof-feats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
-.hof-feat { min-width: 0; }
+.hof-feat { min-width: 0; container-type: inline-size; }
 .hof-feat h3 { margin: 0 0 8px; }
 .hof-select { display: none; }
 .hof-top .showcase-runs :is(td, th) { padding-left: 8px; padding-right: 8px; }
@@ -703,6 +703,12 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .hof-chips .pill span:first-child { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 1700px) { .hof-feats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 1100px) { .hof-feats { grid-template-columns: minmax(0, 1fr); } }
+/* The widest row (a 16ch name, Necrobinder, a card name) takes 604px with its date column: in a narrower
+   column the date goes under the player, as on a phone. */
+@container (max-width: 606px) {
+  .hof-top .showcase-runs th:last-child, .hof-top .showcase-runs td.recent-meta { display: none; }
+  .hof-top .hof-under { display: block; }
+}
 @media (max-width: 700px) {
   .hof-select { display: block; margin: 0 0 12px; max-width: 100%; }
   .hof-feat h3, .hof-feat:not(.hof-shown) { display: none; }

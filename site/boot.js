@@ -774,7 +774,7 @@
       };
       pager.hidden = !rows.length;
       pager.replaceChildren(step("Prev", page - 1),
-        el("span", { textContent: `${page * HOF_PAGE + 1}–${Math.min(rows.length, (page + 1) * HOF_PAGE)} of ${fmtInt(rows.length)}` }),
+        el("span", { textContent: `${fmtInt(page * HOF_PAGE + 1)}–${fmtInt(Math.min(rows.length, (page + 1) * HOF_PAGE))} of ${fmtInt(rows.length)}` }),
         step("Next", page + 1));
     };
     const seg = segmented([["all", ["All runs"]], ["solo", ["Solo"]], ["multiplayer", ["Multiplayer"]]], mode,
@@ -784,7 +784,7 @@
 
     const chips = (doc?.a10 || []).map(p => el("a", { className: "pill", href: href(p) }, [
       el("span", { textContent: p.name }),
-      el("span", {}, (doc.chars || []).map(c => el("img", { className: "char-icon", src: icon(c) || "", alt: titleCaseId(c) }))),
+      el("span", {}, (doc.chars || []).filter(icon).map(c => el("img", { className: "char-icon", src: icon(c), alt: titleCaseId(c) }))),
     ]));
 
     host.replaceChildren(

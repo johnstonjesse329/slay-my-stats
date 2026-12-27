@@ -133,7 +133,9 @@ def pick_cards(build=None):
     return (data.get("tables") or {}).get(key) or {}
 
 
-def published_starts(store, steam_id):
+def published_starts(store, steam_id, names=None):
+    """The start times of a player's published runs. `names`, when given, gets the player's
+    (slug, display name), which the same two objects hold (see profile_name)."""
     player = store.get(id_key(steam_id))
     if player is None:
         return set()
@@ -141,6 +143,8 @@ def published_starts(store, steam_id):
     if profile is None:
         return set()
     doc = _unpack(profile[0])
+    if names is not None:
+        names[steam_id] = (_unpack(player[0])["slug"], doc.get("name") or "")
     if "months" in doc:
         return {ts for month in doc["months"].values() for ts in month}
     return {run["ts"] for run in doc.get("runs", [])}
@@ -392,7 +396,8 @@ def refresh(event, context):
     # newer copies win.
     with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
         players = sorted({RAW_KEY_RE.fullmatch(key)[1] for key in keys})
-        published = dict(zip(players, pool.map(partial(published_starts, store), players)))
+        names = {}  # steam id -> profile_name, for the OP runs and Hall of Fame files
+        published = dict(zip(players, pool.map(partial(published_starts, store, names=names), players)))
         active_keys = [key for key in keys if published[RAW_KEY_RE.fullmatch(key)[1]]]
         missing = [key for key in active_keys if key not in cache]
         for key, runs in zip(missing, pool.map(partial(upload_fights, store, showcase_since=showcase_since), missing)):
@@ -441,7 +446,6 @@ def refresh(event, context):
     benchmark = {"encounters": encounters, "cuts": cuts, "ratings": rating_mix(runs, encounters, cuts)}
     store.put(BENCHMARK_KEY, _pack(benchmark), {}, previous[2] if previous else None)
     publish_showcase(store, by_run, facts, benchmark, time.time())
-    names = {}  # steam id -> profile_name, shared so the two files read each profile once
     publish_op_runs(store, by_run, tiles, benchmark, time.time(), names)
     publish_hall(store, fame, time.time(), names)
     publish_mod_pack(store, benchmark, time.time())

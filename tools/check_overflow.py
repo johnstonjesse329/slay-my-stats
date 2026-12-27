@@ -10,6 +10,8 @@ its own preview server (tools/serve_site.py, like tools/check_popups.py) and nev
 Needs a built dist/ (python build_site.py; exit 2 without one), Playwright (infra/.venv) and synced
 local profiles (local_data/users).
 
+The Hall of Fame is also checked at 1152x800 and 1701x900 (with --sizes, only the sizes given).
+
 Pages: a profile's Overview, Runs, a solo run, a multiplayer run, Seeds, Relics, and the site's
 Players and OP runs. Sizes: 1100x800, 1280x720, 1600x790 at device scale 1.25 (the owner's 125% zoom),
 1920x1080 and 390x844 (phone: touch, mobile). --sizes WxH[@scale][,...] (add "m" after the size
@@ -54,6 +56,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from preview_server import ROOT, start_server, stop_server   # noqa: E402  (the same local-server startup)
 
 DEFAULT_SIZES = "1100x800,1280x720,1600x790@1.25,1920x1080,390x844m"
+# Widths where a page's own grid is at its tightest, added to the default sizes for that page only:
+# the Hall of Fame's records stand two to a row just above 1100px and three to a row just above 1700px.
+EXTRA_SIZES = {"hall-of-fame": "1152x800,1701x900"}
 PAGES = ["overview", "runs", "solo", "multi", "seeds", "relics", "players", "op-runs", "hall-of-fame"]
 PHONE_WIDTH = 700      # PHONE_BP in js/data.js
 LONG_NAME = "W" * 64   # unbreakable, wider than any box
@@ -77,6 +82,7 @@ TARGETS = [
     ("op run name", ".opb-player", ".opb-tile"),
     ("hall of fame name", ".showcase-runs .site-row-name", "td"),
     ("hall of fame chip", ".hof-chips .pill span:first-child", ".pill"),
+    ("hall of fame table", ".hof-feat .showcase-runs, .hof-flawless .showcase-runs", ".hof-feat, .hof-flawless"),
 ]
 
 # What a page must show (at least one visible match each), or the check fails: a selector that
@@ -265,6 +271,14 @@ def install_fixtures(page, slug, month, empty_char=True):
         doc = resp.json()
         for r in [r for rows in doc.get("feats", {}).values() for r in rows] + doc.get("flawless", []) + doc.get("a10", []):
             r["name"] = LONG_NAME
+        # The widest row a record can draw: the longest character, a multiplayer run, long figures and a card name.
+        for key, rows in doc.get("feats", {}).items():
+            for r in rows:
+                r.update(char="NECROBINDER", mp=True, asc=10, n=359999 if key == "fastest" else 9999999)
+                if key == "hit":
+                    r["card"] = "CARD.SOVEREIGN_BLADE"
+        for r in doc.get("flawless", []):
+            r.update(char="NECROBINDER", mp=True, asc=10)
         route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
 
     page.route(re.compile(r"/users/_hall\.json\.gz"), hall)
@@ -489,8 +503,11 @@ def main():
             finally:
                 browser.close()
         print(f"check_overflow: profile {slug}, solo run {runs['solo']}, multiplayer run {runs['multi']}", file=sys.stderr)
-        for size in sizes:
-            results.append(run_size(base, slug, runs, size, pages, args.shots, args.verbose, not args.no_empty_char))
+        jobs = [(size, pages) for size in sizes]
+        if args.sizes == DEFAULT_SIZES:
+            jobs += [(size, [name]) for name, extra in EXTRA_SIZES.items() if name in pages for size in parse_sizes(extra)]
+        for size, wanted in jobs:
+            results.append(run_size(base, slug, runs, size, wanted, args.shots, args.verbose, not args.no_empty_char))
     except Exception as exc:   # no verdict: not a pass
         print(f"check_overflow: could not finish ({type(exc).__name__}): {str(exc).splitlines()[0][:300]}", file=sys.stderr)
         return 2
