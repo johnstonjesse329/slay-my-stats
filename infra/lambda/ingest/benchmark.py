@@ -4,10 +4,19 @@ snapshot from the production run uploads. Invoked with `{"only": "mod_pack"}` it
 Reading and parsing the raw uploads is the part that grows with history, and a raw upload never
 changes (its key carries a timestamp and a random id). So the parsed result of each upload is kept
 in a private cache object, UPLOAD_CACHE_KEY, and a night's refresh reads only the uploads that are
-not in it yet:
+not in it yet. It is one gzip blob of JSON lines, written and read a line at a time, so the whole
+document is never in memory as one string: a header, then one line per upload.
 
-    {"v": <code version>, "uploads": {<raw key>: null | {"runs": {<start_time>: {"fights": [...],
-                                                                                "facts": {...}}}}}}
+    {"v": <code version>, "n": <upload lines>}
+    [<raw key>, null | {"runs": {<start_time>: {"fights": [...], "facts": {...}}}}]
+
+A blob that is cut off, corrupt or short of `n` lines is rejected whole.
+
+A rebuild that would not fit in one invocation is resumed: the missing uploads are read in chunks of
+READ_CHUNK, and when less than RESERVE_S of the time limit is left the cache read so far is saved and
+the function invokes itself with {"resume": n, "cached": <entries saved>}, publishing nothing.
+Uploads are fetched by READ_WORKERS threads and parsed one at a time (parsing holds the GIL, so
+parsing on every thread only cost memory and time).
 
 `null` is an upload that can't be read (skipped, as before). An upload's entry holds every run in it
 that passes the shape checks, whoever has published it: which runs count is decided each night from
@@ -35,11 +44,15 @@ changes the parsing starts the next run from an empty cache."""
 
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
+import gzip
 import hashlib
 import inspect
+import io
 import json
 import os
 from pathlib import Path
+import sys
+import threading
 
 import time
 
@@ -47,8 +60,9 @@ import hall
 import handler as handler_module
 import run as run_module
 from run import local_player_index
-from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _measured_rows, _pack,
-                     _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines, telemetry_key)
+from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, StoreConflict, _get_store, _norm_steam_id,
+                     _measured_rows, _pack, _run_records, _unpack, blob_key, clean_telemetry, id_key, iter_upload_lines,
+                     telemetry_key)
 import measured
 import mod_pack
 import pick_screens
@@ -68,6 +82,11 @@ PICK_SCREENS_KEY = "cache/pick-screens.json.gz"
 PICK_CARDS_FILE = Path(__file__).with_name("pick_cards.json")  # tools/pick_model/cards.py, bundled with the Lambda
 PICK_MAX_DECK = 70
 READ_WORKERS = 8
+READ_CHUNK = 50     # missing uploads read between two looks at the clock
+RESERVE_S = 300     # time kept back to save the cache and publish; an event's "reserve_s" overrides it
+# Lambda's recursive loop detection stops a chain of self-invocations at about 16; stay well under.
+MAX_RESUMES = 8
+_PARSE_LOCK = threading.Lock()
 # A beta build is a normal build: its runs count in the benchmark, the showcase, the OP runs page, the mod
 # pack and the pick model's screens like any other (tools/check_beta_not_filtering.py guards this).
 
@@ -157,11 +176,28 @@ def profile_name(store, steam_id):
     return profile and (_unpack(player[0])["slug"], _unpack(profile[0]).get("name") or "")
 
 
-def _restore(entry):
-    """A run's cache entry with the one tuple the fight code compares (a fight's `build`) back,
-    since JSON turns it into a list."""
+def _intern(value):
+    return sys.intern(value) if type(value) is str else value
+
+
+def _restore_fight(fight, shared):
+    """One fight as the fight code wants it: `build`, which JSON turns into a list, a tuple again.
+    Equal builds are one tuple (`shared`, the refresh's pool) and the repeated names one string
+    each, which is most of what a large cache holds. Dicts and lists are never shared."""
+    build = tuple(fight["build"])
+    fight["build"] = shared.setdefault(build, build)
+    for name in ("enc", "char", "kind"):
+        if name in fight:
+            fight[name] = _intern(fight[name])
+    ids = fight.get("ids")
+    if type(ids) is list:
+        ids[:] = map(_intern, ids)
+
+
+def _restore(entry, shared):
+    """A run's cache entry with its fights restored (_restore_fight)."""
     for fight in entry["fights"]:
-        fight["build"] = tuple(fight["build"])
+        _restore_fight(fight, shared)
     return entry
 
 
@@ -217,28 +253,35 @@ def tile_facts(raw, steam_id, slot, player, fights=None, rated=(), log=None):
     return tile
 
 
-def _restore_tile(entry):
+def _restore_tile(entry, shared):
     """`_restore` for the fights a tile carries."""
     for fight in entry.get("tile", {}).get("fights", ()):
-        fight["build"] = tuple(fight["build"])
+        _restore_fight(fight, shared)
     return entry
 
 
-def upload_fights(store, key, showcase_since=0):
+def upload_fights(store, key, showcase_since=0, shared=None):
     """The runs of one upload, `{start_time: {"fights": [...], "facts": {...}}}`, or None when the
     upload can't be read (logged, counted by refresh). A run whose fights can't be parsed is
     logged (`benchmark_skipped_run`) and left out; the rest of the upload is kept. Every run that passes the shape checks is
     here whether or not it is published. `facts` is the run's showcase facts, only for a win
     since `showcase_since`. `tile` is the OP runs page's facts (tile_facts) for every win that
     is not Dread, `hall` the Hall of Fame's for every win it counts. The entries are passed through JSON and back, so a first read and a
-    later read from the cache give the benchmark identical values."""
-    steam_id = RAW_KEY_RE.fullmatch(key)[1]
+    later read from the cache give the benchmark identical values. The fetch runs on the caller's
+    thread; the parsing, one upload at a time (_PARSE_LOCK). `shared` is _restore_fight's pool."""
     body = store.get(key)
     if body is None:
         raise RuntimeError("An upload disappeared during the benchmark refresh")
+    with _PARSE_LOCK:
+        return _parse_upload(key, body[0], showcase_since, {} if shared is None else shared)
+
+
+def _parse_upload(key, body, showcase_since, shared):
+    """upload_fights' parsing of a fetched body."""
+    steam_id = RAW_KEY_RE.fullmatch(key)[1]
     runs = {}
     try:
-        for line in iter_upload_lines(body[0]):
+        for line in iter_upload_lines(body):
             try:
                 raw = json.loads(line)
             except (ValueError, RecursionError):
@@ -318,55 +361,98 @@ def upload_fights(store, key, showcase_since=0):
     except IngestError as e:
         print(json.dumps({"benchmark_skipped_upload": key, "error": f"{e.code}: {e}"}))
         return None
-    return {int(start): _restore_tile(_restore(entry)) for start, entry in json.loads(json.dumps(runs)).items()}
+    return {int(start): _restore_tile(_restore(entry, shared), shared)
+            for start, entry in json.loads(json.dumps(runs)).items()}
 
 
-def _log_memory(stage):
+def _log_memory(stage, context=None, resume=0):
     """Log the process's peak memory so far (`benchmark_memory`), so a run that dies of memory
-    shows in the log which stage it had reached. Lambda only: Windows has no `resource`."""
+    shows in the log which stage it had reached, and `benchmark_memory_high_failed` (which the digest
+    reports) when it is past 75% of the function's memory. Lambda only: Windows has no `resource`."""
     try:
         import resource
-        print(json.dumps({"benchmark_memory": stage,
-                          "peak_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024}))
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+        print(json.dumps({"benchmark_memory": stage, "peak_mb": peak, "resume": resume}))
+        limit = int(getattr(context, "memory_limit_in_mb", 0) or 0)
+        if limit and peak > limit * 0.75:
+            print(json.dumps({"benchmark_memory_high_failed": stage, "peak_mb": peak, "limit_mb": limit,
+                              "resume": resume}))
     except Exception:  # noqa: BLE001 -- a reading is extra; never cost the refresh
         pass
 
 
-def load_upload_cache(store):
+def load_upload_cache(store, shared=None):
     """(uploads, etag, usable): the cached `{raw key: runs or None}` and the cache object's etag.
     A cache that is missing, unreadable or of another version is empty; `usable` is False for the
     last two, so the refresh writes a fresh one even when it has nothing to read. The version is
     read from the object's metadata first, so a cache of another version (every deploy that
     touches a hashed file leaves one) is dropped without being unpacked: unpacking it took
-    410 MB on 2026-12-06, on top of re-reading every upload, and the job ran out of memory."""
+    410 MB on 2026-12-06, on top of re-reading every upload, and the job ran out of memory.
+    One of this version that can't be read is logged as a failure: it costs a full rebuild."""
     got = store.get(UPLOAD_CACHE_KEY)
     if got is None:
         return {}, None, True
     meta = got[3] if len(got) > 3 and isinstance(got[3], dict) else {}
     if meta.get("v") != CACHE_VERSION:
         return {}, got[2], False
+    shared = {} if shared is None else shared
     try:
-        doc = _unpack(got[0])
-        if doc["v"] != CACHE_VERSION:
-            return {}, got[2], False
         uploads = {}
-        for key, upload in doc["uploads"].items():
-            uploads[key] = None if upload is None else {
-                int(start): _restore_tile(_restore(entry)) for start, entry in upload["runs"].items()}
+        with gzip.GzipFile(fileobj=io.BytesIO(got[0])) as lines:
+            head = json.loads(lines.readline())
+            if head["v"] != CACHE_VERSION:
+                raise ValueError("the header names another version")
+            for line in lines:  # reading to the end also checks gzip's length and CRC
+                key, upload = json.loads(line)
+                uploads[key] = None if upload is None else {
+                    int(start): _restore_tile(_restore(entry, shared), shared)
+                    for start, entry in upload["runs"].items()}
+        if len(uploads) != head["n"]:
+            raise ValueError(f"{len(uploads)} uploads where the header says {head['n']}")
         return uploads, got[2], True
     except Exception as e:  # noqa: BLE001 -- a bad cache is a cold start, never a failure
-        print(json.dumps({"benchmark_cache_unreadable": f"{type(e).__name__}: {e}"}))
+        print(json.dumps({"benchmark_cache_unreadable_failed": f"{type(e).__name__}: {e}"}))
         return {}, got[2], False
+
+
+def _put_cache(store, uploads, etag):
+    """Write the cache, a line at a time into the gzip stream; raises what the store raises."""
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=6, mtime=0) as z:
+        def line(obj):
+            z.write(json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+        line({"v": CACHE_VERSION, "n": len(uploads)})
+        for key, runs in uploads.items():
+            line([key, None if runs is None else {"runs": runs}])
+    store.put(UPLOAD_CACHE_KEY, out.getvalue(), {"v": CACHE_VERSION}, etag)
 
 
 def save_upload_cache(store, uploads, etag):
     """Write the cache. A failure (a StoreConflict included) is logged and the refresh goes on."""
     try:
-        doc = {"v": CACHE_VERSION,
-               "uploads": {key: None if runs is None else {"runs": runs} for key, runs in uploads.items()}}
-        store.put(UPLOAD_CACHE_KEY, _pack(doc), {"v": CACHE_VERSION}, etag)
+        _put_cache(store, uploads, etag)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"benchmark_cache_save_failed": f"{type(e).__name__}: {e}"}))
+
+
+def hand_off(store, uploads, etag, context, resume):
+    """Save what has been read and invoke this function again to carry on; `resume` is this
+    invocation's number. Anything that would lose the rest of the rebuild raises (the LambdaErrors
+    alarm). A StoreConflict means another invocation has saved since and is ahead: leave it to that one."""
+    try:
+        _put_cache(store, uploads, etag)
+    except StoreConflict:
+        print(json.dumps({"benchmark_handoff_conflict": resume}))
+        return
+    except Exception as e:
+        raise RuntimeError(f"benchmark hand-off could not save the cache: {type(e).__name__}: {e}") from e
+    if resume >= MAX_RESUMES:
+        raise RuntimeError(f"benchmark rebuild is not done after {resume} resumes")
+    import boto3
+    # reserve_s is not passed on, so a hand-run test's forced hand-off happens once
+    boto3.client("lambda").invoke(FunctionName=context.invoked_function_arn, InvocationType="Event",
+                                  Payload=json.dumps({"resume": resume + 1, "cached": len(uploads)}).encode())
+    print(json.dumps({"benchmark_handed_off": resume + 1, "cached": len(uploads)}))
 
 
 def refresh(event, context):
@@ -375,18 +461,33 @@ def refresh(event, context):
     BENCHMARK_KEY and the stored totals. Any other event does the full refresh: it reads the
     uploads of players with published runs that the upload cache (UPLOAD_CACHE_KEY) doesn't hold,
     saves the cache, then builds the benchmark from the published runs of every cached upload and,
-    from the same runs, the showcase, the OP runs file and the mod's snapshot."""
+    from the same runs, the showcase, the OP runs file and the mod's snapshot.
+
+    Short of time, it saves what it has read and hands off to a new invocation instead (hand_off),
+    publishing nothing. `context` None means no time limit."""
     store = _get_store()
-    if isinstance(event, dict) and event.get("only") == "mod_pack":
+    event = event if isinstance(event, dict) else {}
+    if event.get("only") == "mod_pack":
         saved = store.get(BENCHMARK_KEY)
         if saved is None:
             raise RuntimeError("no saved benchmark to publish the mod pack from")
         publish_mod_pack(store, _unpack(saved[0]), time.time())
         return
+    resume = event.get("resume", 0)
+    reserve_ms = event.get("reserve_s", RESERVE_S) * 1000
+
+    def short_of_time():
+        return context is not None and context.get_remaining_time_in_millis() < reserve_ms
+
     previous = store.get(BENCHMARK_KEY)
-    cache, cache_etag, cache_usable = load_upload_cache(store)
-    _log_memory("cache loaded")
-    keys =sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
+    shared = {}  # equal build tuples, one of each
+    cache, cache_etag, cache_usable = load_upload_cache(store, shared)
+    if "resume" in event and (cache_etag is None or not cache_usable or len(cache) < event.get("cached", 0)):
+        # carrying on from nothing would hand off again and again
+        raise RuntimeError(f"benchmark resume {resume} found {len(cache)} cached uploads, "
+                           f"expected {event.get('cached', 0)}")
+    _log_memory("cache loaded", context, resume)
+    keys = sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
     by_run, facts, tiles, picks, fame = {}, {}, {}, {}, {}
     assisted_runs = set()  # (steam id, start) of a run any copy of which had an auto-play mod
     skipped = 0
@@ -400,14 +501,23 @@ def refresh(event, context):
         published = dict(zip(players, pool.map(partial(published_starts, store, names=names), players)))
         active_keys = [key for key in keys if published[RAW_KEY_RE.fullmatch(key)[1]]]
         missing = [key for key in active_keys if key not in cache]
-        for key, runs in zip(missing, pool.map(partial(upload_fights, store, showcase_since=showcase_since), missing)):
-            cache[key] = runs
-    _log_memory("uploads read")
-    listed = set(keys)
+        listed = set(keys)
+        read = partial(upload_fights, store, showcase_since=showcase_since, shared=shared)
+        # a look at the clock before each chunk after the first, and once after the last
+        for start in [*range(0, len(missing), READ_CHUNK), len(missing)] if missing else []:
+            chunk = missing[start:start + READ_CHUNK]
+            if start and short_of_time():
+                _log_memory("handing off", context, resume)
+                hand_off(store, {key: runs for key, runs in cache.items() if key in listed}, cache_etag,
+                         context, resume)
+                return
+            for key, runs in zip(chunk, pool.map(read, chunk)):
+                cache[key] = runs
+    _log_memory("uploads read", context, resume)
     kept = {key: runs for key, runs in cache.items() if key in listed}
     if missing or len(kept) != len(cache) or not cache_usable:
         save_upload_cache(store, kept, cache_etag)
-        _log_memory("cache saved")
+        _log_memory("cache saved", context, resume)
     for key in active_keys:
         runs = kept[key]
         if runs is None:
@@ -450,7 +560,7 @@ def refresh(event, context):
     publish_hall(store, fame, time.time(), names)
     publish_mod_pack(store, benchmark, time.time())
     publish_pick_screens(store, by_run, picks, benchmark, time.time())
-    _log_memory("published")
+    _log_memory("published", context, resume)
     print(json.dumps({"benchmark_runs": len(runs), "encounters": len(encounters),
                       "skipped_uploads": skipped, "uploads_read": len(missing),
                       "uploads_cached": len(active_keys) - len(missing)}))

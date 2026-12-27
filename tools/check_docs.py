@@ -67,6 +67,7 @@ NOT_DRAWN = {  # plumbing inside a drawn box, or an output
     "DigestSchedule": "the 8 AM schedule is noted inside the Digest box",
     "DigestRecipientIdentity": "the sandbox recipient is part of the SES box",
     "BenchmarkSchedule": "the daily timing is noted in the benchmark box",
+    "BenchmarkSelfInvoke": "a permission on the benchmark box: it invokes itself to finish a long rebuild",
     "SiteUploadRefusalsFilter": "an alarm, drawn inside the CloudWatch box (alarms)",
     "SiteUploadRefusalsAlarm": "an alarm, drawn inside the CloudWatch box (alarms)",
 }
