@@ -259,7 +259,7 @@ def _workshop(report: dict) -> str:
     out = [_section("Workshop", escape(ws.summary(report)))]
     if ws.metrics_line(report):
         out.append(_block(f'<div style="font-size:13px;padding-top:2px">{escape(ws.metrics_line(report))}</div>'))
-    if report["failed"]:
+    if ws.warnings(report):
         out.append(_block("".join(f'<div style="font-size:13px;color:{WARN};padding-top:4px">{escape(w)}</div>'
                                   for w in ws.warnings(report))))
     rows = []
@@ -291,7 +291,15 @@ def _workshop_parts(report: dict | None) -> tuple[str, str]:
         return "", _block(f'<div style="font-size:12px;color:{MUTED};padding-top:12px">{lines}</div>')
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"digest_workshop_failed": type(e).__name__, "detail": str(e)[:200]}))
-        return "", ""
+        return _workshop_broken(), ""
+
+
+def _workshop_broken() -> str:
+    """Stands in for a section that could not be drawn. Nothing from the report goes in it."""
+    import workshop as ws
+    return _block(f'<div style="font-size:13px;color:{WARN};padding-top:16px">The Workshop section could not be drawn<br>'
+                  + _a(ws.COMMENTS_PAGE_URL, "View comments on Steam") + " &nbsp;\u00b7&nbsp; "
+                  + _a(ws.DISCUSSIONS_URL, "View discussions on Steam") + "</div>")
 
 
 def _badge_check() -> str:

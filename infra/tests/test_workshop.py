@@ -239,7 +239,7 @@ class HandlerTests(unittest.TestCase):
         self.store = MemStore()
         self.store.clock = NOW
 
-    def run_digest(self, event=None, send=True, **pages):
+    def run_digest(self, event=None, send=True, real_send=False, **pages):
         sent = []
 
         def deliver(subject, text, html):
@@ -251,7 +251,7 @@ class HandlerTests(unittest.TestCase):
                 patch.object(handler.time, "time", return_value=NOW), \
                 patch.object(handler, "record_adoption"), \
                 patch.object(handler, "feedback_sections", return_value=[("Feedback " * 8, "f")]), \
-                patch.object(handler, "_send_digest", deliver), \
+                patch.object(handler, "_send_digest", handler._send_digest if real_send else deliver), \
                 patch.object(workshop, "Fetcher", lambda: steam(**pages)), \
                 patch.dict(os.environ, {}, clear=False), contextlib.redirect_stdout(io.StringIO()) as out:
             os.environ.pop("ACCESS_LOG_BUCKET", None)
@@ -302,6 +302,9 @@ class HandlerTests(unittest.TestCase):
         with patch.object(digest_html, "_workshop", side_effect=RuntimeError("x")):
             [(_, _, html)], _, _ = self.run_digest(comments=reply(comment(1)))
         self.assertIn("Site total", html)
+        self.assertIn("The Workshop section could not be drawn", html)
+        for url in (workshop.COMMENTS_PAGE_URL, workshop.DISCUSSIONS_URL):
+            self.assertIn(url, html)
 
     def test_send_failure_keeps_the_state(self):
         self.run_digest(send=False, comments=reply(comment(1)))
@@ -309,6 +312,40 @@ class HandlerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_digest(send=RuntimeError("sns"), comments=reply(comment(1)))
         self.assertIsNone(self.saved())
+
+    def test_the_sns_fallback_saves_the_state_only_with_a_topic(self):
+        for topic_arn, expected in (("", None), ("arn:test", ["1"])):
+            with patch.object(handler, "_alert") as alert, \
+                    patch.dict(os.environ, {"ALERT_TOPIC_ARN": topic_arn, "DIGEST_FROM": ""}):
+                self.run_digest(real_send=True, comments=reply(comment(1)))
+            alert.assert_called_once()
+            self.assertEqual(self.saved() and self.saved()["comments"]["seen"], expected)
+
+    def test_a_dry_run_with_a_backfill_writes_nothing(self):
+        with patch.object(handler, "build_digest", side_effect=AssertionError):
+            sent, result, _ = self.run_digest({"workshopDryRun": True, "adoptionBackfill": 1})
+        self.assertEqual((sent, self.saved(), result["new"]), ([], None, 0))
+
+    def test_more_new_comments_than_a_page_is_said(self):
+        note = "More new Workshop comments than shown here: see Steam"
+        page = [comment(i) for i in range(1, workshop.COMMENT_COUNT + 1)]
+        [(_, text, html)], _, _ = self.run_digest(comments=reply(*page, total=workshop.COMMENT_COUNT + 1))
+        for part in (text, html):
+            self.assertIn(note, part)
+        self.assertEqual(len(self.saved()["comments"]["seen"]), workshop.COMMENT_COUNT)
+        [(_, text, _)], _, _ = self.run_digest(comments=reply(*page, total=workshop.COMMENT_COUNT + 1))
+        self.assertNotIn(note, text)
+
+    def test_more_new_discussions_than_a_page_is_said(self):
+        note = "More new Workshop discussions than shown here: see Steam"
+        rows = [topic(i) for i in range(1, workshop.TOPICS_PER_PAGE + 1)]
+        page = forum(*rows).replace('pagetotal">15<', 'pagetotal">16<')
+        [(_, text, html)], _, _ = self.run_digest(discussions=page)
+        for part in (text, html):
+            self.assertIn(note, part)
+        self.assertEqual(len(self.saved()["discussions"]["topics"]), workshop.TOPICS_PER_PAGE)
+        [(_, text, _)], _, _ = self.run_digest(discussions=page)
+        self.assertNotIn(note, text)
 
     def test_a_failed_state_save_is_logged_not_raised(self):
         real = self.store.put

@@ -3988,6 +3988,11 @@ def digest_handler(event, context):
     counts: no email, nothing written."""
     now = time.time()
     store = _get_store()
+    if (event or {}).get("workshopDryRun"):
+        report = workshop_report(store, now)
+        counts = {"found": report["found"], "new": len(report["items"]), "failed": report["failed"]}
+        print(json.dumps({"workshop_dry_run": counts}))
+        return counts
     backfill = int((event or {}).get("adoptionBackfill", 0))
     if backfill:
         for days in range(1, min(backfill, 6) + 1):
@@ -3998,11 +4003,6 @@ def digest_handler(event, context):
             record_adoption(tally, now - (days + 0.5) * DIGEST_WINDOW_S)
             print(json.dumps({"adoption_backfill": tally}))
         return
-    if (event or {}).get("workshopDryRun"):
-        report = workshop_report(store, now)
-        counts = {"found": report["found"], "new": len(report["items"]), "failed": report["failed"]}
-        print(json.dumps({"workshop_dry_run": counts}))
-        return counts
     tally, uploads, sites, counted = {}, {}, [], []
     subject, body = build_digest(store, now, tally, uploads)
     try:
@@ -4109,3 +4109,4 @@ def _send_digest(subject: str, text: str, html: str | None) -> bool:
         except Exception as e:  # noqa: BLE001
             print(json.dumps({"digest_ses_failed": type(e).__name__, "detail": str(e)[:200]}))
     _alert(subject, text)
+    return bool(os.environ.get("ALERT_TOPIC_ARN"))  # _alert sends nothing without a topic

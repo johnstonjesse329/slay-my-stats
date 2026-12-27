@@ -274,6 +274,9 @@ def _comments(fetch, state: dict, now: float, out: dict) -> None:
             out["items"].append({"kind": "comment", "name": c["name"], "text": _shorten(c["text"]),
                                  "time": c["time"]})
     out["found"]["comments"] = len(parsed)
+    others = [c for c in parsed if c["account"] != owner]
+    if reply["total_count"] > COMMENT_COUNT and others and len(out["items"]) == len(others):
+        out["notes"].append("comments")  # the whole page is new, so there may be more behind it
     want = min(reply["total_count"], COMMENT_COUNT)
     if len(parsed) != want:
         raise WorkshopError(f"parsed {len(parsed)} of {want} comments")
@@ -287,15 +290,21 @@ def _discussions(fetch, state: dict, now: float, out: dict) -> None:
     parsed = parse_topics(page)
     have = state.get("discussions") or {}
     known = dict(have.get("topics") or {})
+    fresh = set()
     for t in parsed:
         if t["id"] not in known:
             kind = "new_topic" if _is_new(t["time"], have.get("last_ok"), now) else None
         else:
             kind = "new_replies" if t["replies"] > known[t["id"]] else None
         if kind:
+            fresh.add(t["id"])
             out["items"].append({"kind": kind, "name": _shorten(t["title"]), "text": "", "time": t["time"]})
     out["found"]["discussions"] = len(parsed)
     want = listed_topics(page)
+    total = _whole(re.search(r'_pagetotal"[^>]*>\s*([\d,]+)\s*<', page)[1])  # listed_topics found it
+    others = [t for t in parsed if not t["pinned"]]
+    if total > want and others and all(t["id"] in fresh for t in others):
+        out["notes"].append("discussions")
     rows = page.count('data-gidforumtopic="')
     # On a full page the pinned topics may sit on top of the 15 the page counts.
     unpinned = sum(not t["pinned"] for t in parsed)
@@ -313,11 +322,11 @@ def _shorten(text: str) -> str:
 
 def collect(state: dict, now: float, fetch=None) -> dict:
     """The digest's Workshop report: {"items": newest first, "metrics": [(number, change, word)],
-    "failed": [source names], "found": {source: number parsed}, "state": the state to save once the email has gone}.
+    "failed": [source names], "notes": [sources with more new than shown], "found": {source: number parsed}, "state": the state to save once the email has gone}.
     `now` is when the requests start, which becomes a source's last_ok."""
     fetch = fetch or Fetcher()
     state = dict(state)
-    out = {"items": [], "metrics": [], "failed": [], "found": {}}
+    out = {"items": [], "metrics": [], "failed": [], "notes": [], "found": {}}
     for name, read in (("metrics", _metrics), ("comments", _comments), ("discussions", _discussions)):
         try:
             read(fetch, state, now, out)
@@ -330,7 +339,7 @@ def collect(state: dict, now: float, fetch=None) -> dict:
 
 
 def failed_report() -> dict:
-    return {"items": [], "metrics": [], "failed": list(SOURCES), "found": {}, "state": None}
+    return {"items": [], "metrics": [], "failed": list(SOURCES), "notes": [], "found": {}, "state": None}
 
 
 def read_state(store) -> dict:
@@ -364,7 +373,7 @@ def _counts(report: dict) -> tuple[int, int, int]:
 
 
 def has_news(report: dict) -> bool:
-    return bool(report["items"] or report["failed"])
+    return bool(report["items"] or report["failed"] or report["notes"])
 
 
 def subject_piece(report: dict) -> str | None:
@@ -398,7 +407,8 @@ def when_line(item: dict, date_text) -> str:
 
 
 def warnings(report: dict) -> list[str]:
-    return [f"Could not read the Workshop {name} from Steam" for name in report["failed"]]
+    return ([f"Could not read the Workshop {name} from Steam" for name in report["failed"]]
+            + [f"More new Workshop {name} than shown here: see Steam" for name in report["notes"]])
 
 
 QUIET = "Workshop: no new comments or discussions"
