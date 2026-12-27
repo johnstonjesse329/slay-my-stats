@@ -964,7 +964,8 @@
       el("p", { className: "site-note", textContent: "Wins from the last 30 days." }),
       modeFilter, featured, gameFilter, tablist, categoryNote, panel, empty, pager,
     ]));
-    select(tabs[0][0]);
+    // Open on a tab that has Standard rows, the game mode shown first, when any does.
+    select((tabs.find(([key]) => (data[key] || []).length) || tabs[0])[0]);
   }
 
   // ---- Site-wide stats (the root page, below the finder) --------------------

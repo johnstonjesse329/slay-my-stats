@@ -62,8 +62,7 @@ def main():
                 group = "runModes" if name == "detail" else "modes"
                 patches = [{group: ["daily"]}, {"tsFrom": 4102444800}, {"builds": [], "allBuilds": False}]
                 if name != "overview":
-                    patches += [{"char": "IRONCLAD"}, {"players": "solo"}, {"mods": "modded"}, {"ascs": []},
-                                {"ascGranular": True}]
+                    patches += [{"char": "IRONCLAD"}, {"players": "solo"}, {"mods": "modded"}, {"ascs": []}]
                 for patch in patches:
                     change(patch, name)
                     # The pill row shows with the bar closed, and its pill resets just that filter.
@@ -73,6 +72,13 @@ def main():
                     pills().first.click()
                     assert pills().count() == 0 and not active(), (name, patch, pills().all_inner_texts())
                     assert page.evaluate("sharedFilterStateEquals(liveSharedFilterState(), SHARED_FILTER_HARDCODED_DEFAULTS)"), (name, patch)
+
+            # "Split columns" is a column layout, not a filter: no pill, and the bar stays inactive.
+            tab("cards")
+            page.evaluate("() => { applySharedFilterState({ ...liveSharedFilterState(), ascGranular: true }); rerenderCurrentPage(); }")
+            assert pills().count() == 0 and not active(), labels()
+            assert not page.evaluate("sharedFilterStateEquals(liveSharedFilterState(), SHARED_FILTER_HARDCODED_DEFAULTS)")
+            page.evaluate("() => { applySharedFilterState(SHARED_FILTER_HARDCODED_DEFAULTS); rerenderCurrentPage(); }")
 
             # Overview's Clear resets only its own filters.
             tab("detail")

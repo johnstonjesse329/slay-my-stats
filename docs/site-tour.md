@@ -69,7 +69,7 @@ unlocked, so Daily and Blitz can be viewed apart from Standard and Dread; the ot
 at their defaults and apply on the other pages. Overview keeps its own modes, builds and dates, and the
 filters set on Runs, Cards, Relics and Seeds are restored when you leave it. Runs and Seeds open on every game mode, so a player who mostly plays Daily or Custom sees their own runs; Cards, Relics and Events open on Standard and Dread, the modes their all-players columns count, and each of the two groups keeps its own Modes ticks (`runModes` and `modes` in a saved filter). A run that isn't Standard carries its mode's tag (Daily, Blitz, Dread, Custom) in the run header. A run from a game that loaded a mod that can play for you carries "Play-assisting mod detected" in the run list (a "!" mark) and the run header, stays on your profile and is left out of its personal bests and every site-wide figure. The summary line shows the
 matching run count (and on Cards, Relics and Events the modes counted). Each filter that differs from the
-built-in default gets a removable pill under it, visible with the bar closed, and highlights the bar; the Runs
+built-in default (the ascension Split columns layout aside) gets a removable pill under it, visible with the bar closed, and highlights the bar; the Runs
 list's own filters (archetypes, played with, act reached) show as pills too. Clear filters, beside the pills
 and on a list the filters have emptied (where it also clears that page's search and chips), puts the filters
 back to the defaults and keeps your saved default. A Runs list with nothing in it shows no run.
