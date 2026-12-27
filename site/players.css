@@ -300,6 +300,43 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .site-nav.has-tabs { grid-template-areas: "brand brand brand" "right right right" "browse browse browse" "tabs tabs tabs"; }
   .site-links { justify-self: end; }
 }
+/* The browse links' copies in the More menu: phones only. */
+.site-more-menu .site-link-browse { display: none; }
+/* Phones, upright or sideways: the bar is one row (name, More, Upload runs, GitHub) with the profile's tabs
+   under it, and the player's band is a slim strip, so a page's data starts on the first screen. After the
+   400px rule above, which it replaces. */
+@media (max-width: 700px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+  .site-nav { grid-template-areas: "brand brand right"; row-gap: 0.3rem; margin-bottom: 0.6rem; padding-block: 0.35rem; }
+  .site-nav.has-tabs { grid-template-areas: "brand brand right" "tabs tabs tabs"; padding-bottom: 0.25rem; }
+  .site-browse { display: none; }
+  .site-nav .page-tabs { padding-top: 0.25rem; }
+  .site-nav .page-tab { min-height: 40px; }
+  .site-links { justify-self: end; }
+  .site-more-btn { min-height: 40px; }
+  .site-more-menu .site-link-browse { display: block; }
+  .site-more-menu .site-link { min-height: 44px; display: flex; align-items: center; }
+  .player-head.band-profile:not([hidden]) {
+    display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.6rem; min-height: 0;
+    padding: 6px 12px; margin-bottom: 0.6rem;
+  }
+  .player-head.band-profile h1 { font-size: var(--fs-sec); max-width: 100%; }
+  .player-head.band-profile #player-meta { margin: 0; font-size: var(--fs-xs); }
+  .player-head.band-profile #summary-cards, .player-head.band-profile #overview-history-summary { flex-basis: 100%; }
+  html.profile-loading body #player-head { min-height: 42px; }
+  #shared-filter-bar { margin-bottom: 0.6rem; }
+  #shared-filter-bar:not(.expanded) { padding-block: 0; }
+  #shared-filter-bar .filter-summary { min-height: 44px; }
+}
+/* Narrower than 375px the one row only holds the whole name with everything tightened: thinner side padding,
+   gaps and padding, a smaller name, and the menu's dot over the More button instead of beside its label. */
+@media (max-width: 374.98px) {
+  .site-nav { padding-inline: 8px; column-gap: 0.25rem; }
+  .site-brand { font-size: var(--fs-md); }
+  .site-links { gap: 0; }
+  .site-more-btn, .site-links > .site-link { padding-left: 0.2rem; padding-right: 0.2rem; }
+  .site-github { margin-left: 0; }
+  .site-more .more-dot { position: absolute; top: 4px; right: -2px; margin: 0; }
+}
 
 /* Whose page this is. Every number below depends on it, and a shared link
    otherwise carries no owner. boot.js's showPlayerName fills it; it stays

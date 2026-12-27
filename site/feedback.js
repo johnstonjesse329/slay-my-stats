@@ -230,6 +230,15 @@
       #launcher{top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));right:10px;transform:none;min-height:44px;padding:0 14px;border-right:1px solid var(--line,rgba(140,125,200,.2));border-radius:22px;box-shadow:0 4px 14px #0009;transition:opacity .2s}
       #launcher.scrolling:not(:focus-visible){opacity:0;pointer-events:none}
     }
+    /* Phones, upright or sideways: a slim icon tab on the right edge, narrow enough to stay in the page's
+       gutter and panel padding, off the data. The hidden label still names it. */
+    @media(max-width:700px), (orientation:landscape) and (max-height:500px) and (pointer:coarse){
+      #launcher:not(.sent){top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));right:0;transform:none;width:26px;height:44px;min-height:44px;padding:0;justify-content:center;font-size:var(--fs-md);border-right:0;border-radius:10px 0 0 10px}
+      #launcher.sent{top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));right:0;transform:none;min-height:44px;border-right:0;border-radius:10px 0 0 10px}
+      #launcher:not(.sent)::before{content:"";position:absolute;inset:0 0 0 -12px}
+      #launcher:not(.sent) #launcher-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+      #launcher:not(.sent) #launcher-count{position:absolute;right:0;top:-8px;min-width:15px;padding:0 3px}
+    }
     @media(prefers-reduced-motion:reduce){#launcher{transition:none}}
     #inbox-foot a{font-size:var(--fs-xs)}
     .pill.new{background:#8ad08a;color:#102010}
