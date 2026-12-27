@@ -27,6 +27,12 @@ Usage:
         The tabs only fill from runs in the last 30 days with turn data, so on a
         local copy a tab can be short or absent.
 
+    python tools/build_showcase.py --bucket slay-my-stats-data --to-local
+        Reads the bucket, never writes to it, and writes everything the refresh publishes (the
+        Hall of Fame's users/_hall.json.gz included) under local_data/ for tools/serve_site.py.
+        The upload cache is kept there too (local_data/cache/), so a second run reads only the
+        uploads that are new.
+
 The bucket modes need AWS credentials (`aws login`).
 """
 
@@ -58,6 +64,24 @@ class _ReadOnly:
         return None
 
 
+class _ToLocal:
+    """Reads a bucket and writes a local store: what the refresh publishes, and reads back, is local.
+    Only the calls the refresh makes exist, so nothing can reach the bucket's write side."""
+
+    def __init__(self, remote, local, own):
+        self._remote, self._local, self._own = remote, local, own
+
+    def get(self, key):
+        mine = key in self._own or key.startswith("mod/")  # mod_pack's static files too
+        return (self._local if mine else self._remote).get(key)
+
+    def put(self, key, data, metadata, if_match):
+        return self._local.put(key, data, metadata, if_match)
+
+    def list(self, prefix):
+        return self._remote.list(prefix)
+
+
 class _LocalTelemetry:
     """A DirStore over local_data/ that, for a run with no telemetry of its own, reads the
     telemetry kept under act_validation/confirmation/telemetry/<steam id>/<ts>.json.gz."""
@@ -84,6 +108,8 @@ def main() -> None:
     ap.add_argument("--write", action="store_true", help="write the results (default: dry run)")
     ap.add_argument("--local", action="store_true",
                     help="build from local_data/ instead of a bucket, and write it there")
+    ap.add_argument("--to-local", action="store_true",
+                    help="read the bucket, write the results and the upload cache under local_data/")
     args = ap.parse_args()
     os.environ["DATA_BUCKET"] = args.bucket
     import benchmark
@@ -97,6 +123,15 @@ def main() -> None:
                                          local / "act_validation" / "confirmation" / "telemetry")
         args.write = True
     store = handler._get_store()
+    if args.to_local:
+        import build_site
+        build_site.write_showcase_synergy(_REPO_ROOT / "infra" / "lambda" / "ingest" / "showcase_synergy.json")
+        os.environ.pop("PICK_MODEL_FUNCTION", None)  # never starts anything in AWS
+        own = {benchmark.BENCHMARK_KEY, benchmark.UPLOAD_CACHE_KEY, benchmark.SHOWCASE_KEY, benchmark.OP_RUNS_KEY,
+               benchmark.HALL_KEY, benchmark.PICK_SCREENS_KEY, benchmark.mod_pack.PACK_KEY, benchmark.mod_pack.META_KEY}
+        handler._store = _ToLocal(store, handler.DirStore(_REPO_ROOT / "local_data"), own)
+        benchmark.refresh({}, None)
+        return
     if not args.write:
         store = _ReadOnly(store)
         handler._store = store

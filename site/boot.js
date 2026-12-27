@@ -689,6 +689,114 @@
     render();
   }
 
+  // ---- Hall of Fame (/hall-of-fame) ------------------------------------------
+  //
+  // users/_hall.json.gz, built nightly by infra/lambda/ingest/hall.py. The headings, selects and
+  // table heads are drawn with or without it, in one go once it has answered, so nothing moves.
+  const HOF_GROUPS = [
+    ["All-time", [["deck_big", "Biggest winning deck"], ["deck_small", "Smallest winning deck"], ["fastest", "Fastest win"]]],
+    ["Since the mod started logging fights", [["damage", "Most damage in a turn"], ["hit", "Biggest card hit"],
+      ["block", "Most Block in a turn"], ["cards", "Most cards played in a turn"], ["energy", "Most energy in a turn"]]],
+  ];
+  const HOF_PAGE = 10;  // flawless rows per view
+
+  async function placeHallOfFame(host) {
+    if (!host) return;
+    const [catalog, doc] = await Promise.all([
+      fetchCatalog().then(r => (r.ok ? r.json() : {})).catch(() => ({})),
+      fetch("/users/_hall.json.gz", { cache: "no-cache" }).then(r => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+    const icon = id => ((catalog.charIcons || {})[id] || {}).icon;
+    const color = id => (catalog.charColorMap || {})[id] || CHAR_FALLBACK_COLOR;
+    const cell = (cls, kids) => el("td", { className: cls }, kids);
+    const small = (text, cls) => el("small", { className: (cls ? `${cls} ` : "") + "showcase-run-mode", textContent: text });
+    const href = r => `/u/${encodeURIComponent(r.slug)}` + (r.ts ? `#detail/${r.ts}` : "");
+    const who = r => el("a", { className: "site-row-name", href: href(r), textContent: r.name });
+    // A character's head and name; nothing for a run whose uploader's seat is unknown.
+    const charKids = (r, alt, cls) => !r.char ? [] : [
+      ...(icon(r.char) ? [el("img", { className: "showcase-char-icon", src: icon(r.char), alt: alt ? titleCaseId(r.char) : "" })] : []),
+      el("span", { className: cls || "", style: `color:${color(r.char)}`, textContent: titleCaseId(r.char) }),
+    ];
+    const clock = seconds => { const s = Math.round(seconds); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+    const table = (heads, body) => el("table", { className: "showcase-runs" }, [
+      el("thead", {}, [el("tr", {}, heads.map(t => el("th", { scope: "col" },
+        [t === "Character" ? el("span", { className: "hof-word", textContent: t }) : t])))]),
+      body,
+    ]);
+
+    const feat = (key, label, first) => {
+      const rows = doc?.feats?.[key] || [];
+      const body = el("tbody", {}, rows.map(r => el("tr", {}, [
+        cell("showcase-player", [who(r), ...(r.mp ? [small("Multiplayer")] : []), small(whenLabel(r.ts, true), "hof-under")]),
+        cell("showcase-char", charKids(r, true, "hof-word")),
+        cell("showcase-asc", [`A${r.asc}`]),
+        cell("showcase-figure", [key === "fastest" ? clock(r.n) : fmtInt(r.n),
+          ...(r.card ? [small(catalog.cardData?.[r.card]?.title || fmtCard(r.card))] : [])]),
+        cell("recent-meta", [whenLabel(r.ts, true)]),
+      ])));
+      const box = el("div", { className: "hof-feat" + (first ? " hof-shown" : "") }, [
+        el("h3", { textContent: label }),
+        table(["Player", "Character", "Ascension", "Figure", "When"], body),
+      ]);
+      box.dataset.key = key;
+      return box;
+    };
+    const group = ([title, feats]) => {
+      const boxes = feats.map(([key, label], i) => feat(key, label, !i));
+      const select = el("select", { className: "opb-sort hof-select" },
+        feats.map(([key, label]) => el("option", { value: key, textContent: label })));
+      select.setAttribute("aria-label", title);
+      select.addEventListener("change", () => boxes.forEach(b => b.classList.toggle("hof-shown", b.dataset.key === select.value)));
+      return el("section", { className: "site-list showcase hof-top" }, [
+        el("h2", { textContent: title }), select, el("div", { className: "hof-feats" }, boxes),
+      ]);
+    };
+
+    const flawless = doc?.flawless || [];
+    const body = el("tbody", {});
+    const pager = el("div", { className: "showcase-pager" });
+    let mode = "all";
+    const paint = page => {
+      const rows = flawless.filter(r => mode === "all" || !!r.mp === (mode === "multiplayer"));
+      body.replaceChildren(...rows.slice(page * HOF_PAGE, (page + 1) * HOF_PAGE).map(r => el("tr", {}, [
+        cell("showcase-player", [who(r), el("span", { className: "hof-under showcase-char" }, charKids(r))]),
+        cell("showcase-char", charKids(r)),
+        cell("showcase-asc", [`A${r.asc}`]),
+        cell("recent-meta", [whenLabel(r.ts, true)]),
+      ])));
+      const step = (text, to) => {
+        const b = el("button", { type: "button", textContent: text, disabled: to < 0 || to * HOF_PAGE >= rows.length });
+        b.addEventListener("click", () => paint(to));
+        return b;
+      };
+      pager.hidden = !rows.length;
+      pager.replaceChildren(step("Prev", page - 1),
+        el("span", { textContent: `${page * HOF_PAGE + 1}–${Math.min(rows.length, (page + 1) * HOF_PAGE)} of ${fmtInt(rows.length)}` }),
+        step("Next", page + 1));
+    };
+    const seg = segmented([["all", ["All runs"]], ["solo", ["Solo"]], ["multiplayer", ["Multiplayer"]]], mode,
+      value => { mode = value; seg.mark(value); paint(0); });
+    seg.group.setAttribute("aria-label", "Mode");
+    paint(0);
+
+    const chips = (doc?.a10 || []).map(p => el("a", { className: "pill", href: href(p) }, [
+      el("span", { textContent: p.name }),
+      el("span", {}, (doc.chars || []).map(c => el("img", { className: "char-icon", src: icon(c) || "", alt: titleCaseId(c) }))),
+    ]));
+
+    host.replaceChildren(
+      ...HOF_GROUPS.map(group),
+      el("section", { className: "site-list showcase hof-flawless" }, [
+        el("h2", { textContent: "Flawless final boss" }),
+        el("div", { className: "showcase-mode-filter" }, [seg.group]),
+        table(["Player", "Character", "Ascension", "When"], body),
+        pager,
+      ]),
+      el("h2", { textContent: "A10 on every character" }),
+      el("div", { className: "hof-chips" }, chips),
+    );
+  }
+
   // ---- Tips (/tips) -----------------------------------------------------------
   //
   // The tips and their controls: site/tips.js (loaded here, on this page only) draws them from
@@ -1339,6 +1447,8 @@
     if (name === "players") placeRoster(section.querySelector("#players-roster"));
     // OP runs: every OP win of every player (see placeOpRuns).
     if (name === "op-runs") placeOpRuns(section.querySelector("#op-runs"), dashboard);
+    // Hall of Fame: the top runs per record (see placeHallOfFame).
+    if (name === "hall-of-fame") placeHallOfFame(section.querySelector("#hall-of-fame"));
     // Tips: curated advice from videos, filtered by character, topic and creator (see placeTips).
     if (name === "tips") placeTips(section.querySelector("#tips"));
     // Feedback: the board of every note (site/feedback.js).

@@ -78,7 +78,7 @@ _RESERVED_PAGES = {"u", "users", "ids", "api", "index", "card_final", "card_port
 # site bar, after the player search; every other page goes right.
 _NAV_LABEL = re.compile(r"^\s*<!--\s*nav:\s*([^;]+?)\s*(?:;\s*group:\s*([a-z]+)\s*)?-->")
 # Order of the browse links in the bar, by page name; any other browse page follows by name.
-BROWSE_ORDER = ("players", "op-runs")
+BROWSE_ORDER = ("players", "op-runs", "hall-of-fame")
 
 # What's new: site/whats-new/<YYYY-MM-DD>-<id>.html is one post, served on the What's new
 # page (site/pages/whats-new.html) where that page says <!-- posts -->, newest first, and
@@ -924,7 +924,7 @@ def build_index_html() -> str:
         'var t=/^#(detail|partners|cards|relics|events|seeds)([/]|$)/.exec(location.hash);'
         'if(t){c.add("profile-elsewhere");document.documentElement.setAttribute("data-tab",t[1])}}'
         + dot +
-        f'if(u||p==="/"||p==="/players"||p==="/op-runs")l("{asset("catalog.json")}","fetch",1);'
+        f'if(u||p==="/"||p==="/players"||p==="/op-runs"||p==="/hall-of-fame")l("{asset("catalog.json")}","fetch",1);'
         f'if(u)l("{asset("app.js")}","script")}})()'
     )
     # Every URL serves this same file, so a shared link says what the site is

@@ -36,7 +36,7 @@ PROFILE_TABS = ["overview", "runs", "run", "richest run", "partners", "cards", "
 # run tabs belong to solo-run, the Players and OP runs pages are their own.
 PAGES = {"overview": ["overview"], "runs": ["runs"], "solo-run": ["run", "richest run"], "partners": ["partners"],
          "cards": ["cards"], "relics": ["relics"], "events": ["events"], "seeds": ["seeds"],
-         "players": ["players"], "op-runs": ["op-runs"]}
+         "players": ["players"], "op-runs": ["op-runs"], "hall-of-fame": ["hall-of-fame"]}
 
 READ_JS = r"""() => {
   const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION', 'CANVAS']);
@@ -100,7 +100,7 @@ def run_size(base, slug, runs, size, wanted=None):
                     fails.append((name, h))
                 seen += 1
             ctx.close()
-            for name, url in (("players", "/players"), ("op-runs", "/op-runs")):
+            for name, url in (("players", "/players"), ("op-runs", "/op-runs"), ("hall-of-fame", "/hall-of-fame")):
                 if wanted is not None and name not in wanted:
                     continue
                 ctx, page, errors = co.open_profile(browser, base, slug, size, "", False)

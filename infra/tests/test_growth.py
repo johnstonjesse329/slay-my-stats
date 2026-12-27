@@ -321,12 +321,12 @@ class Growth(unittest.TestCase):
                                             f"in the showcase window")
         self.once_each(f"{what}, event logs", logs, len(recent))
         # Today's behaviour: each player's id and profile are read three times (published runs, then
-        # the names for the showcase and for the OP runs file).
+        # the names for the showcase, and once for the OP runs and Hall of Fame files together).
         everyone = 3 * (players(n) + 1)
         self.expect(f"{what}, other gets by kind", {
             "ids/*.json.gz": everyone, "users/@.json.gz": everyone,
             **{kind(k): 1 for k in (benchmark.BENCHMARK_KEY, benchmark.UPLOAD_CACHE_KEY, benchmark.SHOWCASE_KEY,
-                                    benchmark.OP_RUNS_KEY, benchmark.STATS_KEY, benchmark.ACTS_KEY,
+                                    benchmark.OP_RUNS_KEY, benchmark.HALL_KEY, benchmark.STATS_KEY, benchmark.ACTS_KEY,
                                     benchmark.PICK_SCREENS_KEY, benchmark.mod_pack.PACK_KEY,
                                     benchmark.mod_pack.META_KEY)}}, cost.kinds(("raw/", "telemetry/")))
         self.expect(f"{what}, listings", [("raw/", len(store.list("raw/")))], cost.listings)

@@ -277,12 +277,13 @@ class BenchmarkFeeds(unittest.TestCase):
     def test_refresh_drops_an_assisted_run_whatever_upload_it_came_from(self):
         a, b = (tb.PLAYER_A, 100), (tb.PLAYER_A, 200)
         for order in ("assisted-first", "assisted-last"):
-            uploads = [{100: {"fights": [{"each": [1]}], "build": "v0.1.0", "facts": {"ts": 100}, "tile": {"fights": []}},
+            uploads = [{100: {"fights": [{"each": [1]}], "build": "v0.1.0", "facts": {"ts": 100}, "tile": {"fights": []},
+                              "hall": {"asc": 1}},
                         200: {"fights": [{"each": [2]}], "build": "v0.1.0"}},
                        {100: {"fights": [], "assisted": True}}]  # a newer copy of run 100 with the mod
             if order == "assisted-first":
                 uploads = [{100: {"fights": [], "assisted": True}},
-                           {100: {"fights": [{"each": [1]}], "build": "v0.1.0", "facts": {"ts": 100}},
+                           {100: {"fights": [{"each": [1]}], "build": "v0.1.0", "facts": {"ts": 100}, "hall": {"asc": 1}},
                             200: {"fights": [{"each": [2]}], "build": "v0.1.0"}}]
             seen = {}
             keys = [tb.raw_key(tb.PLAYER_A, 1), tb.raw_key(tb.PLAYER_A, 2)]
@@ -295,6 +296,7 @@ class BenchmarkFeeds(unittest.TestCase):
                     mock.patch.object(benchmark, "rating_mix", return_value={}), \
                     mock.patch.object(benchmark, "publish_showcase") as showcase, \
                     mock.patch.object(benchmark, "publish_op_runs") as op, \
+                    mock.patch.object(benchmark, "publish_hall") as fame, \
                     mock.patch.object(benchmark, "publish_mod_pack"), \
                     mock.patch.object(benchmark, "publish_pick_screens") as screens, \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -303,7 +305,7 @@ class BenchmarkFeeds(unittest.TestCase):
                 store.list.return_value = keys
                 benchmark.refresh({}, None)
             self.assertEqual(seen["runs"], [[{"each": [2]}]], order)
-            for call, idx in ((showcase, 1), (op, 2), (screens, 2)):
+            for call, idx in ((showcase, 1), (op, 2), (fame, 1), (screens, 2)):
                 for run_id in call.call_args.args[idx]:
                     self.assertNotEqual(run_id, a, order)
             self.assertIn(b, showcase.call_args.args[1])

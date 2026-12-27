@@ -1,4 +1,4 @@
-"""Publish a daily fight benchmark, the home page showcase, the OP runs page's file and the mod's
+"""Publish a daily fight benchmark, the home page showcase, the OP runs and Hall of Fame pages' files and the mod's
 snapshot from the production run uploads. Invoked with `{"only": "mod_pack"}` it republishes just the mod's snapshot.
 
 Reading and parsing the raw uploads is the part that grows with history, and a raw upload never
@@ -27,6 +27,9 @@ rating, so the file users/_op-runs.json.gz is rebuilt from the cache with no re-
         "deck": [[card id, upgrade level, props?], ...], "relics": [relic id, ...],
         "rec": {"damageInTurn": ..., "blockInTurn": ..., "energyInTurn": ...}?}, ...]}  # newest first
 
+`hall` (the Hall of Fame's, hall.py) exists for every won run that page counts, and becomes
+users/_hall.json.gz, also from the cache alone. A run's event log is read once, for `tile` and `hall`.
+
 The version is a hash of the sources that decide an entry (see _code_version), so a deploy that
 changes the parsing starts the next run from an empty cache."""
 
@@ -39,6 +42,8 @@ from pathlib import Path
 
 import time
 
+import hall
+import handler as handler_module
 import run as run_module
 from run import local_player_index
 from handler import (ACTS_KEY, RAW_KEY_RE, STATS_KEY, IngestError, _get_store, _norm_steam_id, _measured_rows, _pack,
@@ -55,6 +60,7 @@ from tools.power_curve.fight_demand import act_readings, cuts_of, rating_mix, ru
 BENCHMARK_KEY = "users/_fight-demand.json.gz"
 SHOWCASE_KEY = "users/_showcase.json.gz"
 OP_RUNS_KEY = "users/_op-runs.json.gz"
+HALL_KEY = "users/_hall.json.gz"
 TILE_RECORDS = ("damageInTurn", "blockInTurn", "energyInTurn")  # what the OP board tile shows
 UPLOAD_CACHE_KEY = "cache/benchmark-uploads.json.gz"
 PICK_SCREENS_KEY = "cache/pick-screens.json.gz"
@@ -67,14 +73,16 @@ READ_WORKERS = 8
 
 def _code_version():
     """A hash of the files whose logic decides a cached upload: this module, the fight parser, the
-    showcase facts (and the synergy table they read), run.py, and how an event log is read
-    (derive_telemetry, measured, records: a tile's turn records come from the log). Each is found through its module's
+    showcase facts (and the synergy table they read), the Hall of Fame's entry, run.py, and how an
+    event log is read (handler, derive_telemetry, measured, records: a tile's and the Hall of Fame's
+    turn records come from the log). Each is found through its module's
     `__file__`, so it is the file in the Lambda bundle; one that can't be read counts as empty
     rather than breaking the import. power_data.json is not here: only `table` reads it, and
     `run_fights` doesn't."""
     h = hashlib.sha256(b"upload-cache-1")
     for path in (__file__, fight_demand.__file__, showcase.__file__, run_module.__file__, showcase._SYNERGY_FILE,
-                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.__file__, run_records.__file__):
+                 pick_screens.__file__, PICK_CARDS_FILE, measured.dt.__file__, measured.__file__, run_records.__file__,
+                 hall.__file__, handler_module.__file__):
         try:
             h.update(Path(path).read_bytes())
         except Exception:  # noqa: BLE001 -- a missing file must never stop the job
@@ -138,13 +146,24 @@ def _restore(entry):
     return entry
 
 
-def tile_facts(raw, steam_id, slot, player, fights=None, rated=()):
+def read_log(raw, steam_id):
+    """(cleaned event log, the uploader's turn records) of one run, each None when there is none."""
+    try:
+        cleaned = clean_telemetry(raw.get("telemetry"))
+        return cleaned, _run_records(cleaned, raw, steam_id) if cleaned else None
+    except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh
+        print(json.dumps({"op_runs_records_failed": f"{type(e).__name__}: {e}"}))
+        return None, None
+
+
+def tile_facts(raw, steam_id, slot, player, fights=None, rated=(), log=None):
     """What the OP runs page draws for one won run: the uploader's character, ascension, final
     deck and relics, and the three turn records the profile's OP board tile shows. Compact: a card
     is [id, upgrade] (a third item when it carries props), a relic is its id. `slot` is the
     uploader's seat in a multiplayer run (None for solo). `fights` are those of a run in a mode the
     benchmark leaves out, kept here so the OP rating can read them. `rated` are the fights the rating
-    reads, which say whether a Fur Coat fight needs the log's evidence."""
+    reads, which say whether a Fur Coat fight needs the log's evidence. `log` is read_log's result
+    when the caller already has it."""
     deck = []
     for card in player.get("deck") or []:
         if isinstance(card, dict) and card.get("id"):
@@ -158,19 +177,13 @@ def tile_facts(raw, steam_id, slot, player, fights=None, rated=()):
             "deck": deck, "relics": [r["id"] for r in player.get("relics") or [] if isinstance(r, dict) and r.get("id")]}
     if raw.get("build_id"):
         tile["build"] = raw["build_id"]
-    try:
-        cleaned = clean_telemetry(raw.get("telemetry"))
-        found = _run_records(cleaned, raw, steam_id) if cleaned else None
-    except Exception as e:  # noqa: BLE001 -- the records are extra; never cost the refresh
-        print(json.dumps({"op_runs_records_failed": f"{type(e).__name__}: {e}"}))
-        found = None
+    cleaned, found = read_log(raw, steam_id) if log is None else log
     if fights:
         tile["fights"] = fights
     # The page looks only at the uploader's own relics: a partner's Fur Coat marks no fight of theirs.
     has_coat = any(isinstance(r, dict) and r.get("id") == "RELIC.FUR_COAT" for r in player.get("relics") or [])
     if has_coat and any(f.get("possible_fur_coat") for f in rated):
         try:
-            cleaned = clean_telemetry(raw.get("telemetry"))
             parsed = run_module.parse_run_data({k: v for k, v in raw.items() if k != "telemetry"}, steam_id=steam_id)
             rows = _measured_rows(cleaned, parsed) if cleaned else []
             tile["coat"] = {str(row["floor"]): row["removed"] for row in rows
@@ -196,7 +209,7 @@ def upload_fights(store, key, showcase_since=0):
     logged (`benchmark_skipped_run`) and left out; the rest of the upload is kept. Every run that passes the shape checks is
     here whether or not it is published. `facts` is the run's showcase facts, only for a win
     since `showcase_since`. `tile` is the OP runs page's facts (tile_facts) for every win that
-    is not Dread. The entries are passed through JSON and back, so a first read and a
+    is not Dread, `hall` the Hall of Fame's for every win it counts. The entries are passed through JSON and back, so a first read and a
     later read from the cache give the benchmark identical values."""
     steam_id = RAW_KEY_RE.fullmatch(key)[1]
     body = store.get(key)
@@ -224,6 +237,7 @@ def upload_fights(store, key, showcase_since=0):
                                       "error": f"{type(e).__name__}: {e}"}))
                     continue
                 entry = runs.setdefault(raw["start_time"], {})
+                entry.pop("hall", None)  # a later copy that no longer counts takes the earlier one's place
                 entry["fights"] = parsed[0] if parsed else []
                 if raw.get("build_id"):
                     entry["build"] = raw["build_id"]
@@ -242,29 +256,36 @@ def upload_fights(store, key, showcase_since=0):
                     multiplayer = len(raw["players"]) > 1
                     slot = local_player_index(raw, steam_id) if multiplayer else None
                     player = raw["players"][slot or 0]
-                    if raw.get("game_mode", "standard") != "dread" and isinstance(player, dict):
+                    # The normal co-op profile can fall back to seat 0 if the uploader ID
+                    # is absent. A player-specific achievement requires a confirmed seat.
+                    confirmed = not multiplayer or (isinstance(player, dict)
+                                                    and _norm_steam_id(player.get("id")) == _norm_steam_id(steam_id))
+                    tiled = raw.get("game_mode", "standard") != "dread" and isinstance(player, dict)
+                    famed = hall.eligible(raw) and isinstance(player, dict)
+                    log = read_log(raw, steam_id) if tiled or famed else None
+                    if famed:
+                        try:
+                            entry["hall"] = hall.entry(raw, slot, player, confirmed, log[1])
+                        except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
+                            print(json.dumps({"hall_entry_failed": f"{type(e).__name__}: {e}"}))
+                    if tiled:
                         try:
                             own = None
                             if raw.get("game_mode", "standard") != "standard":
                                 own = run_fights({(steam_id, raw["start_time"]): raw}, any_mode=True)
                             rated = own[0] if own else entry["fights"]
-                            entry["tile"] = tile_facts(raw, steam_id, slot, player, own[0] if own else None, rated)
+                            entry["tile"] = tile_facts(raw, steam_id, slot, player, own[0] if own else None, rated, log)
                         except Exception as e:  # noqa: BLE001 -- extra; never cost the refresh
                             print(json.dumps({"op_runs_tile_failed": f"{type(e).__name__}: {e}"}))
                 if raw.get("win") and raw["start_time"] >= showcase_since:
-                    # `multiplayer`, `slot` and `player` are those just read
+                    # `slot`, `player` and `confirmed` are those just read
                     facts = entry["facts"] = {
                         "ts": raw["start_time"], "char": player.get("character"),
                         "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
                         "slot": slot,
                         "mode": raw.get("game_mode", "standard"),
                         "standard": raw.get("game_mode", "standard") == "standard"}
-                    # The normal co-op profile can fall back to seat 0 if the uploader ID
-                    # is absent. A player-specific achievement requires a confirmed seat.
-                    damage_slot = slot or 0
-                    if multiplayer and _norm_steam_id(player.get("id")) != _norm_steam_id(steam_id):
-                        damage_slot = None
-                    facts["boss_no_damage"] = showcase.final_boss_no_damage(raw, damage_slot)
+                    facts["boss_no_damage"] = showcase.final_boss_no_damage(raw, (slot or 0) if confirmed else None)
                     try:
                         facts["syn"] = showcase.deck_synergies(
                             player.get("character"), player.get("deck"), player.get("relics"))
@@ -342,7 +363,7 @@ def refresh(event, context):
     cache, cache_etag, cache_usable = load_upload_cache(store)
     _log_memory("cache loaded")
     keys =sorted(key for key in store.list("raw/") if RAW_KEY_RE.fullmatch(key))
-    by_run, facts, tiles, picks = {}, {}, {}, {}
+    by_run, facts, tiles, picks, fame = {}, {}, {}, {}, {}
     assisted_runs = set()  # (steam id, start) of a run any copy of which had an auto-play mod
     skipped = 0
     showcase_since = time.time() - showcase.WINDOW_DAYS * 86400
@@ -386,8 +407,13 @@ def refresh(event, context):
         for run_id in fights.keys() - upload_tiles.keys():
             tiles.pop(run_id, None)
         tiles.update(upload_tiles)
+        upload_fame = {(steam_id, start): entry["hall"] for start, entry in runs.items()
+                       if start in published[steam_id] and "hall" in entry}
+        for run_id in fights.keys() - upload_fame.keys():
+            fame.pop(run_id, None)
+        fame.update(upload_fame)
     for run_id in assisted_runs:  # sticky: a later copy without the mod list cannot bring the run back
-        for kept_by_run in (by_run, facts, tiles, picks):
+        for kept_by_run in (by_run, facts, tiles, picks, fame):
             kept_by_run.pop(run_id, None)
     runs = [fights for fights in by_run.values() if fights]
     encounters = table(runs)
@@ -395,7 +421,9 @@ def refresh(event, context):
     benchmark = {"encounters": encounters, "cuts": cuts, "ratings": rating_mix(runs, encounters, cuts)}
     store.put(BENCHMARK_KEY, _pack(benchmark), {}, previous[2] if previous else None)
     publish_showcase(store, by_run, facts, benchmark, time.time())
-    publish_op_runs(store, by_run, tiles, benchmark, time.time())
+    names = {}  # steam id -> profile_name, shared so the two files read each profile once
+    publish_op_runs(store, by_run, tiles, benchmark, time.time(), names)
+    publish_hall(store, fame, time.time(), names)
     publish_mod_pack(store, benchmark, time.time())
     publish_pick_screens(store, by_run, picks, benchmark, time.time())
     _log_memory("published")
@@ -418,7 +446,15 @@ def rated_fights(fights, coat, encounters):
     return out
 
 
-def publish_op_runs(store, by_run, tiles, benchmark, now):
+def profile_names(store, steam_ids, known):
+    """`known`, {steam id: profile_name}, with every one of `steam_ids` it lacked read into it."""
+    missing = [s for s in dict.fromkeys(steam_ids) if s not in known]
+    with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
+        known.update(zip(missing, pool.map(partial(profile_name, store), missing)))
+    return known
+
+
+def publish_op_runs(store, by_run, tiles, benchmark, now, names=None):
     """users/_op-runs.json.gz: every OP win of every published profile, all time, newest first, for
     the OP runs page. OP is the showcase's rating (showcase.is_op) of a won run that is not Dread.
     Best effort, like the showcase: a failure is logged and never costs the benchmark."""
@@ -427,9 +463,7 @@ def publish_op_runs(store, by_run, tiles, benchmark, now):
         found = [(run_id, tile) for run_id, tile in tiles.items()
                  if showcase.is_op(rated_fights(tile.get("fights") or by_run[run_id], tile.get("coat"), encounters),
                                    encounters, cuts, tile["slot"])]
-        with ThreadPoolExecutor(max_workers=READ_WORKERS) as pool:
-            steam_ids = list(dict.fromkeys(run_id[0] for run_id, _ in found))
-            names = dict(zip(steam_ids, pool.map(partial(profile_name, store), steam_ids)))
+        names = profile_names(store, [run_id[0] for run_id, _ in found], {} if names is None else names)
         rows = []
         for (steam_id, ts), tile in found:
             if not names[steam_id]:
@@ -449,6 +483,20 @@ def publish_op_runs(store, by_run, tiles, benchmark, now):
         print(json.dumps({"op_runs": len(rows)}))
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"op_runs_failed": f"{type(e).__name__}: {e}"}))
+
+
+def publish_hall(store, fame, now, names):
+    """users/_hall.json.gz (hall.py), the Hall of Fame page's file, from every published run it
+    counts. Best effort, like the OP runs file."""
+    try:
+        names = profile_names(store, [steam_id for steam_id, _ in fame], names)
+        rows = [({"slug": names[steam_id][0], "name": names[steam_id][1], "ts": ts}, entry)
+                for (steam_id, ts), entry in fame.items() if names[steam_id]]
+        previous = store.get(HALL_KEY)
+        store.put(HALL_KEY, _pack(hall.build(rows, now)), {}, previous[2] if previous else None)
+        print(json.dumps({"hall_runs": len(rows)}))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"hall_failed": f"{type(e).__name__}: {e}"}))
 
 
 def publish_pick_screens(store, by_run, picks, benchmark, now):

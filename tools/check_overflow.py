@@ -54,7 +54,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from preview_server import ROOT, start_server, stop_server   # noqa: E402  (the same local-server startup)
 
 DEFAULT_SIZES = "1100x800,1280x720,1600x790@1.25,1920x1080,390x844m"
-PAGES = ["overview", "runs", "solo", "multi", "seeds", "relics", "players", "op-runs"]
+PAGES = ["overview", "runs", "solo", "multi", "seeds", "relics", "players", "op-runs", "hall-of-fame"]
 PHONE_WIDTH = 700      # PHONE_BP in js/data.js
 LONG_NAME = "W" * 64   # unbreakable, wider than any box
 
@@ -75,6 +75,8 @@ TARGETS = [
     ("relics table name", ".relics-name", "td"),
     ("roster name", ".rs-name", ".roster-card"),
     ("op run name", ".opb-player", ".opb-tile"),
+    ("hall of fame name", ".showcase-runs .site-row-name", "td"),
+    ("hall of fame chip", ".hof-chips .pill span:first-child", ".pill"),
 ]
 
 # What a page must show (at least one visible match each), or the check fails: a selector that
@@ -88,6 +90,7 @@ EXPECT = {
     "relics": [".relics-name", ".site-links .site-link"],
     "players": [".rs-name", ".site-links .site-link"],
     "op-runs": [".opb-player", ".opb-tile", ".site-links .site-link"],
+    "hall-of-fame": [".hof-feat h3, .hof-select", ".showcase-runs th", ".site-links .site-link"],
 }
 # Icons and swatches inside a checked element keep their own size: one that a long name squeezes (a flex item
 # that may shrink) is wrong even when nothing overflows.
@@ -254,6 +257,17 @@ def install_fixtures(page, slug, month, empty_char=True):
             r["name"] = LONG_NAME
         route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
 
+    def hall(route):
+        resp = route.fetch()
+        if not resp.ok:
+            route.fulfill(response=resp)
+            return
+        doc = resp.json()
+        for r in [r for rows in doc.get("feats", {}).values() for r in rows] + doc.get("flawless", []) + doc.get("a10", []):
+            r["name"] = LONG_NAME
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
+
+    page.route(re.compile(r"/users/_hall\.json\.gz"), hall)
     page.route(re.compile(r"/users/_index\.json\.gz"), index)
     page.route(re.compile(r"/users/_op-runs\.json\.gz"), ops)
     if month:
@@ -410,7 +424,8 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
                         shots.mkdir(parents=True, exist_ok=True)
                         page.screenshot(path=str(shots / f"{label}-{name}.png"))
             ctx.close()
-            for name, url, section in (("players", "/players", "#main-content"), ("op-runs", "/op-runs", "#main-content")):
+            for name, url, section in (("players", "/players", "#main-content"), ("op-runs", "/op-runs", "#main-content"),
+                                       ("hall-of-fame", "/hall-of-fame", "#main-content")):
                 if name not in pages:
                     continue
                 ctx, page, errors = open_profile(browser, base, slug, size, "", empty_char)   # carries the fixtures; the page itself is the site's
