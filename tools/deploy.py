@@ -1961,7 +1961,7 @@ TEST_FILES = ("run.py", "infra/lambda", "infra/tests", "tools/power_curve/derive
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
 # reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes);
 # test_log_health holds the cut-off-log rule and the logHealth sanitizer.
-TEST_MODULES = ("infra.tests.test_ingest", "infra.tests.test_measured", "infra.tests.test_log_health")
+TEST_MODULES = ("infra.tests.test_ingest", "infra.tests.test_measured", "infra.tests.test_log_health", "infra.tests.test_growth")
 TEST_MODULE = TEST_MODULES[0]  # the run that must show the help-invariants scan
 # Tests the gate lets skip, by test name, each with the reason. A skipped test did not check anything, so
 # any other skip fails the deploy. The local-runs help scan must never be listed here.
