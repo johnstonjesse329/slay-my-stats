@@ -138,7 +138,7 @@ function helpSummaryRows(entries) {
   ];
 }
 function helpSummaryHtml(entries) {
-  const rows = helpSummaryRows(entries).map(r => `<tr${r.total ? ' class="run-help-sum-total"' : ""}><th scope="row">${r.label}</th><td>${r.count}</td><td>${r.followed}</td></tr>`).join("");
+  const rows = helpSummaryRows(entries).map(r => `<tr${r.total ? ' class="run-help-sum-total"' : ""}><th scope="row">${r.label}</th><td>${fmtInt(r.count)}</td><td>${r.followed}</td></tr>`).join("");
   return `<table class="run-help-sum"><thead><tr><th></th><th scope="col">${HELP_WORDS.screens}</th><th scope="col">${HELP_WORDS.followed}</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 

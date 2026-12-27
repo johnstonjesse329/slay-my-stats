@@ -85,7 +85,7 @@ SPLIT_S = 40
 POPUP_SIZES = "1600x790,1920x1080"
 
 PROFILE_PAGES = ("overview", "runs", "solo-run", "multi-run", "partners", "cards", "relics", "events", "seeds")
-SITE_PAGES = ("home", "players", "op-runs", "about", "upload", "whats-new", "feedback")
+SITE_PAGES = ("home", "players", "op-runs", "about", "upload", "whats-new", "feedback", "tips")
 PAGES = PROFILE_PAGES + SITE_PAGES
 RUN_PAGES = ("runs", "solo-run", "multi-run")
 
@@ -183,6 +183,7 @@ FILE_PAGES = {
     "js/chart-expand.js": PROFILE_PAGES,                              # the Overview's and the run page's graphs open large
     "js/run-detail.js": PROFILE_PAGES + ("op-runs",),
     "site/home-intro.html": ("home",),
+    "site/tips.js": ("tips",),
 }
 SHARED = (
     "dashboard.css", "site/*.css", "site/boot.js", "build_site.py", "run.py", "vendor/*",

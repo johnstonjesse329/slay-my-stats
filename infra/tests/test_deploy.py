@@ -455,7 +455,8 @@ class UiSelection(unittest.TestCase):
         self.assertEqual(sel.pages["numbers"], ("partners",))
         self.assertEqual(set(self.names("js/relics-page.js")) & {"overflow", "numbers", "popups", "polish"},
                          {"overflow", "numbers", "popups"})   # polish never opens Relics
-        self.assertEqual(self.names("site/home-intro.html"), {"layout_shift", "bundle_smoke"})   # a page, not a script
+        self.assertEqual(self.names("site/home-intro.html"), {"layout_shift", "nav_overlap", "bundle_smoke"})   # a page, not a script
+        self.assertEqual(self.names("site/tips.js"), {"bundle_smoke"})   # the only check that opens /tips
 
     def test_a_page_used_by_more_than_one_renderer_selects_every_page_it_serves(self):
         """js/op-board.js draws the Overview's OP tiles (update.js calls renderOpBoard) as well as /op-runs."""
@@ -912,6 +913,16 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.s3.put_object.assert_not_called()
 
 
+def fake_build(args):
+    """Stands in for deploy.run: running build_site.py leaves a dist/ beside the script."""
+    if Path(str(args[-1])).name == "build_site.py":
+        (Path(args[-1]).parent / "dist").mkdir(exist_ok=True)
+
+
+def read_build_stamp(src):
+    return json.loads((Path(src) / "dist" / "build.json").read_text(encoding="utf-8"))
+
+
 class PushThenDeploy(unittest.TestCase):
     """The push only validates; tools/ship.py deploys what git accepted (deploy.py --shipped)."""
     SHA = "a" * 40
@@ -931,7 +942,11 @@ class PushThenDeploy(unittest.TestCase):
 
         def run(args, **kw):
             self.cdk.append(list(args))
+            fake_build(args)
             return mock.Mock(stdout="Resources\n[~] something changed")
+        export = tempfile.TemporaryDirectory()
+        self.addCleanup(export.cleanup)
+        self.export = Path(export.name)
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
                  "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated",
                  "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline") + self.WRITERS
@@ -939,7 +954,7 @@ class PushThenDeploy(unittest.TestCase):
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
             self.addCleanup(p.stop)
-        self.calls.export_commit.return_value = Path("export")
+        self.calls.export_commit.return_value = self.export
         self.calls.ui_skip_decision.return_value = (False, "mocked")
         self.calls.upload_changed_dist.return_value = ["index.html"]
         for name, value in (("run", run), ("deploy_lock", mock.MagicMock()), ("use_stage", mock.Mock(return_value="gamma")),
@@ -1048,6 +1063,7 @@ class PushThenDeploy(unittest.TestCase):
 
         def run(args, **kw):
             cdk.append(list(args))
+            fake_build(args)
             if args[:2] == ["cdk", "deploy"]:
                 order.append("cdk deploy")
             return mock.Mock(stdout="[~] changed")
@@ -1057,6 +1073,8 @@ class PushThenDeploy(unittest.TestCase):
         self.assertEqual(order, ["cdk deploy", "smoke_test_ingest", "upload_changed_dist", "smoke_test_site",
                                  "rebuild_held_runs", "record_gamma_ok"])
         self.assertRegex(self.output(), r"(?m)^Deployed " + self.SHA[:7] + r"\.\s*$")
+        stamp = read_build_stamp(self.export)
+        self.assertEqual((stamp["commit"], stamp["stage"], stamp["dirty"]), (self.SHA, "gamma", False))
 
     def test_a_validated_commit_skips_the_browser_checks_in_the_deploy(self):
         with mock.patch.object(deploy, "is_validated", return_value=True):
@@ -1089,6 +1107,12 @@ class ArtDeploy(unittest.TestCase):
             patcher = mock.patch.object(deploy, name)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def built_src(self):
+        """A temporary SRC that passes the ingest bundle check; the stubbed build puts dist/ in it."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return self.ingest_root(tmp.name)
 
     def test_art_differing_from_the_manifest_stops_the_deploy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1188,9 +1212,11 @@ class ArtDeploy(unittest.TestCase):
         self.s3.get_object.return_value = {"Body": io.BytesIO(b'{}'), "ETag": '"old"'}
         self.s3.put_object.return_value = {"ETag": '"new"'}
         calls = mock.Mock()
-        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run"), \
+        src, stamps = self.built_src(), []
+        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
+                mock.patch.object(deploy, "SRC", src), \
                 mock.patch.object(deploy, "art_digests", return_value=self.art), \
-                mock.patch.object(deploy, "upload_changed_dist", return_value=[]), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or []), \
                 mock.patch.object(deploy, "upload_art_object", calls.upload), \
                 mock.patch.object(deploy, "invalidate", calls.invalidate):
             self.s3.attach_mock(calls, "deploy")
@@ -1199,13 +1225,21 @@ class ArtDeploy(unittest.TestCase):
                          ["get_object", "deploy.upload", "deploy.invalidate", "put_object"])
         calls.invalidate.assert_called_once_with(["/" + self.key])
         self.assertEqual(self.s3.put_object.call_args.kwargs["IfMatch"], '"old"')
+        self.assertEqual([s["stage"] for s in stamps], ["prod"])   # build.json is in dist/ before the upload
 
     def _deploy_site(self, stage, dist):
         self.s3.get_object.return_value = {"Body": io.BytesIO(b'{}'), "ETag": '"old"'}
         self.s3.put_object.return_value = {"ETag": '"new"'}
         invalidate = mock.Mock()
-        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run"),                 mock.patch.object(deploy, "art_digests", return_value=self.art),                 mock.patch.object(deploy, "upload_changed_dist", return_value=dist),                 mock.patch.object(deploy, "upload_art_object"),                 mock.patch.object(deploy, "invalidate", invalidate):
+        src, stamps = self.built_src(), []
+        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
+                mock.patch.object(deploy, "SRC", src), \
+                mock.patch.object(deploy, "art_digests", return_value=self.art), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or dist), \
+                mock.patch.object(deploy, "upload_art_object"), \
+                mock.patch.object(deploy, "invalidate", invalidate):
             deploy.deploy_site(stage)
+        self.assertEqual([s["stage"] for s in stamps], [stage])   # build.json is in dist/ before the upload
         return invalidate
 
     def test_gamma_never_invalidates_but_records_art(self):

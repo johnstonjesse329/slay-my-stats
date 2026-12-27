@@ -125,6 +125,13 @@ class Validate(unittest.TestCase):
         for bad in (False, 1, "true", None):
             self.has(add(bad), "topmost must be true")
 
+    def test_style_takes_a_css_property_and_a_value(self):
+        add = lambda v: (lambda o: o["checks"][0]["expect"].append({"selector": "a", "style": v}))
+        self.assertEqual(self.problems(add(["font-size", "24px"])), [])
+        for bad in ("24px", ["font-size"], ["font-size", ""], ["", "24px"], ["fontSize", "24px"],
+                    ["font-size", 24], ["font-size", "24px", "x"]):
+            self.has(add(bad), "style must be [css-property, computed value]")
+
     def test_path_and_viewport(self):
         self.has(lambda o: o["checks"][0].update(path="u/x"), "path must be a string starting with /")
         self.has(lambda o: o["checks"][0].update(path="/u/{who}"), "{player} placeholder")
@@ -312,6 +319,14 @@ class Runner(unittest.TestCase):
         for exp, want in cases:
             r = self.run_it([exp])
             self.assertEqual(r.ok, want, (exp, r.failures))
+
+    def test_style_reads_the_first_match_and_a_wrong_value_fails(self):
+        r = self.run_it([{"selector": "#cards", "style": ["display", "block"]}])
+        self.assertTrue(r.ok, r.failures)
+        for sel, want, seen in (("#cards", "flex", "display 'block'"), ("#missing", "block", "(no match)")):
+            r = self.run_it([{"selector": sel, "style": ["display", want]}])
+            self.assertFalse(r.ok, sel)
+            self.assertIn(seen, r.failures[0])
 
     def test_topmost_uncovered_and_descendant_hits_pass(self):
         r = self.run_it([{"selector": "#clear", "topmost": True}])   # every point lands on the child

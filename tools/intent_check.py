@@ -95,9 +95,10 @@ def spec_path(branch: str) -> str:
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
 CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch"}
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
-EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost"}
+EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
 SLUG_RX = re.compile(r"^[A-Za-z0-9_.-]+$")
+CSS_PROP_RX = re.compile(r"^-{0,2}[a-z][a-z0-9-]*$")   # the CSS spelling (font-size), not the DOM one (fontSize)
 
 
 def _is_str(v) -> bool:
@@ -164,6 +165,8 @@ def _validate_expect(where: str, e) -> list[str]:
         out.append(f"{where}: text must be a non-empty string")
     elif op == "attr" and not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) and _is_str(v[0])):
         out.append(f"{where}: attr must be [name, value]")
+    elif op == "style" and not (isinstance(v, list) and len(v) == 2 and all(_is_str(x) for x in v) and CSS_PROP_RX.match(v[0])):
+        out.append(f"{where}: style must be [css-property, computed value]")
     if "new" in e and not isinstance(e["new"], bool):
         out.append(f"{where}: new must be true or false")
     return out
@@ -582,6 +585,16 @@ def evaluate(page, e: dict, timeout_ms: int | None = None):
             return got["ok"], got["why"]
         ok, obs = _poll(on_top, timeout_ms)
         return ok, "topmost", "nothing painted over it", obs
+    if "style" in e:
+        prop, want = e["style"]
+
+        def styled():
+            if not loc.count():
+                return False, "(no match)"
+            got = loc.first.evaluate("(el, p) => getComputedStyle(el).getPropertyValue(p)", prop, timeout=timeout_ms)
+            return got == want, repr(got)
+        ok, obs = _poll(styled, timeout_ms)
+        return ok, "style", f"{prop}={want!r}", f"{prop} {obs}"
     name, value = e["attr"]
 
     def attrs():

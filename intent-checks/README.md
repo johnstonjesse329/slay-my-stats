@@ -40,6 +40,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
         {"selector": "...", "absent": true},    text: "substring of an element's text"
         {"selector": "...", "text": "..."},     attr: ["name", "value"]
         {"selector": "...", "topmost": true},   topmost: true: nothing is painted over the first match
+        {"selector": "...", "style": ["font-size", "24px"]},   style: ["css-property", "computed value"] of the first match
         {"selector": "...", "new": true, "visible": true}
       ]
     }
@@ -54,6 +55,8 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
   baseline). A step that fails is a failure (inconclusive on the baseline).
 - `topmost` needs the first match visible. It scrolls it into view, clips its box to the viewport and hit-tests a grid
   of points inset 6px from its edges: every one must return the element or a descendant. A part hidden by a scroll box counts as covered.
+- `style` compares the first match's computed style exactly, so write the value as the browser reports it (`24px`, not
+  `1.5rem`; `rgb(255, 0, 0)`, not `red`). The property is in CSS spelling (`font-size`). No match fails.
 - Each expectation waits up to 5 seconds for its condition; a failed assertion is never retried.
 - Write the user-visible delta: counts per mode, per-character cards for a named character, the legacy element gone,
   exact text. A positive loaded state always comes before a negative assertion.
