@@ -40,13 +40,18 @@ def measure(browser, base, width, height, **options):
     page.wait_for_function("document.getElementById('gamma-feedback')?.shadowRoot?.getElementById('launcher')")
     page.wait_for_load_state("networkidle")
     result = page.evaluate(MEASURE)
+    # With More open: which copies of the browse links a visitor can see in it.
+    page.click(".site-more-btn")
+    page.wait_for_selector(".site-more-btn[aria-expanded='true']")
+    copies = page.locator(".site-more-menu .site-link-browse:visible")
+    result["open_copies"] = sorted(copies.evaluate_all("es => es.map(e => e.getAttribute('href'))"))
     context.close()
     return result
 
 
 def assert_phone(m):
     assert m["browse"]["display"] == "none", m["browse"]
-    assert m["copy"]["display"] != "none" or m["copy"]["box"][2] == 0, m["copy"]
+    assert m["open_copies"] == ["/op-runs", "/players"], m["open_copies"]
     assert '"brand brand right" "tabs tabs tabs"' == m["nav"]["areas"], m["nav"]
     assert m["launcher"]["box"][2:] == [26, 44], m["launcher"]
     assert m["label"]["box"][2:] == [1, 1], m["label"]
@@ -61,12 +66,13 @@ def main():
             assert not desk["coarse"]
             assert desk["browse"]["display"] != "none" and "browse" in desk["nav"]["areas"], desk["nav"]
             assert desk["copy"]["display"] == "none", desk["copy"]
+            assert desk["open_copies"] == [], desk["open_copies"]
             assert desk["launcher"]["box"][2] > 44 and desk["label"]["box"][2] > 1, desk["launcher"]
             older = os.environ.get("SHORT_WINDOW_BASE")
             if older:
                 was = measure(browser, older.rstrip("/"), 1280, 450)
                 # The More menu's browse copies are new (hidden here, asserted above), so an older build has none.
-                same = [k for k in desk if k != "copy"]
+                same = [k for k in desk if k not in ("copy", "open_copies")]
                 assert all(desk[k] == was[k] for k in same), {k: (was[k], desk[k]) for k in same if desk[k] != was[k]}
                 print("1280x450 matches", older)
             print("ok: 1280x450 mouse keeps the desktop header and Feedback")

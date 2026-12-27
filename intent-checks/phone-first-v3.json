@@ -28,6 +28,9 @@
       "path": "/u/{player}",
       "viewport": [1920, 1080],
       "ready_when": "#player-head.band-profile h1",
+      "steps": [
+        {"click": ".site-more-btn"}
+      ],
       "expect": [
         {"selector": ".site-browse .site-link:visible", "count": 2},
         {"selector": ".site-more-menu .site-link-browse:visible", "count": 0},
