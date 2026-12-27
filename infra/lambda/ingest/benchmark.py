@@ -12,6 +12,9 @@ document is never in memory as one string: a header, then one line per upload.
 
 A blob that is cut off, corrupt or short of `n` lines is rejected whole.
 
+In memory a fight is a Fight, a read-only mapping that is much smaller than the dict it is written
+as; the cache holds the dict form.
+
 A rebuild that would not fit in one invocation is resumed: the missing uploads are read in chunks of
 READ_CHUNK, and when less than RESERVE_S of the time limit is left the cache read so far is saved and
 the function invokes itself with {"resume": n, "cached": <entries saved>}, publishing nothing.
@@ -42,6 +45,7 @@ users/_hall.json.gz, also from the cache alone. A run's event log is read once, 
 The version is a hash of the sources that decide an entry (see _code_version), so a deploy that
 changes the parsing starts the next run from an empty cache."""
 
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache, partial
 import gzip
@@ -180,24 +184,94 @@ def _intern(value):
     return sys.intern(value) if type(value) is str else value
 
 
+# the keys of a fight as fight_demand.run_fights builds it, in its order
+FIGHT_FIELDS = ("enc", "floor", "ids", "t", "taken", "gross_taken", "each", "asc", "char", "build", "kind", "act",
+                "coop", "share", "possible_fur_coat", "died")
+_FIGHT_FIELD_SET = frozenset(FIGHT_FIELDS)
+_FIGHT_KEYS = dict.fromkeys(FIGHT_FIELDS).keys()
+_UNPACKED = "unpacked"  # the pool's count of fights left as dicts; every other key of the pool is a tuple
+
+
+class Fight(Mapping):
+    """One fight, read like the dict it replaces and several times smaller: hundreds of thousands
+    are held at once. Read-only; `{**fight}` is a plain dict."""
+    __slots__ = FIGHT_FIELDS
+
+    def __init__(self, fight):
+        for name in FIGHT_FIELDS:
+            setattr(self, name, fight[name])
+
+    def __getitem__(self, key):
+        if key in _FIGHT_FIELD_SET:
+            return getattr(self, key)
+        raise KeyError(key)
+
+    def get(self, key, default=None):
+        return getattr(self, key) if key in _FIGHT_FIELD_SET else default
+
+    def __contains__(self, key):
+        return key in _FIGHT_FIELD_SET
+
+    def __iter__(self):
+        return iter(FIGHT_FIELDS)
+
+    def __len__(self):
+        return len(FIGHT_FIELDS)
+
+    def keys(self):
+        return _FIGHT_KEYS
+
+
+def _fight_json(value):
+    """json.dumps' `default`: a Fight as the dict it was made from, keys in the same order."""
+    if type(value) is Fight:
+        return {name: getattr(value, name) for name in FIGHT_FIELDS}
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")
+
+
+def _pooled(values, kind, shared):
+    """The pool's one tuple of `values`, or None unless every one is exactly a `kind`: 1, 1.0 and
+    True are equal, so a pool holding any of them would hand one out for another."""
+    for value in values:
+        if type(value) is not kind:
+            return None
+    found = tuple(map(sys.intern, values) if kind is str else values)
+    return shared.setdefault(found, found)
+
+
 def _restore_fight(fight, shared):
-    """One fight as the fight code wants it: `build`, which JSON turns into a list, a tuple again.
-    Equal builds are one tuple (`shared`, the refresh's pool) and the repeated names one string
-    each, which is most of what a large cache holds. Dicts and lists are never shared."""
-    build = tuple(fight["build"])
-    fight["build"] = shared.setdefault(build, build)
+    """One fight as the fight code wants it, a Fight: `build`, which JSON turns into a list, a tuple
+    again. Equal builds, `ids` and `each` are one tuple (`shared`, the refresh's pool) and the
+    repeated names one string each, which is most of what a large cache holds. Fights, dicts and
+    lists are never shared. A fight that does not have exactly FIGHT_FIELDS, with lists for `ids`
+    and `each`, stays a dict and is counted in the pool."""
+    build = _pooled(fight["build"], int, shared)
+    fight["build"] = tuple(fight["build"]) if build is None else build
     for name in ("enc", "char", "kind"):
         if name in fight:
             fight[name] = _intern(fight[name])
-    ids = fight.get("ids")
+    ids, each = fight.get("ids"), fight.get("each")
+    packed = type(ids) is list and type(each) is list and tuple(fight) == FIGHT_FIELDS
     if type(ids) is list:
-        ids[:] = map(_intern, ids)
+        pooled = _pooled(ids, str, shared) if packed else None
+        if pooled is None:
+            ids[:] = map(_intern, ids)
+        else:
+            fight["ids"] = pooled
+    if not packed:
+        shared[_UNPACKED] = shared.get(_UNPACKED, 0) + 1
+        return fight
+    pooled = _pooled(each, int, shared)
+    if pooled is not None:
+        fight["each"] = pooled
+    return Fight(fight)
 
 
 def _restore(entry, shared):
     """A run's cache entry with its fights restored (_restore_fight)."""
-    for fight in entry["fights"]:
-        _restore_fight(fight, shared)
+    fights = entry["fights"]
+    for i, fight in enumerate(fights):
+        fights[i] = _restore_fight(fight, shared)
     return entry
 
 
@@ -255,8 +329,9 @@ def tile_facts(raw, steam_id, slot, player, fights=None, rated=(), log=None):
 
 def _restore_tile(entry, shared):
     """`_restore` for the fights a tile carries."""
-    for fight in entry.get("tile", {}).get("fights", ()):
-        _restore_fight(fight, shared)
+    fights = entry.get("tile", {}).get("fights", [])
+    for i, fight in enumerate(fights):
+        fights[i] = _restore_fight(fight, shared)
     return entry
 
 
@@ -420,7 +495,7 @@ def _put_cache(store, uploads, etag):
     out = io.BytesIO()
     with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=6, mtime=0) as z:
         def line(obj):
-            z.write(json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n")
+            z.write(json.dumps(obj, separators=(",", ":"), default=_fight_json).encode("utf-8") + b"\n")
         line({"v": CACHE_VERSION, "n": len(uploads)})
         for key, runs in uploads.items():
             line([key, None if runs is None else {"runs": runs}])
@@ -435,10 +510,20 @@ def save_upload_cache(store, uploads, etag):
         print(json.dumps({"benchmark_cache_save_failed": f"{type(e).__name__}: {e}"}))
 
 
+def resume_number(value):
+    """The event's "resume" held to 0..MAX_RESUMES, so a hand-typed one can't buy extra restarts. Anything
+    that isn't a finite number counts as the cap: the run still does its work but starts no other."""
+    if type(value) not in (int, float) or value != value:  # a bool is no number; NaN is the only value unequal to itself
+        return MAX_RESUMES
+    return int(min(max(value, 0), MAX_RESUMES))
+
+
 def hand_off(store, uploads, etag, context, resume):
     """Save what has been read and invoke this function again to carry on; `resume` is this
     invocation's number. Anything that would lose the rest of the rebuild raises (the LambdaErrors
     alarm). A StoreConflict means another invocation has saved since and is ahead: leave it to that one."""
+    if resume >= MAX_RESUMES:  # before the save: a run that may not hand off writes nothing
+        raise RuntimeError(f"benchmark rebuild is not done after {resume} resumes")
     try:
         _put_cache(store, uploads, etag)
     except StoreConflict:
@@ -446,8 +531,6 @@ def hand_off(store, uploads, etag, context, resume):
         return
     except Exception as e:
         raise RuntimeError(f"benchmark hand-off could not save the cache: {type(e).__name__}: {e}") from e
-    if resume >= MAX_RESUMES:
-        raise RuntimeError(f"benchmark rebuild is not done after {resume} resumes")
     import boto3
     # reserve_s is not passed on, so a hand-run test's forced hand-off happens once
     boto3.client("lambda").invoke(FunctionName=context.invoked_function_arn, InvocationType="Event",
@@ -473,14 +556,18 @@ def refresh(event, context):
             raise RuntimeError("no saved benchmark to publish the mod pack from")
         publish_mod_pack(store, _unpack(saved[0]), time.time())
         return
-    resume = event.get("resume", 0)
+    resume = resume_number(event.get("resume", 0))
     reserve_ms = event.get("reserve_s", RESERVE_S) * 1000
 
     def short_of_time():
         return context is not None and context.get_remaining_time_in_millis() < reserve_ms
 
+    def report_unpacked():
+        if shared.get(_UNPACKED):
+            print(json.dumps({"benchmark_fight_unpacked_failed": shared[_UNPACKED]}))
+
     previous = store.get(BENCHMARK_KEY)
-    shared = {}  # equal build tuples, one of each
+    shared = {}  # _restore_fight's pool: equal tuples, one of each
     cache, cache_etag, cache_usable = load_upload_cache(store, shared)
     if "resume" in event and (cache_etag is None or not cache_usable or len(cache) < event.get("cached", 0)):
         # carrying on from nothing would hand off again and again
@@ -507,12 +594,14 @@ def refresh(event, context):
         for start in [*range(0, len(missing), READ_CHUNK), len(missing)] if missing else []:
             chunk = missing[start:start + READ_CHUNK]
             if start and short_of_time():
+                report_unpacked()
                 _log_memory("handing off", context, resume)
                 hand_off(store, {key: runs for key, runs in cache.items() if key in listed}, cache_etag,
                          context, resume)
                 return
             for key, runs in zip(chunk, pool.map(read, chunk)):
                 cache[key] = runs
+    report_unpacked()
     _log_memory("uploads read", context, resume)
     kept = {key: runs for key, runs in cache.items() if key in listed}
     if missing or len(kept) != len(cache) or not cache_usable:

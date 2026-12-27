@@ -428,7 +428,7 @@ class IncrementalRefresh(unittest.TestCase):
 
     def test_the_op_runs_file_lists_every_op_win_newest_first_and_is_the_same_warm_and_cold(self):
         # a2 is the one run that is not OP; a loss and a Dread win never have a tile.
-        op = lambda fights, encounters, cuts, slot=None: fights[0]["each"] != [9]
+        op = lambda fights, encounters, cuts, slot=None: list(fights[0]["each"]) != [9]
         with mock.patch.object(benchmark.showcase, "is_op", op):
             self.refresh()
             first = self.store.objects[benchmark.OP_RUNS_KEY]
@@ -661,6 +661,120 @@ class CacheValues(unittest.TestCase):
         self.check(*got)
 
 
+def real_fights():
+    """run_fights' own output for a standard co-op run and for a daily one, unpatched."""
+    coop = run_doc(1)
+    coop["players"] = coop["players"] * 2
+    for point in coop["map_point_history"][0]:
+        point["player_stats"] = [{"damage_taken": 3}, {"damage_taken": 4}]
+    daily = {**run_doc(2, win=False), "game_mode": "daily"}
+    return [f for doc, any_mode in ((coop, False), (daily, True))
+            for fights in benchmark.run_fights({("s", doc["start_time"]): doc}, any_mode=any_mode) for f in fights]
+
+
+class CompactFights(unittest.TestCase):
+    """A fight is held as a Fight, and reads and is written as the dict it came from."""
+
+    def setUp(self):
+        patcher = mock.patch.object(benchmark.fight_demand, "monster_data", return_value={})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def dicts(self):
+        return json.loads(json.dumps(real_fights()))
+
+    def restored(self, fights, shared=None):
+        shared = {} if shared is None else shared
+        return benchmark._restore({"fights": fights}, shared)["fights"], shared
+
+    def test_every_fight_run_fights_builds_is_held_compact(self):
+        # a key added to run_fights and not to FIGHT_FIELDS fails here
+        fights = self.dicts()
+        self.assertEqual(len(fights), 4)
+        for f in fights:
+            self.assertEqual(tuple(f), benchmark.FIGHT_FIELDS)
+        got, shared = self.restored(fights)
+        self.assertEqual([type(f) for f in got], [benchmark.Fight] * 4)
+        self.assertNotIn(benchmark._UNPACKED, shared)
+        self.assertIs(got[0]["ids"], got[3]["ids"])
+        self.assertIs(got[0]["each"], got[1]["each"])
+        self.assertIs(got[0]["build"], got[3]["build"])
+        self.assertIsInstance(got[0]["ids"], tuple)
+        self.assertIsInstance(got[0]["each"], tuple)
+
+    def test_a_fight_reads_like_the_dict_it_replaces(self):
+        want = self.dicts()[0]
+        f = self.restored(self.dicts())[0][0]
+        self.assertEqual(list(f), list(want))
+        self.assertEqual(list(f.keys()), list(want))
+        self.assertEqual(len(f), len(want))
+        self.assertEqual(f["enc"], want["enc"])
+        self.assertEqual((f.get("floor"), f.get("nothing"), f.get("nothing", 5)), (want["floor"], None, 5))
+        self.assertIn("died", f)
+        self.assertNotIn("get", f)
+        for key in ("nothing", "get", "keys", "__class__"):
+            with self.assertRaises(KeyError):
+                f[key]
+            self.assertIsNone(f.get(key))
+        copy = {**f, "possible_fur_coat": True}
+        self.assertIs(type(copy), dict)
+        self.assertEqual(list(copy), list(want))
+        self.assertTrue(copy["possible_fur_coat"])
+        self.assertFalse(f["possible_fur_coat"])
+        self.assertFalse(hasattr(f, "__dict__"))
+        self.assertEqual(json.dumps(f, default=benchmark._fight_json), json.dumps(want))
+
+    def test_equal_numbers_of_other_types_are_never_substituted(self):
+        fights = self.dicts()[:4]
+        for f, each, build in zip(fights, ([1], [1.0], [True], [1]), ([1], [1.0], [True], [1])):
+            f["each"], f["build"] = each, build
+        got, _ = self.restored(fights)
+        self.assertEqual([repr(list(f["each"])) for f in got], ["[1]", "[1.0]", "[True]", "[1]"])
+        self.assertEqual([repr(f["build"]) for f in got], ["(1,)", "(1.0,)", "(True,)", "(1,)"])
+        self.assertEqual([type(f["each"]) for f in got], [tuple, list, list, tuple])
+        self.assertIs(got[0]["each"], got[3]["each"])
+
+    def test_odd_fights_stay_dicts_and_are_counted(self):
+        extra, reordered, no_each, short, good = self.dicts()[:4] + self.dicts()[:1]
+        extra["new"] = 1
+        reordered = dict(reversed(list(reordered.items())))
+        no_each["each"] = None
+        del short["died"]
+        got, shared = self.restored([extra, reordered, no_each, short, good])
+        self.assertEqual([type(f) for f in got], [dict] * 4 + [benchmark.Fight])
+        self.assertEqual(shared[benchmark._UNPACKED], 4)
+        self.assertEqual([type(f["ids"]) for f in got[:4]], [list] * 4)
+
+    def test_a_refresh_says_how_many_fights_stayed_dicts(self):
+        odd = [[{"enc": "E", "build": [0, 106]}]]
+        for fights, want in ((odd, ['{"benchmark_fight_unpacked_failed": 1}']), ([], [])):
+            store = MemStore({raw_key(PLAYER_A, 1): upload(run_doc(1, win=False)), **profile(PLAYER_A, [1])})
+            out = io.StringIO()
+            with mock.patch.object(benchmark, "_get_store", return_value=store), contextlib.redirect_stdout(out), \
+                    mock.patch.object(benchmark, "run_fights", side_effect=lambda *a, **k: json.loads(json.dumps(fights))), \
+                    mock.patch.object(benchmark, "table", return_value={}), \
+                    mock.patch.object(benchmark, "cuts_of", return_value={}), \
+                    mock.patch.object(benchmark, "rating_mix", return_value={}):
+                benchmark.refresh({}, None)
+            self.assertEqual([line for line in out.getvalue().splitlines() if "unpacked" in line], want)
+
+    def test_the_cache_text_is_that_of_the_dict_form_through_a_save_and_load(self):
+        entry = {"fights": self.dicts(), "tile": {"fights": self.dicts()}}
+        want = json.dumps(["k", {"runs": {1: entry}}], separators=(",", ":")).encode()
+        parsed = json.loads(json.dumps(entry))
+        shared = {}
+        store = MemStore()
+        uploads = {"k": {1: benchmark._restore_tile(benchmark._restore(parsed, shared), shared)}}
+        benchmark.save_upload_cache(store, uploads, None)
+        self.assertEqual(gzip.decompress(store.objects[benchmark.UPLOAD_CACHE_KEY]).splitlines()[1], want)
+        loaded, etag, usable = benchmark.load_upload_cache(store)
+        self.assertTrue(usable)
+        for fights in (loaded["k"][1]["fights"], loaded["k"][1]["tile"]["fights"]):
+            self.assertEqual([type(f) for f in fights], [benchmark.Fight] * 4)
+        benchmark.save_upload_cache(store, loaded, etag)
+        self.assertEqual(gzip.decompress(store.objects[benchmark.UPLOAD_CACHE_KEY]).splitlines()[1], want)
+
+
 class ParseOneAtATime(unittest.TestCase):
     def test_uploads_are_fetched_together_and_parsed_one_at_a_time(self):
         together = threading.Barrier(4, timeout=10)  # breaks unless all four fetches are in at once
@@ -745,6 +859,24 @@ class Resume(unittest.TestCase):
         self.assertEqual((payloads, self.store.raw_gets()), ([], []))
         self.assertEqual(self.published(self.store), want)
 
+    def test_a_resumed_refresh_loads_compact_fights_and_publishes_the_same(self):
+        seen = []
+        real = benchmark.table
+
+        def table(runs):
+            seen.append([f for fights in runs for f in fights])
+            return real(runs)
+
+        with mock.patch.object(benchmark, "table", table), \
+                mock.patch.object(benchmark.showcase, "is_op", return_value=True):
+            want, _ = self.single_run()
+            payloads, _ = self.run_once({}, Context(100))
+            self.run_once(payloads[0], Context(900))
+        self.assertEqual(self.published(self.store), want)
+        for fights in seen:  # parsed fresh, then partly from the handed-off cache
+            self.assertTrue(fights)
+            self.assertEqual({type(f) for f in fights}, {benchmark.Fight})
+
     def test_a_resume_without_the_saved_cache_raises(self):
         with self.assertRaisesRegex(RuntimeError, "resume 1 found 0"):
             self.run_once({"resume": 1, "cached": 2}, None)  # no cache at all
@@ -777,6 +909,61 @@ class Resume(unittest.TestCase):
         self.store.objects.update(profile(PLAYER_B, [self.b1]))
         with self.assertRaisesRegex(RuntimeError, "after 8 resumes"):
             self.run_once({"resume": 8, "cached": 2}, Context(100))
+
+    def test_a_retried_last_resume_raises_each_time_without_writing_or_invoking(self):
+        self.run_once({}, Context(100))  # two of the three uploads are saved
+        for day in (4, 5, 6):
+            self.store.add(raw_key(PLAYER_B, day, "z"), upload(run_doc(NOW - day)))
+        saved, puts = self.store.objects[benchmark.UPLOAD_CACHE_KEY], list(self.store.puts)
+        boto3 = mock.Mock()
+        for _ in range(2):
+            with mock.patch.object(benchmark, "_get_store", return_value=self.store), \
+                    mock.patch.dict(sys.modules, {"boto3": boto3}), mock.patch.object(benchmark, "READ_CHUNK", 2), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(RuntimeError, "after 8 resumes"):
+                benchmark.refresh({"resume": 8, "cached": 2}, Context(100))
+        boto3.client.return_value.invoke.assert_not_called()
+        self.assertEqual(self.store.puts, puts)
+        self.assertEqual(self.store.objects[benchmark.UPLOAD_CACHE_KEY], saved)
+
+    def test_a_hand_typed_resume_gets_no_extra_restarts(self):
+        for typed in (-100, -1, 0, -float("inf")):
+            payloads, _ = self.run_once({"resume": typed}, Context(100), self.store_with_cache())
+            self.assertEqual([p["resume"] for p in payloads], [1], typed)
+        for typed in (8, 999, float("inf"), float("nan"), "3", None, [], {}, True):
+            store = self.store_with_cache()
+            puts = list(store.puts)
+            with self.assertRaisesRegex(RuntimeError, "after 8 resumes", msg=repr(typed)):
+                self.run_once({"resume": typed}, Context(100), store)
+            self.assertEqual(store.puts, puts, repr(typed))
+
+    def store_with_cache(self):
+        """A store holding an empty cache of this version, with every upload still to read."""
+        store = MemStore(self.store.objects)
+        store.objects.pop(benchmark.UPLOAD_CACHE_KEY, None)
+        store.etags.pop(benchmark.UPLOAD_CACHE_KEY, None)
+        benchmark.save_upload_cache(store, {}, None)
+        return store
+
+    def test_of_two_chains_on_the_same_cache_the_second_to_save_stops_quietly(self):
+        store = self.store_with_cache()
+        real_get, first = store.get, []
+
+        def get(key):
+            got = real_get(key)
+            if key == benchmark.UPLOAD_CACHE_KEY and not first:
+                first.append(None)  # the other chain loads this same etag, saves and hands off first
+                first.extend(self.run_once({}, Context(100), store)[0])
+                first.append(list(store.puts))
+            return got
+
+        store.get = get
+        payloads, invoke = self.run_once({}, Context(100), store)
+        self.assertEqual(first[1:-1], [{"resume": 1, "cached": 2}])
+        self.assertEqual(payloads, [])
+        invoke.assert_not_called()
+        self.assertEqual(store.puts, first[-1])
+        self.assertTrue(any("benchmark_handoff_conflict" in line for line in store.log))
 
     def test_a_conflict_at_hand_off_returns_quietly(self):
         self.store.add(benchmark.UPLOAD_CACHE_KEY, b"not a cache")
