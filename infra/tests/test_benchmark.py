@@ -45,6 +45,27 @@ class UploadFights(unittest.TestCase):
         self.assertEqual(facts["deck"], 2)
         self.assertTrue(facts["boss_no_damage"])
 
+    def test_showcase_facts_and_file_carry_the_game_mode(self):
+        uploader = "76561198000000001"
+        raw = {**RUN, "win": True, "players": [{"id": uploader, "character": "CHARACTER.SILENT"}]}
+        raw.pop("game_mode", None)
+        for extra, mode in (({}, "standard"), ({"game_mode": "daily"}, "daily")):
+            with mock.patch.object(benchmark, "run_fights", return_value=[[{"each": [1], "build": (0, 106)}]]):
+                facts = benchmark.upload_fights(FakeStore({KEY: gz(json.dumps({**raw, **extra}).encode())}), KEY)[1]["facts"]
+            self.assertEqual(facts["mode"], mode)
+
+        written = {}
+        store = FakeStore({})
+        store.put = lambda key, body, *args: written.update({key: body})
+        facts = {**facts, "ts": 1000}
+        with mock.patch.object(benchmark, "profile_name", return_value=("a", "A")):
+            benchmark.publish_showcase(store, {(uploader, 1000): []}, {(uploader, 1000): facts},
+                                       {"encounters": {}, "cuts": {}}, 2000)
+        doc = benchmark._unpack(written[benchmark.SHOWCASE_KEY])
+        self.assertEqual(doc["boss_no_damage"], [])
+        self.assertEqual(doc["deck"], [])
+        self.assertEqual(list(doc["other"]), ["daily"])
+
     def test_coop_unmatched_uploader_does_not_qualify_for_zero_boss_damage(self):
         uploader = "76561198000000001"
         boss = {"map_point_type": "boss", "player_stats": [{"damage_taken": 0}, {"damage_taken": 0}],

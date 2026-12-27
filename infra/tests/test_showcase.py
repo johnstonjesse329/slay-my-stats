@@ -128,6 +128,24 @@ class Build(unittest.TestCase):
         self.assertEqual([e["ts"] for e in out["modes"]["solo"]["boss_no_damage"]], [solo["ts"]])
         self.assertEqual([e["ts"] for e in out["modes"]["multiplayer"]["boss_no_damage"]], [coop["ts"]])
 
+    def test_daily_blitz_and_custom_runs_are_listed_apart_before_the_cap(self):
+        daily = run(NOW - 1, deck=90, mode="daily", op=False)
+        blitz = run(NOW - 2, deck=80, mode="blitz", multiplayer=True)
+        dread = run(NOW - 3, deck=30, mode="dread")
+        unmarked = run(NOW - 4, deck=20)
+        out = showcase.build([daily, blitz, dread, unmarked], NOW, per_tab=2)
+        self.assertEqual([e["n"] for e in out["deck"]], [30, 20])
+        self.assertEqual([e["n"] for e in out["modes"]["solo"]["deck"]], [30, 20])
+        self.assertEqual(out["modes"]["multiplayer"]["deck"], [])
+        self.assertEqual(sorted(out["other"]), ["blitz", "daily"])
+        self.assertEqual([e["n"] for e in out["other"]["daily"]["deck"]], [90])
+        self.assertEqual([e["n"] for e in out["other"]["daily"]["modes"]["solo"]["deck"]], [90])
+        self.assertEqual(out["other"]["daily"]["modes"]["multiplayer"]["deck"], [])
+        self.assertEqual([e["n"] for e in out["other"]["blitz"]["modes"]["multiplayer"]["deck"]], [80])
+
+    def test_no_other_key_without_a_run_in_those_modes(self):
+        self.assertNotIn("other", showcase.build([run(NOW - 1), run(NOW - 2, mode="dread")], NOW))
+
     def test_handful(self):
         out = showcase.build([run(NOW - i, deck=i + 1) for i in range(1, 20)], NOW, per_tab=3)
         self.assertEqual(len(out["deck"]), 3)

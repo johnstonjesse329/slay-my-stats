@@ -391,6 +391,13 @@
     return { group, mark };
   }
 
+  // The "Clear filters" button of a filtered list, hidden until a filter is set.
+  function clearButton(onClick) {
+    const button = el("button", { type: "button", className: "toggle-btn", textContent: "Clear filters", hidden: true });
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
   const ROSTER_PAGE = 25;  // Players page cards per page
   async function placeRoster(host) {
     if (!host) return;
@@ -467,6 +474,7 @@
     const grid = el("div", { className: "roster-grid" });
     const none = el("p", { className: "roster-none", textContent: "No players match.", hidden: true });
     none.setAttribute("role", "status");
+    const noneClear = clearButton(() => { input.value = ""; page = 0; render(); });
     // The same pager as the OP runs board (.opb-pager, dashboard.css), and its words.
     const pager = el("nav", { className: "opb-pager", hidden: true });
     pager.setAttribute("aria-label", "Pages");
@@ -500,6 +508,7 @@
       grid.textContent = "";
       hits.slice(page * ROSTER_PAGE, (page + 1) * ROSTER_PAGE).forEach(e => grid.append(cards.get(e)));
       none.hidden = hits.length > 0;
+      noneClear.hidden = hits.length > 0 || !input.value;
       pager.hidden = pages < 2;
       pager.innerHTML = pages < 2 ? "" : pagerHtml(pages, hits.length);
       sortSeg.mark(sortBy);
@@ -514,7 +523,7 @@
     window.rosterFilter = { count: () => grid.children.length };
     input.addEventListener("input", () => { page = 0; render(); });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sortSeg.group]), grid, none, pager);
+    host.append(el("div", { className: "roster-controls" }, [input, sortSeg.group]), grid, none, noneClear, pager);
     render();
   }
 
@@ -632,6 +641,9 @@
       board.innerHTML = html;
       board.hidden = !html;
       none.hidden = !!html;
+      const filtered = !!(selected || input.value) || char !== "any" || party !== "all" || mode !== "standard";
+      clear.hidden = !filtered;
+      noneClear.hidden = !!html || !filtered;
       charSeg.mark(char);
       partySeg.mark(party);
       // One player named is kept in the address (?player=<slug>), the character too (?char=fool).
@@ -656,11 +668,24 @@
       }
     });
     openOpTilesInNewTab(board);
+    // Back to every filter's default; the sort is not a filter and stays.
+    const clearFilters = () => {
+      input.value = "";
+      selected = "";
+      char = "any";
+      party = "all";
+      mode = "standard";
+      if (modeHost.firstElementChild) modeHost.firstElementChild.value = mode;
+      state.page = 0;
+      render();
+    };
+    const clear = clearButton(clearFilters);
+    const noneClear = clearButton(clearFilters);
     host.textContent = "";
     const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
       ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
     modeHost.addEventListener("change", () => { mode = modeHost.firstElementChild.value; state.page = 0; render(); });
-    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost, sortHost]), board, none);
+    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost, sortHost, clear]), board, none, noneClear);
     render();
   }
 
@@ -779,7 +804,9 @@
 
   // ---- Showcase (the root page, under the hero) -------------------------------
   //
-  // /users/_showcase.json.gz holds 30 days of winning runs. Each mode has its own
+  // /users/_showcase.json.gz holds 30 days of winning runs. Standard (with Dread) is at the top
+  // level and each other game mode under `other`; a control above the tabs picks one, shown when
+  // the file has `other`. Each game mode, solo and multiplayer has its own
   // top 30 per figure tab and all matches for the other tabs, 10 to a page. A tab with no runs
   // in any mode is left out. A row leads with its character's head and
   // colour (from /catalog.json, as the stats below use) and ends with the deck's synergy names
@@ -788,6 +815,9 @@
   // tab is that page's job now, so it isn't drawn.
   const SHOWCASE_PAGE = 10;  // rows per view; a tab with more gets Prev / Next
   const SHOWCASE_OP_TILES = 3;  // featured OP runs
+  // The game modes of the record tabs, named as the OP runs page's mode menu names them
+  // (MODE_LABELS, in the dashboard bundle this page may not have loaded).
+  const SHOWCASE_GAME_MODES = { standard: "Standard", daily: "Daily", blitz: "Blitz", custom: "Custom" };
   const SHOWCASE_TABS = [
     ["boss_no_damage", "Flawless final boss", null, "The player shown took 0 damage in the final boss fight."],
     ["held", "Peak Block in a turn", n => `${n} Block`],
@@ -811,7 +841,12 @@
     } catch (e) {
       // the rows still draw, without a head or colour
     }
-    const tabs = SHOWCASE_TABS.filter(([key]) => (data[key] || []).length);
+    // Each game mode's rows; a file from before `other` has only the top level.
+    const gameSets = { standard: data };
+    for (const mode of Object.keys(SHOWCASE_GAME_MODES)) {
+      if (data.other?.[mode]) gameSets[mode] = data.other[mode];
+    }
+    const tabs = SHOWCASE_TABS.filter(([key]) => Object.values(gameSets).some(set => (set[key] || []).length));
     if (!tabs.length) return;
     const modeLabels = { all: "All runs", solo: "Solo", multiplayer: "Multiplayer" };
     let selectedMode = "all";
@@ -848,6 +883,17 @@
         opRuns = await loadOpBoardRuns(catalog, rows, dashboard);
         paintFeatured();
       });
+    // Game mode of the record tabs only; the featured OP runs above don't change with it.
+    let gameMode = "standard";
+    const gameSeg = segmented(Object.keys(gameSets).map(mode => [mode, [SHOWCASE_GAME_MODES[mode]]]), gameMode, value => {
+      if (value === gameMode) return;
+      gameMode = value;
+      gameSeg.mark(value);
+      select(current);
+    });
+    gameSeg.group.setAttribute("aria-label", "Game mode");
+    const gameFilter = el("div", { className: "showcase-mode-filter showcase-game-mode",
+      hidden: Object.keys(gameSets).length < 2 }, [gameSeg.group]);
     const tablist = el("div", { className: "showcase-tabs", role: "tablist" });
     const head = el("tr", {});
     const body = el("tbody", {});
@@ -884,14 +930,16 @@
     const select = (key, page = 0) => {
       current = key;
       const [, , label, note] = tabs.find(t => t[0] === key);
-      const rows = (selectedMode === "all" ? data[key] : data.modes?.[selectedMode]?.[key]) || [];
+      const set = gameSets[gameMode];
+      const rows = (selectedMode === "all" ? set[key] : set.modes?.[selectedMode]?.[key]) || [];
       const pages = Math.ceil(rows.length / SHOWCASE_PAGE);
       tablist.querySelectorAll("button").forEach(b => b.setAttribute("aria-selected", String(b.dataset.tab === key)));
       panel.hidden = !rows.length;
       categoryNote.hidden = !note || !rows.length;
       categoryNote.textContent = note || "";
       empty.hidden = !!rows.length;
-      empty.textContent = rows.length ? "" : `No ${modeLabels[selectedMode].toLowerCase()} runs in this category.`;
+      const named = selectedMode === "all" ? SHOWCASE_GAME_MODES[gameMode] : modeLabels[selectedMode];
+      empty.textContent = rows.length ? "" : `No ${named.toLowerCase()} runs in this category.`;
       head.replaceChildren(...["Player", "Character", "Ascension", ...(label ? ["Figure"] : []), "Deck synergies", "When"]
         .map(t => el("th", { scope: "col", textContent: t, className: t === "Deck synergies" ? "showcase-syn" : "" })));
       body.replaceChildren(...rows.slice(page * SHOWCASE_PAGE, (page + 1) * SHOWCASE_PAGE).map(r => runRow(r, label)));
@@ -914,7 +962,7 @@
     main.append(el("section", { className: "site-list showcase" }, [
       el("h2", { textContent: "Runs worth a look" }),
       el("p", { className: "site-note", textContent: "Wins from the last 30 days." }),
-      modeFilter, featured, tablist, categoryNote, panel, empty, pager,
+      modeFilter, featured, gameFilter, tablist, categoryNote, panel, empty, pager,
     ]));
     select(tabs[0][0]);
   }

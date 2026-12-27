@@ -9,7 +9,12 @@ the other tabs keep all matches, newest first.
      "op":       [{"slug", "name", "ts", "char", "asc", "syn"}, ...],
      "held": [{..., "n"}], "hit": [{..., "n"}], "deck": [{..., "n"}],
      "boss_no_damage": [{...}],
-     "modes": {"solo": {<tabs>}, "multiplayer": {<tabs>}}}
+     "modes": {"solo": {<tabs>}, "multiplayer": {<tabs>}},
+     "other": {"daily": {<tabs>, "modes": {...}}, ...}}
+
+The top-level tabs and `modes` hold every game mode except those in OWN_LIST_MODES, which are
+listed under `other`, a key per mode that has runs (no `other` key when none does). Each is
+capped on its own.
 
 Multiplayer rows carry "multiplayer": true. Each row describes the uploader's
 character, deck and performance, with figure tabs capped separately for each mode.
@@ -29,6 +34,7 @@ WINDOW_DAYS = 30
 PER_TAB = 30  # the figure tabs
 RUN_TABS = ("op", "boss_no_damage")
 SYNERGIES_SHOWN = 3
+OWN_LIST_MODES = ("daily", "blitz", "custom")  # game modes listed apart from standard and Dread runs
 
 # The names the Overview's synergy table files keys under (SYNERGY_FAMILIES in js/card-face.js,
 # kept in step by test_showcase); a key in no family is named by synergy_label.
@@ -170,7 +176,8 @@ def final_boss_no_damage(raw, damage_slot) -> bool:
 
 
 def build(candidates, now, per_tab=PER_TAB) -> dict:
-    """Build tabs from winning runs, including independent results for each mode."""
+    """Build tabs from winning runs, with independent results for solo and multiplayer and for
+    each game mode of OWN_LIST_MODES. A candidate with no `mode` is a standard run."""
     since = now - WINDOW_DAYS * 86400
     recent = [c for c in candidates if c["ts"] >= since]
 
@@ -190,6 +197,15 @@ def build(candidates, now, per_tab=PER_TAB) -> dict:
             out[field] = [entry(c, c[field]) for c in best[:per_tab]]
         return out
 
-    return {"v": 1, "at": int(now), "days": WINDOW_DAYS, **tabs(recent),
-            "modes": {"solo": tabs([c for c in recent if not c.get("multiplayer")]),
-                      "multiplayer": tabs([c for c in recent if c.get("multiplayer")])}}
+    def by_party(runs):
+        return {**tabs(runs),
+                "modes": {"solo": tabs([c for c in runs if not c.get("multiplayer")]),
+                          "multiplayer": tabs([c for c in runs if c.get("multiplayer")])}}
+
+    out = {"v": 1, "at": int(now), "days": WINDOW_DAYS,
+           **by_party([c for c in recent if c.get("mode") not in OWN_LIST_MODES])}
+    other = {mode: by_party(runs) for mode in OWN_LIST_MODES
+             if (runs := [c for c in recent if c.get("mode") == mode])}
+    if other:
+        out["other"] = other
+    return out

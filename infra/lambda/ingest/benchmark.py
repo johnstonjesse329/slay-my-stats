@@ -251,6 +251,7 @@ def upload_fights(store, key, showcase_since=0):
                         "ts": raw["start_time"], "char": player.get("character"),
                         "asc": raw.get("ascension") or 0, "deck": sum(1 for c in player.get("deck") or [] if c.get("id")),
                         "slot": slot,
+                        "mode": raw.get("game_mode", "standard"),
                         "standard": raw.get("game_mode", "standard") == "standard"}
                     # The normal co-op profile can fall back to seat 0 if the uploader ID
                     # is absent. A player-specific achievement requires a confirmed seat.
@@ -506,6 +507,7 @@ def publish_showcase(store, by_run, facts, benchmark, now):
             name = names[run_id[0]]
             c = {"slug": name[0], "name": name[1], "ts": f["ts"], "char": f["char"],
                  "asc": f["asc"], "deck": f["deck"], "syn": f.get("syn"), "multiplayer": slot is not None,
+                 "mode": f.get("mode", "standard"),
                  "op": f["standard"] and showcase.is_op(fights, benchmark["encounters"], benchmark["cuts"], slot),
                  "boss_no_damage": f["boss_no_damage"]}
             if got:
