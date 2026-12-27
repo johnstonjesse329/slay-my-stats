@@ -1,0 +1,50 @@
+{
+  "branch": "daily-runs-filters-m",
+  "summary": "Daily, Blitz and Custom runs leave the home page's record tabs for their own switch, and filtered lists can be cleared with one button",
+  "acceptance": [
+    "The home page's record tabs under Runs worth a look list Standard and Dread runs by default, with Daily, Blitz and Custom behind their own switch once the showcase file has been rebuilt",
+    "The OP runs page shows a Clear filters button beside the sort control when the search, character, players or mode is not the default",
+    "An empty search on the OP runs page or the Players page offers Clear filters under No players match.",
+    "A profile opened with a non-default filter shows a removable pill for it and a Clear filters button"
+  ],
+  "checks": [
+    {
+      "name": "Profile filter link shows a removable pill and Clear filters",
+      "path": "/u/{player}?filters=%7B%22players%22%3A%22solo%22%7D#detail",
+      "ready_when": "#detail-run-list .detail-run-item",
+      "expect": [
+        {"selector": "#shared-filter-pills .pill", "count": 1, "new": true},
+        {"selector": "#shared-filter-pills .pill", "text": "Solo", "new": true},
+        {"selector": "#shared-filters-clear", "text": "Clear filters", "new": true}
+      ]
+    },
+    {
+      "name": "OP runs page offers Clear filters for a character filter",
+      "path": "/op-runs?char=ironclad",
+      "ready_when": "#op-runs .roster-controls .roster-chars",
+      "expect": [
+        {"selector": "#op-runs .roster-controls .toggle-btn", "text": "Clear filters", "new": true}
+      ]
+    },
+    {
+      "name": "OP runs page empty search offers Clear filters",
+      "path": "/op-runs",
+      "ready_when": "#op-runs .roster-controls .roster-chars",
+      "steps": [{"fill": ["#op-runs .roster-controls input", "zzzqqqzzz"]}],
+      "expect": [
+        {"selector": "#op-runs .roster-none", "visible": true},
+        {"selector": "#op-runs .roster-none + .toggle-btn", "visible": true, "new": true}
+      ]
+    },
+    {
+      "name": "Players page empty search offers Clear filters",
+      "path": "/players",
+      "ready_when": ".roster-grid .roster-card",
+      "steps": [{"fill": [".roster-controls input", "zzzqqqzzz"]}],
+      "expect": [
+        {"selector": ".roster-none", "visible": true},
+        {"selector": ".roster-none + .toggle-btn", "visible": true, "new": true}
+      ]
+    }
+  ]
+}

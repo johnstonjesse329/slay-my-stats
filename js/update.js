@@ -16,6 +16,8 @@ function updateAllSections() {
     `${fmtInt(DATA.runsData.length)} runs uploaded · ` + [...counts].filter(([, n]) => n)
       .map(([mode, n]) => `${n} ${MODE_LABELS[mode] || mode}`).join(" · ");
 
+  setEmptyClearSlot("overview-empty-action", "overview", !filteredRuns.length);
+
   const { pivot, grand } = aggregateRuns(filteredRuns);
 
   renderCards(grand);
