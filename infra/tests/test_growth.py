@@ -1,9 +1,9 @@
 """Waste that grows with stored history: each real entry point runs on a player with 10 stored
 uploads and again with 100, against an in-memory store that counts what is read and listed.
 
-It checks the shape of growth, not budgets. Work that needn't depend on history stays the same;
+Other players, in proportion, share the store. It checks the shape of growth, not budgets. Work that needn't depend on history stays the same;
 work that has to read history reads each thing no more often as there is more of it. Bytes are
-bytes returned by get(), so memory, parse time and listing cost in S3 pages are not measured.
+bytes returned by get() and given to put(), so memory, parse time and listing cost in S3 pages are not measured.
 
     python -m unittest discover -s infra/tests -p test_growth.py
 """
@@ -34,19 +34,32 @@ DAY = 86400
 
 
 class CountingStore(MemStore):
-    """MemStore that records each get (key, bytes returned) and each listing (prefix, keys returned)."""
+    """MemStore that records every call: (key, bytes) of each get and put, the key of each etag and
+    delete, and (prefix, keys returned) of each listing."""
 
     def __init__(self):
         super().__init__()
         self.reset()
 
     def reset(self):
-        self.reads, self.listings = [], []  # appended to from worker threads
+        self.reads, self.writes, self.heads, self.removals, self.listings = [], [], [], [], []  # thread-appended
 
     def get(self, key):
         got = super().get(key)
         self.reads.append((key, len(got[0]) if got else 0))
         return got
+
+    def put(self, key, data, metadata, if_match):
+        self.writes.append((key, len(data)))
+        super().put(key, data, metadata, if_match)
+
+    def etag(self, key):
+        self.heads.append(key)
+        return super().etag(key)
+
+    def delete(self, key, if_match=None):
+        self.removals.append(key)
+        super().delete(key, if_match)
 
     def list(self, prefix):
         keys = super().list(prefix)
@@ -59,50 +72,94 @@ class CountingStore(MemStore):
         return keys
 
 
+def kind(key):
+    """A key with the player, ids, months and times taken out."""
+    key = re.sub(r"^users/(?:player|other\d+)(?=[./])", "users/@", key)
+    return re.sub(r"\d{8}T\d{6}Z-[\w-]{16}|\d{17}|\d{4}-\d{2}|\b[0-9a-f]{16}\b|\b\d{10}\b", "*", key)
+
+
+def by_kind(keys):
+    return dict(collections.Counter(map(kind, keys)))
+
+
 class Cost:
-    """What one call read and listed."""
+    """What one call read, wrote and listed."""
 
     def __init__(self, store, result):
         self.result = result
         self.keys = collections.Counter(key for key, _ in store.reads)
         self.gets = len(store.reads)
         self.bytes = sum(size for _, size in store.reads)
-        self.lists = len(store.listings)
-        self.listed = sum(n for _, n in store.listings)
+        self.put_keys = collections.Counter(key for key, _ in store.writes)
+        self.put_bytes = sum(size for _, size in store.writes)
+        self.puts = by_kind(key for key, _ in store.writes)
+        self.etags = by_kind(store.heads)
+        self.deletes = by_kind(store.removals)
+        self.listings = sorted(store.listings)
 
     def under(self, prefix):
         return collections.Counter({k: n for k, n in self.keys.items() if k.startswith(prefix)})
 
     def kinds(self, without=()):
-        """Gets by kind of object, with the ids and dates taken out of the keys."""
-        out = collections.Counter()
-        for key, n in self.keys.items():
-            if not key.startswith(tuple(without)):
-                out[re.sub(r"\d{4}-\d{2}|\d{8}T\d{6}Z-[\w-]{16}|\d{17}", "*", key)] += n
-        return dict(out)
+        """Gets by kind of object."""
+        return by_kind(k for k in self.keys.elements() if not k.startswith(tuple(without)))
 
 
 POINT = run_doc(1)["map_point_history"][0][0]
 
 
-def history(uploads, step):
-    """A store holding `uploads` processed uploads of two runs each, `step` seconds apart, the last
-    one `step` before NOW. The last upload is stored but not yet processed."""
+def players(n):
+    """How many players share the store with the one under test when it has `n` uploads."""
+    return n // 5
+
+
+def all_uploads(n):
+    return n + 2 * players(n)
+
+
+def steam_id(player):
+    return str(int(STEAM_ID) + player)
+
+
+def name_of(sid):
+    player = int(sid) - int(STEAM_ID)
+    return f"Other{player}" if player else "Player"
+
+
+def add_upload(store, player, number, at):
+    """Store one upload of two runs, each with an event log for the showcase to fetch."""
+    sid = steam_id(player)
+    key = handler.raw_key(sid, f"{player:04x}{number:012x}", at)
+    starts = [int(at) - n * 100 for n in (1, 2)]
+    store.clock = at
+    store.put(key, body_of(*(minimal_run(t, build_id="v0.106.1", map_point_history=[[POINT] * 3])
+                             for t in starts)), {}, None)
+    for t in starts:
+        store.put(handler.telemetry_key(sid, t), handler._pack({"v": 3, "log": [], "pad": "x" * 200}), {}, None)
+        store.runs.add((sid, t))
+    return key
+
+
+def history(n, step):
+    """A store holding `n` uploads of the player under test, `step` seconds apart, the last one `step`
+    before NOW and not yet processed, and two processed uploads of each of players(n) others."""
     store = CountingStore()
-    for i in range(uploads):
-        at = NOW - (uploads - i) * step
-        key = handler.raw_key(STEAM_ID, f"{i:016x}", at)
-        runs = [minimal_run(int(at) - n * 100, build_id="v0.106.1", map_point_history=[[POINT] * 3])
-                for n in (1, 2)]
-        store.clock = at
-        store.put(key, body_of(*runs), {}, None)
-        if i < uploads - 1:
+    store.runs = set()  # (steam id, start time) of every run stored
+    for player in range(1, players(n) + 1):
+        for i in range(2):
+            at = NOW - (2 - i) * step - player
+            process(store, add_upload(store, player, i, at), at)
+    for i in range(n):
+        at = NOW - (n - i) * step
+        key = add_upload(store, 0, i, at)
+        if i < n - 1:
             process(store, key, at)
     return store, key, at
 
 
 def process(store, key, at):
-    result = handler.process_upload(key, store, now=at, lookup_name=lambda _: "Player")
+    sid = key.split("/")[1]
+    result = handler.process_upload(key, store, now=at, lookup_name=lambda _: name_of(sid))
     assert result["status"] == "done" and result["added"] == 2, result
     return result
 
@@ -148,25 +205,39 @@ class Growth(unittest.TestCase):
                                 f"e.g. {dict(list(wrong.items())[:3])}")
         self.assertEqual(len(reads), expected, f"{what}: {len(reads)} objects read, expected {expected}")
 
+    def only_own(self, what, cost):
+        """No object of another player is read or written."""
+        touched = list(cost.keys) + list(cost.put_keys)
+        others = [k for k in touched if re.match(r"users/other|(?:raw|telemetry)/(?!%s)|ids/(?!%s)"
+                                                 % (STEAM_ID, STEAM_ID), k)]
+        self.assertEqual(len(others), 0, f"{what} touched {len(others)} object(s) of other players, "
+                                         f"e.g. {others[:3]}")
+
+    def expect(self, what, expected, got):
+        self.assertEqual(got, expected, f"{what}: expected {expected}, got {got}")
+
     def test_processing_a_new_upload_does_not_read_more_as_history_grows(self):
         costs = []
         for n in (SMALL, LARGE):
             store, key, at = history(n, 2 * DAY)
             cost = measure(store, lambda: process(store, key, at))
+            what = f"processing one upload with {n} stored"
             self.assertEqual(cost.result["total"], 2 * n)
-            self.assertEqual(dict(cost.under("raw/")), {key: 1},
-                             f"processing one upload made {sum(cost.under('raw/').values())} raw reads with "
-                             f"{n} stored, expected 1 (its own)")
-            month_reads = sum(cost.under("users/player/2").values())
-            self.assertEqual(month_reads, 1, f"processing one upload read month files {month_reads} times with "
-                                             f"{n} stored, expected 1 (its own)")
+            self.expect(f"{what}, raw reads", {key: 1}, dict(cost.under("raw/")))
+            self.expect(f"{what}, gets by kind", {
+                "raw/*/*.ndjson.gz": 1, "ids/*.json.gz": 1, "users/@.json.gz": 2, "users/@/*.json.gz": 1,
+                "users/_index.json.gz": 1, "users/@/_seeds.json.gz": 1, "users/_stats.json.gz": 1,
+                "users/_stats_acts.json.gz": 1}, cost.kinds())
+            self.expect(f"{what}, listings", [], cost.listings)
+            self.only_own(what, cost)
             costs.append(cost)
         small, large = costs
-        self.same("process: gets by kind", small.kinds(), large.kinds())
-        self.same("process: list calls", small.lists, large.lists)
-        self.same("process: keys listed", small.listed, large.listed)
-        # The summary and seed index hold every run, so their size does grow.
+        self.same("process: puts by kind", small.puts, large.puts)
+        self.same("process: etag calls", small.etags, large.etags)
+        self.same("process: deletes", small.deletes, large.deletes)
+        # The summary, seed index and player list hold every run or player, so their size does grow.
         self.at_most_linear("process: bytes read", small.bytes, large.bytes)
+        self.at_most_linear("process: bytes written", small.put_bytes, large.put_bytes)
 
     def test_rebuild_reads_each_upload_once_and_each_month_twice(self):
         costs = []
@@ -176,18 +247,24 @@ class Growth(unittest.TestCase):
             months = sum(k.startswith("users/player/2") for k in store.objects)
             cost = measure(store, lambda: handler.rebuild_profile(store, STEAM_ID, now=NOW,
                                                                   lookup_name=lambda _: "Player"))
+            what = f"rebuild with {n} uploads"
             self.assertEqual(cost.result["fromRaw"], 2 * n)
-            self.once_each(f"rebuild with {n} uploads, raw uploads", cost.under("raw/"), n)
+            self.once_each(f"{what}, raw uploads", cost.under("raw/"), n)
             # Today's behaviour: a rebuild reads every month file in its first pass and again in the
             # writing pass (the second guards against an upload landing in between).
-            self.once_each(f"rebuild with {n} uploads, month files", cost.under("users/player/2"), months, times=2)
-            self.assertEqual(cost.listed, n, f"rebuild listed {cost.listed} keys for {n} uploads")
+            self.once_each(f"{what}, month files", cost.under("users/player/2"), months, times=2)
+            self.expect(f"{what}, other gets by kind",
+                        {"ids/*.json.gz": 1, "users/@.json.gz": 1, "users/_index.json.gz": 1},
+                        cost.kinds(("raw/", "users/player/2")))
+            self.expect(f"{what}, listings", [(f"raw/{STEAM_ID}/", n)], cost.listings)
+            self.only_own(what, cost)
             costs.append(cost)
         small, large = costs
-        history_reads = ("raw/", "users/player/2")
-        self.same("rebuild: other gets by kind", small.kinds(history_reads), large.kinds(history_reads))
-        self.same("rebuild: list calls", small.lists, large.lists)
+        for name, a, b in (("puts", small.puts, large.puts), ("etag calls", small.etags, large.etags),
+                           ("deletes", small.deletes, large.deletes)):
+            self.at_most_linear(f"rebuild: {name}", sum(a.values()), sum(b.values()))
         self.at_most_linear("rebuild: bytes read", small.bytes, large.bytes)
+        self.at_most_linear("rebuild: bytes written", small.put_bytes, large.put_bytes)
 
     def test_digest_does_not_fetch_results_older_than_its_day(self):
         costs = []
@@ -195,14 +272,13 @@ class Growth(unittest.TestCase):
             store, key, at = history(n, 2 * DAY)
             process(store, key, at)  # two days old, like the rest
             cost = measure(store, lambda: handler.build_digest(store, NOW))
-            old = sum(cost.under("users/_uploads/").values())
-            self.assertEqual(old, 0, f"digest fetched old results {old} times with {n} stored")
+            # No result and no profile is fetched.
+            self.expect(f"digest of an old history with {n} uploads, gets by kind",
+                        {"users/_stats.json.gz": 1, "users/_index.json.gz": 1}, cost.kinds())
+            # The listing has every kept result (S3 expires them after 7 days).
+            self.expect(f"digest with {n} uploads, listings", [("users/_uploads/", all_uploads(n))], cost.listings)
             costs.append(cost)
         small, large = costs
-        self.same("digest of an old history: gets by kind", small.kinds(), large.kinds())
-        self.same("digest of an old history: list calls", small.lists, large.lists)
-        # The listing has every kept result (S3 expires them after 7 days).
-        self.at_most_linear("digest of an old history: keys listed", small.listed, large.listed)
         self.at_most_linear("digest of an old history: bytes read", small.bytes, large.bytes)
 
     def test_digest_reads_each_of_the_days_results_once(self):
@@ -211,47 +287,80 @@ class Growth(unittest.TestCase):
             store, key, at = history(n, 600)  # all inside the digest's day
             process(store, key, at)
             cost = measure(store, lambda: handler.build_digest(store, NOW))
-            self.once_each(f"digest of {n} results", cost.under("users/_uploads/"), n)
+            total = all_uploads(n)
+            self.once_each(f"digest of {total} results", cost.under("users/_uploads/"), total)
+            # Two analytics lookups per result (this month and the one before; no note is stored here),
+            # and no profile reads however many uploads one player made.
+            self.expect(f"digest of {total} results, gets by kind",
+                        {"users/_uploads/*.json.gz": total, "analytics/*/*.json.gz": 2 * total,
+                         "users/_stats.json.gz": 1, "users/_index.json.gz": 1}, cost.kinds())
+            self.expect(f"digest of {total} results, listings", [("users/_uploads/", total)], cost.listings)
             costs.append(cost)
         small, large = costs
-        self.at_most_linear("digest: gets", small.gets, large.gets)
-        self.same("digest: list calls", small.lists, large.lists)
-        self.at_most_linear("digest: keys listed", small.listed, large.listed)
         self.at_most_linear("digest: bytes read", small.bytes, large.bytes)
 
     def refresh(self, store):
+        start = len(self.log.getvalue())
         cost = measure(store, lambda: benchmark.refresh({}, None))
         # The publishing steps log a failure and carry on, which would hide the reads they never made.
-        failed = [line for line in self.log.getvalue().splitlines() if "_failed" in line]
+        failed = [line for line in self.log.getvalue()[start:].splitlines() if "_failed" in line]
         self.assertFalse(failed, f"a publishing step failed: {failed[:3]}")
         return cost
 
+    def check_refresh(self, what, store, cost, n, raw):
+        """`raw` are the uploads this refresh should read."""
+        self.expect(f"{what}, raw reads", dict.fromkeys(raw, 1), dict(cost.under("raw/")))
+        # The upload cache is written again only when an upload was read into it.
+        self.expect(f"{what}, upload cache writes", 1 if raw else 0, cost.put_keys[benchmark.UPLOAD_CACHE_KEY])
+        # Today's behaviour: every refresh, warm ones too, fetches the event log of each run in the
+        # showcase window again. That grows with recent play, not with all stored history.
+        window = NOW - benchmark.showcase.WINDOW_DAYS * DAY
+        recent = {handler.telemetry_key(sid, t) for sid, t in store.runs if t >= window}
+        logs = cost.under("telemetry/")
+        self.assertEqual(set(logs), recent, f"{what}: {len(logs)} event logs read, expected the {len(recent)} "
+                                            f"in the showcase window")
+        self.once_each(f"{what}, event logs", logs, len(recent))
+        # Today's behaviour: each player's id and profile are read three times (published runs, then
+        # the names for the showcase and for the OP runs file).
+        everyone = 3 * (players(n) + 1)
+        self.expect(f"{what}, other gets by kind", {
+            "ids/*.json.gz": everyone, "users/@.json.gz": everyone,
+            **{kind(k): 1 for k in (benchmark.BENCHMARK_KEY, benchmark.UPLOAD_CACHE_KEY, benchmark.SHOWCASE_KEY,
+                                    benchmark.OP_RUNS_KEY, benchmark.STATS_KEY, benchmark.ACTS_KEY,
+                                    benchmark.PICK_SCREENS_KEY, benchmark.mod_pack.PACK_KEY,
+                                    benchmark.mod_pack.META_KEY)}}, cost.kinds(("raw/", "telemetry/")))
+        self.expect(f"{what}, listings", [("raw/", len(store.list("raw/")))], cost.listings)
+
     def test_benchmark_refresh_reads_uploads_once_and_none_when_warm(self):
-        colds, warms = [], []
+        colds, warms, news = [], [], []
         for n in (SMALL, LARGE):
             store, key, at = history(n, 2 * DAY)
             process(store, key, at)
+            raws = [k for k in store.objects if k.startswith("raw/")]
             with mock.patch.object(benchmark, "_get_store", return_value=store):
-                cold, warm = self.refresh(store), self.refresh(store)
-            self.once_each(f"cold refresh with {n} uploads, raw uploads", cold.under("raw/"), n)
-            self.assertFalse(warm.under("raw/"), f"warm refresh with {n} uploads re-read "
-                                                 f"{sum(warm.under('raw/').values())} raw uploads")
-            # Today's behaviour: every refresh, warm ones too, fetches the event log of each run in
-            # the showcase window again. That grows with recent play, not with all stored history.
-            window = NOW - benchmark.showcase.WINDOW_DAYS * DAY
-            logs = warm.under("telemetry/")
-            recent = sum(k.startswith("telemetry/") for k, _ in store.reads)
-            self.assertEqual(recent, len(logs), f"warm refresh read an event log more than once with {n} uploads")
-            old = [k for k in logs if int(k.rsplit("/", 1)[1].split(".")[0]) < window]
-            self.assertFalse(old, f"warm refresh with {n} uploads read {len(old)} event logs older than the window")
+                cold = self.refresh(store)
+                self.check_refresh(f"cold refresh with {n} uploads", store, cold, n, raws)
+                warm = self.refresh(store)
+                self.check_refresh(f"warm refresh with {n} uploads", store, warm, n, [])
+                new = add_upload(store, 0, n, NOW - 300)
+                process(store, new, NOW - 300)
+                after = self.refresh(store)
+                self.check_refresh(f"refresh after one new upload with {n} before it", store, after, n, [new])
             colds.append(cold)
             warms.append(warm)
-        for name, (small, large) in (("cold refresh", colds), ("warm refresh", warms)):
-            per_history = ("raw/", "telemetry/")
-            self.same(f"{name}: other gets by kind", small.kinds(per_history), large.kinds(per_history))
-            self.same(f"{name}: list calls", small.lists, large.lists)
-            self.at_most_linear(f"{name}: keys listed", small.listed, large.listed)
+            news.append(after)
+        for name, (small, large) in (("warm refresh", warms), ("refresh after one new upload", news)):
+            self.same(f"{name}: puts by kind", small.puts, large.puts)
+            self.same(f"{name}: etag calls", small.etags, large.etags)
+            self.same(f"{name}: deletes", small.deletes, large.deletes)
+        small, large = colds
+        for name, a, b in (("puts", small.puts, large.puts), ("etag calls", small.etags, large.etags),
+                           ("deletes", small.deletes, large.deletes)):
+            self.at_most_linear(f"cold refresh: {name}", sum(a.values()), sum(b.values()))
+        for name, (small, large) in (("cold refresh", colds), ("warm refresh", warms),
+                                     ("refresh after one new upload", news)):
             self.at_most_linear(f"{name}: bytes read", small.bytes, large.bytes)
+            self.at_most_linear(f"{name}: bytes written", small.put_bytes, large.put_bytes)
 
 
 if __name__ == "__main__":
