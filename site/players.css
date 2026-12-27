@@ -696,7 +696,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .hof-chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); gap: 8px; }
 .hof-chips .pill { justify-content: space-between; gap: 0.75rem; }
 .hof-chips .pill span:last-child { display: inline-flex; flex: none; }
-.hof-under { display: none; }
+.hof-under, .hof-under-char { display: none; }
 /* A long name wraps inside its own width; a shorter one keeps its line. */
 .hof-top .site-row-name, .hof-flawless .site-row-name { display: inline-block; width: max-content; max-width: 16ch; white-space: normal; overflow-wrap: anywhere; }
 .hof-chips .pill { height: auto; min-height: 40px; }
@@ -712,13 +712,17 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 700px) {
   .hof-select { display: block; margin: 0 0 12px; max-width: 100%; }
   .hof-feat h3, .hof-feat:not(.hof-shown) { display: none; }
-  /* A record: the date goes under the player and the character is its head alone, or its name with no head. */
+  /* A record: the date goes under the player and the character is its head alone. With no head its name goes
+     under the player too: a column of its own does not fit. */
   .hof-top .showcase-runs { table-layout: auto; }
   .hof-top .showcase-runs th { width: auto; }
   .hof-top .showcase-runs th:last-child, .hof-top .showcase-runs td.recent-meta, .hof-top th .hof-word, .hof-top .showcase-char-icon + .hof-word { display: none; }
   .hof-top .showcase-runs :is(td, th) { overflow-wrap: normal; white-space: nowrap; }
   .hof-top .showcase-runs td.showcase-figure { white-space: normal; }
-  .hof-top .showcase-char > .hof-word:only-child { white-space: normal; overflow-wrap: anywhere; }
+  /* A long one-word card title breaks before it pushes the table past the screen. */
+  .hof-top .showcase-figure small { overflow-wrap: anywhere; }
+  .hof-top .showcase-char > .hof-word:only-child { display: none; }
+  .hof-top .hof-under-char { display: block; white-space: nowrap; overflow-wrap: normal; }
   .hof-top .showcase-char-icon { margin-right: 0; }
   .hof-top .hof-under { display: block; }
   /* Four columns break a long name inside the word: the character goes under the player. */
@@ -727,4 +731,9 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .hof-flawless .showcase-runs th:nth-child(2), .hof-flawless .showcase-runs td.showcase-char { display: none; }
   .hof-flawless .showcase-runs :is(td, th) { overflow-wrap: normal; white-space: nowrap; }
   .hof-flawless .hof-under { display: block; }
+  .hof-flawless .hof-under.showcase-char > span:only-child { white-space: nowrap; }
+}
+/* The narrowest phones: player names give way to the other columns. */
+@media (max-width: 359px) {
+  .hof-top .site-row-name, .hof-flawless .site-row-name { width: auto; }
 }

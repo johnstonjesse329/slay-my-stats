@@ -730,7 +730,8 @@
     const feat = (key, label, first) => {
       const rows = doc?.feats?.[key] || [];
       const body = el("tbody", {}, rows.map(r => el("tr", {}, [
-        cell("showcase-player", [who(r), ...(r.mp ? [small("Multiplayer")] : []), small(whenLabel(r.ts, true), "hof-under")]),
+        cell("showcase-player", [who(r), ...(r.char && !icon(r.char) ? [el("span", { className: "hof-under-char showcase-char" }, charKids(r))] : []),
+          ...(r.mp ? [small("Multiplayer")] : []), small(whenLabel(r.ts, true), "hof-under")]),
         cell("showcase-char", charKids(r, true, "hof-word")),
         cell("showcase-asc", [`A${r.asc}`]),
         cell("showcase-figure", [key === "fastest" ? clock(r.n) : fmtInt(r.n),
