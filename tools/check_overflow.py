@@ -10,7 +10,7 @@ its own preview server (tools/serve_site.py, like tools/check_popups.py) and nev
 Needs a built dist/ (python build_site.py; exit 2 without one), Playwright (infra/.venv) and synced
 local profiles (local_data/users).
 
-The Hall of Fame is also checked at 1152x800 and 1701x900 (with --sizes, only the sizes given).
+The Hall of Fame is also checked at 1101x800 and 1701x900 (with --sizes, only the sizes given).
 
 Pages: a profile's Overview, Runs, a solo run, a multiplayer run, Seeds, Relics, and the site's
 Players and OP runs. Sizes: 1100x800, 1280x720, 1600x790 at device scale 1.25 (the owner's 125% zoom),
@@ -58,7 +58,7 @@ from preview_server import ROOT, start_server, stop_server   # noqa: E402  (the 
 DEFAULT_SIZES = "1100x800,1280x720,1600x790@1.25,1920x1080,390x844m"
 # Widths where a page's own grid is at its tightest, added to the default sizes for that page only:
 # the Hall of Fame's records stand two to a row just above 1100px and three to a row just above 1700px.
-EXTRA_SIZES = {"hall-of-fame": "1152x800,1701x900"}
+EXTRA_SIZES = {"hall-of-fame": "1101x800,1701x900"}
 PAGES = ["overview", "runs", "solo", "multi", "seeds", "relics", "players", "op-runs", "hall-of-fame"]
 PHONE_WIDTH = 700      # PHONE_BP in js/data.js
 LONG_NAME = "W" * 64   # unbreakable, wider than any box
