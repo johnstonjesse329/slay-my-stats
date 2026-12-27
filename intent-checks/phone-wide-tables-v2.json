@@ -1,5 +1,5 @@
 {
-  "branch": "phone-wide-tables",
+  "branch": "phone-wide-tables-v2",
   "summary": "On phones the wide Relics table keeps relic names in view and fades where more columns remain",
   "acceptance": [
     "On a phone the Relics table's right edge fades while more columns remain",

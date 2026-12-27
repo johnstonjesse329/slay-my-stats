@@ -34,6 +34,8 @@ What fails (one line each, "FAIL <size> <page> <what>: <numbers>"):
   blank page                 the page's section shows (almost) no text
   outside the window         a TARGETS element lies right of / left of the window
   cut off                    a TARGETS element's scrollWidth > clientWidth + 1 (clipped or spilling)
+  relic name clipped         a name from relic_data.json does not fit the Relics table's name column (every name is
+                             tried; a phone size also tries 320x700 and 844x390)
   spills                     something inside a TARGETS element, or the element itself, lies outside
                              its container box (the rarity tag off its relic tile, a name over its neighbour)
 Exit 1 on any failure, 2 when it cannot run, 0 when clean.
@@ -288,6 +290,47 @@ def scan(page, section, min_text, expect=()):
     return page.evaluate(PAGE_JS, [[list(t) for t in TARGETS], {"section": section, "minText": min_text, "expect": list(expect), "icons": ICONS, "ellipsis": ELLIPSIS_OK}])
 
 
+# Every relic name, not just the ones this profile's rows happen to hold: each is put into the first row's name cell
+# and fails if it is wider than the cell. A phone run also tries the narrowest and the sideways phone.
+RELIC_NAMES_JS = r"""
+(names) => {
+  const el = document.querySelector("#relics-tbody .relics-name");
+  const node = el && [...el.childNodes].find(n => n.nodeType === 3 && n.nodeValue.trim());
+  if (!node) return [["(no relic name to measure)", 0]];
+  const old = node.nodeValue, bad = [], cell = el.closest("td");
+  for (const name of names) {
+    node.nodeValue = name;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const over = Math.max(el.scrollWidth - el.clientWidth, range.getBoundingClientRect().right - cell.getBoundingClientRect().right);
+    if (over > 1) bad.push([name, Math.round(over)]);
+  }
+  node.nodeValue = old;
+  return bad;
+}
+"""
+PHONE_WIDTHS = ((320, 700), (844, 390))
+
+
+def relic_names():
+    data = json.loads((ROOT / "relic_data.json").read_text(encoding="utf-8"))
+    return sorted({v["title"] for v in data.values() if v.get("title")})
+
+
+def scan_relic_names(page, size):
+    w, h, _, mobile = size
+    names, fails = relic_names(), []
+    for vw, vh in ((w, h), *(PHONE_WIDTHS if mobile else ())):
+        page.set_viewport_size({"width": vw, "height": vh})
+        page.wait_for_timeout(300)
+        bad = page.evaluate(RELIC_NAMES_JS, names)
+        if bad:
+            worst = ", ".join(f"{n!r} by {px}px" for n, px in sorted(bad, key=lambda b: -b[1])[:3])
+            fails.append(("relic name clipped", f"at {vw}x{vh}, {len(bad)} of {len(names)} relic names do not fit: {worst}"))
+    page.set_viewport_size({"width": w, "height": h})
+    return fails
+
+
 def settle(page, ms=1500):
     page.wait_for_timeout(ms)
     page.evaluate("() => Promise.all([...document.images].filter(i => !i.complete).map(i => new Promise(r => { i.onload = i.onerror = r; setTimeout(r, 1500); })))")
@@ -340,6 +383,8 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
                 seen_errors = len(errors)
                 for what, detail in scan(page, section, min_text, EXPECT[name]):
                     fails.append((name, what, detail))
+                if name == "relics":
+                    fails.extend((name, what, detail) for what, detail in scan_relic_names(page, size))
                 if not any(f[0] == name for f in fails):
                     passes.append(name)
                 else:

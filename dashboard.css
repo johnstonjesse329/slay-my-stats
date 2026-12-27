@@ -404,7 +404,7 @@ html { -webkit-tap-highlight-color: transparent; }
   #relics-table { min-width: 520px; }
   #relics-table:has(.cards-groups) { min-width: 780px; }
   #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.2rem; }
-  #relics-table col:nth-child(1) { width: 9rem !important; }
+  #relics-table col:nth-child(1) { width: 10.5rem !important; }
   #relics-table col:nth-child(2) { width: 4.5rem !important; }
   #relics-table col:nth-child(n+3) { width: auto !important; }
   #relics-table thead tr:last-child th:first-child,
@@ -432,18 +432,28 @@ html { -webkit-tap-highlight-color: transparent; }
     background-image: linear-gradient(rgba(255,255,255,0.06), rgba(255,255,255,0.06));
   }
 }
+/* The name column has to hold the longest word of any relic name (tools/check_overflow.py tries every one). Phones
+   narrow it, and narrow the figure columns to match, so two still show beside it. */
+@media (max-width: 409px) {
+  #relics-table:has(.cards-groups) { min-width: 760px; }
+  #relics-table col:nth-child(1) { width: 9.5rem !important; }
+  #relics-table .relics-name { gap: 0.35rem; }
+  #relics-table .relics-name .fav-pic { width: 26px; height: 26px; }
+}
 /* Narrow phones: a smaller name column, so two figure columns still show beside it. */
 @media (max-width: 380px) {
-  #relics-table col:nth-child(1) { width: 8rem !important; }
+  #relics-table:has(.cards-groups) { min-width: 740px; }
+  #relics-table col:nth-child(1) { width: 8.75rem !important; }
   #relics-table col:nth-child(2) { width: 4rem !important; }
   #relics-table .relics-name { gap: 0.35rem; font-size: var(--fs-sm); }
   #relics-table .relics-name .fav-pic { width: 22px; height: 22px; }
 }
 /* The narrowest phones: the art sits above the name, so two figure columns show before any scrolling. */
 @media (max-width: 340px) {
-  #relics-table:has(.cards-groups) { min-width: 690px; }
-  #relics-table col:nth-child(1) { width: 5.375rem !important; }
+  #relics-table:has(.cards-groups) { min-width: 680px; }
+  #relics-table col:nth-child(1) { width: 5.875rem !important; }
   #relics-table th, #relics-table td { padding-inline: 0.2rem; }
+  #relics-table tbody td:first-child { padding-inline: 0.1rem; }
   #relics-table .relics-name { flex-direction: column; align-items: flex-start; gap: 0.15rem; font-size: var(--fs-xs); }
 }
 /* Seeds: the same table treatment, filling its pane. */
