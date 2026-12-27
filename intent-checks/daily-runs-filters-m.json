@@ -1,5 +1,5 @@
 {
-  "branch": "claude/project-thread-5xhxfd",
+  "branch": "daily-runs-filters-m",
   "summary": "Daily, Blitz and Custom runs leave the home page's record tabs for their own switch, and filtered lists can be cleared with one button",
   "acceptance": [
     "The home page's record tabs under Runs worth a look list Standard and Dread runs by default, with Daily, Blitz and Custom behind their own switch once the showcase file has been rebuilt",
