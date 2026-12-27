@@ -325,7 +325,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   html.profile-loading body #player-head { min-height: 42px; }
   #shared-filter-bar { margin-bottom: 0.6rem; }
   #shared-filter-bar:not(.expanded) { padding-block: 0; }
-  #shared-filter-bar .filter-summary { min-height: 40px; }
+  #shared-filter-bar .filter-summary { min-height: 44px; }
 }
 /* Narrower than 375px the one row only holds the whole name with everything tightened: thinner side padding,
    gaps and padding, a smaller name, and the menu's dot over the More button instead of beside its label. */
