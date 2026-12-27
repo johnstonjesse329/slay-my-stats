@@ -1,5 +1,5 @@
 {
-  "branch": "phone-tap-info",
+  "branch": "phone-tap-info-m",
   "summary": "On touch screens, text that only showed on mouse hover opens on a tap",
   "acceptance": [
     "Tapping an average win figure on a run shows its exact value",
