@@ -310,9 +310,9 @@ const eventsOpen = new Set();
 // Draft wording, pending approval.
 function eventSummaryHtml(you, all) {
   const visits = n => `${fmtInt(n)} visit${n !== 1 ? "s" : ""}`;
-  const count = `You ${visits(you?.visits || 0)}${all ? ` · All ${fmtInt(all[1])}` : ""}`;
+  const visitText = `You ${visits(you?.visits || 0)}${all ? ` · All ${fmtInt(all[1])}` : ""}`;
   const top = you?.options.reduce((best, o) => !best || o.taken > best.taken ? o : best, null);
-  return `<span class="event-sum-line">${count}</span>` + (top && top.taken
+  return `<span class="event-sum-line">${visitText}</span>` + (top && top.taken
     ? `<span class="event-sum-line">${escapeHtml(top.label)} · ${Math.round(top.wins / top.taken * 100)}% win of ${fmtInt(top.taken)}</span>` : "");
 }
 
