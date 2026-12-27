@@ -120,7 +120,6 @@ function sharedFilterPill(field, state) {
       const ascs = savedAscState(state).ascs.sort((a, b) => a - b);
       return { label: ascs.length ? pillNames(ascs.map(ascLabel), "ascensions") : "No ascensions", reset: s => { delete s.ascs; } };
     }
-    case "split": return { label: "Split columns", reset: s => { s.ascGranular = false; } };
     case "builds": {
       const builds = savedBuilds(state);
       return { label: builds.length && builds.length <= 2 ? builds.join(", ") : sharedBuildSummary(),
@@ -136,6 +135,8 @@ function activeFilterPills(page = currentPage) {
   const state = liveSharedFilterState();
   const unread = page === "overview" ? null : modeKeyOf(page) === "modes" ? "runModes" : "modes";
   const pills = sharedFilterDiff(state, SHARED_FILTER_HARDCODED_DEFAULTS)
+    // "Split columns" lays the columns out differently and hides no run, so it gets no pill.
+    .filter(field => field !== "split")
     // Overview reads its own modes, builds and dates; the rest sit at their defaults there (the live
     // character is the other pages' pick).
     .filter(field => page === "overview" ? ["modes", "builds", "date"].includes(field) : field !== unread)
