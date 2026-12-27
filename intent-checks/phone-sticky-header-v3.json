@@ -1,5 +1,5 @@
 {
-  "branch": "phone-sticky-header-v2",
+  "branch": "phone-sticky-header-v3",
   "summary": "On a phone the run list's column header stays on top of the rows' rating bars while the list scrolls",
   "acceptance": [
     "Scrolling the run list never paints a rating bar over its column header (tools/browser_checks/test_sticky_headers.py)"
