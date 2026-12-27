@@ -305,7 +305,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 /* Phones, upright or sideways: the bar is one row (name, More, Upload runs, GitHub) with the profile's tabs
    under it, and the player's band is a slim strip, so a page's data starts on the first screen. After the
    400px rule above, which it replaces. */
-@media (max-width: 700px), (orientation: landscape) and (max-height: 500px) {
+@media (max-width: 700px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
   .site-nav { grid-template-areas: "brand brand right"; row-gap: 0.3rem; margin-bottom: 0.6rem; padding-block: 0.35rem; }
   .site-nav.has-tabs { grid-template-areas: "brand brand right" "tabs tabs tabs"; padding-bottom: 0.25rem; }
   .site-browse { display: none; }

@@ -1,5 +1,5 @@
 {
-  "branch": "phone-first-v2",
+  "branch": "phone-first-v3",
   "summary": "Phone first screen: the header is one row, with Players and OP runs in the More menu; desktop unchanged",
   "acceptance": [
     "On a phone the separate Players and OP runs row is gone from the header",
