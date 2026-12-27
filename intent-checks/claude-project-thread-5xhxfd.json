@@ -1,0 +1,39 @@
+{
+  "branch": "claude/project-thread-5xhxfd",
+  "summary": "Daily, Blitz and Custom runs leave the home page's record tabs for their own switch, and filtered lists can be cleared with one button",
+  "acceptance": [
+    "The home page's record tabs under Runs worth a look list Standard and Dread runs by default, with Daily, Blitz and Custom behind their own switch once the showcase file has been rebuilt",
+    "The OP runs page shows a Clear filters button beside the sort control when the search, character, players or mode is not the default",
+    "An empty search on the OP runs page or the Players page offers Clear filters under No players match."
+  ],
+  "checks": [
+    {
+      "name": "OP runs page offers Clear filters for a character filter",
+      "path": "/op-runs?char=ironclad",
+      "ready_when": "#op-runs .roster-controls .roster-chars",
+      "expect": [
+        {"selector": "#op-runs .roster-controls .toggle-btn", "text": "Clear filters", "new": true}
+      ]
+    },
+    {
+      "name": "OP runs page empty search offers Clear filters",
+      "path": "/op-runs",
+      "ready_when": "#op-runs .roster-controls .roster-chars",
+      "steps": [{"fill": ["#op-runs .roster-controls input", "zzzqqqzzz"]}],
+      "expect": [
+        {"selector": "#op-runs .roster-none", "visible": true},
+        {"selector": "#op-runs .roster-none + .toggle-btn", "visible": true, "new": true}
+      ]
+    },
+    {
+      "name": "Players page empty search offers Clear filters",
+      "path": "/players",
+      "ready_when": ".roster-grid .roster-card",
+      "steps": [{"fill": [".roster-controls input", "zzzqqqzzz"]}],
+      "expect": [
+        {"selector": ".roster-none", "visible": true},
+        {"selector": ".roster-none + .toggle-btn", "visible": true, "new": true}
+      ]
+    }
+  ]
+}

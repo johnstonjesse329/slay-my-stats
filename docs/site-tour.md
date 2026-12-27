@@ -5,6 +5,11 @@ A tour of the pages and features. Back to the [README](../README.md).
 Your profile lives at `/u/<name>`, named after your Steam name, and anyone can
 find it on the Players page.
 
+**Home page:** "Runs worth a look" lists wins from the last 30 days: the newest OP runs, then record tables with a
+switch for All runs, Solo or Multiplayer. The tables show Standard and Dread runs; when there are Daily, Blitz or
+Custom wins, a second switch above the tables shows each of those on its own. On the OP runs page, and on a Players
+search that finds nobody, a **Clear filters** button puts the search and filters back to their defaults.
+
 **Overview:** a sticky "Jump to" bar under the filter bar (like the run page's) scrolls to each section, and the one in view is marked; totals, the ascension tracker (each character's highest win, the game's Dread gem past A10; its header counts the characters with an A10 win and a Dread win, solo and multiplayer, and the longest A10 and Dread win streaks), then a table of each character's win rates and records. Right under the run statistics, "Wins and drafting help" shows, for each character with a run from a mod version that offers suggestions, three plots over its run number from its first to its last such run: the suggestions asked for in each run (a dot per run, 0 when none was asked; runs without the mod are left out; each character's plot scales to its own most-asked run) with a line of the average over its last 10 such runs from the tenth on (a run with a screen whose ask was not recorded keeps its dot, counting confirmed asks only, and stays out of the average), the win % of the last 20 runs, and a step line of the highest ascension won so far (A0 to A10; a character with a Dread win has the line step up to a level well above A10 that is labelled with the Dread gem; all of its history, before any filter; hover or tap a rise for the run it was first won on). Each plot's label carries its current value (the latest average, the latest 20-run win %, the highest ascension won). Each character's three plots open large together with the button beside its name.
 
 ![Overview tab of a player profile](../images/site-overview.png)
@@ -63,7 +68,11 @@ The filter bar is sticky on every page. Overview uses the same bar with only Mod
 unlocked, so Daily and Blitz can be viewed apart from Standard and Dread; the other filters are greyed out
 at their defaults and apply on the other pages. Overview keeps its own modes, builds and dates, and the
 filters set on Runs, Cards, Relics and Seeds are restored when you leave it. Runs and Seeds open on every game mode, so a player who mostly plays Daily or Custom sees their own runs; Cards, Relics and Events open on Standard and Dread, the modes their all-players columns count, and each of the two groups keeps its own Modes ticks (`runModes` and `modes` in a saved filter). A run that isn't Standard carries its mode's tag (Daily, Blitz, Dread, Custom) in the run header. A run from a game that loaded a mod that can play for you carries "Play-assisting mod detected" in the run list (a "!" mark) and the run header, stays on your profile and is left out of its personal bests and every site-wide figure. The summary line shows the
-matching run count and selections, and selections that differ from the built-in defaults highlight the bar.
+matching run count (and on Cards, Relics and Events the modes counted). Each filter that differs from the
+built-in default gets a removable pill under it, visible with the bar closed, and highlights the bar; the Runs
+list's own filters (archetypes, played with, act reached) show as pills too. Clear filters, beside the pills
+and on a list the filters have emptied (where it also clears that page's search and chips), puts the filters
+back to the defaults and keeps your saved default. A Runs list with nothing in it shows no run.
 Reset filters also clears the saved default in
 that browser. Saving All builds includes future patches; a saved build selection with
 no builds in common with another profile falls back to all of that profile's builds.
