@@ -111,6 +111,37 @@ class GammaGate(unittest.TestCase):
         with self.assertRaisesRegex(deploy.DeployError, "last passed aaaaaaa"):
             deploy.require_gamma_ok(None)
 
+    def ui_diff_base(self):
+        """The commit the next browser checks would diff from, or None."""
+        with mock.patch.object(deploy.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")) as ran:
+            if deploy.popup_files_changed("f" * 40) is None:
+                return None
+        return ran.call_args.args[0][4]
+
+    def rollback_to(self, sha):
+        with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
+            deploy.record_gamma_ok(sha)
+
+    def test_a_rollback_passes_the_prod_gate_but_keeps_the_browser_check_base(self):
+        self.head("b" * 40)
+        deploy.record_gamma_ok("a" * 40)
+        self.rollback_to("b" * 40)
+        deploy.require_gamma_ok(None)
+        self.assertEqual(self.ui_diff_base(), "a" * 40)
+        self.rollback_to("c" * 40)
+        self.assertEqual(self.ui_diff_base(), "a" * 40)
+        deploy.record_gamma_ok("d" * 40)
+        self.assertEqual(self.ui_diff_base(), "d" * 40)
+
+    def test_a_rollback_keeps_a_pass_recorded_before_the_second_stamp_existed(self):
+        self.file.write_text("a" * 40, encoding="utf-8")
+        self.rollback_to("b" * 40)
+        self.assertEqual(self.ui_diff_base(), "a" * 40)
+
+    def test_a_rollback_with_no_earlier_pass_leaves_the_base_unknown(self):
+        self.rollback_to("b" * 40)
+        self.assertIsNone(self.ui_diff_base())
+
     def test_a_dirty_tree_records_nothing(self):
         self.head("a" * 40, dirty=True)
         deploy.record_gamma_ok(None)  # a dirty tree has no commit to pass
@@ -177,6 +208,15 @@ class UiCheckGate(unittest.TestCase):
 
     def test_runs_everything_when_the_change_cannot_be_told(self):
         self.assertEqual(self.names(None), {c.name for c in deploy.ui_checks.CHECKS})
+
+    def test_a_rollback_runs_no_browser_checks(self):
+        with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
+            ran, printed = self.run_check(None)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertIs(deploy.check_ui("gamma", "a" * 40), False)
+        self.assertEqual(ran, [])
+        self.assertEqual(len(printed.splitlines()), 1)
+        self.assertIn("rollback", printed)
 
     def test_an_unmapped_file_runs_everything_and_says_so(self):
         ran, printed = self.run_check(["js/brand-new.js"])
@@ -371,6 +411,13 @@ class UiBaselineWiring(unittest.TestCase):
         rec.assert_not_called()
         self.assertIn("ui checks skipped: only Lambda/doc/test files", out)
 
+    def test_a_rollback_goes_straight_to_check_ui_and_records_nothing(self):
+        with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
+            ui, rec, out = self.run_validate((False, "x"), False)
+        ui.assert_called_once()
+        rec.assert_not_called()
+        self.assertNotIn("ui checks run", out)
+
     def test_a_full_pass_records_the_baseline(self):
         ui, rec, out = self.run_validate((False, "no UI-check pass recorded for gamma"), True)
         ui.assert_called_once()
@@ -455,7 +502,8 @@ class UiSelection(unittest.TestCase):
         self.assertEqual(sel.pages["numbers"], ("partners",))
         self.assertEqual(set(self.names("js/relics-page.js")) & {"overflow", "numbers", "popups", "polish"},
                          {"overflow", "numbers", "popups"})   # polish never opens Relics
-        self.assertEqual(self.names("site/home-intro.html"), {"layout_shift", "bundle_smoke"})   # a page, not a script
+        self.assertEqual(self.names("site/home-intro.html"), {"layout_shift", "nav_overlap", "bundle_smoke"})   # a page, not a script
+        self.assertEqual(self.names("site/tips.js"), {"bundle_smoke"})   # the only check that opens /tips
 
     def test_a_page_used_by_more_than_one_renderer_selects_every_page_it_serves(self):
         """js/op-board.js draws the Overview's OP tiles (update.js calls renderOpBoard) as well as /op-runs."""
@@ -912,6 +960,16 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.s3.put_object.assert_not_called()
 
 
+def fake_build(args):
+    """Stands in for deploy.run: running build_site.py leaves a dist/ beside the script."""
+    if Path(str(args[-1])).name == "build_site.py":
+        (Path(args[-1]).parent / "dist").mkdir(exist_ok=True)
+
+
+def read_build_stamp(src):
+    return json.loads((Path(src) / "dist" / "build.json").read_text(encoding="utf-8"))
+
+
 class PushThenDeploy(unittest.TestCase):
     """The push only validates; tools/ship.py deploys what git accepted (deploy.py --shipped)."""
     SHA = "a" * 40
@@ -931,7 +989,11 @@ class PushThenDeploy(unittest.TestCase):
 
         def run(args, **kw):
             self.cdk.append(list(args))
+            fake_build(args)
             return mock.Mock(stdout="Resources\n[~] something changed")
+        export = tempfile.TemporaryDirectory()
+        self.addCleanup(export.cleanup)
+        self.export = Path(export.name)
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
                  "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated",
                  "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline") + self.WRITERS
@@ -939,7 +1001,7 @@ class PushThenDeploy(unittest.TestCase):
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
             self.addCleanup(p.stop)
-        self.calls.export_commit.return_value = Path("export")
+        self.calls.export_commit.return_value = self.export
         self.calls.ui_skip_decision.return_value = (False, "mocked")
         self.calls.upload_changed_dist.return_value = ["index.html"]
         for name, value in (("run", run), ("deploy_lock", mock.MagicMock()), ("use_stage", mock.Mock(return_value="gamma")),
@@ -1048,6 +1110,7 @@ class PushThenDeploy(unittest.TestCase):
 
         def run(args, **kw):
             cdk.append(list(args))
+            fake_build(args)
             if args[:2] == ["cdk", "deploy"]:
                 order.append("cdk deploy")
             return mock.Mock(stdout="[~] changed")
@@ -1057,6 +1120,8 @@ class PushThenDeploy(unittest.TestCase):
         self.assertEqual(order, ["cdk deploy", "smoke_test_ingest", "upload_changed_dist", "smoke_test_site",
                                  "rebuild_held_runs", "record_gamma_ok"])
         self.assertRegex(self.output(), r"(?m)^Deployed " + self.SHA[:7] + r"\.\s*$")
+        stamp = read_build_stamp(self.export)
+        self.assertEqual((stamp["commit"], stamp["stage"], stamp["dirty"]), (self.SHA, "gamma", False))
 
     def test_a_validated_commit_skips_the_browser_checks_in_the_deploy(self):
         with mock.patch.object(deploy, "is_validated", return_value=True):
@@ -1089,6 +1154,12 @@ class ArtDeploy(unittest.TestCase):
             patcher = mock.patch.object(deploy, name)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def built_src(self):
+        """A temporary SRC that passes the ingest bundle check; the stubbed build puts dist/ in it."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return self.ingest_root(tmp.name)
 
     def test_art_differing_from_the_manifest_stops_the_deploy(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1188,9 +1259,11 @@ class ArtDeploy(unittest.TestCase):
         self.s3.get_object.return_value = {"Body": io.BytesIO(b'{}'), "ETag": '"old"'}
         self.s3.put_object.return_value = {"ETag": '"new"'}
         calls = mock.Mock()
-        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run"), \
+        src, stamps = self.built_src(), []
+        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
+                mock.patch.object(deploy, "SRC", src), \
                 mock.patch.object(deploy, "art_digests", return_value=self.art), \
-                mock.patch.object(deploy, "upload_changed_dist", return_value=[]), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or []), \
                 mock.patch.object(deploy, "upload_art_object", calls.upload), \
                 mock.patch.object(deploy, "invalidate", calls.invalidate):
             self.s3.attach_mock(calls, "deploy")
@@ -1199,13 +1272,21 @@ class ArtDeploy(unittest.TestCase):
                          ["get_object", "deploy.upload", "deploy.invalidate", "put_object"])
         calls.invalidate.assert_called_once_with(["/" + self.key])
         self.assertEqual(self.s3.put_object.call_args.kwargs["IfMatch"], '"old"')
+        self.assertEqual([s["stage"] for s in stamps], ["prod"])   # build.json is in dist/ before the upload
 
     def _deploy_site(self, stage, dist):
         self.s3.get_object.return_value = {"Body": io.BytesIO(b'{}'), "ETag": '"old"'}
         self.s3.put_object.return_value = {"ETag": '"new"'}
         invalidate = mock.Mock()
-        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run"),                 mock.patch.object(deploy, "art_digests", return_value=self.art),                 mock.patch.object(deploy, "upload_changed_dist", return_value=dist),                 mock.patch.object(deploy, "upload_art_object"),                 mock.patch.object(deploy, "invalidate", invalidate):
+        src, stamps = self.built_src(), []
+        with mock.patch("boto3.client", return_value=self.s3), mock.patch.object(deploy, "run", fake_build), \
+                mock.patch.object(deploy, "SRC", src), \
+                mock.patch.object(deploy, "art_digests", return_value=self.art), \
+                mock.patch.object(deploy, "upload_changed_dist", lambda: stamps.append(read_build_stamp(src)) or dist), \
+                mock.patch.object(deploy, "upload_art_object"), \
+                mock.patch.object(deploy, "invalidate", invalidate):
             deploy.deploy_site(stage)
+        self.assertEqual([s["stage"] for s in stamps], [stage])   # build.json is in dist/ before the upload
         return invalidate
 
     def test_gamma_never_invalidates_but_records_art(self):
@@ -1233,6 +1314,48 @@ class IngestTestGate(unittest.TestCase):
         p = mock.patch.object(deploy, "_tests_ok_file", return_value=self.root / "tests-ok")
         p.start()
         self.addCleanup(p.stop)
+        self.gate_file(f"TEST_MODULES = {deploy.TEST_MODULES!r}\nTEST_MODULE = TEST_MODULES[0]\n")
+
+    def gate_file(self, text):
+        """The exported commit's tools/deploy.py, which holds the gate's lists."""
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "deploy.py").write_text(text, encoding="utf-8")
+
+    def modules_run(self, popen):
+        return [c.args[0][-1] for c in popen.call_args_list]
+
+    def test_an_older_commit_runs_only_the_modules_it_lists(self):
+        self.gate_file('TEST_MODULES = ("m.one", "m.two", "m.three")\nTEST_MODULE = TEST_MODULES[0]\n')
+        self.assertEqual(self.modules_run(self.gate(["run.py"])[0]), ["m.one", "m.two", "m.three"])
+
+    def test_a_single_test_module_works(self):
+        self.gate_file('TEST_MODULE = "m.only"\n')
+        self.assertEqual(self.modules_run(self.gate(["run.py"])[0]), ["m.only"])
+
+    def test_skips_are_the_ones_the_commit_allows(self):
+        out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'x'\nRan 41")
+        self.gate_file('TEST_MODULE = "m.only"\nWHY = "w"\nALLOWED_SKIPS: dict[str, str] = {"test_a": WHY}\n')
+        self.assertIn("1 skipped", self.gate(["run.py"], out=out)[1])
+        self.gate_file('TEST_MODULE = "m.only"\n')
+        with self.assertRaises(deploy.DeployError):
+            self.gate(["run.py"], out=out)
+
+    def test_a_missing_or_unreadable_list_fails(self):
+        for text in ("", "x = (", "TEST_MODULES = ()", "TEST_MODULES = tuple(NAMES)", "TEST_MODULES = ('a', B)",
+                     "TEST_MODULE = NAME", "TEST_MODULE = 'm'\nALLOWED_SKIPS = dict(a='b')",
+                     "TEST_MODULE = 'm'\nALLOWED_SKIPS = {**OLD}", None):
+            with self.subTest(text=text):
+                if text is None:
+                    (self.root / "tools" / "deploy.py").unlink()
+                else:
+                    self.gate_file(text)
+                with self.assertRaisesRegex(deploy.DeployError, "Tests failed"):
+                    self.gate(["run.py"])
+                self.assertFalse((self.root / "tests-ok").exists())
+
+    def test_this_checkouts_own_lists_are_readable(self):
+        with mock.patch.object(deploy, "SRC", REPO):
+            self.assertEqual(deploy.gate_lists(), (deploy.TEST_MODULES, set(deploy.ALLOWED_SKIPS)))
 
     def gate(self, changed, code=0, out=OK):
         with mock.patch.object(deploy, "test_files_changed", return_value=changed), \
@@ -1282,8 +1405,8 @@ class IngestTestGate(unittest.TestCase):
 
     def test_an_allowlisted_skip_passes(self):
         out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'x'\nRan 41")
-        with mock.patch.dict(deploy.ALLOWED_SKIPS, {"test_a": "reason"}):
-            self.assertIn(f"{len(deploy.TEST_MODULES)} skipped", self.gate(["run.py"], out=out)[1])
+        self.gate_file(f"TEST_MODULES = {deploy.TEST_MODULES!r}\nALLOWED_SKIPS = {{'test_a': 'reason'}}\n")
+        self.assertIn(f"{len(deploy.TEST_MODULES)} skipped", self.gate(["run.py"], out=out)[1])
 
     def test_a_zero_or_missing_scan_aborts(self):
         for out in (self.OK.replace("scanned 12", "scanned 0"), "Ran 41 tests in 3.2s\n\nOK\n"):
@@ -1303,7 +1426,7 @@ class IngestTestGate(unittest.TestCase):
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
         self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests",
-                                                  "tools/power_curve/derive_telemetry.py"})
+                                                  "tools/power_curve/derive_telemetry.py", "tools/deploy.py"})
 
     def test_the_measured_suite_with_the_derivation_guard_is_in_the_gate(self):
         self.assertIn("infra.tests.test_measured", deploy.TEST_MODULES)

@@ -432,6 +432,14 @@ class RebuildPreview(unittest.TestCase):
 
 
 class Rollback(Base):
+    def test_only_a_rollback_passes_the_flag_to_the_deploy(self):
+        def cmd(**kw):
+            return ship.Plan("gamma", "gamma", "a" * 40, "b" * 40, "b" * 40, "c" * 40, **kw).deploy_command()
+        with mock.patch.object(ship, "venv_python", return_value="python"):
+            self.assertIn("--rollback", cmd(redeploy=True, rollback=True))
+            self.assertNotIn("--rollback", cmd(redeploy=True))
+            self.assertNotIn("--rollback", cmd())
+
     def test_redeploy_of_an_older_commit_needs_rollback(self):
         r = self.repos()
         tip = r.gamma_ahead()

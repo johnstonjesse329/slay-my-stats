@@ -31,6 +31,8 @@ RATIO = LARGE // SMALL
 STEAM_ID = "76561198000000001"
 NOW = 1_800_000_000.0
 DAY = 86400
+# Some counts below pin today's repeat reads. Reading less fails too, so the pin follows the code down.
+LOWER = ". If the code now reads less, lower the pinned number in this test."
 
 
 class CountingStore(MemStore):
@@ -201,8 +203,9 @@ class Growth(unittest.TestCase):
 
     def once_each(self, what, reads, expected, times=1):
         wrong = {k: n for k, n in reads.items() if n != times}
+        hint = LOWER if any(n < times for n in wrong.values()) else ""
         self.assertFalse(wrong, f"{what}: {len(wrong)} object(s) not read exactly {times} time(s), "
-                                f"e.g. {dict(list(wrong.items())[:3])}")
+                                f"e.g. {dict(list(wrong.items())[:3])}{hint}")
         self.assertEqual(len(reads), expected, f"{what}: {len(reads)} objects read, expected {expected}")
 
     def only_own(self, what, cost):
@@ -214,7 +217,8 @@ class Growth(unittest.TestCase):
                                          f"e.g. {others[:3]}")
 
     def expect(self, what, expected, got):
-        self.assertEqual(got, expected, f"{what}: expected {expected}, got {got}")
+        dropped = isinstance(expected, dict) and any(got.get(k, 0) < n for k, n in expected.items() if n > 1)
+        self.assertEqual(got, expected, f"{what}: expected {expected}, got {got}{LOWER if dropped else ''}")
 
     def test_processing_a_new_upload_does_not_read_more_as_history_grows(self):
         costs = []
@@ -279,6 +283,7 @@ class Growth(unittest.TestCase):
             self.expect(f"digest with {n} uploads, listings", [("users/_uploads/", all_uploads(n))], cost.listings)
             costs.append(cost)
         small, large = costs
+        self.same("digest of an old history: etag calls", small.etags, large.etags)
         self.at_most_linear("digest of an old history: bytes read", small.bytes, large.bytes)
 
     def test_digest_reads_each_of_the_days_results_once(self):
@@ -297,6 +302,7 @@ class Growth(unittest.TestCase):
             self.expect(f"digest of {total} results, listings", [("users/_uploads/", total)], cost.listings)
             costs.append(cost)
         small, large = costs
+        self.at_most_linear("digest: etag calls", sum(small.etags.values()), sum(large.etags.values()))
         self.at_most_linear("digest: bytes read", small.bytes, large.bytes)
 
     def refresh(self, store):

@@ -674,9 +674,9 @@ function helpHoverHtml(c, run) {
   const rise = history.rises.filter(r => r.x <= run).pop();
   return `<div class="chart-tooltip-title">Run ${run}</div>` +
     row("Suggestions asked", ask ? fmtInt(ask.y) + (ask.unknown ? ` · ${ask.unknown} screen${ask.unknown === 1 ? "" : "s"} not recorded` : "") : "no suggestions logged for this run",
-      avg ? `${avg.y.toFixed(1)} per run over the last ${avg.text.match(/avg of (\d+)/)[1]} runs` : "") +
+      avg ? `${avg.y.toFixed(1)} per run over the last ${fmtInt(avg.text.match(/avg of (\d+)/)[1])} runs` : "") +
     row("Win %", win ? `${win.y}%` : `not shown for this run`,
-      win ? `${win.text}, runs ${win.from}–${win.to}` : `needs ${HELP_WINDOW} runs in the filters`) +
+      win ? `${win.text}, runs ${win.from}–${win.to}` : `needs ${fmtInt(HELP_WINDOW)} runs in the filters`) +
     row("Highest ascension won", rise ? ascHtml(rise.asc, "detail-run-dread", true) : "none yet", rise ? `first won on run ${rise.x}` : "");
 }
 function helpHoverAt(c, clientX, clientY) {

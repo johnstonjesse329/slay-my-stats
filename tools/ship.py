@@ -156,6 +156,8 @@ class Plan:
         """The live half: deploy.py on exactly this commit. After a push it also checks the branch still points here."""
         cmd = [venv_python(), str(REPO / "tools" / "deploy.py"), "--stage", "gamma" if self.stage == "gamma" else "prod",
                "--ref", self.target]
+        if self.rollback:
+            cmd.append("--rollback")
         return cmd if self.redeploy else [*cmd, "--shipped"]
 
     def command(self) -> list[str]:

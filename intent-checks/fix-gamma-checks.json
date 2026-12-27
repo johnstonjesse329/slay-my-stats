@@ -1,0 +1,21 @@
+{
+  "branch": "fix-gamma-checks",
+  "summary": "The close button of an enlarged chart uses the site's large text size",
+  "acceptance": [
+    "The close button of a chart's expand view is 24px text"
+  ],
+  "checks": [
+    {
+      "name": "Expand view close button text size",
+      "path": "/u/{player}",
+      "ready_when": ".chart-expand:visible",
+      "steps": [
+        {"click": ".chart-expand:visible"},
+        {"wait_for": ".chart-expand-close"}
+      ],
+      "expect": [
+        {"selector": ".chart-expand-close", "style": ["font-size", "24px"], "new": true}
+      ]
+    }
+  ]
+}

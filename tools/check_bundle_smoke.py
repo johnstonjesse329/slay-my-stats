@@ -32,7 +32,7 @@ PROFILE_TABS = [("overview", "#overview", "#page-overview"), ("runs", "#detail",
                 ("partners", "#partners", "#page-partners"), ("cards", "#cards", "#page-cards"),
                 ("relics", "#relics", "#page-relics"), ("events", "#events", "#page-events"),
                 ("seeds", "#seeds", "#page-seeds")]
-SITE_PAGES = ["/", "/players", "/op-runs", "/hall-of-fame", "/about", "/upload", "/whats-new", "/feedback"]
+SITE_PAGES = ["/", "/players", "/op-runs", "/hall-of-fame", "/about", "/upload", "/whats-new", "/feedback", "/tips"]
 # The tab's section is marked data-ready by the app once its render, charts included, has finished (js/page-nav.js).
 SECTION_JS = "sel => { const e = document.querySelector(sel); return !!e && e.hasAttribute('data-ready') && e.innerText.trim().length > 20; }"
 # Setting a new hash first clears the target section's mark, so a mark left from the last visit is not mistaken for this one.
