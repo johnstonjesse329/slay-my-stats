@@ -40,7 +40,10 @@ def serve(status):
 
     srv = HTTPServer(("127.0.0.1", 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{srv.server_port}/", srv.shutdown
+    def stop():
+        srv.shutdown()
+        srv.server_close()   # shutdown alone leaves the port listening, so a connect waits out the 30 s timeout
+    return f"http://127.0.0.1:{srv.server_port}/", stop
 
 
 class SmokeTest(unittest.TestCase):
@@ -810,6 +813,8 @@ class ProfileRebuildGuard(unittest.TestCase):
             mock.patch("boto3.client", return_value=self.s3),
             mock.patch.object(deploy, "profile_rebuild_inputs", return_value=self.inputs),
             mock.patch.object(deploy, "run"),
+            # main() would fetch the live cutoffs and write fight_demand.json at the repo root
+            mock.patch.object(deploy, "refresh_cutoffs"),
         )
         for patcher in mocks:
             patcher.start()
@@ -1014,6 +1019,10 @@ class PushThenDeploy(unittest.TestCase):
         p = mock.patch("boto3.client", return_value=mock.Mock())
         p.start()
         self.addCleanup(p.stop)
+        # main() would fetch the live cutoffs and write fight_demand.json at the repo root
+        p = mock.patch.object(deploy, "refresh_cutoffs")
+        p.start()
+        self.addCleanup(p.stop)
         p = mock.patch.object(deploy, "STACK_NAME", deploy.STAGES["gamma"][2])
         p.start()
         self.addCleanup(p.stop)
@@ -1154,6 +1163,13 @@ class ArtDeploy(unittest.TestCase):
             patcher = mock.patch.object(deploy, name)
             patcher.start()
             self.addCleanup(patcher.stop)
+        # The browser checks are tested by UiCheckGate/UiSelection; here they would launch a real browser.
+        self.check_ui = mock.Mock(return_value=False)
+        for name, value in (("check_ui", self.check_ui), ("borrowed_fingerprint", mock.Mock(return_value=None)),
+                            ("ui_skip_decision", mock.Mock(return_value=(False, "mocked")))):
+            patcher = mock.patch.object(deploy, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def built_src(self):
         """A temporary SRC that passes the ingest bundle check; the stubbed build puts dist/ in it."""
@@ -1268,6 +1284,7 @@ class ArtDeploy(unittest.TestCase):
                 mock.patch.object(deploy, "invalidate", calls.invalidate):
             self.s3.attach_mock(calls, "deploy")
             deploy.deploy_site("prod")
+        self.check_ui.assert_called_once()   # prod still goes through the gate (it skips itself there)
         self.assertEqual([entry[0] for entry in self.s3.mock_calls],
                          ["get_object", "deploy.upload", "deploy.invalidate", "put_object"])
         calls.invalidate.assert_called_once_with(["/" + self.key])
@@ -1287,6 +1304,8 @@ class ArtDeploy(unittest.TestCase):
                 mock.patch.object(deploy, "invalidate", invalidate):
             deploy.deploy_site(stage)
         self.assertEqual([s["stage"] for s in stamps], [stage])   # build.json is in dist/ before the upload
+        self.check_ui.assert_called_once()
+        self.assertEqual(self.check_ui.call_args.args[0], stage)
         return invalidate
 
     def test_gamma_never_invalidates_but_records_art(self):

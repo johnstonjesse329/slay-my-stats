@@ -51,6 +51,65 @@ These tests stub Steam and S3. They include a round trip of your real local hist
 must match `run.py`'s output exactly, and `tools/validate_parser.py` over that same history, which checks the
 parse against the game's own labels.
 
+### Running the suite
+
+`infra\.venv\Scripts\python.exe tools/run_tests.py` runs every test file in its own pytest process, several
+at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
+Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
+
+- **Ten-minute rule.** The whole run stays under ten minutes. Each file has a cap (`--cap`, 240 s) and
+  the whole run has a deadline (`--deadline`, 570 s); neither is ever raised without the maintainer's approval. When a limit hits, the process
+  tree is killed and the file shows TIMEOUT, or NOT RUN if it never started. Every file or shard that did
+  not run is listed by name and the exit code is non-zero, so a run that hit the deadline is never green.
+  A preflight line prints the estimated wall time (the longer of the longest shard and total/workers) and
+  warns above 60% of the deadline. A file that collects nothing or crashes is reported too.
+- **Checking each process.** Every pytest process must leave a fresh, parseable JUnit XML with the expected
+  number of tests, and its exit code must agree with the XML; anything else is a CRASH. A test that fails
+  and also errors in teardown counts once (the teardown error is judged separately, as `<id> [teardown]`). A sharded file's shards must together cover exactly the ids that
+  `--collect-only` lists, or the file is a CRASH.
+- **Temp folders and load.** Each child gets its own `TMP`/`TEMP`/`TMPDIR` inside `local_data/run_tests_<pid>_<start>/`
+  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr (bytecode goes there too). The folder is removed after
+  the run (residue is reported and fails the run); a start-up sweep removes only folders whose runner is dead.
+  After the run, any new top-level entry in `tools/` or `infra/` fails it (a new `__pycache__` written by a test that runs `python -I` is removed and mentioned). Tests that pass `dir=` to `tempfile` write
+  where they say and must clean up after themselves.
+- **No data.** `tools/local_game_data.py` says whether the ignored game data is there. Without it the
+  files it lists show NO DATA: counted, not run, not failures, with the missing inputs named. With only part of it
+  the run stops with an error. With all of it, those tests run and none may skip for lack of data.
+- **Baseline.** `tools/test_baseline_failures.json` lists the tests known to fail in a checkout without local
+  data, each with its normalized failure reason. A test fails the run unless both its id and its reason match
+  an entry; a different reason is a new failure. Fixed tests are reported so their entries can be removed.
+  - Reasons never hold checkout-specific text: the repo folder, the run's temp folder and the system temp
+    folder become `<repo>`, `<run-tmp>` and `<tmp>`, and other drive paths become `<path>`. A baseline with a
+    drive letter, a `\Users\` fragment or an absolute path is refused on load and on write.
+  - An entry may accept several reasons under `"reasons"`; `--update-baseline` adds a new reason for a known
+    test instead of replacing the old ones.
+  - The `"_state"` key (`no-data` or `full-data`) records the data state the file was generated in. A run in
+    the other state warns that the other state's entries are "not checked".
+  - `--update-baseline` needs the same data state as the committed file. To rewrite it for the other state on
+    purpose, add `--replace-state`.
+  - To regenerate, do a complete unfiltered run (no `--files`, no timeout, no collection error; those are
+    never baselined) with `--update-baseline`. It prints the state and what
+    it added, removed or changed.
+- **Sharding and timings.** `tools/test_timings.json` holds each file's seconds from a quiet, complete run;
+  regenerate it with `--update-timings` (complete run only, on an idle machine). That does not refresh a sharded
+  file: use `--calibrate FILE...`, which runs each listed file alone and records its seconds. A file recorded over
+  `--shard-over` (30 s) is collected, grouped by class (module-level functions are one group) and packed by
+  test count into shards of about `--shard-target` (45 s); a class over the target is split by test count (each
+  shard runs the class's own `setUpClass`). Results merge under the file ("(N shards)"). A file with no entry
+  runs whole and prints a warning; an entry whose actual time is over three times the recorded one prints a
+  stale-timing warning. The longest units start first.
+- **Expected empty.** `EXPECTED_EMPTY` in the runner lists browser scripts named `test_*.py` that define no
+  pytest tests; they show "EMPTY (expected)" and do not fail the run. Add a file only after checking it has
+  no `def test_`, `class Test` or unittest.
+- **Browser checks.** The browser checks live in `tools/browser_checks` and are run by hand; the suite does
+  not run them.
+- **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
+  as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
+  tempfile folders in `tools/` or `infra/`; without it new entries are only reported.
+- **Exit and environment.** A failed or timed-out collect check, or a count mismatch, exits non-zero.
+  Ctrl-C stops queued files and kills running ones. The child runs drop `PYTEST_ADDOPTS`, `GIT_DIR`,
+  `GIT_WORK_TREE` and `GIT_INDEX_FILE`.
+
 ### Reading raw uploads and telemetry from S3
 
 Analysis scripts read `raw/` and `telemetry/` through `tools/s3_cache.py`, never straight from S3 on every
