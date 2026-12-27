@@ -717,7 +717,8 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .hof-top .showcase-runs th { width: auto; }
   .hof-top .showcase-runs th:last-child, .hof-top .showcase-runs td.recent-meta, .hof-top th .hof-word, .hof-top .showcase-char-icon + .hof-word { display: none; }
   .hof-top .showcase-runs :is(td, th) { overflow-wrap: normal; white-space: nowrap; }
-  .hof-top .showcase-runs td.showcase-figure, .hof-top .showcase-char > .hof-word:only-child { white-space: normal; }
+  .hof-top .showcase-runs td.showcase-figure { white-space: normal; }
+  .hof-top .showcase-char > .hof-word:only-child { white-space: normal; overflow-wrap: anywhere; }
   .hof-top .showcase-char-icon { margin-right: 0; }
   .hof-top .hof-under { display: block; }
   /* Four columns break a long name inside the word: the character goes under the player. */
