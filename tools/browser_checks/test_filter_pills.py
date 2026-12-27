@@ -125,15 +125,19 @@ def main():
             assert page.locator("#detail-content").is_visible() and page.locator(".detail-run-item").count() > 0
 
             # Each other list empties on its own search and on the shared filters, and the button undoes both.
-            for name, search, empty in (("cards", "#cards-name-filter", "#cards-empty-action"),
-                                        ("relics", "#relics-name-filter", "#relics-empty-action"),
-                                        ("events", "#events-search", "#events-list .event-none")):
+            for name, search, empty, rows in (
+                    ("cards", "#cards-name-filter", "#cards-empty-action", "#cards-tbody tr"),
+                    ("relics", "#relics-name-filter", "#relics-empty-action", "#relics-tbody tr"),
+                    ("events", "#events-search", "#events-list .event-none", "#events-list .event-card")):
                 tab(name)
+                page.locator(rows).first.wait_for(state="attached")
                 assert page.locator(f"{empty} [data-clear-empty]").count() == 0
                 page.locator(search).fill("zzzz-no-such-name")
+                page.wait_for_function("s => !document.querySelector(s)", arg=rows)
                 page.locator(f"{empty} [data-clear-empty]").click()
                 assert page.locator(search).input_value() == ""
                 assert page.locator(f"{empty} [data-clear-empty]").count() == 0
+                page.locator(rows).first.wait_for(state="attached")
             tab("seeds")
             page.evaluate("() => { applySharedFilterState({ ...liveSharedFilterState(), tsFrom: 4102444800 }); rerenderCurrentPage(); }")
             page.locator("#seeds-tbody [data-clear-empty]").click()
@@ -143,6 +147,21 @@ def main():
             shot("overview-empty")
             page.locator("#overview-empty-action [data-clear-empty]").click()
             assert not page.locator("#overview-empty-action").is_visible() and pills().count() == 0
+
+            # Off Runs, Clear filters leaves the Runs list's filters and the other page group's mode ticks.
+            for name in ("cards", "relics", "events", "seeds"):
+                load(name)
+                page.evaluate("""() => { detailActs.add(3);
+                    applySharedFilterState({ ...liveSharedFilterState(), modes: ["standard"], runModes: ["daily"] });
+                    rerenderCurrentPage(); }""")
+                page.locator("#shared-filters-clear").click()
+                state, acts = page.evaluate("[liveSharedFilterState(), [...detailActs]]")
+                default = page.evaluate("SHARED_FILTER_HARDCODED_DEFAULTS")
+                want = ({"modes": ["standard"], "runModes": default["runModes"]} if name == "seeds"
+                        else {"modes": default["modes"], "runModes": ["daily"]})
+                assert acts == [3] and {k: sorted(state[k]) for k in want} == {k: sorted(v) for k, v in want.items()}, \
+                    (name, acts, state)
+                assert pills().count() == 0, (name, labels())
 
             # A run link opens a run the saved default hides, after the list was emptied by it too.
             load("detail")

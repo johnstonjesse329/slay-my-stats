@@ -650,7 +650,8 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 let detailRenderToken = 0;
 function renderDetailRun(run) {
   if (detailListEmpty) return;
-  if (!withRunGameData(run, () => renderDetailRun(run))) return;   // the run's build data first (js/game-builds.js)
+  // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
+  if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); })) return;
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");
   content.style.display = "";

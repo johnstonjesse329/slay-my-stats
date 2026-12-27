@@ -203,9 +203,9 @@ function setEmptyClearSlot(id, page, empty) {
   slot.hidden = !slot.innerHTML;
 }
 
-// "Clear filters": the live filters go back to the built-in defaults (on Overview, only its own), the
-// run list's filters are emptied and a shared link's ?filters= is dropped. The saved default stays
-// ("Reset filters" is what deletes it).
+// "Clear filters": the filters this page reads go back to the built-in defaults (on Overview, only its own)
+// and a shared link's ?filters= is dropped. The other page group's mode ticks stay, and the run list's
+// filters are emptied only on Runs. The saved default stays ("Reset filters" is what deletes it).
 function clearFilters() {
   const base = SHARED_FILTER_HARDCODED_DEFAULTS;
   document.getElementById("shared-filter-presets").value = "default";
@@ -217,8 +217,9 @@ function clearFilters() {
     applySharedFilterState({ ...liveSharedFilterState(), modes: [...base.modes], builds: [...base.builds],
       allBuilds: base.allBuilds, tsFrom: base.tsFrom, tsTo: base.tsTo });
   } else {
-    clearDetailListFilters();
-    applySharedFilterState(base);
+    if (currentPage === "detail") clearDetailListFilters();
+    const unread = modeKeyOf(currentPage) === "modes" ? "runModes" : "modes";
+    applySharedFilterState({ ...base, fv: FILTER_STATE_VERSION, [unread]: liveSharedFilterState()[unread] });
   }
   rerenderCurrentPage();
 }
