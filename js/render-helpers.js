@@ -748,6 +748,36 @@ function renderRunEndLanes(pivotData) {
     [charLaneAxis(cardsMax), charLaneAxis(relicsMax)], LOST_WON_LEGEND);
 }
 
+// Marks the .edge-fade wrapper of a sideways-scrolling box while more columns remain, for the fade on
+// its right edge. The wrapper does not scroll, so popups inside the box are never masked. Safe to call
+// on every render. Scrolling only toggles the class; the table watch and the fade's offsets are redone
+// when the box or its table changes size or is replaced.
+function fadeMoreRight(scroller) {
+  if (scroller._markMore) return scroller._markMore();
+  const wrap = scroller.parentElement;
+  let table = null;
+  const toggle = () =>
+    wrap.classList.toggle("more-right", scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 2);
+  const refresh = () => {
+    const now = scroller.querySelector("table");
+    if (now !== table) {
+      if (table) sizes.unobserve(table);
+      table = now;
+      if (table) sizes.observe(table);
+    }
+    // Keeps the fade off the box's own scrollbars.
+    wrap.style.setProperty("--fade-right", `${scroller.offsetWidth - scroller.clientWidth}px`);
+    wrap.style.setProperty("--fade-bottom", `${scroller.offsetHeight - scroller.clientHeight}px`);
+    toggle();
+  };
+  const sizes = new ResizeObserver(refresh);
+  scroller._markMore = refresh;
+  scroller.addEventListener("scroll", toggle, { passive: true });
+  sizes.observe(scroller);
+  new MutationObserver(refresh).observe(scroller, { childList: true });
+  refresh();
+}
+
 // =========================================================================
 // Progressive table bodies
 // =========================================================================

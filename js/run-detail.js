@@ -1167,7 +1167,7 @@ function renderPartySupport(owner, runs) {
       <label class="party-support-breakdown"><input type="checkbox"> Player-to-player breakdown</label>
     </div>
     <p class="chart-caption party-support-coverage"></p>
-    <div class="party-support-table"></div>`;
+    <div class="edge-fade"><div class="party-support-table"></div></div>`;
   const selector = panel.querySelector("select");
   const breakdown = panel.querySelector('input[type="checkbox"]');
   const coverage = panel.querySelector(".party-support-coverage");
@@ -1195,6 +1195,7 @@ function renderPartySupport(owner, runs) {
   };
   for (const button of actButtons) button.onclick = () => renderAct(Number(button.dataset.act));
   renderAct(0);
+  fadeMoreRight(results);
 }
 
 function clearPartyView() {
@@ -4211,10 +4212,10 @@ function partyActFlowHtml(a, nodes, run, owner, row) {
     const rows = detailParty.map(p => ({ p, f: actFlow(p.run, p.slot, nodes, a.idx, sources) })).filter(r => r.f);
     if (!rows.length) return "";
     if (!rows.some(({ f }) => f.gained !== null)) lines.pop();
-    return `<table class="ka-party"><caption>Per fight turn</caption><thead><tr><th scope="col">Player</th>` +
+    return `<div class="ka-party-scroll"><table class="ka-party"><caption>Per fight turn</caption><thead><tr><th scope="col">Player</th>` +
       lines.map(([, label]) => `<th scope="col">${label}</th>`).join("") + `</tr></thead><tbody>` +
       rows.map(({ p, f }) => `<tr><th scope="row">${partyChartSwatch(p)} ${escapeHtml(p.label)}</th>` +
-        lines.map(([key]) => `<td>${fmt(f[key])}</td>`).join("") + `</tr>`).join("") + `</tbody></table>`;
+        lines.map(([key]) => `<td>${fmt(f[key])}</td>`).join("") + `</tr>`).join("") + `</tbody></table></div>`;
   }
   const f = actFlow(run, chartPartySlot(run, owner), nodes, a.idx, sources);
   if (!f) return "";

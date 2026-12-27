@@ -396,7 +396,66 @@ html { -webkit-tap-highlight-color: transparent; }
   #relics-table th, #cards-table-main th { white-space: normal; vertical-align: bottom; padding-inline: 0.4rem; }
   #relics-table td, #cards-table-main td { padding-inline: 0.4rem; }
 }
-@media (max-width: 900px) { #relics-table { min-width: 760px; } }
+/* Phone and tablet: these tables are wider than the screen. The first column stays put while the rest
+   scrolls, and the right edge fades while more columns remain (fadeMoreRight). The frozen cells have an
+   opaque base with the row's tint laid over it, and shadow dividers: a collapsed border stays behind
+   when a cell sticks. */
+@media (max-width: 900px) {
+  #relics-table { min-width: 520px; }
+  #relics-table:has(.cards-groups) { min-width: 780px; }
+  #relics-table th.cards-num, #relics-table td.relics-num { padding-inline: 0.2rem; }
+  #relics-table col:nth-child(1) { width: 10.5rem !important; }
+  #relics-table col:nth-child(2) { width: 4.5rem !important; }
+  #relics-table col:nth-child(n+3) { width: auto !important; }
+  #relics-table thead tr:last-child th:first-child,
+  #relics-table tbody tr:not(.table-more) td:first-child,
+  .party-support-table :is(th, td):first-child {
+    position: sticky; left: 0; z-index: 1;
+    background-color: var(--panel);
+    box-shadow: inset -1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline);
+  }
+  #relics-table .relics-name { display: flex; }
+  .party-support-table th:first-child .party-member { white-space: normal; min-width: 6rem; max-width: 8rem; }
+  .edge-fade { position: relative; }
+  .edge-fade.more-right::after {
+    content: ""; position: absolute; z-index: 3; pointer-events: none;
+    top: 0; right: var(--fade-right, 0px); bottom: var(--fade-bottom, 0px); width: 28px;
+    background: linear-gradient(to right, transparent, var(--panel));
+  }
+}
+@media (max-width: 900px) and (hover: hover) {
+  #relics-tbody tr:not(.table-more):hover > td:first-child {
+    background-color: var(--panel);
+    background-image: linear-gradient(rgba(255,255,255,0.05), rgba(255,255,255,0.05));
+  }
+  #relics-table thead th[data-sort]:first-child:hover {
+    background-image: linear-gradient(rgba(255,255,255,0.06), rgba(255,255,255,0.06));
+  }
+}
+/* The name column has to hold the longest word of any relic name (tools/check_overflow.py tries every one). Phones
+   narrow it, and narrow the figure columns to match, so two still show beside it. */
+@media (max-width: 409px) {
+  #relics-table:has(.cards-groups) { min-width: 760px; }
+  #relics-table col:nth-child(1) { width: 9.5rem !important; }
+  #relics-table .relics-name { gap: 0.35rem; }
+  #relics-table .relics-name .fav-pic { width: 26px; height: 26px; }
+}
+/* Narrow phones: a smaller name column, so two figure columns still show beside it. */
+@media (max-width: 380px) {
+  #relics-table:has(.cards-groups) { min-width: 740px; }
+  #relics-table col:nth-child(1) { width: 8.75rem !important; }
+  #relics-table col:nth-child(2) { width: 4rem !important; }
+  #relics-table .relics-name { gap: 0.35rem; font-size: var(--fs-sm); }
+  #relics-table .relics-name .fav-pic { width: 22px; height: 22px; }
+}
+/* The narrowest phones: the art sits above the name, so two figure columns show before any scrolling. */
+@media (max-width: 340px) {
+  #relics-table:has(.cards-groups) { min-width: 680px; }
+  #relics-table col:nth-child(1) { width: 5.875rem !important; }
+  #relics-table th, #relics-table td { padding-inline: 0.2rem; }
+  #relics-table tbody td:first-child { padding-inline: 0.1rem; }
+  #relics-table .relics-name { flex-direction: column; align-items: flex-start; gap: 0.15rem; font-size: var(--fs-xs); }
+}
 /* Seeds: the same table treatment, filling its pane. */
 #seeds-table th { font-size: var(--fs-xs); font-weight: 700; color: var(--text-dim); padding: 0.6rem 0.75rem; }
 #seeds-table th[aria-sort] { color: var(--text); }
@@ -2895,6 +2954,11 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   /* Same for the offered-cards panel: it can only be hovered. */
   .deck-tile-row .deck-offers-tip { display: none !important; }
 }
+/* The narrowest phones hold two cards per row, so the outer columns are the odd and even tiles. */
+@media (max-width: 340px) {
+  .deck-tile-row .card-tile:nth-child(odd) .card-tooltip-wrap { left: 0; right: auto; transform: none; }
+  .deck-tile-row .card-tile:nth-child(even) .card-tooltip-wrap { left: auto; right: 0; transform: none; }
+}
 
 .card-tile {
   position: relative;
@@ -3684,6 +3748,17 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   .detail-run-header-row > :not(:first-child, :empty) { padding-left: 0.2rem; }
 }
 
+/* The narrowest phones: smaller text and tighter spacing, so the run list's seven columns fit the width. */
+@media (max-width: 340px) {
+  .detail-run-item, .detail-run-header-row { padding-left: 4px; padding-right: 2px; font-size: var(--fs-xs); }
+  .detail-run-item > * { font-size: var(--fs-xs); }
+  #detail-run-list { scrollbar-width: thin; }
+  /* A Keeping Up card's rating pill goes under its title when both do not fit. */
+  .keep-act h3 { flex-wrap: wrap; }
+  .detail-run-item > :not(:first-child, :empty),
+  .detail-run-header-row > :not(:first-child, :empty) { padding-left: 0.1rem; }
+}
+
 /* Narrow screens only, not a phone turned sideways: landscape has room for
    the full tables. */
 @media (max-width: 700px) {
@@ -4057,6 +4132,8 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 .act-map-head .act-maps-relic { margin: 0 0 0 -4px; display: inline-flex; vertical-align: middle; }
 
 /* Everyone's per-turn numbers on an act card: a row a player, a column a measure. */
+/* Where the card is too narrow for every column, the table scrolls inside it, never the page. */
+.ka-party-scroll { overflow-x: auto; }
 .ka-party { width: 100%; border-collapse: collapse; margin-top: 0.4rem; font-variant-numeric: tabular-nums; }
 .ka-party caption { text-align: left; color: var(--text-dim); font-size: var(--fs-sm); padding-bottom: 0.25rem; }
 .ka-party th, .ka-party td { padding: 0.2rem 0.5rem; text-align: right; font-size: var(--fs-sm); }
@@ -4264,9 +4341,9 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 
   /* Tables: words stay whole. The name column keeps a width that fits its longest word; a table that is wider than
      the screen scrolls sideways inside its own wrapper (.pivot-wrap), never the page. */
-  #cards-table-main .relics-name, #relics-table .relics-name { overflow-wrap: normal; word-break: normal; }
+  #cards-table-main .relics-name { overflow-wrap: normal; word-break: normal; }
+  #relics-table .relics-name { overflow-wrap: break-word; word-break: normal; }
   #cards-table-main td:first-child, #cards-table-main th:first-child { min-width: 11.5rem; }
-  #relics-table th:first-child, #relics-table td:first-child { width: 12rem; min-width: 12rem; }
   /* The Seeds list flows with the page here, so its column headings stick below the filter bar, not under it. */
   #seeds-table thead { top: var(--filter-bar-h, 0px); }
 }
