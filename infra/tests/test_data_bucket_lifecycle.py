@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "infra" / "lambda" / "ingest")]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO / "infra" / "lambda" / "ingest"), str(REPO)]
 
 from test_secrets_not_in_lambda_env import synth_templates  # noqa: E402
 from slay_my_stats import slay_my_stats_stack as stack  # noqa: E402
@@ -48,6 +48,27 @@ class DataBucketLifecycle(unittest.TestCase):
     def test_only_upload_results_expire_while_current(self):
         current = [r["Prefix"] for r in self.rules("prod") if "ExpirationInDays" in r]
         self.assertEqual(current, ["users/_uploads/"])
+
+    def test_every_prod_rule_has_the_expected_noncurrent_days(self):
+        rules = self.rules("prod")
+        prefixes = [r["Prefix"] for r in rules]
+        self.assertEqual(len(prefixes), len(set(prefixes)))
+        self.assertEqual(len(rules), 15)
+        self.assertIn("users/_uploads/", prefixes)
+        expected = dict.fromkeys(ONE_DAY, 1)
+        expected.update(dict.fromkeys(("users/", "mod/", "ids/", "coop/", "limits/", "analytics/",
+                                       "raw/", "cache/", "telemetry/", "builds/"), 30))
+        actual = {r["Prefix"]: r["NoncurrentVersionExpiration"]["NoncurrentDays"]
+                  for r in rules if "NoncurrentVersionExpiration" in r}
+        self.assertEqual(actual, expected)
+
+    def test_every_rule_is_enabled(self):
+        for rule in self.rules("prod"):
+            self.assertEqual(rule["Status"], "Enabled", rule["Prefix"])
+
+    def test_upload_results_expire_after_seven_days(self):
+        by_prefix = {r["Prefix"]: r for r in self.rules("prod")}
+        self.assertEqual(by_prefix["users/_uploads/"]["ExpirationInDays"], 7)
 
     def test_prod_size_alarm_is_three_gib(self):
         self.assertEqual(stack.DATA_BUCKET_ALARM_BYTES, 3 * 2**30)

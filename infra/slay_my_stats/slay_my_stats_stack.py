@@ -1442,7 +1442,7 @@ class SlayMyStatsStack(Stack):
                 # S3 reports its size once a day. 24 MB on 2026-11-17, 1.2 GB on 2026-12-22 (about half
                 # of it old versions). raw/ and telemetry/ grow about 14 MB a day; the free tier is 5 GB.
                 ("DataBucketSize", bucket_size, DATA_BUCKET_ALARM_BYTES,
-                 f"The data bucket is past {DATA_BUCKET_ALARM_BYTES // 2**30} GB"),
+                 f"The data bucket is past {DATA_BUCKET_ALARM_BYTES // 2**30} GiB"),
             )
             for name, metric, threshold, what in alarms:
                 alarm = cloudwatch.Alarm(
