@@ -67,6 +67,19 @@ let cardsSortDir      = -1; // -1 = descending
   });
 })();
 
+function cardsPageFiltered() {
+  return !!(cardsNameFilter || cardsActiveType !== "all" || cardsActiveRarity !== "all" || activeAct());
+}
+
+function clearCardsPageFilters() {
+  cardsNameFilter = "";
+  cardsActiveType = cardsActiveRarity = "all";
+  sharedActiveAct = 0;
+  document.getElementById("cards-name-filter").value = "";
+  ["type", "rarity"].forEach(kind => document.querySelectorAll(`[id^="cards-${kind}-"]`).forEach(b =>
+    b.classList.toggle("active", b.id === `cards-${kind}-all`)));
+}
+
 const RARITY_COLOR = { Common: "#ccc", Uncommon: "#aad4ff", Rare: "#ffd700" };
 const TYPE_COLOR   = { Attack: "#e05c5c", Skill: "#5b9bd5", Power: "#c49fe8" };
 
@@ -241,6 +254,7 @@ function renderCardsPage() {
   const cardsCaption = document.getElementById("cards-caption");
   if (cardsCaption) cardsCaption.textContent =
     `${fmtInt(rows.length)} card${rows.length !== 1 ? "s" : ""} offered under the current filters (${scopeLabel}).`;
+  setEmptyClearSlot("cards-empty-action", "cards", !rows.length);
 
   // Header
   // Widths are shares of the table; the figure columns are even, the name column leads.

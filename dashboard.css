@@ -1066,6 +1066,10 @@ body[data-page="partners"] #shared-filter-bar { display: none; }
 .filter-bar-2row:not(.expanded) .filter-row { display: none; }
 .filter-bar-2row.filters-active { box-shadow: inset 3px 0 var(--gold); }
 .filter-bar-2row.filters-active .filter-summary-text { color: var(--text); }
+.filter-summary-text strong { color: var(--text); font-weight: 700; }
+.filter-pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.filter-pills[hidden], .empty-action[hidden] { display: none; }
+.empty-action { margin-bottom: 0.75rem; }
 .filter-lock-note { display: none; margin: 0; font-size: var(--fs-sm); color: var(--text-dim); }
 .filters-locked.expanded .filter-lock-note { display: block; }
 .filter-group.is-locked { opacity: 0.45; }
@@ -4202,7 +4206,7 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   /* Hit areas of at least 44px, from padding and min-height. */
   .filter-bar-2row .filter-summary { min-height: 44px; }
   .toggle-btn, .run-tag-btn, .char-btn, #shared-filter-bar .toggle-btn, #shared-filter-bar label, #shared-filter-bar input[type=date],
-  .detail-section-nav .toggle-btn, .seed-show-more, .asc-milestone-open { min-height: 44px; }
+  .filter-pills .pill, .detail-section-nav .toggle-btn, .seed-show-more, .asc-milestone-open { min-height: 44px; }
   .asc-milestone-open { display: inline-flex; align-items: center; padding-inline: 0.25rem; }
   .detail-run-item, .detail-run-header-row { min-height: 44px; }
   .detail-run-sort { display: inline-flex; align-items: center; min-height: 44px; }

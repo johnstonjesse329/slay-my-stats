@@ -264,6 +264,16 @@ function eventMatches(id, you, all) {
   return hay.some(s => s.toLowerCase().includes(q));
 }
 
+function eventsPageFiltered() {
+  return !!(eventsQuery.trim() || eventsAct !== "all");
+}
+
+function clearEventsPageFilters() {
+  eventsQuery = "";
+  eventsAct = "all";
+  document.getElementById("events-search").value = "";
+}
+
 function renderEventActChips(ids) {
   const count = act => ids.filter(id => act === "all" || eventActsOf(id).includes(act)).length;
   const chips = [["all", "All"], ...EVENT_ACTS.map(a => [a, a]), ["shared", "Any act"]]
@@ -331,7 +341,7 @@ function renderEventsPage() {
   document.getElementById("events-list").innerHTML = sections.length
     ? sections.map(([a, list]) => `<h3 class="events-act-head">${a === "shared" ? "Any act" : a}</h3>`
         + list.map(id => eventCardHtml(id, you, all)).join("")).join("")
-    : `<p class="event-none">${every.length ? "No events match." : "No events recorded under the current filters."}</p>`;
+    : `<p class="event-none">${every.length ? "No events match." : "No events recorded under the current filters."} ${emptyClearButtonHtml("events")}</p>`;
 }
 
 document.getElementById("events-search").addEventListener("input", e => { eventsQuery = e.target.value; renderEventsPage(); });

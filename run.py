@@ -2553,6 +2553,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
     <span class="filter-summary-text"></span>
     <span class="filter-summary-caret" aria-hidden="true">▾</span>
   </button>
+  <div class="filter-pills" id="shared-filter-pills" hidden></div>
   <p class="filter-lock-note">Greyed-out filters are locked on this page.</p>
 
   <div class="filter-row">
@@ -2656,6 +2657,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <button type="button" class="toggle-btn" data-section="overview-fights">Fights</button>
 </nav>
 <p id="overview-history-summary"></p>
+<div class="empty-action" id="overview-empty-action" hidden></div>
 <div class="cards" id="summary-cards"></div>
 <h2 class="group-head" id="overview-ascensions" tabindex="-1">Ascensions</h2>
 <div class="grid-1">
@@ -2826,6 +2828,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <div class="chart-box">
   <h2 id="cards-title">Card offer &amp; pick rates</h2>
   <p class="chart-caption" id="cards-caption">Every card offered under the current filters.</p>
+  <div class="empty-action" id="cards-empty-action" hidden></div>
   <input type="text" class="seeds-input" id="cards-name-filter" placeholder="Filter by card name…" aria-label="Filter cards by name" style="max-width:260px;margin-bottom:0.75rem">
   <div class="filter-group cards-who" id="cards-who" hidden>
     <button class="toggle-btn active" id="cards-who-you">You</button>
@@ -2860,6 +2863,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <div class="chart-box">
   <h2>Relic offer &amp; pick rates</h2>
   <p class="chart-caption" id="relics-caption">Every relic offered under the current filters.</p>
+  <div class="empty-action" id="relics-empty-action" hidden></div>
   <input type="text" class="seeds-input" id="relics-name-filter" placeholder="Filter by relic name…" aria-label="Filter relics by name" style="max-width:260px;margin-bottom:0.75rem">
   <div class="pivot-wrap relics-list">
     <table class="pivot" id="relics-table">
