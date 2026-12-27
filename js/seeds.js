@@ -244,11 +244,19 @@ buildTypeahead(
   });
 });
 
-document.getElementById("seeds-clear-btn").addEventListener("click", () => {
+function seedsPageFiltered() {
+  return seedCardFilters.length + seedRelicFilters.length > 0;
+}
+
+function clearSeedsPageFilters() {
   seedCardFilters  = [];
   seedRelicFilters = [];
   renderCardChips();
   renderRelicChips();
+}
+
+document.getElementById("seeds-clear-btn").addEventListener("click", () => {
+  clearSeedsPageFilters();
   renderSeeds();
 });
 
@@ -342,7 +350,7 @@ function renderSeeds() {
 
   const tbody = document.getElementById("seeds-tbody");
   if (!filtered.length) {
-    tbody.innerHTML = `<tr><td colspan="${cols}" style="text-align:center;color:var(--text-dim);padding:1.5rem">No matching seeds</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${cols}" style="text-align:center;color:var(--text-dim);padding:1.5rem">No matching seeds ${emptyClearButtonHtml("seeds")}</td></tr>`;
     return;
   }
 

@@ -491,6 +491,31 @@ document.querySelector("#detail-tag-filter .tag-filter-clear")?.addEventListener
   renderDetailRunList();
 });
 
+// The runs the list holds: the shared filters, then the list's own.
+function detailListRuns() {
+  return getDetailRuns().filter(r => runHasDetailTags(r) && playedWithAll(r));
+}
+
+function clearDetailListFilters() {
+  detailTags.clear();
+  detailPartners.clear();
+  detailActs.clear();
+}
+
+// The list's own filters as pills in the filter bar (activeFilterPills, js/page-nav.js).
+function detailListPills() {
+  const names = {};
+  DATA.runsData.forEach(r => r.coop?.with.forEach(w => { names[w.slug] = w.name; }));
+  return [
+    [detailTags, [...detailTags].map(tagLabel), "archetypes"],
+    [detailPartners, [...detailPartners].map(s => names[s] || s), "players"],
+    [detailActs, [...detailActs].sort().map(a => `Act ${a}`), "acts"],
+  ].filter(([set]) => set.size).map(([set, labels, plural]) => ({ label: pillNames(labels, plural), remove: () => set.clear() }));
+}
+
+// True while the list is empty, so a run still loading (its build data) is not drawn over an empty list.
+let detailListEmpty = false;
+
 function renderDetailRunList(pageStep = 0) {
   const filtered = getDetailRuns();
   renderDetailActFilter(filterRuns());
@@ -499,9 +524,15 @@ function renderDetailRunList(pageStep = 0) {
   const runs = filtered.filter(r => runHasDetailTags(r) && playedWithAll(r));
   const container = document.getElementById("detail-run-list");
   detailRunPagination.hidden = runs.length <= DETAIL_RUNS_PER_PAGE;
+  detailListEmpty = !runs.length;
+  updateFilterSummary();
 
-  if (runs.length === 0) {
-    container.innerHTML = `<div style="color:var(--text-dim);padding:1rem;font-size:var(--fs-sm)">No runs match the current filters.</div>`;
+  if (detailListEmpty) {
+    container.innerHTML = `<div style="color:var(--text-dim);padding:1rem;font-size:var(--fs-sm)">No runs match the current filters. ${emptyClearButtonHtml("detail")}</div>`;
+    // The open run is one the filters hide: put it and its Jump to bar away until the list has runs again.
+    detailRenderToken++;
+    document.getElementById("detail-content").style.display = "none";
+    document.getElementById("detail-placeholder").style.display = "none";
     return;
   }
 
@@ -618,6 +649,7 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 // say which is coming meanwhile, and a later pick wins over one still loading.
 let detailRenderToken = 0;
 function renderDetailRun(run) {
+  if (detailListEmpty) return;
   if (!withRunGameData(run, () => renderDetailRun(run))) return;   // the run's build data first (js/game-builds.js)
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");

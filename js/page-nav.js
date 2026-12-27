@@ -82,42 +82,84 @@ function rerenderCurrentPage() {
 }
 
 // The one-line summary the filter rows collapse behind (.filter-summary in
-// dashboard.css; the bar starts collapsed at every width now, not just phone).
-// Looks its elements
-// up on each call because the filter bar's own setup rerenders before the
-// rest of this file has run.
-function updateFilterSummary() {
-  const playersLabels = { all: "All players", solo: "Solo", multi: "Multi" };
-  // Only modes the player has a checkbox for (see the Modes checkboxes below).
-  const modes = ALL_MODES.filter(m => sharedActiveModes.has(m)
+// dashboard.css; the bar starts collapsed at every width now, not just phone)
+// holds the run count, and the pill row under it one pill per filter that
+// differs from the built-in default, so the bar is marked active exactly when
+// there is a pill. Looks its elements up on each call because the filter bar's
+// own setup rerenders before the rest of this file has run.
+const PICK_PAGES = ["cards", "relics", "events"];
+
+// Ticked modes worth naming: only those the player has a checkbox for (see the Modes checkboxes below).
+function namedModes(modes) {
+  const ticked = new Set(modes);
+  return ALL_MODES.filter(m => ticked.has(m)
       && (!["blitz", "dread", "custom"].includes(m) || DATA.runsData.some(r => r.mode === m)))
     .map(m => MODE_LABELS[m]);
-  const nAscs = sharedActiveAscs.size;
-  const asc = nAscs === DATA.ascensions.length ? "All ascensions"
-            : nAscs === 0 ? "No ascensions"
-            : [...sharedActiveAscs].sort((a, b) => a - b).map(ascLabel).join(", ");
-  const date = sharedTsFrom === 0 && sharedTsTo === TS_NO_UPPER_BOUND ? "All time"
-             : `${sharedTsFrom > 0 ? tsToDateStr(sharedTsFrom) : "…"} → ${sharedTsTo !== TS_NO_UPPER_BOUND ? tsToDateStr(sharedTsTo - 86400) : "…"}`;
-  const modesText = modes.length ? modes.join(", ") : "No modes";
-  const buildText = sharedActiveBuilds.size === 1 ? [...sharedActiveBuilds][0] : sharedBuildSummary();
+}
+
+// Up to two names, else how many there are.
+const pillNames = (names, plural) => names.length > 2 ? `${names.length} ${plural}` : names.join(", ");
+
+function dateRangeLabel(from, to) {
+  const first = from > 0 ? tsToDateStr(from) : "…", last = to !== TS_NO_UPPER_BOUND ? tsToDateStr(to - 86400) : "…";
+  return first === last && first === tsToDateStr(Date.now() / 1000) ? "Today" : `${first} → ${last}`;
+}
+
+// The pill for one sharedFilterDiff() field: its label, and the change to the live state that resets it.
+function sharedFilterPill(field, state) {
+  const base = SHARED_FILTER_HARDCODED_DEFAULTS;
+  switch (field) {
+    case "char": return { label: fmtCharName(state.char), reset: s => { s.char = "ALL"; } };
+    case "players": return { label: savedModeState(state).players === "solo" ? "Solo" : "Multi", reset: s => { s.players = "all"; } };
+    case "modes": case "runModes": {
+      const names = namedModes(state[field]);
+      return { label: names.length ? pillNames(names, "modes") : "No modes", reset: s => { s[field] = [...base[field]]; } };
+    }
+    case "mods": return { label: state.mods === "modded" ? "Modded" : "Unmodded", reset: s => { s.mods = "all"; } };
+    case "ascs": {
+      const ascs = savedAscState(state).ascs.sort((a, b) => a - b);
+      return { label: ascs.length ? pillNames(ascs.map(ascLabel), "ascensions") : "No ascensions", reset: s => { delete s.ascs; } };
+    }
+    case "split": return { label: "Split columns", reset: s => { s.ascGranular = false; } };
+    case "builds": {
+      const builds = savedBuilds(state);
+      return { label: builds.length && builds.length <= 2 ? builds.join(", ") : sharedBuildSummary(),
+        reset: s => { s.builds = [...base.builds]; s.allBuilds = base.allBuilds; } };
+    }
+    case "date": return { label: dateRangeLabel(state.tsFrom, state.tsTo), reset: s => { s.tsFrom = base.tsFrom; s.tsTo = base.tsTo; } };
+  }
+}
+
+// One {label, remove} per filter narrowing `page`: the shared fields that page reads, and on Runs the run
+// list's own filters (js/run-detail.js).
+function activeFilterPills(page = currentPage) {
+  const state = liveSharedFilterState();
+  const unread = page === "overview" ? null : modeKeyOf(page) === "modes" ? "runModes" : "modes";
+  const pills = sharedFilterDiff(state, SHARED_FILTER_HARDCODED_DEFAULTS)
+    // Overview reads its own modes, builds and dates; the rest sit at their defaults there (the live
+    // character is the other pages' pick).
+    .filter(field => page === "overview" ? ["modes", "builds", "date"].includes(field) : field !== unread)
+    .map(field => {
+      const pill = sharedFilterPill(field, state);
+      return { label: pill.label, remove: () => {
+        const next = liveSharedFilterState();
+        pill.reset(next);
+        applySharedFilterState(next);
+      } };
+    });
+  if (page === "detail") pills.push(...detailListPills());
+  return pills;
+}
+
+function updateFilterSummary() {
   // Overview unlocks only mode, build and date; the rest sit at their defaults there.
   const locked = currentPage === "overview";
-  const parts = locked ? [modesText, buildText, date] : [
-    sharedActiveChar === "ALL" ? "All characters" : fmtCharName(sharedActiveChar),
-    playersLabels[sharedActivePlayers],
-    modesText,
-    ...(sharedActiveMods !== "all" ? [sharedActiveMods === "modded" ? "Modded" : "Unmodded"] : []),
-    asc,
-    buildText,
-    date,
-  ];
-  const visible = DATA.runsData.filter(run => runPassesFilters(run)).length;
-  const isDefault = sharedFilterStateEquals(liveSharedFilterState(), SHARED_FILTER_HARDCODED_DEFAULTS);
-  const active = !isDefault;
+  const visible = (currentPage === "detail" ? detailListRuns() : filterRuns()).length;
+  const pills = activeFilterPills();
   const bar = document.getElementById("shared-filter-bar");
   if (sharedFiltersLoaded) syncFilterPresetSelection();
   bar.classList.toggle("filters-locked", locked);
-  bar.classList.toggle("filters-active", active);
+  bar.classList.toggle("filters-active", pills.length > 0);
   bar.querySelectorAll(".filter-group").forEach(group => {
     group.classList.toggle("is-locked", locked && group.dataset.overview !== "unlocked");
   });
@@ -125,12 +167,78 @@ function updateFilterSummary() {
     control.disabled = (locked && !control.closest("[data-overview='unlocked']")) || (control.id === "shared-filter-preset-delete"
       && !document.getElementById("shared-filter-presets").value.startsWith("preset:"));
   });
-  const summary = `${visible === DATA.runsData.length ? runCount(visible) : `${fmtInt(visible)} of ${fmtInt(DATA.runsData.length)} runs`} · ${parts.join(" · ")}`;
+  const shownRuns = visible === DATA.runsData.length ? runCount(visible) : `${fmtInt(visible)} of ${fmtInt(DATA.runsData.length)} runs`;
+  // The pick pages' default modes hide runs of their own, so those pages name the modes beside the count.
+  const modes = PICK_PAGES.includes(currentPage) ? ` · ${namedModes(sharedActiveModes).join(", ") || "No modes"}` : "";
   const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
-  summaryText.textContent = summary;
-  summaryText.title = summary;
+  summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes)}`;
+  summaryText.title = shownRuns + modes;
 
+  const row = document.getElementById("shared-filter-pills");
+  row.hidden = !pills.length;
+  row.innerHTML = pills.length ? pills.map((p, i) =>
+    `<button type="button" class="pill" data-pill="${i}" aria-label="Remove ${escapeHtml(p.label)} filter">${escapeHtml(p.label)} <span aria-hidden="true">×</span></button>`).join("")
+    + `<button type="button" class="toggle-btn" id="shared-filters-clear">Clear filters</button>` : "";
 }
+
+// The page's own filters (name search, type, act, seed chips), which the empty states clear as well.
+const PAGE_OWN_FILTERS = {
+  cards:  () => [cardsPageFiltered, clearCardsPageFilters],
+  relics: () => [relicsPageFiltered, clearRelicsPageFilters],
+  events: () => [eventsPageFiltered, clearEventsPageFilters],
+  seeds:  () => [seedsPageFiltered, clearSeedsPageFilters],
+};
+
+// The button an empty list carries when the filters are why it is empty, "" when there is nothing to clear.
+function emptyClearButtonHtml(page) {
+  const own = PAGE_OWN_FILTERS[page]?.()[0]();
+  return own || activeFilterPills(page).length
+    ? `<button type="button" class="toggle-btn" data-clear-empty>Clear filters</button>` : "";
+}
+
+function setEmptyClearSlot(id, page, empty) {
+  const slot = document.getElementById(id);
+  slot.innerHTML = empty ? emptyClearButtonHtml(page) : "";
+  slot.hidden = !slot.innerHTML;
+}
+
+// "Clear filters": the live filters go back to the built-in defaults (on Overview, only its own), the
+// run list's filters are emptied and a shared link's ?filters= is dropped. The saved default stays
+// ("Reset filters" is what deletes it).
+function clearFilters() {
+  const base = SHARED_FILTER_HARDCODED_DEFAULTS;
+  document.getElementById("shared-filter-presets").value = "default";
+  document.getElementById("shared-filter-preset-name").value = "";
+  const url = new URL(location.href);
+  url.searchParams.delete("filters");
+  history.replaceState(null, "", url);
+  if (currentPage === "overview") {
+    applySharedFilterState({ ...liveSharedFilterState(), modes: [...base.modes], builds: [...base.builds],
+      allBuilds: base.allBuilds, tsFrom: base.tsFrom, tsTo: base.tsTo });
+  } else {
+    clearDetailListFilters();
+    applySharedFilterState(base);
+  }
+  rerenderCurrentPage();
+}
+
+document.getElementById("shared-filter-pills").addEventListener("click", e => {
+  const button = e.target.closest("button");
+  if (!button) return;
+  if (button.id === "shared-filters-clear") clearFilters();
+  else {
+    activeFilterPills()[+button.dataset.pill]?.remove();
+    rerenderCurrentPage();
+  }
+  // The button is gone with the redraw: keep the keyboard's place in the bar.
+  (document.querySelector("#shared-filter-pills button") || document.getElementById("shared-filter-summary")).focus({ preventScroll: true });
+});
+
+document.addEventListener("click", e => {
+  if (!e.target.closest("[data-clear-empty]")) return;
+  PAGE_OWN_FILTERS[currentPage]?.()[1]();
+  clearFilters();
+});
 
 document.getElementById("shared-filter-summary").addEventListener("click", e => {
   const open = document.getElementById("shared-filter-bar").classList.toggle("expanded");
@@ -904,10 +1012,6 @@ function savedAscState(state) {
   return { granular, ascs };
 }
 
-function sameAscState(a, b) {
-  return a.granular === b.granular && a.ascs.length === b.ascs.length && a.ascs.every(x => b.ascs.includes(x));
-}
-
 // Advisory badge next to Save/Reset, shown whenever the live filter state
 // has drifted from whatever baseline the session actually started from —
 // the saved preference if one exists, otherwise the hardcoded defaults.
@@ -916,26 +1020,29 @@ function sameAscState(a, b) {
 // a warning color — this is a "you might want to save this" nudge, not
 // an error state; plenty of filter changes are just browsing and don't
 // need saving.
-function sameModeState(a, b) {
-  return a.players === b.players && a.modes.length === b.modes.length && a.modes.every(m => b.modes.includes(m));
-}
-
-// The run lists' ticks; a state from before they had their own means every mode.
-function sameRunModes(a, b) {
-  const list = st => [...new Set(Array.isArray(st.runModes) ? st.runModes : SHARED_FILTER_HARDCODED_DEFAULTS.runModes)].sort().join(",");
-  return list(a) === list(b);
+// The filters in which two states differ, one name per filter: the comparison behind
+// sharedFilterStateEquals and the bar's pills.
+function sharedFilterDiff(a, b) {
+  const list = values => [...new Set(values)].sort().join(",");
+  const aMode = savedModeState(a), bMode = savedModeState(b);
+  const aAsc = savedAscState(a), bAsc = savedAscState(b);
+  // The run lists' ticks; a state from before they had their own means every mode.
+  const runModes = st => list(Array.isArray(st.runModes) ? st.runModes : SHARED_FILTER_HARDCODED_DEFAULTS.runModes);
+  return Object.entries({
+    char: a.char !== b.char,
+    players: aMode.players !== bMode.players,
+    modes: list(aMode.modes) !== list(bMode.modes),
+    runModes: runModes(a) !== runModes(b),
+    mods: (a.mods ?? "all") !== (b.mods ?? "all"),
+    ascs: list(aAsc.ascs) !== list(bAsc.ascs),
+    split: aAsc.granular !== bAsc.granular,
+    builds: list(savedBuilds(a)) !== list(savedBuilds(b)),
+    date: a.tsFrom !== b.tsFrom || a.tsTo !== b.tsTo,
+  }).filter(([, differs]) => differs).map(([field]) => field);
 }
 
 function sharedFilterStateEquals(a, b) {
-  const aBuilds = savedBuilds(a), bBuilds = savedBuilds(b);
-  return a.char === b.char
-    && sameModeState(savedModeState(a), savedModeState(b))
-    && sameRunModes(a, b)
-    && (a.mods ?? "all") === (b.mods ?? "all")
-    && sameAscState(savedAscState(a), savedAscState(b))
-    && a.tsFrom === b.tsFrom
-    && a.tsTo === b.tsTo
-    && aBuilds.length === bBuilds.length && aBuilds.sort().join(",") === bBuilds.sort().join(",");
+  return !sharedFilterDiff(a, b).length;
 }
 
 function sharedFilterBaseline() {
