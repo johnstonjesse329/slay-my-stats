@@ -112,6 +112,19 @@ class Validate(unittest.TestCase):
         self.assertEqual(self.problems(lambda o: o["checks"][0]["steps"].extend(
             [{"select": ["#s", "v"]}, {"fill": ["#f", "t"]}, {"wait_for": "#w"}])), [])
 
+    def test_scroll_step_rules(self):
+        add = lambda v: (lambda o: o["checks"][0]["steps"].append({"scroll": v}))
+        self.assertEqual(self.problems(add(["#list", 40])), [])
+        for bad in ("#list", ["#list"], ["#list", 0], ["#list", -5], ["#list", True], ["#list", 1.5],
+                    ["#list", "40"], ["", 40], [3, 40], ["#list", 40, 1]):
+            self.has(add(bad), "scroll needs [selector, pixels]")
+
+    def test_topmost_takes_only_literal_true(self):
+        add = lambda v: (lambda o: o["checks"][0]["expect"].append({"selector": "a", "topmost": v}))
+        self.assertEqual(self.problems(add(True)), [])
+        for bad in (False, 1, "true", None):
+            self.has(add(bad), "topmost must be true")
+
     def test_path_and_viewport(self):
         self.has(lambda o: o["checks"][0].update(path="u/x"), "path must be a string starting with /")
         self.has(lambda o: o["checks"][0].update(path="/u/{who}"), "{player} placeholder")
@@ -235,6 +248,13 @@ PAGE = """<!doctype html><html><body>
 <ul id="cards"><li class="card" data-k="a">Alpha</li><li class="card" data-k="b">Beta</li></ul>
 <button id="go" onclick="document.getElementById('cards').insertAdjacentHTML('beforeend','<li class=char-card>Ironclad</li><li class=char-card>Silent</li>')">go</button>
 <select id="s"><option value="x">X</option><option value="y">Y</option></select>
+<div id="box" style="height:60px;overflow:auto;scroll-behavior:smooth"><div style="height:600px">tall</div></div>
+<div id="flat" style="height:60px;overflow:auto">short</div>
+<div id="clear" style="width:200px;height:30px"><span style="display:block;width:100%;height:100%">child</span></div>
+<div style="position:relative;width:200px;height:30px"><div id="under" style="height:30px">under</div>
+<div id="lid" style="position:absolute;left:100px;top:0;width:100px;height:30px;background:red"></div></div>
+<div style="width:200px;border:1px solid;border-radius:12px;overflow:hidden"><div id="round" style="height:44px">r</div></div>
+<div id="empty" style="width:200px;height:0"></div>
 <script>setTimeout(function(){document.getElementById('ready').hidden=false;},50);</script>
 </body></html>"""
 NEVER_READY = PAGE.replace("setTimeout(", "var _=(").replace(",50);", ",50);")
@@ -292,6 +312,39 @@ class Runner(unittest.TestCase):
         for exp, want in cases:
             r = self.run_it([exp])
             self.assertEqual(r.ok, want, (exp, r.failures))
+
+    def test_topmost_uncovered_and_descendant_hits_pass(self):
+        r = self.run_it([{"selector": "#clear", "topmost": True}])   # every point lands on the child
+        self.assertTrue(r.ok, r.failures)
+        r = self.run_it([{"selector": "#round", "topmost": True}])   # a parent's rounded corners are not a cover
+        self.assertTrue(r.ok, r.failures)
+
+    def test_topmost_covered_names_the_cover_and_point(self):
+        r = self.run_it([{"selector": "#under", "topmost": True}])
+        self.assertFalse(r.ok)
+        self.assertRegex(r.failures[0], r"covered by div#lid at \(\d+, \d+\)")
+
+    def test_topmost_needs_a_visible_match_with_a_size(self):
+        for sel in ("#missing", "#empty"):
+            r = self.run_it([{"selector": sel, "topmost": True}])
+            self.assertFalse(r.ok, sel)
+            self.assertIn("no visible match", r.failures[0])
+
+    def test_scroll_moves_at_once_and_fails_when_it_cannot(self):
+        seen = []
+        orig = ic.evaluate
+
+        def spy(page, e):
+            seen.append(page.locator("#box").evaluate("el => el.scrollTop"))
+            return orig(page, e)
+        with mock.patch.object(ic, "evaluate", spy):
+            r = self.run_it([{"selector": "#box", "visible": True}], steps=[{"scroll": ["#box", 200]}])
+        self.assertTrue(r.ok, r.failures)
+        self.assertEqual(seen, [200])   # despite scroll-behavior: smooth
+        for sel, why in (("#flat", "did not move"), ("#missing", "step")):
+            r = self.run_it([{"selector": "#cards", "visible": True}], steps=[{"scroll": [sel, 20]}])
+            self.assertFalse(r.ok, sel)
+            self.assertIn(why, r.failures[0])
 
     def test_failure_line_carries_url_selector_operator_expected_observed(self):
         r = self.run_it([{"selector": ".card", "count": 3}])

@@ -1679,6 +1679,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   position: sticky;
   top: 0;
   background: var(--panel-2);
+  z-index: 2;   /* above the rows' positioned children (the rating bars on a phone) */
 }
 /* Clickable column headers that sort the list; the sorted one is gold with
    an arrow. The arrow sits in the gap before the label (after "Char"), so

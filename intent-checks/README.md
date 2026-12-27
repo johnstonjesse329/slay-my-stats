@@ -30,7 +30,8 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
         {"select": ["selector", "value"]},
         {"fill": ["selector", "text"]},
         {"wait_for": "selector"},
-        {"pick_files": "selector"}       choose the upload_stub files in a folder input
+        {"pick_files": "selector"},      choose the upload_stub files in a folder input
+        {"scroll": ["selector", 300]}    set the first match's scrollTop at once (a positive integer); fails if missing or it did not move
       ],
       "expect": [                        at least one
         {"selector": "...", "count": 3},        one operator each:
@@ -38,6 +39,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
         {"selector": "...", "max": 0},          absent: true | visible: true
         {"selector": "...", "absent": true},    text: "substring of an element's text"
         {"selector": "...", "text": "..."},     attr: ["name", "value"]
+        {"selector": "...", "topmost": true},   topmost: true: nothing is painted over the first match
         {"selector": "...", "new": true, "visible": true}
       ]
     }
@@ -50,6 +52,8 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
 - Unknown keys or operators are errors, so a typo fails at `ready`.
 - `ready_when` comes first: if it never becomes visible the check is inconclusive (never a pass, never proof of a
   baseline). A step that fails is a failure (inconclusive on the baseline).
+- `topmost` needs the first match visible. It scrolls it into view, clips its box to the viewport and hit-tests a grid
+  of points inset 6px from its edges: every one must return the element or a descendant. A part hidden by a scroll box counts as covered.
 - Each expectation waits up to 5 seconds for its condition; a failed assertion is never retried.
 - Write the user-visible delta: counts per mode, per-character cards for a named character, the legacy element gone,
   exact text. A positive loaded state always comes before a negative assertion.
