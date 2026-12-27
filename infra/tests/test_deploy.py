@@ -111,6 +111,37 @@ class GammaGate(unittest.TestCase):
         with self.assertRaisesRegex(deploy.DeployError, "last passed aaaaaaa"):
             deploy.require_gamma_ok(None)
 
+    def ui_diff_base(self):
+        """The commit the next browser checks would diff from, or None."""
+        with mock.patch.object(deploy.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")) as ran:
+            if deploy.popup_files_changed("f" * 40) is None:
+                return None
+        return ran.call_args.args[0][4]
+
+    def rollback_to(self, sha):
+        with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
+            deploy.record_gamma_ok(sha)
+
+    def test_a_rollback_passes_the_prod_gate_but_keeps_the_browser_check_base(self):
+        self.head("b" * 40)
+        deploy.record_gamma_ok("a" * 40)
+        self.rollback_to("b" * 40)
+        deploy.require_gamma_ok(None)
+        self.assertEqual(self.ui_diff_base(), "a" * 40)
+        self.rollback_to("c" * 40)
+        self.assertEqual(self.ui_diff_base(), "a" * 40)
+        deploy.record_gamma_ok("d" * 40)
+        self.assertEqual(self.ui_diff_base(), "d" * 40)
+
+    def test_a_rollback_keeps_a_pass_recorded_before_the_second_stamp_existed(self):
+        self.file.write_text("a" * 40, encoding="utf-8")
+        self.rollback_to("b" * 40)
+        self.assertEqual(self.ui_diff_base(), "a" * 40)
+
+    def test_a_rollback_with_no_earlier_pass_leaves_the_base_unknown(self):
+        self.rollback_to("b" * 40)
+        self.assertIsNone(self.ui_diff_base())
+
     def test_a_dirty_tree_records_nothing(self):
         self.head("a" * 40, dirty=True)
         deploy.record_gamma_ok(None)  # a dirty tree has no commit to pass
@@ -177,6 +208,15 @@ class UiCheckGate(unittest.TestCase):
 
     def test_runs_everything_when_the_change_cannot_be_told(self):
         self.assertEqual(self.names(None), {c.name for c in deploy.ui_checks.CHECKS})
+
+    def test_a_rollback_runs_no_browser_checks(self):
+        with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
+            ran, printed = self.run_check(None)
+            with mock.patch("sys.stdout", io.StringIO()):
+                self.assertIs(deploy.check_ui("gamma", "a" * 40), False)
+        self.assertEqual(ran, [])
+        self.assertEqual(len(printed.splitlines()), 1)
+        self.assertIn("rollback", printed)
 
     def test_an_unmapped_file_runs_everything_and_says_so(self):
         ran, printed = self.run_check(["js/brand-new.js"])
@@ -370,6 +410,13 @@ class UiBaselineWiring(unittest.TestCase):
         ui.assert_not_called()
         rec.assert_not_called()
         self.assertIn("ui checks skipped: only Lambda/doc/test files", out)
+
+    def test_a_rollback_goes_straight_to_check_ui_and_records_nothing(self):
+        with mock.patch.object(sys, "argv", ["deploy.py", "--rollback"]):
+            ui, rec, out = self.run_validate((False, "x"), False)
+        ui.assert_called_once()
+        rec.assert_not_called()
+        self.assertNotIn("ui checks run", out)
 
     def test_a_full_pass_records_the_baseline(self):
         ui, rec, out = self.run_validate((False, "no UI-check pass recorded for gamma"), True)
@@ -1267,6 +1314,48 @@ class IngestTestGate(unittest.TestCase):
         p = mock.patch.object(deploy, "_tests_ok_file", return_value=self.root / "tests-ok")
         p.start()
         self.addCleanup(p.stop)
+        self.gate_file(f"TEST_MODULES = {deploy.TEST_MODULES!r}\nTEST_MODULE = TEST_MODULES[0]\n")
+
+    def gate_file(self, text):
+        """The exported commit's tools/deploy.py, which holds the gate's lists."""
+        (self.root / "tools").mkdir(exist_ok=True)
+        (self.root / "tools" / "deploy.py").write_text(text, encoding="utf-8")
+
+    def modules_run(self, popen):
+        return [c.args[0][-1] for c in popen.call_args_list]
+
+    def test_an_older_commit_runs_only_the_modules_it_lists(self):
+        self.gate_file('TEST_MODULES = ("m.one", "m.two", "m.three")\nTEST_MODULE = TEST_MODULES[0]\n')
+        self.assertEqual(self.modules_run(self.gate(["run.py"])[0]), ["m.one", "m.two", "m.three"])
+
+    def test_a_single_test_module_works(self):
+        self.gate_file('TEST_MODULE = "m.only"\n')
+        self.assertEqual(self.modules_run(self.gate(["run.py"])[0]), ["m.only"])
+
+    def test_skips_are_the_ones_the_commit_allows(self):
+        out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'x'\nRan 41")
+        self.gate_file('TEST_MODULE = "m.only"\nWHY = "w"\nALLOWED_SKIPS: dict[str, str] = {"test_a": WHY}\n')
+        self.assertIn("1 skipped", self.gate(["run.py"], out=out)[1])
+        self.gate_file('TEST_MODULE = "m.only"\n')
+        with self.assertRaises(deploy.DeployError):
+            self.gate(["run.py"], out=out)
+
+    def test_a_missing_or_unreadable_list_fails(self):
+        for text in ("", "x = (", "TEST_MODULES = ()", "TEST_MODULES = tuple(NAMES)", "TEST_MODULES = ('a', B)",
+                     "TEST_MODULE = NAME", "TEST_MODULE = 'm'\nALLOWED_SKIPS = dict(a='b')",
+                     "TEST_MODULE = 'm'\nALLOWED_SKIPS = {**OLD}", None):
+            with self.subTest(text=text):
+                if text is None:
+                    (self.root / "tools" / "deploy.py").unlink()
+                else:
+                    self.gate_file(text)
+                with self.assertRaisesRegex(deploy.DeployError, "Tests failed"):
+                    self.gate(["run.py"])
+                self.assertFalse((self.root / "tests-ok").exists())
+
+    def test_this_checkouts_own_lists_are_readable(self):
+        with mock.patch.object(deploy, "SRC", REPO):
+            self.assertEqual(deploy.gate_lists(), (deploy.TEST_MODULES, set(deploy.ALLOWED_SKIPS)))
 
     def gate(self, changed, code=0, out=OK):
         with mock.patch.object(deploy, "test_files_changed", return_value=changed), \
@@ -1316,8 +1405,8 @@ class IngestTestGate(unittest.TestCase):
 
     def test_an_allowlisted_skip_passes(self):
         out = self.OK.replace("Ran 41", "test_a (m.C.test_a) ... skipped 'x'\nRan 41")
-        with mock.patch.dict(deploy.ALLOWED_SKIPS, {"test_a": "reason"}):
-            self.assertIn(f"{len(deploy.TEST_MODULES)} skipped", self.gate(["run.py"], out=out)[1])
+        self.gate_file(f"TEST_MODULES = {deploy.TEST_MODULES!r}\nALLOWED_SKIPS = {{'test_a': 'reason'}}\n")
+        self.assertIn(f"{len(deploy.TEST_MODULES)} skipped", self.gate(["run.py"], out=out)[1])
 
     def test_a_zero_or_missing_scan_aborts(self):
         for out in (self.OK.replace("scanned 12", "scanned 0"), "Ran 41 tests in 3.2s\n\nOK\n"):
@@ -1337,7 +1426,7 @@ class IngestTestGate(unittest.TestCase):
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
         self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests",
-                                                  "tools/power_curve/derive_telemetry.py"})
+                                                  "tools/power_curve/derive_telemetry.py", "tools/deploy.py"})
 
     def test_the_measured_suite_with_the_derivation_guard_is_in_the_gate(self):
         self.assertIn("infra.tests.test_measured", deploy.TEST_MODULES)
