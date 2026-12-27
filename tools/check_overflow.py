@@ -320,6 +320,8 @@ def relic_names():
 def scan_relic_names(page, size):
     w, h, _, mobile = size
     names, fails = relic_names(), []
+    if not names:
+        return [("relic name clipped", "relic_data.json gave no relic names to check")]
     for vw, vh in ((w, h), *(PHONE_WIDTHS if mobile else ())):
         page.set_viewport_size({"width": vw, "height": vh})
         page.wait_for_timeout(300)

@@ -3753,6 +3753,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   .detail-run-item, .detail-run-header-row { padding-left: 4px; padding-right: 2px; font-size: var(--fs-xs); }
   .detail-run-item > * { font-size: var(--fs-xs); }
   #detail-run-list { scrollbar-width: thin; }
+  /* A Keeping Up card's rating pill goes under its title when both do not fit. */
+  .keep-act h3 { flex-wrap: wrap; }
   .detail-run-item > :not(:first-child, :empty),
   .detail-run-header-row > :not(:first-child, :empty) { padding-left: 0.1rem; }
 }
