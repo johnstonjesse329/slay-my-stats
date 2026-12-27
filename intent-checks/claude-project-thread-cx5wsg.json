@@ -10,7 +10,7 @@
     {
       "name": "Hall of Fame page",
       "path": "/hall-of-fame",
-      "ready_when": "#hall-of-fame .hof-feat, #main-content p a",
+      "ready_when": "#hall-of-fame .hof-feat, body > h1",
       "expect": [
         {"selector": ".site-browse a[href='/hall-of-fame']", "count": 1, "new": true},
         {"selector": "#hall-of-fame .hof-feat", "count": 8, "new": true},
