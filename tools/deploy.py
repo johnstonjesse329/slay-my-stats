@@ -110,7 +110,8 @@ diff and a y/N, when that file changes:
 
 Before anything is deployed, a push that changes run.py, `infra/lambda/` or `infra/tests/` (measured
 from the commit the tests last passed on, kept in `slay-my-stats-tests-ok` in the git directory; unknown
-means run) runs `python -m unittest infra.tests.test_ingest` and then `infra.tests.test_measured` and `infra.tests.test_log_health` (each in its own
+means run) runs `python -m unittest` on each module in TEST_MODULES, as listed in the deployed commit's
+own copy of this file (each in its own
 process) with the infra venv's python on the build: the run.py help checks, the local-runs scan, the Lambda
 tests and the derivation-version guard (it hashes the stored-log reading, derive_telemetry.py included). It streams to the deploy log, prints
 `Tests: N passed`, and any failure, error or test that cannot load (a missing boto3 included) aborts
@@ -153,6 +154,7 @@ and exits before touching anything.
 (the hook only runs the secrets check): the way to land a branch without deploying it.
 """
 
+import ast
 import contextlib
 import base64
 import datetime
@@ -1654,10 +1656,23 @@ def _gamma_ok_file() -> Path:
     return _git_common() / "slay-my-stats-gamma-ok"
 
 
+def _ui_diff_base_file() -> Path:
+    return _gamma_ok_file().with_name("slay-my-stats-gamma-ui-base")
+
+
 def record_gamma_ok(commit: str | None) -> None:
-    """Remember the commit gamma just deployed and passed the check on. A dirty tree isn't a commit, so it records nothing."""
-    if commit:
-        _gamma_ok_file().write_text(commit, encoding="utf-8")
+    """Remember the commit gamma just deployed and passed the check on. A dirty tree isn't a commit, so it records nothing.
+    The browser checks pick their files from a second stamp (popup_files_changed), which a rollback leaves
+    where it was: it ran no browser checks."""
+    if not commit:
+        return
+    base = _ui_diff_base_file()
+    if "--rollback" not in sys.argv:
+        base.write_text(commit, encoding="utf-8")
+    elif not base.exists():   # keep the pass from before this rollback; empty means unknown, so all run
+        f = _gamma_ok_file()
+        base.write_text(f.read_text(encoding="utf-8") if f.exists() else "", encoding="utf-8")
+    _gamma_ok_file().write_text(commit, encoding="utf-8")
 
 
 def require_gamma_ok(commit: str | None) -> None:
@@ -1711,8 +1726,10 @@ POPUP_SIZES = ui_checks.POPUP_SIZES
 
 def popup_files_changed(commit: str | None, files: tuple[str, ...] = ()) -> list[str] | None:
     """The files (all of them, or those matching the `files` pathspecs) that differ between the commit gamma
-    last passed and this one, a rename counting under both names; None when that can't be told."""
-    f = _gamma_ok_file()
+    last passed (rollbacks aside) and this one, a rename counting under both names; None when that can't be told."""
+    f = _ui_diff_base_file()
+    if not f.exists():
+        f = _gamma_ok_file()
     ok = f.read_text(encoding="utf-8").strip() if f.exists() else ""
     if not commit or not ok:
         return None
@@ -1857,10 +1874,16 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
     Returns True only when the selected jobs all ran and passed, with no group skipped by DEPLOY_SKIP_* and
     no check left unrun; a step that ran nothing returns False.
+    With --rollback (tools/ship.py passes it for a rollback) nothing runs: the check table is this
+    checkout's, and the older commit's scripts may not fit it.
     """
     st = st or Step({})
     if stage != "gamma":
         st.skip("gamma only")
+        return False
+    if "--rollback" in sys.argv:
+        print("Check: browser checks are not run on a rollback.")
+        st.skip("rollback")
         return False
     skipped_groups = tuple(g for g, var in ui_checks.SKIP_VARS.items() if os.environ.get(f"DEPLOY_SKIP_{var}") == "1")
     for g in skipped_groups:
@@ -1957,7 +1980,8 @@ def require_feedback_table(commit: str | None) -> None:
 
 # What the ingest test gate watches: run.py (the parser and its help text), the Lambda code and the tests.
 # A push that changes none of these (a site-only nit) skips the gate.
-TEST_FILES = ("run.py", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py")
+TEST_FILES = ("run.py", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
+              "tools/deploy.py")   # this file holds the gate's module list and allowed skips
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
 # reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes);
 # test_log_health holds the cut-off-log rule and the logHealth sanitizer.
@@ -2007,17 +2031,53 @@ def test_files_changed(commit: str | None) -> list[str] | None:
     return None if diff.returncode else [line for line in diff.stdout.splitlines() if line]
 
 
+def gate_lists() -> tuple[tuple[str, ...], set[str]]:
+    """(test modules, allowed skip names) as SRC's own tools/deploy.py lists them, read without importing it:
+    an export of an older commit has its own tests, not necessarily this checkout's. The modules are its
+    TEST_MODULES, or the single TEST_MODULE of an older file. A list that can't be read stops the deploy."""
+    path = Path(SRC) / "tools" / "deploy.py"
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError) as e:
+        raise DeployError(f"Tests failed: cannot read the test list from {path}: {e}")
+    values = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            values.update({t.id: node.value for t in node.targets if isinstance(t, ast.Name)})
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            values[node.target.id] = node.value
+
+    def literal(node):
+        try:
+            return ast.literal_eval(node)
+        except (ValueError, TypeError, SyntaxError):
+            return None
+
+    if "TEST_MODULES" in values:
+        modules = literal(values["TEST_MODULES"])
+    else:
+        single = literal(values.get("TEST_MODULE"))
+        modules = (single,) if isinstance(single, str) else None
+    if not (isinstance(modules, tuple) and modules and all(isinstance(m, str) and m for m in modules)):
+        raise DeployError(f"Tests failed: {path} has no readable, non-empty TEST_MODULES or TEST_MODULE.")
+    skips = values.get("ALLOWED_SKIPS", ast.Dict(keys=[], values=[]))   # the reasons may be names, so keys only
+    names = [literal(k) for k in skips.keys] if isinstance(skips, ast.Dict) else [None]
+    if not all(isinstance(n, str) for n in names):
+        raise DeployError(f"Tests failed: ALLOWED_SKIPS in {path} is not a dict with literal test names.")
+    return modules, set(names)
+
+
 def check_tests(commit: str | None, st: Step | None = None) -> None:
     """
     Before anything is deployed, when this deploy changes run.py, the Lambda or the tests (TEST_FILES, as
-    seen from the commit the tests last passed on; unknown means run them): run the ingest suite
-    (infra.tests.test_ingest, which holds the run.py help checks and the local-runs scan) and the measured suite
-    (infra.tests.test_measured, which holds DerivationVersionGuard), each in its own process, with the infra
-    venv's python on the build. The tests-ok stamp is written only after both pass. Any failure, error or unloadable test (a missing boto3 included) stops the deploy.
+    seen from the commit the tests last passed on; unknown means run them): run the modules SRC's own
+    tools/deploy.py lists (gate_lists; the first holds the run.py help checks and the local-runs scan),
+    each in its own process, with the infra venv's python on the build. The tests-ok stamp is written only
+    after all pass. Any failure, error or unloadable test (a missing boto3 included) stops the deploy.
     Unlike the browser checks it has no skip switch and "could not run" is a failure, not a note.
     The export has no local runs of its own, so the tests are pointed at the repo folder's (SMS_REPO_FOLDER).
-    A skipped test fails the gate unless ALLOWED_SKIPS names it, and the "help invariants: scanned N" line
-    of the test_ingest run must show N > 0.
+    A skipped test fails the gate unless that file's ALLOWED_SKIPS names it, and the "help invariants:
+    scanned N" line of the first module's run must show N > 0.
     """
     st = st or Step({})
     changed = test_files_changed(commit)
@@ -2026,10 +2086,11 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         st.skip("no run.py, Lambda or test file changed")
         return
     python = _venv_bin() / ("python.exe" if os.name == "nt" else "python")
-    print("Tests: ingest, measured and log-health suites (" + (", ".join(changed[:6]) + (" ..." if len(changed) > 6 else "")
+    modules, allowed = gate_lists()
+    print("Tests: test suites (" + (", ".join(changed[:6]) + (" ..." if len(changed) > 6 else "")
           if changed else "changed files unknown") + ")...", flush=True)
     counts, nskips, scanned = [], 0, None
-    for module in TEST_MODULES:
+    for module in modules:
         try:
             result = run([str(python), "-m", "unittest", "-v", module], stream=True,
                          env={**os.environ, "SMS_REPO_FOLDER": str(LOCAL)})
@@ -2040,11 +2101,11 @@ def check_tests(commit: str | None, st: Step | None = None) -> None:
         if n == 0:
             raise DeployError(f"Tests failed: {module} ran no tests.")
         skips = parse_skips(result.stdout)
-        unlisted = [t for t in skips if t not in ALLOWED_SKIPS]
+        unlisted = [t for t in skips if t not in allowed]
         if unlisted:
             raise DeployError(f"Tests failed: skipped in {module}, so they checked nothing: " + ", ".join(unlisted)
                               + " (see the lines above; a skip needs a named reason in ALLOWED_SKIPS).")
-        if module == TEST_MODULE:
+        if module == modules[0]:
             scan = re.search(r"help invariants: scanned (\d+) local runs", result.stdout)
             if not scan or int(scan[1]) == 0:
                 raise DeployError("Tests failed: the help-invariants scan saw no local runs "
@@ -2133,8 +2194,8 @@ def validate_site(stage: str, commit: str | None = None, validated: bool = False
         if validated:
             print("Check: the push already passed the UI checks for this commit, skipping them.")
             st.skip("validated by the push")
-        elif stage != "gamma":
-            check_ui(stage, commit, st)   # skips itself: gamma only
+        elif stage != "gamma" or "--rollback" in sys.argv:
+            check_ui(stage, commit, st)   # skips itself: gamma only, and not on a rollback
         else:
             fingerprint = borrowed_fingerprint()
             skip, why = ui_skip_decision(stage, commit, fingerprint)
