@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from preview_server import ROOT, start_server, stop_server   # noqa: E402
-from check_overflow import open_profile, candidate_slugs, new_context   # noqa: E402
+from check_overflow import open_profile, candidate_slugs, new_context, expand_folds   # noqa: E402
 
 PHONE = (390, 844, 2, True)
 DESKTOP = (1920, 1080, 1, False)
@@ -49,6 +49,7 @@ def phone_checks(browser, base, slug, fails, verbose):
         for tab in ("overview", "cards", "seeds", "detail", "events"):
             page.evaluate("h => { location.hash = h; }", "#" + tab)
             page.wait_for_timeout(500)
+            expand_folds(page)
             for name, fs in page.evaluate(INPUT_JS):
                 fails.append(f"input font   phone profile #{tab} {name}: {fs}px")
             for name, h in page.evaluate(TOUCH_JS, TOUCH):
