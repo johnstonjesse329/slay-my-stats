@@ -404,7 +404,7 @@ HANDED_CARDS = frozenset("CARD." + name for name in (
     "APOTHEOSIS", "APPARITION", "BRIGHTEST_FLAME", "DOWSING", "NEOWS_FURY", "RELAX", "WHISTLE", "WISH"))
 
 
-def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False) -> list[str]:
+def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False, hoarder: bool = False) -> list[str]:
     """
     The cards taken on this node's choose-a-card screens, which card_choices
     leaves out. The screen is identified by its source (the relic or event taken
@@ -431,10 +431,11 @@ def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False) -> list[str
         return []
 
     # One entry per card taken: the Hoarder modifier adds every card three times in a row.
+    # Without it three equal cards in a row are three cards (Scroll Boxes can hand those over).
     gained = []
     for cid, run_of in groupby(c.get("id") for c in ps.get("cards_gained") or []):
         size = len(list(run_of))
-        gained += [cid] * (size // 3 if size % 3 == 0 else size)
+        gained += [cid] * (size // 3 if hoarder and size % 3 == 0 else size)
     for choice in choices:      # a card reward on the same node records its own pick
         cid = (choice.get("card") or {}).get("id")
         if choice.get("was_picked") and cid in gained:
@@ -446,13 +447,21 @@ def screen_picks(node: dict, ps: dict, *, blitz_start: bool = False) -> list[str
 
     # Relic screens: cards arrive in the order the relics were obtained.
     spare = len(gained) - sum(RANDOM_CARD_RELICS.get(rid, 0) for rid in relics)
-    taken, pos = [], 0
+    # A copying effect (Bing Bong) puts a second handed-over card into cards_gained, where it
+    # looks like a spare one. The record can't say which it is, so a card equal to a handed-over
+    # one is never read as the pick, even if that means reporting no pick.
+    taken, handed, pos = [], set(), 0
     for rid in relics:
-        pos += RANDOM_CARD_RELICS.get(rid, 0)
-        if rid in SCREEN_RELICS and len(taken) < spare and pos < len(gained):
-            taken.append(gained[pos])
-            pos += 1
-    return taken
+        count = RANDOM_CARD_RELICS.get(rid, 0)
+        handed.update(gained[pos:pos + count])
+        pos += count
+        if rid in SCREEN_RELICS and len(taken) < spare:
+            while pos < len(gained) and gained[pos] in handed:
+                pos += 1
+            if pos < len(gained):
+                taken.append(gained[pos])
+                pos += 1
+    return [cid for cid in taken if cid not in handed]
 
 
 def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 0) -> list[dict]:
@@ -504,7 +513,7 @@ def extract_fights(data: dict, char: str, asc: int, won: bool, local_idx: int = 
         for node in act:
             ps = player_stats_at(node, local_idx)
             held_potions.update(str(pc.get("choice")) for pc in ps.get("potion_choices", []) if pc.get("was_picked"))
-            held_potions -= Counter(map(str, ps.get("potion_used", []) + ps.get("potion_discarded", [])))
+            held_potions -= Counter(map(str, (ps.get("potion_used") or []) + (ps.get("potion_discarded") or [])))
             timeline_potions.append(sum(held_potions.values()))
 
     fights = []
@@ -587,6 +596,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
     floor_idx = 0
     prev = None     # the node before this one, across acts
     blitz = data.get("game_mode") == "blitz"
+    hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
     for act_idx, act in enumerate(mph):
         if not isinstance(act, list):
             continue
@@ -653,7 +663,7 @@ def extract_timeline(data: dict, local_idx: int = 0, *, strict_seat: bool = Fals
                     bought[e[0]] -= 1               # unmarked shelf entry that was bought
                 else:
                     cards_skipped.append(e[0])
-            cards_rewarded += screen_picks(node, ps, blitz_start=blitz and floor_idx == 0)
+            cards_rewarded += screen_picks(node, ps, blitz_start=blitz and floor_idx == 0, hoarder=hoarder)
             card_picked = cards_rewarded[0] if cards_rewarded else (cards_bought[0] if cards_bought else None)
 
             relics_bought   = []
@@ -2238,6 +2248,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     # restChoices: { act (1-indexed): { choice: count } }
     rest_choices: dict[int, dict[str, int]] = {}
     floor_idx = 0
+    hoarder = "MODIFIER.HOARDER" in _run_modifiers(data)
     events: list = []        # [event id, first option, grant tokens, choice history] per visit
     ancient_screens: list = []   # what each ancient's screen showed: {floor, act, enc, offers: [[relic, chosen]]}
     for act_idx, act in enumerate(map_history):
@@ -2267,7 +2278,7 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
                        for cc in ps.get("card_choices", [])
                        for cid in [cc.get("card", {}).get("id", "")] if cid]
             entries += [[cid, True] for cid in screen_picks(
-                node, ps, blitz_start=data.get("game_mode") == "blitz" and floor_idx == 0)]
+                node, ps, blitz_start=data.get("game_mode") == "blitz" and floor_idx == 0, hoarder=hoarder)]
             for e in entries:                       # flagged picks claim first
                 if e[1] and bought.get(e[0]):
                     bought[e[0]] -= 1

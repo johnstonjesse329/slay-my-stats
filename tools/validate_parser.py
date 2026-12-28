@@ -146,14 +146,67 @@ def validate_run(data: dict, steam_id: str) -> list[str]:
                 problems.append(f"[{tag}] fight {f['enc']}: {err}")
                 break
             last, last_err = labelled_stats(before, steam_id, idx) if before else (None, None)
-            if last and not last_err and (last.get("max_hp") or 0) > 0:
-                hp_before = last.get("current_hp", 0)
+            if last and not last_err and (last.get("max_hp") or 0) > 0 and "current_hp" in last:
+                hp_before = last["current_hp"]
             else:       # no earlier record: back the fight's damage and healing out of its end HP
                 hp_before = ps.get("current_hp", 0) + ps.get("damage_taken", 0) - ps.get("hp_healed", 0)
             turns = (node.get("rooms") or [{}])[0].get("turns_taken", 0)
             if f["hp"] != hp_before or f["turns"] != turns:
                 problems.append(f"[{tag}] fight {f['enc']}: hp/turns are not the uploader's")
                 break
+    return problems + replay_problems(data, parsed, p, nodes, steam_id, idx, tag)
+
+
+def replay_problems(data, parsed, player, nodes, steam_id, idx, tag) -> list[str]:
+    """Timeline hpBefore, potions and relics held at each fight, and choose-a-card picks,
+    worked out again from the raw nodes without run.py's helpers."""
+    stats = []
+    for node in nodes:
+        ps, err = labelled_stats(node, steam_id, idx)
+        if err:
+            return []       # already reported by the floor checks
+        stats.append(ps)
+    relics = [r.get("floor_added_to_deck", 9999) for r in player.get("relics") or [] if r.get("id")]
+    picked_at, removed = {}, []     # removed relics: (floor gained, index of the node removing it)
+    for i, ps in enumerate(stats):
+        picked_at.update({c.get("choice"): i + 1 for c in ps.get("relic_choices") or [] if c.get("was_picked")})
+        removed += [(picked_at.pop(rid, 1), i) for rid in ps.get("relics_removed") or [] if rid]
+
+    problems, potions, fights = [], [], iter(parsed["fights"])
+    for i, (t, node, ps) in enumerate(zip(parsed["timeline"], nodes, stats)):
+        where = f"[{tag}] floor {i + 1}"
+        last = stats[i - 1] if i else {}
+        if (last.get("max_hp") or 0) > 0 and "current_hp" in last:
+            hp = last["current_hp"]
+        else:
+            hp = ps.get("current_hp", 0) + ps.get("damage_taken", 0) - ps.get("hp_healed", 0)
+        if t["hpBefore"] != hp:
+            problems.append(f"{where}: hpBefore {t['hpBefore']}, expected {hp}")
+
+        fight = next(fights, None) if node.get("map_point_type") in ("elite", "boss") else None
+        if fight:
+            if fight["potions"] != len(potions):
+                problems.append(f"{where}: potion count {fight['potions']}, expected {len(potions)}")
+            held = sum(added <= i for added in relics) + sum(added <= i <= gone for added, gone in removed)
+            if fight["relics"] != held:
+                problems.append(f"{where}: relic count {fight['relics']}, expected {held}")
+        potions += [c.get("choice") for c in ps.get("potion_choices") or [] if c.get("was_picked")]
+        for pid in (ps.get("potion_used") or []) + (ps.get("potion_discarded") or []):
+            if pid in potions:
+                potions.remove(pid)
+
+        # The plain screen case: one relic that only opens a screen, and one card gained.
+        took = [c.get("choice") for c in ps.get("relic_choices") or [] if c.get("was_picked")]
+        offered = ps.get("card_choices") or []
+        gained = [c.get("id") for c in ps.get("cards_gained") or []]
+        if (took in (["RELIC.LEAD_PAPERWEIGHT"], ["RELIC.MASSIVE_SCROLL"]) and len(gained) == 1
+                and offered and not any(c.get("was_picked") for c in offered)
+                and t["cardsRewarded"] != gained):
+            problems.append(f"{where}: screen pick {t['cardsRewarded']}, expected {gained}")
+        # Anywhere: a card reported as taken is one that was gained or flagged as picked.
+        known = set(gained) | {(c.get("card") or {}).get("id") for c in offered if c.get("was_picked")}
+        if set(t["cardsRewarded"]) - known:
+            problems.append(f"{where}: screen pick of a card that was never gained")
     return problems
 
 

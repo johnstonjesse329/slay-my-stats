@@ -3453,6 +3453,25 @@ class ParserFloorTests(unittest.TestCase):
                           card_choices=[{"card": {"id": "CARD.NO"}, "was_picked": False}])
         self.assertEqual(self.parse(("unknown", "EVENT.X", plain))["timeline"][0]["cardsRewarded"], [])
 
+    def beside_paperweight(self, first, gained, *, paperweight_first=False, **extra):
+        kind, room, ps = self.screen_node("RELIC.LEAD_PAPERWEIGHT", [], ["CARD.NO"])
+        ps["relic_choices"].insert(1 if paperweight_first else 0, {"choice": first, "was_picked": True})
+        ps["cards_gained"] = [{"id": c} for c in gained]
+        return self.parse((kind, room, ps), **extra)["timeline"][0]["cardsRewarded"]
+
+    def test_three_equal_cards_are_one_only_under_hoarder(self):
+        self.assertEqual(self.beside_paperweight(
+            "RELIC.SCROLL_BOXES", ["CARD.B", "CARD.B", "CARD.B", "CARD.T0"]), ["CARD.T0"])
+        self.assertEqual(self.beside_paperweight(
+            "RELIC.ARCANE_SCROLL", ["CARD.A"] * 3 + ["CARD.T0"] * 3,
+            modifiers=[{"id": "MODIFIER.HOARDER"}]), ["CARD.T0"])
+
+    def test_a_copy_of_a_handed_over_card_is_not_the_screen_pick(self):
+        for first in (False, True):
+            with self.subTest(paperweight_first=first):
+                self.assertEqual(self.beside_paperweight(
+                    "RELIC.ARCANE_SCROLL", ["CARD.A", "CARD.A"], paperweight_first=first), [])
+
     def test_blitz_draft_counts_its_taken_cards(self):
         ps = self.stat(cards_gained=[{"id": c} for c in ("CARD.A", "CARD.B", "CARD.C")],
                        card_choices=[{"card": {"id": "CARD.NO"}, "was_picked": False}])
@@ -3468,6 +3487,8 @@ class ParserFloorTests(unittest.TestCase):
         got = self.parse(("monster", "E.A", got_two),
                          ("monster", "E.B", self.stat(potion_discarded=["POTION.A"])),
                          ("elite", "E.C", self.stat()), players=[player])
+        # A null list is read as an empty one.
+        self.parse(("elite", "E.A", self.stat(potion_used=None, potion_discarded=None)))
         # RELIC.A came from the floor just before the fight, RELIC.B from the fight itself.
         self.assertEqual((got["fights"][0]["potions"], got["fights"][0]["relics"]), (1, 1))
 
@@ -3592,6 +3613,27 @@ class ValidatorTests(unittest.TestCase):
         finally:
             run.local_player_index = original
         self.assertTrue(problems, "validator accepted a parse of the wrong player")
+
+    def test_each_replay_check_rejects_a_mutated_parse(self):
+        ps = {"current_hp": 70, "max_hp": 80}
+        first = {**ps, "relic_choices": [{"choice": "RELIC.LEAD_PAPERWEIGHT", "was_picked": True}],
+                 "cards_gained": [{"id": "CARD.T"}], "card_choices": [{"card": {"id": "CARD.NO"}}],
+                 "potion_choices": [{"choice": "POTION.A", "was_picked": True}]}
+        data = minimal_run(1700000001, map_point_history=[[
+            {"map_point_type": "ancient", "player_stats": [first]},
+            {"map_point_type": "elite", "player_stats": [dict(ps)]}]])
+        self.assertEqual(validate_parser.validate_run(data, STEAM_ID), [])
+        good = run.parse_run_data(data, steam_id=STEAM_ID)
+        for name, mutate in (("hpBefore", lambda d: d["timeline"][1].update(hpBefore=1)),
+                             ("potion count", lambda d: d["fights"][0].update(potions=9)),
+                             ("relic count", lambda d: d["fights"][0].update(relics=9)),
+                             ("screen pick", lambda d: d["timeline"][0].update(cardsRewarded=[]))):
+            with self.subTest(name):
+                bad = json.loads(json.dumps(good))
+                mutate(bad)
+                with patch.object(run, "parse_run_data", return_value=bad):
+                    problems = validate_parser.validate_run(data, STEAM_ID)
+                self.assertTrue(any(name in p for p in problems), problems)
 
     def test_accepts_the_real_history(self):
         """The made-up run above can't notice the validator falling behind the
