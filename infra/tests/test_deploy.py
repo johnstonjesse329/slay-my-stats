@@ -691,13 +691,14 @@ class UiRunner(unittest.TestCase):
         self.assertIn("no browser", text)
 
     def test_each_job_gets_its_own_temp_folder_and_it_is_removed_afterwards(self):
-        seen = self.root / "temps"
+        seen = self.root / "temps"     # one file per job: two processes appending to one file can lose a line on Windows
+        seen.mkdir()
         (self.root / "tools" / "temp.py").write_text(
             "import os, tempfile\n"
-            f"open({str(seen)!r}, 'a').write(tempfile.gettempdir() + '\\n')\n"
+            f"open(os.path.join({str(seen)!r}, str(os.getpid())), 'w').write(tempfile.gettempdir())\n"
             "open(os.path.join(tempfile.gettempdir(), 'mine'), 'w').close()\n", encoding="utf-8")
         self.run_checks([("t1", "temp.py", 1), ("t2", "temp.py", 1)])
-        folders = seen.read_text(encoding="utf-8").split()
+        folders = [f.read_text() for f in seen.iterdir()]
         self.assertEqual(len(set(folders)), 2)
         self.assertFalse([f for f in folders if Path(f).exists()])
 
@@ -716,12 +717,13 @@ class UiRunner(unittest.TestCase):
                 "    time.sleep(0.02)\n"
                 "peak = max(peak, len(os.listdir(d)))\n"
                 "time.sleep(0.3)\n"          # hold the slot, so an over-cap start would see 3
-                f"open(os.path.join({str(self.root)!r}, 'peaks.txt'), 'a').write(str(peak) + '\\n')\n"
+                f"open(os.path.join({str(self.root)!r}, 'peak-%d' % os.getpid()), 'w').write(str(peak))\n"
                 "os.remove(mine)\n")
         (self.root / "tools" / "gate.py").write_text(gate, encoding="utf-8")
         res = self.run_checks([(f"gate{i}", "gate.py", 1) for i in range(4)], cap=2)
         self.assertEqual([r.code for r in res], [0, 0, 0, 0])
-        peaks = [int(x) for x in (self.root / "peaks.txt").read_text().split()]
+        peaks = [int(f.read_text()) for f in self.root.glob("peak-*")]
+        self.assertEqual(len(peaks), 4)
         self.assertEqual(max(peaks), 2)      # two ran together (each waited for the other)
     def test_a_heavy_check_takes_its_slots(self):
         self.run_checks([("heavy", "ok.py", 3), ("light", "ok.py", 2)], cap=4)   # 3 + 2 > 4: one after the other

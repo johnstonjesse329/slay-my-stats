@@ -59,7 +59,7 @@ PARSER_SCOPES = {
          "handler_unchanged": True},
     # 22: runs are never held for their game version any more (handler.unknown_ids, counts_since) and
     # rebuild_profile tags every run's versionStatus, so every profile's derived files can change.
-    22: {"all": "the build hold was removed and rebuild_profile changed (versionStatus tags, counts_since), so every profile's derived data can change"},
+    22: {"all": "the build hold was removed and rebuild_profile changed (versionStatus tags, counts_since), so every profile's derived data can change"},  # beta-info-ok: the reason names the tag, reads nothing
     # 23: a help call with a "src" (the bot-pick log) is kept as "call" and gets "followedCall"; the new help kinds and
     # "bot_health" are kept; only mod uploads whose help log holds a "src" can parse differently.
     # handler.py is untouched (git diff bb9a34a -- infra/lambda/ingest/handler.py is empty).
