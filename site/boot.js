@@ -1369,15 +1369,18 @@
   // Says the page is still working: on a slow connection it can sit empty for a long while.
   // It goes under the band and takes no space (dashboard.css, .profile-loading-note).
   let loadingNoteTimer;
+  const STILL_LOADING = "Still loading runs…";
   function addLoadingNote() {
     const main = document.getElementById("main-content");
     if (!main) return;
     const glyph = el("i", { textContent: "◐" }), text = el("span", { textContent: "Loading runs…" });
     glyph.setAttribute("aria-hidden", "true");
+    // The span holds the longer text's width from the start (dashboard.css), so the change moves nothing.
+    text.setAttribute("data-later", STILL_LOADING);
     const note = el("p", { id: "profile-loading-note", className: "profile-loading-note" }, [glyph, text]);
     note.setAttribute("role", "status");
     main.prepend(note);
-    loadingNoteTimer = setTimeout(() => { if (note.isConnected) text.textContent = "Still loading runs…"; }, 8000);
+    loadingNoteTimer = setTimeout(() => { if (note.isConnected) text.textContent = STILL_LOADING; }, 8000);
   }
 
   function removeLoadingNote() {
