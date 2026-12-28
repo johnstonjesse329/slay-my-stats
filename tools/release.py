@@ -32,7 +32,7 @@ Workflow
    (intent: spec_blob, local_ok_sha, baseline_sha, checks); a new push invalidates it like the pinned sha.
    Site only (tools/export_check.py): `ready` then runs the gamma deploy's test gate and the browser checks the change
    needs on a clean export of the pinned sha, and refuses a failure or a run that gave no verdict.
-   RELEASE_SKIP_EXPORT_CHECKS=1 skips it. `export-check` runs the same step by hand.
+   RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner only) skips it. `export-check` runs the same step by hand.
 2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge` makes ONE release.
    In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges every ready entry (several at once,
    in ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
@@ -414,16 +414,16 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
 
 def export_ready(repo, sha: str, base: str, say=print) -> None:
     """Refuse a sha whose checks fail, or give no verdict, on a clean export (tools/export_check.py). A repo
-    without tools/deploy.py has no deploy gate to run."""
-    if not (Path(repo) / "tools" / "deploy.py").exists():
+    whose commit has no tools/deploy.py has no deploy gate to run."""
+    if not gout(repo, "ls-tree", "--name-only", sha, "--", "tools/deploy.py"):
         return
     ec = _export_check()
     code, why = ec.run(repo, sha, base, say)
     if code == ec.FAIL:
         raise Refused(f"the checks fail on a clean export of {sha[:7]}: {why}. Fix, push and run ready again.")
     if code != ec.PASS:
-        raise Refused(f"the checks could not run on a clean export of {sha[:7]}: {why}. "
-                      f"{ec.SKIP_VAR}=1 skips them.")
+        raise Refused(f"the checks could not run on a clean export of {sha[:7]}: {why}. Fix that and run ready again. "
+                      f"({ec.SKIP_VAR}=1 is for the owner only.)")
 
 
 def cmd_ready(repo, branch, summary, with_, session=None, say=print, requeue=False) -> int:
@@ -1212,7 +1212,10 @@ def main(argv=None) -> int:
             cfg = settings(repo)
             if not cfg.get("INTENT"):
                 raise Refused("export-check is for the site repo.")
-            git(repo, "fetch", "--no-tags", "origin", check=False)
+            fetched = git(repo, "fetch", "--no-tags", "origin", check=False)
+            if fetched.returncode:   # a stale base would choose the wrong checks
+                print(f"release: export-check COULD NOT RUN: git fetch failed: {fetched.stderr.strip()[:300]}")
+                return 2
             code, why = _export_check().run(repo, a.ref, a.base or f"origin/{cfg['GAMMA']}")
             print(f"release: export-check " + {0: "passed", 1: "FAILED", 2: "COULD NOT RUN"}[code] + (f": {why}" if why else ""))
             return code

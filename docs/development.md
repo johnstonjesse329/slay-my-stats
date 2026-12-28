@@ -314,9 +314,11 @@ first, and refuses it when they fail or give no verdict:
 - the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build.
 
 Both run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
-`local_data/ready-build-<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).
+`local_data/ready-builds/<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).
 By hand: `python tools/release.py export-check [<ref>] [--base <ref>]`, exit 0 pass, 1 fail, 2 could not run.
-`RELEASE_SKIP_EXPORT_CHECKS=1` skips the step. It checks the branch alone, not the merged release, and leaves out
+A failed fetch or rating cutoffs
+(`fight_demand.json`) too old to build with count as could not run. `RELEASE_SKIP_EXPORT_CHECKS=1` skips the step and
+is for the owner only. It checks the branch alone, not the merged release, and leaves out
 the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
 
 #### Intent checks

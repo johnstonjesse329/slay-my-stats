@@ -470,6 +470,16 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.assertNotIn("!!!!!!", err)
         self.assertFalse(nested.exists())
 
+    def test_a_ready_export_removed_meanwhile_is_not_a_loss(self):
+        f = self.main / "local_data" / "ready-builds" / "abc1234-1" / "run.py"
+        f.parent.mkdir(parents=True)
+        f.write_text("x")
+        with mock.patch.object(wr, "_hook", lambda path: f.unlink(missing_ok=True)):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertFalse(f.exists())
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("!!!!!!", err)
+
     def test_target_inside_protected_root_refused(self):
         nested = self.main / "card_final" / "wt"
         sh("git", "worktree", "add", "-b", "nested2", str(nested), "origin/gamma", cwd=self.main)

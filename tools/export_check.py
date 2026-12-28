@@ -3,13 +3,14 @@ queues it (and by hand: `python tools/release.py export-check [<ref>] [--base <r
 
 A feature folder holds things an export does not (local data, the decompiled game source), so a check can pass
 there and fail at deploy time. This exports the commit the way the deploy does (deploy.export_commit) into a folder
-of its own, local_data/ready-build-<sha7>-<pid>, and runs, side by side, from that export's own tools/deploy.py:
+of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from that export's own tools/deploy.py:
 
   check_tests   when its TEST_FILES changed since the merge base with <base> (origin/gamma)
   check_ui      the browser checks tools/ui_checks.py selects for the files changed since then, on the export's build
 
 No deploy lock is taken and no deploy stamp is written (check_tests gets no commit, check_ui never records one).
-Exit codes: 0 pass, 1 a check failed, 2 the checks could not run. RELEASE_SKIP_EXPORT_CHECKS=1 skips.
+Exit codes: 0 pass, 1 a check failed, 2 the checks could not run. RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner
+only) skips.
 """
 import json
 import os
@@ -22,8 +23,8 @@ from pathlib import Path
 
 PASS, FAIL, CANNOT = 0, 1, 2
 SKIP_VAR = "RELEASE_SKIP_EXPORT_CHECKS"
-FOLDER_PREFIX = "ready-build-"
-FOLDER_RE = re.compile(r"ready-build-[0-9a-f]{7}-(\d+)")
+PARENT = Path("local_data") / "ready-builds"   # tools/worktree_remove.py leaves this out of its loss check
+FOLDER_RE = re.compile(r"[0-9a-f]{7}-(\d+)")
 TIMEOUT_S = 480      # the whole child (tests, build, browser checks); a step over it is "could not run"
 # A passing test is one line or two; the failures, skips and summaries are what the caller needs.
 NOISE = re.compile(r"(\.\.\. ok$)|(^\[tests\] test\w+ \([\w.]+\)$)")
@@ -39,14 +40,15 @@ def _git(cwd, *args) -> str:
 
 def changed_files(cwd, base: str, sha: str, paths: tuple = ()) -> list[str]:
     """What `sha` changed since its merge base with `base` (a rename counts under both names)."""
-    return [x for x in _git(cwd, "diff", "--name-only", "--no-renames", f"{base}...{sha}", "--", *paths).splitlines() if x]
+    out = _git(cwd, "diff", "--name-only", "-z", "--no-renames", f"{base}...{sha}", "--", *paths)
+    return [x for x in out.split("\0") if x]
 
 
 # ---- the parent: export, run the child, remove the export ----
 
 def sweep(deploy, local: Path, alive, say=print) -> None:
     """Remove the exports of runs that died. deploy.remove_export unlinks the borrowed folders first."""
-    for d in sorted((local / "local_data").glob(FOLDER_PREFIX + "*")):
+    for d in sorted((local / PARENT).glob("*")):
         m = FOLDER_RE.fullmatch(d.name)
         if m and not alive(int(m[1])):
             remove(deploy, d, say)
@@ -55,7 +57,7 @@ def sweep(deploy, local: Path, alive, say=print) -> None:
 def remove(deploy, out: Path, say=print) -> None:
     """deploy.remove_export for one of our folders (it checks the folder against deploy.EXPORT_DIR)."""
     was = deploy.EXPORT_DIR
-    deploy.EXPORT_DIR = Path("local_data") / out.name
+    deploy.EXPORT_DIR = PARENT / out.name
     try:
         deploy.remove_export(out)
     except (OSError, AssertionError) as e:
@@ -104,8 +106,9 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
         if alive is None:
             from run_tests import pid_alive as alive
         sha = _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}")
-        _git(repo, "merge-base", base, sha)
-        if not changed_files(repo, base, sha):
+        # Resolved here, once: the child's git runs in the main checkout, where HEAD~3 and the like mean other commits.
+        since = _git(repo, "merge-base", base, sha)
+        if not changed_files(repo, since, sha):
             say(f"export-check: {sha[:7]} changes nothing since {base}; nothing to check.")
             return PASS, ""
         deploy.LOCAL = local = deploy.main_checkout()
@@ -113,9 +116,9 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
         python = deploy._venv_bin() / ("python.exe" if os.name == "nt" else "python")
         if not python.is_file():
             return CANNOT, f"no infra venv python at {python}"
-        out = local / "local_data" / f"{FOLDER_PREFIX}{sha[:7]}-{os.getpid()}"
+        out = local / PARENT / f"{sha[:7]}-{os.getpid()}"
         was = deploy.EXPORT_DIR
-        deploy.EXPORT_DIR = Path("local_data") / out.name
+        deploy.EXPORT_DIR = PARENT / out.name
         try:
             deploy.export_commit(sha)
         finally:
@@ -125,7 +128,8 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
         # ready must run every selected check: the deploy's own skip switches are not honoured here.
         for k in [k for k in env if k.startswith("DEPLOY_SKIP_")]:
             del env[k]
-        cmd = [str(python), str(Path(__file__).resolve()), "--child", str(out), str(local), base, sha]
+        env.pop("PYTHONPATH", None)   # nothing of this checkout may stand in for a file the commit lacks
+        cmd = [str(python), str(Path(__file__).resolve()), "--child", str(out), str(local), since, sha]
         code = runner(cmd, env, TIMEOUT_S, say, deploy.ui_checks.kill_tree)
         if code is None:
             return CANNOT, f"the checks were still running after {TIMEOUT_S}s and were killed"
@@ -184,6 +188,11 @@ def check(deploy, base: str, sha: str, say=print) -> int:
         return PASS, ""
 
     def browser():
+        # The build refuses old rating cutoffs. They are a file of the main checkout, not of this commit.
+        import refresh_fight_demand
+        fresh, message = refresh_fight_demand.freshness(Path(deploy.LOCAL) / "fight_demand.json")
+        if not fresh and os.environ.get("SMS_ALLOW_STALE_CUTOFFS") != "1":
+            return CANNOT, message
         deploy.run([sys.executable, str(deploy.SRC / "build_site.py")])
         deploy.popup_files_changed = lambda commit, files=(): changed   # select by this change, not gamma's stamp
         note = _Note()
@@ -211,6 +220,9 @@ def check(deploy, base: str, sha: str, say=print) -> int:
 def child(argv) -> int:
     export, local, base, sha = argv
     try:
+        # Python put this script's folder first: a helper the commit leaves out must not be found there.
+        here = Path(__file__).resolve().parent
+        sys.path[:] = [p for p in sys.path if Path(p).resolve() not in (here, here.parent)]
         sys.path.insert(0, str(Path(export) / "tools"))
         import deploy
         if Path(deploy.__file__).resolve().parent != (Path(export) / "tools").resolve():

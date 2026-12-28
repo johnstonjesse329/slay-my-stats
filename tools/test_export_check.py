@@ -2,6 +2,8 @@
 
     python -m unittest tools.test_export_check
 """
+import datetime
+import json
 import os
 import subprocess
 import sys
@@ -18,6 +20,28 @@ import export_check as ec  # noqa: E402
 import release  # noqa: E402
 
 SHA = "a" * 40
+BASE = "b" * 40
+
+
+def sh(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                           "core.autocrlf=false", *args], cwd=cwd, check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout.strip()
+
+
+def commit(repo, name, text="x"):
+    f = Path(repo) / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    sh(repo, "add", "-A")
+    sh(repo, "commit", "-m", name)
+    return sh(repo, "rev-parse", "HEAD")
+
+
+def cutoffs(folder, age_days=0):
+    stamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=age_days)
+    (Path(folder) / "fight_demand.json").write_text(
+        json.dumps({"fetched": {"s3_last_modified": stamp.isoformat()}}), encoding="utf-8")
 DEAD, LIVE = 111, 222
 
 
@@ -26,7 +50,7 @@ class Parent(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.local = Path(tmp.name)
-        (self.local / "local_data").mkdir()
+        (self.local / "local_data" / "ready-builds").mkdir(parents=True)
         venv = self.local / "venv"
         venv.mkdir()
         (venv / ("python.exe" if os.name == "nt" else "python")).write_text("")
@@ -35,7 +59,7 @@ class Parent(unittest.TestCase):
 
         def export_commit(sha):
             out = self.local / self.fake.EXPORT_DIR
-            out.mkdir()
+            out.mkdir(parents=True, exist_ok=True)
             self.exports.append(out)
 
         def remove_export(out):   # the real one, reading the fake's EXPORT_DIR
@@ -46,7 +70,7 @@ class Parent(unittest.TestCase):
             EXPORT_DIR=deploy.EXPORT_DIR, main_checkout=lambda: self.local, _venv_bin=lambda: venv,
             export_commit=export_commit, remove_export=remove_export,
             ui_checks=types.SimpleNamespace(kill_tree=lambda p: None))
-        for name, value in (("_git", lambda cwd, *a: SHA), ("changed_files", lambda *a: self.changed)):
+        for name, value in (("_git", lambda cwd, *a: BASE if a[0] == "merge-base" else SHA), ("changed_files", lambda *a: self.changed)):
             p = mock.patch.object(ec, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -67,7 +91,8 @@ class Parent(unittest.TestCase):
         for code, want in ((0, ec.PASS), (1, ec.FAIL), (2, ec.CANNOT), (None, ec.CANNOT), (5, ec.CANNOT)):
             self.assertEqual(self.run_with(code)[0], want, code)
             self.assertFalse(self.exports[-1].exists())
-        self.assertEqual(self.exports[0].name, f"ready-build-{SHA[:7]}-{os.getpid()}")
+        self.assertEqual(self.exports[0], self.local / "local_data" / "ready-builds" / f"{SHA[:7]}-{os.getpid()}")
+        self.assertEqual(self.cmds[0][0][-2:], [BASE, SHA])   # the merge base as a sha, not the name given
         self.assertNotIn("DEPLOY_SKIP_OVERFLOW", self.cmds[0][1])
         self.assertEqual(self.fake.EXPORT_DIR, deploy.EXPORT_DIR)
 
@@ -99,15 +124,59 @@ class Parent(unittest.TestCase):
         art = self.local / "card_final"
         art.mkdir()
         (art / "a.png").write_text("art")
-        dead = self.local / "local_data" / f"ready-build-{SHA[:7]}-{DEAD}"
-        live = self.local / "local_data" / f"ready-build-{SHA[:7]}-{LIVE}"
-        other = self.local / "local_data" / "ready-build-notes"
+        parent = self.local / "local_data" / "ready-builds"
+        dead, live, other = parent / f"{SHA[:7]}-{DEAD}", parent / f"{SHA[:7]}-{LIVE}", parent / "notes"
         for d in (dead, live, other):
             d.mkdir()
         deploy._link_dir(art, dead / "card_final")
         self.run_with(0)
         self.assertEqual((dead.exists(), live.exists(), other.exists()), (False, True, True))
         self.assertEqual((art / "a.png").read_text(), "art")
+
+
+class Git(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        sh(self.repo, "init", "-q")
+
+    def test_changed_files_keeps_odd_names(self):
+        base = commit(self.repo, "a.txt")
+        sha = commit(self.repo, "js/\u00e9 b.js")
+        self.assertEqual(ec.changed_files(self.repo, base, sha), ["js/\u00e9 b.js"])
+
+    def test_gate_is_decided_by_the_commit_not_the_folder(self):
+        without = commit(self.repo, "a.txt")
+        with_it = commit(self.repo, "tools/deploy.py")
+        (self.repo / "tools" / "deploy.py").unlink()
+        with mock.patch.object(ec, "run", return_value=(ec.FAIL, "x")) as run:
+            release.export_ready(self.repo, without, "origin/gamma")
+            run.assert_not_called()
+            with self.assertRaisesRegex(release.Refused, "checks fail"):
+                release.export_ready(self.repo, with_it, "origin/gamma")
+
+    def test_child_imports_nothing_from_the_folder_it_was_started_in(self):
+        mine, export = self.repo / "wt" / "tools", self.repo / "export" / "tools"
+        mine.mkdir(parents=True)
+        export.mkdir(parents=True)
+        (mine / "export_check.py").write_bytes((TOOLS / "export_check.py").read_bytes())
+        (mine / "only_here.py").write_text("")
+        (export / "deploy.py").write_text("import only_here\n")
+        p = subprocess.run([sys.executable, str(mine / "export_check.py"), "--child", str(export.parent),
+                            str(self.repo), SHA, SHA], capture_output=True, text=True,
+                           env={**os.environ, "PYTHONPATH": ""})
+        self.assertEqual(p.returncode, ec.CANNOT, p.stdout + p.stderr)
+        self.assertIn("No module named 'only_here'", p.stdout)
+
+    def test_export_check_with_a_failed_fetch_could_not_run(self):
+        failed = subprocess.CompletedProcess([], 128, "", "no network")
+        with mock.patch.object(release, "toplevel", lambda: self.repo), \
+                mock.patch.object(release, "settings", lambda repo: release.SITE), \
+                mock.patch.object(release, "git", lambda *a, **k: failed), \
+                mock.patch.object(ec, "run") as run, mock.patch("builtins.print"):
+            self.assertEqual(release.main(["export-check"]), ec.CANNOT)
+        run.assert_not_called()
 
 
 class RunChild(unittest.TestCase):
@@ -141,8 +210,12 @@ class Child(unittest.TestCase):
                 st.skip(ui_note)
             return ui
 
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.main = Path(tmp.name)
+        cutoffs(self.main)
         fake = types.SimpleNamespace(
-            LOCAL=Path("."), SRC=Path("x"), TEST_FILES=("run.py",), DeployError=deploy.DeployError,
+            LOCAL=self.main, SRC=Path("x"), TEST_FILES=("run.py",), DeployError=deploy.DeployError,
             run_lanes=deploy.run_lanes, run=lambda *a, **k: calls.append(("build",)), check_tests=check_tests,
             check_ui=check_ui, popup_files_changed=None,
             ui_checks=types.SimpleNamespace(select=lambda c: c, plan_jobs=lambda s: list(jobs)))
@@ -171,6 +244,15 @@ class Child(unittest.TestCase):
         self.assertIn("no local profiles", out)
         self.assertEqual(self.check(self.deploy_with(ui=OSError("no browser")))[0], ec.CANNOT)
 
+    def test_old_cutoffs_could_not_run(self):
+        fake = self.deploy_with()
+        cutoffs(self.main, age_days=4)
+        with mock.patch.dict(os.environ, {"SMS_ALLOW_STALE_CUTOFFS": ""}):
+            code, out = self.check(fake)
+        self.assertEqual(code, ec.CANNOT)
+        self.assertIn("python tools/refresh_fight_demand.py", out)
+        self.assertNotIn(("build",), self.calls)
+
     def test_nothing_selected(self):
         self.assertEqual(self.check(self.deploy_with(jobs=()), test_files=())[0], ec.PASS)
         self.assertEqual(self.calls, [])
@@ -178,20 +260,15 @@ class Child(unittest.TestCase):
 
 class Ready(unittest.TestCase):
     def test_refuses_fail_and_could_not_run(self):
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "tools").mkdir()
-            with mock.patch.object(ec, "run") as run:
-                release.export_ready(d, SHA, "origin/gamma")   # no deploy.py: no gate to run
-                run.assert_not_called()
-                (Path(d) / "tools" / "deploy.py").write_text("")
-                run.return_value = (ec.PASS, "")
-                release.export_ready(d, SHA, "origin/gamma")
-                run.return_value = (ec.FAIL, "x")
-                with self.assertRaisesRegex(release.Refused, "checks fail"):
-                    release.export_ready(d, SHA, "origin/gamma")
-                run.return_value = (ec.CANNOT, "no venv")
-                with self.assertRaisesRegex(release.Refused, "could not run.*no venv"):
-                    release.export_ready(d, SHA, "origin/gamma")
+        with mock.patch.object(ec, "run") as run, mock.patch.object(release, "gout", lambda *a: "tools/deploy.py"):
+            run.return_value = (ec.PASS, "")
+            release.export_ready(".", SHA, "origin/gamma")
+            run.return_value = (ec.FAIL, "x")
+            with self.assertRaisesRegex(release.Refused, "checks fail"):
+                release.export_ready(".", SHA, "origin/gamma")
+            run.return_value = (ec.CANNOT, "no venv")
+            with self.assertRaisesRegex(release.Refused, "could not run.*no venv.*for the owner only"):
+                release.export_ready(".", SHA, "origin/gamma")
 
 
 if __name__ == "__main__":
