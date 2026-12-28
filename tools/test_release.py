@@ -135,9 +135,11 @@ class Env(unittest.TestCase):
     def sayfn(self, msg=""):
         self.say.write(str(msg) + "\n")
 
-    def merge(self):
+    def merge(self, *names, also=()):
+        """Merge the named branches; with no names, every ready entry."""
         wt = self.root / "release-wt"
-        rc = release.cmd_merge(self.work, wt, say=self.sayfn)
+        names = names or [b for b, e in self.state()["entries"].items() if e["state"] == "ready"]
+        rc = release.cmd_merge(self.work, wt, say=self.sayfn, branches=names, also=also)
         return rc, wt
 
     def state(self):
@@ -413,7 +415,8 @@ class Merge(Env):
         self.ready("b")
         self.branch("a", {"a.txt": "a", "more.txt": "m"})   # moves past the pinned sha
         rc, wt = self.merge()
-        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(rc, 1, self.out())
+        self.assertEqual(self.rel()["state"], "invalid")
         self.assertEqual(set(self.rel()["members"]), {"b"})
         self.assertIn("stale", self.out())
         self.assertFalse((wt / "a.txt").exists())
@@ -426,7 +429,7 @@ class Merge(Env):
         self.ready("b")
         sh(self.work, "git", "push", "-q", "origin", "--delete", "a")
         rc, wt = self.merge()
-        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(rc, 1, self.out())
         self.assertEqual(set(self.rel()["members"]), {"b"})
         self.assertIn("deleted on origin", self.out())
         self.assertFalse((wt / "a.txt").exists())
@@ -437,8 +440,11 @@ class Merge(Env):
         self.ready("a")
         self.ready("b")
         rc, wt = self.merge()
-        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(rc, 1, self.out())
         c = self.rel()
+        self.assertEqual(c["state"], "invalid")
+        self.assertIn("named but did not get in: b", c["invalid_reason"])
+        self.assertFalse(release.check_ship(self.work, "gamma", c["tip"])[0])
         self.assertEqual(set(c["members"]), {"a"})
         self.assertIn("merge conflict", c["bounced"]["b"])
         self.assertFalse((wt / "b_only.txt").exists())
@@ -453,6 +459,7 @@ class Merge(Env):
         self.ready("b")
         rc, wt = self.merge()
         c = self.rel()
+        self.assertEqual((rc, c["state"]), (1, "invalid"))
         self.assertEqual(set(c["members"]), {"a"})
         self.assertIn("entry check failed", c["bounced"]["b"])
         self.assertFalse((wt / "bad.py").exists())
@@ -501,18 +508,18 @@ class Merge(Env):
         with release.FileLock(cd / release.SHIPPER_LOCK, wait=0):
             (cd / release.SHIPPER_HOLDER).write_text("pid 1 since then")
             with self.assertRaisesRegex(release.Refused, r"another release merge is running \(holder: pid 1"):
-                release.cmd_merge(self.work, self.root / "wt2", say=self.sayfn)
+                release.cmd_merge(self.work, self.root / "wt2", say=self.sayfn, branches=["a"])
 
     def test_the_release_is_a_detached_fast_forward_of_gamma(self):
         sh(self.work, "git", "checkout", "-q", "gamma")
         self.write("g.txt", "g")
-        self.commit("already on gamma")
+        direct = self.commit("already on gamma")
         sh(self.work, "git", "push", "-q", "origin", "gamma")
         self.branch("a", {"a.txt": "a"})
         self.branch("b", {"b.txt": "b"})
         self.ready("a")
         self.ready("b")
-        rc, wt = self.merge()
+        rc, wt = self.merge(also=[direct])
         self.assertEqual(rc, 0, self.out())
         c = self.rel()
         gamma = sh(self.work, "git", "rev-parse", "origin/gamma")
@@ -560,11 +567,155 @@ class Merge(Env):
         self.ready("a")
         self.ready("b", with_=["a"])
         release.cmd_set_state(self.work, "a", "held", "maintainer", say=self.sayfn)
-        rc, wt = self.merge()
-        self.assertEqual(rc, 1)
-        self.assertEqual(self.rel()["members"], {})
-        self.assertIn("incomplete", self.out())
+        with self.assertRaisesRegex(release.Refused, r"b goes in together.*not named: a \(held\)"):
+            self.merge()
+        self.assertIsNone(self.rel())
+
+
+class Named(Env):
+    def two(self):
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"})
+        self.ready("a")
+        self.ready("b")
+
+    def test_no_names_is_refused_with_the_command_that_ships_them_all(self):
+        self.two()
+        with self.assertRaises(release.Refused) as cm:
+            release.cmd_merge(self.work, self.root / "release-wt", say=self.sayfn)
+        self.assertIn("python tools/release.py merge a b", str(cm.exception))
+        self.assertIn("summary b", str(cm.exception))
+        self.assertIsNone(self.rel())
+        self.assertFalse((self.root / "release-wt").exists())
+
+    def test_a_ready_branch_not_named_is_left_out_and_stays_ready(self):
+        self.two()
+        rc, wt = self.merge("a")
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(set(self.rel()["members"]), {"a"})
         self.assertFalse((wt / "b.txt").exists())
+        self.assertRegex(self.out(), r"Left out:\n  b \w{7}  summary b")
+        self.assertEqual(self.state()["entries"]["b"]["state"], "ready")
+
+    def test_a_name_that_is_not_queued_or_not_ready_is_refused_before_building(self):
+        self.two()
+        with self.assertRaisesRegex(release.Refused, "ghost is not queued"):
+            self.merge("a", "ghost")
+        release.cmd_set_state(self.work, "b", "held", "maintainer", say=self.sayfn)
+        with self.assertRaisesRegex(release.Refused, "b is held, not ready"):
+            self.merge("a", "b")
+        self.assertFalse((self.root / "release-wt").exists())
+
+    def test_an_unnamed_group_member_is_refused_by_name(self):
+        self.branch("a", {"a.txt": "a"})
+        self.branch("b", {"b.txt": "b"}, frm="origin/a")
+        self.ready("a")
+        self.ready("b", with_=["a"])
+        with self.assertRaisesRegex(release.Refused, r"not named: b \(ready\)"):
+            self.merge("a")
+
+    def test_a_branch_on_gamma_only_is_a_member_and_one_on_main_is_refused(self):
+        self.two()
+        rc, wt = self.merge("a")
+        sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/gamma")
+        rc, wt = self.merge("a", "b")
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(set(self.rel()["members"]), {"a", "b"})
+        sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/main")
+        with self.assertRaisesRegex(release.Refused, "a is already on origin/main"):
+            self.merge("a")
+
+
+class Leftovers(Env):
+    def on_gamma_directly(self, name="stray.txt"):
+        sh(self.work, "git", "checkout", "-q", "-B", "gamma", "origin/gamma")
+        self.write(name, "s")
+        sha = self.commit("pushed straight to gamma")
+        sh(self.work, "git", "push", "-q", "origin", "gamma")
+        return sha
+
+    def queue_a(self):
+        self.branch("a", {"a.txt": "a"})
+        self.ready("a")
+
+    def test_a_commit_nobody_named_leaves_the_release_invalid(self):
+        stray = self.on_gamma_directly()
+        self.queue_a()
+        rc, wt = self.merge()
+        c = self.rel()
+        self.assertEqual((rc, c["state"]), (1, "invalid"))
+        for word in (stray[:7], "pushed straight to gamma", "--also", "release.py undo", "release.py merge"):
+            self.assertIn(word, c["invalid_reason"])
+        self.assertFalse(release.check_ship(self.work, "gamma", c["tip"])[0])
+
+    def test_an_earlier_unshipped_branch_is_a_leftover_until_it_is_named(self):
+        self.queue_a()
+        rc, wt = self.merge()
+        sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/gamma")
+        self.branch("b", {"b.txt": "b"})
+        self.ready("b")
+        self.assertEqual(self.merge("b")[0], 1)
+        self.assertIn("a: a.txt", self.rel()["invalid_reason"])
+        self.assertEqual(self.merge("a", "b")[0], 0, self.out())
+
+    def test_a_hand_edited_merge_is_a_leftover_and_a_clean_one_is_not(self):
+        self.branch("x", {"x.txt": "x"})
+        sh(self.work, "git", "checkout", "-q", "-B", "gamma", "origin/gamma")
+        sh(self.work, "git", "merge", "-q", "--no-ff", "--no-commit", "origin/x")
+        self.write("slipped.txt", "in the merge only")
+        hand = self.commit("Merge x with an extra edit")
+        main = sh(self.work, "git", "rev-parse", "origin/main")
+        x = sh(self.work, "git", "rev-parse", "origin/x")
+        self.assertEqual(release.leftovers(self.work, hand, main, [x], []),
+                         [(hand[:7], "Merge x with an extra edit")])
+        sh(self.work, "git", "reset", "-q", "--hard", "origin/main")
+        sh(self.work, "git", "merge", "-q", "--no-ff", "-m", "clean", x)
+        self.assertEqual(release.leftovers(self.work, "HEAD", main, [x], []), [])
+
+    def test_also_accepts_a_real_leftover_only(self):
+        stray = self.on_gamma_directly()
+        self.queue_a()
+        with self.assertRaisesRegex(release.Refused, "not a leftover"):
+            self.merge(also=[sh(self.work, "git", "rev-parse", "origin/a")])
+        self.assertIsNone(self.rel())
+        rc, wt = self.merge(also=[stray[:7]])
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(self.rel()["also"], {stray: "pushed straight to gamma"})
+        self.assertIn(f"named with --also): {stray[:7]}", self.out())
+        self.assertTrue(release.check_ship(self.work, "gamma", self.rel()["tip"])[0])
+
+    def test_check_ship_refuses_a_leftover_for_both_stages(self):
+        stray = self.on_gamma_directly()
+        self.queue_a()
+        rc, wt = self.merge(also=[stray])
+        tip = self.rel()["tip"]
+        with release.queue(self.work) as data:
+            data["release"]["also"] = {}   # as a release built without the check would be
+        ok, why = release.check_ship(self.work, "gamma", tip)
+        self.assertFalse(ok)
+        self.assertIn(stray[:7], why)
+        sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/gamma")
+        ok, why = release.check_ship(self.work, "prod", tip, tip[:7])
+        self.assertFalse(ok)
+        self.assertIn(stray[:7], why)
+        self.assertIsNone(self.rel()["approved"])
+
+    def test_a_git_failure_inside_the_check_is_a_refusal(self):
+        self.queue_a()
+        self.merge()
+        with mock.patch.object(release, "_unnamed", side_effect=release.Refused("git log failed: boom")):
+            ok, why = release.check_ship(self.work, "gamma", self.rel()["tip"])
+        self.assertEqual((ok, why), (False, "git log failed: boom"))
+        with self.assertRaises(release.Refused):
+            release.leftovers(self.work, "0" * 40, "origin/main", [], [])
+
+    def test_the_mod_has_no_leftover_check(self):
+        self.on_gamma_directly()
+        self.queue_a()
+        with mock.patch.object(release, "settings", return_value=release.MOD), \
+                mock.patch.object(release, "entry_check", return_value=(True, "")):
+            self.assertEqual(self.merge()[0], 0, self.out())
+            self.assertTrue(release.check_ship(self.work, "gamma", self.rel()["tip"])[0])
 
 
 class WaitQuiet(Env):
@@ -587,9 +738,9 @@ class WaitQuiet(Env):
 
     on_sleep = None
 
-    def run_merge(self, quiet, wait_max=20.0):
+    def run_merge(self, quiet, wait_max=20.0, names=("a",)):
         return release.cmd_merge(self.work, self.root / "release-wt", say=self.sayfn, quiet=quiet,
-                                 wait_max=wait_max, sleep=self.sleep, clock=self.clock)
+                                 wait_max=wait_max, sleep=self.sleep, clock=self.clock, branches=list(names))
 
     def test_already_quiet_merges_immediately(self):
         self.t += 600
@@ -606,7 +757,7 @@ class WaitQuiet(Env):
                     self.t, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 (release.common_dir(self.work) / release.QUEUE_FILE).write_text(json.dumps(e))
         self.on_sleep = arrive
-        self.assertEqual(self.run_merge(2), 0, self.out())
+        self.assertEqual(self.run_merge(2, names=("a", "b")), 0, self.out())
         self.assertGreaterEqual(sum(self.slept), 180)   # a alone was quiet at 120 s; b restarted the window
         self.assertEqual(set(self.rel()["members"]), {"a", "b"})
         self.assertIn("waiting: last ready", self.out())
@@ -642,7 +793,7 @@ class MidMerge(Env):
                 during()          # runs with the shipper lock held and the queue lock free
             return real(*a, **k)
         with mock.patch.object(release, "entry_check", check):
-            return release.cmd_merge(self.work, worktree=str(self.root / "release-wt"), say=self.sayfn)
+            return release.cmd_merge(self.work, worktree=str(self.root / "release-wt"), say=self.sayfn, branches=["a", "b"])
 
     def setUp(self):
         super().setUp()

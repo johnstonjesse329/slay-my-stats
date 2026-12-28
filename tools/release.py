@@ -3,7 +3,8 @@
 
     python tools/release.py ready <branch> --summary "..." [--with <branch> ...] [--session <id>]
     python tools/release.py status | drop <branch> | hold <branch> | requeue <branch>
-    python tools/release.py merge [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]   # the shipper only
+    python tools/release.py merge <branch>... [--also <sha>] [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]
+                                                       # the shipper only
     python tools/release.py check-ship <gamma|prod> <sha> [--confirm <sha7>]
     python tools/release.py mark-shipped <gamma|prod> <sha>    # ship.py calls this after a good deploy
     python tools/release.py intent run <local|gamma|prod> [--wait MIN] [--shots] [--worktree PATH]   # site only
@@ -33,17 +34,29 @@ Workflow
    Site only (tools/export_check.py): `ready` then runs the gamma deploy's test gate and the browser checks the change
    needs on a clean export of the pinned sha, and refuses a failure or a run that gave no verdict.
    RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner only) skips it. `export-check` runs the same step by hand.
-2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge` makes ONE release.
-   In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges every ready entry (several at once,
-   in ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
+2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge <branch>...` makes
+   ONE release of the named branches and nothing else. With no names it refuses, lists the ready entries and prints
+   the command that ships them all. A named branch that is not queued or not "ready", one already on origin/<BASE>,
+   or one whose --with group is not named whole is a refusal before anything is built. One already on gamma but not
+   on <BASE> stays a valid member (it is waiting on gamma). Ready entries not named are listed under "Left out" and
+   stay ready. In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges the named entries (in
+   ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
    origin/<GAMMA>: gamma is never rewritten. A conflict, or a failing ENTRY_CHECK, bounces that entry (its merge is
-   thrown away; the reason is printed). Held and stale entries are skipped with a reason. A new `merge`, `drop`,
+   thrown away; the reason is printed). Stale entries are skipped with a reason. If ANY named branch did not get in,
+   the release is written invalid and the exit is 1: what ships equals what was named. A new `merge`, `drop`,
    `hold` or a changed sha of a member invalidates the active release. A member whose spec differs in the merged
    tree from the one pinned at `ready` is bounced ("spec changed in merge"); the release records each member's
    spec blob. `merge` does not ship: it prints the
    command (from the release's worktree). A second `merge` while one runs is refused (single-shipper lock).
+   Leftover check (site only, settings key LEFTOVERS): every commit in origin/<BASE>..tip must be reachable from a
+   member's sha, or prod would get something nobody named. Merges count only when hand-edited (a non-empty
+   --remerge-diff). A leftover leaves the release invalid; name its branch, accept the commit with --also <sha>
+   (repeatable; stored on the release as "also"), or undo it. `check-ship` runs the same check again for both
+   stages against the current origin/<BASE>, and a git failure inside it is a refusal. The mod repo skips it: its
+   main is published by hand (Workshop) and lags gamma while test builds are tried, so most of main..gamma there
+   is expected.
    Opt-in `--wait-quiet <min>`: first waits until no entry was marked ready/changed (newest `ready_at`) for that
-   many minutes, polling the queue every ~15 s with a plain read (no lock held), printing a line per change at
+   many minutes (named branches only), polling the queue every ~15 s with a plain read (no lock held), printing a line per change at
    most once a minute; `--wait-max <min>` (default 20) caps the wait, after which it merges anyway and says so.
    The queue lock is held only to snapshot the entries and to write the release, so a slow ENTRY_CHECK never
    blocks `ready`/`drop`/`hold`; one that lands mid-merge makes the new release invalid (with that reason).
@@ -102,7 +115,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py", "INTENT": True,
+SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py", "INTENT": True, "LEFTOVERS": True,
         "NEXT": "cd {worktree}; infra\\.venv\\Scripts\\python.exe tools/ship.py gamma"}
 MOD = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": [],
        "ENTRY_CHECK": ["dotnet", "build", "-c", "Release", "-nologo", "-v", "q"],
@@ -592,7 +605,7 @@ def _release_specs(repo, c: dict) -> list[tuple[str, dict]]:
         if not blob:
             continue
         if pinned and pinned.get(b) not in (None, blob):
-            raise Refused(f"{b}'s spec changed since the release was merged; run release.py merge again.")
+            raise Refused(f"{b}'s spec changed since the release was merged; run release.py merge <branch>... again.")
         obj, problems = ic.load_spec(git(repo, "show", f"{sha}:{ic.spec_path(b)}").stdout, b)
         if problems:
             raise Refused(f"{ic.spec_path(b)} is not valid: " + "; ".join(problems))
@@ -610,7 +623,7 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
     data = read_state(repo)
     c = data.get("release")
     if not c:
-        raise Refused("no release exists. Build one: release.py ready <branch>, then release.py merge.")
+        raise Refused("no release exists. Build one: release.py ready <branch>, then release.py merge <branch>.")
     if c["state"] == "invalid" or (c["state"] == "deployed" and stage != "prod"):
         raise Refused(f"release {c['id']} is {c['state']}"
                       + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "") + ".")
@@ -774,6 +787,51 @@ def live_line(repo, stage: str, tip: str) -> str:
     return f"live: yes (serves {served[:7]})" if ok else f"live: NO, serves {served[:7]}"
 
 
+# ---- leftovers: nothing reaches prod that nobody named ----
+
+def contained(repo, a: str, b: str) -> bool:
+    """is_ancestor for the leftover rules: git failing to answer is a refusal, never a "no"."""
+    p = git(repo, "merge-base", "--is-ancestor", a, b, check=False)
+    if p.returncode not in (0, 1):
+        raise Refused(f"git merge-base --is-ancestor {a} {b} failed: {(p.stderr or p.stdout).strip()[:300]}")
+    return p.returncode == 0
+
+
+LOG_MARK = "\x01\x01"
+
+
+def _unnamed(repo, tip: str, main: str, explained_shas, explained_commits) -> list[tuple[str, str]]:
+    """leftovers() with full shas."""
+    span = [tip, f"^{main}", *(f"^{s}" for s in sorted(set(explained_shas))), "--"]
+    found = [line.partition(" ")[::2] for line in glines(repo, "log", "--no-merges", "--format=%H %s", *span)]
+    # A merge counts only when someone edited it by hand: --remerge-diff is empty for a merge git can redo itself.
+    log = git(repo, "log", "--merges", "--remerge-diff", "--no-ext-diff", "--no-textconv",
+              f"--format={LOG_MARK}%H %s", *span).stdout
+    for chunk in log.split(LOG_MARK)[1:]:
+        head, _, diff = chunk.partition("\n")
+        if diff.strip():
+            found.append(head.partition(" ")[::2])
+    return [(sha, subject) for sha, subject in found if sha not in explained_commits]
+
+
+def leftovers(repo, tip: str, main: str, explained_shas, explained_commits) -> list[tuple[str, str]]:
+    """(sha7, subject) of every commit in main..tip that nobody named: not reachable from a member's sha
+    (explained_shas) and not listed in explained_commits. Merges count only when hand-edited."""
+    return [(sha[:7], subject) for sha, subject in _unnamed(repo, tip, main, explained_shas, explained_commits)]
+
+
+def release_leftovers(repo, data: dict, c: dict, tip: str, main: str) -> list[tuple[str, str]]:
+    """The leftovers (full shas) of release record `c` against `main`."""
+    return _unnamed(repo, tip, main, c["members"].values(), set(c.get("also", {})))
+
+
+def leftover_text(cfg, left: list) -> str:
+    return (f"{len(left)} commit(s) would reach prod that nobody named (in origin/{cfg['BASE']}..the release tip):\n"
+            + "".join(f"  {sha[:7]} {subject}\n" for sha, subject in left)
+            + "Ways out: name its branch in `release.py merge <branch>...`, accept one commit with `--also <sha>`, "
+              "or take the change out with `release.py undo <branch>`.")
+
+
 # ---- merge ----
 
 def groups(entries: dict) -> list[list[str]]:
@@ -909,14 +967,15 @@ def _epoch(stamp: str) -> float:
     return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
 
 
-def wait_quiet(repo, quiet: float, cap: float, say=print, sleep=time.sleep, clock=time.time) -> str:
-    """Block until the newest entry `ready_at` is `quiet` minutes old, or `cap` minutes have passed (then go on
+def wait_quiet(repo, quiet: float, cap: float, say=print, sleep=time.sleep, clock=time.time, names=None) -> str:
+    """Block until the newest `ready_at` among `names` (None: every entry) is `quiet` minutes old, or `cap` minutes have passed (then go on
     anyway and say so). Polls the queue by a plain read (no lock held between polls); one line per state change,
     at most one a minute. Returns "quiet", "cap" or "empty"."""
     start = clock()
     last_said, said_for = None, None
     while True:
-        stamps = [(e["ready_at"], b) for b, e in read_state(repo)["entries"].items() if e.get("ready_at")]
+        stamps = [(e["ready_at"], b) for b, e in read_state(repo)["entries"].items()
+                  if e.get("ready_at") and (names is None or b in names)]
         if not stamps:
             return "empty"
         newest, branch = max(stamps)
@@ -933,11 +992,45 @@ def wait_quiet(repo, quiet: float, cap: float, say=print, sleep=time.sleep, cloc
         sleep(POLL_SECONDS)
 
 
-def cmd_merge(repo, worktree=None, say=print, quiet=None, wait_max=20.0, sleep=time.sleep, clock=time.time) -> int:
-    cfg = settings(repo)
-    repo = Path(repo)
-    if quiet:
-        wait_quiet(repo, quiet, wait_max, say, sleep, clock)
+def unnamed_refusal(data: dict) -> Refused:
+    ready = sorted((b for b, e in data["entries"].items() if e["state"] == "ready"),
+                   key=lambda b: data["entries"][b]["ready_at"])
+    if not ready:
+        return Refused("no ready entries: nothing to build. (see: release.py status)")
+    lines = "".join(f"  {b} {data['entries'][b]['sha'][:7]}  {data['entries'][b]['summary']}\n" for b in ready)
+    return Refused("merge ships only the branches you name. Ready:\n" + lines
+                   + f"To ship all of them: python tools/release.py merge {' '.join(ready)}")
+
+
+def check_named(repo, cfg, data: dict, names: list) -> None:
+    """Refuse, before anything is built, a named branch that could not go in as named."""
+    if not names:
+        raise unnamed_refusal(data)
+    entries = data["entries"]
+    main = rev(repo, f"origin/{cfg['BASE']}")
+    for b in names:
+        e = entries.get(b)
+        if not e:
+            raise Refused(f"{b} is not queued. (see: release.py status)")
+        if e["state"] != "ready":
+            raise Refused(f"{b} is {e['state']}, not ready" + (f" ({e['reason']})" if e.get("reason") else "") + ".")
+        if contained(repo, e["sha"], main):
+            raise Refused(f"{b} is already on origin/{cfg['BASE']}: it would ship nothing. "
+                          f"Clear it with `release.py drop {b}`.")
+    for unit in groups(entries):
+        hit = [b for b in unit if b in names]
+        if not hit:
+            continue
+        others = [f"{b} ({entries[b]['state']})" for b in unit if b not in names]
+        others += sorted({f"{w} (not queued)" for b in unit for w in entries[b].get("with", []) if w not in entries})
+        if others:
+            raise Refused(f"{', '.join(hit)} goes in together with its --with group; not named: {', '.join(others)}. "
+                          "Name every member, or run ready again with the right --with set.")
+
+
+@contextlib.contextmanager
+def shipper_lock(repo):
+    """One session builds releases at a time."""
     cd = common_dir(repo)
     with contextlib.ExitStack() as stack:
         try:
@@ -946,20 +1039,49 @@ def cmd_merge(repo, worktree=None, say=print, quiet=None, wait_max=20.0, sleep=t
             holder = (cd / SHIPPER_HOLDER).read_text(encoding="utf-8").strip() if (cd / SHIPPER_HOLDER).exists() else "unknown"
             raise Refused(f"another release merge is running (holder: {holder}). Only one session ships; wait for it.")
         (cd / SHIPPER_HOLDER).write_text(f"pid {os.getpid()} since {now()}", encoding="utf-8")
-        return _merge(repo, cfg, worktree, say)
+        yield
 
 
-def _merge(repo, cfg, worktree, say) -> int:
-    """The queue lock is held only to snapshot the entries and, at the end, to write the release: the build in
-    between (ENTRY_CHECK can take minutes) never blocks ready/drop/hold. The shipper lock covers the whole run."""
+def supersede(data: dict, cid: str, say=print) -> dict | None:
+    """Move the current release to history, ahead of writing release `cid`. Returns it."""
+    prev = data.get("release")
+    if prev:
+        if prev["state"] == "active":
+            prev["state"], prev["invalid_reason"] = "invalid", f"superseded by {cid}"
+            say(f"release: release {prev['id']} is now invalid (superseded by {cid}).")
+        data["history"].append(prev)
+    return prev
+
+
+def infra_note(cfg, wt: Path, base: str, tip: str, say=print) -> None:
+    if cfg["INFRA_PATHS"] and any(n.startswith(tuple(cfg["INFRA_PATHS"]))
+                                  for n in glines(wt, "diff", "--name-only", f"{base}..{tip}")):
+        say("infra changed: show the maintainer every [-] line of the cdk diff before shipping")
+
+
+def cmd_merge(repo, worktree=None, say=print, quiet=None, wait_max=20.0, sleep=time.sleep, clock=time.time,
+              branches=(), also=()) -> int:
+    cfg = settings(repo)
+    repo = Path(repo)
+    names = list(dict.fromkeys(branches))
+    if not names:
+        raise unnamed_refusal(read_state(repo))
+    if quiet:
+        wait_quiet(repo, quiet, wait_max, say, sleep, clock, set(names))
+    with shipper_lock(repo):
+        return _merge(repo, cfg, worktree, say, names, also)
+
+
+def _merge(repo, cfg, worktree, say, names: list, also=()) -> int:
+    """The queue lock is held only to write the release: the build before it (ENTRY_CHECK can take minutes) never
+    blocks ready/drop/hold. The shipper lock covers the whole run."""
     fetch_all(repo)
     base = rev(repo, f"origin/{cfg['GAMMA']}")
     wt = Path(worktree) if worktree else repo.parent / f"{repo.name}-release"
-    with queue(repo) as data:
-        entries = copy.deepcopy(data["entries"])
-        if not any(e["state"] == "ready" for e in entries.values()):
-            raise Refused("no ready entries: nothing to build. (see: release.py status)")
-        cid = next_release_id(data)
+    snapshot = read_state(repo)
+    check_named(repo, cfg, snapshot, names)
+    entries = copy.deepcopy(snapshot["entries"])
+    cid = next_release_id(snapshot)
     prepare_worktree(repo, wt, base)
     tip = base
     members: dict[str, str] = {}
@@ -967,15 +1089,7 @@ def _merge(repo, cfg, worktree, say) -> int:
     bounced: dict[str, str] = {}
     skipped: dict[str, str] = {}
     for unit in groups(entries):
-        bad = [b for b in unit if entries[b]["state"] != "ready"]
-        missing = sorted({w for b in unit for w in entries[b].get("with", []) if w not in entries})
-        if bad or missing:
-            why = "; ".join([f"{b} is {entries[b]['state']}" for b in bad] + [f"{w} is not queued" for w in missing])
-            for b in unit:
-                if entries[b]["state"] == "ready":
-                    skipped[b] = f"its group is incomplete ({why})"
-                elif entries[b]["state"] in ("held", "bounced"):
-                    skipped[b] = entries[b]["state"]
+        if not set(unit) & set(names):   # check_named made sure a unit is named whole or not at all
             continue
         stale = []
         for b in unit:
@@ -1020,6 +1134,15 @@ def _merge(repo, cfg, worktree, say) -> int:
             members[b] = entries[b]["sha"]
             if cfg.get("INTENT") and spec_blob(wt, entries[b]["sha"], b):
                 intent_members[b] = spec_blob(wt, entries[b]["sha"], b)
+    absent = [b for b in names if b not in members]
+    named_also: dict[str, str] = {}
+    left: list = []
+    if cfg.get("LEFTOVERS"):
+        record = {"members": members}
+        left = release_leftovers(repo, snapshot, record, tip, rev(repo, f"origin/{cfg['BASE']}"))
+        named_also, left = take_also(repo, also, left)
+    elif also:
+        raise Refused("--also: this repo has no leftover check.")
     # Short write section: apply the outcome to the queue as it is NOW, not as it was at the snapshot.
     changed: dict[str, str] = {}
     with queue(repo) as data:
@@ -1038,18 +1161,16 @@ def _merge(repo, cfg, worktree, say) -> int:
             e = live.get(b)
             if e and e["state"] == "ready" and e["sha"] == entries[b]["sha"]:
                 e["state"], e["reason"] = "bounced", why
-        prev = data.get("release")
-        if prev:
-            if prev["state"] == "active":
-                prev["state"], prev["invalid_reason"] = "invalid", f"superseded by {cid}"
-                say(f"release: release {prev['id']} is now invalid (superseded by {cid}).")
-            data["history"].append(prev)
-        reason = "" if members else "no entry could be merged"
-        if changed and members:
-            reason = "; ".join(changed.values())
+        supersede(data, cid, say)
+        problems = list(changed.values()) if members else ["no entry could be merged"]
+        if absent and members:
+            problems.append(f"named but did not get in: {', '.join(absent)}")
+        if left:
+            problems.append(leftover_text(cfg, left))
+        reason = "; ".join(problems)
         data["release"] = {"id": cid, "base": base, "tip": tip, "members": members, "bounced": bounced,
-                             "state": "active" if members and not changed else "invalid",
-                             "invalid_reason": reason, "approved": None, "built_at": now()}
+                             "state": "invalid" if reason else "active",
+                             "invalid_reason": reason, "approved": None, "built_at": now(), "also": named_also}
         if cfg.get("INTENT"):
             data["release"]["intent"] = {"members": intent_members, "results": {}}
     say(f"Release {cid}: tip {tip[:7]} on origin/{cfg['GAMMA']} {base[:7]}, worktree {wt}")
@@ -1062,18 +1183,34 @@ def _merge(repo, cfg, worktree, say) -> int:
     say("Skipped:" + ("" if skipped else " none"))
     for b, why in skipped.items():
         say(f"  {b}: {why}")
+    left_out = {b: e for b, e in entries.items() if e["state"] == "ready" and b not in names}
+    say("Left out:" + ("" if left_out else " none"))
+    for b, e in left_out.items():
+        say(f"  {b} {e['sha'][:7]}  {e['summary']}")
+    for full, subject in named_also.items():
+        say(f"Also shipping (named with --also): {full[:7]} {subject}")
     say(gout(wt, "diff", "--stat", f"{base}..{tip}") or "(no changes)")
-    if cfg["INFRA_PATHS"] and any(n.startswith(tuple(cfg["INFRA_PATHS"]))
-                                  for n in glines(wt, "diff", "--name-only", f"{base}..{tip}")):
-        say("infra changed: show the maintainer every [-] line of the cdk diff before shipping")
+    infra_note(cfg, wt, base, tip, say)
     if not members:
         say("release: nothing to ship (no member merged).")
         return 1
-    if changed:
-        say(f"release: release {cid} is INVALID: {reason}. Run release.py merge again.")
+    if reason:
+        say(f"release: release {cid} is INVALID: {reason}\nFix that and run release.py merge <branch>... again.")
         return 1
     say("Next: " + cfg["NEXT"].format(worktree=wt))
     return 0
+
+
+def take_also(repo, also, left: list) -> tuple[dict, list]:
+    """Split the --also commits out of the leftovers; each must be one of them."""
+    named: dict[str, str] = {}
+    found = dict(left)
+    for a in also:
+        full = rev(repo, a)
+        if full not in found:
+            raise Refused(f"--also {a}: not a leftover of this release, so there is nothing to accept.")
+        named[full] = found[full]
+    return named, [(s, t) for s, t in left if s not in named]
 
 
 # ---- check-ship / mark-shipped ----
@@ -1085,29 +1222,44 @@ def check_ship(repo, stage: str, sha: str, confirm: str | None = None, fetch: bo
     try:
         if fetch:
             fetch_all(repo)
+        checked = None   # (release id, leftovers): git work done outside the queue lock
+        if cfg.get("LEFTOVERS"):
+            pre = read_state(repo)
+            c = pre.get("release")
+            if c and c["state"] == "active" and c["tip"] == sha:
+                checked = c["id"], release_leftovers(repo, pre, c, sha, rev(repo, f"origin/{cfg['BASE']}"))
         with (queue(repo) if record else contextlib.nullcontext(read_state(repo))) as data:
             c = data.get("release")
             if not c:
-                return False, "no release exists. Build one: release.py ready <branch>, then release.py merge."
+                return False, "no release exists. Build one: release.py ready <branch>, then release.py merge <branch>..."
             if c["state"] != "active":
                 return False, (f"release {c['id']} is {c['state']}"
                                + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "")
-                               + ". Build a new one: release.py merge.")
+                               + ". Build a new one: release.py merge <branch>...")
             if c["tip"] != sha:
                 return False, (f"{sha[:7]} is not the active release's tip ({c['id']} is at {c['tip'][:7]}). "
-                               "Feature work goes through release.py ready; the shipper runs release.py merge.")
+                               "Feature work goes through release.py ready; the shipper runs release.py merge <branch>...")
             gamma_now = rev(repo, f"origin/{cfg['GAMMA']}")
+            unnamed = ""
+            if cfg.get("LEFTOVERS"):
+                if not checked or checked[0] != c["id"]:
+                    return False, "the release changed while it was checked; run it again."
+                unnamed = leftover_text(cfg, checked[1]) if checked[1] else ""
             if stage == "gamma":
                 if gamma_now != c["base"]:
                     return False, (f"{cfg['GAMMA']} moved since the release was merged ({c['base'][:7]} -> {gamma_now[:7]}): "
-                                   "run release.py merge again.")
+                                   "run release.py merge <branch>... again.")
+                if unnamed:
+                    return False, unnamed
                 why = intent_refusal(c, "gamma") if cfg.get("INTENT") else ""
                 if why:
                     return False, why
                 return True, f"release {c['id']} tip {sha[:7]}"
             if gamma_now != sha:
                 return False, (f"origin/{cfg['GAMMA']} is {gamma_now[:7]}, not the release tip {sha[:7]}: gamma moved "
-                               "since the release was verified there. Run release.py merge, then ship it to gamma again.")
+                               "since the release was verified there. Run release.py merge <branch>..., then ship it to gamma again.")
+            if unnamed:
+                return False, unnamed
             why = intent_refusal(c, "prod") if cfg.get("INTENT") else ""
             if why:
                 return False, why
@@ -1168,6 +1320,8 @@ def main(argv=None) -> int:
     for n in ("drop", "hold", "requeue"):
         sub.add_parser(n).add_argument("branch")
     p = sub.add_parser("merge")
+    p.add_argument("branches", nargs="*")
+    p.add_argument("--also", action="append", default=[], metavar="SHA")
     p.add_argument("--worktree")
     p.add_argument("--wait-quiet", type=float, metavar="MINUTES")
     p.add_argument("--wait-max", type=float, default=20.0, metavar="MINUTES")
@@ -1201,7 +1355,7 @@ def main(argv=None) -> int:
         if a.cmd == "status":
             return cmd_status(repo)
         if a.cmd == "merge":
-            return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max)
+            return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max, branches=a.branches, also=a.also)
         if a.cmd == "check-ship":
             ok, msg = check_ship(repo, a.stage, a.sha, a.confirm)
             print(("release: ok, " if ok else "release: refused, ") + msg)

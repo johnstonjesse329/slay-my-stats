@@ -339,9 +339,12 @@ fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_pro
 
 Feature work ends with `python tools/release.py ready <branch> --summary "..."` (the branch is pushed and cut from
 `origin/main`); it never touches gamma or prod. One shipper, the project coordinator, runs
-`python tools/release.py merge`: in a worktree on a detached HEAD at `origin/gamma` it merges every ready branch
-(conflicting or failing ones are bounced with a reason), so the release is a fast-forward of gamma and never rewrites
-it. Then it ships with `ship.py gamma` from the release's worktree, verifies, and promotes gamma to prod. A second
+`python tools/release.py merge <branch>...`: in a worktree on a detached HEAD at `origin/gamma` it merges the
+named branches and no others (with no names it lists the ready ones; conflicting or failing ones are bounced with a
+reason, and the release is then invalid), so the release is a fast-forward of gamma and never rewrites it. Every
+commit in `origin/main..<release tip>` must belong to a named branch: `merge` and `ship.py` refuse a leftover, such
+as an earlier change still waiting on gamma (name it too) or a commit pushed straight to gamma (accept it with
+`--also <sha>`). Then it ships with `ship.py gamma` from the release's worktree, verifies, and promotes gamma to prod. A second
 `merge` while one runs is refused. `ship.py` refuses anything that is not the active release's tip, or a release
 whose gamma base moved (merge again); for prod the owner approves that exact sha (`--confirm-prod <sha7>`), and a
 subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
