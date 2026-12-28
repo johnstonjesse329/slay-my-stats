@@ -28,9 +28,11 @@ from pathlib import Path
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent))
+sys.path.insert(1, str(HERE.parent))
 
 import approaches as ap  # noqa: E402
 import derive_telemetry as dt  # noqa: E402
+import local_game_data  # noqa: E402
 import power_curve as pc  # noqa: E402
 import predict_fights as pf  # noqa: E402
 import run  # noqa: E402
@@ -38,11 +40,13 @@ import run  # noqa: E402
 TELEMETRY = HERE / "telemetry_raw"
 RAW = HERE / "gamma_raw"
 FROST = pc.ORB_PASSIVE["Frost"]
-# Deadly Enemies: the ascension enemy damage goes up at.
-DEADLY = 9
+# The ascensions where Tough Enemies and Deadly Enemies start. Blitz has its own numbering
+# (AscensionHelper.GetLevelForBlitz in the game).
+TOUGH, DEADLY = 8, 9
+BLITZ_TOUGH, BLITZ_DEADLY = 3, 4
 # How the monsters are tuned, and the power_data.json field suffixes each tier reads, first one present.
-TIERS = ("base", "deadly", "dread")
-TIER_SUFFIXES = {"base": ("",), "deadly": ("Asc", ""), "dread": ("Dread", "Asc", "")}
+TIERS = ("base", "tough", "deadly", "dread")
+TIER_SUFFIXES = {"base": ("",), "tough": ("Tough", ""), "deadly": ("Asc", ""), "dread": ("Dread", "Asc", "")}
 
 # Moves the current game no longer has that logs of earlier builds still name. move_table reads them only for
 # their monster's encounters, and never counts them in its average turn.
@@ -64,7 +68,8 @@ def run_tier(mode, ascension):
         return None
     if mode == "dread":
         return "dread"
-    return "deadly" if ascension >= DEADLY else "base"
+    tough, deadly = (BLITZ_TOUGH, BLITZ_DEADLY) if mode == "blitz" else (TOUGH, DEADLY)
+    return "deadly" if ascension >= deadly else "tough" if ascension >= tough else "base"
 
 
 def _tiered(intent, key, tier, default):
@@ -85,7 +90,12 @@ def cycle_table(tier="base"):
     monster averages if its moves come round evenly, so a short fight can still be
     read against what the encounter was capable of. Moves that deal no damage count
     as zero, which is what they are. `tier` is one of TIERS (see run_tier).
+
+    Refuses a power_data.json written before the current monsters format: it would read as
+    one hit and no Dread or Tough Enemies values without saying so.
     """
+    if pc.PD.get("monstersFormat", 1) < local_game_data.MONSTERS_FORMAT:
+        raise RuntimeError("power_data.json is out of date for enemy moves: run `python tools/extract_power_data.py`")
     out = {}
     for name, record in pc.PD["monsters"].items():
         moves = record.get("moves") or []

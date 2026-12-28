@@ -1282,6 +1282,48 @@ class IntentFromLogs(unittest.TestCase):
         with unittest.mock.patch.object(run_db, "_INTENT", changed):
             self.assertNotEqual(run_db.tel_derivation(), before)
 
+    def stamps(self, db):
+        import duckdb
+        con = duckdb.connect(str(db), read_only=True)
+        out = dict(con.execute("SELECT r.ts, f.built_at FROM tel_files f JOIN tel_runs r USING (run_key)").fetchall())
+        con.close()
+        return out
+
+    def two_logs(self):
+        """Logs at 1000 and 2000 with only the first run uploaded."""
+        self.log(1000, "EBB_MOVE")
+        self.log(2000, "EBB_MOVE")
+        return self.build([dict(run_one(), ts=1000, asc=0)])
+
+    def test_an_unchanged_second_build_reads_no_log_again(self):
+        db = self.two_logs()
+        before = self.stamps(db)
+        self.build([dict(run_one(), ts=1000, asc=0)])
+        self.assertEqual(self.stamps(db), before)
+
+    def test_a_log_loaded_before_its_run_is_priced_once_the_run_arrives(self):
+        db = self.two_logs()
+        self.assertEqual(self.intents(db), {1000: 22, 2000: 0})
+        before = self.stamps(db)
+        self.build([dict(run_one(), ts=1000, asc=0), dict(run_two(), ts=2000, asc=9)])
+        self.assertEqual(self.intents(db), {1000: 22, 2000: 26})
+        after = self.stamps(db)
+        self.assertEqual(after[1000], before[1000])  # only the log whose run changed
+        self.assertNotEqual(after[2000], before[2000])
+
+    def test_changed_move_tables_rebuild_the_stored_rows(self):
+        import duckdb
+        db = self.two_logs()
+        con = duckdb.connect(str(db))
+        con.execute("UPDATE tel_turns SET intent = 999")
+        con.close()
+        before = self.stamps(db)
+        changed = {**run_db.intent_tables(), "dread": {"X": ([(1, 1)], 1.0)}}
+        with unittest.mock.patch.object(run_db, "_INTENT", changed):
+            self.build([dict(run_one(), ts=1000, asc=0)])
+        self.assertEqual(self.intents(db), {1000: 22, 2000: 0})
+        self.assertTrue(all(self.stamps(db)[ts] != before[ts] for ts in before))
+
     def test_the_build_fails_when_every_intent_is_zero(self):
         self.log(1000, "INCREASING_INTENSITY_MOVE")  # in the table, deals no damage: coverage is fine, intent all 0
         with self.assertRaises(SystemExit) as caught:

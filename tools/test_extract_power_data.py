@@ -63,6 +63,29 @@ class Dread(unittest.TestCase):
         self.assertEqual(intents(src), [{"type": "SingleAttack", "dmg": 7, "hits": 1}])
 
 
+class Levels(unittest.TestCase):
+    def raised_at(self, level, extra=""):
+        return source(move("M", "new SingleAttackIntent(Damage)"), props=(
+            f"private int Damage => AscensionHelper.GetValueIfAscension(AscensionLevel.{level}, 8, 7){extra};"))
+
+    def test_a_tough_enemies_attack_is_marked_for_its_tier(self):
+        self.assertEqual(intents(self.raised_at("ToughEnemies")),
+                         [{"type": "SingleAttack", "dmg": 7, "dmgAsc": 8, "dmgTough": 8, "hits": 1}])
+        self.assertNotIn("dmgTough", intents(self.raised_at("DeadlyEnemies"))[0])
+
+    def test_a_level_no_tier_reads_fails(self):
+        src = self.raised_at("SwarmingElites")
+        with self.assertRaises(SystemExit) as caught:
+            ex.check_monster("MONSTER.M", ex.scan_monster(src), src)
+        self.assertIn("SwarmingElites", str(caught.exception))
+
+    def test_a_number_added_to_the_call_is_not_ignored(self):
+        for extra in (" + 2", " * 2", " + Extra + 1"):
+            with self.subTest(extra=extra):
+                self.assertEqual(intents(self.raised_at("DeadlyEnemies", extra))[0]["dmg"], None)
+        self.assertEqual(intents(self.raised_at("DeadlyEnemies", " + base.Creature.GetPowerAmount<P2>()"))[0]["dmg"], 7)
+
+
 class Guard(unittest.TestCase):
     def check(self, src, monster="MONSTER.M", mon=None):
         ex.check_monster(monster, mon or ex.scan_monster(src), src)

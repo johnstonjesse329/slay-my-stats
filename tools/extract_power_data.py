@@ -26,7 +26,8 @@ the power curve needs and writes power_data.json:
                fields per stack (Vicious, Dark Embrace, Demesne...), orb
                hooks (Loop, Coolant, Storm...), and synergy keys
   monsters   — HP and every move's intents, attacks with per-hit damage and
-               hit count, base, at the ascension that raises them, and in Dread
+               hit count, base, at the ascension that raises them (Tough
+               Enemies ones marked apart), and in Dread
   encounters — the monsters each encounter can spawn
 
 The numbers on cards and relics stay in card_data.json / relic_data.json;
@@ -42,6 +43,7 @@ import json
 import re
 from pathlib import Path
 
+from local_game_data import MONSTERS_FORMAT
 from pck_root import find_pck_root
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1659,6 +1661,10 @@ ASC_CALL = r"AscensionHelper\.GetValueIfAscension\(AscensionLevel\.(\w+), (-?\d+
 IS_DREAD = r"(?:AscensionHelper\.)?IsDread\(\)"
 # A declared int: the ascension call or a literal, plus what Dread adds on top.
 INT_EXPR = rf"(?:{ASC_CALL}|(-?\d+))(?:\s*\+\s*\({IS_DREAD} \? (-?\d+) : 0\))?"
+# A number typed into an expression, as opposed to one inside a name.
+LITERAL = r"(?<![\w.])\d"
+# The ascension levels that raise attacks, and the field suffix each adds beside "Asc".
+ATTACK_LEVELS = {"DeadlyEnemies": "", "ToughEnemies": "Tough"}
 # A getter that only picks between two literals by game mode.
 DREAD_GETTER = (rf"\{{\s*get\s*\{{\s*if \((!?){IS_DREAD}\)\s*\{{\s*return (-?\d+);\s*\}}"
                 r"\s*return (-?\d+);\s*\}\s*")
@@ -1678,9 +1684,10 @@ def resolve_values(src: str) -> dict[str, tuple]:
             level, raised, base, literal, extra = m.groups()
         else:
             # The same call with something else added on at run time: the listed
-            # figure is the part before that.
+            # figure is the part before that. A number left over is part of the
+            # figure, so that one is not understood.
             m = None if "IsDread" in expr else re.match(ASC_CALL, expr)
-            if not m:
+            if not m or re.search(LITERAL, expr[m.end():]):
                 continue
             (level, raised, base), literal, extra = m.groups(), None, None
         base = int(literal if base is None else base)
@@ -1699,7 +1706,7 @@ def resolve_values(src: str) -> dict[str, tuple]:
         # The ascension call inside a getter, with something added on at run time
         # (The Forgotten's Dread attack, before Dexterity).
         g = re.match(rf"\{{\s*get\s*\{{\s*int \w+ = {ASC_CALL}", body)
-        if g:
+        if g and not re.search(LITERAL, body[g.end():]):
             level, raised, base = g.groups()
             vals.setdefault(name, (int(base), int(raised), level, None))
     for name, v in re.findall(r"const int (\w+) = (-?\d+);", src):
@@ -1744,10 +1751,15 @@ def scan_moves(src: str, vals: dict) -> list[dict]:
                     parts = [a for a in call_args(arg, found.start()) if a]
                     dmg = value(parts[0], vals) if parts else (None, None, None, None)
                     hits = value(parts[1], vals) if len(parts) > 1 else (1, None, None, None)
-                    for key, (base, raised, _, dread) in (("dmg", dmg), ("hits", hits)):
+                    for key, (base, raised, level, dread) in (("dmg", dmg), ("hits", hits)):
                         intent[key] = base
                         if raised is not None:
                             intent[f"{key}Asc"] = raised
+                            suffix = ATTACK_LEVELS.get(level)
+                            if suffix is None:
+                                intent[f"{key}Level"] = level  # check_monster refuses it
+                            elif suffix:
+                                intent[key + suffix] = raised
                         # Only where it differs from what a Dread run would read anyway.
                         if dread is not None and dread != (base if raised is None else raised):
                             intent[f"{key}Dread"] = dread
@@ -1784,6 +1796,8 @@ def check_monster(monster: str, mon: dict, src: str):
             for key in ("dmg", "hits"):
                 if intent.get(key) is None and not (key == "dmg" and (monster, move) == BUILT_DAMAGE):
                     fail(move, f"attack with no {key}")
+                if f"{key}Level" in intent:
+                    fail(move, f"attack {key} raised at {intent[f'{key}Level']}, which no tier reads")
     declared = len(re.findall(attack, src))
     if declared != read_attacks:
         fail("(outside a move)", f"{declared} attack intents in the source, {read_attacks} in its moves")
@@ -1946,7 +1960,7 @@ def main():
             encounters[f"ENCOUNTER.{game_id(f.stem)}"] = {"monsters": mons}
 
     out = {"cards": cards, "relics": relics, "powers": powers, "orbs": orbs,
-           "monsters": monsters, "encounters": encounters}
+           "monsters": monsters, "monstersFormat": MONSTERS_FORMAT, "encounters": encounters}
     OUT.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(f"{OUT.name}: {len(cards)} cards, {len(relics)} relics, {len(powers)} powers, "
           f"{len(monsters)} monsters, {len(encounters)} encounters")
