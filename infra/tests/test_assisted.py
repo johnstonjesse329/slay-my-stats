@@ -6,6 +6,8 @@ player's own profile and feed nothing site-wide.
 import contextlib
 import io
 import json
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -315,6 +317,41 @@ class BenchmarkFeeds(unittest.TestCase):
         with mock.patch.object(benchmark.fight_demand, "monster_data", return_value={}):
             self.assertEqual(benchmark.run_fights({"x": raw}), [])
             self.assertEqual(len(benchmark.run_fights({"x": self.raw(100)})), 1)
+
+
+# The page's own tag builder, run in node: cut out of the site files, with escapeHtml from card-face.js.
+TAG_HARNESS = """
+const fs = require('fs');
+const read = f => fs.readFileSync(process.argv[1] + '/js/' + f, 'utf8').replace(/\\r/g, '');
+const cut = (s, from, to) => s.slice(s.indexOf(from), s.indexOf(to));
+eval(read('card-face.js').match(/^const escapeHtml = .*$/m)[0] + '\\n'
+  + cut(read('update.js'), 'const ASSISTED_MOD_IDS', 'function modsShowRun')
+  + cut(read('run-detail.js'), 'const ASSISTED_TAG_LABEL', 'const assistedNoteHtml')
+  + 'console.log(JSON.stringify(JSON.parse(fs.readFileSync(0, "utf8")).map(([r, o]) => assistedTagHtml(r, o))))');
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TagPopup(unittest.TestCase):
+    def test_popup_names_only_the_assisting_mods(self):
+        mods = {"mods": [{"id": "Rewind", "version": "9"}, {"id": "SpeedX", "version": "1.0"}, {"id": "SpireAdvisor"}]}
+        flag = {"assisted": True}
+        cases = [[mods, {"focusable": True}], [mods, {"compact": True}], [flag, {"focusable": True}],
+                 [flag, {"compact": True}], [{}, {}]]
+        out = subprocess.run([shutil.which("node"), "-e", TAG_HARNESS, str(REPO)], input=json.dumps(cases),
+                             capture_output=True, text=True, encoding="utf-8", check=True)
+        header, mark, plain, plain_mark, none = json.loads(out.stdout)
+        label = "Play-assisting mod detected"
+        self.assertIn('data-tip="SpeedX 1.0\nSpireAdvisor"', header)
+        self.assertIn(f'aria-label="{label}\nSpeedX 1.0\nSpireAdvisor"', header)
+        self.assertIn('tabindex="0"', header)
+        self.assertIn(f'data-tip="{label}\nSpeedX 1.0\nSpireAdvisor"', mark)
+        self.assertNotIn("Rewind", header + mark)
+        for attr in ("data-tip", "tabindex", "aria-label"):
+            self.assertNotIn(attr, plain)
+        self.assertIn(label, plain)
+        self.assertIn(f'data-tip="{label}"', plain_mark)
+        self.assertEqual(none, "")
 
 
 if __name__ == "__main__":

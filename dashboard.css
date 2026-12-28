@@ -1825,15 +1825,14 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 /* "Play-assisting mod detected" (a "!" in the run list, the full label in the run header) and its
    one-line note under the header bar. */
 .run-assisted-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
   font-size: var(--fs-xs);
-  font-weight: 600;
   line-height: 1.5;
-  padding: 0 0.3rem;
-  color: var(--ember);
-  border: 1px solid var(--ember);
-  border-radius: 3px;
-  white-space: nowrap;
+  color: var(--text-dim);
 }
+.run-assisted-tag[data-tip] .run-assisted-label { text-decoration: underline dotted; text-underline-offset: 3px; }
 /* Run-list marker: a calm circled "i" after the character name; the padding and negative margin
    widen the tap target without changing the row height. */
 .run-assisted-mark {
@@ -1846,7 +1845,8 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
   font-size: var(--fs-xs);
   color: var(--text-faint);
 }
-.run-assisted-mark svg {
+.run-assisted-mark svg, .run-assisted-tag svg {
+  flex-shrink: 0;
   width: 1em;
   height: 1em;
   fill: none;
