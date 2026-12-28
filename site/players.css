@@ -577,6 +577,18 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) { .roster-seg { height: 46px; } }
 .roster-chars .roster-seg-btn img { width: 24px; height: 24px; display: block; object-fit: contain; }
 .roster-none { color: var(--text-dim); margin-top: 0.5rem; }
+/* OP runs filters: on a phone one closed bar like the profile's; wider, its wrappers add no box. */
+.op-filters, .op-filter-panel { display: contents; }
+.op-filters .filter-summary, #op-filters-clear { display: none; }
+@media (max-width: 700px) {
+  .op-filters { display: flex; flex: 1 1 100%; min-width: 0; margin: 0; }
+  .op-filters:not(.expanded) { padding-block: 0; }
+  .op-filters .filter-summary { display: flex; }
+  #op-filters-clear:not([hidden]) { display: block; flex: none; min-width: 44px; }
+  .op-filters .op-filter-panel { display: none; }
+  .op-filters.expanded .op-filter-panel { display: flex; flex-wrap: wrap; gap: 10px; }
+  .roster-controls .op-clear { display: none; }
+}
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 14px; }
 .roster-card {
   container-type: inline-size; position: relative; display: flex; flex-direction: column; gap: 0.7rem; min-width: 0; padding: 16px 18px;

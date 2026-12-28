@@ -685,7 +685,12 @@
       board.hidden = !html;
       none.hidden = !!html;
       const filtered = !!(selected || input.value) || char !== "any" || party !== "all" || mode !== "standard";
-      clear.hidden = !filtered;
+      clear.hidden = phoneClear.hidden = !filtered;
+      // Phones: the closed Filters bar names the choices that differ from the defaults.
+      const chosen = [char !== "any" && charName(char.toUpperCase()), party !== "all" && { solo: "Solo", multi: "Multi" }[party],
+        mode !== "standard" && MODE_LABELS[mode]].filter(Boolean);
+      summaryText.textContent = chosen.join(" · ");
+      filters.classList.toggle("filters-active", chosen.length > 0);
       noneClear.hidden = !!html || !filtered;
       charSeg.mark(char);
       partySeg.mark(party);
@@ -724,11 +729,27 @@
     };
     const clear = clearButton(clearFilters);
     const noneClear = clearButton(clearFilters);
+    clear.classList.add("op-clear");
+    // Phones keep the character, Solo / Multi and mode controls behind one closed bar (players.css);
+    // on a wider window the wrappers add no box. The search and the sort stay on the page.
+    const summaryText = el("span", { className: "filter-summary-text" });
+    const summary = el("button", { type: "button", className: "filter-summary" }, [
+      el("span", { className: "filter-label", textContent: "Filters" }), summaryText,
+      el("span", { className: "filter-summary-caret", textContent: "▾" })]);
+    summary.setAttribute("aria-expanded", "false");
+    summary.lastElementChild.setAttribute("aria-hidden", "true");
+    const phoneClear = el("button", { type: "button", className: "toggle-btn", id: "op-filters-clear", textContent: "Clear" });
+    phoneClear.setAttribute("aria-label", "Clear filters");
+    phoneClear.addEventListener("click", () => { clearFilters(); summary.focus({ preventScroll: true }); });
     host.textContent = "";
     const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
       ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
     modeHost.addEventListener("change", () => { mode = modeHost.firstElementChild.value; state.page = 0; render(); });
-    host.append(el("div", { className: "roster-controls" }, [input, charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost, sortHost, clear]), board, none, noneClear);
+    const panel = el("div", { className: "op-filter-panel" }, [charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost]);
+    const filters = el("div", { className: "filter-bar filter-bar-2row op-filters" }, [
+      el("div", { className: "filter-head" }, [summary, phoneClear]), panel]);
+    summary.addEventListener("click", () => summary.setAttribute("aria-expanded", String(filters.classList.toggle("expanded"))));
+    host.append(el("div", { className: "roster-controls" }, [input, filters, sortHost, clear]), board, none, noneClear);
     render();
   }
 

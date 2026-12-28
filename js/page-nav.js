@@ -182,6 +182,28 @@ function syncPageFilterRows() {
   });
 }
 
+// The summary's run count and named filters. On a phone, what two lines can't hold becomes "+N more".
+let summaryParts = null;
+function fitFilterSummary() {
+  if (!summaryParts) return;
+  const box = document.querySelector("#shared-filter-summary .filter-summary-text");
+  const { count, items } = summaryParts;
+  let shown = items.length;
+  const draw = () => {
+    const more = shown < items.length ? ` +${items.length - shown} more` : "";
+    box.innerHTML = `<strong>${count}</strong>${escapeHtml(items.slice(0, shown).join("") + more)}`;
+  };
+  draw();
+  while (isPhone() && shown > 0 && box.scrollHeight > box.clientHeight + 1) { shown--; draw(); }
+}
+let summaryWidth = 0;
+new ResizeObserver(([entry]) => {
+  const width = Math.round(entry.contentRect.width);
+  if (width === summaryWidth) return;
+  summaryWidth = width;
+  fitFilterSummary();
+}).observe(document.querySelector("#shared-filter-summary .filter-summary-text"));
+
 function updateFilterSummary() {
   syncPageFilterRows();
   // Overview unlocks only mode, build and date; the rest sit at their defaults there.
@@ -204,10 +226,13 @@ function updateFilterSummary() {
   const modes = PICK_PAGES.includes(currentPage) ? ` · ${namedModes(sharedActiveModes).join(", ") || "No modes"}` : "";
   const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
   // Phones hide the pills while the bar is closed, so the summary names them.
-  const named = isPhone() ? pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`).join("") : "";
-  summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes + named)}`;
-  summaryText.title = shownRuns + modes + named;
+  const named = isPhone() ? pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`) : [];
+  summaryText.title = shownRuns + modes + named.join("");
+  // Clear first: it narrows the summary that is about to be fitted.
   document.getElementById("shared-filter-clear-phone").hidden = !pills.length;
+  const modeNames = modes ? modes.slice(3).split(", ").map((m, i) => (i ? ", " : " · ") + m) : [];
+  summaryParts = { count: shownRuns, items: [...modeNames, ...named] };
+  fitFilterSummary();
 
   const row = document.getElementById("shared-filter-pills");
   row.hidden = !pills.length;

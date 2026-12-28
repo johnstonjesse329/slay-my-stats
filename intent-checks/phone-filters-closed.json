@@ -1,8 +1,8 @@
 {
   "branch": "phone-filters-closed",
-  "summary": "On phones the Cards, Relics and Runs filter rows live in the closed Filters bar, which names what is filtered and offers Clear",
+  "summary": "On phones the Cards, Relics, Runs and OP runs filters live in a closed Filters bar, which names what is filtered and offers Clear",
   "acceptance": [
-    "On a phone, Cards, Relics and Runs show no filter rows until Filters is opened; the search box stays on the page",
+    "On a phone, Cards, Relics, Runs and OP runs show no filter rows until Filters is opened; the search box and sort stay on the page",
     "With a filter picked, the closed bar names it and a Clear button beside it resets it without opening the bar",
     "Desktop is unchanged"
   ],
@@ -10,35 +10,128 @@
     {
       "name": "Phone Cards filter rows are inside the closed bar",
       "path": "/u/{player}#cards",
-      "viewport": [390, 844],
+      "viewport": [
+        390,
+        844
+      ],
       "ready_when": "#page-cards[data-ready] #cards-name-filter",
       "expect": [
-        {"selector": "#shared-filter-bar #cards-filter-bar", "count": 1, "new": true},
-        {"selector": "#cards-name-filter", "visible": true}
+        {
+          "selector": "#shared-filter-bar #cards-filter-bar",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": "#cards-name-filter",
+          "visible": true
+        }
       ]
     },
     {
       "name": "Phone filtered Cards offers Clear beside the closed bar",
       "path": "/u/{player}#cards",
-      "viewport": [390, 844],
+      "viewport": [
+        390,
+        844
+      ],
       "ready_when": "#page-cards[data-ready] #cards-name-filter",
       "steps": [
-        {"click": "#shared-filter-summary"},
-        {"click": "#cards-type-attack"},
-        {"click": "#shared-filter-summary"}
+        {
+          "click": "#shared-filter-summary"
+        },
+        {
+          "click": "#cards-type-attack"
+        },
+        {
+          "click": "#shared-filter-summary"
+        }
       ],
       "expect": [
-        {"selector": "#shared-filter-clear-phone", "visible": true, "new": true},
-        {"selector": "#shared-filter-summary .filter-summary-text", "text": "Attack", "new": true}
+        {
+          "selector": "#shared-filter-clear-phone",
+          "visible": true,
+          "new": true
+        },
+        {
+          "selector": "#shared-filter-summary .filter-summary-text",
+          "text": "Attack",
+          "new": true
+        }
       ]
     },
     {
       "name": "Desktop Cards keeps its own filter row",
       "path": "/u/{player}#cards",
-      "viewport": [1920, 1080],
+      "viewport": [
+        1920,
+        1080
+      ],
       "ready_when": "#page-cards[data-ready] #cards-name-filter",
       "expect": [
-        {"selector": "#page-cards > #cards-filter-bar", "visible": true}
+        {
+          "selector": "#page-cards > #cards-filter-bar",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "name": "Phone OP runs filters are behind the closed bar",
+      "path": "/op-runs",
+      "viewport": [
+        390,
+        844
+      ],
+      "ready_when": "#op-runs .opb-tile",
+      "expect": [
+        {
+          "selector": "#op-runs .op-filters:not(.expanded) .filter-summary",
+          "visible": true,
+          "new": true
+        },
+        {
+          "selector": "#op-runs .finder-input",
+          "visible": true
+        },
+        {
+          "selector": "#op-runs .roster-controls > span > select.roster-sort",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "Phone filtered OP runs names the choice and offers Clear",
+      "path": "/op-runs?char=ironclad",
+      "viewport": [
+        390,
+        844
+      ],
+      "ready_when": "#op-runs .opb-tile",
+      "expect": [
+        {
+          "selector": "#op-runs .op-filters .filter-summary-text",
+          "text": "Ironclad",
+          "new": true
+        },
+        {
+          "selector": "#op-filters-clear",
+          "visible": true,
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "Desktop OP runs keeps its row",
+      "path": "/op-runs",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "ready_when": "#op-runs .opb-tile",
+      "expect": [
+        {
+          "selector": "#op-runs .roster-chars",
+          "visible": true
+        }
       ]
     }
   ]
