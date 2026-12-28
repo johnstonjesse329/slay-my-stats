@@ -40,7 +40,8 @@ CONFIRM_S = 10                 # one look: the pause before a second look agrees
 SUMMARY_CUT = 100
 BRIEF_RUN_S = 60               # a test run outside a release is not mentioned before it is this old
 END_LINE_S = 60                # how long an ended record's journal is waited for
-SCHEMA = 8                     # of the snapshot saved in the watch state; raise it when its shape changes
+SCHEMA = 9                     # of the snapshot saved in the watch state; raise it when its shape changes
+STALL_KEPT_S = 3600              # a stall's log that nothing has written to for this long is not read again
 LONG_GO_AHEAD_S = 15 * 60      # ready for prod for longer than this is said to be unusual
 READY = "READY FOR PROD, waiting for the go-ahead"
 HEARTBEAT = "Still running."
@@ -699,16 +700,34 @@ def stopped_candidate(s: dict) -> str | None:
     return None
 
 
+def queued_gone(s: dict) -> list[str]:
+    """Checks before queueing that died after they had put their branch in the queue: they did their work."""
+    out = []
+    for j in s["jobs"]:
+        entry = s["entries"].get(j["branch"]) or {}
+        # ready_at is in whole seconds
+        if j["gone"] and j["kind"] == "ready" and entry.get("state") == "ready" \
+                and (entry.get("ready") or 0) >= j["started"] - 1:
+            out.append(j["key"])
+    return out
+
+
 def gone_jobs(s: dict) -> list[str]:
     """Test runs and checks before queueing that, on this look alone, died without saying so and are recent: by the record file, or by when
     the watch first noticed."""
     def retried(j):
-        """A newer test run of the same release, or of the same branch outside one, took its place."""
+        """A newer check before queueing the same branch took its place, or a newer test run of the same release,
+        or of the same branch outside one."""
+        if j["kind"] == "ready":
+            return any(x["kind"] == "ready" and x["started"] > j["started"] and x["branch"] == j["branch"]
+                       for x in s["jobs"])
         same = "parent" if j["parent"] else "branch" if j["branch"] else "name"
         return any(x["kind"] == "tests" and x["started"] > j["started"] and x["parent"] == j["parent"]
                    and x[same] == j[same] for x in s["jobs"])
 
-    return [j["key"] for j in s["jobs"] if j["gone"] and (j["kind"] == "ready" or (j["kind"] == "tests" and not retried(j)))
+    queued = queued_gone(s)
+    return [j["key"] for j in s["jobs"] if j["gone"] and j["kind"] in ("ready", "tests") and not retried(j)
+            and j["key"] not in queued
             and s["now"] - max(j["mtime"], s["gone_since"].get(j["key"], 0)) < GONE_SHOWN_S]
 
 
@@ -728,6 +747,8 @@ def confirm(prev: dict | None, cur: dict) -> None:
             have = recorded | {x["pid"] for x in cur[part]}
             cur[part] = cur[part] + [x for x in prev[part] if x["pid"] not in have]
     cur["gone_confirmed"] = [k for k in gone_jobs(cur) if prev and k in gone_jobs(prev)]
+    # two looks, so a check that ended while it was being read is told by its own record
+    cur["queued_confirmed"] = [k for k in queued_gone(cur) if prev and k in queued_gone(prev)]
     mine = stopped_candidate(cur)
     same = bool(prev) and mine is not None and stopped_candidate(prev) == mine
     if mine:
@@ -1073,6 +1094,9 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
     if late and not (prev and go_ahead_overdue(prev) == late):
         posts.append(f"Release {num(late)} has waited {span(now - r['approval_at'])} for the go-ahead, "
                      "longer than usual.")
+    for job in cur["jobs"]:
+        if prev and job["key"] in cur["queued_confirmed"] and job["key"] not in prev.get("queued_confirmed", []):
+            posts.append(f"Queued: {ready_what(job)}")
     recorded_left = False
     for p in prev["procs"] if prev else []:
         if p["sub"] == "ready" and p["kind"] == "release" and p["pid"] not in {x["pid"] for x in cur["procs"]}:
@@ -1166,6 +1190,8 @@ def render(s: dict) -> str:
     def step_of(p):
         if not p.get("step"):
             return ""
+        if p.get("step_started") is None:
+            return f" Step: {p['step']}."
         return f" Step: {p['step']}, {span(now - p['step_started'])} so far."
 
     def list_ready():
@@ -1414,9 +1440,15 @@ def follow_test_runs(memory: dict, cur: dict, found: list, notes: list) -> None:
                            "pids": sorted({t["pid"] for t in runs} | set(seen["pids"] if seen else []))}
 
 
-def follow_stalls(memory: dict, cur: dict) -> list[str]:
-    """Remembers the stalls that were told, so none is told twice, and says once that a slow step finished. The
-    log is read here because the deploy may be over by the next look."""
+def tells_deploy_failure(post: str) -> bool:
+    """A post of this look that already says a deploy failed."""
+    return post.startswith(("Failed: the undo test", "Failed: the redeploy", "Failed while going to prod")) or (
+        post.startswith("The release run ") and (" ended failed" in post or " was stopped by hand" in post))
+
+
+def follow_stalls(memory: dict, cur: dict, found: list) -> list[str]:
+    """Remembers the stalls that were told, so none is told twice, and says once that a slow step finished, or
+    that it failed when no other post does. The log is read here because the deploy may be over by the next look."""
     stalls, d = memory.setdefault("stalls", {}), cur["deploy"]
     for _, key, _ in judge(cur)["problems"] if d else []:
         if ":stalled:" in key and key not in stalls:
@@ -1426,12 +1458,21 @@ def follow_stalls(memory: dict, cur: dict) -> list[str]:
     for stall in stalls.values():
         if stall["done"] or not stall["log"]:
             continue
-        ends = log_steps(read_text(Path(stall["log"])) if Path(stall["log"]).is_file() else "")[1]
+        log, live = Path(stall["log"]), bool(d) and d["log"] == stall["log"]
+        if not live and (not log.is_file() or cur["now"] - log.stat().st_mtime > STALL_KEPT_S):
+            stall["done"] = True  # nothing more is coming: stop reading it
+            continue
+        ends = log_steps(read_text(log) if log.is_file() else "")[1]
         after = ends.get(stall["step"], [])[stall["ends"]:]
-        if after:
+        if live and d["failed"]:
+            stall["done"] = True  # the live deploy's failure is told as one
+        elif after and after[0] != "failed":
             stall["done"] = True
-            if after[0] != "failed":  # the failure is told as one
-                said.append(f"The slow step finished: {stall['step'].replace('_', ' ')}.")
+            said.append(f"The slow step finished: {stall['step'].replace('_', ' ')}.")
+        elif after and not (release_job(cur) and release_procs(cur)):  # a running release tells its own end
+            stall["done"] = True
+            if not any(map(tells_deploy_failure, found)):
+                said.append(f"Failed: The {log.name.split('-')[0]} deploy failed.")
     memory["stalls"] = dict(list(stalls.items())[-50:])
     return said
 
@@ -1444,7 +1485,7 @@ def compare(memory: dict, cur: dict) -> tuple[list, list]:
         try:
             confirm(last, cur)
             return events(last, cur)
-        except (KeyError, TypeError, AttributeError, IndexError):
+        except (KeyError, TypeError, AttributeError, IndexError, ValueError):
             pass
     confirm(None, cur)
     since = memory.get("last_post_at")
@@ -1503,7 +1544,6 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
                 raise RuntimeError("; ".join(cur["unreadable"]))
             cur["told_stalls"] = list(work.get("stalls", {}))
             found, notes = compare(work, cur)
-            found += follow_stalls(work, cur)
             running = is_running(cur)  # an unreadable process list keeps what ran before
             started = work.get("started", [])
             on = current_keys(cur)
@@ -1519,6 +1559,7 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
             if told or any("record" in t for t in cur["tests"]):
                 found = [x for x in found if x != "The running work has finished."]
             found += told
+            found += follow_stalls(work, cur, found)
             notes += listed
             work["notes"] = work.get("notes", []) + [list(n) for n in notes]
             waiting = judge(cur)["approval"]

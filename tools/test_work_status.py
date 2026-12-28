@@ -1125,3 +1125,94 @@ def test_a_deploy_started_when_its_log_did(repo):
     deploy.process(52, BEGAN + 700)  # it has not written to the log yet; ship.py has been running all along
     repo.procs.append(proc(40, "python tools/ship.py gamma", created=BEGAN - 1))
     assert repo.look(BEGAN + 701)["deploy"]["since"] == BEGAN
+
+
+def test_a_saved_schema_8_stall_string_starts_cleanly_once(repo):
+    deploy = Deploy(repo)
+    deploy.process(50, BEGAN)
+    deploy.says(SLOW + STALL)
+    first = watch(repo, BEGAN + 200)
+    saved = json.loads((repo.main / "feed.json").read_text())
+    saved["schema"], saved["last"]["deploy"]["stalled"] = 8, "ingest_tests"
+    repo.write(repo.main / "feed.json", json.dumps(saved))
+    out = watch(repo, BEGAN + 1200, ack_of(first), every=1)
+    assert "broken" not in out and "Looks stuck" not in out
+    assert json.loads((repo.main / "feed.json").read_text())["schema"] == ws.SCHEMA
+    assert "broken" not in watch(repo, BEGAN + 1300, ack_of(out), every=1)
+
+
+def test_a_look_that_raises_value_error_is_dropped(repo):
+    cur = repo.look(T0 + 60)
+    cur["jobs"] = []
+    bad = {**cur, "deploy": {"stage": "gamma", "sha7": "a", "since": 1, "failed": False, "stalled": "x", "steps": []}}
+    ws.compare({"last": bad}, cur)
+
+
+FAILED_END = SLOW + STALL + "::step ingest_tests end failed\n"
+
+
+def test_a_slow_step_that_fails_between_looks_is_told_once(repo):
+    deploy = Deploy(repo)
+    deploy.process(50, BEGAN)
+    deploy.says(SLOW + STALL)
+    first = watch(repo, BEGAN + 200)
+    deploy.says(FAILED_END)
+    repo.procs = []
+    out = watch(repo, BEGAN + 700, ack_of(first), every=1)
+    assert out.count("Failed: The gamma deploy failed.") == 1
+    assert posts_nothing(repo, BEGAN + 800, ack_of(out))
+
+
+@pytest.mark.parametrize("post,said", [
+    ("Failed: the undo test, at step ingest_tests.", []),
+    ("The release run R2 ended failed: the deploy.", []),
+    ("A test run stopped.", ["Failed: The gamma deploy failed."]),
+])
+def test_a_deploy_failure_another_post_tells_is_not_told_twice(repo, post, said):
+    deploy = Deploy(repo)
+    deploy.says(FAILED_END)
+    memory = {"stalls": {"k": {"log": str(deploy.log), "step": "ingest_tests", "ends": 0, "done": False}}}
+    assert ws.follow_stalls(memory, repo.look(BEGAN + 700), [post]) == said
+    assert memory["stalls"]["k"]["done"]
+
+
+def test_a_stall_whose_log_went_quiet_is_not_read_again(repo, monkeypatch):
+    deploy = Deploy(repo)
+    deploy.says(SLOW + STALL)
+    cur = repo.look(BEGAN + 600 + ws.STALL_KEPT_S + 1)
+    memory = {"stalls": {"k": {"log": str(deploy.log), "step": "ingest_tests", "ends": 0, "done": False}}}
+    monkeypatch.setattr(ws, "read_text", lambda path: pytest.fail("read again"))
+    assert ws.follow_stalls(memory, cur, []) == [] and memory["stalls"]["k"]["done"]
+
+
+def test_a_dead_ready_with_a_newer_one_is_not_reported(records):
+    old = ready_job(records, age=300, proc_start="gone")
+    for suffix in (".json", ".jsonl"):  # both are this process: free the name for the newer one
+        old.path.with_suffix(suffix).rename(old.path.with_name("ready-1-1" + suffix))
+    ready_job(records)
+    now = ws.time.time()
+    first, second = records.look(now), records.look(now + 15)
+    ws.confirm(first, second)
+    assert not second["gone_confirmed"]
+
+
+def test_a_ready_killed_after_it_queued_is_told_as_queued(records):
+    job = ready_job(records)
+    records.procs = [ready_proc(job)]
+    now = ws.time.time()
+    first = watch(records, now)
+    job.state["proc_start"] = "gone"
+    job.save()
+    records.state(release(state="deployed", deployed_at=stamp(T0)),
+                  entries={"b": {"summary": "First fix", "state": "ready", "ready_at": stamp(now + 5)}})
+    records.procs = []
+    out = watch(records, now + 30, ack_of(first), every=60)
+    assert out.count("Queued: First fix") == 1 and "stopped before finishing" not in out
+    assert posts_nothing(records, now + 200, ack_of(out))
+
+
+def test_a_step_without_its_start_time_still_renders(repo):
+    repo.procs = [proc(60, "python tools/release.py ready b")]
+    s = repo.look(T0 + 60)
+    s["procs"][0].update(step="checks", step_started=None)
+    assert "Step: checks." in ws.render(s)
