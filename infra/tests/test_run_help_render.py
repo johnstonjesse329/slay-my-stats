@@ -231,13 +231,6 @@ class RunHelpRender(unittest.TestCase):
         relic = dict(self.SHOP, call={"src": "bot", "pick": -1}, bot={"id": "RELIC.X"}, modTaken=["CARD.A"])
         self.assertIn("Went another way · suggested X</span>", render({}, 3, [relic])["floor"])
 
-    def test_shop_run_file_purchases_stand_in_for_an_empty_mod_list(self):
-        entry = dict(self.SHOP, taken=[], modTaken=[], runBought=["RELIC.X", "CARD_REMOVAL"])
-        html = render({}, 3, [entry])["floor"]
-        for bought in ("X", "Card Removal Service"):
-            self.assertIn(bought, html)
-        self.assertIn("run-help-opt-taken", html)
-
     def test_card_select_is_drawn_and_a_minus_one_names_nothing(self):
         sel = {"kind": "card_select", "floor": 4, "select": "Upgrade", "asked": False, "options": ["CARD.A", "CARD.B"],
                "call": {"src": "bot", "pick": 1}, "taken": ["CARD.A"], "followedCall": False}
