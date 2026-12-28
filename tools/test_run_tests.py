@@ -689,6 +689,13 @@ def test_child_env_drops_inherited_pytest_and_git_settings(tmp_path, monkeypatch
     assert env["PYTEST_PLUGINS"] == "x"
 
 
+def test_child_env_keeps_the_run_db_pool_small_unless_the_caller_set_it(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUN_DB_PROCESSES", raising=False)
+    assert rt.child_env(tmp_path, 1)["RUN_DB_PROCESSES"] == "2"
+    monkeypatch.setenv("RUN_DB_PROCESSES", "5")
+    assert rt.child_env(tmp_path, 1)["RUN_DB_PROCESSES"] == "5"
+
+
 def test_a_partial_run_says_so_again_in_the_summary(tree):
     add(tree, "test_a.py", PASS)
     add(tree, "test_b.py", PASS)

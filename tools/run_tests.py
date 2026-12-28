@@ -31,7 +31,8 @@ a stale-timing warning. Longest units are scheduled first.
 
 Every child process gets TMP/TEMP/TMPDIR pointing at its own folder inside a
 per-run folder local_data/run_tests_<pid>_<start time> (on the repo's drive), plus
-single-threaded BLAS/OpenMP settings. The per-run folder is removed afterwards
+single-threaded BLAS/OpenMP settings and RUN_DB_PROCESSES=2 (tools/run_db.py's pool size;
+a value the caller set wins). The per-run folder is removed afterwards
 (retrying after a tree kill; residue is reported and fails the run). A start-up
 sweep removes only per-run folders whose runner pid is dead. Every child also gets
 GIT_CEILING_DIRECTORIES set to the folder holding the per-run folders, so git run
@@ -364,6 +365,8 @@ def child_env(tmp: Path, idx: int) -> dict:
                # git must not walk from a temp dir up into the repo that holds local_data/
                GIT_CEILING_DIRECTORIES=str(tmp.parent))
     env.update({v: "1" for v in THREAD_VARS})
+    # test files already run in parallel, so run_db's parse pool stays small inside each
+    env.setdefault("RUN_DB_PROCESSES", "2")
     return env
 
 
