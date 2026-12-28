@@ -708,8 +708,8 @@ class Shop(unittest.TestCase):
             self.assertEqual(con.execute("select count(*) from shop_price_rules").fetchone()[0], len(run_db.SHOP_RULES))
             self.assertEqual(con.execute("select relic, percent from shop_discounts order by 1").fetchall(),
                              [("RELIC.MEMBERSHIP_CARD", 50), ("RELIC.THE_COURIER", 20)])
-            self.assertEqual(con.execute("select card, price, n, rarity from shop_card_prices").fetchall(),
-                             [("CARD.A", 52, 3, "Common")])
+            # every purchase here was discounted, so no list price was seen
+            self.assertEqual(con.execute("select count(*) from shop_card_prices").fetchone()[0], 0)
             items = {(f, i): rest for f, i, *rest in con.execute(
                 "select floor, item, kind, base_price, discount_percent, est_price, max_price, paid_price, entry_gold, "
                 "affordable, bought from shop_items").fetchall()}
@@ -732,6 +732,66 @@ class Shop(unittest.TestCase):
             self.assertEqual([x[:5] + x[11:] for x in v], [(2, 1, 300, 100, 200, True, 50), (4, 1, 250, 100, 150, True, 75),
                                                          (6, 1, 500, 265, 235, True, 100), (8, 1, 265, 190, 75, False, None)])
             self.assertEqual(v[0][5:11], (0, 2, 1, 1, 0, 1))
+            con.close()
+
+    def test_observed_card_prices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            r = run_shop()
+            r["relicsAdded"] = [99]  # never held at a shop: full price everywhere
+            # plausible spends on the two exact visits: 51 for CARD.A (base 50, plus the 200 removal), 152 for CARD.B
+            r["timeline"][6]["gold"] = r["timeline"][7]["gold"] = 249
+            r["timeline"][8]["gold"] = 97
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [r]}, fh)
+            (tmp / "cards.json").write_text(json.dumps(SHOP_CARDS))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "none-such"),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": SHOP_CARDS}})}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            want = con.execute("select item, paid_price, 1, rarity from shop_items where kind = 'card' and bought "
+                               "and paid_price is not null order by 1").fetchall()
+            self.assertTrue(want)
+            self.assertEqual(con.execute("select card, price, n, rarity from shop_card_prices order by 1").fetchall(), want)
+            con.close()
+
+    def test_sale_cards_are_not_a_price(self):
+        # FELL was Rare and ROSE was Common before v0.150.0: the old build has no data of its own.
+        cards = {c: {"title": c, "type": "Attack", "rarity": r, "pool": "IRONCLAD"}
+                 for c, r in (("CARD.FELL", "Uncommon"), ("CARD.ROSE", "Rare"), ("CARD.SALE", "Common"))}
+        earlier = {"CARD.FELL": [{"before": "v0.150.0", "rarity": "Rare"}],
+                   "CARD.ROSE": [{"before": "v0.150.0", "rarity": "Common"}]}
+
+        def run(build, ts, buys):
+            tl, gold = [node(0, "ancient", "EVENT.NEOW", gold=2000)], 2000
+            for card, paid in buys:
+                gold -= paid
+                tl.append(node(len(tl), "shop", "", gold=gold, cardsBought=[card]))
+            return dict(run_shop(), build=build, ts=ts, timeline=tl, relicsAdded=[99], finalRelics=[])
+
+        old = run("v0.100.0", 1000, [("CARD.FELL", 154), ("CARD.ROSE", 49), ("CARD.SALE", 25)])
+        new = run("v0.200.0", 2000, [("CARD.FELL", 73), ("CARD.FELL", 76), ("CARD.ROSE", 152), ("CARD.ROSE", 75)])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [old, new]}, fh)
+            (tmp / "cards.json").write_text(json.dumps(cards))
+            (tmp / "shop.json").write_text(json.dumps({"earlier": earlier}))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json"),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": cards}})}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            # both full prices of a changed card count (median of the two); the sale buys do not
+            self.assertEqual(con.execute("select card, price, n from shop_card_prices order by 1").fetchall(),
+                             [("CARD.FELL", 76, 3), ("CARD.ROSE", 101, 2)])
             con.close()
 
     def test_unaffordable_at_the_top_of_the_roll(self):
@@ -777,6 +837,8 @@ class Shop(unittest.TestCase):
                                          "item = 'CARD.B'").fetchone(), (0.0, 150))
             # shop 4 comes after room 3: the relic is held by then
             self.assertEqual(con.execute("select discount_percent from shop_items where floor = 4").fetchone()[0], 50.0)
+            # only undiscounted exact purchases make a card's observed price
+            self.assertEqual(con.execute("select count(*) from shop_card_prices").fetchone()[0], 0)
             self.assertEqual(con.execute("select count(*) from shop_items where kind <> 'card' and est_price is not null").fetchone()[0], 0)
             con.close()
 

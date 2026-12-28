@@ -87,11 +87,11 @@ slay-my-stats/
 │   ├── rebuild_profiles.py  re-parse kept uploads into profiles (offline; after a parser fix)
 │   ├── shared_dir_store.py  lets the processes of a local rebuild share one local_data/ folder
 │   ├── build_event_catalog.py  event_catalog.json (event options, which acts each event belongs to, and its illustration)
-│   ├── derive_shop_prices.py  shop_prices.json: what a card costs in a shop, from the visits that bought
-│   │                          exactly one (a run's gold before the visit minus the gold after); also the
-│   │                          shop-discount relics and their percentages
+│   ├── derive_shop_prices.py  shop_prices.json: the game's card shop price rule (base by rarity, colorless
+│   │                          multiplier) and the shop-discount relics; checks the file against the source
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
+│   ├── check_published.py   published numbers against the run files and event logs (see "Checking published numbers")
 │   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
 │   ├── retired_ids.json     content the game has since removed, still in older runs

@@ -61,8 +61,7 @@ function renderPersonalBests() {
     tallyTier(b, "all", run);
     // Dread has its own tier and stays out of A8+.
     tallyTier(b, run.mode === "dread" ? "dread" : ascColumnKey(run.asc), run);
-    const bossFights = (run.fights || []).filter(f => f.type === "boss");
-    const finalBoss  = bossFights.length ? bossFights[bossFights.length - 1] : null;
+    const finalBoss = act3BossFights(run).at(-1) || null;
     if (finalBoss && !finalBoss.won) {
       b.finalBossDeaths = (b.finalBossDeaths || 0) + 1;
     }
@@ -153,7 +152,7 @@ function renderPersonalBests() {
   const bothKinds = total.tiers.all?.solo.runs && total.tiers.all?.multi.runs;
   const bar = (t, c, cls = "") => `<span class="pb-bar${cls}"><i style="width:${t.runs ? Math.round(t.wins / t.runs * 100) : 0}%;background-color:${c.bar || c.color}"></i></span>`;
   const runsOf = t => !t.runs ? "no runs" : `${fmtInt(t.wins)} of ${fmtInt(t.runs)} run${t.runs !== 1 ? "s" : ""} (${fmtWinPct(t.wins, t.runs)})`;
-  const record = t => fmtRecord(fmtInt(t.wins), fmtInt(t.runs - t.wins));
+  const record = t => fmtRecord(t.wins, t.runs - t.wins);
   const tierBar = (t, c) => {
     if (!t) return "—";
     const rate = bothKinds
@@ -543,10 +542,10 @@ function winPctStyle(pct, tiers = [50, 30, 15]) {
   return { bg, color };
 }
 
-// A run's "final boss" is the last boss-type fight in its fights[] array —
-// on Ascension 10, Act 3 has two separate boss nodes, and the second one is
-// the one that ends the run. Runs that never reached a boss are excluded
-// from both numerator and denominator (not "not won", just not applicable).
+// A run's "final boss" is its last Act 3 boss fight (act3BossFights): on
+// Ascension 10, Act 3 has two boss nodes and the second one ends the run.
+// Runs that never reached an Act 3 boss are excluded from both numerator and
+// denominator (not "not won", just not applicable).
 function finalBossWinCell(bucket, isAll) {
   const cls = "cell" + (isAll ? " all-col" : "");
   if (!bucket || !bucket.reached) return `<td class="${cls} empty">—</td>`;
@@ -567,13 +566,29 @@ function finalBossWinCell(bucket, isAll) {
 // true final boss and matches what the granular "10" column reports).
 const A10_STAGE_KEYS = ["10-1", "10-2"];
 
-// Act 3 boss encounter IDs, used to isolate the double-boss Act 3 finale on
-// Ascension 10 from earlier-act boss fights (which also show up in fights[]).
+// Act 3 boss encounter IDs, for a record whose timeline does not give the act.
 const ACT3_BOSS_IDS = new Set(
   (DATA.encGroups || [])
     .filter(g => g.label.startsWith("Act 3") && g.label.includes("Boss"))
     .flatMap(g => g.ids)
 );
+
+// A run's Act 3 boss fights, in order. The act comes from the run's own
+// timeline, whose boss nodes match its boss fights one for one, so a boss the
+// name list does not know yet still counts. Worked out once per run object: every
+// filter change asks several times per run. The caller must not change the list.
+const act3BossCache = new WeakMap();
+function act3BossFights(run) {
+  let found = act3BossCache.get(run);
+  if (found) return found;
+  found = (run.fights || []).filter(f => f.type === "boss");
+  if (found.length) {
+    const nodes = (run.timeline || []).filter(n => n.type === "boss");
+    found = found.filter((f, i) => nodes[i]?.act != null ? nodes[i].act === 3 : ACT3_BOSS_IDS.has(f.enc));
+  }
+  act3BossCache.set(run, found);
+  return found;
+}
 
 function aggregateFinalBossWins(filteredRuns) {
   const chars = DATA.characters;
@@ -587,14 +602,13 @@ function aggregateFinalBossWins(filteredRuns) {
   });
 
   filteredRuns.forEach(run => {
-    const fights = run.fights || [];
-    const bossFights = fights.filter(f => f.type === "boss");
-    if (!bossFights.length) return;  // never reached a boss node
+    const bossFights = act3BossFights(run);
+    if (!bossFights.length) return;  // never reached an Act 3 boss
 
     const finalBoss = bossFights[bossFights.length - 1];
     const won = finalBoss.won;
 
-    const act3Bosses = run.asc === 10 ? bossFights.filter(f => ACT3_BOSS_IDS.has(f.enc)) : [];
+    const act3Bosses = run.asc === 10 ? bossFights : [];
     const mark = (bucket) => { bucket.reached += 1; if (won) bucket.won += 1; };
     // Bucketed, A10's first Act 3 boss stands in its tier's column, as A8 and
     // A9's one Act 3 boss does; its second has a column of its own (10-2).
