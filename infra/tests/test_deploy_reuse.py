@@ -3,6 +3,7 @@ browser-check scheduling that rides with the same change."""
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -239,6 +240,172 @@ class DeployStamp(unittest.TestCase):
             with mock.patch.object(time, "time_ns", return_value=1):
                 deploy.note_deploy_finished()
             self.assertGreater(int(deploy._last_deploy_file().read_text()), a)
+
+
+class ReuseByFile(unittest.TestCase):
+    """A job's pass holds while the committed files it depends on do, on a real git history."""
+    BASE = ("dashboard.css", "build_site.py", "run.py", "js/partners.js", "js/data.js", "site/feedback.js",
+            "site/pages/about.html", "tools/check_popups.py", "tools/release.py", "tools/power_curve/power_curve.html",
+            "tools/ui_checks.py", "tools/serve_site.py", "infra/lambda/ingest/handler.py", "tools/art_manifest.py")
+    # What these sources load; every other .py file is a comment.
+    CODE = {"tools/ui_checks.py": "S = 'check_popups.py'", "tools/serve_site.py": "import handler\nimport art_manifest"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.commit(*self.BASE)
+        for target, new in (("LOCAL", self.repo), ("_proof_file", lambda: Path(tmp.name) / "proof.json")):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.jobs = ui_checks.plan_jobs(ui_checks.select(None))
+        deploy.record_ui_proofs(self.jobs, self.key())
+
+    def git(self, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
+                               "-c", "core.hooksPath=none", *args], cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, *paths, text="1"):
+        for path in paths:
+            f = self.repo / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            body = f"{self.CODE.get(path, '')}\n# {text}\n" if path.endswith(".py") else f"{path} {text}"
+            f.write_text(body, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+
+    def key(self):
+        return {"tree": self.git("rev-parse", "HEAD^{tree}"), "borrowed": "b", "users": "u", "env": "e"}
+
+    def rerun(self, *paths):
+        """(the jobs that run after changing `paths`, why)."""
+        self.commit(*paths, text="2")
+        _, todo, why = deploy.reusable_jobs(self.jobs, self.key())
+        return todo, why
+
+    def test_two_branches_with_unrelated_files_merged_are_reused(self):
+        self.git("checkout", "-q", "-b", "other")
+        self.commit("docs/x.md", "infra/lambda/ingest/unused.py", "README.md")
+        self.git("checkout", "-q", "main")
+        self.commit("tools/test_x.py", "tools/release.py", "tools/power_curve/power_curve.html")
+        self.git("merge", "-q", "--no-ff", "-m", "m", "other")
+        reused, todo, _ = deploy.reusable_jobs(self.jobs, self.key())
+        self.assertEqual((len(reused), todo), (len(self.jobs), []))
+
+    def test_files_every_job_depends_on_rerun_all(self):
+        for path in ("dashboard.css", "js/data.js", "run.py", "build_site.py", "site/feedback.js",
+                     "site/pages/about.html", "tools/brand_new.json", "js/brand-new.js",
+                     "tools/art_manifest.py"):
+            todo, why = self.rerun(path)
+            self.assertEqual(todo, self.jobs, path)
+            self.assertIn(path, why)
+            deploy.record_ui_proofs(self.jobs, self.key())
+
+    def test_a_tool_the_build_and_checks_never_load_is_reused(self):
+        todo, _ = self.rerun("tools/release.py", "tools/brand_new_tool.py")
+        self.assertEqual(todo, [])
+
+    def test_the_lambda_module_the_preview_server_imports_reruns_all(self):
+        todo, why = self.rerun("infra/lambda/ingest/handler.py")
+        self.assertEqual(todo, self.jobs)
+        self.assertIn("infra/lambda/ingest/handler.py", why)
+
+    def test_a_load_that_cannot_be_read_or_parsed_runs_everything(self):
+        for code in ("import importlib\nimportlib.import_module(name)", "def ("):
+            with mock.patch.dict(self.CODE, {"tools/serve_site.py": code}):
+                todo, why = self.rerun("tools/serve_site.py")
+            self.assertEqual(todo, self.jobs, code)
+            self.assertIn("could not tell which committed files count", why)
+
+    def test_a_check_script_reruns_its_jobs(self):
+        todo, _ = self.rerun("tools/check_popups.py")
+        self.assertEqual({j.check.name for j in todo}, {"popups"})
+
+    def test_a_page_file_reruns_only_the_jobs_on_its_pages(self):
+        todo, why = self.rerun("js/partners.js")
+        want = [j for j in self.jobs
+                if j.check.name == "bundle_smoke" or "partners" in ui_checks.job_pages(j)]
+        self.assertEqual(todo, want)
+        self.assertLess(len(todo), len(self.jobs))
+        self.assertIn("js/partners.js", why)
+
+    def test_a_record_of_the_old_shape_does_not_match(self):
+        old = [{"job": deploy._job_id(j), **self.key(), "recorded_at": time.time()} for j in self.jobs]
+        deploy._proof_file().write_text(json.dumps({"passes": old}), encoding="utf-8")
+        _, todo, why = deploy.reusable_jobs(self.jobs, self.key())
+        self.assertEqual(todo, self.jobs)
+        self.assertIn("files this check depends on", why)
+
+    def test_an_unlistable_tree_runs_everything(self):
+        _, todo, why = deploy.reusable_jobs(self.jobs, {**self.key(), "tree": "0" * 40})
+        self.assertEqual(todo, self.jobs)
+        self.assertIn("could not tell which committed files count", why)
+
+
+class ReuseOnThisRepo(unittest.TestCase):
+    """The same on this repo's own committed files and check mapping, with real fingerprints of the ignored inputs.
+    That a skipped, failed or could-not-run job is never recorded is covered in test_deploy.py's UiProofReuse:
+    test_only_the_missing_jobs_run_and_a_failure_is_not_recorded, test_could_not_run_is_not_recorded and
+    test_a_skip_switch_records_nothing_and_never_counts_as_a_full_pass."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.inputs = root / "inputs"     # stands in for the main checkout's ignored inputs
+        (self.inputs / "local_data" / "users").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=self.inputs, check=True)
+        (self.inputs / ".gitignore").write_text("card_data.json\nlocal_data/\n", encoding="utf-8")
+        self.card_data = self.inputs / "card_data.json"
+        self.profile = self.inputs / "local_data" / "users" / "profile.json"
+        self.card_data.write_text('{"a": 1}\n', encoding="utf-8")
+        self.profile.write_text('{"runs": 1}\n', encoding="utf-8")
+        for target, new in (("LOCAL", REPO), ("_proof_file", lambda: root / "proof.json")):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.tree = deploy.git("rev-parse", "--verify", "HEAD^{tree}", cwd=REPO)
+        self.files = deploy._tree_files(self.tree)
+        self.jobs = ui_checks.plan_jobs(ui_checks.select(None))
+        deploy.record_ui_proofs(self.jobs, self.key())
+
+    def key(self, tree=None):
+        borrowed = deploy.borrowed_fingerprint(self.inputs, manifest=self.inputs / "no-art-manifest")
+        self.assertTrue(borrowed)
+        return {"tree": tree or self.tree, "borrowed": borrowed,
+                "users": deploy._folder_digest(self.inputs / "local_data" / "users"), "env": "e"}
+
+    def run_after(self, path):
+        """The jobs that run after one committed file changes."""
+        self.assertIn(path, self.files)
+        changed = {**self.files, path: "100644 blob " + "1" * 40}
+        real = deploy._tree_files
+        with mock.patch.object(deploy, "_tree_files", lambda tree: changed if tree == "changed" else real(tree)):
+            return deploy.reusable_jobs(self.jobs, self.key("changed"))[1]
+
+    def test_nothing_changed_reuses_every_job(self):
+        self.assertEqual(deploy.reusable_jobs(self.jobs, self.key())[1], [])
+
+    def test_files_that_reach_every_page_rerun_every_job(self):
+        for path in ("site/pages/about.html", "dashboard.css", "site/players.css", "shop_prices.json"):
+            self.assertEqual(self.run_after(path), self.jobs, path)
+
+    def test_a_page_specific_file_reruns_its_pages_jobs_and_no_others(self):
+        todo = self.run_after("site/home-intro.html")
+        self.assertEqual({j.check.name for j in todo}, {"layout_shift", "nav_overlap", "bundle_smoke"})
+        self.assertEqual(todo, [j for j in self.jobs if "home" in ui_checks.job_pages(j)])
+
+    def test_borrowed_data_reruns_every_job(self):
+        self.card_data.write_text('{"a": 2}\n', encoding="utf-8")
+        self.assertEqual(deploy.reusable_jobs(self.jobs, self.key())[1], self.jobs)
+
+    def test_a_local_profile_reruns_every_job(self):
+        self.profile.write_text('{"runs": 2}\n', encoding="utf-8")
+        self.assertEqual(deploy.reusable_jobs(self.jobs, self.key())[1], self.jobs)
 
 
 class UiScheduling(unittest.TestCase):

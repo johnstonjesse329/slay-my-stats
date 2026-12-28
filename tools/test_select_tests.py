@@ -95,7 +95,7 @@ def test_a_deleted_module_still_selects_its_importers(tree):
 
 
 @pytest.mark.parametrize("path", ["run.py", "tools/run_tests.py", "tools/conftest.py", "infra/requirements.txt",
-                                  "some_data.json", "tools/test_timings.json", "githooks/pre-commit",
+                                  "some_data.json", "githooks/pre-commit",
                                   "infra/tests/fixtures/x.gz", "new_thing.py"])
 def test_full_suite(tree, path):
     picked, reason = st.select(tree[0], ["tools/helper.py", path], tree[1])
@@ -181,3 +181,10 @@ def test_a_failed_listing_of_new_files_is_no_diff(monkeypatch):
     monkeypatch.setattr(ui_checks.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
         cmd, 1 if "ls-files" in cmd else 0, "a.py\n", ""))
     assert ui_checks.changed_since("x") is None
+
+
+@pytest.mark.parametrize("path", ["tools/test_timings.json", "tools/test_baseline_failures.json"])
+def test_the_runners_recorded_data_selects_only_its_tests(tree, path):
+    tests = [*tree[1], "tools/test_run_tests.py", "infra/tests/test_deploy.py"]
+    picked, reason = st.select(tree[0], [path], tests)
+    assert (sorted(picked), reason) == (["infra/tests/test_deploy.py", "tools/test_run_tests.py"], "")   # plus ALWAYS

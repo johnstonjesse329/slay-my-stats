@@ -13,6 +13,7 @@ Anything the selector cannot classify selects the whole suite. What it can class
   of its folders (build_site.py globbing js/), the tests that import or load one of those directly, and any
   test whose source names the file. Most of the repo imports run.py or build_site.py for parsing alone.
 - A .py file a conftest.py reaches, or an ASSETS file whose naming modules a conftest.py reaches: the whole suite.
+- RUNNER_DATA (the runner's recorded timings and known failures): the runner's own tests.
 - ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection, except
   that a change to web files alone (WEB) leaves out NOT_WEB, the ones that read no web file.
 
@@ -67,6 +68,9 @@ NOT_TREE_SCAN = {
 # Full suite even though some could be traced: everything depends on them, or they decide what runs.
 FULL = ("run.py", "tools/run_tests.py", "tools/select_tests.py", "tools/local_game_data.py",
         "conftest.py", "*/conftest.py", "*requirements*", "infra/tests/fixtures/*")
+# Only the runner reads these.
+RUNNER_DATA = ("tools/test_timings.json", "tools/test_baseline_failures.json")
+RUNNER_TEST = "tools/test_run_tests.py"
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",
            "infra/app.py", "build_site.py")
 ASSETS = ("js/*.js", "site/*", "dashboard.css", "docs/*", "images/*", "intent-checks/*", "README.md")
@@ -176,7 +180,7 @@ def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
     for path in changed:
         if _match(path, FULL):
             return full(f"{path} changes what every test sees")
-        if not (path.endswith(".py") and _match(path, MODULES)) and not _match(path, ASSETS):
+        if not (path.endswith(".py") and _match(path, MODULES)) and not _match(path, ASSETS + RUNNER_DATA):
             return full(f"{path} cannot be classified")
     graph = Graph(root, py_files(root), changed)
     if graph.broken:
@@ -187,6 +191,10 @@ def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
     renders = re.compile(r"\b(%s)\b" % "|".join(sorted(page_names(root)))) if by_sight else None
     for path in changed:
         name = Path(path).name
+        if path in RUNNER_DATA:
+            if RUNNER_TEST in tests and picked.get(RUNNER_TEST, "always").startswith("always"):
+                picked[RUNNER_TEST] = f"reads {path}"
+            continue
         if _match(path, ASSETS):
             words = {name, *Path(path).parts[:-1]}
             seeds = {f for f, ss in graph.strings.items()

@@ -127,7 +127,10 @@ def test_collection_error_and_empty(tree):
     assert rc == 1 and "EMPTY" in out
 
 
-def test_timeout_kills_grandchild(tree):
+def timeout_kills_grandchild(tree, caps):
+    """A test that hangs with a grandchild is timed out and the grandchild dies with it. Under load (or with a
+    tiny cap) the kill can land before the test has written the pid, which proves nothing: retry with the next cap.
+    Returns the cap that did."""
     (tree / "out").mkdir()
     pidfile = tree / "out" / "pid.txt"
     add(tree, "test_t.py",
@@ -136,17 +139,30 @@ def test_timeout_kills_grandchild(tree):
         "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
         f"    open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
         "    time.sleep(120)\n")
-    rc, out = run(tree, "--cap", "3")
-    assert rc == 1 and "TIMEOUT" in out
+    for cap in caps:
+        rc, out = run(tree, "--cap", str(cap))
+        assert rc == 1 and "TIMEOUT" in out
+        if pidfile.exists() and pidfile.read_text():
+            break
+    else:
+        pytest.fail(f"the test was killed before it started its grandchild at every cap {caps}")
     pid = int(pidfile.read_text())
     time.sleep(0.5)
     if sys.platform == "win32":
         r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True)
         assert str(pid) not in r.stdout
     else:
-        import os
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
+    return cap
+
+
+def test_timeout_kills_grandchild(tree):
+    timeout_kills_grandchild(tree, (3, 10, 30))
+
+
+def test_timeout_probe_retries_a_cap_that_kills_before_the_grandchild_starts(tree):
+    assert timeout_kills_grandchild(tree, (0.05, 15)) == 15
 
 
 def test_deadline_marks_not_run(tree):
@@ -777,7 +793,7 @@ def test_tool_and_study_tests_run_only_when_the_diff_selects_them(tmp_path):
 
 
 def test_a_plain_run_says_what_it_left_out_and_all_runs_it(tree, monkeypatch, capsys):
-    monkeypatch.setattr(rt, "left_out", lambda found, root: found[:1])
+    monkeypatch.setattr(rt, "left_out", lambda found, root, base: found[:1])
     add(tree, "test_a.py", PASS)
     add(tree, "test_b.py", PASS)
     args = ["--root", str(tree), "--no-baseline", "--timings", str(tree / "timings.json")]
@@ -788,3 +804,35 @@ def test_a_plain_run_says_what_it_left_out_and_all_runs_it(tree, monkeypatch, ca
     for extra in (["--all"], ["--files", str(rt.discover(tree)[0])]):
         rt.main(args + extra)
         assert "LEFT OUT" not in capsys.readouterr().out
+
+
+def test_the_base_of_the_left_out_diff_can_be_given(tree, capsys):
+    (tree / "tools" / "release.py").write_text("X = 1\n", encoding="utf-8")
+    (tree / "tools" / "test_release.py").write_text("def test_a():\n    pass\n# release.py\nN = 'release.py'\n",
+                                                   encoding="utf-8")
+    add(tree, "test_a.py", PASS)
+    (tree / ".gitignore").write_text("local_data/\n__pycache__/\ntimings.json\n", encoding="utf-8")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tree, check=True,
+                       capture_output=True, env=_clean_env())
+
+    git("add", "-A")
+    git("commit", "-qm", "before")
+    git("tag", "before")
+    (tree / "tools" / "release.py").write_text("X = 2\n", encoding="utf-8")
+    git("commit", "-qam", "release")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")    # prod has moved main to the release
+    args = ["--root", str(tree), "--no-baseline", "--timings", str(tree / "timings.json")]
+    out = lambda *extra: (rt.main(args + list(extra)), capsys.readouterr().out)[1]
+    got = out()
+    assert "LEFT OUT: 1 " in got and "against origin/main " in got and got.count("pass --base COMMIT or --all") == 2
+    got = out("--base", "before")
+    assert "Discovered 2 files" in got and "LEFT OUT" not in got and "WARNING: HEAD" not in got
+    got = out("--base", "nowhere")
+    assert "Discovered 2 files" in got and "base nowhere does not resolve" in got and "LEFT OUT" not in got
+    (tree / "tools" / "new.py").write_text("", encoding="utf-8")      # uncommitted: no warning
+    got = out()
+    assert "against origin/main " in got and "WARNING: HEAD" not in got
+    with pytest.raises(SystemExit):
+        rt.main(args + ["--base", "before", "--changed"])

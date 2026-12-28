@@ -334,6 +334,47 @@ def select(changed, table=CHECKS) -> Selection:
     return Selection(picked, unmapped, ignored, todo)
 
 
+_BUILD_SIDE: list = []
+
+
+def build_side() -> set:
+    """The tools modules the build and the preview server import (art_manifest and the like). Cached."""
+    if not _BUILD_SIDE:
+        seen: set = set()
+        todo = [_TOOLS.parent / p for p in SHARED if p.endswith(".py")]
+        while todo:
+            for mod in _tools_imports(todo.pop()) - seen:
+                seen.add(mod)
+                todo.append(_TOOLS / (mod + ".py"))
+        _BUILD_SIDE.append({f"tools/{m}.py" for m in seen})
+    return _BUILD_SIDE[0]
+
+
+def job_pages(job) -> set:
+    """The pages a job does: those its page argument names, else all its check visits."""
+    c = job.check
+    if not c.page_flag or c.page_flag not in job.extra:
+        return set(c.pages)
+    told = set(job.extra[job.extra.index(c.page_flag) + 1].split(","))
+    return {p for p in c.pages if told >= set(c.tokens(p))}
+
+
+def affects(job, path: str) -> bool:
+    """Whether a change to `path` can change what `job` finds. Only a file select() places (on other checks or
+    other pages) or NO_UI names can be left out; a file it merely ignores, or does not know, counts."""
+    if matches(path, NO_UI):
+        return path.startswith("site/")   # the build reads site/: its scripts load on every page
+    if path in build_side() or job.check not in CHECKS:
+        return True
+    sel = select([path])
+    if path in sel.ignored:
+        return True
+    if job.check.name not in sel.picked:
+        return False
+    pages = sel.pages[job.check.name]
+    return pages is None or bool(job_pages(job) & set(pages))
+
+
 # ---------------------------------------------------------------------------
 # Jobs: a check, the pages and window sizes it is told to do
 # ---------------------------------------------------------------------------

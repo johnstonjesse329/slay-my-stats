@@ -1,5 +1,6 @@
 """Tests for per-build game data:  python -m unittest tools/test_game_builds.py"""
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,6 +10,14 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import game_builds as gb
+
+
+def ignored(rel: str, cwd: Path) -> bool:
+    """git's answer for a path that may not exist: a `folder/` pattern only matches a missing folder when the
+    path is asked for with its slash (a worktree without game_art)."""
+    if rel in (gb.BUILDS_DIR, gb.ART_DIR):
+        rel += "/"
+    return subprocess.run(["git", "check-ignore", "-q", rel], cwd=cwd).returncode == 0
 
 
 def write_snapshot(root: Path, build: str, urls=(), **extra):
@@ -566,11 +575,15 @@ class RootClassification(unittest.TestCase):
     def test_tracked_and_ignored_inputs_match_git(self):
         """gb.TRACKED_INPUTS are tracked, gb.IGNORED_INPUTS are ignored: a deploy reads the first from the
         commit's export and the second from the main checkout, so a mix-up here is the bug."""
-        import subprocess
-        def ignored(rel):
-            return subprocess.run(["git", "check-ignore", "-q", rel], cwd=gb.ROOT).returncode == 0
-        self.assertEqual([r for r in gb.TRACKED_INPUTS if ignored(r)], [])
-        self.assertEqual([r for r in gb.IGNORED_INPUTS if not ignored(r)], [])
+        self.assertEqual([r for r in gb.TRACKED_INPUTS if ignored(r, gb.ROOT)], [])
+        self.assertEqual([r for r in gb.IGNORED_INPUTS if not ignored(r, gb.ROOT)], [])
+
+    def test_a_folder_that_is_not_there_is_still_classified(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True, capture_output=True)
+            (Path(d) / ".gitignore").write_text(f"{gb.ART_DIR}/\n", encoding="utf-8")
+            self.assertTrue(ignored(gb.ART_DIR, Path(d)))
+            self.assertFalse(ignored(gb.BUILDS_DIR, Path(d)))
 
     def test_a_data_root_without_the_tracked_files_passes_with_the_commits_copy(self):
         """The deploy bug: root (ignored data, the main checkout on an old branch) has no card_versions.json."""

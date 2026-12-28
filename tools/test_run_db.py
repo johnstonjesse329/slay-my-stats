@@ -21,6 +21,53 @@ import run_db  # noqa: E402
 
 S, D = "CARD.STRIKE_IRONCLAD", "CARD.DEFEND_IRONCLAD"
 
+# The inputs here are a few records, so starting a parse pool costs far more than parsing them in this process.
+# PoolSize still builds once with a real pool.
+_POOL_ENV = unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "1"})
+
+
+# Loading the real card / relic / potion definitions of every game build is the largest fixed cost of a build and
+# is the same every time, so it is done once and replayed from parquet. A build with its own game_root (the tests
+# of the definitions and the resolver) always loads for real.
+_REAL_LOAD_DEFS = run_db.load_defs
+_DEF_TABLES = ("card_defs", "relic_defs", "potion_defs")
+_DEFS_DIR = None
+_DEFS_DDL = {}
+_REAL_ROOT = run_db.GAME_ROOT  # taken at import: a test that patches GAME_ROOT must not get the cached real data
+
+
+def cached_load_defs(con, rs):
+    if Path(rs.root) != Path(_REAL_ROOT):
+        return _REAL_LOAD_DEFS(con, rs)
+    if not _DEFS_DDL:
+        import duckdb
+        source = duckdb.connect()
+        _REAL_LOAD_DEFS(source, rs)
+        for t in _DEF_TABLES:
+            source.execute(f"COPY {t} TO '{(Path(_DEFS_DIR.name) / t).as_posix()}.parquet' (FORMAT parquet)")
+            _DEFS_DDL[t] = source.execute("SELECT sql FROM duckdb_tables() WHERE table_name = ?", [t]).fetchone()[0]
+        source.close()
+    for t in _DEF_TABLES:
+        con.execute(_DEFS_DDL[t])
+        con.execute(f"INSERT INTO {t} SELECT * FROM read_parquet('{(Path(_DEFS_DIR.name) / t).as_posix()}.parquet')")
+
+
+_DEFS_PATCH = unittest.mock.patch.object(run_db, "load_defs", cached_load_defs)
+
+
+def setUpModule():
+    global _DEFS_DIR
+    _DEFS_DIR = tempfile.TemporaryDirectory()
+    _DEFS_DDL.clear()
+    _POOL_ENV.start()
+    _DEFS_PATCH.start()
+
+
+def tearDownModule():
+    _DEFS_PATCH.stop()
+    _POOL_ENV.stop()
+    _DEFS_DIR.cleanup()
+
 
 def node(floor, typ, enc="", act=1, **extra):
     return {"act": act, "floor": floor, "type": typ, "enc": enc, "hpBefore": 50, "hpAfter": 40, "maxHp": 80,
@@ -1337,6 +1384,20 @@ class RatingsMatchTheSite(unittest.TestCase):
             self.assertIn("ratings skipped", meta_of(db)["ratings"])
 
 
+class CachedDefs(unittest.TestCase):
+    def test_a_cached_load_equals_a_real_one(self):
+        import duckdb
+        got = []
+        for load in (_REAL_LOAD_DEFS, cached_load_defs):
+            con = duckdb.connect()
+            load(con, run_db.gdr.Resolver(run_db.GAME_ROOT))
+            got.append({t: (con.execute(f"DESCRIBE {t}").fetchall(),
+                            con.execute(f"SELECT * FROM {t} ORDER BY ALL").fetchall()) for t in _DEF_TABLES})
+            con.close()
+        self.assertTrue(all(rows for _, rows in got[0].values()))
+        self.assertEqual(got[1], got[0])
+
+
 class PoolSize(unittest.TestCase):
     def test_run_db_processes_sets_the_pool_size_and_unset_or_empty_leaves_the_default(self):
         with unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "3"}):
@@ -1345,6 +1406,34 @@ class PoolSize(unittest.TestCase):
             self.assertIsNone(run_db.pool_processes())
             del os.environ["RUN_DB_PROCESSES"]
             self.assertIsNone(run_db.pool_processes())
+
+    def test_a_real_pool_builds_the_same_tables_as_parsing_in_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"}}))
+            write_month(tmp, "alice", "2026-01", [run_one()])
+            write_month(tmp, "bob", "2026-01", [run_two()])
+            # one raw telemetry log, so the log-parsing pool runs too
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
+            import test_derive_telemetry as tdt
+            log = tdt.fight(hp1=71)
+            log[0]["a"]["enc"] = "ENCOUNTER.AEONGLASS_BOSS"  # a boss in the move table, for the intent guard
+            state = tdt.snap("turn0", [], enemies=(("first", 10, 10),))
+            state["creatures"][1]["move"] = "EBB_MOVE"
+            log.insert(next(i for i, e in enumerate(log) if e["k"] == "turn0") + 1, tdt.ev(9.5, "snap", **state))
+            logs = tmp / "tel"
+            (logs / "76561198000000001").mkdir(parents=True)
+            with gzip.open(logs / "76561198000000001" / "1000.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"v": 3, "log": log, "truncated": False}, fh)
+            alone, pooled = tmp / "out" / "alone.duckdb", tmp / "out" / "pooled.duckdb"
+            run_db.build(args_for(tmp, alone, telemetry_logs=str(logs)))
+            real = run_db.multiprocessing.Pool
+            with unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "2"}), \
+                    unittest.mock.patch.object(run_db.multiprocessing, "Pool", wraps=real) as pool:
+                run_db.build(args_for(tmp, pooled, telemetry_logs=str(logs)))
+            self.assertEqual(pool.call_args_list, [unittest.mock.call(2)] * 2)  # run files, then telemetry logs
+            self.assertEqual(len(dump(pooled)["tel_runs"]), 1)
+            self.assertEqual(dump(pooled), dump(alone))
 
 
 class BetaBuilds(unittest.TestCase):
