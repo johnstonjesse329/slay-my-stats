@@ -91,6 +91,7 @@ slay-my-stats/
 │   │                          multiplier) and the shop-discount relics; checks the file against the source
 │   ├── build_mod_pack.py    builds the mod's snapshot locally, or publishes gamma's
 │   ├── rebuild_stats.py     recount users/_stats.json.gz and each player's _seeds.json.gz
+│   ├── check_published.py   published numbers against the run files and event logs (see "Checking published numbers")
 │   ├── build_measured_cards.py  card costs and junk per game build for the ingest Lambda, cut from game_builds/ at bundle time
 │   ├── build_known_ids.py   the game's characters, cards and relics for the ingest Lambda, cut at bundle time
 │   ├── retired_ids.json     content the game has since removed, still in older runs

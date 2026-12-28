@@ -178,6 +178,14 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
   Ctrl-C stops queued files and kills running ones. The child runs drop `PYTEST_ADDOPTS`, `GIT_DIR`,
   `GIT_WORK_TREE` and `GIT_INDEX_FILE`.
 
+### Checking published numbers
+
+`python tools/check_published.py --data DIR` compares what a published copy shows with the game's run files
+and the mod's event logs, one line per rule (`--rule NAME`, `--since YYYY-MM-DD`, `--out FILE`). `DIR` holds
+`raw/<account>/`, `ids/` and `users/`, and is only read. Exit 1 means a failure with no written exception;
+every failure is in `local_data/check_published.json`. `--diff OLD NEW` lists each value that differs between
+two published copies. It reads the game data files (`card_data.json`, `relic_data.json`) from the repo folder.
+
 ### Reading raw uploads and telemetry from S3
 
 Analysis scripts read `raw/` and `telemetry/` through `tools/s3_cache.py`, never straight from S3 on every
