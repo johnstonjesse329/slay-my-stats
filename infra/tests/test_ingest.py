@@ -348,6 +348,9 @@ class SafetyTests(unittest.TestCase):
         self.assertFalse(handler.check_safe(float("inf")))
         self.assertFalse(handler.check_safe(2 ** 60))
 
+    def test_parser_prop_pattern_mirrors_the_ingest(self):
+        self.assertEqual(run._SAFE_PROP_RE.pattern, handler.SAFE_STRING_RE.pattern)
+
     def test_rejects_deep_nesting(self):
         v = 1
         for _ in range(handler.MAX_DEPTH + 2):
@@ -1502,6 +1505,18 @@ class ProcessTests(Uploads, unittest.TestCase):
                           now=NOW + 120)
         self.assertEqual((res["added"], res["duplicates"], res["total"]), (1, 1, 3))
         self.assertEqual([r["ts"] for r in self.store.runs()], [1700000001, 1700000002, 1700000003])
+
+    def test_a_mods_free_text_card_prop_is_dropped_and_the_run_stored(self):
+        r = minimal_run(1700000001)
+        r["players"][0]["deck"] = [{"id": "CARD.MAD_SCIENCE", "props": {
+            "ints": [{"name": "TinkerTimeType", "value": 2}, {"name": "TinkerTimeRider", "value": 5}],
+            "strings": [{"name": "FusionDataJson", "value": '{"a": "b c"}'},
+                        {"name": "Skin of card", "value": "plain"}],
+        }}]
+        res = self.ingest(body_of(r))
+        self.assertEqual((res["added"], res["rejected"]), (1, 0))
+        self.assertEqual(self.store.runs()[0]["finalDeck"][0]["props"],
+                         {"TinkerTimeType": 2, "TinkerTimeRider": 5})
 
     def test_raw_upload_is_kept(self):
         body = body_of(minimal_run(1700000001))

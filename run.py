@@ -1084,6 +1084,11 @@ def ancient_handed_over(relics_offered: dict, char: str | None) -> dict:
     return out
 
 
+# Mirrors SAFE_STRING_RE in the ingest (infra/lambda/ingest/handler.py), which
+# refuses a whole run over one string that does not match it.
+_SAFE_PROP_RE = re.compile(r"^[A-Za-z0-9_.\-]{0,80}$")
+
+
 def _card_props(card: dict) -> dict:
     """
     Flatten a saved card's per-instance props into {name: value}.
@@ -1094,6 +1099,9 @@ def _card_props(card: dict) -> dict:
     and nothing else ever assigns them, so without these the frontend cannot tell
     which of its nine forms a given run rolled. TheScythe and GeneticAlgorithm
     likewise display a saved running value rather than their canonical one.
+
+    Some mods also save free-text blobs here. A prop whose name or value the
+    ingest would refuse is left out, so the rest of the run is still stored.
     """
     out = {}
     props = card.get("props")
@@ -1103,8 +1111,15 @@ def _card_props(card: dict) -> dict:
         if not isinstance(group, list):
             continue
         for item in group:
-            if isinstance(item, dict) and "name" in item:
-                out[item["name"]] = item.get("value")
+            if not (isinstance(item, dict) and "name" in item):
+                continue
+            name, value = item["name"], item.get("value")
+            if not (isinstance(name, str) and _SAFE_PROP_RE.match(name)):
+                continue
+            if (value is None or isinstance(value, int)  # bool is an int
+                    or isinstance(value, float) and math.isfinite(value)
+                    or isinstance(value, str) and _SAFE_PROP_RE.match(value)):
+                out[name] = value
     return out
 
 
