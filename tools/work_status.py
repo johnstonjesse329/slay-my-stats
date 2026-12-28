@@ -39,7 +39,8 @@ BROKEN_AFTER = 3
 CONFIRM_S = 10                 # one look: the pause before a second look agrees that a release stopped
 SUMMARY_CUT = 100
 BRIEF_RUN_S = 60               # a test run outside a release is not mentioned before it is this old
-SCHEMA = 7                     # of the snapshot saved in the watch state; raise it when its shape changes
+END_LINE_S = 60                # how long an ended record's journal is waited for
+SCHEMA = 8                     # of the snapshot saved in the watch state; raise it when its shape changes
 LONG_GO_AHEAD_S = 15 * 60      # ready for prod for longer than this is said to be unusual
 READY = "READY FOR PROD, waiting for the go-ahead"
 HEARTBEAT = "Still running."
@@ -438,7 +439,14 @@ def read_records(folder: Path, now: float) -> tuple[list[dict], list[str]]:
                 "step_usual_s": statistics.median(usual[-10:]) if usual else None,
                 "events": journal_of(path.with_suffix(".jsonl"))}
             if ended is not None:
-                _ENDED[str(path)] = job
+                # the snapshot is saved before the journal line: keep reading until the line is there
+                told = any(e["event"] == "ended" for e in job["events"])
+                if not told and now - ended >= END_LINE_S:  # it is not coming: the snapshot tells the end
+                    n = job["events"][-1]["n"] if job["events"] else 0
+                    job["events"].append({"n": n + 1, "at": ended, "event": "ended"})
+                    told = True
+                if told:
+                    _ENDED[str(path)] = job
             jobs.append(dict(job))
         except (OSError, ValueError, KeyError, TypeError):
             bad.append(path.name)
@@ -498,6 +506,10 @@ def result_line(j: dict) -> tuple[str, bool] | None:
     return f"{name} stopped: {detail or 'reason not recorded'}.", True
 
 
+def replaced_line(c: dict) -> str:
+    return f"Release {num(c['id'])} was replaced: its branch was updated."
+
+
 def told_by_page_check(s: dict, j: dict) -> bool:
     """A release run that ended over a failed page check: the check's own post is the story."""
     r = s["release"]
@@ -509,14 +521,21 @@ def record_events(memory: dict, cur: dict) -> tuple[list, list]:
     posts, notes = [], []
     seen, last_look = memory.get("seen_n") or {}, memory.get("last_look", cur["now"])
     for j in cur["jobs"]:
-        if not j["parent"] and j["kind"] == "tests" and (j["ended"] or cur["now"]) - j["started"] < BRIEF_RUN_S:
+        owned = j["owned"] or j["key"] in memory.get("owned", [])
+        if not owned and not j["parent"] and j["kind"] == "tests" \
+                and (j["ended"] or cur["now"]) - j["started"] < BRIEF_RUN_S:
             continue
-        if j["owned"] or j["key"] in memory.get("owned", []):
-            continue  # part of the command that started it, which reports for itself
         for e in j["events"]:
             if e["n"] <= seen.get(j["key"], 0) or (j["key"] not in seen and j["ended"] and e["at"] <= last_look):
                 continue
-            if e["event"] == "first failure":
+            # the command that started an owned run reports its start and finish, not what failed in it
+            if owned and not (e["event"] == "first failure"
+                              or (e["event"] == "ended" and j["verdict"] not in ("green", "replaced"))):
+                continue
+            old = next((c for c in cur["recent"] + [cur["release"]] if c and c["id"] == j["name"] and replaced(c)), None)
+            if e["event"] == "ended" and j["kind"] == "release" and j["verdict"] == "failed" and old:
+                notes.append((e["at"], replaced_line(old)))
+            elif e["event"] == "first failure":
                 posts.append(f"{job_name(j)} has its first new failure: {e['name']}."
                              + (" It keeps going." if j["ended"] is None else ""))
             elif e["event"] == "ended" and not told_by_page_check(cur, j) and (line := result_line(j)):
@@ -618,7 +637,13 @@ def stopped_candidate(s: dict) -> str | None:
 def gone_jobs(s: dict) -> list[str]:
     """Test runs that, on this look alone, died without saying so and are recent: by the record file, or by when
     the watch first noticed."""
-    return [j["key"] for j in s["jobs"] if j["gone"] and j["kind"] == "tests"
+    def retried(j):
+        """A newer test run of the same release, or of the same branch outside one, took its place."""
+        same = "parent" if j["parent"] else "branch" if j["branch"] else "name"
+        return any(x["kind"] == "tests" and x["started"] > j["started"] and x["parent"] == j["parent"]
+                   and x[same] == j[same] for x in s["jobs"])
+
+    return [j["key"] for j in s["jobs"] if j["gone"] and j["kind"] == "tests" and not retried(j)
             and s["now"] - max(j["mtime"], s["gone_since"].get(j["key"], 0)) < GONE_SHOWN_S]
 
 
@@ -632,6 +657,11 @@ def record_says_stopped(s: dict) -> bool:
 
 def confirm(prev: dict | None, cur: dict) -> None:
     """What needs more than one look: a release that stopped, a run that died, a run to prod that vanished."""
+    if prev and not cur["processes_read"]:  # nothing is known to have stopped: what ran before still counts
+        recorded = {pid for j in cur["jobs"] for pid in (j["pid"], j["ppid"])}
+        for part in ("procs", "tests"):
+            have = recorded | {x["pid"] for x in cur[part]}
+            cur[part] = cur[part] + [x for x in prev[part] if x["pid"] not in have]
     cur["gone_confirmed"] = [k for k in gone_jobs(cur) if prev and k in gone_jobs(prev)]
     mine = stopped_candidate(cur)
     same = bool(prev) and mine is not None and stopped_candidate(prev) == mine
@@ -639,9 +669,11 @@ def confirm(prev: dict | None, cur: dict) -> None:
         cur["idle_since"] = prev["idle_since"] if same and prev["idle_since"] else cur["now"]
     cur["stopped_confirmed"] = same and (cur["now"] - cur["idle_since"] >= STOPPED_S or record_says_stopped(cur))
     r = cur["release"]
-    if prev and r and r["approval"] and not any(p["continue"] for p in cur["procs"]) and (
-            prev["continue_died"] == r["id"] or any(p["continue"] for p in prev["procs"])):
-        cur["continue_died"] = r["id"]
+    if prev and r and r["approval"] and not any(p["continue"] for p in cur["procs"]):
+        going = [(p["created"], p["pid"]) for p in prev["procs"] if p["continue"]]
+        if going or prev["continue_died"] == r["id"]:
+            cur["continue_died"] = r["id"]
+            cur["continue_run"] = max(going) if going else prev.get("continue_run")
 
 
 def go_ahead_trouble(s: dict) -> tuple | None:
@@ -654,6 +686,10 @@ def go_ahead_trouble(s: dict) -> tuple | None:
             and j["started"] >= (r["approval_at"] or 0)]
     last = max(runs, key=lambda j: j["started"], default=None)
     unknown = "It is not recorded whether prod changed."
+    died = s["continue_died"] == r["id"]
+    if died and last and s.get("continue_run"):  # a later run's record overrides the one that vanished
+        since, pid = s["continue_run"]
+        died = not (last["started"] > since and pid not in (last["pid"], last["ppid"]))
     why = cut(last["detail"] or "reason not recorded").rstrip(".") if last else ""
     if last and last["verdict"] == "failed":
         return "FAILED", f"{r['id']}:golive", f"Failed while going to prod: {why}. {unknown}"
@@ -661,7 +697,7 @@ def go_ahead_trouble(s: dict) -> tuple | None:
         return "COULD NOT CHECK", f"{r['id']}:golive", f"Could not check while going to prod: {why}. {unknown}"
     if last and last["verdict"] == "interrupted":
         return "FAILED", f"{r['id']}:golive", f"The run to prod was stopped by hand. {unknown}"
-    if (last and last["gone"]) or s["continue_died"] == r["id"]:
+    if (last and last["gone"]) or died:
         return "FAILED", f"{r['id']}:stopped", f"The run to prod stopped before finishing. {unknown}"
     return None
 
@@ -930,7 +966,7 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
         seen = {c["id"]: c for c in prev["recent"] + [prev["release"]] if c}
         for c in cur["recent"] + [r]:
             if c and replaced(c) and c["id"] in seen and not replaced(seen[c["id"]]):
-                notes.append((now, f"Release {num(c['id'])} was replaced: its branch was updated."))
+                notes.append((now, replaced_line(c)))
     if did in ("undo", "back") and doing != did:
         n = num(prev["release"]["id"])
         name = "undo test" if did == "undo" else f"redeploy of release {n}"
@@ -1202,7 +1238,8 @@ def status_of(cur: dict | None) -> str:
 def work_keys(s: dict) -> list[str]:
     """What "work started" is said once for: the open release, else each test run or program."""
     r = s.get("release")
-    if r and r.get("state") == "active":
+    # its last prod checks are the same work, whatever new process or step they run in
+    if r and (r.get("state") == "active" or release_open(s)):
         return [r["id"]]
     return [f"tests:{t['pid']}:{int(t['created'])}" for t in s.get("tests", []) if not t.get("owner")] or [
         f"{p['kind']}:{p['pid']}:{int(p['created'])}" for p in s.get("procs", []) if not p.get("owner")]
@@ -1305,6 +1342,7 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
             if cur["unreadable"]:
                 raise RuntimeError("; ".join(cur["unreadable"]))
             found, notes = compare(work, cur)
+            running = is_running(cur)  # an unreadable process list keeps what ran before
             started = work.get("started", [])
             keys = [k for k in work_keys(cur) if k not in started]
             if STARTED in found and not keys:

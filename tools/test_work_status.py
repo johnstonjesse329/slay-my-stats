@@ -683,3 +683,138 @@ def test_a_failed_page_check_is_named_and_the_stop_is_the_same_story(repo):
     out = watch(repo, T0 + 60, ack_of(first), every=1)
     assert "Release R2 stopped because of the failed page check" in out
     assert "Work ended unexpectedly" not in out
+
+
+def test_a_later_release_run_overrides_a_continue_that_vanished(records):
+    now = ws.time.time()
+    records.state(release(built_at=stamp(now - 900), approval={"tip": "a" * 40, "at": stamp(now - 600)}))
+    records.procs = [proc(11, "python tools/release.py run --continue abc", created=now - 100)]
+    first = records.look(now - 50)
+    records.procs = []
+    second = records.look(now - 40)
+    ws.confirm(first, second)
+    assert ws.judge(second)["state"] == "FAILED"
+    job_of(records, "release", "R2").end("waiting for go-ahead")
+    third = records.look(ws.time.time())
+    ws.confirm(second, third)
+    assert ws.judge(third)["state"] == ws.READY
+
+
+@pytest.mark.parametrize("command,parent", [("run b", "R2"), ("ready b --summary x", None)])
+def test_an_owned_suite_still_posts_its_failures(records, command, parent):
+    records.state(release(gamma_deployed_at=stamp(T0)))
+    job = progress.start("tests", "wt-a", parent=parent, worktree=str(records.main))
+    records.procs = [proc(80, f"python tools/release.py {command}"),
+                     proc(job.state["ppid"], "python tools/run_tests.py", ppid=80)]  # not this pid: it is skipped
+    now = ws.time.time()
+    assert records.look(now)["jobs"][0]["owned"]
+    first = watch(records, now)
+    assert "first new failure" not in first
+    job.count(1, ["t_one"])
+    second = watch(records, now + 30, ack_of(first))
+    assert "has its first new failure: t_one." in second
+    job.end("not green")
+    records.procs = records.procs[:1]
+    third = watch(records, now + 60, ack_of(second), every=1)
+    assert "finished not green" in third
+
+
+@pytest.mark.parametrize("parent", ["R2", None])
+def test_a_dead_suite_with_a_newer_one_is_not_the_headline(records, parent):
+    records.state(release())
+    records.procs = [RUN]
+    old = job_of(records, "tests", "wt-a", age=300, parent=parent, branch="b", proc_start="gone")
+    for suffix in (".json", ".jsonl"):  # both are this process: free the name for the newer one
+        old.path.with_suffix(suffix).rename(old.path.with_name("tests-1-1" + suffix))
+    newer = job_of(records, "tests", "wt-b", parent=parent, branch="b")
+    assert newer.path.is_file()
+    now = ws.time.time()
+    first, second = records.look(now), records.look(now + 15)
+    ws.confirm(first, second)
+    assert ws.judge(second)["state"] != "FAILED" and not second["gone_confirmed"]
+
+
+def test_an_unread_process_list_stops_nothing(repo):
+    repo.state(release(gamma_deployed_at=stamp(T0), approval={"tip": "a" * 40, "at": stamp(T0)}))
+    repo.procs = [proc(11, "python tools/release.py run --continue abc")]
+    first = watch(repo, T0 + 30)
+    repo.procs = None
+    unread = watch(repo, T0 + 60, ack_of(first), every=1)
+    assert "stopped before finishing" not in unread and "has finished" not in unread
+    assert "when something starts" not in unread
+    before, after = repo.look(T0 + 70), None
+    repo.procs = [proc(11, "python tools/release.py run --continue abc")]
+    live = repo.look(T0 + 65)
+    ws.confirm(live, before)
+    repo.procs = []
+    after = repo.look(T0 + 80)
+    assert before["continue_died"] is None
+    ws.confirm(before, after)
+    assert after["continue_died"] == "R2"  # seen gone once the list reads again
+
+
+@pytest.mark.parametrize("where", ["current", "history"])
+def test_a_replaced_release_record_is_not_posted_as_failed(records, where):
+    old = release("R2", "invalid", invalid_reason="b moved to d4b4426 after the release was built")
+    records.state(release("R2"))
+    records.procs = [RUN]
+    job = job_of(records, "release", "R2")
+    now = ws.time.time()
+    first = watch(records, now)
+    records.state(old) if where == "current" else records.state(release("R3"), [old])
+    job.end("failed", "the release is invalid")
+    records.procs = []
+    out = watch(records, now + 30, ack_of(first), every=1)
+    assert "ended failed" not in out and "Release R2 was replaced: its branch was updated." in out
+
+
+def test_an_end_is_not_lost_between_the_snapshot_and_its_journal_line(records):
+    job = job_of(records, "tests", "wt-a", age=120)
+    journal = job.path.with_suffix(".jsonl")
+    open_lines = journal.read_text(encoding="utf-8")
+    job.end("not green", "2 files timed out")
+    full = journal.read_text(encoding="utf-8")
+    journal.write_text(open_lines, encoding="utf-8")
+    now = job.state["ended"]
+    assert records.look(now + 1)["jobs"][0]["events"][-1]["event"] == "started"
+    journal.write_text(full, encoding="utf-8")
+    assert records.look(now + 2)["jobs"][0]["events"][-1]["event"] == "ended"
+    ws._ENDED.clear()
+    journal.write_text(open_lines, encoding="utf-8")
+    late = records.look(now + 61)
+    memory = {"seen_n": {job.path.stem: 1}, "last_look": now + 1}
+    assert "finished not green" in ws.record_events(memory, late)[0][0]
+
+
+def test_a_restarted_watch_does_not_announce_the_same_release_again(records):
+    now = ws.time.time()
+    records.state(release(state="deployed", deployed_at=stamp(now - 60)))
+    going = proc(11, "python tools/release.py run --continue abc", created=now - 100)
+    records.procs = [going, proc(12, "python tools/ship.py prod --confirm-prod abc", ppid=11, created=now - 90)]
+    first = watch(records, now)
+    assert "Work started." in first
+    job = job_of(records, "release", "R2")
+    job.step("prod check")
+    job.state["last_progress_at"] = now + 5000  # not a step that looks stuck, which would be news
+    job.save()
+    records.procs = [going, proc(13, "python tools/prod_check.py", ppid=11, created=now + 10)]
+    seen = []
+    clock = iter(range(int(now + 15), int(now + 5000), 15))
+    def tick():
+        seen.append(next(clock))
+        return seen[-1]
+    second = ws.watch(records.main / "feed.json", records.look, 900, 15, ack_of(first), tick, lambda s: None)
+    assert "Work started." not in second and "Still running." in second
+    assert seen[-1] >= int(now) + 900
+
+
+def test_a_different_job_after_idle_says_it_started(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    repo.procs = [proc(11, "python tools/release.py run --continue abc")]
+    first = watch(repo, T0 + 30)
+    repo.procs = []
+    idle = watch(repo, T0 + 100, ack_of(first))
+    assert "The running work has finished." in idle
+    repo.procs = [proc(20, "python tools/run_tests.py", created=T0 + 200)]
+    again = watch(repo, T0 + 300, ack_of(idle))
+    assert "Work started." in again
