@@ -568,6 +568,19 @@ class Merge(Env):
         self.assertIn("infra changed: show the maintainer every [-] line", self.out())
         self.assertIn("tools/ship.py gamma", self.out())
 
+    def test_a_release_already_on_gamma_prints_the_commands_for_prod(self):
+        self.branch("a", {"a.txt": "a"})
+        self.ready("a")
+        rc, wt = self.merge("a")
+        sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/gamma")
+        self.say.truncate(0), self.say.seek(0)
+        rc, wt = self.merge("a")
+        self.assertEqual(rc, 0, self.out())
+        tip = self.rel()["tip"]
+        self.assertEqual(tip, self.rel()["base"])
+        self.assertIn(f"ship.py gamma --redeploy {tip[:7]}", self.out())
+        self.assertIn(f"ship.py prod --confirm-prod {tip[:7]}", self.out())
+
     def test_a_group_goes_in_whole_or_not_at_all(self):
         self.branch("a", {"a.txt": "a"})
         self.branch("b", {"b.txt": "b"}, frm="origin/a")
@@ -1049,6 +1062,51 @@ class UndoSeveral(UndoBase):
         self.assertFalse((wt / "a.txt").exists() or (wt / "a2.txt").exists())
         with self.assertRaisesRegex(release.Refused, "not a merge of the named"):
             self.undo("a", merges=["0000000"], every=True)
+
+
+    def pending_newest(self):
+        """Two merges on prod, the newest undone on gamma, then that undo release superseded by another merge."""
+        self.two(True, True)
+        _, (new, old) = self.refusal()
+        rc, wt = self.undo("a", merges=[new])
+        self.assertEqual(rc, 0, self.out())
+        revert = self.rel()["undoes"]["a"][0]["revert"]
+        self.deploy(wt)
+        self.branch("b", {"b.txt": "b"})
+        self.ready("b")
+        self.assertEqual(self.merge("b")[0], 1)
+        self.say.truncate(0), self.say.seek(0)
+        return wt, new, old, revert
+
+    def test_rerun_with_merge_picks_the_pending_one_again(self):
+        wt, new, old, revert = self.pending_newest()
+        rc, wt = self.undo("a", merges=[new])
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual([u["revert"] for u in self.rel()["undoes"]["a"]], [revert])
+        self.assertIn(f"Stays: a merge {old}", self.out())
+        self.assertTrue((wt / "a.txt").exists())
+
+    def test_rerun_without_flags_ships_only_the_pending_one(self):
+        wt, new, old, revert = self.pending_newest()
+        rc, wt = self.undo("a")
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual([u["revert"] for u in self.rel()["undoes"]["a"]], [revert])
+        self.assertIn(f"Stays: a merge {old}", self.out())
+        self.assertTrue((wt / "a.txt").exists())
+
+    def test_rerun_with_all_takes_pending_and_live(self):
+        wt, new, old, revert = self.pending_newest()
+        rc, wt = self.undo("a", every=True)
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(len(self.rel()["undoes"]["a"]), 2)
+        self.assertFalse((wt / "a.txt").exists() or (wt / "a2.txt").exists())
+
+    def test_an_unpicked_pending_revert_is_a_leftover(self):
+        wt, new, old, revert = self.pending_newest()
+        with self.assertRaisesRegex(release.Refused, f"(?s)nobody named.*{revert[:7]}"):
+            self.undo("a", merges=[old])
+        self.assertEqual(self.undo("a", merges=[old], also=[revert])[0], 0, self.out())
+        self.assertEqual(len(self.rel()["undoes"]["a"]), 1)
 
 
 class UndoKeepGroup(UndoBase):

@@ -89,7 +89,9 @@ Workflow
    and reverts (-m 1) them newest first, as "Undo <branch> (<sha7>)". One such merge: it is undone. Several, none on
    <BASE>: all are undone. Several with at least one on <BASE>: refused, because a branch name can be reused for
    unrelated work; pick with --merge <sha7> (repeatable) or take --all. Merges not picked are printed as staying (one
-   still only on gamma is a leftover unless kept). Branches readied together with --with are undone together. It
+   still only on gamma is a leftover unless kept). A merge reverted on gamma whose revert is not on <BASE> yet is
+   pending: without --merge or --all only the pending ones are shipped again, --all takes pending and live, and
+   --merge takes exactly the picked ones (an unpicked pending revert is a leftover). Branches readied together with --with are undone together. It
    refuses a branch with no such merge, a revert that conflicts (undo the later change first, or fix forward), one
    already undone with nothing left to ship, and a change that touches infra/lambda/, run.py or tools/rebuild_scope.py
    unless --data-ok says why: undoing code does not restore stored player data. --keep names other unshipped changes
@@ -1380,7 +1382,7 @@ def _merge(repo, cfg, worktree, say, names: list, also=()) -> int:
     if reason:
         say(f"release: release {cid} is INVALID: {reason}\nFix that and run release.py merge <branch>... again.")
         return 1
-    say("Next: " + cfg["NEXT"].format(worktree=wt))
+    say("Next: " + next_step(repo, cfg, wt, base, tip))
     return 0
 
 
@@ -1462,11 +1464,17 @@ def undo_targets(repo, cfg, data: dict, branches: list, gamma: str, main: str, p
         pending = [m for m, (st, _) in states.items() if st == "pending"]
         if not live and not pending:
             raise Refused(f"{branch} is already undone ({next(iter(states.values()))[1][:7]}).")
-        mine = {x for x in picked if any(m.startswith(x) for m in live)}
+        open_ = [m for m in states if m in live or m in pending]
+        mine = {x for x in picked if any(m.startswith(x) for m in open_)}
         used |= mine
-        chosen = [m for m in live if any(m.startswith(x) for x in mine)]
-        if not chosen:
-            if len(live) > 1 and not every and any(contained(repo, m, main) for m in live):
+        if mine:   # exactly these: a pending revert that is not picked shows up as a leftover
+            chosen = [m for m in open_ if any(m.startswith(x) for x in mine)]
+        elif every:
+            chosen = open_
+        elif pending:   # finish what was started; the live ones stay
+            chosen = pending
+        else:
+            if len(live) > 1 and any(contained(repo, m, main) for m in live):
                 cmd = f"python tools/release.py undo {branch}"
                 lines = [f"  {m[:7]}  {gout(repo, 'log', '-1', '--format=%cs', m)}  "
                          f"{'on prod' if contained(repo, m, main) else 'only on gamma'}  "
@@ -1477,7 +1485,7 @@ def undo_targets(repo, cfg, data: dict, branches: list, gamma: str, main: str, p
                               "repeatable):\n" + "\n".join(lines) + f"\nOr all of them: {cmd} --all")
             chosen = live
         stays += [(branch, m) for m in live if m not in chosen]
-        for m in chosen + pending:
+        for m in chosen:
             c = found[m]
             group = undo_group(data, c, branch)
             if len(group) > 1 and not set(group) <= set(out):
@@ -1547,10 +1555,11 @@ def cmd_undo(repo, branches, keep=(), data_ok="", worktree=None, also=(), say=pr
                      worktree, also, say, list(dict.fromkeys(merges)), every)
 
 
-def next_after_undo(repo, cfg, wt: Path, base: str, tip: str) -> str:
-    if tip != base:
+def next_step(repo, cfg, wt: Path, base: str, tip: str) -> str:
+    """What to run after `merge` or `undo` built a release."""
+    if tip != base or not cfg.get("INTENT"):
         return cfg["NEXT"].format(worktree=wt)
-    # Nothing to push: the reverts are on gamma already, and `ship.py gamma` would refuse.
+    # Nothing to push: the release is on gamma already, and `ship.py gamma` would refuse.
     py = "infra\\.venv\\Scripts\\python.exe"
     steps = [f"cd {wt}"]
     ok = common_dir(repo) / GAMMA_OK_FILE
@@ -1639,7 +1648,7 @@ def _undo(repo, cfg, branches: list, keep: list, data_ok: str, worktree, also, s
     if record["state"] != "active":
         say(f"release: release {cid} is INVALID: {record['invalid_reason']}. Run release.py undo again.")
         return 1
-    say("Next: " + next_after_undo(repo, cfg, wt, base, tip))
+    say("Next: " + next_step(repo, cfg, wt, base, tip))
     return 0
 
 
