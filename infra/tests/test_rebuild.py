@@ -536,6 +536,15 @@ class MeasuredGuardTests(Uploads, unittest.TestCase):
         self.assertEqual(self.files(), before)
         self.assertNotEqual(after, before)
 
+    def test_the_diff_of_a_whole_store_reads_month_files_only(self):
+        import measured_diff
+        seeds = "users/mrbean/_seeds.json.gz"
+        if self.store.get(seeds) is None:
+            self.store.put(seeds, handler._pack({"v": 1}), {}, None)
+        keys = measured_diff._keys(str(self.root / "data"), self.store)
+        self.assertTrue({seeds, self.month_key} <= set(keys))
+        self.assertEqual(list(measured_diff.changes(self.store, self.store, keys)), [])
+
     def test_a_second_pass_changes_nothing(self):
         self.assertEqual(self.redo()["restored"], 1)
         before = self.files()
