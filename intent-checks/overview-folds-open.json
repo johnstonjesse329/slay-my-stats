@@ -1,0 +1,32 @@
+{
+  "branch": "overview-folds-open",
+  "summary": "On phones the Overview's longer sections start open, with the fold-all button above the first of them",
+  "acceptance": [
+    "On a phone the Overview's longer sections are open on first load",
+    "The Collapse all button sits above the first foldable section, not under the Jump to bar",
+    "Collapse all folds the sections and they stay folded"
+  ],
+  "checks": [
+    {
+      "name": "Overview sections start open on phones",
+      "path": "/u/{player}",
+      "viewport": [390, 844],
+      "ready_when": ".asc-card",
+      "expect": [
+        {"selector": "#overview-fights button[aria-expanded='true']", "count": 1, "new": true},
+        {"selector": "#overview-fold-all + #overview-drafting-help", "count": 1, "new": true},
+        {"selector": "#overview-fold-all", "visible": true}
+      ]
+    },
+    {
+      "name": "Collapse all folds the Overview",
+      "path": "/u/{player}",
+      "viewport": [390, 844],
+      "ready_when": ".asc-card",
+      "steps": [{"click": "#overview-fold-all"}],
+      "expect": [
+        {"selector": "#overview-fights button[aria-expanded='false']", "count": 1, "new": true}
+      ]
+    }
+  ]
+}

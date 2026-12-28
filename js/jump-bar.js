@@ -80,10 +80,11 @@ const OVERVIEW_FOLDS = [
   { id: "overview-by-month", boxes: () => [boxOf("overview-month").parentElement] },
   { id: "overview-by-ascension", boxes: () => [boxOf("overview-asc-win").parentElement] },
   { id: "op-board", headless: true, boxes: () => [boxOf("op-board")] },
-  { id: "overview-choices", boxes: () => siblingsAfter(boxOf("overview-choices"), boxOf("overview-fights")).filter(el => !el.classList.contains("ov-fold-btn")) },
+  { id: "overview-choices", boxes: () => siblingsAfter(boxOf("overview-choices"), boxOf("overview-fights")).filter(el => !el.classList.contains("ov-fold-btn") && el.id !== "overview-fold-all") },
   { id: "overview-fights", boxes: () => siblingsAfter(boxOf("overview-fights")) },
 ];
-const overviewOpen = new Set();
+// Every fold starts open. Seeded once, so what the reader folds stays folded.
+const overviewOpen = new Set(OVERVIEW_FOLDS.map(f => f.id));
 
 function applyOverviewFolds() {
   const phone = isPhone();
@@ -136,9 +137,17 @@ function applyOverviewFolds() {
       applyOverviewFolds();
       redrawUnfolded();
     });
+  }
+  // Right above the first section it folds, which the filters can change.
+  const shown = shownOverviewFolds();
+  all.hidden = !shown.length;
+  if (shown.length) {
+    const first = shown[0].headless ? shown[0].button : boxOf(shown[0].id);
+    if (first.previousElementSibling !== all) first.before(all);
+  } else if (!all.isConnected) {
     boxOf("overview-section-nav").after(all);
   }
-  const open = shownOverviewFolds().every(f => overviewOpen.has(f.id));
+  const open = shown.every(f => overviewOpen.has(f.id));
   all.textContent = open ? HELP_WORDS.collapseAll : HELP_WORDS.expandAll;
   all.setAttribute("aria-expanded", String(open));
 }
