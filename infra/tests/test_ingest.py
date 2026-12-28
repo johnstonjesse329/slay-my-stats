@@ -3385,6 +3385,220 @@ class LambdaHandlerTests(unittest.TestCase):
         self.assertIn(key, alerts[0])
         self.assertIn("Task timed out", alerts[0])
 
+class ParserFloorTests(unittest.TestCase):
+    """HP, potions and relics held entering a floor, and picks on choose-a-card screens."""
+
+    @staticmethod
+    def stat(hp=70, **extra):
+        return {"current_hp": hp, "max_hp": 80, **extra}
+
+    def parse(self, *nodes, **extra):
+        history = [[{"map_point_type": kind, "rooms": [{"model_id": room}], "player_stats": [ps]}
+                    for kind, room, ps in nodes]]
+        return handler.run.parse_run_data(minimal_run(1700000001, map_point_history=history, **extra))
+
+    def entering(self, run_doc):
+        return ([f["hp"] for f in run_doc["fights"]], [n["hpBefore"] for n in run_doc["timeline"]])
+
+    def test_hp_entering_an_abandoned_or_fatal_floor_is_the_previous_floors(self):
+        for name, last in (("abandoned", {"current_hp": 0, "max_hp": 80}),
+                           ("death", {"current_hp": 0, "max_hp": 80, "damage_taken": 90, "hp_healed": 6})):
+            with self.subTest(name):
+                got = self.parse(("monster", "E.A", self.stat(55)), ("elite", "E.B", last))
+                self.assertEqual(self.entering(got), ([55], [55, 55]))
+
+    def test_hp_on_the_first_floor_and_after_a_blank_record_uses_the_floors_own_stats(self):
+        own = self.stat(60, damage_taken=15, hp_healed=5)
+        self.assertEqual(self.entering(self.parse(("elite", "E.A", own))), ([70], [70]))
+        got = self.parse(("monster", "E.A", {"current_hp": 0, "max_hp": 0}), ("elite", "E.B", own))
+        self.assertEqual(self.entering(got), ([70], [0, 70]))
+
+    def screen_node(self, source, taken, skipped, handed=()):
+        ps = self.stat(cards_gained=[{"id": c} for c in (*taken, *handed)],
+                       card_choices=[{"card": {"id": c}, "was_picked": False} for c in skipped])
+        kind, _, name = source.partition(".")
+        if kind == "RELIC":
+            ps["relic_choices"] = [{"choice": source, "was_picked": True}]
+            return ("ancient", "EVENT.NEOW", ps)
+        option = handler.run.SCREEN_EVENTS[source][0]
+        ps["event_choices"] = [{"title": {"key": f"{name}.pages.INITIAL.options.{option}.title"}}]
+        return ("unknown", source, ps)
+
+    def test_each_choose_a_card_screen_counts_its_taken_cards(self):
+        sources = {"RELIC.LEAD_PAPERWEIGHT": (1, ()), "RELIC.HEFTY_TABLET": (1, ("CARD.INJURY",)),
+                   "RELIC.MASSIVE_SCROLL": (1, ()), "EVENT.BRAIN_LEECH": (1, ()),
+                   "EVENT.ROOM_FULL_OF_CHEESE": (2, ())}
+        for source, (count, handed) in sources.items():
+            for took in (True, False):
+                with self.subTest(source, taken=took):
+                    taken = [f"CARD.T{i}" for i in range(count)] if took else []
+                    got = self.parse(self.screen_node(source, taken, ["CARD.NO"], handed))
+                    node = got["timeline"][0]
+                    self.assertEqual(node["cardsRewarded"], taken)
+                    self.assertEqual(node["cardPicked"], taken[0] if taken else None)
+                    self.assertEqual(node["cardsSkipped"], ["CARD.NO"])
+                    self.assertEqual({c: [o["picked"] for o in v] for c, v in got["cardsOffered"].items()},
+                                     {"CARD.NO": [False], **{c: [True] for c in taken}})
+                    self.assertNotIn("eventCardsGained", got)
+
+    def test_a_handed_over_card_beside_a_screen_is_not_a_pick(self):
+        kind, room, ps = self.screen_node("RELIC.LEAD_PAPERWEIGHT", ["CARD.T0"], ["CARD.NO"])
+        ps["relic_choices"].insert(0, {"choice": "RELIC.SCROLL_BOXES", "was_picked": True})
+        ps["cards_gained"] = [{"id": c} for c in
+                              ("CARD.B1", "CARD.B2", "CARD.B3", "CARD.T0", "CARD.NEOWS_FURY", "CARD.DEBT")]
+        got = self.parse((kind, room, ps))
+        self.assertEqual(got["timeline"][0]["cardsRewarded"], ["CARD.T0"])
+        # No screen on the node: a gained card beside an unpicked reward stays unpicked.
+        plain = self.stat(cards_gained=[{"id": "CARD.X"}],
+                          card_choices=[{"card": {"id": "CARD.NO"}, "was_picked": False}])
+        self.assertEqual(self.parse(("unknown", "EVENT.X", plain))["timeline"][0]["cardsRewarded"], [])
+
+    def beside_paperweight(self, first, gained, *, paperweight_first=False, **extra):
+        kind, room, ps = self.screen_node("RELIC.LEAD_PAPERWEIGHT", [], ["CARD.NO"])
+        ps["relic_choices"].insert(1 if paperweight_first else 0, {"choice": first, "was_picked": True})
+        ps["cards_gained"] = [{"id": c} for c in gained]
+        return self.parse((kind, room, ps), **extra)["timeline"][0]["cardsRewarded"]
+
+    def test_three_equal_cards_are_one_only_under_hoarder(self):
+        self.assertEqual(self.beside_paperweight(
+            "RELIC.SCROLL_BOXES", ["CARD.B", "CARD.B", "CARD.B", "CARD.T0"]), ["CARD.T0"])
+        self.assertEqual(self.beside_paperweight(
+            "RELIC.ARCANE_SCROLL", ["CARD.A"] * 3 + ["CARD.T0"] * 3,
+            modifiers=[{"id": "MODIFIER.HOARDER"}]), ["CARD.T0"])
+
+    def test_a_copy_of_a_handed_over_card_is_not_the_screen_pick(self):
+        for first in (False, True):
+            with self.subTest(paperweight_first=first):
+                self.assertEqual(self.beside_paperweight(
+                    "RELIC.ARCANE_SCROLL", ["CARD.A", "CARD.A"], paperweight_first=first), [])
+
+    def test_blitz_draft_counts_its_taken_cards(self):
+        ps = self.stat(cards_gained=[{"id": c} for c in ("CARD.A", "CARD.B", "CARD.C")],
+                       card_choices=[{"card": {"id": "CARD.NO"}, "was_picked": False}])
+        got = self.parse(("ancient", "EVENT.NEOW", ps), game_mode="blitz")
+        self.assertEqual(got["timeline"][0]["cardsRewarded"], ["CARD.A", "CARD.B", "CARD.C"])
+
+    def test_potions_and_relics_held_entering_a_fight(self):
+        got_two = self.stat(potion_choices=[{"choice": "POTION.A", "was_picked": True},
+                                            {"choice": "POTION.B", "was_picked": True}])
+        player = {"character": "CHARACTER.IRONCLAD", "deck": [],
+                  "relics": [{"id": "RELIC.A", "floor_added_to_deck": 2},
+                             {"id": "RELIC.B", "floor_added_to_deck": 3}]}
+        got = self.parse(("monster", "E.A", got_two),
+                         ("monster", "E.B", self.stat(potion_discarded=["POTION.A"])),
+                         ("elite", "E.C", self.stat()), players=[player])
+        # A null list is read as an empty one.
+        self.parse(("elite", "E.A", self.stat(potion_used=None, potion_discarded=None)))
+        # RELIC.A came from the floor just before the fight, RELIC.B from the fight itself.
+        self.assertEqual((got["fights"][0]["potions"], got["fights"][0]["relics"]), (1, 1))
+
+    def test_a_potion_used_but_never_recorded_as_gained_takes_no_other_potion(self):
+        got_a = self.stat(potion_choices=[{"choice": "POTION.A", "was_picked": True}])
+        got = self.parse(("monster", "E.A", got_a),
+                         ("monster", "E.B", self.stat(potion_used=["POTION.UNSEEN"])),
+                         ("elite", "E.C", self.stat(potion_used=["POTION.A"])),
+                         ("elite", "E.D", self.stat()))
+        self.assertEqual([f["potions"] for f in got["fights"]], [1, 0])
+
+    def test_relics_removed_later_are_held_until_they_are_removed(self):
+        def picked(rid):
+            return self.stat(relic_choices=[{"choice": rid, "was_picked": True}])
+        player = {"character": "CHARACTER.IRONCLAD", "deck": [],
+                  "relics": [{"id": "RELIC.NEW", "floor_added_to_deck": 4}]}
+        got = self.parse(("ancient", "EVENT.NEOW", self.stat()),
+                         ("elite", "E.A", self.stat()),
+                         ("treasure", "", picked("RELIC.TRADED")),
+                         ("elite", "E.B", self.stat(relics_removed=["RELIC.STARTER"])),
+                         ("boss", "E.C", self.stat(relics_removed=["RELIC.TRADED"])),
+                         ("elite", "E.D", self.stat()), players=[player])
+        # STARTER (no recorded gain) from the start; TRADED from floor 3 up to the boss that removes it.
+        self.assertEqual([f["relics"] for f in got["fights"]], [1, 2, 2, 1])
+
+    def test_doubled_copies_of_an_event_pick_count_once(self):
+        kind, room, ps = self.screen_node("EVENT.ROOM_FULL_OF_CHEESE", ["CARD.A", "CARD.A", "CARD.B", "CARD.B"],
+                                          ["CARD.NO"])
+        got = self.parse((kind, room, ps))
+        self.assertEqual(got["timeline"][0]["cardsRewarded"], ["CARD.A", "CARD.B"])
+
+    def test_a_random_card_that_was_also_turned_down_is_not_the_screen_pick(self):
+        kind, room, ps = self.screen_node("RELIC.HEFTY_TABLET", ["CARD.RANDOM", "CARD.TAKEN"], ["CARD.RANDOM"])
+        ps["relic_choices"].insert(0, {"choice": "RELIC.ARCANE_SCROLL", "was_picked": True})
+        got = self.parse((kind, room, ps))
+        self.assertEqual(got["timeline"][0]["cardsRewarded"], ["CARD.TAKEN"])
+
+    def test_the_hand_written_curse_list_matches_the_game(self):
+        path = Path(__file__).resolve().parents[2] / "card_data.json"
+        if not path.exists():
+            self.skipTest("no card_data.json (built from the game)")
+        cards = json.loads(path.read_text(encoding="utf-8"))
+        curses = {cid for cid, meta in cards.items() if meta.get("type") == "Curse"}
+        self.assertEqual(curses - handler.run.CURSE_CARDS, set())
+
+
+class ScreenListTests(unittest.TestCase):
+    """run.py names the choose-a-card screens and handed-over cards by hand (the Lambda has
+    no game data). These read the decompiled game, and fail when it changes under the lists."""
+
+    def setUp(self):
+        roots = [os.environ.get("STS2_PCK_ROOT"), REPO / "pck_recover_full",
+                 REPO.parent / "sts2-history-dashboard" / "pck_recover_full"]
+        if os.environ.get("SMS_REPO_FOLDER"):  # the deploy gate runs from an export that has no decompile
+            repo = Path(os.environ["SMS_REPO_FOLDER"])
+            roots += [repo / "pck_recover_full", repo.parent / "sts2-history-dashboard" / "pck_recover_full"]
+        self.core = next((Path(r) / "src" / "Core" for r in roots if r and (Path(r) / "src" / "Core").is_dir()), None)
+        if self.core is None:
+            self.skipTest("no decompiled game (pck_recover_full)")
+
+    def sources(self, folder=""):
+        return {p.stem: p.read_text(encoding="utf-8-sig") for p in (self.core / folder).rglob("*.cs")}
+
+    @staticmethod
+    def game_id(name):
+        return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()
+
+    def test_the_places_that_record_card_choices_are_the_known_ones(self):
+        writers = {name for name, src in self.sources().items() if "CardChoices.Add(new CardChoiceHistoryEntry" in src}
+        relics = {name for name in self.sources("Models/Relics") if name in writers}
+        self.assertEqual({"RELIC." + self.game_id(n) for n in relics}, set(handler.run.SCREEN_RELICS))
+        # Card rewards and shops record their own picks; EventModel is the event grid and
+        # BlitzRunModel the opening draft.
+        self.assertEqual(writers - relics, {"BlitzRunModel", "EventModel", "CardReward", "SpecialCardReward",
+                                            "MerchantSynchronizer", "RewardSynchronizer"})
+
+    def test_the_event_screens_and_the_blitz_draft_match(self):
+        events = {name: src for name, src in self.sources("Models/Events").items()
+                  if "SelectCardsToAddToDeckFromGrid(" in src}
+        self.assertEqual({"EVENT." + self.game_id(n) for n in events}, set(handler.run.SCREEN_EVENTS))
+        for name, src in events.items():
+            option, count = handler.run.SCREEN_EVENTS["EVENT." + self.game_id(name)]
+            self.assertIn(f".pages.INITIAL.options.{option}\"", src)
+            got = re.search(r"CardSelectorPrefs\([^;]*?,\s*(\w+)\)", src)
+            self.assertIsNotNone(got, name)
+            if got[1].isdigit():
+                self.assertEqual(int(got[1]), count, name)
+        blitz = self.sources("Models/Blitz")["BlitzRunModel"]
+        self.assertIn(f'"BLITZ.NEOW.selectionScreenPrompt"), {handler.run.BLITZ_START_PICKS})', blitz)
+
+    def test_every_relic_that_adds_cards_is_accounted_for(self):
+        adders = {name: src for name, src in self.sources("Models/Relics").items()
+                  if ("CardPileCmd.Add(" in src and "PileType.Deck" in src) or "CardPileCmd.AddCurse" in src}
+        # A new name here: decide whether it is a screen, hands over random cards
+        # (RANDOM_CARD_RELICS), named ones (HANDED_CARDS / CURSE_CARDS), or only copies.
+        self.assertEqual(set(adders), {
+            "ArcaneScroll", "BingBong", "BloodSoakedRose", "CallingBell", "CursedPearl", "DistinguishedCape",
+            "DollysMirror", "DowsingRod", "DustyTome", "HeftyTablet", "JewelryBox", "LargeCapsule",
+            "LeadPaperweight", "MassiveScroll", "NeowsBones", "NeowsSacrifice", "NeowsTorment", "PaelsHorn",
+            "PaelsTooth", "PreservedFog", "ScrollBoxes", "SeaGlass", "SereTalon", "Storybook", "TanxsWhistle"})
+        unlisted = set()
+        for name, src in adders.items():
+            if "RELIC." + self.game_id(name) in (*handler.run.SCREEN_RELICS, *handler.run.RANDOM_CARD_RELICS):
+                continue
+            for card in re.findall(r"(?:CreateCard<|ModelDb\.Card<|AddCurseToDeck<)(\w+)>", src):
+                unlisted.add("CARD." + self.game_id(card))
+        unlisted -= handler.run.CURSE_CARDS | handler.run.HANDED_CARDS
+        self.assertEqual({c for c in unlisted if not c.startswith(("CARD.STRIKE_", "CARD.DEFEND_"))}, set())
+
+
 class ValidatorTests(unittest.TestCase):
     """The parser validator must reject a parse that picked the wrong player.
 
@@ -3402,6 +3616,27 @@ class ValidatorTests(unittest.TestCase):
         finally:
             run.local_player_index = original
         self.assertTrue(problems, "validator accepted a parse of the wrong player")
+
+    def test_each_replay_check_rejects_a_mutated_parse(self):
+        ps = {"current_hp": 70, "max_hp": 80}
+        first = {**ps, "relic_choices": [{"choice": "RELIC.LEAD_PAPERWEIGHT", "was_picked": True}],
+                 "cards_gained": [{"id": "CARD.T"}], "card_choices": [{"card": {"id": "CARD.NO"}}],
+                 "potion_choices": [{"choice": "POTION.A", "was_picked": True}]}
+        data = minimal_run(1700000001, map_point_history=[[
+            {"map_point_type": "ancient", "player_stats": [first]},
+            {"map_point_type": "elite", "player_stats": [dict(ps)]}]])
+        self.assertEqual(validate_parser.validate_run(data, STEAM_ID), [])
+        good = run.parse_run_data(data, steam_id=STEAM_ID)
+        for name, mutate in (("hpBefore", lambda d: d["timeline"][1].update(hpBefore=1)),
+                             ("potion count", lambda d: d["fights"][0].update(potions=9)),
+                             ("relic count", lambda d: d["fights"][0].update(relics=9)),
+                             ("screen pick", lambda d: d["timeline"][0].update(cardsRewarded=[]))):
+            with self.subTest(name):
+                bad = json.loads(json.dumps(good))
+                mutate(bad)
+                with patch.object(run, "parse_run_data", return_value=bad):
+                    problems = validate_parser.validate_run(data, STEAM_ID)
+                self.assertTrue(any(name in p for p in problems), problems)
 
     def test_accepts_the_real_history(self):
         """The made-up run above can't notice the validator falling behind the
@@ -4697,7 +4932,8 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9}]))
         self.add_run_without_a_log()
         done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
-        self.assertEqual(done, {"runs": 1, "added": 1, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0})
+        self.assertEqual(done, {"runs": 1, "added": 1, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0,
+                                "restored": 0, "kept": 0, "keptRuns": {}})
         by_ts = {r["ts"]: r for r in self.store.runs()}
         self.assertNotEqual(by_ts[self.TS]["measured"], [{"floor": 1, "draw": 9}])
         self.assertEqual(by_ts[self.TS + 1]["measured"], [{"floor": 1, "draw": 9}])  # no log: left alone, never cleared
@@ -4711,7 +4947,8 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         orig = self.store.get
         self.store.get = lambda k: (asked.append(k), orig(k))[1]
         done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
-        self.assertEqual(done, {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0})
+        self.assertEqual(done, {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0,
+                                "restored": 0, "kept": 0, "keptRuns": {}})
         self.assertEqual(asked, [handler.blob_key("mrbean")])
 
     def test_a_listing_that_fails_raises_instead_of_meaning_no_logs(self):

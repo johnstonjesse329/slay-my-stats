@@ -17,6 +17,7 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 
 import fight_demand as fd  # noqa: E402
+import local_game_data  # noqa: E402
 import telemetry_report as tr  # noqa: E402
 
 MONSTERS = {
@@ -348,7 +349,8 @@ class Tiers(unittest.TestCase):
 
 
 class SharedMoves(unittest.TestCase):
-    PD = {"encounters": {"ENCOUNTER.X": {"monsters": ["MONSTER.A", "MONSTER.B"]}},
+    PD = {"monstersFormat": local_game_data.MONSTERS_FORMAT,
+          "encounters": {"ENCOUNTER.X": {"monsters": ["MONSTER.A", "MONSTER.B"]}},
           "monsters": {"MONSTER.A": {"hpMin": [100, 105], "hpMax": [101, 106], "moves": [
                            {"id": "RAM", "intents": [{"dmg": 15}]},
                            {"id": "SAME", "intents": [{"dmg": 3}]}]},
@@ -379,7 +381,7 @@ class SharedMoves(unittest.TestCase):
 
 
 class Deadly(unittest.TestCase):
-    PD = {"encounters": {}, "monsters": {"MONSTER.A": {"moves": [
+    PD = {"monstersFormat": local_game_data.MONSTERS_FORMAT, "encounters": {}, "monsters": {"MONSTER.A": {"moves": [
         {"id": "HIT", "intents": [{"dmg": 6, "dmgAsc": 7, "hits": 2}]},
         {"id": "SAME", "intents": [{"dmg": 3}]},
     ]}}}
@@ -391,10 +393,10 @@ class Deadly(unittest.TestCase):
 
     def test_each_move_table_reads_its_own_column(self):
         self.assertEqual(tr.move_table()["HIT"][0], [(6, 2)])
-        self.assertEqual(tr.move_table("dmgAsc")["HIT"][0], [(7, 2)])
+        self.assertEqual(tr.move_table("deadly")["HIT"][0], [(7, 2)])
 
     def test_a_move_ascension_leaves_alone_keeps_its_damage(self):
-        self.assertEqual(tr.move_table("dmgAsc")["SAME"][0], [(3, 1)])
+        self.assertEqual(tr.move_table("deadly")["SAME"][0], [(3, 1)])
 
     def test_a_log_reads_moves_at_its_runs_ascension(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -454,6 +456,104 @@ class Deadly(unittest.TestCase):
             with mock.patch.object(tr, "TELEMETRY", Path(folder)):
                 public, _ = tr.load_logs({})
         self.assertEqual([f["enc"] for f in public[("sid", 1)]["fights"]], ["ENCOUNTER.Z"])
+
+
+class DreadTier(unittest.TestCase):
+    """A Test Subject's Multi Claw is 10 x3, 11 x3 under Deadly Enemies and 11 x4 in Dread."""
+
+    PD = {"monstersFormat": local_game_data.MONSTERS_FORMAT,
+          "encounters": {"ENCOUNTER.X": {"monsters": ["MONSTER.A"]}},
+          "monsters": {"MONSTER.A": {"moves": [
+              {"id": "MULTI_CLAW_MOVE", "intents": [
+                  {"type": "MultiAttack", "dmg": 10, "dmgAsc": 11, "hits": 3, "hitsDread": 4}]},
+              {"id": "SLASH", "intents": [{"type": "SingleAttack", "dmg": 12, "dmgAsc": 14, "dmgDread": 16,
+                                           "hits": 1, "hitsAsc": 2}]}]}}}
+
+    def setUp(self):
+        patcher = mock.patch.object(tr.pc, "PD", self.PD)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_damage_and_hits_both_follow_the_tier(self):
+        for tier, claw, slash in (("base", (10, 3), (12, 1)), ("deadly", (11, 3), (14, 2)),
+                                  ("dread", (11, 4), (16, 2))):
+            with self.subTest(tier=tier):
+                table = tr.move_table(tier)
+                self.assertEqual(table["MULTI_CLAW_MOVE"][0], [claw])
+                self.assertEqual(table["SLASH"][0], [slash])
+                self.assertEqual(table["SLASH"][1], (claw[0] * claw[1] + slash[0] * slash[1]) / 2)
+
+    def test_a_dread_multi_claw_still_adds_one_hit_each_time_it_lands(self):
+        import test_derive_telemetry as t
+
+        def state():
+            s = t.snap("turn0", [], enemies=(("first", 10, 10),))
+            s["creatures"][1]["move"] = "MULTI_CLAW_MOVE"
+            return s
+        log = [t.ev(1, "fight0", enc="ENCOUNTER.X", hp=70, round=1, deck=10),
+               t.ev(2, "side0", side="Player", round=1, turn=1), t.ev(3, "snap", **state()),
+               t.ev(4, "side0", side="Enemy", round=1, turn=1),
+               t.ev(5, "hit", by="first", t="P", total=11, blk=0, unb=11, ovk=0),
+               t.ev(6, "side0", side="Player", round=2, turn=2), t.ev(7, "snap", **state()),
+               t.ev(8, "fight1", hp=59, round=2)]
+        turns = tr.dt.derive({"v": 3, "log": log}, tr.move_table("dread"))["fights"][0]["turns"]
+        self.assertEqual([turn["intent"] for turn in turns], [44, 55])
+
+    def test_the_run_picks_the_tier(self):
+        self.assertEqual(tr.run_tier("dread", 10), "dread")
+        self.assertEqual(tr.run_tier("standard", tr.DEADLY), "deadly")
+        self.assertEqual(tr.run_tier(None, tr.TOUGH - 1), "base")
+        self.assertIsNone(tr.run_tier("dread", None))
+
+    def test_the_ascension_picks_the_tier_in_each_numbering(self):
+        for mode, ascension, tier in (("standard", 7, "base"), ("standard", 8, "tough"), ("standard", 9, "deadly"),
+                                      ("daily", 8, "tough"), ("blitz", 2, "base"), ("blitz", 3, "tough"),
+                                      ("blitz", 4, "deadly"), ("blitz", 5, "deadly"), ("dread", 10, "dread")):
+            with self.subTest(mode=mode, ascension=ascension):
+                self.assertEqual(tr.run_tier(mode, ascension), tier)
+
+
+class GremlinMerc(unittest.TestCase):
+    """Its attacks are raised by Tough Enemies, one ascension before most (GremlinMerc.cs)."""
+
+    def test_its_three_attacks_at_every_tier(self):
+        for move, base, raised in (("GIMME_MOVE", (7, 2), (8, 2)), ("DOUBLE_SMASH_MOVE", (6, 2), (7, 2)),
+                                   ("HEHE_MOVE", (8, 1), (9, 1))):
+            for tier in tr.TIERS:
+                with self.subTest(move=move, tier=tier):
+                    self.assertEqual(tr.move_table(tier)[move][0], [base if tier == "base" else raised])
+
+
+class OutOfDate(unittest.TestCase):
+    def test_an_older_power_data_is_refused(self):
+        for old in ({}, {"monstersFormat": local_game_data.MONSTERS_FORMAT - 1}):
+            with self.subTest(old=old), mock.patch.object(tr.pc, "PD", {"monsters": {}, "encounters": {}, **old}):
+                with self.assertRaisesRegex(RuntimeError, "python tools/extract_power_data.py"):
+                    tr.move_table()
+
+
+class Retired(unittest.TestCase):
+    PD = {"monstersFormat": local_game_data.MONSTERS_FORMAT,
+          "encounters": {"ENCOUNTER.R": {"monsters": ["MONSTER.ROCKET"]}},
+          "monsters": {"MONSTER.ROCKET": {"moves": [{"id": "NOW", "intents": [{"dmg": 5, "hits": 1}]}]}}}
+
+    def test_a_retired_move_is_read_only_for_its_monsters_encounters(self):
+        with mock.patch.object(tr.pc, "PD", self.PD):
+            table = tr.move_table("deadly")
+        self.assertEqual(table[("ENCOUNTER.R", "LASER_MOVE")], ([(35, 1)], 5))  # not part of the average
+        self.assertNotIn("LASER_MOVE", table)
+
+    def test_a_current_move_keeps_its_key(self):
+        pd = {**self.PD,
+              "monsters": {"MONSTER.ROCKET": {"moves": [{"id": "LASER_MOVE", "intents": [{"dmg": 1}]}]}}}
+        with mock.patch.object(tr.pc, "PD", pd):
+            self.assertEqual(tr.move_table()[("ENCOUNTER.R", "LASER_MOVE")][0], [(1, 1)])
+
+    def test_no_current_move_reuses_a_retired_id_of_its_monster(self):
+        for old in tr.RETIRED_MOVES:
+            with self.subTest(monster=old["monster"], move=old["move"]):
+                current = (tr.pc.PD["monsters"].get(old["monster"]) or {}).get("moves") or []
+                self.assertNotIn(old["move"], [move["id"] for move in current])
 
 
 DEMAND = {

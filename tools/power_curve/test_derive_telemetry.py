@@ -476,13 +476,13 @@ class Checks(unittest.TestCase):
         self.assertEqual(dt.check(d), [])
 
 
-def snap(why, hand, energy=3, enemies=()):
+def snap(why, hand, energy=3, enemies=(), hp=70):
     """A boundary snapshot, in the shape the mod writes it. Only the hand, the
     energy and the enemies are read here; the rest of the state is in the real ones.
 
     `enemies` is what stands in front of us: (id, hp, max) each.
     """
-    creatures = [{"c": "P", "you": True, "hp": 70, "max": 70, "blk": 0, "pow": {}}]
+    creatures = [{"c": "P", "you": True, "hp": hp, "max": 70, "blk": 0, "pow": {}}]
     creatures += [{"c": cid, "you": False, "hp": hp, "max": mx, "blk": 0, "pow": {}}
                   for cid, hp, mx in enemies]
     return {"why": why, "round": 1, "creatures": creatures,
@@ -519,7 +519,7 @@ def killing_fight(enemies=(("E0", 10, 10),), blow=10, extra=(), hp1=70):
     log += [
         ev(q + 1, "pile", card="A", **{"from": "Play", "to": "Discard"}),
         ev(q + 2, "side1", side="Player", energy=2, round=1),
-        ev(q + 3, "snap", **snap("side1", [], energy=2, enemies=())),
+        ev(q + 3, "snap", **snap("side1", [], energy=2, enemies=(), hp=hp1)),
         ev(q + 4, "win", hp=hp1, round=1),
         ev(q + 5, "fight1", hp=hp1, round=1),
     ]
@@ -704,6 +704,31 @@ class EnemyAccounting(unittest.TestCase):
         moves = {"STOMP_MOVE": (((5, 1),), 5.0)}
         turns = dt.derive({"v": 3, "log": log}, moves)["fights"][0]["turns"]
         self.assertEqual([t["intent"] for t in turns], [5, 5, 18])
+
+    def test_a_dead_giant_takes_no_damage_and_still_explodes(self):
+        dead = 999_999_999
+        alive = snap("turn0", [], enemies=(("giant", 10, 10),))
+        alive["creatures"][1].update(move="STOMP_MOVE", pow={dt.ERUPTION: 18})
+        body = snap("turn0", [], enemies=(("giant", dead, dead),))
+        body["creatures"][1]["move"] = dt.EXPLODE
+        hit = dict(by="P", t="giant", blk=0, ovk=0)
+        log = [ev(1, "fight0", enc="ENCOUNTER.GIANT", hp=70, round=1, deck=10),
+               ev(2, "side0", side="Player", round=1, turn=1), ev(3, "snap", **alive),
+               ev(4, "hit", total=10, unb=10, **hit), ev(5, "hp", c="giant", d=-10, hp=0),
+               ev(6, "hp", c="giant", d=dead, hp=dead),
+               ev(7, "side0", side="Enemy", round=1, turn=1),
+               ev(8, "side0", side="Player", round=2, turn=2), ev(9, "snap", **body),
+               ev(10, "hit", total=6, unb=6, **hit), ev(11, "hp", c="giant", d=-6, hp=dead - 6),
+               ev(12, "side0", side="Enemy", round=2, turn=2),
+               ev(13, "hit", by="giant", t="P", total=18, blk=5, unb=13, ovk=0),
+               ev(14, "recv", by="giant", t="P", total=18, blk=5, unb=13, ovk=0),
+               ev(15, "hp", c="P", d=-13, hp=57),
+               ev(16, "fight1", hp=57, round=2)]
+        f = dt.derive({"v": 3, "log": log}, {"STOMP_MOVE": (((5, 1),), 5.0)})["fights"][0]
+        after = f["turns"][1]
+        self.assertEqual((f["enemy_lost"], f["dmg_hit"], after["enemy_lost"], after["dmg"]), (10, 10, 0, 0))
+        self.assertEqual(after["intent"], 18)
+        self.assertEqual(after["blocked"] + after["taken"], 18)
 
     def test_a_monster_that_never_built_anything_keeps_its_listed_explosion(self):
         # Living Fog's bomb has the same move id, and its number in the move list.
@@ -1292,7 +1317,8 @@ class PublicLogProjection(unittest.TestCase):
         got = self.same_as_removed(quit_early + later, moved(later, 100, 1))  # an unmarked attempt leaves the raw index, as Gamma did
         self.assertEqual((got["fights"][0]["pool"], got["fights"][0]["dmg"]), (10, 10))
         raw = dt.derive({"v": 3, "log": quit_early + later}, {})["fights"][1]  # what the leak did
-        self.assertEqual((raw["pool"], raw["dmg"]), (0, 0))
+        # Who is an ally is read fight by fight, so even the unprojected log doesn't carry it over.
+        self.assertEqual((raw["pool"], raw["dmg"]), (10, 10))
 
     def test_a_malformed_snapshot_in_an_unfinished_attempt_changes_nothing_and_never_raises(self):
         bad = {**ev(8, "snap", why="turn0", round=1, creatures=[5, None], you=[]), "q": 8}

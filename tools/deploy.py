@@ -114,7 +114,7 @@ from the commit the tests last passed on, kept in `slay-my-stats-tests-ok` in th
 means run) runs `python -m unittest` on each module in TEST_MODULES, as listed in the deployed commit's
 own copy of this file (each in its own
 process) with the infra venv's python on the build: the run.py help checks, the local-runs scan, the Lambda
-tests and the derivation-version guard (it hashes the stored-log reading, derive_telemetry.py included). It streams to the deploy log, prints
+tests and the derivation-version guard (it hashes the stored-log reading, derive_telemetry.py and fight_hp.py included). It streams to the deploy log, prints
 `Tests: N passed`, and any failure, error or test that cannot load (a missing boto3 included) aborts
 the push. There is no skip switch; a site-only push skips it, and prod skips it for the commit gamma
 already passed.
@@ -1423,7 +1423,12 @@ def rebuild_held_runs(stage: str) -> None:
             # stays, and the next deploy runs the pass again.
             try:
                 with TIMINGS.step("rebuild_measured", warn_on=carried):
-                    run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--bucket", bucket],
+                    # What the pass replaces is saved in the main checkout, not the export that is thrown
+                    # away. A retry reuses the folder, and the bytes saved first stay.
+                    backup = f"{stage}-derivation{inputs['derivation']}-{(CURRENT_COMMIT or 'unknown')[:7]}"
+                    print(f"Runs: replaced files are saved in local_data/rebuild-backups/{backup}", flush=True)
+                    run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--backup-dir",
+                         str(main_checkout() / "local_data" / "rebuild-backups" / backup), "--bucket", bucket],
                         stream=True)
             except carried as exc:
                 raise BackfillFailed(f"{stage} log-reading backfill did not complete ({exc}); "
@@ -2290,7 +2295,7 @@ def require_feedback_table(commit: str | None) -> None:
 # What the ingest test gate watches: run.py (the parser and its help text), the Lambda code and the tests.
 # A push that changes none of these (a site-only nit) skips the gate.
 TEST_FILES = ("run.py", "infra/lambda", "infra/tests", "tools/power_curve/derive_telemetry.py",
-              "tools/deploy.py")   # this file holds the gate's module list and allowed skips
+              "tools/power_curve/fight_hp.py", "tools/deploy.py")   # this file holds the gate's module list and allowed skips
 # Each module runs in its own process: test_measured patches measured.measured at import, which must not
 # reach test_ingest. test_measured holds DerivationVersionGuard (pins what the stored-log reading publishes);
 # test_log_health holds the cut-off-log rule and the logHealth sanitizer.

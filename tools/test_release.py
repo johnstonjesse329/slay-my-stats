@@ -201,6 +201,20 @@ class ReadyBase(Env):
         sh(self.work, "git", "push", "-q", "-f", "origin", "combo")
 
 
+class DataVersions(Env):
+    def test_ready_refuses_a_version_lower_than_mains(self):
+        path = "infra/lambda/ingest/handler.py"
+        sh(self.work, "git", "checkout", "-q", "-B", "main", "origin/main")
+        self.write(path, "DERIVATION_VERSION = 6\n")
+        self.commit("six")
+        sh(self.work, "git", "push", "-q", "origin", "main")
+        self.branch("older", {path: "DERIVATION_VERSION = 5\n"})
+        with self.assertRaisesRegex(release.Refused, "DERIVATION_VERSION 5, lower than"):
+            self.ready("older")
+        self.branch("newer", {path: "DERIVATION_VERSION = 7\n"})
+        self.assertEqual(self.ready("newer"), 0)
+
+
 class ReadyA(ReadyBase):
     def test_pushes_local_only_branch(self):
         sha = self.branch("feat", {"f.txt": "f"}, push=False)

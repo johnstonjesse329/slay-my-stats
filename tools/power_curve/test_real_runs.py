@@ -239,9 +239,13 @@ class EnemyHealth(unittest.TestCase):
         for r in LOADED:
             for f in r.fights:
                 with self.subTest(run=r.ts, enc=f["enc"]):
+                    # Hits on a dead Waterfall Giant are not damage done: its HP stands at
+                    # the sentinel until it explodes.
                     deltas = [e["a"]["d"] for e in r.of(f) if e["k"] == "hp"
-                              and e["a"].get("c") != PLAYER and not sentinel(e["a"]["d"])]
-                    self.assertEqual(f["enemy_lost"], -sum(d for d in deltas if d < 0))
+                              and e["a"].get("c") != PLAYER and not sentinel(e["a"]["d"])
+                              and (e["a"].get("hp") or 0) < dt.HP_SENTINEL]
+                    # HP the game removed by itself (the Fog's bomb, say) is no damage: counted apart.
+                    self.assertEqual(f["enemy_lost"] + f["enemy_uncounted"], -sum(d for d in deltas if d < 0))
                     self.assertEqual(f["enemy_healed"], sum(d for d in deltas if d > 0))
 
     def test_enemy_hp_at_each_snapshot_is_the_hp_events_walked_forward(self):
@@ -580,7 +584,7 @@ class MonsterRules(unittest.TestCase):
                         self.assertTrue(any(x["k"] == "die" and x["a"].get("c") == "livingFog" for x in events[:i]))
                     unhit -= e["a"]["d"]
             self.assertEqual(sum(1 for x in events if x["k"] == "potion-"), 0)
-        self.assertEqual(unhit, sum(f["enemy_unexplained"] for _, f in self.fights("LIVING_FOG")))
+        self.assertEqual(unhit, sum(f["enemy_uncounted"] for _, f in self.fights("LIVING_FOG")))
         self.assertGreater(unhit, 0)
 
 
@@ -735,22 +739,49 @@ class ActReading(unittest.TestCase):
     def test_the_line_is_what_won_runs_wrote_down_on_that_fight(self):
         # Worked out again from the run files alone, whoever played them, with only the wins
         # of the same tier. The table rounds, so a mean ending in 5 can sit half a cent off.
+        # It leaves out what the table leaves out: other modes, debug console and auto-play
+        # runs, and one-turn wins after Fur Coat.
         won = defaultdict(list)
         for raw in HISTORY.values():
-            if raw.get("win") and not raw.get("was_abandoned") and len(raw.get("players") or []) == 1:
-                level = fd.tier(raw.get("ascension") or 0)
-                for _, room, stats in fight_rooms(raw):
-                    won[room["model_id"], level].append((room["turns_taken"], fd.net_taken(stats)))
+            if not raw.get("win") or raw.get("was_abandoned") or len(raw.get("players") or []) != 1:
+                continue
+            # The off-map and auto-play rules are asked of their predicates: a copy here would drift.
+            if (raw.get("game_mode", "standard") != "standard"
+                    or (raw.get("slay_my_stats_mod") or {}).get("used_debug_command") is True
+                    or runmod.is_assisted_upload(raw) or fd._off_map_rooms(raw)
+                    or any(room.get("turns_taken") and not room.get("model_id")
+                           for _, room, _ in fight_rooms(raw))):
+                continue
+            # Fur Coat marks rooms for 1 HP fights and the run file doesn't say which, so
+            # no one-turn win after picking it up counts.
+            points = [p for act in raw["map_point_history"] for p in act]
+            coat = [r["floor_added_to_deck"] for r in raw["players"][0].get("relics") or []
+                    if r.get("id") == fd.FUR_COAT and type(r.get("floor_added_to_deck")) is int]
+            coat += [floor for floor, p in enumerate(points, 1)
+                     for stats in p.get("player_stats") or []
+                     for c in stats.get("relic_choices") or []
+                     if c.get("choice") == fd.FUR_COAT and c.get("was_picked")]
+            level = fd.tier(raw.get("ascension") or 0)
+            for floor, point in enumerate(points, 1):
+                stats = (point.get("player_stats") or [{}])[0]
+                for room in point.get("rooms") or []:
+                    turns = room.get("turns_taken")
+                    if not room.get("monster_ids") or not turns:
+                        continue
+                    if turns == 1 and coat and floor > min(coat):
+                        continue
+                    won[room["model_id"], level].append((turns, fd.net_taken(stats)))
         held = 0
         for enc, d in self.demand.items():
             for level, line in enumerate(d["tiers"]):
                 if "turns" in line and won[enc, level]:
+                    # Counted before the checks, so one failing fight doesn't upset the total too.
+                    held += line["n"]
                     with self.subTest(enc=enc, tier=level):
                         turns, taken = zip(*won[enc, level])
                         self.assertEqual(line["n"], len(turns))
                         self.assertAlmostEqual(line["turns"], statistics.mean(turns), delta=0.0051)
                         self.assertAlmostEqual(line["taken"], statistics.mean(taken), delta=0.0051)
-                        held += line["n"]
         # The tiers apart hold every winning fight once: none lost and none counted twice.
         self.assertEqual(held, sum(len(v) for v in won.values() if len(v) >= fd.WON_MIN))
 

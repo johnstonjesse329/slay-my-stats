@@ -304,3 +304,250 @@ class CoordinatorTests(Uploads, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MeasuredGuardTests(Uploads, unittest.TestCase):
+    """A re-read never drops a floor a run publishes; a shorter stored log is put back from raw/ first."""
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        import rebuild_profiles
+        import test_ingest
+        self.tool = rebuild_profiles
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        kind = next(c for c in vars(test_ingest).values()
+                    if isinstance(c, type) and "stale_month" in vars(c))
+        t = kind("test_a_partial_reupload_never_shortens_the_private_log")
+        t.setUp()
+        first, second, third = (t.t.attempt(q, f, enc=enc) for f, (q, enc) in
+                                enumerate(zip((0, 101, 301), ("ENCOUNTER.A", "ENCOUNTER.B", "ENCOUNTER.C"))))
+        events = first + second + third
+        self.kind, self.third = t, third
+        self.first, self.abandoned = first, t.t.attempt(101, 1, enc="ENCOUNTER.B", finish=False) + [t.t.restart(200, 1, 1)]
+        self.doc = doc = t.run_doc(3)
+        for node, enc in zip(doc["map_point_history"][0], ("ENCOUNTER.A", "ENCOUNTER.B", "ENCOUNTER.C")):
+            node["rooms"][0]["model_id"] = enc
+        self.store = handler.DirStore(self.root / "data")
+        self.ingest(body_of({**doc, "telemetry": {"v": 3, "log": events}}))
+        self.ts = self.store_runs()[0]["ts"]
+        self.log_key = handler.telemetry_key(STEAM_ID, self.ts)
+        self.month_key = handler.month_key("mrbean", handler.month_of(self.ts))
+        self.full = len(self.read(self.log_key)["log"])
+        self.published = self.store_runs()[0]["measured"]
+        self.store_log(first)  # the stored log lacks the second and third fights
+        self.assertEqual([row["floor"] for row in self.published], [1, 2, 3])
+
+    def store_log(self, events):
+        self.put(self.log_key, {**self.read(self.log_key), "log": events})
+
+    def floors(self):
+        return [row["floor"] for row in self.store_runs()[0].get("measured", [])]
+
+    def read(self, key):
+        return handler._unpack(self.store.get(key)[0])
+
+    def put(self, key, obj):
+        held = self.store.get(key)
+        self.store.put(key, handler._pack(obj), {}, held[2])
+
+    def store_runs(self):
+        return self.read(handler.month_key("mrbean", handler.month_of(1700000000)
+                                           if not hasattr(self, "ts") else handler.month_of(self.ts)))["runs"]
+
+    def stale(self, **extra):
+        doc = self.read(self.month_key)
+        doc["runs"][0].update(extra)
+        self.put(self.month_key, doc)
+
+    def files(self, folder="data"):
+        root = self.root / folder
+        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    def redo(self, store=None, **kw):
+        return self.tool.rederive_measured(store or self.store, STEAM_ID, "mrbean", redo=True, **kw)
+
+    def drop_raw(self):
+        for key in self.store.list("raw/"):
+            self.store.delete(key)
+
+    def test_the_fuller_log_is_put_back_and_every_floor_stays(self):
+        raw = {k: self.store.get(k)[0] for k in self.store.list("raw/")}
+        done = self.redo()
+        self.assertEqual((done["restored"], done["kept"]), (1, 0))
+        self.assertEqual(len(self.read(self.log_key)["log"]), self.full)
+        self.assertEqual(self.store_runs()[0]["measured"], self.published)
+        self.assertEqual({k: self.store.get(k)[0] for k in self.store.list("raw/")}, raw)
+
+    def test_a_dry_run_writes_nothing(self):
+        before = self.files()
+        done = self.redo(dry_run=True)
+        self.assertEqual((done["restored"], done["kept"], done["added"]), (1, 0, 0))
+        self.assertEqual(self.files(), before)
+
+    def test_with_no_fuller_upload_the_published_numbers_stay(self):
+        self.drop_raw()
+        self.stale(records={"damageInTurn": {"n": 5}})
+        before = self.files()
+        done = self.redo()
+        self.assertEqual((done["kept"], done["restored"], done["added"], done["errors"]), (1, 0, 0, 0))
+        self.assertEqual(list(done["keptRuns"]), [self.ts])
+        self.assertEqual(self.files(), before)
+
+    def test_an_abandoned_only_floor_is_removed(self):
+        self.drop_raw()
+        self.stale(measured=self.published[:2])
+        self.store_log(self.first + self.abandoned)
+        done = self.redo()
+        self.assertEqual((done["kept"], done["restored"]), (0, 0))
+        self.assertEqual(self.floors(), [1])
+
+    def test_a_replay_cut_short_without_attempt_numbers_keeps_its_floor(self):
+        self.drop_raw()
+        self.stale(measured=self.published[:2])
+        replay = [self.kind.t.attempt(q, 1, enc="ENCOUNTER.B", finish=False) for q in (101, 201)]
+        self.store_log(self.first + replay[0] + replay[1])
+        done = self.redo()
+        self.assertEqual(done["keptRuns"], {self.ts: [2]})
+        self.assertEqual(self.floors(), [1, 2])
+
+    def stripped(self):
+        """A log with its abandoned attempts and restarts cut out: fight A finished, then B as attempt 2."""
+        return self.first + self.kind.t.attempt(201, 1, enc="ENCOUNTER.B", number=2) + self.third
+
+    def test_a_log_with_its_abandoned_attempts_cut_out_is_restored(self):
+        real = self.first + self.abandoned + self.stripped()[len(self.first):]  # what was uploaded
+        self.drop_raw()
+        self.store.put(f"raw/{STEAM_ID}/20260101T000000Z-{1:016d}.mod.ndjson.gz",
+                       body_of({**self.doc, "telemetry": {"v": 3, "log": real}}), {}, None)
+        self.store_log(self.stripped())
+        done = self.redo()
+        self.assertEqual((done["restored"], done["kept"]), (1, 0))
+        self.assertEqual(self.store_runs()[0]["measured"], self.published)
+
+    def test_a_log_with_its_abandoned_attempts_cut_out_and_no_upload_keeps_the_fight(self):
+        self.drop_raw()
+        self.store_log(self.stripped())
+        done = self.redo()
+        self.assertEqual(done["keptRuns"], {self.ts: [1]})
+        self.assertEqual(self.floors(), [1, 2, 3])
+
+    def test_a_killed_backup_leaves_no_file_to_trust(self):
+        backup = self.tool._Backup(self.store, self.root / "backup")
+        held = self.store.get(self.month_key)
+        with patch.object(self.tool.os, "replace", side_effect=OSError("killed")), self.assertRaises(OSError):
+            backup.put(self.month_key, b"new", {}, held[2])
+        self.assertFalse((self.root / "backup" / self.month_key).exists())
+        backup.put(self.month_key, b"new", {}, held[2])
+        self.assertEqual((self.root / "backup" / self.month_key).read_bytes(), held[0])
+
+    def test_an_upload_between_two_tries_leaves_both_versions_in_the_backup(self):
+        first = self.store.get(self.month_key)[0]
+        for data in (b"first try", b"second try"):
+            self.tool._Backup(self.store, self.root / "backup").put(
+                self.month_key, data, {}, self.store.get(self.month_key)[2])
+            if data == b"first try":
+                self.store.put(self.month_key, b"an upload", {}, self.store.get(self.month_key)[2])
+        saved = self.files("backup")
+        self.assertEqual(saved.pop(self.month_key), first)
+        self.assertEqual(list(saved.values()), [b"an upload"])
+
+    def test_every_months_counts_add_up(self):
+        doc = self.read(handler.blob_key("mrbean"))
+        later = self.ts + 40 * 86400
+        other = handler.month_of(later)
+        self.store.put(handler.month_key("mrbean", other),
+                       handler._pack({"v": 2, "runs": [{**self.store_runs()[0], "ts": later}]}), {}, None)
+        doc["months"][other] = next(iter(doc["months"].values()))
+        self.put(handler.blob_key("mrbean"), doc)
+        self.store.put(handler.telemetry_key(STEAM_ID, later), self.store.get(self.log_key)[0], {}, None)
+        done = self.redo()  # the second month is short too, and the uploads are read during the first
+        self.assertEqual((done["runs"], done["kept"], done["restored"]), (2, 1, 1))
+        real, hit = self.store.put, []
+
+        def put(key, data, metadata, if_match):
+            if key == handler.month_key("mrbean", other) and not hit:
+                hit.append(1)
+                raise handler.StoreConflict()
+            return real(key, data, metadata, if_match)
+
+        for month in (self.month_key, handler.month_key("mrbean", other)):
+            held = self.read(month)
+            held["runs"][0]["measured"][0]["draw"] = 99
+            self.put(month, held)
+        with patch.object(self.store, "put", put):
+            done = self.redo()
+        self.assertEqual((done["runs"], done["added"], len(hit)), (2, 2, 1))
+
+    def test_a_missing_floor_is_kept_and_an_abandoned_one_removed_in_one_run(self):
+        self.drop_raw()
+        self.stale(measured=[{**row, "draw": 99} for row in self.published], records={"damageInTurn": {"n": 5}})
+        self.store_log(self.first + self.abandoned)
+        done = self.redo()
+        self.assertEqual(done["keptRuns"], {self.ts: [3]})
+        self.assertEqual(self.floors(), [1, 3])
+        run = self.store_runs()[0]
+        self.assertEqual([row["draw"] for row in run["measured"]], [self.published[0]["draw"], 99])
+        self.assertNotEqual(run.get("records"), {"damageInTurn": {"n": 5}})  # floor 2's fight may have set them
+
+    def test_a_run_that_loses_nothing_never_reads_the_uploads(self):
+        self.assertEqual(self.redo()["restored"], 1)
+        asked, real = [], self.store.list
+        with patch.object(self.store, "list", lambda p: (asked.append(p), real(p))[1]):
+            self.assertEqual(self.redo()["restored"], 0)
+        self.assertEqual([p for p in asked if p.startswith("raw/")], [])
+
+    def test_an_upload_landing_before_the_write_survives(self):
+        self.stale(measured=[{**self.published[0], "draw": 99}, *self.published[1:]])
+        real, hit = self.store.put, []
+
+        def put(key, data, metadata, if_match):
+            if key == self.month_key and not hit:
+                hit.append(1)
+                doc = self.read(key)
+                doc["runs"].append({**doc["runs"][0], "ts": self.ts + 1})
+                real(key, handler._pack(doc), {}, self.store.get(key)[2])
+            return real(key, data, metadata, if_match)
+
+        with patch.object(self.store, "put", put):
+            done = self.redo(self.tool._Backup(self.store, self.root / "backup"))
+        self.assertEqual([r["ts"] for r in self.store_runs()], [self.ts, self.ts + 1])
+        self.assertEqual(self.store_runs()[0]["measured"], self.published)
+        self.assertEqual(done["restored"], 1)
+        saved = handler._unpack((self.root / "backup" / self.month_key).read_bytes())
+        self.assertEqual(len(saved["runs"]), 2)  # the backup is of what was replaced, upload included
+
+    def test_the_backup_holds_what_was_replaced_and_restores_it(self):
+        import measured_diff
+        self.stale(measured=[{**self.published[0], "draw": 99}, *self.published[1:]])
+        before = self.files()
+        self.redo(self.tool._Backup(self.store, self.root / "backup"))
+        after = self.files()
+        saved = self.files("backup")
+        self.assertEqual(set(saved), {self.month_key, self.log_key})
+        self.assertEqual(saved, {k: before[k] for k in saved})
+        rows = list(measured_diff.changes(handler.DirStore(self.root / "backup"), self.store, saved))
+        self.assertEqual([(r["path"], r["old"]) for r in rows],
+                         [(f"measured[floor={self.published[0]['floor']}].draw", 99)])
+        for key, data in saved.items():
+            (self.root / "data" / key).write_bytes(data)
+        self.assertEqual(self.files(), before)
+        self.assertNotEqual(after, before)
+
+    def test_the_diff_of_a_whole_store_reads_month_files_only(self):
+        import measured_diff
+        seeds = "users/mrbean/_seeds.json.gz"
+        if self.store.get(seeds) is None:
+            self.store.put(seeds, handler._pack({"v": 1}), {}, None)
+        keys = measured_diff._keys(str(self.root / "data"), self.store)
+        self.assertTrue({seeds, self.month_key} <= set(keys))
+        self.assertEqual(list(measured_diff.changes(self.store, self.store, keys)), [])
+
+    def test_a_second_pass_changes_nothing(self):
+        self.assertEqual(self.redo()["restored"], 1)
+        before = self.files()
+        done = self.redo()
+        self.assertEqual((done["added"], done["restored"], done["kept"]), (0, 0, 0))
+        self.assertEqual(self.files(), before)

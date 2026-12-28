@@ -39,8 +39,9 @@ No log is dropped; the counts are in meta telemetry_matches. Fights are aligned 
 (derive_telemetry.align_fights) for floor/act/room_type; tel_deck_at_fight is the run's deck going into that
 floor (upgrade level is the final one, NULL for a card lost later: the record keeps no level over time).
 tel_turns.intent is the damage the enemies were aiming at the turn's start, from the enemy move tables (the same ones
-telemetry_report builds), the Deadly Enemies table for runs at ascension telemetry_report.DEADLY and up, chosen by the
-matched run's ascension; a log matching no run has none, so its intent stays 0 and the build says how many. The build prints
+telemetry_report builds), at the tier (one of telemetry_report.TIERS) telemetry_report.run_tier gives the matched run's
+mode and ascension; a log matching no run has none, so its intent stays 0 and the build says how many. A log is read
+again when its tier or the tables change. The build prints
 the move lookups per tier and fails when every intent is 0 or a tier knows under half its moves.
 Every build ends with a column health check: a numeric or text column of a table with 100+ rows that is all
 zero / NULL / empty fails the build, unless tools/run_db_column_allowlist.json lists it with a reason.
@@ -274,7 +275,8 @@ Profiles in EXCLUDE_PROFILES (case-insensitive; "rightneow", a local copy of the
 are skipped when files are found and listed in meta as `excluded_profiles`.
 
 Not loaded: partySeats, maps, measured (beyond measured_removed), records, mods / modifiers detail (only the flags and
-counts), eventCardsGained (already in card_choices via cardsOffered), per-floor timeline
+counts), eventCardsGained (cards an event added with no offer on record; cardsOffered leaves
+them out, so they are not in card_choices or anywhere else here), per-floor timeline
 fields `cardPicked` / `relicPicked` beyond the card / relic id kept in timeline.
 
 Example queries:
@@ -1675,7 +1677,7 @@ def load_telemetry(con, tel, data, have):
 # the site's ingest reads logs with. Raw-log rows carry what derive() gives; columns it cannot give are NULL (see
 # the module docstring), never guessed. A log whose run_key is already in tel_runs without a tel_files
 # row belongs to the earlier telemetry file (the snapshot) and is left alone, so the two sources never mix on one run.
-TEL_LOG_VERSION = 4  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt (4: intent from the move tables)
+TEL_LOG_VERSION = 5  # bump when tel_log_rows maps differently: every raw-log run is then rebuilt (5: Dread tier)
 TEL_FILES_DDL = """CREATE TABLE tel_files (path VARCHAR PRIMARY KEY, size BIGINT, mtime_ns BIGINT, run_key VARCHAR,
     derivation VARCHAR, built_at TIMESTAMP)"""
 
@@ -1711,25 +1713,32 @@ def ensure_tel_tables(con):
         con.execute(f"CREATE TABLE IF NOT EXISTS tel_{t} ({ddl})")
 
 
-INTENT_TIERS = ("base", "deadly")
-_INTENT = {}  # per process: {"base": table, "deadly": table, "deadly_from": ascension}, filled once by intent_tables()
+_INTENT = {}  # per process: {tier: table}, filled once by intent_tables()
 
 
 def intent_tables():
-    """The enemy move tables the log reading needs for tel_turns.intent, built once per process with the SAME
-    builder and threshold telemetry_report uses (Deadly Enemies, ascension DEADLY and up, reads dmgAsc)."""
+    """{tier: the enemy move table} the log reading needs for tel_turns.intent, one per telemetry_report.TIERS,
+    built once per process with the SAME builder telemetry_report uses."""
     if not _INTENT:
         sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
         import telemetry_report as tr
-        _INTENT.update({"base": tr.move_table(), "deadly": tr.move_table("dmgAsc"), "deadly_from": tr.DEADLY})
+        _INTENT.update({tier: tr.move_table(tier) for tier in tr.TIERS})
     return _INTENT
 
 
-def intent_tier(ascension):
-    """'deadly' / 'base' for a run's ascension, None when it is not known (never guessed as base)."""
-    if ascension is None:
-        return None
-    return "deadly" if ascension >= intent_tables()["deadly_from"] else "base"
+def intent_tier(mode, ascension):
+    """telemetry_report.run_tier: None when the ascension is not known (never guessed as base)."""
+    intent_tables()  # puts power_curve on the path
+    import telemetry_report as tr
+    return tr.run_tier(mode, ascension)
+
+
+def tel_derivation():
+    """The part of tel_files.derivation all logs share: TEL_LOG_VERSION and the move tables' content (a corrected
+    power_data.json). load_telemetry_logs adds each log's tier; a log is rebuilt when either changes."""
+    tables = intent_tables()
+    content = repr([sorted(tables[tier].items(), key=repr) for tier in tables])
+    return f"{TEL_LOG_VERSION}-{hashlib.sha256(content.encode('utf-8')).hexdigest()[:12]}"
 
 
 class CountingMoves:
@@ -1818,16 +1827,20 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
         print("WARNING:", note, file=sys.stderr)
         return note, 0, None
     con.execute(TEL_FILES_DDL.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
-    mine = {r[0]: tuple(r[1:]) for r in con.execute("SELECT path, size, mtime_ns, derivation FROM tel_files").fetchall()}
+    stored = con.execute("SELECT path, size, mtime_ns, derivation, run_key FROM tel_files").fetchall()
+    mine = {r[0]: tuple(r[1:4]) for r in stored}
+    key_of = {r[0]: r[4] for r in stored}
     have = {r[0] for r in con.execute("SELECT run_key FROM tel_runs").fetchall()}
     own = {r[0] for r in con.execute("SELECT run_key FROM tel_files").fetchall()}
     want, todo, stale, snapshot = {}, [], [], 0
-    for f in sorted(folder.glob("*/*.json.gz")):
-        if not f.parent.name.isdigit() or not f.name.split(".")[0].isdigit():
-            continue
+    logs = [f for f in sorted(folder.glob("*/*.json.gz")) if f.parent.name.isdigit() and f.name.split(".")[0].isdigit()]
+    faced = log_ascensions(con, data, logs)  # every log's tier is part of what its stored rows were made with
+    tiers = {f: intent_tier(*faced[f]) for f in logs}
+    shared = tel_derivation() if logs else None  # it needs the move tables
+    for f in logs:
         rel = f.relative_to(folder).as_posix()
         st = f.stat()
-        want[rel] = (st.st_size, st.st_mtime_ns, str(TEL_LOG_VERSION))
+        want[rel] = (st.st_size, st.st_mtime_ns, f"{shared}-{tiers[f]}")
         key = f"{pseudonym(f.parent.name)}-{f.name.split('.')[0]}"
         if rel in mine and mine[rel] == want[rel]:
             continue
@@ -1838,15 +1851,13 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
         if rel in mine:
             stale.append(rel)
     gone = [r for r in mine if r not in want]  # logs removed from disk keep their rows (like tel_* always do)
-    for rel in stale:
-        key = con.execute("SELECT run_key FROM tel_files WHERE path = ?", [rel]).fetchone()[0]
+    if stale:  # one statement a table: a changed move table makes every log stale
+        keys = [key_of[rel] for rel in stale]
         for t in KEPT_TEL:
-            con.execute(f"DELETE FROM {t} WHERE run_key = ?", [key])
-        con.execute("DELETE FROM tel_files WHERE path = ?", [rel])
+            con.execute(f"DELETE FROM {t} WHERE run_key IN (SELECT unnest(?))", [keys])
+        con.execute("DELETE FROM tel_files WHERE path IN (SELECT unnest(?))", [stale])
     loaded, bad, summaries = [], [], 0
-    asc_of = log_ascensions(con, data, todo)
-    tiers = {f: intent_tier(asc_of[f]) for f in todo}
-    coverage = {t: collections.Counter() for t in (*INTENT_TIERS, None)}  # tier -> lookups; None = ascension unknown
+    coverage = collections.defaultdict(collections.Counter)  # tier -> lookups; None = ascension unknown
     runs_in = collections.Counter()
     sinks = {t: Sink(scratch, f"tel_{t}") for t in TEL_TABLES if t != "card_play_rate"}
     try:
@@ -1878,8 +1889,8 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
                         f"(FORMAT csv, DELIMITER ',', QUOTE '\"', ESCAPE '\"', NULL '\\N', HEADER false, AUTO_DETECT false)")
         now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
         insert_rows(con, "tel_files",
-                    [[f.relative_to(folder).as_posix(), *want[f.relative_to(folder).as_posix()][:2], key,
-                      str(TEL_LOG_VERSION), now] for f, key in loaded])
+                    [[rel, *want[rel][:2], key, want[rel][2], now]
+                     for rel, key in ((f.relative_to(folder).as_posix(), key) for f, key in loaded)])
     if loaded:
         check_intent(con, coverage, runs_in)
     keys = [r[0] for r in con.execute("SELECT run_key FROM tel_files").fetchall()] if rematch_all else [k for _, k in loaded]
@@ -1893,13 +1904,14 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
 
 
 def log_ascensions(con, data, files):
-    """{log path: the matched run's ascension, or None when the log matches no run}, by the rule log_matches uses."""
+    """{log path: (mode, ascension) of the matched run, both None when the log matches no run}, by the rule
+    log_matches uses."""
     slug_of, by_ts = _log_slugs(data), _runs_by_ts(con)
-    asc = {rid: a for rid, a in con.execute("SELECT run_id, ascension FROM runs").fetchall()}
+    faced = {rid: (mode, asc) for rid, mode, asc in con.execute("SELECT run_id, mode, ascension FROM runs").fetchall()}
     out = {}
     for f in files:
         _, rid, _ = _match_log(pseudonym(f.parent.name), int(f.name.split(".")[0]), by_ts, slug_of)
-        out[f] = asc.get(rid) if rid is not None else None
+        out[f] = faced.get(rid, (None, None))
     return out
 
 
@@ -1912,7 +1924,8 @@ def check_intent(con, coverage, runs_in):
     every intent of the raw-log runs 0, or fewer than half the moves known in a tier with over 100 lookups.
     A run's damage from sources that are not moves (Poison, Doom, ...) is not a failure of any single run."""
     problems = []
-    for tier in INTENT_TIERS:
+    tiers = list(intent_tables())
+    for tier in tiers:
         c = coverage[tier]
         known, zero, unknown = c["known"], c["known_zero"], c["unknown"]
         seen = known + zero + unknown
@@ -1924,7 +1937,7 @@ def check_intent(con, coverage, runs_in):
             problems.append(f"tier {tier}: only {share:.1%} of {seen} enemy moves are in the move table (need {MIN_KNOWN_COVERAGE:.0%})")
     if runs_in[None]:
         print(f"run_db: intent not derived for {runs_in[None]} logs ({coverage[None]['turns']} turns): the log matches no run, so its ascension is unknown")
-    if any(runs_in[t] for t in INTENT_TIERS):
+    if any(runs_in[t] for t in tiers):
         turns = con.execute("SELECT count(*) FROM tel_turns WHERE run_key IN (SELECT run_key FROM tel_files)").fetchone()[0]
         nonzero = con.execute("SELECT count(*) FROM tel_turns WHERE intent > 0 AND run_key IN (SELECT run_key FROM tel_files)").fetchone()[0]
         if turns and not nonzero:

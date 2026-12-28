@@ -22,19 +22,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-PLAYER = "P"
-# The player's own pets, which the log lists beside the enemies (`you` is only the player).
-# Osty is an HP buffer in front of you; Byrdpip and Paels' Legion carry a placeholder 9999 HP
-# in the game data (fight_demand.PETS). Hits they take are not damage to the player and not
-# damage the deck dealt, and they are not enemies to kill. Any other creature that opens a
-# fight with the placeholder HP is taken for a pet too, so a new one does not need a release.
-PETS = {"Osty", "Byrdpip", "Paels Legion"}
-PET_HP = 9999
-
-# A single HP delta this large is the game saying "infinite", not damage. Waterfall
-# Giant's HP is set to a billion when it dies, for the turn it stays up before it
-# explodes; averaging that into a fight's damage would bury every real number in it.
-HP_SENTINEL = 1_000_000
+# Who was damaged, and whether it counts, is read in fight_hp.py (allies, dead bodies and the
+# HP the game removes by itself).
+try:
+    import fight_hp  # beside this file, in the repo and in the Lambda bundle
+except ImportError:  # loaded by path, with this folder not on sys.path
+    sys.path.append(str(Path(__file__).resolve().parent))
+    import fight_hp
+from fight_hp import COUNTED, HP_SENTINEL, PETS, PET_HP, PLAYER
 
 ERUPTION = "POWER.STEAM_ERUPTION_POWER"
 EXPLODE = "EXPLODE_MOVE"
@@ -48,7 +43,10 @@ GROWS = {"PRESSURE_GUN_MOVE": (5, 0), "MULTI_CLAW_MOVE": (0, 1)}
 
 
 # Bump when the derivation's output for the same log changes: run_db's TEL_LOG_VERSION follows it.
-DERIVE_VERSION = 2  # 2: junk comes from the run's own build's game data (tools/game_data_resolver.py)
+# 2: junk comes from the run's own build's game data (tools/game_data_resolver.py)
+# 3: a dead Waterfall Giant's explosion counts in intent, expected and alive
+# 4: enemy HP and hits count only by their cause (fight_hp.py)
+DERIVE_VERSION = 4
 
 
 def _resolver():
@@ -131,6 +129,8 @@ def _new_fight(fight, first):
         # bomb dies with the Fog) and a delta can be a sentinel when the game means
         # "infinite" (Waterfall Giant logged a billion).
         "pool": None, "enemy_lost": 0, "enemy_healed": 0, "enemy_sentinel": 0,
+        # HP that left an enemy without being damage (it left, blew up or was set to 1).
+        "enemy_uncounted": 0,
         # Damage to enemies that did not come from one of our attacks: poison and
         # other damage over time log with an empty attacker.
         "dmg_other": 0, "dmg_hit": 0, "junk": 0,
@@ -374,13 +374,14 @@ def derive(log, moves, build=None, junk=None):
         junk, data_outcome = frozenset(junk), "given"
     else:
         junk, data_outcome = junk_for(build or log.get("build"))
-    pets = set(PETS)
     events = log.get("log") or []
     events = sorted((e for e in events if isinstance(e, dict)), key=lambda e: e.get("q", 0))
     marks, restart_problems = attempt_marks(events)
     restart_problems += [p for p in (log.get("projection_problems") or []) if isinstance(p, str)]
+    starts = [i for i, e in enumerate(events) if e.get("k") == "fight0"]
     fights = []
     fight = None
+    cause, is_ally, undone = {}, None, set()  # the open fight's, from fight_hp.read
     turn = None
     seen_openers = set()
     # The last enemy hit on the player that no `recv` has followed yet. Every hit has a
@@ -431,6 +432,9 @@ def derive(log, moves, build=None, junk=None):
         if kind == "fight0":
             close_turn()
             fight = _new_fight(e.get("f", 0), a)
+            n = len(fights)
+            cause, is_ally, undone, _ = fight_hp.read(
+                events[starts[n]:starts[n + 1] if n + 1 < len(starts) else len(events)])
             fight["attempt"] = _attempt(a)
             fight["abandoned"] = False
             fights.append(fight)
@@ -469,6 +473,9 @@ def derive(log, moves, build=None, junk=None):
         if fight.get("closed"):
             continue
 
+        # Player HP lost on a turn that was then taken back (fight_hp.py): its HP doesn't count.
+        took_back = bool(undone) and fight_hp.ref(e) in undone
+
         if kind == "hp" and a.get("c") == PLAYER and type(a.get("targetSlot")) is int:
             fight["hpNowBySlot"][a["targetSlot"]] = a.get("hp")
         elif kind == "die" and a.get("c") == PLAYER and a.get("stop") is False:
@@ -484,7 +491,7 @@ def derive(log, moves, build=None, junk=None):
                 elif kind == "hp":
                     delta = a.get("d")
                     if type(delta) is int:
-                        fight["hpLostBySlot"][slot] += max(0, -delta)
+                        fight["hpLostBySlot"][slot] += 0 if took_back else max(0, -delta)
                     else:
                         fight["incomingBySlot"] = None
                 else:
@@ -496,13 +503,16 @@ def derive(log, moves, build=None, junk=None):
                         if kind == "hit":
                             fight["playerHits"][result] += 1
                             incoming[slot]["blocked"] += blocked
-                            incoming[slot]["taken"] += taken
+                            incoming[slot]["taken"] += 0 if took_back else taken
                         else:
                             fight["playerReceipts"][result] += 1
                     else:
                         fight["incomingBySlot"] = None
 
-        if kind == "hit" and a.get("enemy") is True and fight["damageBySlot"] is not None:
+        # A hit on something other than the player that is no damage to a living enemy.
+        uncounted = kind == "hit" and a.get("t") != PLAYER and cause.get(fight_hp.ref(e), "hit") not in COUNTED
+
+        if kind == "hit" and a.get("enemy") is True and fight["damageBySlot"] is not None and not uncounted:
             slot, damage = a.get("sourceSlot", a.get("petOwnerSlot")), a.get("unb")
             if (type(slot) is int and 0 <= slot < len(fight["damageBySlot"])
                     and type(damage) is int and 0 <= damage < HP_SENTINEL):
@@ -513,12 +523,12 @@ def derive(log, moves, build=None, junk=None):
         # open turn when there is one.
         if kind == "snap":
             fight.setdefault("snaps", []).append(a)
-            pets.update(c.get("c") for c in a.get("creatures") or []
-                        if not c.get("you") and (c.get("max") or 0) >= PET_HP)
+            enemies = [c for c in a.get("creatures") or []
+                       if not c.get("you") and not is_ally(c.get("combatId", c.get("c")), c.get("c"))]
             if fight["pool"] is None:
                 # The opening state of the fight: what stood in front of us.
-                fight["pool"] = sum((c.get("max") or 0) for c in a.get("creatures") or []
-                                    if not c.get("you") and c.get("c") not in pets)
+                fight["pool"] = sum((c.get("max") or 0) for c in enemies
+                                    if (c.get("max") or 0) < HP_SENTINEL)
             if turn is not None:
                 why = a.get("why") or ""
                 if why == "side1":
@@ -542,8 +552,10 @@ def derive(log, moves, build=None, junk=None):
                                             for name in you.get("pow") or {}) else 1
                     tainted = (you.get("pow") or {}).get(TAINTED, 0) or 0
                     aiming.clear()
-                    for c in a.get("creatures") or []:
-                        if c.get("you") or not c.get("hp") or c.get("c") in pets:
+                    for c in enemies:
+                        # An ally aims nothing at you. A body at the sentinel HP does: it is
+                        # dead to your hits and its explosion is still coming.
+                        if not c.get("hp"):
                             continue
                         turn["alive"] += 1
                         # Keyed by encounter because a move id is not unique: 21
@@ -580,8 +592,8 @@ def derive(log, moves, build=None, junk=None):
                     # whose debuff ran out is absent from it, and stale entries would
                     # credit hits that were never boosted.
                     vuln.clear()
-                    for c in a.get("creatures") or []:
-                        if c.get("you") or not c.get("hp") or c.get("c") in pets:
+                    for c in enemies:
+                        if not c.get("hp") or (c.get("max") or 0) >= HP_SENTINEL:
                             continue
                         for name, amount in (c.get("pow") or {}).items():
                             if name.endswith("VULNERABLE_POWER") or name == "POWER.VULNERABLE":
@@ -639,8 +651,9 @@ def derive(log, moves, build=None, junk=None):
                 if enemy["c"] == a.get("by") and enemy["move"] in GROWS:
                     fired.setdefault((enemy["c"], enemy["move"]), set()).add(turn["n"])
 
-        if kind == "hit" and a.get("t") in pets:
-            # A pet soaking a blow (or the deck sacrificing Osty): neither side's damage.
+        if uncounted:
+            # An ally soaking a blow (or the deck sacrificing Osty), or a hit on a dead body:
+            # neither side's damage.
             pass
         elif kind == "hit" and a.get("by") == PLAYER and (a.get("t") or "") != PLAYER:
             turn["dmg"] += a.get("total") or 0
@@ -666,7 +679,7 @@ def derive(log, moves, build=None, junk=None):
             turn["dmg_other"] += amount
             fight["dmg_other"] += amount
         elif kind == "hit" and a.get("t") == PLAYER and a.get("by") != PLAYER:
-            unreceived = a
+            unreceived = {**a, "unb": 0, "ovk": 0} if took_back else a
         elif kind == "die" and a.get("c") == PLAYER and unreceived is not None:
             # The killing blow, counted from its `hit`: `unb` is what took the HP that
             # was left, `ovk` what was left over after that.
@@ -683,25 +696,29 @@ def derive(log, moves, build=None, junk=None):
             # Counting it as enemy demand made 133 points of hits look like 175, and
             # counting the matching hit as ours inflated the damage we dealt.
             self_inflicted = a.get("by") == PLAYER
+            lost = 0 if took_back else a.get("unb") or 0
             if self_inflicted:
-                turn["self_taken"] += a.get("unb") or 0
+                turn["self_taken"] += lost
                 turn["self_blocked"] += a.get("blk") or 0
             else:
-                turn["taken"] += a.get("unb") or 0
+                turn["taken"] += lost
                 turn["blocked"] += a.get("blk") or 0
         elif kind == "hp":
             delta = a.get("d") or 0
-            if a.get("c") in pets:
-                pass  # a pet's HP is not the player's and not an enemy's
-            elif a.get("c") == PLAYER:
+            if a.get("c") == PLAYER:
                 if delta < 0:
-                    fight["hp_in"] += -delta
+                    fight["hp_in"] += 0 if took_back else -delta
                 else:
                     fight["hp_out"] += delta
+            elif is_ally(a.get("targetId", a.get("c")), a.get("c")):
+                pass  # an ally's HP is not the player's and not an enemy's
             elif abs(delta) >= HP_SENTINEL:
                 # The game saying "infinite", not damage. Waterfall Giant logs a
                 # billion; averaging that in would bury every real number.
                 fight["enemy_sentinel"] += 1
+            elif delta < 0 and (why := cause.get(fight_hp.ref(e))) not in COUNTED:
+                if why not in ("dead", "undone"):
+                    fight["enemy_uncounted"] += -delta
             elif delta < 0:
                 # Includes the blow that killed it: the killing blow is the most
                 # important delta of the fight, and an earlier version skipped it
@@ -856,8 +873,8 @@ def derive(log, moves, build=None, junk=None):
         f["dealt_removed"] = f["dmg_hit"] + f["dmg_other"]
         # Everything else that took HP off an enemy: HP gone with no hit behind it at
         # all. Poison and Burn still log a hit with an empty attacker; this is the
-        # bucket for what does not. So far that is Living Fog's bomb dying with the Fog,
-        # 4 HP across both logged runs. It is off the gross figure, because a healing
+        # bucket for what does not (Doom, say, and anything fight_hp.py calls unknown).
+        # It is off the gross figure, because a healing
         # boss's healing would hide it in the net one. It is not "damage the deck
         # dealt" and must not be counted as such, which is why it is named rather
         # than folded in.
@@ -919,7 +936,7 @@ def check(derived):
         # enemies appeared or healed, which the fight records as `spawned`. Less, in a
         # fight that was won, means damage the log missed.
         pool = f.get("pool")
-        if f.get("won") and pool and f["enemy_net"] < pool:
+        if f.get("won") and pool and f["enemy_net"] + f["enemy_uncounted"] < pool:
             problems.append(
                 f"{tag}: {f['enemy_net']} enemy HP removed against a pool of {pool}")
         for i, t in enumerate(f["turns"]):

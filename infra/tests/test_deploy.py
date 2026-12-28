@@ -1184,6 +1184,9 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.assertIn("--all", args[0])
         self.assertNotIn("--strict", args[0])
         self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
+        folder = Path(args[0][args[0].index("--backup-dir") + 1])
+        self.assertEqual(folder, deploy.main_checkout() / "local_data" / "rebuild-backups"
+                         / f"prod-derivation3-{(deploy.CURRENT_COMMIT or 'unknown')[:7]}")
         self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                 Body=json.dumps(self.inputs).encode(), ContentType="application/json",
                                                 IfMatch='"old"')
@@ -1783,7 +1786,8 @@ class IngestTestGate(unittest.TestCase):
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
         self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests",
-                                                  "tools/power_curve/derive_telemetry.py", "tools/deploy.py"})
+                                                  "tools/power_curve/derive_telemetry.py",
+                                                  "tools/power_curve/fight_hp.py", "tools/deploy.py"})
 
     def test_the_measured_suite_with_the_derivation_guard_is_in_the_gate(self):
         self.assertIn("infra.tests.test_measured", deploy.TEST_MODULES)

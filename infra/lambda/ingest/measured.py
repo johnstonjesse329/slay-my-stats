@@ -149,6 +149,17 @@ def floor_numbers(fight, costs):
     }
 
 
+def read_fights(events):
+    """(causes, touched) over a whole log: fight_hp.py's cause of every hit on a creature, and the
+    (fight, turn) pairs an undone turn reaches."""
+    cause, touched = {}, set()
+    for fight_events in party_fights(events):
+        read = dt.fight_hp.read(fight_events)
+        cause.update(read.causes)
+        touched.update((fight_events[0].get("f"), turn) for turn in read.touched)
+    return cause, touched
+
+
 def party_fights(events):
     """Yield the same attempts, in the same order, as derive() (abandoned ones included:
     callers zip it with derive()'s full fights list and drop abandoned fights afterwards)."""
@@ -248,14 +259,17 @@ def party_numbers(events, costs, junk=frozenset()):
     in_turn = {}  # (from, to, turn) -> {"damage": n, "block": n}
     given, cards_given = set(), [0] * size
     enemies = set()
+    cause, is_ally, _, _ = dt.fight_hp.read(events)
     for event in events:
         a = event.get("a") or {}
         if event.get("k") == "snap":
             creatures = a.get("creatures")
             if isinstance(creatures, list):
                 enemies.update(c["combatId"] for c in creatures
-                               if isinstance(c, dict) and "move" in c and type(c.get("combatId")) is int)
-        elif event.get("k") == "hit" and a.get("enemy") is True and type(a.get("targetId")) is int:
+                               if isinstance(c, dict) and "move" in c and type(c.get("combatId")) is int
+                               and not is_ally(c["combatId"], c.get("c")))
+        elif (event.get("k") == "hit" and a.get("enemy") is True and type(a.get("targetId")) is int
+              and not is_ally(a["targetId"], a.get("t"))):
             enemies.add(a["targetId"])
     enemy_attacks, debilitate, reduced_hits, redirected_hits = [], {}, set(), set()
     plot_grants, hand_draws = {}, {}
@@ -398,7 +412,7 @@ def party_numbers(events, costs, junk=frozenset()):
                 resolved[a["damageId"]] = (contributor(previous), dealer, max(0, hp - base_hp))
         elif kind == "hit" and a.get("enemy") is True:
             credit = resolved.pop(count(a.get("damageId")), None)
-            if credit:
+            if credit and cause.get(dt.fight_hp.ref(event)) in dt.COUNTED:
                 helper, dealer, hp = credit
                 add(helper, dealer, "damage", hp)
         previous_kind, previous = kind, a
@@ -531,7 +545,8 @@ def measured(log, timeline, *, run=None, build=None, log_health=None, cut=None) 
     # fight (pets, debuffs, snapshots), so none is ever derived and filtered after.
     projected = dt.public_log(log)
     public = events = projected["log"]
-    # `{}` on purpose: published numbers never read the move table (it only feeds `intent`, what an enemy was about to do)
+    # `{}` on purpose: published numbers never read the move table (it feeds `intent`, what an enemy was about to do).
+    # A Waterfall Giant's explosion turn still gets intent, from the log itself; intent is never published either way.
     derived = dt.derive(projected, {}, junk=junk)
     support_recorded = any(e.get("k") == "fight0" and (e.get("a") or {}).get("support") == 1 for e in public)
     if support_recorded or run is not None:

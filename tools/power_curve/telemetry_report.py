@@ -28,9 +28,11 @@ from pathlib import Path
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent))
+sys.path.insert(1, str(HERE.parent))
 
 import approaches as ap  # noqa: E402
 import derive_telemetry as dt  # noqa: E402
+import local_game_data  # noqa: E402
 import power_curve as pc  # noqa: E402
 import predict_fights as pf  # noqa: E402
 import run  # noqa: E402
@@ -38,35 +40,75 @@ import run  # noqa: E402
 TELEMETRY = HERE / "telemetry_raw"
 RAW = HERE / "gamma_raw"
 FROST = pc.ORB_PASSIVE["Frost"]
-# Deadly Enemies: the ascension enemy damage goes up at.
-DEADLY = 9
+# The ascensions where Tough Enemies and Deadly Enemies start. Blitz has its own numbering
+# (AscensionHelper.GetLevelForBlitz in the game).
+TOUGH, DEADLY = 8, 9
+BLITZ_TOUGH, BLITZ_DEADLY = 3, 4
+# How the monsters are tuned, and the power_data.json field suffixes each tier reads, first one present.
+TIERS = ("base", "tough", "deadly", "dread")
+TIER_SUFFIXES = {"base": ("",), "tough": ("Tough", ""), "deadly": ("Asc", ""), "dread": ("Dread", "Asc", "")}
+
+# Moves the current game no longer has that logs of earlier builds still name. move_table reads them only for
+# their monster's encounters, and never counts them in its average turn.
+RETIRED_MOVES = tuple(
+    {"monster": monster, "move": move, "intents": intents, "last_build": "v0.111.1"}
+    for monster, move, intents in (
+        ("MONSTER.INFESTED_PRISM", "RADIATE_MOVE",
+         ({"type": "SingleAttack", "dmg": 11, "dmgAsc": 13, "hits": 1}, {"type": "Defend"})),
+        ("MONSTER.TUNNELER", "BELOW_MOVE", ({"type": "SingleAttack", "dmg": 23, "dmgAsc": 26, "hits": 1},)),
+        ("MONSTER.ROCKET", "TARGETING_RETICLE_MOVE", ({"type": "SingleAttack", "dmg": 3, "dmgAsc": 4, "hits": 1},)),
+        ("MONSTER.ROCKET", "PRECISION_BEAM_MOVE", ({"type": "SingleAttack", "dmg": 18, "dmgAsc": 20, "hits": 1},)),
+        ("MONSTER.ROCKET", "LASER_MOVE", ({"type": "SingleAttack", "dmg": 31, "dmgAsc": 35, "hits": 1},)),
+    ))
 
 
-def cycle_table(key="dmg"):
+def run_tier(mode, ascension):
+    """The tier a run's enemies hit at, from its game mode and ascension; None when the ascension is not known."""
+    if ascension is None:
+        return None
+    if mode == "dread":
+        return "dread"
+    tough, deadly = (BLITZ_TOUGH, BLITZ_DEADLY) if mode == "blitz" else (TOUGH, DEADLY)
+    return "deadly" if ascension >= deadly else "tough" if ascension >= tough else "base"
+
+
+def _tiered(intent, key, tier, default):
+    return next((intent[key + s] for s in TIER_SUFFIXES[tier] if intent.get(key + s) is not None), default)
+
+
+def _attacks(intents, tier):
+    """[(damage per hit, hits)] of the intents that deal damage, at `tier`."""
+    return [(_tiered(i, "dmg", tier, 0), _tiered(i, "hits", tier, 1)) for i in intents
+            if _tiered(i, "dmg", tier, 0)]
+
+
+def cycle_table(tier="base"):
     """{monster: damage a turn its move list averages} -- the smooth expectation.
 
     A fight's recorded moves are exact but bounded by how long the fight lasted: kill
     the enemy on turn 3 and it never shows you turns 4 to 6. This is what the same
     monster averages if its moves come round evenly, so a short fight can still be
     read against what the encounter was capable of. Moves that deal no damage count
-    as zero, which is what they are. `key` picks the column: "dmgAsc" is Deadly Enemies,
-    ascension 9 and up.
+    as zero, which is what they are. `tier` is one of TIERS (see run_tier).
+
+    Refuses a power_data.json written before the current monsters format: it would read as
+    one hit and no Dread or Tough Enemies values without saying so.
     """
+    if pc.PD.get("monstersFormat", 1) < local_game_data.MONSTERS_FORMAT:
+        raise RuntimeError("power_data.json is out of date for enemy moves: run `python tools/extract_power_data.py`")
     out = {}
     for name, record in pc.PD["monsters"].items():
         moves = record.get("moves") or []
         if not moves:
             continue
-        per_move = [sum((i.get(key) or i.get("dmg") or 0) * (i.get("hits") or 1)
-                        for i in move.get("intents") or []) for move in moves]
+        per_move = [sum(dmg * hits for dmg, hits in _attacks(move.get("intents") or [], tier)) for move in moves]
         out[name] = sum(per_move) / len(per_move)
     return out
 
 
-def move_table(key="dmg"):
+def move_table(tier="base"):
     """{(encounter, move id, max HP), (encounter, move id) or move id: ([(damage per
-    hit, hits)], what its monster averages a turn)}. `key` picks the column, as in
-    cycle_table.
+    hit, hits)], what its monster averages a turn)}. `tier` is as in cycle_table.
 
     Damage per hit is kept separate from hits because an enemy's Strength lifts each
     hit, not the total, and the owner's cycle average rides along so a fight that
@@ -81,13 +123,13 @@ def move_table(key="dmg"):
     creature's max HP says which it is, so those moves get a key for each HP the
     monster can have. Where the bands touch (small Slimes, 11 and 12) and in co-op,
     where HP is scaled, the first monster listed wins.
+
+    RETIRED_MOVES are added last, by encounter only and where no current move has the key.
     """
-    cycles = cycle_table(key)
+    cycles = cycle_table(tier)
     entries = {}
     for name, record in pc.PD["monsters"].items():
-        entries[name] = {move["id"]: ([(i.get(key) or i.get("dmg") or 0, i.get("hits") or 1)
-                                       for i in move.get("intents") or [] if i.get("dmg")],
-                                      cycles.get(name, 0))
+        entries[name] = {move["id"]: (_attacks(move.get("intents") or [], tier), cycles.get(name, 0))
                          for move in record.get("moves") or []}
     out = {}
     for own in entries.values():
@@ -104,20 +146,23 @@ def move_table(key="dmg"):
                     monster = pc.PD["monsters"][name]
                     for hp in range(min(monster.get("hpMin") or [0]), max(monster.get("hpMax") or [0]) + 1):
                         out.setdefault((enc, move, hp), entries[name][move])
+        for old in RETIRED_MOVES:
+            if old["monster"] in (record.get("monsters") or []):
+                out.setdefault((enc, old["move"]), (_attacks(old["intents"], tier), cycles.get(old["monster"], 0)))
     return out
 
 
 def load_logs(runs=None, *, keep_abandoned=False):
     """{(steam id, run start time): derived run} for every v3 log on disk.
     Older per-turn summaries are counted and set aside: they carry v1's reading.
-    A log does not carry its ascension, so the run file says which moves it faced.
+    A log does not carry its game mode or ascension, so the run file says which moves it faced.
     A fight the player quit and replayed is private study data and would be counted twice by
     every report and study that adds fights up, so `fights` holds the eligible ones only
     (what the site publishes) and the abandoned attempts are under `abandoned`;
     `keep_abandoned=True` leaves all of them in `fights`, as derive() returns them."""
     runs = load_runs() if runs is None else runs
     out, older = {}, 0
-    base, deadly = move_table(), move_table("dmgAsc")
+    tables = {tier: move_table(tier) for tier in TIERS}
     for f in sorted(TELEMETRY.rglob("*.json.gz")):
         try:
             with gzip.open(f, "rt", encoding="utf-8") as fh:
@@ -129,8 +174,8 @@ def load_logs(runs=None, *, keep_abandoned=False):
             continue
         try:
             key = (f.parent.name, int(f.name.split(".")[0]))
-            asc = runs.get(key, {}).get("ascension") or 0
-            moves = deadly if asc >= DEADLY else base
+            faced = runs.get(key, {})
+            moves = tables[run_tier(faced.get("game_mode"), faced.get("ascension") or 0)]
             if keep_abandoned:
                 out[key] = dt.derive(log, moves)  # private study: the raw log, every attempt kept
             else:

@@ -52,6 +52,9 @@ DATA_DEPENDENT_TESTS = {
 
 SNAPSHOTS = "game_builds/v*.json"
 POWER_DATA = "power_data.json"
+# The format of power_data.json's monsters section, written by extract_power_data.py as "monstersFormat" (a file
+# without it is format 1). Raise it when readers need something an older file lacks: they refuse an older one.
+MONSTERS_FORMAT = 2
 
 
 def status(root=None):
