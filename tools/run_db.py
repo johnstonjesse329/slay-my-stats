@@ -874,13 +874,16 @@ DATA_VIEWS = ("card_last_change", "deck_jobs_at_fight", "card_choices_v", "final
 
 def insert_rows(con, table, rows, chunk=500, columns=""):
     """What executemany does, much faster in DuckDB: one statement per `chunk` rows, one bound list per column.
-    A column holding more than one Python type binds each value on its own (a list takes one type, so 1 beside
-    1.5 would reach a VARCHAR column as '1.0'). `columns`: "(a, b)" when the rows fill only those. No rows, no
-    statement."""
+    Lists are bound only when every column's non-None values share one type and it is str, int, bool or float.
+    Anything else (datetime, date, Decimal, dict, list, mixed) binds each value on its own: a list takes one type,
+    so 1 beside 1.5 would reach a VARCHAR column as '1.0', and a naive beside an aware datetime, Decimals of
+    different scale or dicts with different keys would be cast too. `columns`: "(a, b)" when the rows fill only
+    those. No rows, no statement."""
     for i in range(0, len(rows), chunk):
         part = rows[i:i + chunk]
         cols = [list(c) for c in zip(*part, strict=True)]
-        if all(len(set(map(type, c)) - {type(None)}) <= 1 for c in cols):
+        kinds = (set(map(type, c)) - {type(None)} for c in cols)
+        if all(len(k) <= 1 and k <= {str, int, bool, float} for k in kinds):
             con.execute(f"INSERT INTO {table} {columns} SELECT " + ", ".join(["unnest(?)"] * len(cols)), cols)
         else:
             one = "(" + ", ".join("?" * len(cols)) + ")"
@@ -2251,7 +2254,10 @@ def _build(args, holder):
             con.execute(f"DROP TABLE IF EXISTS {t}")
         load_defs(con, gdr.Resolver(game_root))
         con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
-        insert_rows(con, "cards", card_rows(args.cards))
+        cards = card_rows(args.cards)
+        if not cards:
+            raise SystemExit(f"run_db: no cards in {args.cards}")
+        insert_rows(con, "cards", cards)
         con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
                     "title VARCHAR, url VARCHAR, steam_build_id BIGINT, uploaded TIMESTAMP, public_build BOOLEAN)")
         con.execute("CREATE TABLE steam_builds (steam_build_id BIGINT, uploaded TIMESTAMP, version VARCHAR, public BOOLEAN)")

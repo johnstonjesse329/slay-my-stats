@@ -914,6 +914,12 @@ class Incremental(unittest.TestCase):
         self.assertEqual(dump(inc), dump(full))
         self.assertEqual(len(dump(inc)["runs"]), 4)
 
+    def test_an_empty_card_file_stops_a_fresh_build(self):
+        self.three_files()
+        (self.tmp / "cards.json").write_text("{}")
+        with self.assertRaisesRegex(SystemExit, "run_db: no cards in .*cards.json"):
+            run_db.build(args_for(self.tmp, self.tmp / "out" / "runs.duckdb"))
+
     def test_unchanged_rerun_loads_nothing(self):
         self.three_files()
         db = self.tmp / "out" / "runs.duckdb"
@@ -1156,6 +1162,26 @@ class InsertRows(unittest.TestCase):
                 con.executemany("INSERT INTO want VALUES (?, ?)", rows)
             got, want = (con.execute(f"SELECT * FROM {t} ORDER BY n").fetchall() for t in ("got", "want"))
             self.assertEqual(repr(got), repr(want), (kind, values))  # repr: NaN and -0.0
+
+    def test_types_a_bound_list_could_change_land_as_with_executemany(self):
+        import datetime
+        import duckdb
+        from decimal import Decimal
+        con = duckdb.connect()
+        self.addCleanup(con.close)
+        naive = datetime.datetime(2026, 1, 2, 3, 4, 5)
+        aware = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=5)))
+        cases = [("TIMESTAMP", [naive, aware]), ("TIMESTAMP", [aware, naive]), ("VARCHAR", [naive, aware]),
+                 ("VARCHAR", [Decimal("1.5"), Decimal("22.125")]), ("DECIMAL(10,3)", [Decimal("1"), Decimal("0.125")]),
+                 ("VARCHAR", [{"a": 1}, {"b": 2}]), ("VARCHAR", [{"a": 1}, {"a": 2, "b": "x"}])]
+        for kind, values in cases:
+            rows = [(i, v) for i, v in enumerate(values)]
+            for t in ("got", "want"):
+                con.execute(f"CREATE OR REPLACE TABLE {t} (n INTEGER, v {kind})")
+            run_db.insert_rows(con, "got", rows)
+            con.executemany("INSERT INTO want VALUES (?, ?)", rows)
+            got, want = (con.execute(f"SELECT * FROM {t} ORDER BY n").fetchall() for t in ("got", "want"))
+            self.assertEqual(repr(got), repr(want), (kind, values))
 
     def test_named_columns_leave_the_rest_null_and_a_short_row_fails(self):
         import duckdb
