@@ -32,11 +32,29 @@
           "new": true
         },
         {
-          "selector": "#hall-of-fame .hof-feat .showcase-runs",
+          "selector": "#hall-of-fame .hof-feat .showcase-runs:visible",
           "count": 8
         },
         {
-          "selector": "#hall-of-fame .hof-flawless .showcase-runs",
+          "selector": "#hall-of-fame .hof-flawless .showcase-runs:visible",
+          "count": 1
+        }
+      ]
+    },
+    {
+      "name": "Hall of Fame on a phone",
+      "path": "/hall-of-fame",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#hall-of-fame .hof-feat",
+      "expect": [
+        {
+          "selector": "#hall-of-fame .hof-feat .showcase-runs:visible",
+          "count": 8,
+          "new": true
+        },
+        {
+          "selector": "#hall-of-fame .hof-flawless .showcase-runs:visible",
           "count": 1
         }
       ]

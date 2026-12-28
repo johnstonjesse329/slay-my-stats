@@ -266,11 +266,9 @@ def install_fixtures(page, slug, month, empty_char=True):
         route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
 
     def hall(route):
+        # The nightly job writes this file, so the local data may have none (or an empty one): seed it either way.
         resp = route.fetch()
-        if not resp.ok:
-            route.fulfill(response=resp)
-            return
-        doc = resp.json()
+        doc = resp.json() if resp.ok and resp.body() else {}
         for r in [r for rows in doc.get("feats", {}).values() for r in rows] + doc.get("flawless", []) + doc.get("a10", []):
             r["name"] = LONG_NAME
         # Every record table gets a row, whatever the local data holds.
@@ -280,6 +278,9 @@ def install_fixtures(page, slug, month, empty_char=True):
                 feats[key] = [{"name": LONG_NAME, "slug": slug, "ts": 1760000000}]
         if not doc.get("a10"):
             doc["a10"] = [{"name": LONG_NAME, "slug": slug}]
+        if not doc.get("flawless"):
+            doc["flawless"] = [{"name": LONG_NAME, "slug": slug, "ts": 1760000000}]
+        doc["chars"] = doc.get("chars") or ["DEFECT", "FOOL", "IRONCLAD", "NECROBINDER", "REGENT", "SILENT"]
         # The widest row a record can draw: the longest character, a multiplayer run, long figures and a card name.
         for key, rows in doc.get("feats", {}).items():
             for r in rows:
