@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import prod_check  # noqa: E402
 import release  # noqa: E402
 import release_run  # noqa: E402
+import worktree_setup  # noqa: E402
 from test_release import Env, sh  # noqa: E402
 
 SECRET = "hunter2-fake-secret"
@@ -191,7 +192,10 @@ class World(Env):
     def setUp(self):
         super().setUp()
         # what the real repo ignores and a run writes
-        (self.work / ".git" / "info" / "exclude").write_text("power_data.json\ngame_builds/\noutput/\nlocal_data/\n")
+        data = (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY, "game_builds/v0.json")
+        (self.work / ".git" / "info" / "exclude").write_text("\n".join((*data, "game_builds/", "output/", "local_data/")))
+        for name in data:
+            self.write(name, "{}")
         self.fake = Fake(self)
         main = sh(self.work, "git", "rev-parse", "origin/main")
         self.live = {"gamma": main, "prod": main}
@@ -491,6 +495,15 @@ class Suite(World):
         wt = Path(cmd[1]).parent.parent
         self.assertEqual((wt / "power_data.json").read_text(), "new")
         self.assertTrue((wt / "game_builds" / "v1.json").is_file())
+        for name in (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY):
+            self.assertTrue((wt / name).is_file(), name)
+
+    def test_game_data_missing_in_the_main_checkout_is_unchecked(self):
+        self.add()
+        (self.work / "card_data.json").unlink()
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertIn("card_data.json", self.out())
+        self.assertNotIn("tests start", self.fake.calls)
 
     def test_failed_stops_before_approval_and_runs_again(self):
         self.add()

@@ -29,6 +29,7 @@ import export_check
 import local_game_data
 import release
 import ship
+import worktree_setup
 
 DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
 CMD = "python tools/release.py run"
@@ -217,12 +218,17 @@ def game_data_changed(files: list) -> bool:
 
 def copy_game_data(src: Path, wt: Path) -> None:
     """The ignored inputs the tests read, as plain copies; a release worktree has none of its own."""
-    for pattern in (local_game_data.SNAPSHOTS, local_game_data.POWER_DATA):
-        for f in src.glob(pattern):
-            to = wt / f.relative_to(src)
-            if not to.is_file() or not filecmp.cmp(f, to, shallow=False):
-                to.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(f, to)
+    files = [src / n for n in (*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY)]
+    files += sorted(src.glob(local_game_data.SNAPSHOTS)) or [src / local_game_data.SNAPSHOTS]
+    missing = [f.relative_to(src).as_posix() for f in files if not f.is_file()]
+    if missing:
+        raise Stop(UNCHECKED, f"the full test suite needs files the main checkout {src} does not have: "
+                              f"{', '.join(missing)}.")
+    for f in files:
+        to = wt / f.relative_to(src)
+        if not to.is_file() or not filecmp.cmp(f, to, shallow=False):
+            to.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, to)
 
 
 def tests_verdict(rc: int, text: str) -> str:
