@@ -1015,6 +1015,72 @@ class Incremental(unittest.TestCase):
         self.assertEqual(dump(db)["tel_runs"], dump(db2)["tel_runs"])
 
 
+class OneTransaction(unittest.TestCase):
+    setUp = Incremental.setUp
+    three_files = Incremental.three_files
+
+    def test_a_failed_fresh_build_writes_no_rows_and_a_plain_rerun_equals_a_full_build(self):
+        import duckdb
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        # load_shop is one of the last steps: rows, reference tables and ratings are all in by then
+        with unittest.mock.patch.object(run_db, "load_shop", side_effect=RuntimeError("injected")):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                run_db.build(args_for(self.tmp, db))
+        con = duckdb.connect(str(db), read_only=True)
+        counts = run_db.table_counts(con)
+        con.close()
+        self.assertIn("runs", counts)
+        self.assertEqual({t: n for t, n in counts.items() if n}, {})
+        run_db.build(args_for(self.tmp, db))
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, full=True))
+        got, want = dump(db), dump(full)
+        self.assertEqual(sorted(got), sorted(want))
+        for table in want:
+            self.assertEqual(got[table], want[table], table)
+        differs = {"built_utc", "build_seconds", "step_seconds", "build_mode"}
+        self.assertEqual({k: v for k, v in meta_of(db).items() if k not in differs},
+                         {k: v for k, v in meta_of(full).items() if k not in differs})
+
+    def test_a_rerun_after_a_failed_fresh_build_uses_the_current_schema(self):
+        import duckdb
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        with unittest.mock.patch.object(run_db, "load_shop", side_effect=RuntimeError("injected")):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                run_db.build(args_for(self.tmp, db))
+        con = duckdb.connect(str(db))
+        con.execute("ALTER TABLE timeline DROP COLUMN hp_known")  # as left by a SCHEMA that did not have it yet
+        con.close()
+        run_db.build(args_for(self.tmp, db))
+        self.assertIn("no data file was ever recorded", meta_of(db)["build_mode"])
+        con = duckdb.connect(str(db), read_only=True)
+        columns = [r[0] for r in con.execute("DESCRIBE timeline").fetchall()]
+        con.close()
+        self.assertIn("hp_known", columns)
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, full=True))
+        self.assertEqual(dump(db), dump(full))
+
+
+class InsertRows(unittest.TestCase):
+    def test_matches_executemany_around_the_chunk_size(self):
+        import duckdb
+        con = duckdb.connect()
+        self.addCleanup(con.close)
+        for n in (0, 1, 499, 500, 501, 1001):
+            rows = [(None if i == 0 else i, f"name {i}", '{"a": [1, null]}') for i in range(n)]
+            for t in ("got", "want"):
+                con.execute(f"CREATE OR REPLACE TABLE {t} (n INTEGER, name VARCHAR, vars VARCHAR)")
+            run_db.insert_rows(con, "got", rows)
+            if rows:
+                con.executemany("INSERT INTO want VALUES (?, ?, ?)", rows)
+            got, want = (con.execute(f"SELECT * FROM {t} ORDER BY ALL").fetchall() for t in ("got", "want"))
+            self.assertEqual(got, want, n)
+            self.assertEqual(len(got), n)
+
+
 class IntentFromLogs(unittest.TestCase):
     """tel_turns.intent comes from the enemy move tables, picked by the matched run's ascension with the
     threshold telemetry_report uses, through run_db's own raw-log path (not derive alone)."""
