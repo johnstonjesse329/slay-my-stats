@@ -204,7 +204,10 @@ only the files the check reads, through the S3 cache. It waits for the daily tes
 log and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for a failure that
 `tools/daily_data_check_accepted.json` (rule, version, field, reason) does not cover, for a rule that checked
 nothing, or when it cannot finish. An entry may name one run by `start_time`; the log then says on every check that
-it is still `known`, or `no longer needed` (remove it). The same set of failures pops up once, and `release.py run` keeps printing a
+it is still `known`, or `no longer needed` (remove it). Event counts are compared with the log the site keeps (the
+publishable copy with the most events, the later on a tie), and a figure that another copy's log gives is listed as
+published from a shorter copy, not failed. `log_coverage` fails when a run with records has a fight its log lacks and
+the page does not treat the run as partial, or the reverse; the report counts such runs by mod version. The same set of failures pops up once, and `release.py run` keeps printing a
 warning that never blocks. Install the task only once the check passes. A deliberate change to a published field
 updates `tools/answer_key.json` in the same commit. `tools/install_daily_data_check.ps1` registers the
 04:00 task (`-DryRun`, `-Remove`), which runs from the daily tests worktree.
