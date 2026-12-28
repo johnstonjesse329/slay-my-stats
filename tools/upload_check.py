@@ -28,7 +28,8 @@ Exit codes:
 Config (infra/cdk.context.json, ignored, never edited by this tool; in a worktree the repo folder's copy is used):
   gammaSessionSecret        signs the cookie (already there for the gamma deploy).
   gammaUploadCheckSteamId   a dedicated 17-digit Steam ID for this check. Add it to gammaAllowedSteamIds
-                            too (and deploy gamma), or the gamma gate and the upload function refuse it.
+                            too (and deploy gamma), or the gamma gate and the upload function refuse it. The
+                            deploy also tells gamma not to hold it to the per-address upload limit.
 
 The test ID must be synthetic: every mode refuses an ID in the real individual account range (FIRST_REAL_ID and up). Ingest asks Steam for a
 NEW player's name, which fails for it, so the player must exist first:
@@ -407,9 +408,14 @@ class Check:
 
     def authorize(self, step):
         status, _, body = self._post_upload({**self._cookie_header(), "Origin": ORIGIN})
-        data = self._json(body, step) if status != 429 else {}
         if status == 429:
-            raise NotProven(f"{step}: rate limited (429 {data.get('error', '') if isinstance(data, dict) else ''})".rstrip())
+            # The code says which limit: cooldown or rate_limited. A body that is not JSON just goes unnamed.
+            try:
+                code = str(self._json(body, step)["error"])
+            except (Failed, KeyError, TypeError):
+                code = ""
+            raise NotProven(f"{step}: rate limited ({f'429 {code}'.rstrip()})")
+        data = self._json(body, step)
         if status != 200:
             raise Failed(f"{step}: /auth/upload answered {status}, expected 200")
         if not isinstance(data, dict) or not all(data.get(k) for k in ("uploadId", "url", "fields")) \

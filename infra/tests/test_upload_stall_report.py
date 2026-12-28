@@ -141,7 +141,7 @@ class Routing(unittest.TestCase):
         env = patch.dict(os.environ, {"SITE_ORIGIN": ORIGIN, "SESSION_SECRET": "k" * 64})
         env.start()
         self.addCleanup(env.stop)
-        for name in ("GAMMA_ORIGIN", "ALLOWED_STEAM_IDS"):
+        for name in ("GAMMA_ORIGIN", "ALLOWED_STEAM_IDS", "UPLOAD_CHECK_STEAM_ID"):
             os.environ.pop(name, None)
         self.cookie = session.session_cookie(SID).split(";", 1)[0]
         self.calls = []

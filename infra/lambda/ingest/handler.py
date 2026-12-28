@@ -2038,11 +2038,16 @@ def authorize(steam_id: str, ip: str, store, presign, now: float | None = None) 
             raising StoreConflict if that precondition fails
         delete(key), list(prefix) -> [key, ...]
     and `presign(key, max_bytes, expires_seconds)` returns {"url", "fields"}.
+
+    Gamma only: the account named in UPLOAD_CHECK_STEAM_ID (the release check's
+    synthetic one) skips the per-IP limit, neither read nor written. The
+    per-account cooldown still caps it.
     """
     now = time.time() if now is None else now
-    got_ip = store.get(ip_limit_key(ip))
+    per_ip = steam_id != os.environ.get("UPLOAD_CHECK_STEAM_ID")
+    got_ip = store.get(ip_limit_key(ip)) if per_ip else None
     ip_times = [t for t in (_unpack(got_ip[0]).get("times", []) if got_ip else []) if now - t < IP_WINDOW_SECONDS]
-    if len(ip_times) >= IP_UPLOADS_PER_HOUR:
+    if per_ip and len(ip_times) >= IP_UPLOADS_PER_HOUR:
         raise IngestError(429, "rate_limited", "Too many uploads from your network. Try again in an hour.")
 
     require_allowed_steam_id(steam_id)
@@ -2051,7 +2056,8 @@ def authorize(steam_id: str, ip: str, store, presign, now: float | None = None) 
         raise IngestError(429, "cooldown", "You just uploaded. Wait a minute and try again.")
     try:
         store.put(steam_limit_key(steam_id), _pack({"at": now}), {}, got[2] if got else None)
-        store.put(ip_limit_key(ip), _pack({"times": ip_times + [now]}), {}, got_ip[2] if got_ip else None)
+        if per_ip:
+            store.put(ip_limit_key(ip), _pack({"times": ip_times + [now]}), {}, got_ip[2] if got_ip else None)
     except StoreConflict:
         raise IngestError(409, "conflict", "Another upload started at the same time. Try again.")
 

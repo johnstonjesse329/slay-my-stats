@@ -554,6 +554,18 @@ class SlayMyStatsStack(Stack):
             raise ValueError('"ownerSteamId" must be a SteamID64 string.')
         if gamma and owner_id not in allowed_ids:
             raise ValueError('"ownerSteamId" must be one of "gammaAllowedSteamIds".')
+        # The synthetic account tools/upload_check.py signs in as, which gamma does not hold to the
+        # per-address upload limit. Optional, and never set on prod.
+        upload_check_id = self.node.try_get_context("gammaUploadCheckSteamId") if gamma else None
+        if upload_check_id is not None:
+            if not (isinstance(upload_check_id, str) and len(upload_check_id) == 17
+                    and upload_check_id.isascii() and upload_check_id.isdigit()):
+                raise ValueError('"gammaUploadCheckSteamId" must be a SteamID64 string.')
+            # The first individual account ID: anything at or above it can be a real player.
+            if int(upload_check_id) >= 76561197960265728:  # secrets-ok: not an ID, a range bound
+                raise ValueError('"gammaUploadCheckSteamId" must be synthetic, below the real account range.')
+            if upload_check_id not in allowed_ids:
+                raise ValueError('"gammaUploadCheckSteamId" must be one of "gammaAllowedSteamIds".')
 
         # mod/v1/: the mod's daily stats snapshot (mod_pack.py), served at mod/*.
         # users/<slug>.json.gz and users/<slug>/<YYYY-MM>.json.gz: each
@@ -808,7 +820,8 @@ class SlayMyStatsStack(Stack):
                 **({"ALLOWED_STEAM_IDS": ",".join(allowed_ids),
                     "SESSION_SECRET_PARAM_NAME": GAMMA_SESSION_KEY_PARAM_NAME,
                     "SESSION_SECRET_SHA256": hashlib.sha256(session_key.encode()).hexdigest(),
-                    "GAMMA_ORIGIN": f"https://{domain_name}"} if gamma else {
+                    "GAMMA_ORIGIN": f"https://{domain_name}",
+                    **({"UPLOAD_CHECK_STEAM_ID": upload_check_id} if upload_check_id else {})} if gamma else {
                     "SESSION_SECRET_PARAM_NAME": SESSION_KEY_PARAM_NAME,
                     # Feedback: prod writes and reads prod's notes only; only the owner is an admin.
                     "FEEDBACK_TABLE": FEEDBACK_TABLE, "FEEDBACK_ENV": "prod", "FEEDBACK_READ_ENVS": "prod",

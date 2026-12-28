@@ -235,7 +235,7 @@ Upload limits, from the top of `handler.py`:
 | Limit | Value |
 |-------|-------|
 | Sign-in age | 30 minutes (±5 minutes clock skew) |
-| Upload URLs | 5 per IP address (per /64 for IPv6) per hour, and 60 seconds apart per Steam account |
+| Upload URLs | 5 per IP address (per /64 for IPv6) per hour, and 60 seconds apart per Steam account. On gamma the release check's test account skips the per-address limit |
 | Upload URL lifetime | 10 minutes |
 | Upload size | 100 MB gzip'd (~35,000 runs), enforced by S3 |
 | Decompressed upload | 2 GB |
