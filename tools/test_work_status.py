@@ -284,6 +284,48 @@ def test_deployed_release_is_live_and_keeps_its_summary(repo):
     assert "still running" not in ws.render(repo.look(T0 + 130))
 
 
+def test_runner_tests_are_not_work(repo):
+    launcher = {**TESTS, "pid": 19}
+    repo.procs = [launcher, {**TESTS, "ppid": 19},
+                  proc(30, "python tools/run_tests.py --root X:/fake_a"), proc(31, "python tools/run_tests.py --lock-dir=X:/l"),
+                  proc(32, "python tools/run_tests.py a.py", ppid=20), proc(33, "python -m pytest x", ppid=20),
+                  proc(34, "python tools/run_tests.py b.py", ppid=33)]
+    assert [p["pid"] for p in repo.look(T0 + 100)["procs"]] == [20]
+
+
+def test_runs_outside_a_release(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    repo.procs = [proc(20, "python tools/run_tests.py", created=T0 + 100)]
+    repo.write(repo.common / "run-tests-locks" / "main.lock", json.dumps({"pid": 20, "files": 130}) + "\n")
+    repo.run_folder("wt-a", 20, [T0 + 110] * 3)
+    (repo.main.parent / "wt-a" / "local_data" / f"run_tests_20_{int(T0)}").rename(
+        repo.main.parent / "wt-a" / "local_data" / f"run_tests_20_{int(T0 + 100)}")
+    one = ws.render(repo.look(T0 + 130))
+    assert "A test run is going: 3 groups done**" in one and "130 test files in all" in one
+    assert "No release is in progress" not in one and "run tests" not in one
+    first = watch(repo, T0 + 130)  # quiet until the run is 60 seconds old
+    assert "Work started." in first and ws.clock(T0 + 160) in first
+    repo.procs.append(proc(21, "python tools/run_tests.py x.py", created=T0 + 200))
+    second = watch(repo, T0 + 300, ack_of(first), every=1)
+    assert "Work started." not in second and "Another test run is waiting." in second
+    repo.procs = []
+    last = watch(repo, T0 + 400, ack_of(second))
+    assert "The test runs finished after 5 min; the result is not recorded." in last
+    assert "The running work has finished." not in last
+
+
+def test_a_run_shorter_than_a_minute_is_never_mentioned(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    looks = iter([[proc(20, "python tools/run_tests.py", created=T0 + 100)], [], [RUN]])
+    memory_path = repo.main / "feed.json"
+    def look(now):
+        repo.procs = next(looks)
+        return repo.look(now)
+    clock = iter([T0 + 110, T0 + 140, T0 + 200])
+    out = ws.watch(memory_path, look, 900, 15, None, lambda: next(clock), lambda s: None)
+    assert "test run" not in out.lower().split("\n")[1] and "finished after" not in out
+
+
 def test_second_watcher_is_refused(tmp_path):
     first = ws.lock_watch(tmp_path / "f.json")
     assert first is not None and ws.lock_watch(tmp_path / "f.json") is None

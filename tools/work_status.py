@@ -33,7 +33,8 @@ READ_TRIES = 5
 BROKEN_AFTER = 3
 CONFIRM_S = 10                 # one look: the pause before a second look agrees that a release stopped
 SUMMARY_CUT = 100
-SCHEMA = 2                     # of the snapshot saved in the watch state; raise it when its shape changes
+BRIEF_RUN_S = 60               # a test run outside a release is not mentioned before it is this old
+SCHEMA = 3                     # of the snapshot saved in the watch state; raise it when its shape changes
 LONG_GO_AHEAD_S = 15 * 60      # ready for prod for longer than this is said to be unusual
 READY = "READY FOR PROD, waiting for the go-ahead"
 HEARTBEAT = "Still running."
@@ -91,11 +92,17 @@ def relevant(rows: list[dict]) -> list[dict]:
     pids), and anything a pytest process started is a test of these tools, not work."""
     by_pid = {r["pid"]: r for r in rows}
 
-    def under_pytest(r):
-        seen = set()
+    def started_by_a_test(r):
+        """A pytest process above it, or (for a test runner) another test runner: the launcher of the same
+        command line is not another one."""
+        cmd, seen = r.get("cmd") or "", set()
+        runner = "run_tests.py" in cmd
         while r and r["pid"] not in seen:
             seen.add(r["pid"])
-            if re.search(r"\s-m\s+pytest\b", r.get("cmd") or ""):
+            above = r.get("cmd") or ""
+            if re.search(r"\s-m\s+pytest\b", above):
+                return True
+            if runner and "run_tests.py" in above and above != cmd:
                 return True
             r = by_pid.get(r.get("ppid"))
         return False
@@ -104,8 +111,10 @@ def relevant(rows: list[dict]) -> list[dict]:
     for r in rows:
         cmd = r.get("cmd") or ""
         m = SCRIPT_RE.search(cmd)
-        if not m or re.search(r"\s-[cm]\s", cmd[:m.start() + 1]) or under_pytest(r) or r["pid"] == os.getpid():
+        if not m or re.search(r"\s-[cm]\s", cmd[:m.start() + 1]) or started_by_a_test(r) or r["pid"] == os.getpid():
             continue
+        if m[1] == "run_tests" and re.search(r"\s--(root|lock-dir)[ =]", m[2]):
+            continue  # a test of the runner
         kind, rest = m[1], m[2].split()
         sub = rest[0] if rest else ""
         if kind == "release" and sub not in ("run", "merge", "ready", "undo"):
@@ -142,7 +151,8 @@ def test_runs(main: Path, common: Path, procs: list, release: dict | None) -> li
     for lane in ("main", "small"):
         try:
             with open(common / "run-tests-locks" / f"{lane}.lock", "rb") as f:
-                holders[json.loads(f.readline(4096))["pid"]] = lane
+                info = json.loads(f.readline(4096))
+                holders[info["pid"]] = (lane, info.get("files"))
         except (OSError, ValueError, KeyError, TypeError):
             pass
     check = ((release or {}).get("checks") or {}).get("tests") or {}
@@ -153,7 +163,8 @@ def test_runs(main: Path, common: Path, procs: list, release: dict | None) -> li
         folder = run_folder(main, p)
         script = re.search(r'([A-Za-z]:[^"]*?)[\\/]tools[\\/]run_tests\.py', p["cmd"])
         tree = folder.parent.parent if folder else Path(script[1]) if script else None
-        run = {"pid": p["pid"], "created": p["created"], "lane": holders.get(p["pid"]),
+        run = {"pid": p["pid"], "created": p["created"], "lane": holders.get(p["pid"], (None, None))[0],
+               "files": holders.get(p["pid"], (None, None))[1],
                "release": check.get("pid") in p["pids"], "folder": tree.name if tree else None,
                "branch": branch_of(tree) if tree else None, "started": None, "done": None, "last": None,
                "total": None, "estimate_s": None}
@@ -345,6 +356,18 @@ def headline(s: dict) -> str | None:
             "prod": f"Shipping release {n} to prod"}.get(activity(s))
 
 
+def only_tests(s: dict) -> bool:
+    """Test runs and nothing else, outside any open release."""
+    r = s["release"]
+    return is_running(s) and all(p["kind"] == "run_tests" for p in s["procs"]) and not (r and r["state"] == "active")
+
+
+def tests_headline(s: dict) -> str:
+    waiting = waiting_runs(s)
+    done = [t["done"] for t in s["tests"] if t not in waiting and t["done"] is not None]
+    return f"A test run is going: {sum(done)} groups done" if done else "A test run is going"
+
+
 def stopped_candidate(s: dict) -> str | None:
     """The release that, on this look alone, is open with nothing running it and no approval to wait for."""
     r = s["release"]
@@ -433,6 +456,8 @@ def judge(s: dict) -> dict:
                       "Running longer than usual" if long else "On track")
     if not worst:
         state = headline(s) or state
+    if state == "On track" and only_tests(s):
+        state = tests_headline(s)
     return {"state": state, "problems": problems, "approval": approval, "long": long}
 
 
@@ -626,6 +651,8 @@ def render(s: dict) -> str:
             on.append("Tests passed.")
     elif any(x.startswith("release records") for x in s["unreadable"]):
         add("Now", "The release records could not be read.")
+    elif only_tests(s):
+        pass  # the headline says it
     elif is_running(s):
         names = sorted({"release tool" if p["kind"] == "release" else p["kind"].replace("_", " ") for p in s["procs"]})
         add("Now", f"No release is in progress. Running: {', '.join(names)}.")
@@ -641,7 +668,8 @@ def render(s: dict) -> str:
         else:
             count = f"{t['done']} test groups finished, total not recorded"
         limited = "" if t["release"] else ", limited detail (its output is not saved)"
-        progress.append(f"{run_name(s, t)}: {count}{limited}.")
+        files = f", {t['files']} test files in all" if t["files"] else ""
+        progress.append(f"{run_name(s, t)}: {count}{files}{limited}.")
     if d:
         steps = ", ".join(x["name"].replace("_", " ") + (f" (usually {span(x['normal_s'])})"
                           if x["normal_s"] is not None else "") for x in d["steps"])
@@ -731,6 +759,36 @@ def work_keys(s: dict) -> list[str]:
     return [f"tests:{t['pid']}" for t in s["tests"]] or [f"{p['kind']}:{p['pid']}" for p in s["procs"]]
 
 
+def settle(cur: dict) -> None:
+    """Leave out test runs outside a release that are too young to mention: most end at once."""
+    young = {t["pid"] for t in cur["tests"] if not t["release"] and cur["now"] - t["created"] < BRIEF_RUN_S}
+    cur["tests"] = [t for t in cur["tests"] if t["pid"] not in young]
+    cur["procs"] = [p for p in cur["procs"] if p["pid"] not in young]
+
+
+def follow_test_runs(memory: dict, cur: dict, found: list, notes: list) -> None:
+    """Test runs outside a release: one "started" for the lot, later ones listed, one line when all are done."""
+    runs = [t for t in cur["tests"] if not t["release"]]
+    seen = memory.get("test_runs")
+    if not runs:
+        if seen:
+            memory["test_runs"] = None
+            if "The running work has finished." in found:
+                found.remove("The running work has finished.")
+            name = "test runs" if len(seen["pids"]) > 1 else "test run"
+            found.append(f"The {name} finished after {span(cur['now'] - seen['since'])}; the result is not recorded.")
+        return
+    new = [t for t in runs if not seen or t["pid"] not in seen["pids"]]
+    busy = seen or len(cur["procs"]) > len(cur["tests"]) or any(t["release"] for t in cur["tests"])
+    if busy:
+        waiting = waiting_runs(cur)
+        notes += [(cur["now"], f"Another test run is {'waiting' if t in waiting else 'running'}.") for t in new]
+        if only_tests(cur) and STARTED in found:
+            found.remove(STARTED)
+    memory["test_runs"] = {"since": min([t["created"] for t in runs] + ([seen["since"]] if seen else [])),
+                           "pids": sorted({t["pid"] for t in runs} | set(seen["pids"] if seen else []))}
+
+
 def compare(memory: dict, cur: dict) -> tuple[list, list]:
     """The events since the saved look. A saved look of another shape is dropped, and what the release records date
     after the last message is reported in its place."""
@@ -781,6 +839,7 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
         cur = None
         try:
             cur = look(now)
+            settle(cur)
             memory["seen_steps"] = mark_steps(cur, memory.get("seen_steps") or {})
             if cur["unreadable"]:
                 raise RuntimeError("; ".join(cur["unreadable"]))
@@ -791,6 +850,7 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
                 found.remove(STARTED)
             if is_running(cur):
                 memory["started"] = (started + keys)[-200:]
+            follow_test_runs(memory, cur, found, notes)
             memory["notes"] = memory.get("notes", []) + [list(n) for n in notes]
             waiting = judge(cur)["approval"]
             beat = HEARTBEAT if is_running(cur) else STILL_WAITING
