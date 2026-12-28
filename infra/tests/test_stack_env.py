@@ -66,6 +66,43 @@ class DigestBudget(unittest.TestCase):
                 "arn:", {"Ref": "AWS::Partition"}, f":budgets::111111111111:budget/{name}"]]})
 
 
+class UploadCheckAccount(unittest.TestCase):
+    """gammaUploadCheckSteamId reaches gamma's upload function only, and only if it is a synthetic allowed ID."""
+
+    CHECK_ID = "76561190000000001"  # secrets-ok: synthetic, below the real account range
+
+    def synth(self, check_id, allowed=True):
+        from test_secrets_not_in_lambda_env import CONTEXT, synth_templates
+        ids = CONTEXT["gammaAllowedSteamIds"] + ([check_id] if allowed else [])
+        return synth_templates({**CONTEXT, "gammaAllowedSteamIds": ids, "gammaUploadCheckSteamId": check_id})
+
+    @staticmethod
+    def values(template):
+        envs = [r["Properties"].get("Environment", {}).get("Variables", {})
+                for r in template["Resources"].values() if r["Type"] == "AWS::Lambda::Function"]
+        return [env["UPLOAD_CHECK_STEAM_ID"] for env in envs if "UPLOAD_CHECK_STEAM_ID" in env]
+
+    def test_gamma_gets_it_and_prod_does_not(self):
+        templates = self.synth(self.CHECK_ID)
+        self.assertEqual(self.values(templates["gamma"]), [self.CHECK_ID])
+        self.assertEqual(self.values(templates["prod"]), [])
+
+    def test_no_key_means_no_variable(self):
+        from test_secrets_not_in_lambda_env import synth_templates
+        for template in synth_templates().values():
+            self.assertEqual(self.values(template), [])
+
+    def test_synth_refuses_a_bad_id(self):
+        cases = [("123", False, "SteamID64"), ("", False, "SteamID64"),
+                 ("76561197960265728", True, "synthetic"),  # secrets-ok: a range bound
+                 ("76561198000000001", True, "synthetic"),  # secrets-ok: dummy
+                 (self.CHECK_ID, False, "gammaAllowedSteamIds")]
+        for check_id, allowed, message in cases:
+            with self.subTest(check_id=check_id, allowed=allowed):
+                with self.assertRaisesRegex(ValueError, f"gammaUploadCheckSteamId.*{message}"):
+                    self.synth(check_id, allowed)
+
+
 class HallOfFameGrant(unittest.TestCase):
     def test_only_the_benchmark_writes_the_hall_of_fame_file(self):
         from test_secrets_not_in_lambda_env import synth_templates

@@ -410,6 +410,50 @@ class AuthorizeTests(Uploads, unittest.TestCase):
         self.authorize(steam_id="76561198000000021", ip="198.51.100.1", now=NOW + 10)
         self.authorize(steam_id="76561198000000022", now=NOW + handler.IP_WINDOW_SECONDS + 1)
 
+    CHECK_ID = "76561190000000001"  # secrets-ok: synthetic, below the real account range
+
+    def check_env(self, **over):
+        env = patch.dict(os.environ, {"UPLOAD_CHECK_STEAM_ID": self.CHECK_ID, **over})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def fill_ip(self):
+        for i in range(handler.IP_UPLOADS_PER_HOUR):
+            self.authorize(steam_id=f"7656119800000001{i}", now=NOW + i)
+
+    def test_upload_check_id_leaves_other_accounts_limited(self):
+        self.check_env()
+        self.fill_ip()
+        self.assertRefused("rate_limited", steam_id="76561198000000020", now=NOW + 10)
+
+    def test_upload_check_id_is_limited_without_the_variable(self):
+        with patch.dict(os.environ):
+            os.environ.pop("UPLOAD_CHECK_STEAM_ID", None)
+            for i in range(handler.IP_UPLOADS_PER_HOUR):
+                self.authorize(steam_id=self.CHECK_ID, now=NOW + i * 61)
+            self.assertRefused("rate_limited", steam_id=self.CHECK_ID, now=NOW + 600)
+
+    def test_upload_check_id_skips_the_ip_limit_and_bucket(self):
+        self.check_env()
+        key = handler.ip_limit_key("203.0.113.7")
+        for i in range(handler.IP_UPLOADS_PER_HOUR * 3):
+            self.authorize(steam_id=self.CHECK_ID, now=NOW + i * 60)
+        self.assertIsNone(self.store.get(key))
+
+    def test_upload_check_id_works_on_a_full_ip_bucket(self):
+        self.check_env()
+        self.fill_ip()
+        before = self.store.get(handler.ip_limit_key("203.0.113.7"))
+        self.authorize(steam_id=self.CHECK_ID, now=NOW + 10)
+        self.assertEqual(self.store.get(handler.ip_limit_key("203.0.113.7")), before)
+        self.assertRefused("cooldown", steam_id=self.CHECK_ID, now=NOW + 11)
+
+    def test_upload_check_id_still_needs_to_be_allowed(self):
+        self.check_env(ALLOWED_STEAM_IDS=STEAM_ID)
+        with self.assertRaises(handler.IngestError) as cm:
+            self.authorize(steam_id=self.CHECK_ID)
+        self.assertEqual((cm.exception.status, cm.exception.code), (403, "forbidden"))
+
     def test_ip_limit_is_per_ipv6_block(self):
         self.assertEqual(handler.ip_limit_key("2001:db8:1:2::1"), handler.ip_limit_key("2001:db8:1:2:ffff::9"))
         self.assertNotEqual(handler.ip_limit_key("2001:db8:1:2::1"), handler.ip_limit_key("2001:db8:1:3::1"))
