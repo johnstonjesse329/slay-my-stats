@@ -128,7 +128,7 @@ def turn_peaks(log, slot=None) -> dict:
     cause, touched = read_fights(events)
     for e in events:
         a, key = e.get("a") or {}, (e.get("f"), e.get("t"))
-        if touched and key in touched:   # hashed only when a turn was undone
+        if key in touched:
             continue   # a turn a player took back: the log holds both versions
         if e.get("k") == "blk" and a.get("c") == "P" and (slot is None or a.get("targetSlot") == slot):
             block[key] = block.get(key, 0) + (a.get("n") or 0)

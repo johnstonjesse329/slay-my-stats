@@ -70,53 +70,10 @@ class Reading(NamedTuple):
     touched: set       # turn numbers an undo reaches
 
 
-# A log can hold anything under a name: a value of the wrong type reads as absent.
-def _number(value):
-    return value if type(value) is int or type(value) is float else 0
-
-
-def _key(a, name):
-    """The creature an event is about: its id when it has one, else its name."""
-    i = a.get("targetId")
-    return i if type(i) is int or type(i) is str else name
-
-
-def _slot_of(a):
-    slot = a.get("targetSlot")
-    return slot if type(slot) is int else 0
-
-
-def _hp_runs(events):
-    """(run, last): each creature's hp events fall into runs, each event starting where the one before
-    ended. run[key][n] is the run of its nth event, last[key][run, hp] the last event reaching hp in it."""
-    run, last, after = {}, {}, {}
-    for e in events:
-        a = e.get("a")
-        if e.get("k") != "hp" or type(a) is not dict:
-            continue
-        name = a.get("c")
-        if name is not None and type(name) is not str:
-            continue
-        key = (PLAYER, _slot_of(a)) if name == PLAYER else _key(a, name)
-        d, hp = _number(a.get("d")), _number(a.get("hp"))
-        if abs(d) >= HP_SENTINEL or hp >= HP_SENTINEL:
-            continue
-        runs = run.setdefault(key, [])
-        number = runs[-1] + (after[key] != hp - d) if runs else 0
-        last.setdefault(key, {})[number, hp] = len(runs)
-        runs.append(number)
-        after[key] = hp
-    return run, last
-
-
 class _History:
     """The values each creature's (and player's) HP has held, to tell a turn taken back."""
 
-    def __init__(self, events):
-        self.events = events
-        self.runs = None    # _hp_runs, read only if a snapshot value has to be settled
-        self.count = {}     # key -> its hp events so far
-        self.places = {}    # key -> [{value: its indexes into values}, how many are indexed]
+    def __init__(self):
         self.values = {}    # key -> HP values in order, undone ones removed
         self.losses = {}    # key -> [(index into values, turn, ref)]
         self.waiting = {}   # key -> snapshot values not yet settled against its next hp event
@@ -130,10 +87,8 @@ class _History:
             else:
                 held.append(hp)
             return
-        n = self.count.get(key, 0)
-        self.count[key] = n + 1
         if key in self.waiting:
-            self._settle(key, hp - d, n)
+            self._settle(key, hp - d, hp)
         held = self.values.get(key)
         if held is None:
             held = self.values[key] = [hp - d]
@@ -143,18 +98,12 @@ class _History:
         if d < 0:
             self.losses.setdefault(key, []).append((len(held) - 1, turn, ref(event)))
 
-    def _settle(self, key, before=None, n=None):
+    def _settle(self, key, before=None, after=None):
         held = self.values[key]
         for hp, turn in self.waiting.pop(key):
-            # A snapshot can be logged ahead of its own hp events: no undo if the run of events
-            # starting here reaches what it shows.
-            if n is not None and before == held[-1]:
-                if self.runs is None:
-                    self.runs = _hp_runs(self.events)
-                run, last = self.runs
-                if last[key].get((run[key][n], hp), -1) >= n:
-                    continue
-            self._see(key, hp, turn)
+            # A snapshot can be logged just before its own hp event: that is no undo.
+            if not (before == held[-1] and after == hp):
+                self._see(key, hp, turn)
 
     def _see(self, key, hp, turn):
         """`key` is seen at `hp` with no event having moved it there."""
@@ -163,24 +112,17 @@ class _History:
         if hp == now:
             return
         # From 0 by name alone it is a new creature in the same place.
-        if now < hp < HP_SENTINEL and (now > 0 or type(key) is int or type(key) is tuple):
-            index = self.places.setdefault(key, [{}, 0])
-            places = index[0]
-            for i in range(index[1], len(held)):
-                places.setdefault(held[i], []).append(i)
-            index[1] = len(held)
-            if places.get(hp):
-                k = places[hp][-1]
-                for i in range(len(held) - 1, k, -1):
-                    places[held[i]].pop()
-                del held[k + 1:]
-                index[1] = k + 1
-                losses, taken = self.losses.get(key, []), []
-                while losses and losses[-1][0] > k:
-                    taken.append(losses.pop()[1:])
-                self.undos.append((key, turn, taken))
-                return
-        held.append(hp)
+        if (now < hp < HP_SENTINEL and (now > 0 or type(key) is int or type(key) is tuple)
+                and hp in held):
+            k = len(held) - 1
+            while held[k] != hp:
+                k -= 1
+            losses = self.losses.get(key, [])
+            self.undos.append((key, turn, [(t, r) for i, t, r in losses if i > k]))
+            self.losses[key] = [x for x in losses if x[0] <= k]
+            del held[k + 1:]
+        else:
+            held.append(hp)
 
     def finish(self):
         for key in list(self.waiting):
@@ -193,13 +135,16 @@ def _player_events(seq, lost):
     out, waiting = set(), {"hit": {}, "recv": {}}
     for e in seq:
         kind, a = e.get("k"), e.get("a") or {}
-        if kind == "hp" and a.get("c") == PLAYER and _number(a.get("d")) < 0:
+        if kind == "hp" and a.get("c") == PLAYER and (a.get("d") or 0) < 0:
             for unmatched in waiting.values():
-                unmatched.setdefault((_slot_of(a), -a["d"]), []).append(ref(e))
-        elif kind in waiting and a.get("t") == PLAYER and _number(a.get("unb")) > 0:
-            stack = waiting[kind].get((_slot_of(a), a["unb"]))  # newest of that size first
-            if stack and stack.pop() in lost:
-                out.add(ref(e))
+                unmatched.setdefault(a.get("targetSlot", 0), []).append((-a["d"], ref(e)))
+        elif kind in waiting and a.get("t") == PLAYER and (a.get("unb") or 0) > 0:
+            unmatched = waiting[kind].get(a.get("targetSlot", 0)) or []
+            for j in range(len(unmatched) - 1, -1, -1):
+                if unmatched[j][0] == a["unb"]:
+                    if unmatched.pop(j)[1] in lost:
+                        out.add(ref(e))
+                    break
     return out
 
 
@@ -235,8 +180,7 @@ def _unexplained(seq, i, name, size, hp, minion, is_ally_name):
     if hp != 0:
         return "unknown"
     for x in seq[i:i + _DOOMED]:
-        doomed = (x.get("a") or {}).get("c") if x.get("k") == "doom" else None
-        if type(doomed) is list and name in doomed:
+        if x.get("k") == "doom" and name in ((x.get("a") or {}).get("c") or []):
             return "doom"
     for x in seq[i:i + _JUDGED]:
         if x.get("k") == "play1":
@@ -246,7 +190,7 @@ def _unexplained(seq, i, name, size, hp, minion, is_ally_name):
     for x in seq[max(0, i - _LEADER):i] if minion else ():
         if x.get("k") == "die":
             other = (x.get("a") or {}).get("c")
-            if type(other) is str and other != name and other != PLAYER and not is_ally_name(other):
+            if other != name and other != PLAYER and not is_ally_name(other):
                 return "left"
     return "bomb" if str(name).startswith("bomb") else "unknown"
 
@@ -256,7 +200,7 @@ def read(events):
     seq = []       # the events a cause is read from: "right after" counts positions here
     work = []      # (position, kind, event, args) of what bears on a creature other than the player
     friends, foes, moves, placeholder = set(), set(), {}, set()
-    history, names, minions, twins = _History(events), {}, set(), set()
+    history, names, minions, twins = _History(), {}, set(), set()
     # A snapshot's HP values are compared here, not in a call: nearly all equal the last one.
     values, waiting = history.values, history.waiting
     party = seated = False
@@ -266,89 +210,71 @@ def read(events):
             if kind == "fight1":
                 break
             continue
-        a = e.get("a")
-        if type(a) is not dict:
-            if a:
-                continue
-            a = {}
-        turn = e.get("t")
-        if type(turn) is not int:
-            turn = 0
         if kind == "hp":
+            a = e.get("a") or {}
             name = a.get("c")
-            if name is not None and type(name) is not str:
-                continue
             if name != PLAYER:
                 work.append((len(seq), kind, e, a))
-                key = _key(a, name)
+                key = a.get("targetId", name)
                 names[key] = name
             else:
-                key = (PLAYER, _slot_of(a))
+                key = (PLAYER, a.get("targetSlot", 0))
                 seated = seated or "targetSlot" in a
-            history.event(key, _number(a.get("d")), _number(a.get("hp")), turn, e)
+            history.event(key, a.get("d") or 0, a.get("hp") or 0, e.get("t") or 0, e)
         elif kind == "hit":
-            name = a.get("t")
-            if name is not None and type(name) is not str:
-                continue
-            if name != PLAYER:
+            a = e.get("a") or {}
+            if a.get("t") != PLAYER:
                 work.append((len(seq), kind, e, a))
                 side = a.get("enemy")
                 if side is True:
-                    foes.add(_key(a, name))
+                    foes.add(a.get("targetId", a.get("t")))
                 elif side is False:
-                    friends.add(_key(a, name))
+                    friends.add(a.get("targetId", a.get("t")))
         elif kind == "snap":
+            a = e.get("a") or {}
             work.append((len(seq), kind, e, a))
             players, here = 0, None
-            creatures = a.get("creatures")
-            for c in creatures if type(creatures) is list else ():
-                if type(c) is not dict:
-                    continue
+            for c in a.get("creatures") or []:
                 get = c.get
                 if get("you"):
-                    slot = get("slot")
-                    key, name = (PLAYER, slot if type(slot) is int else players), None
+                    key, name = (PLAYER, get("slot", players)), None
                     players += 1
                     party = party or players > 1
                 else:
                     name = get("c")
-                    if type(name) is not str:
-                        name = None
                     key = get("combatId")
-                    if type(key) is not int and type(key) is not str:
+                    if key is None:
                         key = name
                         here = here or set()
                         if name in here:
                             twins.add(name)  # two the log can't tell apart
                         here.add(name)
                 hp = get("hp")
-                if type(hp) is int or type(hp) is float:
+                if hp is not None:
                     held = values.get(key)
                     if held is None:
                         values[key] = [hp]
                     elif held[-1] != hp:
-                        waiting.setdefault(key, []).append((hp, turn))
+                        waiting.setdefault(key, []).append((hp, e.get("t") or 0))
                 if name is None:
                     continue
                 if key not in names:
                     names[key] = name
                 power = get("pow")
-                if power and type(power) is dict:
+                if power:
                     for one in power:
                         if "MINION" in one:
                             minions.update((key, name))
                 move, seen = get("move"), moves.get(key)
-                if type(move) is not str:
-                    move = None
                 if seen is None:
                     moves[key] = {move}
                 else:
                     seen.add(move)
-                if PET_HP <= _number(get("max")) < HP_SENTINEL:
+                if PET_HP <= (c.get("max") or 0) < HP_SENTINEL:
                     placeholder.add(key)
         seq.append(e)
     is_ally = _allies(friends, foes, moves, placeholder)
-    undone, touched, spans = set(), set(), []
+    undone, touched = set(), set()
     for key, turn, taken in history.finish():
         if type(key) is tuple:
             if party and not seated:
@@ -356,27 +282,18 @@ def read(events):
         elif key in twins or is_ally(key, names.get(key, key)):
             continue
         undone.update(r for _, r in taken)
-        spans.append((min([turn, *(t for t, _ in taken)]), turn))
-    if spans:  # only turns the events name: a bad turn number must not build a huge range
-        spans.sort()
-        reach, j = spans[0][1], 0
-        for t in sorted({e.get("t") for e in events if type(e.get("t")) is int}):
-            while j < len(spans) and spans[j][0] <= t:
-                reach = max(reach, spans[j][1])
-                j += 1
-            if j and t <= reach:
-                touched.add(t)
+        touched.update(range(min([turn, *(t for t, _ in taken)]), turn + 1))
     if undone:
         undone |= _player_events(seq, undone)
     out = {}
     losses = []    # [size, position in seq, event, cause or None, HP left, name, creature key]
-    waiting = {}   # (creature key, size) -> losses no hit has been matched to yet, newest last
+    waiting = {}   # creature key -> its losses no hit has been matched to yet
     dead = set()
     for i, kind, e, a in work:
         if kind == "hp":
             name = a.get("c")
-            key = _key(a, name)
-            delta, hp = _number(a.get("d")), _number(a.get("hp"))
+            key = a.get("targetId", name)
+            delta, hp = a.get("d") or 0, a.get("hp") or 0
             if hp >= HP_SENTINEL:
                 dead.add(key)
             if delta >= 0 or delta <= -HP_SENTINEL:
@@ -385,27 +302,26 @@ def read(events):
                      else "dead" if key in dead else None)
             loss = [-delta, i, e, cause, hp, name, key]
             losses.append(loss)
-            waiting.setdefault((key, -delta), []).append(loss)
+            waiting.setdefault(key, []).append(loss)
         elif kind == "hit":
             name = a.get("t")
-            key = _key(a, name)
-            took = _number(a.get("unb"))
-            stack = waiting.get((key, took)) if took > 0 else None
-            match = stack.pop() if stack else None  # the newest loss of the same size
+            key = a.get("targetId", name)
+            took, match = a.get("unb") or 0, None
+            unmatched = waiting.get(key)
+            if took > 0 and unmatched:
+                for j in range(len(unmatched) - 1, -1, -1):  # the newest loss of the same size
+                    if unmatched[j][0] == took:
+                        match = unmatched.pop(j)
+                        break
             if match:
                 match[3] = match[3] or "hit"
                 out[ref(e)] = match[3]
             else:
                 out[ref(e)] = "ally" if is_ally(key, name) else "dead" if key in dead else "hit"
         else:
-            creatures = a.get("creatures")
-            for c in creatures if type(creatures) is list else ():
-                if (type(c) is dict and not c.get("you")
-                        and (_number(c.get("hp")) >= HP_SENTINEL or _number(c.get("max")) >= HP_SENTINEL)):
-                    i = c.get("combatId")
-                    i = i if type(i) is int or type(i) is str else c.get("c")
-                    if type(i) is int or type(i) is str:
-                        dead.add(i)
+            for c in a.get("creatures") or []:
+                if not c.get("you") and ((c.get("hp") or 0) >= HP_SENTINEL or (c.get("max") or 0) >= HP_SENTINEL):
+                    dead.add(c.get("combatId", c.get("c")))
     ally_names = None
 
     def is_ally_name(name):
@@ -416,14 +332,11 @@ def read(events):
                 a = x.get("a") or {}
                 if x.get("k") in ("hp", "hit"):
                     n = a.get("c" if x.get("k") == "hp" else "t")
-                    if (n is None or type(n) is str) and is_ally(_key(a, n), n):
+                    if is_ally(a.get("targetId", n), n):
                         ally_names.add(n)
-                elif x.get("k") == "snap" and type(a.get("creatures")) is list:
-                    for c in a["creatures"]:
-                        if type(c) is dict and not c.get("you") and type(c.get("c")) is str:
-                            i = c.get("combatId")
-                            if is_ally(i if type(i) is int or type(i) is str else c["c"], c["c"]):
-                                ally_names.add(c["c"])
+                elif x.get("k") == "snap":
+                    ally_names.update(c.get("c") for c in a.get("creatures") or []
+                                      if not c.get("you") and is_ally(c.get("combatId", c.get("c")), c.get("c")))
         return name in ally_names
 
     for size, i, e, cause, hp, name, key in losses:
