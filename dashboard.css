@@ -532,6 +532,9 @@ html { -webkit-tap-highlight-color: transparent; }
   .fav-card-table th, .fav-card-table td { padding-inline: 0.2rem; }
   /* Four 80px faces need the whole width: each character's name sits on a line above its row. */
   .fav-card-table, .fav-card-table thead, .fav-card-table tbody { display: block; }
+  /* The headings scroll away with the page here: only the desktop-style table keeps them stuck. Still
+     positioned, so the underlay stays inside the head. */
+  .fav-card-table thead { position: relative; top: auto; }
   .fav-card-table thead tr, .fav-card-table tbody tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .fav-card-table .fav-char-head, .fav-card-table .fav-who-head, .fav-card-table .fav-who-label { display: none; }
   .fav-card-table th.fav-char { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.6rem; text-align: left; }
@@ -583,16 +586,18 @@ html { -webkit-tap-highlight-color: transparent; }
 .pb-table thead th::before, .fav-card-table thead th::before, #cards-table-main thead th::before, #seeds-table thead th::before, #relics-table thead th::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 -1px; background: var(--panel); pointer-events: none; }
 /* The frozen Relics column is its own stacking context, so its underlay paints over the cell's own
    hairlines and hover wash: it repeats them. */
-#relics-table thead tr:last-child th:first-child::before { box-shadow: inherit; background-image: inherit; }
+@media (max-width: 900px) {   /* the only widths where the column is frozen */
+  #relics-table thead tr:last-child th:first-child::before { box-shadow: inherit; background-image: inherit; }
+}
 /* The underlay covers a column divider drawn as a collapsed border, so these header cells draw it. */
 #cards-table-main thead th.cards-all-start, #relics-table thead th.cards-all-start, #cards-table-main thead th.cards-group-all, #relics-table thead th.cards-group-all { box-shadow: inset 1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
 /* Only the first row reaches up: a lower row's underlay must not cover the line above it. */
 .pb-table thead tr:first-child th::before, .fav-card-table thead tr:first-child th::before, #cards-table-main thead tr:first-child th::before, #seeds-table thead tr:first-child th::before, #relics-table thead tr:first-child th::before { top: -4px; }
 .detail-run-header-row::before { content: ""; position: absolute; z-index: -1; inset: -4px 0 0; background: inherit; pointer-events: none; }
-/* On a phone the filter bar and a 1px gap leave a sliver above these two stuck heads; an underlay
+/* On a phone the filter bar and a 1px gap leave a sliver above this stuck head; an underlay
    reaching further up under the bar keeps scrolling text from showing there. */
 @media (max-width: 700px) {
-  .pb-table thead tr:first-child th::before, .fav-card-table thead tr:first-child th::before { top: -12px; }
+  .pb-table thead tr:first-child th::before { top: -12px; }
 }
 /* Where the filter bar always sticks, the Cards and Relics lists flow with the page and their
    headings sit just under the bar. The list must not clip or scroll: WebKit sticks a head to a
@@ -4462,7 +4467,7 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   /* A profile's closed bar is that control and plain text (two lines at most), with no box of its own. */
   .filter-head { display: flex; align-items: center; gap: 0.6rem; }
   .filters-text { display: -webkit-box; flex: 1; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: var(--fs-sm); line-height: 1.35; color: var(--text); }
-  #shared-filter-bar { padding: 6px 0; gap: 0.6rem; border: 0; border-radius: 0; box-shadow: 0 -4px 0 var(--bg-deep); background: var(--bg-deep); }
+  #shared-filter-bar { padding: 6px 0; gap: 0.6rem; border: 0; box-shadow: none; background: var(--bg-deep); }
   /* Open, the panel's box starts below that row. */
   #shared-filter-bar.expanded { position: relative; padding-bottom: 0.75rem; }
   #shared-filter-bar.expanded::before { content: ""; position: absolute; z-index: -1; inset: 58px 0 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }

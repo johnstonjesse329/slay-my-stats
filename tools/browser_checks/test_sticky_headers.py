@@ -1,4 +1,4 @@
-"""No sticky header is painted over by what scrolls under it, on a phone and a desktop.
+"""No sticky header is painted over by what scrolls under it, on a phone, a tablet and a desktop.
 
 Two probes per header, phone, tablet and desktop side by side, Cards and Relics with the All players columns:
   - hit test: scrolls a step at a time and hit-tests points across the header; every point must land on the
@@ -44,9 +44,10 @@ HEADERS = [  # name, path, selector
 ]
 NOT_HEADS = {"act picker", "floor controls"}   # no pixel probe: they are not table heads or control rows
 # The headers that have to stick at each viewport; for these, not sticking is a failure. Seeds is not listed
-# for the tablet: between 700 and 1000px its head does not stick on origin/main either.
+# for the tablet: between 700 and 1000px its head does not stick on origin/main either. Favourite cards is not
+# listed for the phone: its headings scroll away with the page there.
 TABLES = {"run list", "personal bests", "favourite cards", "cards", "seeds", "relics"}
-MUST_STICK = {"phone": TABLES | {"floor controls"},
+MUST_STICK = {"phone": TABLES - {"favourite cards"} | {"floor controls"},
               "tablet": TABLES - {"seeds"} | {"roster", "OP runs filters"},
               "desktop": TABLES | {"roster", "OP runs filters"}}
 # No is_mobile on the tablet: the run page is wider than 768px, and Chromium then zooms and misplaces screenshots.
@@ -174,6 +175,10 @@ def pixels(page, sel):
                 hidden_at.append({"nudge": nudge, "scrolled": d})
         if not d or clip["width"] <= 0 or clip["height"] <= 0:
             continue
+        # The search row has no strip above it (one would show as a hard block at rest), so nudged 1px down
+        # from the very top of the screen it leaves that one row open. Only that row is exempt.
+        if nudge and sel == ".roster-controls" and clip["y"] == 0:
+            clip = {**clip, "y": 1, "height": clip["height"] - 1}
         painted = shot(page, clip)
         page.evaluate(SHOW, [d, nudge, "under-hide"])
         hidden = shot(page, clip)
