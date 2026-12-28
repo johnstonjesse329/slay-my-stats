@@ -1,0 +1,380 @@
+"""check_published.py on made-up run files: each rule passes a right page and fails a wrong one."""
+import copy
+import gzip
+import json
+
+import pytest
+
+import check_published as cp
+
+ACCOUNT, SLUG, TS = "1001", "made-up-player", 1790000000
+GAME = cp.Game(card_types={"CARD.ZAP": "Skill", "CARD.BONK": "Attack"},
+               known=frozenset({"CARD.ZAP", "CARD.BONK", "RELIC.ROCK", "RELIC.HEFTY_TABLET", "CHARACTER.TESTER"}))
+
+
+def node(kind, hp, **stats):
+    return {"map_point_type": kind, "rooms": [{"model_id": f"ENCOUNTER.MADE_UP_{kind.upper()}"}],
+            "player_stats": [{"current_hp": hp, "max_hp": 80, "gold_gained": 10, **stats}]}
+
+
+def run_file():
+    return {
+        "start_time": TS, "ascension": 3, "win": True, "was_abandoned": False, "seed": "SEED", "build_id": "v1",
+        "game_mode": "standard", "run_time": 600,
+        "players": [{"id": ACCOUNT, "character": "CHARACTER.TESTER",
+                     "deck": [{"id": "CARD.BONK"}, {"id": "CARD.ZAP", "current_upgrade_level": 1}],
+                     "relics": [{"id": "RELIC.ROCK"}, {"id": "RELIC.HEFTY_TABLET"}]}],
+        "map_point_history": [[
+            node("ancient", 70, relic_choices=[{"choice": "RELIC.HEFTY_TABLET", "was_picked": True}],
+                 cards_gained=[{"id": "CARD.ZAP"}], card_choices=[{"card": {"id": "CARD.BONK"}, "was_picked": False}]),
+            node("monster", 60, potion_choices=[{"choice": "POTION.X", "was_picked": True}]),
+            node("boss", 50),
+        ]],
+    }
+
+
+def log():
+    ev = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), ("action0", {}), ("turn0", {"energy": 3}), ("energy+", {"n": 1}),
+          ("play1", {"auto": False, "playIndex": 0, "energySpent": 2}), ("side1", {"side": "Player", "energy": 2})]
+    return [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(ev)]
+
+
+def page():
+    floors = [{"type": "ancient", "hpBefore": 80, "cardsRewarded": ["CARD.ZAP"], "cardsSkipped": ["CARD.BONK"]},
+              {"type": "monster", "hpBefore": 70}, {"type": "boss", "hpBefore": 60}]
+    return {
+        "ts": TS, "won": True, "asc": 3, "char": "TESTER", "seed": "SEED", "build": "v1", "mode": "standard",
+        "mp": False, "floor": 3, "mins": 10.0, "goldGained": 30, "timeline": floors,
+        "finalDeck": [{"id": "CARD.BONK", "upgrade": 0}, {"id": "CARD.ZAP", "upgrade": 1}],
+        "finalRelics": [{"id": "RELIC.ROCK"}, {"id": "RELIC.HEFTY_TABLET"}],
+        "fights": [{"enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
+        "records": {"cardsInTurn": {"n": 1}, "energyInTurn": {"n": 4}},
+    }
+
+
+def totals():
+    return {"allRuns": 1, "solo": {"runs": 1, "wins": 1, "minutes": 10.0, "chars": {"TESTER": [1, 1]},
+            "cards": {"CARD.BONK": [1, 1], "CARD.ZAP": [1, 1]},
+            "relics": {"RELIC.ROCK": [1, 1], "RELIC.HEFTY_TABLET": [1, 1]},
+            "ascPicks": {"3": {"chars": {"TESTER": [1, 1]}, "picks": {}}},
+            "records": {"fastestWin": {"slug": SLUG, "char": "TESTER", "mins": 10.0, "ts": TS}}}, "multi": {}}
+
+
+def write(path, doc):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8") as f:
+        f.write(json.dumps(doc))
+
+
+def folder(tmp_path, pub=None, stats=None, events=None, raw=None):
+    pub = pub or page()
+    write(tmp_path / "raw" / ACCOUNT / "a.jsonl.gz", {**(raw or run_file()), "telemetry": {"log": events or log()}})
+    write(tmp_path / "ids" / f"{ACCOUNT}.json.gz", {"slug": SLUG})
+    write(tmp_path / "users" / SLUG / "2026-09.json.gz", {"runs": [pub]})
+    write(tmp_path / "users" / "_stats.json.gz", stats or totals())
+    return tmp_path
+
+
+def failed(data):
+    return {f["rule"] for f in cp.failures(cp.check(data, GAME)[2])}
+
+
+def test_a_right_page_passes_every_rule(tmp_path):
+    checked, passed, found = cp.check(folder(tmp_path), GAME)
+    assert found == []
+    assert set(checked) == set(cp.BY_NAME) - {"choice_gain"} and passed == checked
+
+
+def corrupt(path, value):
+    def apply(pub):
+        at = pub
+        for key in path[:-1]:
+            at = at[key]
+        at[path[-1]] = value
+    return apply
+
+
+CORRUPTIONS = {
+    "identity": corrupt(["seed"], "OTHER"),
+    "deck": corrupt(["finalDeck", 0, "upgrade"], 1),
+    "relics": corrupt(["finalRelics"], [{"id": "RELIC.ROCK"}]),
+    "minutes": corrupt(["mins"], 11.0),
+    "gold_gained": corrupt(["goldGained"], 31),
+    "hp_entering": corrupt(["timeline", 2, "hpBefore"], 61),
+    "choice_pick": corrupt(["timeline", 0, "cardsRewarded"], []),
+    "potions_held": corrupt(["fights", 0, "potions"], 0),
+    "relics_held": corrupt(["fights", 0, "relics"], 1),
+    "fight_result": corrupt(["fights", 0, "won"], False),
+    "cards_in_turn": corrupt(["records", "cardsInTurn", "n"], 2),
+    "energy_in_turn": corrupt(["records", "energyInTurn", "n"], 3),
+}
+
+
+@pytest.mark.parametrize("rule", sorted(CORRUPTIONS))
+def test_a_wrong_value_fails_its_rule(tmp_path, rule):
+    pub = page()
+    CORRUPTIONS[rule](pub)
+    assert rule in failed(folder(tmp_path, pub))
+
+
+def test_a_run_missing_from_the_page_fails_completeness_unless_held(tmp_path):
+    other = {**run_file(), "start_time": TS + 1}
+    data = folder(tmp_path)
+    write(data / "raw" / ACCOUNT / "b.jsonl.gz", other)
+    assert failed(data) == {"completeness"}
+    other["players"][0]["deck"].append({"id": "CARD.FROM-A_MOD"})
+    write(data / "raw" / ACCOUNT / "b.jsonl.gz", other)
+    assert failed(data) == set()
+
+
+@pytest.mark.parametrize("path, value", [
+    (["solo", "wins"], 0),
+    (["solo", "records", "fastestWin", "mins"], 9.0),
+    (["solo", "records", "fastestWin", "ts"], TS + 1),
+    (["solo", "ascPicks", "3", "chars", "TESTER"], [1, 0]),
+])
+def test_a_wrong_site_total_fails(tmp_path, path, value):
+    stats = totals()
+    corrupt(path, value)(stats)
+    assert failed(folder(tmp_path, stats=stats)) == {"site_totals"}
+
+
+def add_copy(data, doc, name="b"):
+    write(data / "raw" / ACCOUNT / f"{name}.jsonl.gz", doc)
+
+
+def missing_run(**changes):
+    return {**run_file(), "start_time": TS + 1, **changes}
+
+
+def modded(doc):
+    doc = copy.deepcopy(doc)
+    doc["players"][0]["deck"].append({"id": "CARD.FROM-A_MOD"})
+    return doc
+
+
+def test_a_missing_run_that_visited_an_event_outside_the_catalog_fails(tmp_path):
+    (tmp_path / "game_builds").mkdir()
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "game_builds" / "v0.1.0.json").write_text(json.dumps({"catalog": {
+        "cardData": {"CARD.ZAP": {}, "CARD.BONK": {"pool": "TESTER"}},
+        "relicData": {"RELIC.ROCK": {}, "RELIC.HEFTY_TABLET": {}}}}), encoding="utf-8")
+    (tmp_path / "tools" / "retired_ids.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "event_catalog.json").write_text(json.dumps({"EVENT.LISTED": {}}), encoding="utf-8")
+    game = cp.Game.load(tmp_path)
+    other = missing_run(build_id="v0.1.0")
+    other["map_point_history"][0][0]["rooms"] = [{"model_id": "EVENT.NEOW"}]
+    data = folder(tmp_path / "data")
+    add_copy(data, other)
+    assert [f["rule"] for f in cp.failures(cp.check(data, game, {"completeness"})[2])] == ["completeness"]
+
+
+def test_one_blocked_copy_and_one_good_copy_of_a_missing_run_fails(tmp_path):
+    data = folder(tmp_path)
+    add_copy(data, modded(missing_run()), "b")
+    assert failed(data) == set()
+    add_copy(data, missing_run(), "c")
+    assert failed(data) == {"completeness"}
+
+
+def test_unknown_content_on_a_version_with_no_snapshot_holds_only_with_a_gameplay_mod(tmp_path):
+    game = cp.Game(GAME.card_types, GAME.known, frozenset({"v0.1.0"}))
+    data = folder(tmp_path)
+    other = modded(missing_run(build_id="v0.2.0"))
+    add_copy(data, other)
+    assert cp.failures(cp.check(data, game, {"completeness"})[2])
+    add_copy(data, {**other, "slay_my_stats_mod": {"mods": [{"id": "x", "affects_gameplay": True}]}})
+    assert not cp.failures(cp.check(data, game, {"completeness"})[2])
+
+
+def test_the_last_publishable_copy_is_the_one_compared(tmp_path):
+    later = {**run_file(), "seed": "NEWER"}
+    data = folder(tmp_path)
+    add_copy(data, later, "b")
+    add_copy(data, modded({**later, "seed": "HELD"}), "c")
+    found = cp.failures(cp.check(data, GAME, {"identity"})[2])
+    assert [(f["field"], f["published"], f["expected"]) for f in found] == [("seed", "SEED", "NEWER")]
+
+
+@pytest.mark.parametrize("rule, key", [("cards_in_turn", "cardsInTurn"), ("energy_in_turn", "energyInTurn")])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_record_missing_from_the_page_fails_when_the_log_gives_it(tmp_path, rule, key, whole):
+    pub = page()
+    del (pub if whole else pub["records"])["records" if whole else key]
+    assert rule in failed(folder(tmp_path, pub))
+
+
+def test_a_log_that_cannot_give_a_figure_is_not_judged(tmp_path):
+    events = [e for e in log() if e["k"] != "action0"]
+    del events[3]["a"]["playIndex"]
+    found = cp.check(folder(tmp_path, events=events), GAME, {"cards_in_turn", "energy_in_turn"})[2]
+    assert sorted(f["rule"] for f in found if f["unjudged"]) == ["cards_in_turn", "energy_in_turn"]
+
+
+def test_a_retried_fight_counts_only_the_attempt_that_stood():
+    def play(f):
+        return f, "play1", {"auto": False, "playIndex": 0, "energySpent": 1}
+
+    fight = {"enc": "ENCOUNTER.MADE_UP_BOSS"}
+    ev = [(0, "fight0", fight), (0, "action0", {}), (0, "turn0", {"energy": 3}), (0, "energy+", {"n": 5}),
+          play(0), play(0), play(0), (0, "restart", {"attempt": 1, "turn": 1}),
+          (1, "fight0", {**fight, "attempt": 2}), (1, "action0", {}), (1, "turn0", {"energy": 3}),
+          play(1), (1, "side1", {"side": "Player", "energy": 2})]
+    events = [{"q": q, "f": f, "t": 1, "k": k, "a": a} for q, (f, k, a) in enumerate(ev)]
+    facts = cp.log_facts(events, 0, solo=True)
+    # by hand: the replay played 1 card on 3 energy; the abandoned attempt's 3 cards and 8 energy do not count
+    assert (facts["cards"], facts["energy"], facts["unjudged"]) == (1, 3, None)
+
+
+def test_gained_cards_at_a_screen_with_nothing_turned_down_are_counted_as_not_judged(tmp_path):
+    raw = run_file()
+    raw["map_point_history"][0][0]["player_stats"][0]["card_choices"] = []
+    found = cp.check(folder(tmp_path, raw=raw), GAME, {"choice_pick"})[2]
+    assert [f["unjudged"] for f in found] == [
+        "gained card, no turned-down card listed and no option proving a screen, RELIC.HEFTY_TABLET"]
+    assert not checked_passed(tmp_path, "choice_pick")
+
+
+def checked_passed(data, rule):
+    checked, passed, _ = cp.check(data, GAME, {rule})
+    return checked[rule] or passed[rule]
+
+
+def cheese():
+    raw, pub = run_file(), page()
+    first = raw["map_point_history"][0][0]
+    first["rooms"] = [{"model_id": "EVENT.ROOM_FULL_OF_CHEESE"}]
+    first["player_stats"][0].update(relic_choices=[], card_choices=[], event_choices=[
+        {"title": {"key": "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.GORGE.title"}}])
+    pub["eventCardsGained"] = {"CARD.ZAP": [{"floor": 0, "picked": True}]}
+    return raw, pub
+
+
+@pytest.mark.parametrize("change, fails", [
+    ({}, False),
+    ({"eventCardsGained": {}}, True),
+    ({"cardsOffered": {"CARD.ZAP": [{"floor": 0, "picked": True}]}}, True),
+])
+def test_a_card_from_a_proven_screen_is_a_gain_and_no_offer(tmp_path, change, fails):
+    raw, pub = cheese()
+    checked, passed, found = cp.check(folder(tmp_path, {**pub, **change}, raw=raw), GAME, {"choice_gain"})
+    assert checked["choice_gain"] == 1 and bool(cp.failures(found)) is fails
+
+
+def test_a_published_run_whose_every_copy_is_held_is_not_judged(tmp_path):
+    checked, passed, found = cp.check(folder(tmp_path, raw=modded(run_file())), GAME, {"identity"})
+    assert not checked and [f["unjudged"] for f in found] == [
+        "every copy is now held: content the game data does not have"]
+
+
+def test_a_log_only_on_a_held_copy_does_not_show_a_record_is_missing(tmp_path):
+    pub = page()
+    del pub["records"]
+    data = folder(tmp_path, pub, raw=modded(run_file()))
+    add_copy(data, run_file())
+    found = cp.check(data, GAME, {"cards_in_turn"})[2]
+    assert [f["unjudged"] for f in found] == ["the only log is on a copy the site holds or refuses"]
+
+
+def test_a_rule_that_checked_nothing_fails(tmp_path):
+    checked, passed, found = cp.check(folder(tmp_path), GAME, {"choice_pick"}, since=TS + 1)
+    text, failed_ = cp.report({"choice_pick"}, checked, passed, found)
+    assert failed_ and "nothing checked: choice_pick" in text
+    assert cp.main(["--data", str(tmp_path), "--rule", "site_totals", "--since", "2026-01-01",
+                    "--out", str(tmp_path.parent / "out.json")]) == 1
+
+
+def test_an_abandoned_fight_stored_as_lost_is_excepted(tmp_path):
+    raw, pub = {**run_file(), "win": False, "was_abandoned": True}, page()
+    pub["won"] = pub["fights"][0]["won"] = False
+    found = cp.check(folder(tmp_path, pub, raw=raw), GAME, {"fight_result"})[2]
+    assert found and cp.failures(found) == []
+
+
+def test_an_abandoned_run_takes_its_outcome_from_the_run_file(tmp_path):
+    raw, pub = {**run_file(), "was_abandoned": True}, page()
+    raw["map_point_history"][0][2]["player_stats"][0]["current_hp"] = 0
+    # the page wrongly says won, which must not make the lost fight look right
+    assert "fight_result" in failed(folder(tmp_path, pub, raw=raw))
+
+
+def tablet(extra_gained=(), relics=(), modifiers=()):
+    """A Hefty Tablet floor: CARD.ZAP picked, CARD.BONK turned down, plus what else was added."""
+    raw = run_file()
+    stats = raw["map_point_history"][0][0]["player_stats"][0]
+    stats["relic_choices"] += [{"choice": r, "was_picked": True} for r in relics]
+    stats["cards_gained"] += [{"id": c} for c in extra_gained]
+    raw["modifiers"] = [{"id": m} for m in modifiers]
+    return raw
+
+
+@pytest.mark.parametrize("extra, relics, modifiers", [
+    (["CARD.NEOWS_FURY"], ["RELIC.NEOWS_TORMENT"], []),
+    (["CARD.STRIKE_TESTER", "CARD.DEFEND_TESTER"], ["RELIC.LARGE_CAPSULE"], []),
+    (["CARD.BIG"], ["RELIC.ARCANE_SCROLL"], []),
+    (["CARD.ZAP", "CARD.ZAP"], [], ["MODIFIER.HOARDER"]),
+])
+def test_a_handed_over_card_is_not_expected_and_fails_as_a_pick(tmp_path, extra, relics, modifiers):
+    game = cp.Game(GAME.card_types, GAME.known, card_info={"CARD.BIG": ("Rare", "TESTER")})
+    raw = tablet(extra, relics, modifiers)
+    assert not cp.failures(cp.check(folder(tmp_path / "a", raw=raw), game, {"choice_pick"})[2])
+    pub = page()
+    pub["timeline"][0]["cardsRewarded"].append(extra[0])
+    assert cp.failures(cp.check(folder(tmp_path / "b", pub, raw=raw), game, {"choice_pick"})[2])
+
+
+@pytest.mark.parametrize("floor, relics, fails", [(1, 1, False), (3, 0, False), (3, 1, True)])
+def test_an_unrecorded_relic_counts_from_the_floor_on_it(tmp_path, floor, relics, fails):
+    raw, pub = run_file(), page()
+    raw["map_point_history"][0][0]["player_stats"][0]["relic_choices"] = []
+    # one relic, no recorded pick; the fight is on floor 3, so a relic added there was not held going in
+    raw["players"][0]["relics"] = [{"id": "RELIC.ROCK", "floor_added_to_deck": floor}]
+    pub["fights"][0]["relics"] = relics
+    assert bool(cp.failures(cp.check(folder(tmp_path, pub, raw=raw), GAME, {"relics_held"})[2])) is fails
+
+
+@pytest.mark.parametrize("potion, judged", [("POTION.X", True), ("POTION.NEVER_GAINED", False)])
+def test_a_potion_used_with_no_recorded_gain_is_not_judged(tmp_path, potion, judged):
+    raw, pub = run_file(), page()
+    raw["map_point_history"][0][2]["player_stats"][0]["potion_used"] = [potion]
+    checked, passed, found = cp.check(folder(tmp_path, pub, raw=raw), GAME, {"potions_held"})
+    assert bool(passed) is judged
+    assert [f["unjudged"] for f in found] == ([] if judged else ["a potion was used or thrown away with no recorded gain"])
+
+
+@pytest.mark.parametrize("max_hp, judged", [(80, True), (0, False)])
+def test_a_fight_with_a_blank_record_has_no_judged_result(tmp_path, max_hp, judged):
+    raw, pub = run_file(), page()
+    raw["map_point_history"][0][2]["player_stats"][0].update(max_hp=max_hp, current_hp=50 if max_hp else 0)
+    pub["fights"][0]["won"] = False
+    found = cp.check(folder(tmp_path, pub, raw=raw), GAME, {"fight_result"})[2]
+    assert bool(cp.failures(found)) is judged
+    assert bool([f for f in found if f["unjudged"]]) is not judged
+
+
+def test_a_log_whose_energy_does_not_add_up_is_unproven(tmp_path):
+    events = log()
+    events[-1]["a"]["energy"] = 0
+    pub = page()
+    pub["records"]["cardsInTurn"]["n"] = 9
+    checked, passed, found = cp.check(folder(tmp_path, pub, events=events), GAME, {"cards_in_turn"})
+    assert [f["unjudged"] for f in found] == ["unproven"]
+    assert not checked and not passed and not cp.failures(found)
+
+
+def test_a_coop_log_without_seats_is_not_judged():
+    assert cp.log_facts(log(), 0, solo=False)["unjudged"] == "no seats"
+
+
+def test_diff_lists_each_changed_value(tmp_path):
+    old, new = folder(tmp_path / "old"), tmp_path / "new"
+    pub = copy.deepcopy(page())
+    pub["timeline"][1]["hpBefore"] = 71
+    folder(new, pub)
+    assert cp.diff(old, new) == [{"run": f"{SLUG} {TS}", "field": "timeline[1].hpBefore", "old": 70, "new": 71}]
+
+
+def test_the_check_shares_no_page_code():
+    import re
+    source = open(cp.__file__, encoding="utf-8").read()
+    assert not re.search(r"^\s*(from|import)\s+(run|handler|records|build_site)\b", source, re.M)

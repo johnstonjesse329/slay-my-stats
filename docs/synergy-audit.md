@@ -130,8 +130,8 @@ cannot use is skipped rather than kept, so a path can be leaner than the deck
 as played. In a co-op run the panel follows the copy on screen, so switching to
 a teammate shows the paths their own offers supported.
 
-Known limits: shop prices are medians over recorded single-card visits (the
-shop rolls each price within about 10%), not what that visit paid; upgrades made
+Known limits: shop prices are the game's rule for the card's rarity and pool
+(the shop rolls each price within 5% of it), not what that visit paid; upgrades made
 later land on the cards the run kept, not on a path's new ones; and the synergy
 table is potential mechanics, not simulated play.
 

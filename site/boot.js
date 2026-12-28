@@ -1236,7 +1236,7 @@
       card("Players", num(players.length),
         `${num(players.filter(p => p.a10 > 0).length)} with an A10 win · ${num(players.filter(p => p.dread > 0).length)} with a Dread win`),
       card("Runs uploaded", num(stats.allRuns),
-        `${num(solo.runs)} solo · ${num(multi.runs)} multiplayer${daily ? ` · ${num(daily)} daily` : ""}`),
+        `${num(solo.runs)} solo · ${num(multi.runs)} multiplayer${daily ? ` · ${num(daily)} daily, Blitz and Custom` : ""}`),
       card("Hours played", num(Math.round(((solo.minutes || 0) + (multi.minutes || 0)) / 60))),
       card("Solo win %", pct(solo.wins, solo.runs), `${num(solo.wins)} of ${num(solo.runs)}`),
       // "Multi", not "Multiplayer": the same width as "Solo win %", so the two
