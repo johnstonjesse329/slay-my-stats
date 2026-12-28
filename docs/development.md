@@ -57,7 +57,8 @@ parse against the game's own labels.
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
-A plain run leaves two groups out unless what differs from `origin/main` (uncommitted files included) selects them:
+A plain run leaves two groups out unless what differs from `--base COMMIT` (default `origin/main`, uncommitted files
+included) selects them:
 
 - tests of the workflow tools (`TOOL_TESTS` in `tools/run_tests.py`: ship, release, the runner, the git hooks,
   `whats_at`);
@@ -65,8 +66,12 @@ A plain run leaves two groups out unless what differs from `origin/main` (uncomm
   `real_runs`, `data_coverage`).
 
 They are selected as under `--changed`, so a diff that cannot be read, or a file that cannot be classified, runs
-everything. The summary says how many files were left out. `--all` runs them too; `--files`, `--calibrate` and
-`--update-*` always work on the full set.
+everything, and so does a base that does not resolve (the run says so). The summary says how many files were left out
+and names the base. `--all` runs them too; `--files`, `--calibrate` and `--update-*` always work on the full set.
+
+Once prod has moved `main` to the release commit, the diff against `origin/main` is empty, so pass the commit prod was
+on before: `tools/run_tests.py --base <sha>`. A run whose HEAD is the base with nothing uncommitted warns that nothing
+can be selected. `--base` cannot be combined with `--changed`, which takes its own BASE.
 
 `tools/run_tests.py --changed [BASE]` runs only the test files needed by what differs from BASE (default
 `origin/main`, uncommitted and new files included, deleted and both sides of renames too). Add `--list` to print the
@@ -78,11 +83,13 @@ selection and the reason for each file without running anything. `tools/select_t
   file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next line.
 - Web files in a mixed change, docs, images and `intent-checks/` select the code naming the file or its folder, the
   tests that import or load that code directly, and tests whose source names the file.
+- The runner's recorded timings and known failures (`test_timings.json`, `test_baseline_failures.json`) select the
+  runner's own tests.
 - Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
   change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
 - `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
   `conftest.py` imports (directly or not) and any file not
-  listed above (data files included) run the full suite.
+  listed above (other data files included) run the full suite.
 
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
 only inside a command line string. Run `python tools/run_tests.py --all` before shipping, and after a game-data refresh.

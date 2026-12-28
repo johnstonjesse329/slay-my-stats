@@ -87,9 +87,11 @@ Ctrl-C stops queued files and kills running ones.
 Child runs drop PYTEST_ADDOPTS, GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
 
 LEFT OUT: tests of our own workflow tools (TOOL_TESTS) and finished-study tests (tools/power_curve/ except
-STUDY_KEPT) run only when the difference from origin/main, uncommitted files included, selects them
-(tools/select_tests.py); if it cannot be read or classified, everything runs. The summary counts what was left
-out; --all runs it too, and --files, --calibrate and --update-* always work on the full set.
+STUDY_KEPT) run only when the difference from --base (default origin/main), uncommitted files included,
+selects them (tools/select_tests.py); if it cannot be read or classified, or the base does not resolve,
+everything runs. A release passes the commit prod was on before, since main has moved by then. The summary
+counts what was left out and names the base; --all runs it too, and --files, --calibrate and --update-* always
+work on the full set.
 
 --changed [BASE] (default origin/main) runs only the files the difference from BASE needs, chosen by
 tools/select_tests.py; --list prints them with the reason and runs nothing.
@@ -177,16 +179,35 @@ def is_optional(rel: str) -> bool:
     return rel in TOOL_TESTS or (folder == "tools/power_curve" and name not in STUDY_KEPT)
 
 
-def left_out(discovered: list[Path], root: Path) -> list[Path]:
-    """The optional test files the difference from origin/main does not select."""
+def resolve_commit(root: Path, ref: str) -> str | None:
+    r = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"],
+                       cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def base_warning(root: Path, base: str) -> str:
+    """Why the diff against `base` cannot do its job, or ""."""
+    commit = resolve_commit(root, base)
+    if commit is None:
+        return f"WARNING: base {base} does not resolve to a commit, so every test file runs."
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ui_checks
+    if commit == resolve_commit(root, "HEAD") and ui_checks.changed_since(base, cwd=root) == []:
+        return (f"WARNING: HEAD is the base {base} and nothing is uncommitted, so no left-out test can be "
+                "selected; pass --base COMMIT or --all.")
+    return ""
+
+
+def left_out(discovered: list[Path], root: Path, base: str = "origin/main") -> list[Path]:
+    """The optional test files the difference from `base` does not select."""
     rel = {f.relative_to(root).as_posix(): f for f in discovered}
     optional = [n for n in rel if is_optional(n)]
-    if not optional:
+    if not optional or resolve_commit(root, base) is None:
         return []
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import select_tests
     import ui_checks
-    picked, _ = select_tests.select(root, ui_checks.changed_since("origin/main", cwd=root), list(rel))
+    picked, _ = select_tests.select(root, ui_checks.changed_since(base, cwd=root), list(rel))
     return [rel[n] for n in optional if n not in picked]
 
 
@@ -905,7 +926,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="run only the files the changes since BASE (default origin/main) need")
     ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
     ap.add_argument("--all", action="store_true",
-                    help="also run the tool and study tests the diff against origin/main does not select")
+                    help="also run the tool and study tests the diff against --base does not select")
+    ap.add_argument("--base", metavar="COMMIT",
+                    help="what a plain run diffs against to leave tool and study tests out (default origin/main)")
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
     ap.add_argument("--cap", type=float, default=240, help="per-file seconds")
     ap.add_argument("--deadline", type=float, default=570, help="whole-run seconds")
@@ -952,12 +975,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.all and a.changed is not None:
         ap.error("--all cannot be combined with --changed")
+    if a.base is not None and a.changed is not None:
+        ap.error("--base cannot be combined with --changed; use --changed BASE")
 
     discovered = discover(root)
     files = discovered
     omitted: list[Path] = []
+    base, warning = "", ""
     if not (a.all or a.files or a.calibrate or a.update_baseline or a.update_timings or a.changed is not None):
-        omitted = left_out(discovered, root)
+        base = a.base or "origin/main"
+        warning = base_warning(root, base)
+        if warning:
+            print(warning)
+        omitted = left_out(discovered, root, base)
         files = [f for f in discovered if f not in omitted]
     if a.changed is not None:
         files = changed_files(discovered, root, a.changed, a.list)
@@ -1245,8 +1275,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PARTIAL RUN: only the test files the changes since {a.changed} need "
               f"({len(files) + len(nodata_results)} of {len(discovered)}), not the full suite.")
     if omitted:
-        print(f"LEFT OUT: {len(omitted)} tool and study test file(s) the diff against origin/main does not "
+        print(f"LEFT OUT: {len(omitted)} tool and study test file(s) the diff against {base} does not "
               "select; run them with --all, or name them with --files.")
+    if warning:
+        print(warning)
     return 1 if (new or bad_status or unclean or not_run) else 0
 
 
