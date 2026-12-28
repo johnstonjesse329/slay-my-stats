@@ -145,12 +145,13 @@ def west_alarm_regex(name: str) -> re.Pattern:
     return re.compile(rf"^{re.escape(PROD_PREFIX)}{re.escape(name)}Alarm[0-9A-F]{{8}}-[A-Za-z0-9]+$")
 
 
-def metric_period(since: dt.datetime, now: dt.datetime) -> int:
+def metric_period(since: dt.datetime, now: dt.datetime, today: dt.datetime | None = None) -> int:
     """A get-metric-statistics period valid for the window: a multiple of 60, at most 1440 datapoints, and a
-    multiple of 3600 once the start is more than 15 days old (CloudWatch keeps finer data only that long)."""
+    multiple of 3600 once the start is more than 15 days old (CloudWatch keeps finer data only that long).
+    `now` ends the window; `today` is the real current time the start's age is counted from (default `now`)."""
     window = max(60, int((now - since).total_seconds()))
     period = max(300, math.ceil(window / 1440 / 60) * 60)
-    if (now - since).days >= 15:
+    if ((today or now) - since).days >= 15:
         period = math.ceil(period / 3600) * 3600
     return period
 
@@ -196,19 +197,22 @@ _CLIENTS: dict = {}
 
 
 class RateLimiter:
-    """Spaces the callers of wait() at least 1/rate seconds apart, across threads. No bursts."""
+    """Spaces the returns of wait() at least 1/rate seconds apart, across threads. No bursts: a slot is taken at
+    the time a caller actually goes, so callers that overslept cannot fire together."""
 
     def __init__(self, rate: float, clock: Callable = time.monotonic, sleep: Callable = time.sleep):
         self.gap, self.clock, self.sleep = 1 / rate, clock, sleep
         self.next, self.lock = 0.0, threading.Lock()
 
     def wait(self) -> None:
-        with self.lock:
-            now = self.clock()
-            at = max(now, self.next)
-            self.next = at + self.gap
-        if at > now:
-            self.sleep(at - now)
+        while True:
+            with self.lock:
+                now = self.clock()
+                if now >= self.next:
+                    self.next = now + self.gap
+                    return
+                pause = self.next - now
+            self.sleep(pause)
 
 
 LOG_LIMITER = RateLimiter(LOG_RATE)
@@ -221,12 +225,15 @@ def before_log_send(**_) -> None:
 
 def connect() -> None:
     """One boto3 client per service and region, made before any thread starts (a session is not thread-safe,
-    its clients are). The profile comes from AWS_PROFILE (default sms-claude)."""
+    its clients are). Credentials are found in the CLI's order: keys in the environment win, else the profile
+    AWS_PROFILE (default sms-claude)."""
     import boto3
     from botocore.config import Config
-    session = boto3.Session(profile_name=os.environ.get("AWS_PROFILE", "sms-claude"))
+    # Not Session(profile_name=...): naming the profile there makes boto3 ignore keys in the environment.
+    os.environ.setdefault("AWS_PROFILE", "sms-claude")
+    session = boto3.Session()
     # "adaptive" also slows a client down once AWS throttles it, say when another run shares the quota.
-    config = Config(retries={"mode": "adaptive", "total_max_attempts": MAX_ATTEMPTS}, connect_timeout=10, read_timeout=60,
+    config = Config(retries={"mode": "adaptive", "total_max_attempts": MAX_ATTEMPTS}, connect_timeout=10, read_timeout=20,
                     max_pool_connections=20)
     for service, region in AWS_CLIENTS:
         _CLIENTS[service, region] = session.client(service, region_name=region, config=config)
@@ -292,8 +299,12 @@ class Ctx:
     task_info: Callable = task_info
     cache: dict = field(default_factory=dict)
     notes: set = field(default_factory=set)
+    today: dt.datetime | None = None   # the real current time, when `now` (the window's end) is in the past
     log_slots: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(LOG_REQUESTS))
     locks: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        self.today = self.today or self.now
 
     def once(self, key, fn):
         """fn()'s value, fetched once however many threads ask; a failed fetch is not cached."""
@@ -302,13 +313,16 @@ class Ctx:
                 self.cache[key] = fn()
             return self.cache[key]
 
-    def pages(self, region: str, service: str, operation: str, token: str = "NextToken", next_token: str = "",
+    def pages(self, region: str, service: str, operation: str, key: str, token: str = "NextToken", next_token: str = "",
               **params):
         """Every page of a list call. `token` is the request's page parameter, `next_token` the response's when it
-        is named differently. An empty page can still carry a token."""
+        is named differently. An empty page can still carry a token. AWS sends the list's `key` even when it is
+        empty, so an answer without it is not one (say, an HTTP 200 HTML page) and raises."""
         seen = set()
         while True:
             page = self.aws(region, service, operation, **params)
+            if key not in page:
+                raise RuntimeError(f"{service} {operation} answered without {key}")
             yield page
             more = page.get(next_token or token)
             if not more:
@@ -319,7 +333,7 @@ class Ctx:
             params[token] = more
 
     def listed(self, region: str, service: str, operation: str, key: str, **kw) -> list:
-        return [item for page in self.pages(region, service, operation, **kw) for item in page.get(key, [])]
+        return [item for page in self.pages(region, service, operation, key, **kw) for item in page[key]]
 
     # shared reads -----------------------------------------------------------
     def alarms(self) -> list[dict]:
@@ -370,23 +384,23 @@ class Ctx:
         the window cannot be judged: that raises (the check FAILs) instead of reporting a quiet log."""
         days = self.retention_days(group)
         start = self.since
-        if days and stage_of(group) == "prod" and self.since < self.now - dt.timedelta(days=days):
+        if days and stage_of(group) == "prod" and self.since < self.today - dt.timedelta(days=days):
             if LOG_RETENTION_HELPER.match(group):
                 # The CDK helper only runs during deploys and keeps one day: scan what it still holds.
-                start = self.now - dt.timedelta(days=days)
+                start = min(self.now, self.today - dt.timedelta(days=days))
                 self.notes.add(f"LogRetention helper scanned for its last {days} day{'s' if days != 1 else ''} only")
             else:
                     raise RuntimeError(f"window starts {iso(self.since)}, before {group} retention of {days} days; "
                                    f"events older than that are gone, so the log cannot be judged")
         # One chain of pages per group: splitting the window into slices only adds requests against LOG_RATE.
-        events, pages = [], self.pages(REGION, "logs", "filter_log_events", token="nextToken", logGroupName=group,
+        events, pages = [], self.pages(REGION, "logs", "filter_log_events", "events", token="nextToken", logGroupName=group,
                                        startTime=ms(start), endTime=ms(self.now), filterPattern=pattern)
         while True:
             with self.log_slots:
                 page = next(pages, None)
             if page is None:
                 break
-            events += page.get("events", [])
+            events += page["events"]
             if len(events) >= MAX_EVENTS:
                 raise RuntimeError(f"truncated at {len(events)} events in {group}")
         if len({e["eventId"] for e in events}) != len(events):
@@ -397,7 +411,7 @@ class Ctx:
         """(sum, datapoint count) over the window for each (namespace, metric, dimension or None). A count of 0
         means CloudWatch returned nothing, which callers must say out loud rather than treat as a quiet zero where
         datapoints are expected. An answer that is missing, partial or carries a message raises."""
-        period = metric_period(self.since, self.now)
+        period = metric_period(self.since, self.now, self.today)
         out = []
         for first in range(0, len(queries), METRIC_BATCH):
             batch = [{"Id": f"m{i}", "MetricStat": {
@@ -406,10 +420,10 @@ class Ctx:
                 "Period": period, "Stat": "Sum"}}
                 for i, (namespace, metric, dim) in enumerate(queries[first:first + METRIC_BATCH])]
             values, status = collections.defaultdict(list), {}
-            for page in self.pages(region, "cloudwatch", "get_metric_data", MetricDataQueries=batch,
+            for page in self.pages(region, "cloudwatch", "get_metric_data", "MetricDataResults", MetricDataQueries=batch,
                                    StartTime=self.since.replace(microsecond=0),
                                    EndTime=self.now.replace(microsecond=0)):
-                results = page.get("MetricDataResults", [])
+                results = page["MetricDataResults"]
                 messages = page.get("Messages", []) + [m for r in results for m in r.get("Messages", [])]
                 if messages:
                     raise RuntimeError(f"get_metric_data: {str(messages[0])[:160]}")
@@ -859,12 +873,12 @@ def main(argv=None) -> int:
     window.add_argument("--since", default="24h", help="Nh, Nm, Nd or an ISO time (default 24h)")
     window.add_argument("--against", metavar="BEFORE_JSON", help="report only what is new since that --json report")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
-    # Ends the window at a past time, to compare two readers on the same window. Retention is judged from that
-    # time, not from today, so it is not for judging prod.
+    # Ends the window at a past time, to compare two readers on the same window. Retention and metric resolution
+    # are still judged from today.
     ap.add_argument("--until", metavar="ISO", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    now = dt.datetime.now(dt.timezone.utc)
-    now = parse_ts(args.until) if args.until else now
+    today = dt.datetime.now(dt.timezone.utc)
+    now = parse_ts(args.until) if args.until else today
     before = load_report(args.against) if args.against else None
     since = parse_ts(before["now"]) if _usable(before) else parse_since(args.since, now)
     try:
@@ -872,7 +886,11 @@ def main(argv=None) -> int:
     except ImportError:
         print("prod_check needs boto3: run it with infra\\.venv\\Scripts\\python.exe", file=sys.stderr)
         return 2
-    report = run_checks(Ctx(since=since, now=now))
+    except Exception as e:  # noqa: BLE001 - no clients, no verdict
+        print(f"prod_check could not connect to AWS: {type(e).__name__}: {' '.join(str(e).split())[:200]}",
+              file=sys.stderr)
+        return 2
+    report = run_checks(Ctx(since=since, now=now, today=today))
     if not args.against:
         print(json.dumps(report, indent=2) if args.json else render(report))
         return 0 if report["ok"] else 1

@@ -8,6 +8,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -579,6 +580,32 @@ class FailedReads(unittest.TestCase):
                     self.assertIn(type(error).__name__, r["evidence"])
 
 
+class MissingKey(unittest.TestCase):
+    def test_an_answer_without_its_list_is_a_crash_not_empty(self):
+        for op, numbers in FailedReads.USERS.items():
+            class Html(Fake):
+                def __call__(self, region, service, called, **kw):
+                    if called == op:
+                        return {"ResponseMetadata": {"HTTPStatusCode": 200}}
+                    return super().__call__(region, service, called, **kw)
+            checks = pc.run_checks(make_ctx(Html()))["checks"]
+            for n in numbers:
+                r = checks[n - 1]
+                self.assertEqual((r["status"], r["crashed"]), ("FAIL", True), (op, n, r["evidence"]))
+                self.assertIn("answered without", r["evidence"])
+
+
+class PastWindow(unittest.TestCase):
+    """--until: what CloudWatch still holds depends on today, not on the window's end."""
+
+    def test_retention_and_period_count_from_today(self):
+        ctx = make_ctx(Fake(retention={g: 7 for g in GROUPS}), today=NOW + dt.timedelta(days=20))
+        with self.assertRaisesRegex(RuntimeError, "retention of 7 days"):
+            ctx.filter_events(GROUPS[0], "p")
+        ctx.metrics(pc.REGION, [("n", "m", None)])
+        self.assertEqual(ctx.aws.calls[-1][3]["MetricDataQueries"][0]["MetricStat"]["Period"], 3600)
+
+
 class TwoPages(Fake):
     """Splits `op`'s answer in two pages; the first is empty and only carries the token."""
 
@@ -598,7 +625,7 @@ class TwoPages(Fake):
         if sent is None:
             empty = {k: [] for k in answer}
             if op == "get_metric_data":
-                empty["MetricDataResults"] = [{"Id": r["Id"], "Values": [], "StatusCode": "PartialData"}
+                empty["MetricDataResults"] = [{"Id": r["Id"], "Values": r["Values"], "StatusCode": "PartialData"}
                                               for r in answer["MetricDataResults"]]
             return {**empty, out_token: "page2"}
         assert sent == "page2", sent
@@ -632,8 +659,9 @@ class Paging(unittest.TestCase):
         self.assertEqual(s, "FAIL", ev)
 
     def test_metrics_pages_accumulate(self):
-        s, ev = self.both("get_metric_data", 6, metrics={("ProdLambdaErrors", ""): 2})
-        self.assertIn("ProdLambdaErrors 2", ev)
+        fake = TwoPages("get_metric_data", metrics={("ProdLambdaErrors", ""): 2})
+        self.assertEqual(make_ctx(fake).metrics(pc.REGION, [("n", "ProdLambdaErrors", None)]), [(4, 2)])
+        self.assertTrue(fake.second)
 
 
 class MetricAnswers(unittest.TestCase):
@@ -693,22 +721,31 @@ class EventReads(unittest.TestCase):
 
 class LogRate(unittest.TestCase):
     def test_limiter_spaces_calls_without_bursts(self):
-        now, slept = [100.0], []
-        limiter = pc.RateLimiter(5, clock=lambda: now[0], sleep=slept.append)
+        now, slept, late = [100.0], [], [0.0]
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds + late[0]
+        limiter = pc.RateLimiter(5, clock=lambda: now[0], sleep=sleep)
         for _ in range(3):
             limiter.wait()
-        self.assertEqual([round(x, 3) for x in slept], [0.2, 0.4])
+        self.assertEqual([round(x, 3) for x in slept], [0.2, 0.2])
         now[0] += 10   # an idle stretch saves up nothing
         del slept[:]
         limiter.wait()
         limiter.wait()
         self.assertEqual([round(x, 3) for x in slept], [0.2])
+        del slept[:]
+        late[0] = 1.0   # an overslept caller: the next one is spaced from when it really went
+        limiter.wait()
+        late[0] = 0.0
+        limiter.wait()
+        self.assertEqual([round(x, 3) for x in slept], [0.2, 0.2])
         self.assertLess(pc.LOG_RATE, 10)
 
     def test_every_attempt_of_a_log_request_waits_and_throttles_are_retried(self):
         from botocore.awsrequest import AWSResponse
-        with mock.patch.dict("os.environ", {"AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x"}), \
-                mock.patch("boto3.Session", _offline_session()), mock.patch.dict(pc._CLIENTS, clear=True):
+        with offline_aws(AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x"):
             pc.connect()
             client = pc._CLIENTS["logs", pc.REGION]
             self.assertEqual(client.meta.config.retries["mode"], "adaptive")
@@ -726,11 +763,40 @@ class LogRate(unittest.TestCase):
         self.assertEqual((wait.call_count, answers), (2, []))
 
 
-def _offline_session():
-    """boto3.Session without the named profile, so the test needs none."""
-    import boto3
-    real = boto3.Session
-    return lambda profile_name: real()
+@contextlib.contextmanager
+def offline_aws(**env):
+    """An environment whose only AWS config is a made-up sms-claude profile, with `env` on top and no clients."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "config"
+        config.write_text("[profile sms-claude]\naws_access_key_id = from-profile\naws_secret_access_key = y\n",
+                          encoding="utf-8")
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
+        clean.update(AWS_CONFIG_FILE=str(config), AWS_SHARED_CREDENTIALS_FILE=str(Path(tmp) / "none"), **env)
+        with mock.patch.dict(os.environ, clean, clear=True), mock.patch.dict(pc._CLIENTS, clear=True), \
+                mock.patch("boto3.DEFAULT_SESSION", None):
+            yield
+
+
+class Credentials(unittest.TestCase):
+    def key(self):
+        pc.connect()
+        return pc._CLIENTS["logs", pc.REGION]._request_signer._credentials.access_key
+
+    def test_environment_keys_win(self):
+        with offline_aws(AWS_ACCESS_KEY_ID="from-env", AWS_SECRET_ACCESS_KEY="x"):
+            self.assertEqual(self.key(), "from-env")
+            self.assertEqual(os.environ["AWS_PROFILE"], "sms-claude")
+
+    def test_else_the_default_profile(self):
+        with offline_aws():
+            self.assertEqual(self.key(), "from-profile")
+
+    def test_a_missing_profile_is_one_line_and_exit_2(self):
+        err = io.StringIO()
+        with offline_aws(AWS_PROFILE="no-such-profile"), contextlib.redirect_stderr(err):
+            self.assertEqual(pc.main(["--json"]), 2)
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertIn("ProfileNotFound", err.getvalue())
 
 
 class NoBoto(unittest.TestCase):

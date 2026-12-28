@@ -38,6 +38,7 @@ RETRY_AFTER_S = 65   # the upload check's account has a 60 s cooldown, which the
 CHECKS = ("upload", "aws", "prod")
 PROD_OK_FILE = "slay-my-stats-prod-ok"   # written by deploy.py after a prod deploy's last step
 CDK_TIMEOUT_S = 600
+PROD_CHECK_TIMEOUT_S = 300
 TIMED_OUT = 124
 APPROVAL_EXPORTS = Path("local_data") / "deploy-build-approval"
 
@@ -406,10 +407,10 @@ class Run:
             release.prepare_worktree(self.repo, wt, c["tip"])
         return wt
 
-    def tool(self, c: dict, name: str, *args, capture: bool = False) -> tuple[int, str]:
+    def tool(self, c: dict, name: str, *args, capture: bool = False, timeout: float | None = None) -> tuple[int, str]:
         wt = self.worktree(c)
         self.say(f"run: tools/{name} {' '.join(args)}")
-        return self.runner.run([self.py, str(wt / "tools" / name), *args], wt, _env(), capture)
+        return self.runner.run([self.py, str(wt / "tools" / name), *args], wt, _env(), capture, timeout=timeout)
 
     def dirty(self, wt: Path) -> list[str]:
         """Uncommitted tracked or untracked files in `wt` (ignored ones are fine)."""
@@ -679,7 +680,7 @@ class Run:
     # prod
 
     def report(self, c: dict, *args) -> dict:
-        rc, out = self.tool(c, "prod_check.py", *args, "--json", capture=True)
+        rc, out = self.tool(c, "prod_check.py", *args, "--json", capture=True, timeout=PROD_CHECK_TIMEOUT_S)
         try:
             doc = json.loads(out[out.index("{"):])
             assert isinstance(doc["checks"], list)

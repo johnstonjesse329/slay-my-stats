@@ -90,6 +90,7 @@ class Fake:
     def __init__(self, t):
         self.t, self.calls, self.fail, self.crash = t, [], {}, set()
         self.upload_rcs, self.problems, self.broke_by_deploy, self.cdk_out = [], [], [], CDK
+        self.prod_check_timeouts = []
         self.tests_rc, self.tests_out, self.tests_cmds = 0, "TOTAL collected=1 passed=1 failed=0\n", []
 
     def start(self, cmd, cwd, env, log):
@@ -135,6 +136,7 @@ class Fake:
         else:
             label = "compare" if "--against" in args else "before"
             self.calls.append(label)
+            self.prod_check_timeouts.append(timeout)
             return self.prod_check(label, args)
         self.point(label)
         return rc, ""
@@ -417,6 +419,14 @@ class Recovery(World):
         self.fake.prod_check = crashed
         self.assertEqual(self.cont(), 2, self.out())
         self.assertIn("health could not be read", self.out())
+        self.assertNotIn("ship prod", self.fake.calls)
+
+    def test_a_hung_prod_check_is_ended_and_unchecked(self):
+        self.approve()
+        self.fake.fail["before"] = release_run.TIMED_OUT
+        self.assertEqual(self.cont(), 2, self.out())
+        self.assertIn("did not produce a report", self.out())
+        self.assertEqual(self.fake.prod_check_timeouts, [300])
         self.assertNotIn("ship prod", self.fake.calls)
 
     def compare_with(self, new_state):
