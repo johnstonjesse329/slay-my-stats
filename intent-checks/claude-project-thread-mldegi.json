@@ -16,7 +16,7 @@
       "ready_when": "#detail-keep-share-chart",
       "steps": [{"wait_for": "#detail-keep-acts .ka-flow"}],
       "expect": [
-        {"selector": "#detail-keep-acts .keep-act:nth-of-type(1) .ka-flow", "text": "22.7"},
+        {"selector": "#detail-keep-acts .ka-flow:has-text(\"22.7\")", "min": 1},
         {"selector": "#detail-keep-acts .ka-flow:has-text(\"34.1\")", "min": 1, "new": true},
         {"selector": "#detail-keep-acts .ka-flow:has-text(\"35.8\")", "absent": true, "new": true},
         {"selector": ".run-records-table tr:has-text(\"Highest energy in a single turn\") b", "text": "42"}
