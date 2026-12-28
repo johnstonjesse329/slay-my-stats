@@ -1202,6 +1202,18 @@ class InsertRows(unittest.TestCase):
             run_db.insert_rows(con, "t", [("x", 1, "y"), ("x", 1)])
 
 
+class NoRowByRowWrites(unittest.TestCase):
+    # statements allowed to run once per row: few rows, and not an insert
+    ALLOWED = ['con.executemany("UPDATE runs SET build_key = ? WHERE build = ? AND build_key IS DISTINCT FROM ?",']
+
+    def test_executemany_only_at_allowed_statements(self):
+        source = Path(run_db.__file__).read_text(encoding="utf-8")
+        found = [line.strip() for line in source.splitlines() if "executemany(" in line]
+        self.assertEqual(found, self.ALLOWED,
+                         "executemany writes row by row and is very slow in DuckDB: use insert_rows() (for an "
+                         "update, insert_rows into a temp table and one UPDATE ... FROM).")
+
+
 class IntentFromLogs(unittest.TestCase):
     """tel_turns.intent comes from the enemy move tables, picked by the matched run's ascension with the
     threshold telemetry_report uses, through run_db's own raw-log path (not derive alone)."""

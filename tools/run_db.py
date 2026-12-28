@@ -940,7 +940,7 @@ def refresh_data_build(con, rs):
             rows.append((b, "exact", b, None, gdr.gb.is_beta(b, rs.policy), False))  # beta-info-ok: builds.beta column
     rows = [(*r[:5], r[0] == latest) for r in rows]
     if rows:
-        con.executemany("INSERT INTO data_build VALUES (?, ?, ?, ?, ?, ?)", rows)
+        insert_rows(con, "data_build", rows)
 
 
 def create_data_views(con):
@@ -1019,7 +1019,7 @@ def load_jobs(con, folder):
         if f.exists():
             rows = job_rows(f, key)
             if rows:
-                con.executemany(f"INSERT INTO {t} VALUES (?, ?, ?, ?, ?)", rows)
+                insert_rows(con, t, rows)
             stamp = datetime.datetime.fromtimestamp(f.stat().st_mtime, datetime.timezone.utc)
             found.append(f"{f.name} {stamp:%Y-%m-%d}")
     if not found:
@@ -1080,7 +1080,7 @@ def load_shop(con, args, only=None):
     if only is None:
         con.execute("INSERT INTO _only SELECT run_id FROM runs")
     elif only:
-        con.executemany("INSERT INTO _only VALUES (?)", [(r,) for r in only])
+        insert_rows(con, "_only", [(r,) for r in only])
     con.execute("CREATE TABLE shop_price_rules (kind VARCHAR, rarity VARCHAR, base_price INTEGER, roll_low DOUBLE, "
                 "roll_high DOUBLE, note VARCHAR)")
     insert_rows(con, "shop_price_rules", SHOP_RULES)
@@ -1180,7 +1180,7 @@ def load_shop(con, args, only=None):
         visits.append((run_id, floor, act, entry, after, spent, gg, rs, rb, ps, pb, cb, bool(n), price))
     con.execute("CREATE TEMP TABLE _paid (run_id VARCHAR, floor INTEGER, paid INTEGER)")
     if paid:
-        con.executemany("INSERT INTO _paid VALUES (?, ?, ?)", paid)
+        insert_rows(con, "_paid", paid)
     con.execute("""UPDATE shop_items SET paid_price = _paid.paid FROM _paid
         WHERE shop_items.run_id = _paid.run_id AND shop_items.floor = _paid.floor AND shop_items.bought""")
     # affordable: the exact price when known, else the top of the roll, against the gold on arriving
@@ -1192,7 +1192,7 @@ def load_shop(con, args, only=None):
         potions_seen INTEGER, potions_bought INTEGER, cards_bought INTEGER, removed BOOLEAN, removal_price INTEGER)""")
     con.execute("DELETE FROM shop_visits WHERE run_id IN (SELECT run_id FROM _only)")
     if visits:
-        con.executemany("INSERT INTO shop_visits VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", visits)
+        insert_rows(con, "shop_visits", visits)
     for t in ("_base", "_shop", "_disc", "_paid", "_only"):
         con.execute(f"DROP TABLE {t}")
     return "shop prices: " + ("; ".join(notes) if notes else f"{shop.name}, rarity per run build (card_defs / relic_defs / potion_defs)")
@@ -1237,7 +1237,7 @@ def link_telemetry(con, data):
     con.execute("UPDATE runs SET tel_run_key = NULL WHERE tel_run_key IS NOT NULL")
     con.execute("CREATE TEMP TABLE _link(run_id VARCHAR, tel_run_key VARCHAR)")
     if links:
-        con.executemany("INSERT INTO _link VALUES (?, ?)", list(links.items()))
+        insert_rows(con, "_link", list(links.items()))
     con.execute("UPDATE runs SET tel_run_key = _link.tel_run_key FROM _link WHERE runs.run_id = _link.run_id")
     con.execute("DROP TABLE _link")
     matched = con.execute("SELECT count(*) FROM tel_runs WHERE matched").fetchone()[0]
@@ -1404,7 +1404,7 @@ def rate_runs(con, demand_path, measured_path, only=None):
     if only is None:
         con.execute("INSERT INTO _rate_only SELECT run_id FROM runs")
     elif only:
-        con.executemany("INSERT INTO _rate_only VALUES (?)", [(r,) for r in only])
+        insert_rows(con, "_rate_only", [(r,) for r in only])
     mine = "run_id IN (SELECT run_id FROM _rate_only)"
     con.execute(f"UPDATE runs SET rating = NULL WHERE {mine} AND rating IS NOT NULL")
     demand_path = Path(demand_path) if demand_path and str(demand_path).lower() != "none" else None
@@ -1446,7 +1446,11 @@ def rate_runs(con, demand_path, measured_path, only=None):
         if word:
             out.append((word, rid))
     if out:
-        con.executemany("UPDATE runs SET rating = ? WHERE run_id = ?", out)
+        con.execute("CREATE TEMP TABLE _rating (rating VARCHAR, run_id VARCHAR)")
+        insert_rows(con, "_rating", out)
+        # run_id is the primary key of runs and `out` has one row per run, so each row matches once
+        con.execute("UPDATE runs SET rating = _rating.rating FROM _rating WHERE runs.run_id = _rating.run_id")
+        con.execute("DROP TABLE _rating")
     con.execute("DROP TABLE _rate_only")
     return ratings_note(con, demand_path)
 
@@ -1850,9 +1854,9 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
             con.execute(f"COPY {tab} ({', '.join(names[:width])}) FROM '{(Path(scratch) / (tab + '.csv')).as_posix()}' "
                         f"(FORMAT csv, DELIMITER ',', QUOTE '\"', ESCAPE '\"', NULL '\\N', HEADER false, AUTO_DETECT false)")
         now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-        con.executemany("INSERT INTO tel_files VALUES (?, ?, ?, ?, ?, ?)",
-                        [[f.relative_to(folder).as_posix(), *want[f.relative_to(folder).as_posix()][:2], key,
-                          str(TEL_LOG_VERSION), now] for f, key in loaded])
+        insert_rows(con, "tel_files",
+                    [[f.relative_to(folder).as_posix(), *want[f.relative_to(folder).as_posix()][:2], key,
+                      str(TEL_LOG_VERSION), now] for f, key in loaded])
     if loaded:
         check_intent(con, coverage, runs_in)
     keys = [r[0] for r in con.execute("SELECT run_key FROM tel_files").fetchall()] if rematch_all else [k for _, k in loaded]
@@ -2194,9 +2198,9 @@ def _build(args, holder):
     steps.mark("copy rows")
     now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     if loaded:
-        con.executemany("INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        [(key, size, mt, parser, derivation_key(), now, n, json.dumps(sk), json.dumps(counts))
-                         for key, size, mt, parser, n, sk, counts in loaded])
+        insert_rows(con, "files",
+                    [(key, size, mt, parser, derivation_key(), now, n, json.dumps(sk), json.dumps(counts))
+                     for key, size, mt, parser, n, sk, counts in loaded])
     if "build_key" not in {r[0] for r in con.execute("DESCRIBE runs").fetchall()}:
         con.execute("ALTER TABLE runs ADD COLUMN build_key INTEGER")
     if loaded or full_build:
