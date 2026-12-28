@@ -62,9 +62,10 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
 selection and the reason for each file without running anything. `tools/select_tests.py` picks them:
 
 - A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
-- Web files (`js/`, `site/`, `dashboard.css`), docs, images and `intent-checks/` select the tests that reach code naming
-  the file or its folder. Web changes usually select most of the suite.
-- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing).
+- Web files (`js/`, `site/`, `dashboard.css`), docs, images and `intent-checks/` select the code naming the file or
+  its folder, the tests that import or load that code directly, and tests whose source names the file.
+- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
+  change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
 - `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
   `conftest.py` imports (directly or not) and any file not
   listed above (data files included) run the full suite.

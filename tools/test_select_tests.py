@@ -112,6 +112,42 @@ def test_a_module_a_conftest_imports_is_the_full_suite(tree):
     assert sorted(picked) == sorted(tree[1]) and "conftest.py" in reason
 
 
+def test_a_web_file_does_not_walk_past_the_tests_that_load_its_readers(tree):
+    (tree[0] / "tools" / "site_user.py").write_text("import build_site\n", encoding="utf-8")
+    (tree[0] / "tools" / "test_far.py").write_text("import site_user\n", encoding="utf-8")
+    picked, _ = st.select(tree[0], ["js/a.js"], [*tree[1], "tools/test_far.py"])
+    assert sorted(picked) == ["tools/test_build.py"]
+
+
+def test_a_conftest_behind_a_web_file_reader_is_the_full_suite(tree):
+    (tree[0] / "tools" / "site_user.py").write_text("import build_site\n", encoding="utf-8")
+    (tree[0] / "tools" / "conftest.py").write_text("import site_user\n", encoding="utf-8")
+    picked, reason = st.select(tree[0], ["js/a.js"], tree[1])
+    assert sorted(picked) == sorted(tree[1]) and "conftest.py" in reason
+
+
+@pytest.mark.parametrize("changed, runs", [
+    (["dashboard.css"], False),
+    (["js/a.js", "site/a.html"], False),
+    (["docs/a.md"], True),                  # only web files were reviewed for NOT_WEB
+    (["js/a.js", "tools/helper.py"], True),
+])
+def test_web_only_changes_skip_the_scans_that_read_no_web_file(tree, changed, runs):
+    scan_test = "tools/test_no_detached_process.py"
+    picked, _ = st.select(tree[0], changed, [*tree[1], scan_test])
+    assert (scan_test in picked) == runs
+    assert set(st.NOT_WEB) <= set(st.ALWAYS)
+
+
+def test_a_stylesheet_change_runs_a_small_part_of_this_repo():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    picked, reason = st.select(ROOT, ["dashboard.css"], tests)
+    assert reason == "" and len(picked) < 45, sorted(picked)
+    assert {"infra/tests/test_check_styles.py", "infra/tests/test_sticky_z_index.py",    # style
+            "infra/tests/test_jump_bar.py", "infra/tests/test_whats_new.py",            # page building
+            "tools/test_partners.py"} <= set(picked)
+
+
 def test_a_failed_listing_of_new_files_is_no_diff(monkeypatch):
     import ui_checks
     monkeypatch.setattr(ui_checks.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(

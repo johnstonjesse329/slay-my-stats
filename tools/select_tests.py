@@ -5,10 +5,12 @@ Anything the selector cannot classify selects the whole suite. What it can class
 - A .py file in tools/, infra/lambda/, infra/slay_my_stats/, infra/app.py or build_site.py: every test that
   reaches it through imports or through a string naming it (load by path, subprocess, import_module),
   transitively, plus any test whose source names the file.
-- A web, doc or image file (see ASSETS): the same, starting from the .py files with a string naming the file
-  or one of its folders (build_site.py globbing js/ reaches every test that loads it).
-- A file a conftest.py reaches the same way: the whole suite.
-- ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection.
+- A web, doc or image file (see ASSETS): no transitive walk. The .py files with a string naming the file or one
+  of its folders (build_site.py globbing js/), the tests that import or load one of those directly, and any
+  test whose source names the file. Most of the repo imports run.py or build_site.py for parsing alone.
+- A .py file a conftest.py reaches, or an ASSETS file whose naming modules a conftest.py reaches: the whole suite.
+- ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection, except
+  that a change to web files alone (WEB) leaves out NOT_WEB, the ones that read no web file.
 
 Comments and docstrings are not dependencies. Ignored local files (game data) never show in the diff.
 """
@@ -35,6 +37,18 @@ ALWAYS = (
     "tools/test_no_detached_process.py",        # every tools/*.py
     "tools/test_versioned_game_data.py",        # every tools/**/*.py
 )
+WEB = ("js/*.js", "site/*", "dashboard.css")
+# ALWAYS entries whose result a css, js or site file cannot change.
+NOT_WEB = {
+    "infra/tests/test_no_syntax_warnings.py": "compiles infra/lambda/ingest/*.py only",
+    "infra/tests/test_s3_reads_guard.py": "reads tools/**/*.py only",
+    "infra/tests/test_secrets_not_in_lambda_env.py": "checks Lambda environments; no web file feeds them",
+    "tools/power_curve/test_derive_telemetry.py": "scans .py files; the rest is telemetry logs",
+    "tools/test_command_contract.py": "runs --help of tools that read no web file to print it",
+    "tools/test_local_game_data.py": "game data presence and power_curve test collection",
+    "tools/test_no_detached_process.py": "reads tools/*.py only",
+    "tools/test_versioned_game_data.py": "game data fixtures and tools/**/*.py",
+}
 # Scanning calls that only reach test fixtures or a temp folder (tools/test_select_tests.py).
 NOT_TREE_SCAN = {
     "infra/tests/test_ingest.py": "globs its help-log fixtures and temp run folders",
@@ -136,20 +150,22 @@ def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
     graph = Graph(root, py_files(root), changed)
     if graph.broken:
         return full(f"{graph.broken[0]} does not parse")
-    picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests}
+    web_only = bool(changed) and all(_match(p, WEB) for p in changed)
+    picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and not (web_only and t in NOT_WEB)}
     for path in changed:
         name = Path(path).name
         if _match(path, ASSETS):
             words = {name, *Path(path).parts[:-1]}
             seeds = {f for f, ss in graph.strings.items()
                      if any(s in words or name in s or words & set(s.split("/")) for s in ss)}
-            reached = graph.dependents(seeds)
+            reached = seeds.union(*(graph.users.get(Path(f).stem, ()) for f in seeds))   # one hop
+            through = graph.dependents(seeds)      # a conftest still counts however far it is
         else:
             stem = Path(path).stem
             if stem == "__init__":
                 return full(f"{path} is a package file")
-            reached = graph.dependents({path})
-        conftest = next((f for f in sorted(reached) if _match(f, ("conftest.py", "*/conftest.py"))), None)
+            reached = through = graph.dependents({path})
+        conftest = next((f for f in sorted(through) if _match(f, ("conftest.py", "*/conftest.py"))), None)
         if conftest:
             return full(f"{path} is used by {conftest}")
         for t in tests:
