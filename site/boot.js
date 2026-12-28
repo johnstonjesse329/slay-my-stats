@@ -691,13 +691,18 @@
 
   // ---- Hall of Fame (/hall-of-fame) ------------------------------------------
   //
-  // users/_hall.json.gz, built nightly by infra/lambda/ingest/hall.py. The headings, selects and
-  // table heads are drawn with or without it, in one go once it has answered, so nothing moves.
+  // users/_hall.json.gz, built nightly by infra/lambda/ingest/hall.py. The headings and table heads
+  // are drawn with or without it, in one go once it has answered, so nothing moves.
+  // "flawless" and "a10" are not record tables; placeHallOfFame draws them itself.
   const HOF_GROUPS = [
-    ["All-time", [["deck_big", "Biggest winning deck"], ["deck_small", "Smallest winning deck"], ["fastest", "Fastest win"]]],
-    ["Since the mod started logging fights", [["damage", "Most damage in a turn"], ["hit", "Biggest card hit"],
+    ["Decks", [["deck_big", "Biggest winning deck"], ["deck_small", "Smallest winning deck"]]],
+    ["Wins", [["fastest", "Fastest win"], ["flawless", "Flawless final boss"], ["a10", "A10 on every character"]]],
+    ["Fights", [["damage", "Most damage in a turn"], ["hit", "Biggest card hit"],
       ["block", "Most Block in a turn"], ["cards", "Most cards played in a turn"], ["energy", "Most energy in a turn"]]],
   ];
+  // What a record table's number column is called.
+  const HOF_UNITS = { deck_big: "Cards", deck_small: "Cards", fastest: "Time", damage: "Damage", hit: "Damage",
+    block: "Block", cards: "Cards", energy: "Energy" };
   const HOF_PAGE = 10;  // flawless rows per view
 
   async function placeHallOfFame(host) {
@@ -727,32 +732,19 @@
       body,
     ]);
 
-    const feat = (key, label, first) => {
+    const item = (cls, label, kids) => el("div", { className: `hof-item ${cls}` }, [el("h3", { textContent: label }), ...kids]);
+    const feat = (key, label) => {
       const rows = doc?.feats?.[key] || [];
       const body = el("tbody", {}, rows.map(r => el("tr", {}, [
-        cell("showcase-player", [who(r), ...(r.mp ? [small("Multiplayer")] : []), small(whenLabel(r.ts, true), "hof-under")]),
+        cell("showcase-player", [who(r), el("span", { className: "hof-meta" },
+          [...(r.mp ? [small("Multiplayer")] : []), small(whenLabel(r.ts, true), "hof-under")])]),
         cell("showcase-char", charKids(r, true, "hof-word")),
         cell("showcase-asc", [`A${r.asc}`]),
         cell("showcase-figure", [key === "fastest" ? clock(r.n) : fmtInt(r.n),
           ...(r.card ? [small(catalog.cardData?.[r.card]?.title || fmtCard(r.card))] : [])]),
         cell("recent-meta", [whenLabel(r.ts, true)]),
       ])));
-      const box = el("div", { className: "hof-feat" + (first ? " hof-shown" : "") }, [
-        el("h3", { textContent: label }),
-        table(["Player", "Character", "Ascension", "Figure", "When"], body),
-      ]);
-      box.dataset.key = key;
-      return box;
-    };
-    const group = ([title, feats]) => {
-      const boxes = feats.map(([key, label], i) => feat(key, label, !i));
-      const select = el("select", { className: "opb-sort hof-select" },
-        feats.map(([key, label]) => el("option", { value: key, textContent: label })));
-      select.setAttribute("aria-label", title);
-      select.addEventListener("change", () => boxes.forEach(b => b.classList.toggle("hof-shown", b.dataset.key === select.value)));
-      return el("section", { className: "site-list showcase hof-top" }, [
-        el("h2", { textContent: title }), select, el("div", { className: "hof-feats" }, boxes),
-      ]);
+      return item("hof-feat", label, [table(["Player", "Character", "Ascension", HOF_UNITS[key], "When"], body)]);
     };
 
     const flawless = doc?.flawless || [];
@@ -787,17 +779,18 @@
       el("span", {}, (doc.chars || []).filter(icon).map(c => el("img", { className: "char-icon", src: icon(c), alt: titleCaseId(c) }))),
     ]));
 
-    host.replaceChildren(
-      ...HOF_GROUPS.map(group),
-      el("section", { className: "site-list showcase hof-flawless" }, [
-        el("h2", { textContent: "Flawless final boss" }),
+    const own = {
+      flawless: label => item("hof-flawless", label, [
         el("div", { className: "showcase-mode-filter" }, [seg.group]),
         table(["Player", "Character", "Ascension", "When"], body),
         pager,
       ]),
-      el("h2", { textContent: "A10 on every character" }),
-      el("div", { className: "hof-chips" }, chips),
-    );
+      a10: label => item("hof-a10", label, [el("div", { className: "hof-chips" }, chips)]),
+    };
+    host.replaceChildren(...HOF_GROUPS.map(([title, items]) => el("section", { className: "site-list showcase hof-top" }, [
+      el("h2", { textContent: title }),
+      el("div", { className: "hof-feats" }, items.map(([key, label]) => (own[key] ? own[key](label) : feat(key, label)))),
+    ])));
   }
 
   // ---- Tips (/tips) -----------------------------------------------------------
