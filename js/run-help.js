@@ -371,7 +371,7 @@ function helpNormalize(run) {
   const drawn = e => {
     if (!HELP_DRAWN.includes(e.kind)) return false;
     // a src call with no choice; a shop has relics, potions and the removal too, so an asked screen or a buy stays
-    const shopStays = e.kind === "shop" && (e.asked !== false || helpKeys(e.modTaken ?? e.taken ?? []).some(k => k !== "SKIP"));
+    const shopStays = e.kind === "shop" && (helpAsked(e) || helpKeys(e.modTaken ?? e.taken ?? []).some(k => k !== "SKIP"));
     if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1) && !shopStays) return false;
     if (!HELP_PLAIN_KINDS.includes(e.kind) && !e.call?.src && e.followed == null && e.followedCall == null) return false;
     if (e.kind === "reward" && !run.mp && e.call?.src && e.call.pick >= 0 && !/POTION/.test(helpPickKey(e))) return false;
