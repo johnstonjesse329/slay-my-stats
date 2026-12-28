@@ -250,6 +250,7 @@ ALLOWED = {
     "test_build_card_versions.py": "test", "test_deploy_lock.py": "test", "test_game_builds.py": "test", "test_refresh_game_data.py": "test",
     "test_preview.py": "test",
     "test_synergy.py": "test",
+    "test_release_run.py": "test",
     "test_versioned_game_data.py": "this guard",
     "power_curve/export_strength.py": "doc line",
     "power_curve/test_derive_telemetry.py": "test",
