@@ -2056,8 +2056,17 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
    below take fewer lines. */
 @media (max-width: 700px) {
   .rh-banner { padding: 14px 16px; }
-  .rh-banner.rh-has-portrait { padding-left: 112px; min-height: 150px; }
-  .rh-portrait { left: 14px; top: 14px; width: 80px; height: 118px; }
+  /* The portrait sits beside the identity rows only; the result and everything after it take the card's full width. */
+  .rh-banner.rh-has-portrait { padding-left: 16px; min-height: 0; }
+  .rh-portrait { position: static; float: left; width: 80px; height: 118px; margin: 0 1rem 0.5rem 0; }
+  .rh-has-portrait .detail-run-header-bar { display: block; line-height: 1.8; }
+  .rh-has-portrait .detail-run-header-bar > span:not(.rh-meta) { margin-right: 0.35rem; }
+  /* Floor, time and the attempt count wrap as whole items, never mid-phrase. */
+  .rh-has-portrait .detail-run-header-bar > span:not([class]) { white-space: nowrap; }
+  .rh-has-portrait .rh-attempts { flex-wrap: wrap; white-space: nowrap; }
+  .rh-has-portrait .rh-meta { line-height: normal; margin-top: 0.3rem; }
+  .rh-has-portrait .rh-result { clear: left; line-height: normal; padding-top: 0.3rem; margin-right: -2.6rem; }
+  #detail-run-header .group-head { margin-top: 0.75rem; }
   .rh-outcome { font-size: var(--fs-xl); }
   /* The party's marks are five chips: tighter, and out under the share button's padding, so the two pills share a line and the acts follow. */
   .rh-result:has(.ram-multi) { margin-right: -2.6rem; }
@@ -4342,7 +4351,8 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
      scrolls away there). The floor charts' player and act picker docks under it while its charts are on screen, so
      switching never means scrolling back up. The Jump-to bar is 44px buttons + padding + border tall here. */
   body[data-page="detail"] #shared-filter-bar { position: static; }
-  #detail-content, .detail-section-nav { --detail-nav-h: calc(44px + 0.8rem + 2px); }
+  .detail-section-nav { padding-block: 0.2rem; }
+  #page-overview, #detail-content, .detail-section-nav { --detail-nav-h: calc(44px + 0.4rem + 2px); }
   #detail-content .detail-floor-controls { position: sticky; top: calc(var(--detail-nav-h) - 2px); }
   #detail-content .detail-floor-controls .keep-actpick { position: static; }
 
