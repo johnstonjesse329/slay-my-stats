@@ -1,7 +1,7 @@
 // =========================================================================
 // Jump to bars
 // =========================================================================
-// The sticky "Jump to" bar of the run page and of the Overview: a click scrolls to the section
+// The sticky "Jump to" bar of the run page, the Overview and the Hall of Fame: a click scrolls to the section
 // under the button (data-section is its id), the section nearest the top is marked active, and
 // the side of the bar that has more buttons past it fades. Returns the two updaters for callers
 // that change which buttons show.
@@ -9,6 +9,9 @@
 // `anchor` is the element that stands for a target on screen, `reveal` opens a folded one before
 // the scroll; both default to a target that is always there.
 function setupJumpBar(nav, { anchor = section => section, reveal = () => {} } = {}) {
+  // The button last tapped, until the reader scrolls by hand: at the end of the page it stays the current one.
+  let tapped = null;
+  for (const type of ["wheel", "touchstart", "mousedown", "keydown"]) window.addEventListener(type, () => { tapped = null; }, { capture: true, passive: true });
   nav.addEventListener("click", event => {
     const button = event.target.closest("[data-section]");
     if (!button) return;
@@ -17,6 +20,8 @@ function setupJumpBar(nav, { anchor = section => section, reveal = () => {} } = 
     reveal(section.id);
     section.focus({ preventScroll: true });
     anchor(section).scrollIntoView({ block: "start" });
+    tapped = button;
+    markSection();
   });
   // Marks the section nearest the top as the current one.
   function markSection() {
@@ -37,8 +42,8 @@ function setupJumpBar(nav, { anchor = section => section, reveal = () => {} } = 
       tops.set(b, top);
       if (top <= line) currentTop = top;
     }
-    // Scrolled to the end, a short last section never reaches the top: it is the current one.
-    if (window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2 && tops.size) currentTop = Math.max(...tops.values());
+    // Scrolled to the end, a short last section never reaches the top: it is the current one, unless another was tapped.
+    if (window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2 && tops.size) currentTop = tops.get(tapped) ?? Math.max(...tops.values());
     const currentSet = [...tops].filter(([, top]) => currentTop !== null && Math.abs(top - currentTop) <= 2).map(([b]) => b);
     const current = currentSet[0] || null;
     const moved = current && !current.classList.contains("active");
