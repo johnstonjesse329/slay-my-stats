@@ -35,7 +35,7 @@ END_RETRY_S = 2.0
 NAMES = 5
 HISTORY_ROWS = 500
 COUNT_RETRY_S = 0.02  # the next save carries the same data
-OURS = re.compile(r"(tests|release)-\d+-\w+\.json(\..+\.tmp)?")  # what this module writes; sweep touches nothing else
+OURS = re.compile(r"(tests|release|ready)-\d+-\w+\.json(\..+\.tmp)?")  # what this module writes; sweep touches nothing else
 
 
 def pid_alive(pid: int) -> bool:

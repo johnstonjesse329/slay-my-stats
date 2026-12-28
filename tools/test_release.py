@@ -173,6 +173,54 @@ class Env(unittest.TestCase):
         return self.state()["release"]
 
 
+class ReadyRecord(Env):
+    """What `ready` leaves for the status feed (tools/progress.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = self.root / "progress"
+        p = mock.patch.dict(os.environ, {"SMS_PROGRESS_DIR": str(self.folder)})
+        p.start()
+        self.addCleanup(p.stop)
+        self.branch("a", {"a.txt": "a"})
+
+    def record(self):
+        (path,) = self.folder.glob("ready-*.json")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_green(self):
+        self.assertEqual(self.ready("a"), 0)
+        r = self.record()
+        self.assertEqual((r["verdict"], r["branch"], r["summary"]), ("green", "a", "summary a"))
+        self.assertLessEqual({"looking at the branch", "joining the queue"}, set(r["steps"]))
+
+    def test_refused(self):
+        with self.assertRaises(release.Refused) as cm:
+            release.cmd_ready(self.work, "a", "", [], say=self.sayfn)
+        self.assertEqual((self.record()["verdict"], self.record()["detail"]), ("failed", str(cm.exception)))
+
+    def test_a_refusal_with_bullets_names_the_first(self):
+        why = "the spec fails on the branch's own build:\n  - /runs: no table\n  - /cards: empty\n  screenshots: x"
+        with mock.patch.object(release, "check_clean", side_effect=release.Refused(why)), \
+                self.assertRaises(release.Refused):
+            self.ready("a")
+        self.assertEqual(self.record()["detail"], "the spec fails on the branch's own build: /runs: no table")
+        self.assertEqual(len(release._why(release.Refused("a:\n  - " + "b" * 300))), 200)
+
+    def test_crash_and_ctrl_c(self):
+        for error, verdict in ((RuntimeError("boom"), "stopped"), (KeyboardInterrupt(), "interrupted")):
+            shutil.rmtree(self.folder, ignore_errors=True)
+            with mock.patch.object(release, "check_clean", side_effect=error), self.assertRaises(type(error)):
+                self.ready("a")
+            self.assertEqual(self.record()["verdict"], verdict)
+
+    def test_without_the_progress_module(self):
+        with mock.patch.dict(sys.modules, {"progress": None}):
+            self.assertEqual(self.ready("a"), 0)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(self.state()["entries"]["a"]["state"], "ready")
+
+
 class ReadyBase(Env):
     """Helpers shared by the Ready classes (split only so each shard stays short)."""
 

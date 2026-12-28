@@ -986,3 +986,58 @@ def test_a_lone_ready_beside_a_release_is_listed(records, record):
     if record:
         job_of(records, "release", "b")
     assert ws.render(records.look(T0 + 100)).count(want) == 1
+
+
+def ready_job(records, **state):
+    return job_of(records, "ready", "b", branch="b", summary="First fix", **state)
+
+
+def ready_proc(job):
+    return proc(job.state["pid"], READY_A, created=job.state["started"] - 3)
+
+
+@pytest.mark.parametrize("verdict,detail,want", [
+    ("green", "", "Queued: First fix"),
+    ("failed", "the checks fail on a clean export.", "First fix did not get into the release queue: the checks fail "
+     "on a clean export."),
+    ("interrupted", "", "First fix did not get into the release queue: it was stopped by hand."),
+])
+def test_a_recorded_ready_tells_its_end_once(records, verdict, detail, want):
+    job = ready_job(records)
+    job.step("checks on a clean export")
+    records.procs = [ready_proc(job)]
+    now = ws.time.time()
+    first = watch(records, now)
+    assert first.count("Now:**") == 1 and "Step: checks on a clean export, " in first and "Also started" not in first
+    job.end(verdict, detail)
+    records.procs = []
+    out = watch(records, now + 30, ack_of(first), every=1)
+    assert out.split("\n")[1] == want and out.count(want) == 1
+    assert "did not pass, or were stopped" not in out and "running work has finished" not in out
+    assert posts_nothing(records, now + 200, ack_of(out))  # a restart
+
+
+def test_a_killed_ready_says_it_stopped(records):
+    job = ready_job(records)
+    records.procs = [ready_proc(job)]
+    now = ws.time.time()
+    first = watch(records, now)
+    job.state["proc_start"] = "gone"
+    job.save()
+    records.procs = []
+    out = watch(records, now + 30, ack_of(first), every=60)
+    assert "The check before queueing First fix stopped before finishing" in out
+    assert "A check before queueing stopped before finishing**" in out and "test run" not in out.split("\n")[1]
+    assert "did not pass" not in out and "running work has finished" not in out
+    assert posts_nothing(records, now + 200, ack_of(out))  # a restart
+
+
+def test_a_ready_seen_first_by_its_record_is_one_piece_of_work(records):
+    job = ready_job(records)
+    now = ws.time.time()
+    records.procs = []
+    first = watch(records, now)
+    assert "Work started." in first and "First fix. Running for " in first
+    records.procs = [ready_proc(job)]
+    second = watch(records, now + 30, ack_of(first), every=1)
+    assert "started" not in second and second.count("Now:**") == 1

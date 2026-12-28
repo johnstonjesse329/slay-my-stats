@@ -480,15 +480,63 @@ def export_ready(repo, sha: str, base: str, say=print) -> None:
                       f"({ec.SKIP_VAR}=1 is for the owner only.)")
 
 
+class _NoRecord:
+    def step(self, name):
+        pass
+
+    def end(self, verdict, detail=""):
+        pass
+
+
+def _ready_record(repo, branch: str, summary: str):
+    """`ready`'s record for the status feed (tools/progress.py). Nothing where that module is not there: this file
+    is also copied to the mod repo."""
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import progress
+        return progress.start("ready", branch, worktree=str(repo), branch=branch, summary=summary)
+    except Exception:  # noqa: BLE001 -- recording must not change what ready does
+        return _NoRecord()
+
+
+def _why(error: Exception) -> str:
+    """The refusal in one line: its first line, and the first of the bullets it introduces."""
+    first, *rest = str(error).strip().splitlines() or [""]
+    bullet = next((line[4:] for line in rest if line.startswith("  - ")), None) if first.endswith(":") else None
+    return (f"{first} {bullet}" if bullet else first.rstrip(" :"))[:200]
+
+
 def cmd_ready(repo, branch, summary, with_, session=None, say=print, requeue=False) -> int:
+    job = _ready_record(repo, branch, summary)
+    try:
+        code = _cmd_ready(repo, branch, summary, with_, session, say, requeue, job)
+    except Refused as e:
+        job.end("failed", _why(e))
+        raise
+    except KeyboardInterrupt:
+        job.end("interrupted")
+        raise
+    except BaseException as e:
+        job.end("stopped", type(e).__name__)
+        raise
+    job.end("green")
+    return code
+
+
+def _cmd_ready(repo, branch, summary, with_, session, say, requeue, job) -> int:
+    job.step("looking at the branch")
     cfg = settings(repo)
     sha = fetch_branch(repo, branch)
     fetch_all(repo)
     intent = None
     if cfg.get("INTENT"):   # the slow part (builds and browser runs) happens outside the queue lock
         _ready_checks(repo, cfg, read_state(repo), branch, sha, summary, with_, requeue)
-        intent = intent_ready(repo, cfg, branch, sha, say)
+        intent = intent_ready(repo, cfg, branch, sha, say, step=job.step)
+        job.step("checks on a clean export")
         export_ready(repo, sha, f"origin/{cfg['GAMMA']}", say)
+    job.step("joining the queue")
     with queue(repo) as data:
         e = data["entries"].get(branch)
         summary, with_ = _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue)
@@ -573,7 +621,7 @@ def intent_worktree(repo, ref: str, kind: str, say=print):
         remove_worktree(repo, wt, say)
 
 
-def intent_ready(repo, cfg, branch: str, sha: str, say=print) -> dict | None:
+def intent_ready(repo, cfg, branch: str, sha: str, say=print, step=lambda name: None) -> dict | None:
     """Classify the branch and, for a UI change, require a valid spec that passes on the branch's own build and
     whose `new` expectations fail on origin/<BASE>. Returns the entry's intent record (None: no spec)."""
     ic = _ic()
@@ -601,6 +649,7 @@ def intent_ready(repo, cfg, branch: str, sha: str, say=print) -> dict | None:
     shots = ic.main_checkout(repo) / "output" / "intent" / ic.branch_slug(branch)
     base_sha = rev(repo, f"origin/{cfg['BASE']}")
     for kind, ref, baseline in (("branch", sha, False), ("baseline", base_sha, True)):
+        step(f"intent check on {'main' if baseline else 'the branch'}'s build")
         say(f"intent: running {path} against {'origin/' + cfg['BASE'] + ' (baseline: new expectations must fail)' if baseline else 'the branch build'}...")
         try:
             with intent_worktree(repo, ref, kind, say) as wt, ic.serve_local(wt, [player], rederive=obj.get("rederive") is True,
