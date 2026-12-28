@@ -83,6 +83,7 @@ slay-my-stats/
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would
 │   ├── rebuild.py           rebuild profiles and recount the stats in AWS (the normal way)
 │   ├── rebuild_profiles.py  re-parse kept uploads into profiles (offline; after a parser fix)
+│   ├── shared_dir_store.py  lets the processes of a local rebuild share one local_data/ folder
 │   ├── build_event_catalog.py  event_catalog.json (event options, which acts each event belongs to, and its illustration)
 │   ├── derive_shop_prices.py  shop_prices.json: what a card costs in a shop, from the visits that bought
 │   │                          exactly one (a run's gold before the visit minus the gold after); also the

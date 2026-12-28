@@ -57,6 +57,8 @@ Usage:
     --workers <n>        Players rebuilt at once, each in its own process (default: the CPU count
                          less 2, at most 10). The re-parse is CPU-bound Python, so threads would
                          not overlap it. --workers 1 runs serially in this process, no pool.
+                         On local_data/ the processes take turns at each read and write
+                         (tools/shared_dir_store.py).
     --bucket <name>      The live data bucket (needs AWS credentials);
                          otherwise local_data/ (the dev server's store).
 """
@@ -75,6 +77,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import handler
 import rebuild_scope
 import run
+from shared_dir_store import SharedDirStore
 
 _DATA_DIR = _REPO_ROOT / "local_data"
 DEFAULT_WORKERS = min(10, max(1, (os.cpu_count() or 1) - 2))
@@ -82,10 +85,15 @@ DEFAULT_WORKERS = min(10, max(1, (os.cpu_count() or 1) - 2))
 _STORE = None  # this process's store: set by main() when serial, by _init_worker() in a pool process
 
 
+def _dir_store(data_dir):
+    """The local store: pool processes write the same shared keys, so they take turns."""
+    return SharedDirStore(handler.DirStore(data_dir), data_dir)
+
+
 def _init_worker(bucket, data_dir):
     """Pool initializer: a store is not picklable, so each worker process builds its own."""
     global _STORE
-    _STORE = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else handler.DirStore(data_dir)
+    _STORE = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else _dir_store(data_dir)
 
 
 def _map(fn, items, workers, bucket, store):
@@ -287,7 +295,7 @@ def main():
         return args[args.index(name) + 1] if name in args else None
 
     bucket = arg("--bucket")
-    store = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else handler.DirStore(_DATA_DIR)
+    store = handler.S3Store(bucket, config=handler.s3_client_config()) if bucket else _dir_store(_DATA_DIR)
     dry_run = "--dry-run" in args
     strict = "--strict" in args
     if "--index" in args:
