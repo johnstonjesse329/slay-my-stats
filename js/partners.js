@@ -847,7 +847,7 @@ async function renderPartnersList(box, token) {
   if (!found.length) box.innerHTML = head;
 }
 
-const partnersBarsHtml = (key, n) => `<span class="partners-side">${keepBarsHtml(key === "op" ? "op" : "ahead", 4, key === "op" ? "OP" : "Hype")}<b>${fmtInt(n)}</b></span>`;
+const partnersBarsHtml = (key, n) => `<span class="partners-side">${keepBarsHtml(key === "op" ? "op" : "ahead", 4, key === "op" ? "OP" : "Hype", "")}<b>${fmtInt(n)}</b></span>`;
 
 function partnersReading(run) {
   try {
