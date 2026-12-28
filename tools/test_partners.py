@@ -254,15 +254,24 @@ class Round2(unittest.TestCase):
         self.assertNotIn("title=", row)
 
     def test_a_recorded_zero_shows_0_and_only_missing_data_is_a_dash(self):
-        zero, one, absent = call(self.NONE, "api.partnersRecordCell({n: 0, k: 1, ts: 5, slug: 'bob'}, 1)", "api.partnersRecordCell({n: 2, k: 1, ts: 5, slug: 'bob'}, 1)",
-                                 "api.partnersRecordCell(null, 1)")
+        zero, one, absent = call(self.NONE, "api.partnersRecordCell({n: 0, k: 1, ts: 5, slug: 'bob'})", "api.partnersRecordCell({n: 2, k: 1, ts: 5, slug: 'bob'})",
+                                 "api.partnersRecordCell(null)")
         self.assertEqual(zero["n"], 0)
         self.assertIn("<b>0</b>", zero["html"])
         self.assertIsNone(absent)
-        row_zero, row_none = call(self.NONE, "api.partnersRowHtml('F', '', [api.partnersRecordCell({n: 0, k: 1}, 1), api.partnersRecordCell({n: 0, k: 1}, 1)])",
+        row_zero, row_none = call(self.NONE, "api.partnersRowHtml('F', '', [api.partnersRecordCell({n: 0, k: 1}), api.partnersRecordCell({n: 0, k: 1})])",
                                   "api.partnersRowHtml('F', '', [null, null])")
         self.assertNotIn("Not recorded", row_zero)  # all recorded zeros: the row reads 0, 0
         self.assertIn("Not recorded", row_none)
+
+    def test_coverage_is_said_in_the_caption_not_in_each_cell(self):
+        cell, rated, mod = call(self.NONE, "api.partnersRecordCell({n: 4, k: 1, id: 'CARD.X', ts: 5, slug: 'bob'})",
+                                "PARTNERS_TEXT.ratedCaption", "PARTNERS_TEXT.modCaption")
+        self.assertNotRegex(cell["html"], r"in \d+ of \d+")
+        self.assertIn("<small>CARD.X</small>", cell["html"])
+        self.assertEqual((rated, mod), ("Hype and OP only count rated runs.", "Turn, teammate and debuff records only count runs the mod tracked."))
+        src = (ROOT / "js" / "partners.js").read_text(encoding="utf-8")
+        self.assertIn('${PARTNERS_TEXT.ratedCaption}${modShown ? ` ${PARTNERS_TEXT.modCaption}` : ""}', src)
 
     def test_mod_rows_show_when_any_player_has_data_and_hide_only_when_nobody_does(self):
         have, nobody, keep, empty_run = call(self.NONE, "api.partnersShowRow({mod: true, cells: [null, {n: 3}]}, 2)", "api.partnersShowRow({mod: true, cells: [null, null]}, 2)",
