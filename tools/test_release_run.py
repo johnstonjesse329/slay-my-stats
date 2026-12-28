@@ -1,0 +1,409 @@
+"""tools/release_run.py (`release.py run`) on test_release's throwaway repos with a fake program runner.
+
+    python -m unittest tools.test_release_run
+
+Nothing real is started: ship.py, the upload check, the prod check and cdk are played by Fake.
+"""
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prod_check  # noqa: E402
+import release  # noqa: E402
+import release_run  # noqa: E402
+from test_release import Env, sh  # noqa: E402
+
+SECRET = "hunter2-fake-secret"
+CDK = f"""Stack SlayMyStatsStack
+Parameters
+[+] Parameter Key Key123: {{"Default":"{SECRET}"}}
+IAM Statement Changes
+| + | {SECRET} |
+Resources
+[-] AWS::S3::Bucket Old OldAB12 destroy
+[~] AWS::Lambda::Function Ingest IngestCD34
+ └─ [~] Environment
+     └─ [+] {SECRET}
+[+] Output Url Url9: {{"Value":"{SECRET}"}}
+Number of stacks with differences: 1
+"""
+
+
+class Crash(BaseException):
+    pass
+
+
+class Fake:
+    """Plays the programs. `calls` is what ran; `fail[label]` is an exit code; `crash` is a point to die after."""
+
+    def __init__(self, t):
+        self.t, self.calls, self.fail, self.crash = t, [], {}, set()
+        self.upload_rcs, self.problems, self.broke_by_deploy, self.cdk_out = [], [], [], CDK
+
+    def point(self, name):
+        if name in self.crash:
+            self.crash.discard(name)
+            raise Crash(name)
+
+    def run(self, cmd, cwd, env=None, capture=False):
+        if cmd[0] == "cdk":
+            self.calls.append("cdk")
+            return self.fail.get("cdk", 0), self.cdk_out
+        name, args = Path(cmd[1]).name, cmd[2:]
+        if name == "release.py":
+            label = f"intent {args[2]}"
+            self.calls.append(label)
+            rc = self.fail.get(label, 0)
+            self.intent(args[2], rc)
+        elif name == "ship.py":
+            rc, label = self.ship(args)
+        elif name == "upload_check.py":
+            label = "upload"
+            self.calls.append(label)
+            rc = self.upload_rcs.pop(0) if self.upload_rcs else 0
+        else:
+            label = "compare" if "--against" in args else "before"
+            self.calls.append(label)
+            return self.prod_check(label, args)
+        self.point(label)
+        return rc, ""
+
+    def intent(self, stage, rc):
+        with release.queue(self.t.work) as data:
+            c = data["release"]
+            c["intent"]["results"][stage] = {"tip": c["tip"], "ok": not rc, "at": "t", "checks": 1,
+                                             "inconclusive": rc == 2, "failures": []}
+
+    def ship(self, args):
+        stage, redeploy = args[0], "--redeploy" in args
+        label = f"ship {stage}" + (" redeploy" if redeploy else "")
+        self.calls.append(label)
+        if self.fail.get(label):
+            return self.fail[label], label
+        t = self.t
+        tip = t.rel()["tip"]
+        branch = {"gamma": "gamma", "prod": "main"}[stage]
+        if not redeploy:
+            ok, why = release.check_ship(t.work, stage, tip, tip[:7] if stage == "prod" else None)
+            assert ok, why
+            sh(t.work, "git", "push", "-q", "origin", f"{tip}:refs/heads/{branch}")
+            self.point(f"{stage}:push")
+        t.live[stage] = tip
+        if stage == "gamma":
+            (release.common_dir(t.work) / release.GAMMA_OK_FILE).write_text(tip)
+        else:
+            self.problems += self.broke_by_deploy
+        self.point(f"{stage}:deploy")
+        if not redeploy:
+            release.mark_shipped(t.work, stage, tip, say=lambda m: None)
+            self.point(f"{stage}:record")
+            self.intent(stage, self.fail.get(f"intent {stage}", 0))
+            self.point(f"{stage}:intent")
+        return 0, label
+
+    def prod_check(self, label, args):
+        if self.fail.get(label):
+            return self.fail[label], "boom"
+        check = {"n": 1, "name": "site", "status": "FAIL" if self.problems else "PASS", "evidence": "e",
+                 "kind": "state", "items": list(self.problems), "crashed": False}
+        report = {"since": "2026-01-01T00:00:00Z", "now": "2026-01-01T00:00:00Z", "dropped": False,
+                  "checks": [check]}
+        if label == "compare":
+            before = json.loads(Path(args[args.index("--against") + 1]).read_text(encoding="utf-8"))
+            report["comparison"] = prod_check.compare(before, report)
+        self.point(label)
+        return 0, json.dumps(report)
+
+
+class World(Env):
+    REAL_GATE = True
+
+    def setUp(self):
+        super().setUp()
+        self.fake = Fake(self)
+        main = sh(self.work, "git", "rev-parse", "origin/main")
+        self.live = {"gamma": main, "prod": main}
+        self.slept = []
+        merge = release.cmd_merge
+
+        def merged(repo, *a, **kw):
+            rc = merge(repo, *a, **kw)
+            with release.queue(repo) as data:   # a spec'd member, so the intent steps have something to do
+                data["release"]["intent"]["members"] = {"a": "blob"}
+            self.fake.calls.append("merge")
+            self.fake.point("merge")
+            return rc
+
+        for target, new in (("served_sha", lambda repo, stage: self.live[stage]), ("cmd_merge", merged),
+                            ("intent_ready", lambda *a, **kw: None)):
+            p = mock.patch.object(release, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def add(self, files=None, name="a"):
+        self.branch(name, files or {f"{name}.txt": name})
+        self.ready(name)
+
+    def go(self, *names, confirm=None, **kw):
+        self.say.seek(0)
+        self.say.truncate()
+        return release_run.cmd_run(self.work, names, confirm=confirm, say=self.sayfn, runner=self.fake,
+                                   sleep=self.slept.append, **kw)
+
+    def cont(self):
+        return self.go(confirm=self.rel()["tip"][:7])
+
+    def approve(self, files=None):
+        self.add(files)
+        self.assertEqual(self.go("a"), 3, self.out())
+
+
+HAPPY = ["merge", "intent local", "ship gamma"]
+AFTER = ["before", "ship prod", "compare"]
+
+
+class Happy(World):
+    def test_stops_at_approval_then_finishes(self):
+        self.approve()
+        self.assertEqual(self.fake.calls, HAPPY)
+        self.assertIn(f"release.py run --continue {self.rel()['tip'][:7]}", self.out().splitlines()[-1])
+        self.assertIn("a.txt", Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertEqual(self.fake.calls, HAPPY + AFTER)
+        self.assertEqual(self.rel()["state"], "deployed")
+        self.assertEqual(self.go(), 0)
+        self.assertEqual(self.fake.calls, HAPPY + AFTER)
+
+    def test_wrong_sha(self):
+        self.approve()
+        self.assertEqual(self.go(confirm="deadbee"), 1)
+        self.assertEqual(self.fake.calls, HAPPY)
+
+    def test_gamma_moved_while_waiting(self):
+        self.approve()
+        sh(self.work, "git", "push", "-q", "-f", "origin", f"{self.branch('z', {'z.txt': 'z'})}:refs/heads/gamma")
+        self.assertEqual(self.cont(), 1)
+        self.assertIn("gamma moved", self.out())
+        self.assertEqual(self.fake.calls, HAPPY)
+
+    def test_dry_run_changes_nothing(self):
+        self.approve()
+        before = self.state()
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("approval file: done", self.out())
+        self.assertIn("prod push: to do", self.out())
+        self.assertEqual((self.state(), self.fake.calls), (before, HAPPY))
+
+    def test_undo_release_goes_all_the_way(self):
+        self.approve()
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertEqual(release.cmd_undo(self.work, ["a"], say=self.sayfn), 0)
+        del self.fake.calls[:]
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("undoes a", self.out())
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertEqual(self.rel()["kind"], "undo")
+        self.assertEqual(self.rel()["state"], "deployed")
+
+
+class Failures(World):
+    def stops(self, label, code, at_prod=False, rc=1):
+        self.add()
+        self.fake.fail[label] = rc
+        got = self.go("a")
+        if at_prod:
+            got = self.cont()
+        self.assertEqual(got, code, self.out())
+        last = self.fake.calls[-1]
+        self.assertEqual(last, label, self.fake.calls)
+
+    def test_intent_local_fails(self):
+        self.stops("intent local", 1)
+
+    def test_intent_local_unchecked(self):
+        self.stops("intent local", 2, rc=2)
+
+    def test_ship_gamma_fails(self):
+        self.stops("ship gamma", 1)
+
+    def test_before_report_unchecked(self):
+        self.stops("before", 2, at_prod=True)
+
+    def test_ship_prod_fails(self):
+        self.stops("ship prod", 1, at_prod=True)
+
+    def test_compare_unchecked_then_waived(self):
+        self.stops("compare", 2, at_prod=True)
+        self.assertTrue(release_run.status_lines(self.rel()))
+        release_run.cmd_waive(self.work, "prod", "looked by hand", say=self.sayfn)
+        self.assertEqual(release_run.status_lines(self.rel()), [])
+
+    def test_cdk_unchecked(self):
+        self.add({"infra/a.txt": "a"})
+        self.fake.cdk_out = "no ending"
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertNotIn("approval", self.rel())
+
+    def test_stage_unreadable_is_unchecked(self):
+        self.add()
+
+        def unreadable(repo, stage):
+            raise release.Refused("no answer")
+
+        with mock.patch.object(release, "served_sha", unreadable):
+            self.assertEqual(self.go("a"), 2, self.out())
+
+    def test_new_problem_behind_an_old_one(self):
+        self.approve()
+        self.fake.problems = ["old"]
+        self.fake.broke_by_deploy = ["fresh"]
+        self.assertEqual(self.cont(), 1, self.out())
+        self.assertIn("NEW: site: fresh", self.out())
+        self.assertIn("release.py undo a", self.out())
+        self.assertIn("ship.py prod --redeploy", self.out())
+
+
+class Upload(World):
+    def test_needed_and_passed_with_one_retry(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [2, 0]
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.slept, [65])
+        self.assertEqual(self.rel()["checks"]["upload"]["verdict"], "passed")
+
+    def test_failed_cannot_be_waived(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [1]
+        self.assertEqual(self.go("a"), 1, self.out())
+        with self.assertRaisesRegex(release.Refused, "COULD NOT"):
+            release_run.cmd_waive(self.work, "upload", "r")
+
+    def test_unchecked_then_waived(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [2, 2]
+        self.assertEqual(self.go("a"), 2, self.out())
+        release_run.cmd_waive(self.work, "upload", "by hand", say=self.sayfn)
+        self.assertEqual(self.go(), 3, self.out())
+        c = self.rel()
+        self.assertTrue(release_run.settled(c, "upload"))
+        c["waivers"]["upload"]["tip"] = "0" * 40
+        self.assertFalse(release_run.settled(c, "upload"))
+
+    def test_check_ship_refuses_prod_without_file_or_proof(self):
+        self.approve({"run.py": "x = 1\n"})
+        tip = self.rel()["tip"]
+        self.assertTrue(release.check_ship(self.work, "prod", tip, tip[:7])[0])
+        with release.queue(self.work) as data:
+            data["release"]["checks"]["upload"]["verdict"] = "unchecked"
+        ok, why = release.check_ship(self.work, "prod", tip, tip[:7])
+        self.assertFalse(ok)
+        self.assertRegex(why, "upload check.*release.py run")
+        Path(self.rel()["approval"]["path"]).unlink()
+        with release.queue(self.work) as data:
+            data["release"]["checks"]["upload"]["verdict"] = "passed"
+        ok, why = release.check_ship(self.work, "prod", tip, tip[:7])
+        self.assertFalse(ok)
+        self.assertRegex(why, "no approval file.*release.py run")
+
+    def test_approval_file_holds_no_property_values(self):
+        self.approve({"infra/a.txt": "a"})
+        text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("[-] AWS::S3::Bucket Old OldAB12 destroy", text)
+        self.assertIn("[+] Output Url Url9\n", text)
+        self.assertNotIn(SECRET, text + self.out())
+        self.assertIn("REMOVED [-] AWS::S3::Bucket", self.out())
+
+
+class Resume(World):
+    def crash_then_finish(self, point):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.crash.add(point)
+        names = ["a"]
+        for _ in range(4):
+            try:
+                rc = self.go(*names)
+                if rc == 3:
+                    rc = self.cont()
+                if rc == 0:
+                    break
+                self.fail(f"{point}: exit {rc}: {self.out()}")
+            except Crash:
+                names = []
+                if self.rel().get("approval"):
+                    try:
+                        rc = self.cont()
+                    except Crash:
+                        continue
+                    self.assertEqual(rc, 0, f"{point}: {self.out()}")
+                    break
+        self.assertFalse(self.fake.crash, f"{point} never reached")
+        self.assertEqual(self.rel()["state"], "deployed")
+        self.assertTrue(release_run.settled(self.rel(), "prod"), point)
+        calls = self.fake.calls
+        for once in ("merge", "intent local", "upload", "compare"):
+            # a crash before the result was written down repeats that one program, and only that one
+            self.assertEqual(calls.count(once), 2 if once == point and once != "merge" and once != "intent local" else 1,
+                             f"{point}: {calls}")
+        for stage in ("gamma", "prod"):
+            ships = [c for c in calls if c.startswith(f"ship {stage}")]
+            want = [f"ship {stage}"] + ([f"ship {stage} redeploy"] if point == f"{stage}:push" else [])
+            self.assertEqual(ships, want, f"{point}: {calls}")
+        self.assertEqual(release.intent_state(self.rel(), "prod", self.rel()["tip"]), "ok", point)
+
+    def test_after_merge(self):
+        self.crash_then_finish("merge")
+
+    def test_after_intent_local(self):
+        self.crash_then_finish("intent local")
+
+    def test_after_upload(self):
+        self.crash_then_finish("upload")
+
+    def test_after_before_report(self):
+        self.add()
+        self.go("a")
+        self.fake.crash.add("before")
+        with self.assertRaises(Crash):
+            self.cont()
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertEqual(self.fake.calls.count("ship prod"), 1)
+
+    def test_after_compare(self):
+        self.crash_then_finish("compare")
+
+    def test_gamma_parts(self):
+        for part in ("push", "deploy", "record", "intent"):
+            with self.subTest(part):
+                self.crash_then_finish(f"gamma:{part}")
+            self.doCleanups()
+            self.setUp()
+
+    def test_prod_parts(self):
+        for part in ("push", "deploy", "record", "intent"):
+            with self.subTest(part):
+                self.crash_then_finish(f"prod:{part}")
+                if part != "push":
+                    self.assertEqual(self.fake.calls.count("before"), 1)
+            self.doCleanups()
+            self.setUp()
+
+
+class Inputs(unittest.TestCase):
+    def test_every_file_the_stack_bundles_is_listed(self):
+        src = (Path(__file__).resolve().parents[1] / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").read_text(
+            encoding="utf-8")
+        named = set(re.findall(r'(?:/ |with_name\()"([\w/]+\.(?:py|json))"', src))
+        named |= set(re.findall(r'"((?:tools/)?\w+\.(?:py|json))"', src.split("SYNERGY_SOURCES = [")[1].split("]")[0]))
+        ignored = {"card_data.json", "relic_data.json", "power_data.json", "data_provenance.json", "MANIFEST.json",
+                   "measured_cards.json", "known_ids.json", "game_version.json", "showcase_synergy.json",
+                   "mod_synergy.json", "pick_cards.json", "synergy_in.json"}
+        listed = {Path(p).name for p in release_run.LAMBDA_INPUTS}
+        self.assertEqual({Path(n).name for n in named} - ignored - listed, set())
+
+
+if __name__ == "__main__":
+    unittest.main()

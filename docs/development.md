@@ -357,6 +357,19 @@ whose gamma base moved (merge again); for prod the owner approves that exact sha
 subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
 `python tools/release.py --help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
 
+#### The release command
+
+`python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
+gamma, upload check (only when the upload path changed), then it writes `output/releases/<release id>.md` (members,
+checks, the full diff, and the resource lines of `cdk diff` when the stack or a Lambda input changed) and stops.
+`run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
+from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
+`run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
+
+`ship.py prod` is refused without the approval file and, when the upload path changed, a passing upload check for
+that tip. `release.py waive <upload|prod> --reason "..."` accepts a check that could not run, never one that failed;
+it is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
+
 #### Undoing a release
 
 `python tools/release.py undo <branch>...` makes a new release that reverts the branch's merges (and the rest of its

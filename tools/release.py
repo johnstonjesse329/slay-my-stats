@@ -3,6 +3,10 @@
 
     python tools/release.py ready <branch> --summary "..." [--with <branch> ...] [--session <id>]
     python tools/release.py status | drop <branch> | hold <branch> | requeue <branch>
+    python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]   # site only: the whole
+                                  release with one approval stop; exit 0 done, 1 failed, 2 unchecked, 3 approval
+                                  (tools/release_run.py)
+    python tools/release.py waive <upload|prod> --reason "..."   # a person only, never an agent on its own
     python tools/release.py merge <branch>... [--also <sha>] [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]
                                                        # the shipper only
     python tools/release.py undo <branch>... [--merge <sha7>]... [--all] [--keep <branch>] [--also <sha>] [--data-ok "<reason>"]
@@ -142,7 +146,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py", "INTENT": True, "LEFTOVERS": True, "UNDO": True,
+SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py", "INTENT": True, "LEFTOVERS": True, "UNDO": True, "PROOF": True,
         "NEXT": "cd {worktree}; infra\\.venv\\Scripts\\python.exe tools/ship.py gamma"}
 MOD = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": [],
        "ENTRY_CHECK": ["dotnet", "build", "-c", "Release", "-nologo", "-v", "q"],
@@ -757,6 +761,16 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
     return 0 if ok else 1
 
 
+def _run():
+    """tools/release_run.py, which imports this module by name (also when this file is the script)."""
+    sys.modules.setdefault("release", sys.modules[__name__])
+    tools = str(Path(__file__).resolve().parent)
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import release_run
+    return release_run
+
+
 # ---- status ----
 
 def cmd_status(repo, say=print) -> int:
@@ -814,6 +828,8 @@ def cmd_status(repo, say=print) -> int:
                 "`release.py intent run prod` until it passes.")
         elif it and it.get("pending"):
             say(f"  intent: {it['pending']} is deployed but not yet verified: run `release.py intent run {it['pending']}`.")
+    for line in (_run().status_lines(c) if c and cfg.get("PROOF") else []):
+        say(line)
     stage = None
     if c and c["state"] == "deployed":
         stage = "prod"
@@ -1182,10 +1198,16 @@ def check_named(repo, cfg, data: dict, names: list) -> None:
                           "Name every member, or run ready again with the right --with set.")
 
 
+_SHIPPING: set = set()
+
+
 @contextlib.contextmanager
 def shipper_lock(repo):
-    """One session builds releases at a time."""
+    """One session builds releases at a time. Re-entrant within a process (`run` holds it across `merge`)."""
     cd = common_dir(repo)
+    if cd in _SHIPPING:
+        yield
+        return
     with contextlib.ExitStack() as stack:
         try:
             stack.enter_context(FileLock(cd / SHIPPER_LOCK, wait=0, what="the release merge"))
@@ -1193,7 +1215,11 @@ def shipper_lock(repo):
             holder = (cd / SHIPPER_HOLDER).read_text(encoding="utf-8").strip() if (cd / SHIPPER_HOLDER).exists() else "unknown"
             raise Refused(f"another release merge is running (holder: {holder}). Only one session ships; wait for it.")
         (cd / SHIPPER_HOLDER).write_text(f"pid {os.getpid()} since {now()}", encoding="utf-8")
-        yield
+        _SHIPPING.add(cd)
+        try:
+            yield
+        finally:
+            _SHIPPING.discard(cd)
 
 
 def supersede(data: dict, cid: str, say=print) -> dict | None:
@@ -1681,6 +1707,9 @@ def check_ship(repo, stage: str, sha: str, confirm: str | None = None, fetch: bo
             why = intent_refusal(c, "prod") if cfg.get("INTENT") else ""
             if why:
                 return False, why
+            why = _run().prod_refusal(repo, c) if cfg.get("PROOF") else ""
+            if why:
+                return False, why
             if not confirm:
                 return False, f"prod needs the maintainer's approval: --confirm {sha[:7]}."
             if confirm != sha[:7]:
@@ -1742,6 +1771,14 @@ def main(argv=None) -> int:
     sub.add_parser("status")
     for n in ("drop", "hold", "requeue"):
         sub.add_parser(n).add_argument("branch")
+    p = sub.add_parser("run")
+    p.add_argument("branches", nargs="*")
+    p.add_argument("--also", action="append", default=[], metavar="SHA")
+    p.add_argument("--continue", dest="confirm", metavar="SHA7")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("waive")
+    p.add_argument("check")
+    p.add_argument("--reason", required=True)
     p = sub.add_parser("merge")
     p.add_argument("branches", nargs="*")
     p.add_argument("--also", action="append", default=[], metavar="SHA")
@@ -1785,6 +1822,10 @@ def main(argv=None) -> int:
             return cmd_set_state(repo, a.branch, "held", "held by the maintainer")
         if a.cmd == "status":
             return cmd_status(repo)
+        if a.cmd == "run":
+            return _run().cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run)
+        if a.cmd == "waive":
+            return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":
             return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max, branches=a.branches, also=a.also)
         if a.cmd == "undo":

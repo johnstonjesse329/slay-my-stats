@@ -80,7 +80,14 @@ def _template():
 
 
 class Env(unittest.TestCase):
+    REAL_GATE = False   # the prod proof gate (approval file, upload check) is test_release_run.py's
+
     def setUp(self):
+        if not self.REAL_GATE:
+            import release_run
+            g = mock.patch.object(release_run, "prod_refusal", return_value="")
+            g.start()
+            self.addCleanup(g.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         t = self.root = Path(self.tmp.name)

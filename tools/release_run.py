@@ -1,0 +1,525 @@
+"""`release.py run`: one command from ready branches to prod, with one stop for approval (site repo only).
+
+    release.py run <branch>... [--also <sha>]   merge, check, ship to gamma, prove uploads, write the approval file
+    release.py run                              continue the active release from whatever is already done
+    release.py run --continue <sha7>            the approval: ship that tip to prod and check prod
+    release.py run --dry-run ...                list the steps and which are done; changes nothing
+    release.py waive <check> --reason "..."     accept a check that COULD NOT run (never one that failed)
+
+Every step is "done" only from evidence read at the time (git, what the stage serves, the gamma pass file, results
+recorded for this exact tip), so a run can be interrupted anywhere and started again.
+
+Exit codes: 0 done, 1 a step failed, 2 a step could not be checked, 3 waiting for approval. The last line says which
+and gives the next command. This module never rolls prod back by itself.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import release
+import ship
+
+DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
+CMD = "python tools/release.py run"
+STACK = "SlayMyStatsStack"
+RETRY_AFTER_S = 65   # the upload check's account has a 60 s cooldown, which the gamma smoke test also starts
+CHECKS = ("upload", "prod")
+
+# What can change the signed-in upload path: the stack, the site's upload page script, and every tracked file the
+# ingest Lambda's bundle is built from (slay_my_stats_stack.py: INGEST_COPIED_*, _CopyIngestSources,
+# _ingest_asset_hash, SYNERGY_SOURCES, and the modules those build scripts import). The ignored game data they also
+# read can never appear in a diff. test_release_run.py fails when the stack names a file that is not here.
+LAMBDA_INPUTS = (
+    "run.py", "build_site.py", "card_versions.json", "card_variants.json", "mod_advice.json", "event_catalog.json",
+    "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
+    "tools/build_measured_cards.py", "tools/build_known_ids.py", "tools/retired_ids.json",
+    "tools/synergy_precision.py", "tools/pick_model/cards.py", "tools/pick_model/solves.json",
+    "tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_demand.py",
+    "tools/power_curve/archetypes.py", "tools/power_curve/power_curve.py", "tools/power_curve/approaches.py",
+    "tools/power_curve/gamma_curves.py",
+)
+UPLOAD_DIRS = ("infra/",)
+UPLOAD_FILES = (*LAMBDA_INPUTS, "site/upload.js")
+
+
+class Stop(Exception):
+    def __init__(self, code: int, why: str, nxt: str = CMD):
+        super().__init__(why)
+        self.code, self.why, self.nxt = code, why, nxt
+
+
+class Runner:
+    """Every program a run starts goes through here (tests replace it)."""
+
+    def run(self, cmd: list, cwd, env=None, capture: bool = False) -> tuple[int, str]:
+        """Output goes straight to the console unless `capture`, which returns stdout and stderr together."""
+        exe = shutil.which(cmd[0]) or cmd[0]
+        sys.stdout.flush()
+        try:
+            p = subprocess.run([exe, *cmd[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL, text=True,
+                               encoding="utf-8", errors="replace", stdout=subprocess.PIPE if capture else None,
+                               stderr=subprocess.STDOUT if capture else None)
+        except OSError:
+            return 127, ""
+        return p.returncode, p.stdout or ""
+
+
+def _env() -> dict:
+    env = dict(os.environ)
+    ship.default_aws_profile(env)
+    return env
+
+
+# ---- the record: results and waivers for one tip ----
+
+def upload_needed(repo, c: dict) -> bool:
+    main = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
+    names = release.glines(repo, "diff", "--name-only", "--no-renames", f"{main}..{c['tip']}")
+    return any(n in UPLOAD_FILES or n.startswith(UPLOAD_DIRS) for n in names)
+
+
+def settled(c: dict, name: str) -> bool:
+    """A "passed" result for this tip, or a waiver for this tip of one that could not run."""
+    r = (c.get("checks") or {}).get(name) or {}
+    r = r if r.get("tip") == c["tip"] else {}
+    if r.get("verdict") == "passed":
+        return True
+    w = (c.get("waivers") or {}).get(name) or {}
+    return w.get("tip") == c["tip"] and r.get("verdict") != "failed"
+
+
+def approval_written(c: dict) -> bool:
+    a = c.get("approval") or {}
+    return a.get("tip") == c["tip"] and Path(a.get("path", "")).is_file()
+
+
+def prod_refusal(repo, c: dict) -> str:
+    """check_ship's prod gate: why this release may not go to prod, or ""."""
+    fix = f"Run: {CMD}"
+    if upload_needed(repo, c) and not settled(c, "upload"):
+        return f"release {c['id']} touches the upload path and has no passing upload check for tip {c['tip'][:7]}. {fix}"
+    if not approval_written(c):
+        return f"no approval file was written for release {c['id']} tip {c['tip'][:7]}. {fix}"
+    return ""
+
+
+def status_lines(c: dict) -> list[str]:
+    if c.get("state") != "deployed" or not c.get("approval") or settled(c, "prod"):
+        return []
+    r = (c.get("checks") or {}).get("prod") or {}
+    what = {"failed": "found a NEW problem", "unchecked": "COULD NOT CHECK"}.get(r.get("verdict"), "has not run")
+    return [f"  !!! PROD IS DEPLOYED and the prod comparison {what}: {r.get('detail', '')}".rstrip(": "),
+            f"      Run `{CMD}` until it passes (or a person waives an unchecked result)."]
+
+
+def update(repo, c: dict, change) -> dict:
+    """Apply `change(release)` to the queue, refusing if the release was replaced meanwhile. Returns it."""
+    with release.queue(repo) as data:
+        cur = data.get("release")
+        if not cur or cur["id"] != c["id"] or cur["tip"] != c["tip"]:
+            raise release.Refused("the release changed while the run was working; nothing was recorded.")
+        change(cur)
+        return cur
+
+
+def record(repo, c: dict, name: str, verdict: str, detail: str) -> dict:
+    entry = {"tip": c["tip"], "verdict": verdict, "at": release.now(), "detail": detail}
+    return update(repo, c, lambda cur: cur.setdefault("checks", {}).__setitem__(name, entry))
+
+
+def cmd_waive(repo, check: str, reason: str, say=print) -> int:
+    """For a person. An agent must not run this on its own."""
+    if check not in CHECKS:
+        raise release.Refused(f"no such check {check!r}; one of: {', '.join(CHECKS)}.")
+    if not reason.strip():
+        raise release.Refused("--reason is required.")
+    c = release.read_state(repo).get("release")
+    r = ((c or {}).get("checks") or {}).get(check) or {}
+    if not c or r.get("tip") != c["tip"] or r.get("verdict") != "unchecked":
+        raise release.Refused(f"only a check that COULD NOT run on the current tip can be waived; {check} is "
+                              f"{r.get('verdict', 'not run')}. Run: {CMD}")
+    w = {"tip": c["tip"], "reason": reason.strip(), "at": release.now()}
+    update(repo, c, lambda cur: cur.setdefault("waivers", {}).__setitem__(check, w))
+    say(f"release: {check} waived for tip {c['tip'][:7]} ({reason.strip()}). A waiver is a person's decision: "
+        "an agent must not run this on its own.")
+    return 0
+
+
+# ---- cdk diff ----
+
+LINE = re.compile(r"^\[[+~-]\] ")
+
+
+def aws_lines(output: str) -> list[str]:
+    """Only the resource markers and the section headings of a cdk diff; never a property value."""
+    out = []
+    for line in output.splitlines():
+        line = line.rstrip()
+        if LINE.match(line):   # "[+] Output name id: {value}" carries a value: cut at the colon
+            out.append(line.split(": ", 1)[0].split("{", 1)[0].rstrip(" :"))
+        elif line == "Resources" or line in ("IAM Statement Changes", "IAM Policy Changes"):
+            out.append(line)
+    return out
+
+
+# ---- the run ----
+
+class Run:
+    def __init__(self, repo, say=print, runner=None, sleep=time.sleep):
+        self.repo, self.say, self.sleep = Path(repo), say, sleep
+        self.runner = runner or Runner()
+        self.cfg = release.settings(repo)
+        self.main_dir = release.common_dir(repo).parent
+        self.py = ship.venv_python()
+
+    # evidence
+
+    def rel(self) -> dict | None:
+        return release.read_state(self.repo).get("release")
+
+    def origin(self, key: str) -> str:
+        return release.rev(self.repo, f"origin/{self.cfg[key]}")
+
+    def served(self, stage: str) -> str:
+        try:
+            return release.served_sha(self.repo, stage)
+        except release.Refused as e:
+            raise Stop(UNCHECKED, f"could not read what {stage} serves: {e}")
+
+    def gamma_pass(self, tip: str) -> bool:
+        f = release.common_dir(self.repo) / release.GAMMA_OK_FILE
+        return f.is_file() and f.read_text(encoding="utf-8").strip() == tip
+
+    def merged(self, names: list) -> bool:
+        c = self.rel()
+        if not c or set(c["members"]) != set(names) or c.get("kind") == "undo":
+            return False
+        if c["state"] == "deployed":
+            return True
+        gamma = self.origin("GAMMA")
+        return c["state"] == "active" and (c["base"] == gamma or c["tip"] == gamma)
+
+    # programs
+
+    def worktree(self, c: dict) -> Path:
+        """The release worktree, on the release's tip."""
+        wt = Path(c.get("worktree") or self.main_dir.parent / f"{self.main_dir.name}-release")
+        if not wt.exists() or release.rev(wt, "HEAD") != c["tip"]:
+            release.prepare_worktree(self.repo, wt, c["tip"])
+        return wt
+
+    def tool(self, c: dict, name: str, *args, capture: bool = False) -> tuple[int, str]:
+        wt = self.worktree(c)
+        self.say(f"run: tools/{name} {' '.join(args)}")
+        return self.runner.run([self.py, str(wt / "tools" / name), *args], wt, _env(), capture)
+
+    # steps
+
+    def merge(self, names: list, also: list) -> None:
+        if self.merged(names):
+            self.say("run: merge: done.")
+            return
+        wt = self.main_dir.parent / f"{self.main_dir.name}-release"
+        if release.cmd_merge(self.repo, wt, say=self.say, branches=names, also=also):
+            raise Stop(FAILED, "the merge did not produce a usable release (see above).", f"{CMD} {' '.join(names)}")
+
+    def intent(self, stage: str) -> None:
+        c = self.rel()
+        if release.intent_state(c, stage, c["tip"]) != "missing":
+            self.say(f"run: intent {stage}: done.")
+            return
+        rc, _ = self.tool(c, "release.py", "intent", "run", stage)
+        c = self.rel()
+        if release.intent_state(c, stage, c["tip"]) != "missing":
+            return
+        r = ((c.get("intent") or {}).get("results") or {}).get(stage) or {}
+        if r.get("tip") != c["tip"] or r.get("inconclusive"):
+            raise Stop(UNCHECKED, f"the intent check on {stage} reached no verdict (exit {rc}).")
+        raise Stop(FAILED, f"the intent check failed on {stage}.")
+
+    def deploy(self, stage: str, confirm: str | None = None) -> None:
+        """Push, deploy, record, verify: only the parts that are missing."""
+        c = self.rel()
+        tip = c["tip"]
+        branch = "GAMMA" if stage == "gamma" else "BASE"
+        extra = ["--confirm-prod", tip[:7]] if confirm else []
+        pushed = self.origin(branch) == tip
+        live = pushed and self.served(stage) == tip and (stage == "prod" or self.gamma_pass(tip))
+        if not live:
+            args = [stage, *(["--redeploy", tip] if pushed else []), *extra]
+            rc, _ = self.tool(c, "ship.py", *args)
+            release.fetch_all(self.repo)
+            if self.origin(branch) != tip:
+                raise Stop(FAILED, f"ship.py {stage} did not push {tip[:7]} (exit {rc}).")
+            seen = self.served(stage)
+            if seen != tip:
+                raise Stop(FAILED, f"{stage} serves {seen[:7]}, not {tip[:7]}, after ship.py (exit {rc}).")
+            if stage == "gamma" and not self.gamma_pass(tip):
+                raise Stop(FAILED, f"gamma deployed {tip[:7]} but recorded no pass (exit {rc}).")
+        c = self.rel()
+        recorded = c["state"] == "deployed" if stage == "prod" else bool(c.get("gamma_deployed_at"))
+        if not recorded and release.mark_shipped(self.repo, stage, tip, say=self.say):
+            raise Stop(FAILED, f"{stage} serves {tip[:7]} but the release could not be marked shipped.")
+        self.intent(stage)
+
+    def upload_proof(self) -> None:
+        c = self.rel()
+        if not upload_needed(self.repo, c):
+            self.say("run: upload check: not needed.")
+            return
+        if settled(c, "upload"):
+            self.say("run: upload check: done.")
+            return
+        args = ("upload_check.py", "--expect-commit", c["tip"])
+        rc, _ = self.tool(c, *args)
+        if rc == UNCHECKED:
+            self.say(f"run: the upload check could not judge (the gamma smoke test uses the same account, which has a "
+                     f"60 s cooldown): waiting {RETRY_AFTER_S} s and retrying once.")
+            self.sleep(RETRY_AFTER_S)
+            rc, _ = self.tool(c, *args)
+        verdict = {0: "passed", 1: "failed"}.get(rc, "unchecked")
+        record(self.repo, c, "upload", verdict, f"upload_check.py exit {rc}")
+        if verdict == "failed":
+            raise Stop(FAILED, "the upload check FAILED on gamma.")
+        if verdict == "unchecked":
+            raise Stop(UNCHECKED, "the upload check could not run. A person may accept that with "
+                                  '`release.py waive upload --reason "..."`.')
+
+    def aws_changes(self, c: dict, files: list) -> list[str] | None:
+        """The filtered cdk diff, or None when neither the stack nor a Lambda input changed. The raw output can hold
+        secrets: it is never printed or saved."""
+        if not any(n in LAMBDA_INPUTS or n.startswith(UPLOAD_DIRS) for n in files):
+            return None
+        wt = self.worktree(c)
+        ctx_src, ctx = self.main_dir / "infra" / "cdk.context.json", wt / "infra" / "cdk.context.json"
+        if ctx_src.is_file() and not ctx.exists():
+            ctx.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ctx_src, ctx)
+        env = _env()
+        venv = self.main_dir / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+        env["PATH"] = f"{venv}{os.pathsep}{env.get('PATH', '')}"
+        env["SMS_PICK_LAYER_CACHE"] = str(self.main_dir / "local_data" / "layer-cache")
+        self.say("run: cdk diff (a minute or two; only its resource lines are kept)...")
+        rc, out = self.runner.run(["cdk", "diff", STACK, "--no-color"], wt / "infra", env, capture=True)
+        if rc != 0 or "Number of stacks" not in out:
+            raise Stop(UNCHECKED, f"cdk diff did not finish (exit {rc}); run it by hand to see why.")
+        return aws_lines(out)
+
+    def approval(self) -> None:
+        """Write the approval file once per tip, then stop."""
+        c = self.rel()
+        if not approval_written(c):
+            main = self.origin("BASE")
+            files = release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{main}..{c['tip']}")
+            aws = self.aws_changes(c, files)
+            entries = release.read_state(self.repo)["entries"]
+            text = [f"# Release {c['id']}: {c['tip']}", "", "## Members"]
+            text += [f"- {b} {s[:7]}: {entries.get(b, {}).get('summary', '')}" for b, s in c["members"].items()]
+            text += ["", "## Undoes"] + ([f"- {b} {u['sha'][:7]} (revert {u['revert'][:7]})"
+                                          for b, us in c.get("undoes", {}).items() for u in us] or ["- nothing"])
+            text += ["", "## Also shipping (--also)"] + ([f"- {s[:7]} {t}" for s, t in c.get("also", {}).items()]
+                                                          or ["- nothing"])
+            text += ["", "## Waivers"] + ([f"- {n}: {w['reason']} ({w['at']})" for n, w in c.get("waivers", {}).items()
+                                           if w["tip"] == c["tip"]] or ["- none"])
+            text += ["", "## Checks"]
+            for stage in ("local", "gamma"):
+                text.append(f"- intent {stage}: {release.intent_state(c, stage, c['tip'])}")
+            up = (c.get("checks") or {}).get("upload") or {}
+            text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
+            if aws is not None:
+                text += ["", "## AWS changes (cdk diff, resource lines only)", "", "```", *(aws or ["(none)"]), "```"]
+            diff = release.git(self.repo, "diff", f"{main}..{c['tip']}").stdout
+            text += ["", f"## git diff {main[:7]}..{c['tip'][:7]}", "", "~~~~diff", diff.rstrip(), "~~~~", ""]
+            path = self.main_dir / "output" / "releases" / f"{c['id']}.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(text), encoding="utf-8")
+            note = {"tip": c["tip"], "path": str(path), "at": release.now(),
+                    "removed": [x for x in aws or [] if x.startswith("[-]")]}
+            c = update(self.repo, c, lambda cur: cur.__setitem__("approval", note))
+        entries = release.read_state(self.repo)["entries"]
+        self.say(f"Approval file: {c['approval']['path']}")
+        for line in c["approval"].get("removed", []):
+            self.say(f"  REMOVED {line}")
+        for b, s in c["members"].items():
+            self.say(f"  {b} {s[:7]}  {entries.get(b, {}).get('summary', '')}")
+        for b in c.get("undoes", {}):
+            self.say(f"  undoes {b}")
+        raise Stop(APPROVAL, f"release {c['id']} is on gamma and needs approval for prod.",
+                   f"{CMD} --continue {c['tip'][:7]}")
+
+    # prod
+
+    def report(self, c: dict, *args) -> dict:
+        rc, out = self.tool(c, "prod_check.py", *args, "--json", capture=True)
+        try:
+            doc = json.loads(out[out.index("{"):])
+            assert isinstance(doc["checks"], list)
+        except (ValueError, KeyError, TypeError, AssertionError):
+            raise Stop(UNCHECKED, f"prod_check did not produce a report (exit {rc}).")
+        return doc
+
+    def prod(self) -> None:
+        c = self.rel()
+        tip = c["tip"]
+        saved = self.main_dir / "output" / "releases" / f"{c['id']}.before.json"
+        pushed = self.origin("BASE") == tip
+        kept = None
+        if pushed and saved.is_file():
+            try:
+                kept = json.loads(saved.read_text(encoding="utf-8"))
+                kept = kept if kept.get("tip") == tip else None
+            except ValueError:
+                kept = None
+        if not kept:
+            kept = {"tip": tip, "main": self.origin("BASE"), "report": self.report(c)}
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text(json.dumps(kept), encoding="utf-8")
+        before = saved.with_name(f"{c['id']}.before-report.json")
+        before.write_text(json.dumps(kept["report"]), encoding="utf-8")
+        try:
+            self.deploy("prod", confirm=tip[:7])
+            self.compare(before)
+        except Stop as e:
+            self.rollback_help(c, kept["main"])
+            raise e
+
+    def compare(self, before: Path) -> None:
+        c = self.rel()
+        if settled(c, "prod"):
+            self.say("run: prod comparison: done.")
+            return
+        try:
+            result = self.report(c, "--against", str(before))["comparison"]
+            new, unchecked = result["new"], result["unchecked"]
+        except (Stop, KeyError, TypeError) as e:
+            record(self.repo, c, "prod", "unchecked", str(e))
+            raise Stop(UNCHECKED, "the prod comparison could not run.")
+        for x in new:
+            self.say(f"NEW: {x}")
+        for x in unchecked:
+            self.say(f"COULD NOT CHECK: {x}")
+        verdict = "failed" if new else "unchecked" if unchecked else "passed"
+        record(self.repo, c, "prod", verdict, "; ".join(new or unchecked)[:500])
+        if new:
+            raise Stop(FAILED, "prod has a NEW problem since before this release.")
+        if unchecked:
+            raise Stop(UNCHECKED, "part of prod could not be checked.")
+
+    def rollback_help(self, c: dict, previous: str) -> None:
+        if self.origin("BASE") != c["tip"]:
+            return
+        self.say("run: nothing is rolled back automatically. If prod must go back:")
+        if c["members"]:
+            self.say(f"  python tools/release.py undo {' '.join(c['members'])}   (a new release through every gate; "
+                     "slower, and leaves main and gamma right)")
+        if previous != c["tip"]:
+            self.say(f"  python tools/ship.py gamma --redeploy {previous} --rollback, then\n"
+                     f"  python tools/ship.py prod --redeploy {previous} --rollback --confirm-prod {previous[:7]}   "
+                     "(faster: serves the previous commit; the branches keep the change)")
+
+    # entry points
+
+    def current(self) -> dict:
+        c = self.rel()
+        if not c:
+            raise Stop(FAILED, "there is no release. Name the branches.", f"{CMD} <branch>...")
+        if c["state"] == "invalid":
+            names = " ".join(c["members"]) or "<branch>..."
+            raise Stop(FAILED, f"release {c['id']} is invalid ({c.get('invalid_reason')}).",
+                       "python tools/release.py undo <branch>..." if c.get("kind") == "undo" else f"{CMD} {names}")
+        return c
+
+    def go(self, names: list, also: list, confirm: str | None) -> None:
+        release.fetch_all(self.repo)
+        if names:
+            self.merge(names, also)
+        c = self.current()
+        tip = c["tip"]
+        if confirm is not None:
+            if len(confirm) < 7 or not tip.startswith(confirm):
+                raise Stop(FAILED, f"--continue {confirm} is not the release tip {tip[:7]}.", CMD)
+            if c["state"] != "deployed" and not approval_written(c):
+                raise Stop(FAILED, f"no approval file was written for tip {tip[:7]}, so there is nothing approved.")
+        if c["state"] == "deployed":   # prod has it: only what is left of the after-checks
+            saved = self.main_dir / "output" / "releases" / f"{c['id']}.before.json"
+            if c.get("approval") and (not settled(c, "prod") or release.intent_state(c, "prod", tip) == "missing"):
+                if not saved.is_file():
+                    raise Stop(UNCHECKED, "there is no saved before-report to compare prod with.")
+                self.prod()
+            return
+        gamma = self.origin("GAMMA")
+        if gamma not in (tip, c["base"]):
+            raise Stop(FAILED, f"gamma moved to {gamma[:7]} since this release was built.",
+                       "python tools/release.py undo <branch>..." if c.get("kind") == "undo"
+                       else f"{CMD} {' '.join(c['members'])}")
+        self.intent("local")
+        self.deploy("gamma")
+        self.upload_proof()
+        if confirm is None:
+            self.approval()
+        self.prod()
+
+    def dry(self, names: list) -> None:
+        release.fetch_all(self.repo)
+        c = self.rel()
+        if names and not self.merged(names):
+            self.say(f"  merge {' '.join(names)}: to do (everything after it too)")
+            return
+        if not c:
+            self.say("  no release exists.")
+            return
+
+        def line(name, done):
+            self.say(f"  {name}: {'done' if done else 'to do'}")
+
+        def serves(stage):
+            try:
+                return release.served_sha(self.repo, stage) == c["tip"]
+            except release.Refused:
+                return False
+
+        deployed = c["state"] == "deployed"
+        self.say(f"Release {c['id']} tip {c['tip'][:7]} ({c['state']})")
+        line("merge", c["state"] != "invalid")
+        line("intent local", deployed or release.intent_state(c, "local", c["tip"]) != "missing")
+        for stage, key in (("gamma", "GAMMA"), ("prod", "BASE")):
+            if stage == "prod":
+                line("upload check", deployed or not upload_needed(self.repo, c) or settled(c, "upload"))
+                line("approval file", approval_written(c))
+                self.say("  approval: " + ("given" if deployed or c.get("approved") == c["tip"] else "waiting"))
+            line(f"{stage} push", deployed or self.origin(key) == c["tip"])
+            line(f"{stage} serves the tip", deployed or serves(stage))
+            line(f"{stage} recorded", deployed or (stage == "gamma" and bool(c.get("gamma_deployed_at"))))
+            line(f"{stage} intent", release.intent_state(c, stage, c["tip"]) != "missing")
+        line("prod comparison", settled(c, "prod"))
+
+
+def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool = False, say=print, runner=None,
+            sleep=time.sleep) -> int:
+    if not release.settings(repo).get("PROOF"):
+        raise release.Refused("run is for the site repo.")
+    names, also = list(dict.fromkeys(names)), list(also)
+    if (confirm is not None and names) or (also and not names):
+        raise release.Refused("--continue takes no branch names, and --also needs them.")
+    r = Run(repo, say, runner, sleep)
+    try:
+        if dry_run:
+            r.dry(names)
+            say("run: dry run; nothing was changed.")
+            return DONE
+        with release.shipper_lock(repo):
+            r.go(names, also, confirm)
+    except Stop as e:
+        word = {FAILED: "FAILED", UNCHECKED: "COULD NOT CHECK", APPROVAL: "WAITING FOR APPROVAL"}[e.code]
+        say(f"run: {word}: {e.why} Next: {e.nxt}")
+        return e.code
+    except release.Refused as e:
+        say(f"run: FAILED: {e} Next: {CMD}")
+        return FAILED
+    say("run: DONE. Nothing left to do. Next: python tools/release.py status")
+    return DONE

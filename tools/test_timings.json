@@ -309,6 +309,10 @@
     "calibrated": "2026-12-20T14:27:29-0600",
     "capped": true
   },
+  "tools/test_release_run.py": {
+    "seconds": 156.0,
+    "basis": "alone"
+  },
   "tools/test_run_db.py": {
     "seconds": 49,
     "basis": "alone",
