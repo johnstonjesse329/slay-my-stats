@@ -808,11 +808,7 @@ def parse_run(path: Path) -> dict:
 # why in "logCut" (the run page notes where the turn stats stop). An older stored run is re-read from its raw upload.
 # v28 affects only: mod uploads whose run line holds "logHealth" (mod v0.0.19 on); every other run parses the same. A cut-off log
 # of an older mod is reached by the log-reading bump (handler.DERIVATION_VERSION 4), not by this one.
-# v29: a shop visit where the mod's one entry lists nothing bought but the run file shows a relic, the card removal or a
-# stock card carries "runBought" (the run file's purchases), and its "followedCall" is judged against them. Differences
-# between the mod's list and the run file are logged as warnings (help_disagreements), no longer as broken invariants.
-# v29 affects only: mod uploads whose help log holds a "src"; every other run parses the same.
-PARSER_VERSION = 29
+PARSER_VERSION = 28
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1619,6 +1615,8 @@ def help_disagreements(help_used, buys):
             shops.setdefault(e["floor"], []).append(e)
         elif e.get("takenFrom") == "run" and e.get("modTaken") and not e.get("taken"):
             bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: the mod saw {e['modTaken']} taken, the run file shows nothing")
+    if not shops:
+        return bad
     for floor, entries in shops.items():
         mod = list(dict.fromkeys(i for e in entries for i in e.get("modTaken", [])))
         bought = buys.get(floor, [])
@@ -1666,8 +1664,7 @@ def _help_every(data: dict) -> bool:
         for e in entries[:MAX_HELP])
 
 
-def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None,
-               buys: dict | None = None) -> list[dict]:
+def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None = None) -> list[dict]:
     """
     Each card, shop, grid and map screen the mod logged a suggestion call for,
     from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod sends it.
@@ -1730,8 +1727,6 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                    removal, upgrade or transform; a map whose path is missing)
                    and kept as "modTaken" whenever it was sent.
       "takenFrom"  "run" or "mod"
-      "runBought"  a shop whose one entry lists nothing bought while the run file shows a relic, the removal or a
-                   stock card: the run file's purchases (`buys`, from _shop_buys); "followedCall" goes by them
       "tookMarks"  the mark of each thing taken ("green", "yellow", "red",
                    "none" for an unmarked one, "skip" for a skip), no repeats
       "tookRed"    something we said not to was taken (map: a red-warned elite
@@ -1762,8 +1757,6 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
         return []
     offered_at, picked_at = _help_run_picks(cards_offered or {})
     paths = {m["act"]: m["path"] for m in (maps or []) if isinstance(m, dict) and m.get("path")}
-    shop_entries = Counter(e["floor"] for e in entries[:MAX_HELP] if isinstance(e, dict) and e.get("kind") == "shop"
-                           and _help_int(e.get("floor"), 0, 200))  # as sent, before repeats are merged
     out = []
     for e in _merge_shop_repeats(entries, set(offered_at))[:MAX_HELP]:
         if not isinstance(e, dict) or not (isinstance(e.get("kind"), str) and _HELP_KEY.fullmatch(e["kind"])):
@@ -1892,14 +1885,6 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
                     entry["followedCall"] = done
             elif call and judged:
                 entry["followedCall"] = taken == [HELP_SKIP] if call["pick"] < 0 else ids[call["pick"]] in taken
-        # The mod's one entry for a shop says nothing was bought and the run file shows otherwise: go by the run file.
-        if kind == "shop" and shop_entries[floor] == 1 and call and "src" in call and e.get("taken") == []:
-            bought = _shop_bought((buys or {}).get(floor, []), ids)
-            if any(_buy_kind(i) != "potion" for i in bought):
-                entry["runBought"] = bought
-                done = _shop_followed_call(call, e.get("bot"), ids, bought)
-                if done is not None:
-                    entry["followedCall"] = done
         _help_extras(e, entry, _HELP_HANDLED)  # party, pick1, values, ...
         out.append(entry)
     for entry in out:
@@ -2168,14 +2153,14 @@ def parse_run_data(data: dict, steam_id: str | None = None, fallback_ts: int | N
     installed_version = _installed_game_version(data)
     modifiers = _run_modifiers(data)
     maps = _act_maps(data)
-    mod_log = data.get("slay_my_stats_mod")
-    buys = (_shop_buys(data, local_idx, _help_run_picks(cards_offered)[1])
-            if isinstance(mod_log, dict) and mod_log.get("help") else {})
-    help_used = _help_used(data, cards_offered, maps, buys)
+    help_used = _help_used(data, cards_offered, maps)
     bot_health = _bot_health(data)
     log_health = _log_health(data)
     for problem in help_violations(help_used):
         logging.getLogger("run").error("run.help invariant broken (%s): %s", help_run_name(data, steam_id), problem)
+    # The run file's shop buys are only worked out when there is a shop entry to compare them with.
+    buys = (_shop_buys(data, local_idx, _help_run_picks(cards_offered)[1])
+            if any(e["kind"] == "shop" for e in help_used) else {})
     for problem in help_disagreements(help_used, buys):
         logging.getLogger("run").warning("run.help mod and run file differ (%s): %s", help_run_name(data, steam_id), problem)
 

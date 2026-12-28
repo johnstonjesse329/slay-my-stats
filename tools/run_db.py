@@ -212,8 +212,7 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    taken is logged, else 'unknown': never read unknown as Skip), followed (the ingest's
                    followedCall: took the call's pick), taken_from ('run' or 'mod'), took_marks
                    (JSON), took_red, followed_marks (the ingest's "followed": took a marked
-                   recommendation), mod_taken (JSON), run_bought (JSON: the run file's purchases, for a shop the mod
-                   listed nothing for; followed goes by them), and for map rows map_tip_elites / map_tip_safe /
+                   recommendation), mod_taken (JSON), and for map rows map_tip_elites / map_tip_safe /
                    map_tip_shop / map_warned / map_taken (JSON). Every other field of the help log (the
                    mod's HelpLog.cs) has a column too, NULL where the entry lacks it: asked (false = made
                    at screen open, never clicked; NULL = an older mod, or a map_pick without "clicks"; a map_pick's
@@ -410,7 +409,7 @@ SCHEMA = {
         build VARCHAR, commit_sha VARCHAR, call_path VARCHAR, model_pick INTEGER, model_bars INTEGER, barred VARCHAR,
         call_rule VARCHAR, call_trigger VARCHAR, call_raw VARCHAR, values_model BIGINT, values_need INTEGER,
         values_take VARCHAR, values_bars VARCHAR, hp INTEGER, max_hp INTEGER, band VARCHAR, elite_checks VARCHAR,
-        repeats VARCHAR, call_src VARCHAR, call_ours VARCHAR, call_bot VARCHAR, select_kind VARCHAR, run_bought VARCHAR, extra VARCHAR""",
+        repeats VARCHAR, call_src VARCHAR, call_ours VARCHAR, call_bot VARCHAR, select_kind VARCHAR, extra VARCHAR""",
     "advice_ancient": """run_id VARCHAR, event_order INTEGER, floor INTEGER, act INTEGER, encounter VARCHAR, options VARCHAR,
         suggestion VARCHAR, reason VARCHAR, missing VARCHAR, weight DOUBLE, weights VARCHAR, bars INTEGER, source VARCHAR,
         below_cut BOOLEAN, asked BOOLEAN, taken VARCHAR, rules VARCHAR, build VARCHAR, commit_sha VARCHAR,
@@ -554,7 +553,7 @@ def _opt_id(o):
 ADVICE_ENTRY_FIELDS = {"kind", "floor", "act", "options", "skip", "call", "callRaw", "taken", "rules", "build", "commit",
                        "asked", "askedDiffers", "error", "party", "pick1", "values", "elites", "safe", "shop", "warned",
                        "hp", "maxHp", "band", "eliteChecks", "followed", "followedCall", "takenFrom", "tookMarks",
-                       "tookRed", "modTaken", "runBought", "repeats", "bot", "ours", "select", "clicks"}
+                       "tookRed", "modTaken", "repeats", "bot", "ours", "select", "clicks"}
 ADVICE_ANCIENT_FIELDS = {"kind", "floor", "encounter", "options", "suggestion", "reason", "missing", "weight", "weights",
                          "bars", "source", "belowCut", "asked", "taken", "rules", "build", "commit"}
 ADVICE_CALL_FIELDS = {"model", "pick", "bars", "conf", "take", "skip", "margin", "path", "model_pick", "model_bars",
@@ -662,7 +661,7 @@ def advice_rows(run_id, r, tl, all_mods):
             _int(e.get("hp")), _int(e.get("maxHp")), e.get("band") if isinstance(e.get("band"), str) else None,
             _j(e.get("eliteChecks")), _j(e.get("repeats")),
             c.get("src") if isinstance(c.get("src"), str) else None, _j(e.get("ours", c.get("ours"))), _j(e.get("bot", c.get("bot"))),
-            e.get("select") if isinstance(e.get("select"), str) else None, _j(e.get("runBought")),
+            e.get("select") if isinstance(e.get("select"), str) else None,
             advice_extra(e, ADVICE_ENTRY_FIELDS, call, vals)))
     return rows
 

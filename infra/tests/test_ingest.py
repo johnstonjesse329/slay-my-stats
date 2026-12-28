@@ -777,35 +777,32 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         return parsed["help"][0], [r.getMessage() for r in logs.records[1:]]
 
     def test_help_relic_only_shop_visit_logs_nothing(self):
-        entry, lines = self.shop_visit(["RELIC.X"], bought_relics=["RELIC.X"])
+        _, lines = self.shop_visit(["RELIC.X"], bought_relics=["RELIC.X"])
         self.assertEqual(lines, [])
-        self.assertNotIn("runBought", entry)
 
     def test_help_mod_listing_an_unbought_card_is_a_warning(self):
-        entry, lines = self.shop_visit(["CARD.A"], card_choices=[{"card": {"id": "CARD.A"}, "was_picked": False}])
+        _, lines = self.shop_visit(["CARD.A"], card_choices=[{"card": {"id": "CARD.A"}, "was_picked": False}])
         line, = lines
         self.assertTrue(line.startswith("run.help mod and run file differ"), line)
         self.assertIn("CARD.A", line)
 
-    def test_help_empty_mod_list_with_purchases_goes_by_the_run_file(self):
+    def test_help_empty_mod_list_with_purchases_is_a_warning(self):
         entry, lines = self.shop_visit([], cards_gained=[{"id": "CARD.A"}], relic_choices=[{"choice": "RELIC.X", "was_picked": True}],
                                        cards_removed=[{"id": "CARD.STRIKE"}], potion_choices=[{"choice": "POTION.Y", "was_picked": True}])
-        self.assertEqual(entry["runBought"], ["CARD.A", "RELIC.X", "POTION.Y", "CARD_REMOVAL"])
-        self.assertIs(entry["followedCall"], False)
         self.assertEqual(entry["modTaken"], [])
-        self.assertEqual(len(lines), 1)
+        line, = lines
+        self.assertIn("['CARD.A', 'RELIC.X', 'POTION.Y', 'CARD_REMOVAL']", line)
 
     def test_help_pickup_relic_items_are_not_purchases(self):
         gained = {"cards_gained": [{"id": "CARD.A"}], "potion_choices": [{"choice": "POTION.Y", "was_picked": True}]}
-        entry, lines = self.shop_visit(["RELIC.ORRERY", "POTION.Y"], bought_relics=["RELIC.ORRERY"], **gained)
+        _, lines = self.shop_visit(["RELIC.ORRERY", "POTION.Y"], bought_relics=["RELIC.ORRERY"], **gained)
         self.assertEqual(lines, [])
-        entry, _ = self.shop_visit([], bought_relics=["RELIC.ORRERY"], **gained)
-        self.assertEqual(entry["runBought"], ["RELIC.ORRERY", "POTION.Y"])
+        _, lines = self.shop_visit([], bought_relics=["RELIC.ORRERY"], **gained)
+        self.assertIn("['RELIC.ORRERY', 'POTION.Y']", lines[0])
 
     def test_help_shop_entry_without_a_src_is_not_checked_for_missing_buys(self):
-        entry, lines = self.shop_visit([], src=None, bought_relics=["RELIC.X"])
+        _, lines = self.shop_visit([], src=None, bought_relics=["RELIC.X"])
         self.assertEqual(lines, [])
-        self.assertNotIn("runBought", entry)
 
     def test_help_options_as_strings_or_objects_with_marks(self):
         entry, = self.helped([{"kind": "card", "floor": 1, "options": [
