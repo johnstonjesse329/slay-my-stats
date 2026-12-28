@@ -91,9 +91,11 @@ def test_verdicts(repo):
     assert state() == "FAILED"
     repo.state(release(approval={"tip": "a" * 40, "at": stamp(T0)}))
     repo.procs = []
-    assert state() == "WAITING FOR APPROVAL"
+    assert state() == ws.READY
+    assert "nothing needed from you" in ws.render(repo.look(T0 + 60))
+    assert "waited 16 min for the go-ahead" in ws.render(repo.look(T0 + 960))
     repo.procs = [proc(11, "python tools/release.py run --continue abc")]
-    assert state() == "On track"
+    assert state() == "Shipping release R2 to prod"
     repo.procs = None
     assert state() == "COULD NOT CHECK"
 
@@ -211,6 +213,31 @@ def test_truncated_queue_is_retried_and_broken_reader_reports(repo, monkeypatch)
     path.write_text(good[:20], encoding="utf-8")
     monkeypatch.setattr(ws.time, "sleep", lambda s: None)
     assert "status reader is broken" in watch(repo, T0)
+
+
+def test_short_number_and_cut():
+    assert ws.num("20261228-23") == "23"
+    assert ws.cut("word, " * 40).endswith("word...")
+    assert ws.cut("A sentence that is long enough to stand on its own here. " + "more " * 30).endswith("own here.")
+
+
+def test_undo_test_redeploy_and_prod_say_what_is_running(repo):
+    repo.state(release(gamma_deployed_at=stamp(T0), approval={"tip": "a" * 40, "at": stamp(T0)}))
+    first = watch(repo, T0 + 30)
+    assert "ready for prod" in first
+    repo.procs = [proc(60, "python tools/ship.py gamma --redeploy bbbbbbb --rollback")]
+    undo = watch(repo, T0 + 60, ack_of(first))
+    assert "Undo test started." in undo and "Running the undo test" in undo and "go-ahead" not in undo
+    repo.write(repo.main / "local_data" / "deploy-timings.jsonl",
+               json.dumps({"ts": stamp(T0 + 80), "stage": "gamma", "failed_step": None}) + "\n")
+    repo.procs = [proc(61, "python tools/deploy.py --stage gamma --ref " + "a" * 40)]
+    back = watch(repo, T0 + 90, ack_of(undo))
+    assert "Undo test finished." in back and "Putting release R2 back on the test site" in back
+    repo.procs = []
+    after = watch(repo, T0 + 120, ack_of(back))
+    assert "Release R2 is back on the test site." in after and "went live on gamma (the test site) at" in after
+    repo.procs = [proc(62, "python tools/ship.py prod --confirm-prod aaaaaaa")]
+    assert ws.judge(repo.look(T0 + 150))["state"] == "Shipping release R2 to prod"
 
 
 def test_second_watcher_is_refused(tmp_path):

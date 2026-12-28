@@ -33,6 +33,8 @@ READ_TRIES = 5
 BROKEN_AFTER = 3
 CONFIRM_S = 10                 # one look: the pause before a second look agrees that a release stopped
 SUMMARY_CUT = 100
+LONG_GO_AHEAD_S = 15 * 60      # ready for prod for longer than this is said to be unusual
+READY = "READY FOR PROD, waiting for the go-ahead"
 HEARTBEAT = "Still running."
 
 SCRIPT_RE = re.compile(r'(?:^|[\\/\s"])(release|run_tests|ship|deploy|upload_check|export_check|intent_check|'
@@ -169,8 +171,8 @@ def test_runs(main: Path, common: Path, procs: list, release: dict | None) -> li
     return runs
 
 
-def timing_normals(path: Path, stage: str) -> dict:
-    """Median total and per-step seconds of the last good deploys of `stage`, from the tail of the timings file."""
+def timing_rows(path: Path) -> list[dict]:
+    """The rows at the tail of the deploy timings file."""
     try:
         with open(path, "rb") as f:
             size = f.seek(0, 2)
@@ -181,11 +183,15 @@ def timing_normals(path: Path, stage: str) -> dict:
     rows = []
     for line in lines:
         try:
-            row = json.loads(line)
+            rows.append(json.loads(line))
         except ValueError:
             continue
-        if row.get("stage") == stage and row.get("failed_step") is None:
-            rows.append(row)
+    return rows
+
+
+def timing_normals(path: Path, stage: str) -> dict:
+    """Median total and per-step seconds of the last good deploys of `stage`."""
+    rows = [r for r in timing_rows(path) if r.get("stage") == stage and r.get("failed_step") is None]
     rows = rows[-DEPLOY_SAMPLE:]
     steps = {}
     for row in rows:
@@ -264,7 +270,12 @@ def collect(main: Path, common: Path, now: float, processes=list_processes) -> d
     return {
         "now": now, "processes_read": rows is not None, "stopped_confirmed": False,
         "procs": [{k: p[k] for k in ("kind", "sub", "pid", "created")} |
-                  {"continue": p["kind"] == "release" and "--continue" in p["cmd"]} for p in procs],
+                  {"continue": p["kind"] == "release" and "--continue" in p["cmd"],
+                   "rollback": "--rollback" in p["cmd"], "redeploy": "--redeploy" in p["cmd"],
+                   "ref": next(iter(re.findall(r"--(?:ref|redeploy)[ =]([0-9a-f]{7,40})", p["cmd"])), None)}
+                  for p in procs],
+        "deployed": [{"at": epoch(x.get("ts")), "stage": x.get("stage"), "failed_step": x.get("failed_step")}
+                     for x in timing_rows(main / "local_data" / "deploy-timings.jsonl")[-5:]],
         "release": brief(current), "recent": [brief(c) for c in history[-HISTORY_KEPT:]],
         "normal_s": statistics.median(durations) if durations else None, "normal_count": len(durations),
         "queue": [{"summary": e.get("summary") or b, "ready": epoch(e.get("ready_at"))} for b, e in queued],
@@ -283,10 +294,38 @@ def release_procs(s: dict) -> list[dict]:
     return [p for p in s["procs"] if p["kind"] == "release" and p["sub"] in ("run", "merge", "undo")]
 
 
+def deploying(s: dict) -> list[dict]:
+    return [p for p in s["procs"] if p["kind"] in ("ship", "deploy")]
+
+
+def activity(s: dict) -> str | None:
+    """What a live deploy is doing to the open release: "undo" (the test site goes back a version), "back" (the
+    release returns to the test site) or "prod". None for its first trip to the test site."""
+    r, live = s["release"], deploying(s)
+    if not r or r["state"] not in ("active", "deployed"):
+        return None
+    if any(p["continue"] for p in release_procs(s)) or any(p["kind"] == "ship" and p["sub"] == "prod" for p in live):
+        return "prod"
+    if any(p["rollback"] for p in live):
+        return "undo"
+    ref = next((p["ref"] for p in live if p["ref"]), None)
+    if not ref or not (r["gamma"] or any(p["redeploy"] for p in live)):
+        return None
+    return "back" if r["tip"].startswith(ref) or ref.startswith(r["tip"]) else "undo"
+
+
+def headline(s: dict) -> str | None:
+    n = num(s["release"]["id"]) if s["release"] else ""
+    return {"undo": f"Running the undo test: putting the test site back to the version before release {n}",
+            "back": f"Putting release {n} back on the test site",
+            "prod": f"Shipping release {n} to prod"}.get(activity(s))
+
+
 def stopped_candidate(s: dict) -> str | None:
     """The release that, on this look alone, is open with nothing running it and no approval to wait for."""
     r = s["release"]
-    if r and r["state"] == "active" and s["processes_read"] and not release_procs(s) and not r["approval"]:
+    if r and r["state"] == "active" and s["processes_read"] and not release_procs(s) and not deploying(s) \
+            and not r["approval"]:
         return r["id"]
     return None
 
@@ -329,9 +368,9 @@ def judge(s: dict) -> dict:
         if r["state"] == "invalid" and release_runs:
             problems.append(("FAILED", f"{r['id']}:invalid", "The release was set aside while it was still running."))
         if r["state"] == "active":
-            approval = r["approval"] and not any(p["continue"] for p in release_runs)
+            approval = r["approval"] and not deploying(s) and not any(p["continue"] for p in release_runs)
             if s["stopped_confirmed"]:
-                problems.append(("FAILED", f"{r['id']}:stopped", f"Release {r['id']} stopped before finishing."))
+                problems.append(("FAILED", f"{r['id']}:stopped", f"Release {num(r['id'])} stopped before finishing."))
             elif not approval and release_runs and r["built"] and s["normal_s"]:
                 ratio = (now - r["built"]) / s["normal_s"]
                 long = ratio >= LONG_FACTOR
@@ -362,9 +401,11 @@ def judge(s: dict) -> dict:
                                  f"has run at least {span(seen)}; it usually takes {span(n)}."))
     kinds = [p[0] for p in problems]
     worst = next((k for k in ("FAILED", "COULD NOT CHECK", "STUCK?", "LONG WAIT") if k in kinds), None)
-    state = worst or ("WAITING FOR APPROVAL" if approval else
+    state = worst or (READY if approval else
                       "Nothing is running" if not is_running(s) else
                       "Running longer than usual" if long else "On track")
+    if not worst:
+        state = headline(s) or state
     return {"state": state, "problems": problems, "approval": approval, "long": long}
 
 
@@ -396,18 +437,18 @@ def recorded_events(prev: dict, cur: dict) -> list[tuple[float, str]]:
 
         o = old or {"checks": {}}
         if new(c["gamma"], o.get("gamma")):
-            out.append((c["gamma"], f"Release {c['id']} went live on gamma (the test site) {when(c['gamma'], now)}."))
+            out.append((c["gamma"], f"Release {num(c['id'])} went live on gamma (the test site) {when(c['gamma'], now)}."))
         for name, check in c["checks"].items():
             was = o["checks"].get(name, {}).get("verdict")
             at, verdict = check["at"], check["verdict"]
             if at is None or verdict == was or not (old or at > since):
                 continue
             if name == "tests" and verdict == "passed":
-                out.append((at, f"Release {c['id']} passed its tests {when(at, now)}."))
+                out.append((at, f"Release {num(c['id'])} passed its tests {when(at, now)}."))
             elif verdict == "failed" and not (current and c["id"] == current["id"]):
-                out.append((at, f"Failed: the {name} check of release {c['id']} {when(at, now)}."))
+                out.append((at, f"Failed: the {name} check of release {num(c['id'])} {when(at, now)}."))
         if new(c["prod"], o.get("prod")):
-            out.append((c["prod"], f"Release {c['id']} went live on prod {when(c['prod'], now)}."))
+            out.append((c["prod"], f"Release {num(c['id'])} went live on prod {when(c['prod'], now)}."))
     return sorted(out)
 
 
@@ -416,7 +457,8 @@ def events(prev: dict | None, cur: dict) -> list[str]:
     out = []
     j, r = judge(cur), cur["release"]
     pj = judge(prev) if prev else None
-    if is_running(cur) and not (prev and is_running(prev)):
+    doing, did = activity(cur), activity(prev) if prev else None
+    if is_running(cur) and not (prev and is_running(prev)) and not doing:
         out.append("Work started.")
     if prev:
         out += [text for _, text in recorded_events(prev, cur)]
@@ -424,8 +466,21 @@ def events(prev: dict | None, cur: dict) -> list[str]:
         pids = {t["pid"] for t in cur["tests"]}
         if before and r and (before["id"], before["tip"]) != (r["id"], r["tip"]) \
                 and before["state"] == "active" and any(t["release"] and t["pid"] not in pids for t in prev["tests"]):
-            by = f"release {r['id']}" if r["id"] != before["id"] else f"a newer build of release {r['id']}"
-            out.append(f"The test run for release {before['id']} ended, replaced by {by}.")
+            by = f"release {num(r['id'])}" if r["id"] != before["id"] else f"a newer build of release {num(r['id'])}"
+            out.append(f"The test run for release {num(before['id'])} ended, replaced by {by}.")
+    if did in ("undo", "back") and doing != did:
+        n = num(prev["release"]["id"])
+        name = "undo test" if did == "undo" else f"redeploy of release {n}"
+        row = next((x for x in reversed(cur["deployed"]) if x["stage"] == "gamma" and x["at"]
+                    and x["at"] >= prev["now"] - 60), None)
+        if not row:
+            out.append(f"The {name} ended; its result is not recorded.")
+        elif row["failed_step"]:
+            out.append(f"Failed: the {name}, at step {row['failed_step']}.")
+        else:
+            out.append("Undo test finished." if did == "undo" else f"Release {n} is back on the test site.")
+    if doing and doing != did:
+        out.append({"undo": "Undo test started.", "back": headline(cur) + ".", "prod": headline(cur) + "."}[doing])
     old_keys = {p[1] for p in pj["problems"]} if pj else set()
     for kind, key, text in j["problems"]:
         if key not in old_keys:
@@ -434,8 +489,8 @@ def events(prev: dict | None, cur: dict) -> list[str]:
                  "LONG WAIT": "Long wait"}[kind]
             out.append(f"{lead}: {text}")
     if j["approval"] and not (pj and pj["approval"]):
-        out.append(f"Release {r['id']} is waiting for approval to go to prod (since {clock(r['approval_at'])})."
-                   if r["approval_at"] else f"Release {r['id']} is waiting for approval to go to prod.")
+        out.append(f"Release {num(r['id'])} is ready for prod, waiting for the go-ahead (since {clock(r['approval_at'])})."
+                   if r["approval_at"] else f"Release {num(r['id'])} is ready for prod, waiting for the go-ahead.")
     if not out and prev and is_running(prev) and not is_running(cur) and not stopped_candidate(cur):
         out.append("The running work has finished.")
     return out
@@ -466,21 +521,32 @@ def span(seconds: float) -> str:
 
 def cut(text: str) -> str:
     text = " ".join(text.split()).replace("\u2014", ",").replace("\u2192", "to")
-    return text if len(text) <= SUMMARY_CUT else text[:SUMMARY_CUT].rsplit(" ", 1)[0] + "..."
+    if len(text) <= SUMMARY_CUT:
+        return text
+    head = text[:SUMMARY_CUT + 1]
+    end = max((m.end() for m in re.finditer(r"[.!?](?= )", head)), default=0)
+    if end >= SUMMARY_CUT // 2:
+        return head[:end]
+    return head.rsplit(" ", 1)[0].rstrip(" ,;:.(") + "..."
+
+
+def num(ident) -> str:
+    """20261228-23 reads as 23."""
+    return str(ident).rsplit("-", 1)[-1]
 
 
 def run_name(s: dict, t: dict) -> str:
     if t["release"] and s["release"]:
-        return f"The test run for release {s['release']['id']}"
+        return f"The test run for release {num(s['release']['id'])}"
     where = t["branch"] or t["folder"]
     return f"A test run for {where}" if where else "A test run (folder not recorded)"
 
 
 def ended(c: dict, now: float) -> str:
     if c["state"] == "deployed":
-        return f"Release {c['id']} went live on prod {when(c['prod'], now)}."
+        return f"Release {num(c['id'])} went live on prod {when(c['prod'], now)}."
     reason = re.sub(r"\s*\b[0-9a-f]{7,40}\b", "", c["reason"])
-    return f"Release {c['id']} was set aside: {cut(reason) or 'reason not recorded'}."
+    return f"Release {num(c['id'])} was set aside: {cut(reason) or 'reason not recorded'}."
 
 
 def render(s: dict) -> str:
@@ -492,15 +558,16 @@ def render(s: dict) -> str:
     waiting = waiting_runs(s)
     running = [t for t in s["tests"] if t not in waiting]
     on = []
+    what = headline(s)
     if active:
         doing = (["running its tests"] if any(t["release"] for t in running) else []) + \
-                ([f"deploying to {d['stage']}"] if d else []) + \
+                ([f"deploying to {d['stage']}"] if d and not what else []) + \
                 [f"running the {p['kind'].split('_')[0]} check" for p in s["procs"] if p["kind"].endswith("_check")]
-        state = "waiting for approval" if j["approval"] else " and ".join(dict.fromkeys(doing)) or (
+        state = "ready for prod" if j["approval"] else " and ".join(dict.fromkeys(doing)) or (
             "between steps" if release_procs(s) else "not being run by any program right now")
-        add("Now", f"Release {r['id']} is {state}. {cut('; '.join(r['summaries']))}")
+        add("Now", (f"{what}." if what else f"Release {num(r['id'])} is {state}.") + f" {cut('; '.join(r['summaries']))}")
         if r["gamma"]:
-            on.append(f"Gamma (the test site) has been live since {clock(r['gamma'])}.")
+            on.append(f"It went live on gamma (the test site) at {clock(r['gamma'])}.")
         if r["checks"].get("tests", {}).get("verdict") == "passed":
             on.append("Tests passed.")
     elif is_running(s):
@@ -539,7 +606,9 @@ def render(s: dict) -> str:
     if j["problems"]:
         add("Looks", " ".join(p[2] for p in j["problems"][:3]))
     elif j["approval"]:
-        add("Looks", "It needs your approval before it goes to prod.")
+        waited = now - r["approval_at"] if r["approval_at"] else 0
+        add("Looks", f"It has waited {span(waited)} for the go-ahead, longer than usual." if waited > LONG_GO_AHEAD_S
+            else "Normal. The release session gives the go-ahead, nothing needed from you.")
     elif is_running(s):
         add("Looks", "Taking longer than usual." if j["long"] else "No problem recorded.")
     if not active:
