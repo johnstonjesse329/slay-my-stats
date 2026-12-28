@@ -1184,6 +1184,9 @@ class ProfileRebuildGuard(unittest.TestCase):
         self.assertIn("--all", args[0])
         self.assertNotIn("--strict", args[0])
         self.assertTrue(all(arg[-1] == deploy.DATA_BUCKETS["prod"] for arg in args))
+        folder = Path(args[0][args[0].index("--backup-dir") + 1])
+        self.assertEqual(folder, deploy.main_checkout() / "local_data" / "rebuild-backups"
+                         / f"prod-derivation3-{(deploy.CURRENT_COMMIT or 'unknown')[:7]}")
         self.s3.put_object.assert_called_with(Bucket=deploy.DATA_BUCKETS["prod"], Key=deploy.PROFILE_REBUILD_KEY,
                                                 Body=json.dumps(self.inputs).encode(), ContentType="application/json",
                                                 IfMatch='"old"')

@@ -1423,7 +1423,12 @@ def rebuild_held_runs(stage: str) -> None:
             # stays, and the next deploy runs the pass again.
             try:
                 with TIMINGS.step("rebuild_measured", warn_on=carried):
-                    run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--bucket", bucket],
+                    # What the pass replaces is saved in the main checkout, not the export that is thrown
+                    # away. A retry reuses the folder, and the bytes saved first stay.
+                    backup = f"{stage}-derivation{inputs['derivation']}-{(CURRENT_COMMIT or 'unknown')[:7]}"
+                    print(f"Runs: replaced files are saved in local_data/rebuild-backups/{backup}", flush=True)
+                    run([str(python), str(SRC / "tools" / "rebuild_profiles.py"), "--measured", "--all", "--backup-dir",
+                         str(main_checkout() / "local_data" / "rebuild-backups" / backup), "--bucket", bucket],
                         stream=True)
             except carried as exc:
                 raise BackfillFailed(f"{stage} log-reading backfill did not complete ({exc}); "

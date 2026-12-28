@@ -389,9 +389,10 @@ the players and builds. After a patch, refresh the game data and deploy. If the 
 pins their text) or the accepted ID
 list changed, the deploy runs `tools/rebuild_profiles.py --all` and `tools/rebuild_stats.py`; a changed log reading also
 runs `tools/rebuild_profiles.py --measured --all` first, which lists each player's stored logs once, re-reads those logs and replaces (or removes) each
-run's per-floor numbers and records. That pass never drops a floor a run publishes: where the stored log is shorter than the one
-in the player's original upload, the fuller log is stored first (`restored`; `raw/` is only read), and where no log gives the
-floor the run keeps its numbers, records and `logCut` (`kept`, listed, not a failure). `--backup-dir <folder>` saves every month
+run's per-floor numbers and records. That pass never drops a floor the stored log is missing (no fight there, or the log
+stops inside it): the fuller log in the player's original upload is stored first (`restored`; `raw/` is only read), and where no
+log has the floor its row and the run's records stay as published (`kept`, listed, not a failure). Abandoned fights are removed
+as before. `--backup-dir <folder>` (the deploy passes `local_data/rebuild-backups/<stage>-derivation<N>-<sha7>`) saves every month
 file and log the pass replaces, under its key, and `tools/measured_diff.py <backup> <data folder or s3://bucket>` lists what
 changed; copying the folder back over the data restores it (only while nothing has been written since). To undo a reading
 otherwise, ship the old reading under a new, higher version (`tools/release.py ready` refuses a lower one); the Hall of Fame,
@@ -471,6 +472,8 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   every enemy HP loss and hit a cause and every reader uses it: allies, hits on a dead body whose HP the game set to a
   billion, minions leaving with their leader, a bomb blowing itself up and Fur Coat setting HP to 1 are left out. A loss
   nothing explains still counts. A multiplayer log with no player seats on its events gets no turn records.
+  A turn a mod let the player take back counts once and gives no turn records, and only creatures with the Minion
+  power (or Fabricator bots) count as leaving with their leader.
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
   is the one way to re-derive them after the reading changes (it also re-reads each run's `records`, and removes

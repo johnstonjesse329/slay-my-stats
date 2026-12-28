@@ -4625,15 +4625,11 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         # Only an abandoned attempt, then a quit with no retry: nothing in it may be public.
         self.upload(t.attempt(0, 0, finish=False) + [t.restart(100, 0, 1)])
         self.assertNotIn("measured", self.stored_run())
-        # A published floor is never dropped, even when the reading no longer gives it.
-        self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9, "taken": 5}]))
-        kept = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
-        self.assertEqual((kept["kept"], kept["added"], kept["cleared"]), (1, 0, 0))
-        self.assertIn("measured", self.stored_run())
-        self.stale_month(lambda r: (r.pop("measured"), r.update(records={"damageInTurn": {"n": 50, "fight": 0, "turn": 1, "enc": "X"}})))
+        self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9, "taken": 5}],
+                                            records={"damageInTurn": {"n": 50, "fight": 0, "turn": 1, "enc": "X"}}))
         dry = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", dry_run=True, redo=True)
         self.assertEqual((dry["added"], dry["cleared"]), (1, 1))
-        self.assertIn("records", self.stored_run())  # a dry run writes nothing
+        self.assertIn("measured", self.stored_run())  # a dry run writes nothing
         done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
         self.assertEqual((done["added"], done["cleared"], done["unreadable"]), (1, 1, 1))
         got = self.stored_run()

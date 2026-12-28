@@ -322,17 +322,28 @@ class MeasuredGuardTests(Uploads, unittest.TestCase):
                     if isinstance(c, type) and "stale_month" in vars(c))
         t = kind("test_a_partial_reupload_never_shortens_the_private_log")
         t.setUp()
-        first = t.t.attempt(0, 0)
-        events = first + t.t.attempt(101, 1)
+        first, second, third = (t.t.attempt(q, f, enc=enc) for f, (q, enc) in
+                                enumerate(zip((0, 101, 301), ("ENCOUNTER.A", "ENCOUNTER.B", "ENCOUNTER.C"))))
+        events = first + second + third
+        self.first, self.abandoned = first, t.t.attempt(101, 1, enc="ENCOUNTER.B", finish=False) + [t.t.restart(200, 1, 1)]
+        doc = t.run_doc(3)
+        for node, enc in zip(doc["map_point_history"][0], ("ENCOUNTER.A", "ENCOUNTER.B", "ENCOUNTER.C")):
+            node["rooms"][0]["model_id"] = enc
         self.store = handler.DirStore(self.root / "data")
-        self.ingest(body_of({**t.run_doc(2), "telemetry": {"v": 3, "log": events}}))
+        self.ingest(body_of({**doc, "telemetry": {"v": 3, "log": events}}))
         self.ts = self.store_runs()[0]["ts"]
         self.log_key = handler.telemetry_key(STEAM_ID, self.ts)
         self.month_key = handler.month_key("mrbean", handler.month_of(self.ts))
         self.full = len(self.read(self.log_key)["log"])
         self.published = self.store_runs()[0]["measured"]
-        self.put(self.log_key, {**self.read(self.log_key), "log": first})  # the stored log lacks the second fight
-        self.assertEqual(len(self.published), 2)
+        self.store_log(first)  # the stored log lacks the second and third fights
+        self.assertEqual([row["floor"] for row in self.published], [1, 2, 3])
+
+    def store_log(self, events):
+        self.put(self.log_key, {**self.read(self.log_key), "log": events})
+
+    def floors(self):
+        return [row["floor"] for row in self.store_runs()[0].get("measured", [])]
 
     def read(self, key):
         return handler._unpack(self.store.get(key)[0])
@@ -377,12 +388,30 @@ class MeasuredGuardTests(Uploads, unittest.TestCase):
 
     def test_with_no_fuller_upload_the_published_numbers_stay(self):
         self.drop_raw()
-        self.stale(records={"damageInTurn": {"n": 5}}, logCut={"floor": 9, "reason": "open"})
+        self.stale(records={"damageInTurn": {"n": 5}})
         before = self.files()
         done = self.redo()
         self.assertEqual((done["kept"], done["restored"], done["added"], done["errors"]), (1, 0, 0, 0))
         self.assertEqual(list(done["keptRuns"]), [self.ts])
         self.assertEqual(self.files(), before)
+
+    def test_an_abandoned_only_floor_is_removed_without_reading_the_uploads(self):
+        self.stale(measured=self.published[:2])
+        self.store_log(self.first + self.abandoned)
+        done = self.redo()
+        self.assertEqual((done["kept"], done["restored"]), (0, 0))
+        self.assertEqual(self.floors(), [1])
+
+    def test_a_missing_floor_is_kept_and_an_abandoned_one_removed_in_one_run(self):
+        self.drop_raw()
+        self.stale(measured=[{**row, "draw": 99} for row in self.published], records={"damageInTurn": {"n": 5}})
+        self.store_log(self.first + self.abandoned)
+        done = self.redo()
+        self.assertEqual(done["keptRuns"], {self.ts: [3]})
+        self.assertEqual(self.floors(), [1, 3])
+        run = self.store_runs()[0]
+        self.assertEqual([row["draw"] for row in run["measured"]], [self.published[0]["draw"], 99])
+        self.assertEqual(run["records"], {"damageInTurn": {"n": 5}})
 
     def test_a_run_that_loses_nothing_never_reads_the_uploads(self):
         self.assertEqual(self.redo()["restored"], 1)
@@ -392,7 +421,7 @@ class MeasuredGuardTests(Uploads, unittest.TestCase):
         self.assertEqual([p for p in asked if p.startswith("raw/")], [])
 
     def test_an_upload_landing_before_the_write_survives(self):
-        self.stale(measured=[{**self.published[0], "draw": 99}, self.published[1]])
+        self.stale(measured=[{**self.published[0], "draw": 99}, *self.published[1:]])
         real, hit = self.store.put, []
 
         def put(key, data, metadata, if_match):
@@ -413,7 +442,7 @@ class MeasuredGuardTests(Uploads, unittest.TestCase):
 
     def test_the_backup_holds_what_was_replaced_and_restores_it(self):
         import measured_diff
-        self.stale(measured=[{**self.published[0], "draw": 99}, self.published[1]])
+        self.stale(measured=[{**self.published[0], "draw": 99}, *self.published[1:]])
         before = self.files()
         self.redo(self.tool._Backup(self.store, self.root / "backup"))
         after = self.files()

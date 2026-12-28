@@ -40,9 +40,10 @@ Usage:
         The one way to give runs uploaded before those numbers their charts, and to
         re-derive them after the reading changes; what the log no longer gives
         is removed from the run. The deploy runs it when DERIVATION_VERSION moves.
-        A run that would lose a floor it publishes (its stored log is shorter than what was
-        uploaded) first gets the fullest log in the player's raw uploads stored back
-        ("restored"); if it still would, it keeps its published numbers ("kept", listed).
+        A run whose stored log is missing a floor it publishes (no fight there, or the log
+        stops inside it) first gets the fullest log in the player's raw uploads stored back
+        ("restored"); a floor still missing keeps its published row ("kept", listed). A floor
+        the reading leaves out, such as an abandoned fight's, is removed.
         --backup-dir <folder> first saves the exact bytes of every month file and log it
         replaces, under their keys, never over an existing backup. tools/measured_diff.py
         lists what differs.
@@ -232,8 +233,21 @@ def _raw_logs(store, steam_id: str, wanted: set) -> dict:
     return best
 
 
-def _lost_floors(published, rows) -> list:
-    return sorted({row.get("floor") for row in published or []} - {row.get("floor") for row in rows})
+def _missing_floors(cleaned: dict, r: dict, rows: list) -> list:
+    """The published floors the new rows lack because the log does not have them: no fight for the floor,
+    or its last attempt stops before its fight1. A floor the reading leaves out (an abandoned fight) is
+    not missing. Which attempt is abandoned is derive_telemetry's reading."""
+    lost = {row.get("floor") for row in r.get("measured") or []} - {row.get("floor") for row in rows}
+    if not lost:
+        return []
+    dt = handler.measured.dt
+    fights = dt.derive(cleaned, {})["fights"]
+    # One fight per visit to a floor: an abandoned attempt that was replayed is not the last there.
+    last = [f for f, after in zip(fights, fights[1:] + [None])
+            if not (f["abandoned"] and after and after["enc"] == f["enc"] and after["attempt"] == f["attempt"] + 1)]
+    by_floor = {node["floor"] + 1: f for f, node in dt.align_fights(last, r.get("timeline") or [])}
+    return sorted(floor for floor in lost
+                  if floor not in by_floor or not (by_floor[floor]["abandoned"] or by_floor[floor].get("closed")))
 
 
 def _read_log(cleaned: dict, r: dict):
@@ -259,10 +273,12 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
     logs with nothing to read, "cleared": runs that had numbers or records and now have none,
     "errors": runs whose log raised while being read (left as they were, never cleared),
     "exhausted": months whose every write try lost to an upload (left as they were)}.
-    A redo never drops a floor a run publishes. When the stored log would, the fullest log in the
-    player's raw uploads replaces it (handler._keep_telemetry, so only a longer one can) and the run
-    is read from what is then stored ("restored"). If a floor would still go, the run is left as it
-    is: "kept" counts them and "keptRuns" maps each start time to the floors. A dry run reads the
+    A redo never drops a published floor the stored log is missing (_missing_floors); one the reading
+    leaves out, such as an abandoned fight's, goes. When a floor is missing, the fullest log in the
+    player's raw uploads replaces the stored one (handler._keep_telemetry, so only a longer one can) and the run
+    is read from what is then stored ("restored"). A floor still missing keeps its published row, and the
+    run its published records; everything else is the new reading. "kept" counts those runs and
+    "keptRuns" maps each start time to the floors. A dry run reads the
     fuller log from memory and writes nothing. The raw uploads are read once, only if some run
     needs it, between tries at a month and not inside one.
     The player's logs are listed once (`telemetry/<id>/`), and a run with no log there is skipped without a read;
@@ -303,7 +319,7 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                 summary["keptRuns"].pop(r["ts"], None)
                 try:
                     rows, found, cut = _read_log(cleaned, r)
-                    lost = _lost_floors(r.get("measured"), rows) if redo else []
+                    lost = _missing_floors(cleaned, r, rows) if redo else []
                     if lost:
                         if raw_logs is None:  # read the uploads outside this try, then start it again
                             scan = True
@@ -317,7 +333,7 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                             if len(fuller.get("log") or []) >= events:
                                 restored.add(r["ts"])
                             rows, found, cut = _read_log(fuller, r)
-                            lost = _lost_floors(r.get("measured"), rows)
+                            lost = _missing_floors(fuller, r, rows)
                 except handler.IngestError:
                     raise
                 except Exception:  # noqa: BLE001 -- a log that could not be read must not clear what the run published
@@ -325,7 +341,11 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                     continue
                 if lost:
                     summary["keptRuns"][r["ts"]] = lost
-                    continue
+                    rows = sorted(rows + [row for row in r["measured"] if row.get("floor") in lost],
+                                  key=lambda row: row.get("floor"))
+                    found = r.get("records")
+                    if cut.get("floor") in lost:  # that floor keeps its row, so no note that it stopped there
+                        cut = r.get("logCut")
                 if not rows:
                     summary["unreadable"] += 1
                 if not redo and not rows:
@@ -481,10 +501,10 @@ def main():
                 if s["restored"]:
                     line += f", {s['restored']} log(s) {'would be ' if dry_run else ''}restored from the uploads"
                 if s["kept"]:
-                    line += f", {s['kept']} kept as published"
+                    line += f", {s['kept']} with published floors kept"
                 print(line, flush=True)
                 for ts, floors in sorted(s["keptRuns"].items()):
-                    print(f"    kept run {ts}: no log gives floor(s) {', '.join(map(str, floors))}", flush=True)
+                    print(f"    kept run {ts}: no log has floor(s) {', '.join(map(str, floors))}", flush=True)
             total += s["added"]
             restored += s["restored"]
             kept += s["kept"]
