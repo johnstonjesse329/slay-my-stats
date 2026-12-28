@@ -46,6 +46,15 @@ def serve(status):
     return f"http://127.0.0.1:{srv.server_port}/", stop
 
 
+def setUpModule():
+    """No test may touch the real git directory: its pass files gate real deploys."""
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    p = mock.patch.object(deploy, "_git_common", lambda: Path(tmp.name))
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 class SmokeTest(unittest.TestCase):
     def check(self, status):
         url, stop = serve(status)
@@ -175,6 +184,59 @@ class GammaGate(unittest.TestCase):
         self.head("a" * 40)
         with mock.patch.dict(os.environ, {"DEPLOY_SKIP_GAMMA": "1"}):
             deploy.require_gamma_ok(None)
+
+
+class StageOk(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        p = mock.patch.object(deploy, "_git_common", lambda: self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_prod_records_and_a_new_deploy_removes_it(self):
+        deploy.record_stage_ok("prod", "a" * 40)
+        f = self.dir / "slay-my-stats-prod-ok"
+        self.assertEqual(f.read_text(encoding="utf-8"), "a" * 40)
+        deploy.record_stage_ok("gamma", "b" * 40)
+        deploy.clear_stage_ok("prod")
+        self.assertFalse(f.exists())
+        self.assertTrue((self.dir / "slay-my-stats-gamma-ok").exists())
+
+    def test_clearing_gamma_keeps_the_browser_check_base(self):
+        (self.dir / "slay-my-stats-gamma-ok").write_text("a" * 40, encoding="utf-8")
+        deploy.clear_stage_ok("gamma")
+        self.assertFalse((self.dir / "slay-my-stats-gamma-ok").exists())
+        self.assertEqual((self.dir / "slay-my-stats-gamma-ui-base").read_text(encoding="utf-8"), "a" * 40)
+
+
+class CdkRedaction(unittest.TestCase):
+    SECRET = "made-up-session-value-0123456789"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "infra").mkdir()
+        (self.dir / "infra" / "cdk.context.json").write_text(json.dumps(
+            {"gammaSessionSecret": self.SECRET, "shortKey": "abc", "name": "not-a-secret-long-value"}), encoding="utf-8")
+
+    def test_only_long_values_of_secret_looking_keys(self):
+        self.assertEqual(deploy.context_secrets(self.dir / "infra" / "cdk.context.json"), [self.SECRET])
+
+    def test_streamed_cdk_output_is_redacted_before_printing_and_returning(self):
+        line = f"print('{self.SECRET}')\n"
+        proc = mock.Mock(stdout=iter([line]), args=["cdk"])
+        proc.wait.return_value = 0
+        out = io.StringIO()
+        with mock.patch.object(deploy, "SRC", self.dir), mock.patch.object(deploy, "LOCAL", self.dir), \
+                mock.patch.object(deploy.shutil, "which", return_value="cdk"), \
+                mock.patch.object(deploy.subprocess, "Popen", return_value=proc), mock.patch("sys.stdout", out):
+            result = deploy.run(["cdk", "diff", "S"], cwd=self.dir, stream=True)
+        self.assertEqual(result.stdout, "print('***')\n")
+        self.assertIn("***", out.getvalue())
+        self.assertNotIn(self.SECRET, out.getvalue())
 
 
 class UiCheckGate(unittest.TestCase):
@@ -1122,7 +1184,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         stamped = mock.Mock()
         patches = [mock.patch.object(deploy, name) for name in (
             "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
-            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings", "clear_stage_ok")]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -1135,7 +1197,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         stamped = mock.Mock()
         patches = [mock.patch.object(deploy, name) for name in (
             "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
-            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings", "clear_stage_ok")]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -1202,7 +1264,8 @@ class PushThenDeploy(unittest.TestCase):
     SHA = "a" * 40
     LINE = f"refs/heads/gamma {SHA} refs/heads/gamma {'0' * 40}\n"
     WRITERS = ("smoke_test_ingest", "upload_changed_dist", "upload_art_object", "invalidate", "smoke_test_site",
-               "rebuild_held_runs", "record_gamma_ok", "save_art_manifest")
+               "rebuild_held_runs", "record_gamma_ok", "save_art_manifest",
+               "clear_stage_ok", "record_stage_ok")
 
     real_record = staticmethod(deploy.record_validated)
     real_is_validated = staticmethod(deploy.is_validated)
