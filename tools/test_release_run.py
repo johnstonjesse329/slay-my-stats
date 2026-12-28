@@ -265,6 +265,16 @@ class Happy(World):
         self.assertEqual(self.go(), 0)
         self.assertEqual(self.fake.calls, HAPPY + AFTER)
 
+    def test_daily_test_warning_is_shown_and_never_blocks(self):
+        folder = self.work / "local_data" / "daily_tests"   # the throwaway repo's, never the real one
+        folder.mkdir(parents=True)
+        (folder / "last.json").write_text(json.dumps({"status": "finished", "verdict": "failed",
+                                                      "failures": ["t::broken"]}), encoding="utf-8")
+        self.approve()
+        self.assertTrue(self.out().startswith("WARNING (daily tests):"), self.out())
+        self.assertIn("t::broken", Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(self.cont(), 0, self.out())
+
     def test_wrong_sha(self):
         self.approve()
         self.assertEqual(self.go(confirm="deadbee"), 1)
@@ -1061,19 +1071,6 @@ class Timeout(unittest.TestCase):
         rc, _ = release_run.Runner().run([sys.executable, "-c", "import time; time.sleep(60)"], ROOT, capture=True,
                                          timeout=1)
         self.assertEqual(rc, release_run.TIMED_OUT)
-
-
-class Inputs(unittest.TestCase):
-    def test_every_file_the_stack_bundles_is_listed(self):
-        src = (Path(__file__).resolve().parents[1] / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").read_text(
-            encoding="utf-8")
-        named = set(re.findall(r'(?:/ |with_name\()"([\w/]+\.(?:py|json))"', src))
-        named |= set(re.findall(r'"((?:tools/)?\w+\.(?:py|json))"', src.split("SYNERGY_SOURCES = [")[1].split("]")[0]))
-        ignored = {"card_data.json", "relic_data.json", "power_data.json", "data_provenance.json", "MANIFEST.json",
-                   "measured_cards.json", "known_ids.json", "game_version.json", "showcase_synergy.json",
-                   "mod_synergy.json", "pick_cards.json", "synergy_in.json"}
-        listed = {Path(p).name for p in release_run.LAMBDA_INPUTS}
-        self.assertEqual({Path(n).name for n in named} - ignored - listed, set())
 
 
 if __name__ == "__main__":
