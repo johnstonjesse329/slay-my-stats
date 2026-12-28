@@ -687,3 +687,13 @@ def test_child_env_drops_inherited_pytest_and_git_settings(tmp_path, monkeypatch
     env = rt.child_env(tmp_path, 1)
     assert not [v for v in ("PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE") if v in env]
     assert env["PYTEST_PLUGINS"] == "x"
+
+
+def test_a_partial_run_says_so_again_in_the_summary(tree):
+    add(tree, "test_a.py", PASS)
+    add(tree, "test_b.py", PASS)
+    for args in (("add", "-A"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")):
+        subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True, env=_clean_env())
+    add(tree, "test_a.py", PASS + "\n")
+    rc, out = run(tree, "--changed", "HEAD")
+    assert rc == 0 and "PARTIAL RUN" in out.split("TOTAL ")[1], out

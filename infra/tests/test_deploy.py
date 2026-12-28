@@ -1201,7 +1201,7 @@ class PushThenDeploy(unittest.TestCase):
         self.export = Path(export.name)
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
                  "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated",
-                 "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline") + self.WRITERS
+                 "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline", "ui_inputs_key") + self.WRITERS
         for name in names:
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
@@ -1242,6 +1242,12 @@ class PushThenDeploy(unittest.TestCase):
         for name in self.WRITERS:
             getattr(self.calls, name).assert_not_called()
         self.assertFalse([c for c in self.cdk if "deploy" in c[:2]], self.cdk)
+
+    def test_the_ui_inputs_are_keyed_before_the_export_and_handed_to_check_ui(self):
+        self.main(["--pre-push"], env={"SHIP_ORCHESTRATED": "1"})
+        order = [c[0] for c in self.calls.mock_calls if c[0] in ("ui_inputs_key", "export_commit", "check_ui")]
+        self.assertEqual(order, ["ui_inputs_key", "export_commit", "check_ui"])
+        self.assertIs(self.calls.check_ui.call_args.args[3], self.calls.ui_inputs_key.return_value)
 
     def test_a_plain_push_to_gamma_is_refused_with_the_command_to_use(self):
         self.assertEqual(self.main(["--pre-push"]), 1)
