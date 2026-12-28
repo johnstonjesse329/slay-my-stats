@@ -8,7 +8,8 @@ its own preview server (tools/serve_site.py, like tools/check_popups.py) and nev
     python tools/check_overflow.py --sizes 1280x720 --pages seeds,relics --shots output/overflow -v
 
 Needs a built dist/ (python build_site.py; exit 2 without one), Playwright (infra/.venv) and synced
-local profiles (local_data/users).
+local profiles (local_data/users). It opens the pinned profile (preview_server.OVERFLOW_PROFILE) unless
+--profile names another, and fails if that one is missing or lacks a solo or a linked multiplayer run.
 
 The Hall of Fame is also checked at 1101x800 and 1701x900 (with --sizes, only the sizes given).
 
@@ -43,7 +44,6 @@ What fails (one line each, "FAIL <size> <page> <what>: <numbers>"):
 Exit 1 on any failure, 2 when it cannot run, 0 when clean.
 """
 import argparse
-import gzip
 import json
 import os
 import re
@@ -53,7 +53,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from preview_server import ROOT, start_server, stop_server   # noqa: E402  (the same local-server startup)
+from preview_server import ROOT, start_server, stop_server, pinned_slug, OVERFLOW_PROFILE   # noqa: E402  (the same local-server startup)
 
 DEFAULT_SIZES = "1100x800,1280x720,1600x790@1.25,1920x1080,390x844m"
 # Widths where a page's own grid is at its tightest, added to the default sizes for that page only:
@@ -98,7 +98,7 @@ EXPECT = {
     "relics": [".relics-name", ".site-links .site-link"],
     "players": [".rs-name", ".site-links .site-link"],
     "op-runs": [".opb-player", ".opb-tile", ".site-links .site-link"],
-    "hall-of-fame": [".hof-top > h2", ".hof-feat h3", ".hof-flawless .showcase-runs th", ".hof-a10 .pill", ".site-links .site-link"],
+    "hall-of-fame": [".hof-top > h2", ".hof-feat h3", ".hof-flawless .showcase-runs th", "#hof-a10 .pill", ".site-links .site-link"],
 }
 # Icons and swatches inside a checked element keep their own size: one that a long name squeezes (a flex item
 # that may shrink) is wrong even when nothing overflows.
@@ -222,13 +222,8 @@ def size_label(size):
 
 
 def candidate_slugs():
-    """Profiles that have linked multiplayer copies first (the party shows the partners' names)."""
-    base = users_dir()
-    try:
-        slugs = [p["slug"] for p in json.load(gzip.open(base / "_index.json.gz"))["players"]]
-    except Exception as exc:
-        sys.exit(f"check_overflow: cannot read the local profile index: {exc}")
-    return sorted(slugs, key=lambda s: not (base / s / "_coop.json.gz").exists())
+    """The profiles a check opens without --profile: the pinned one only."""
+    return [pinned_slug(OVERFLOW_PROFILE)]
 
 
 def newest_month(slug):
@@ -378,16 +373,16 @@ def settle(page, ms=1500):
 
 
 def choose_runs(browser, base, wanted):
-    """The profile to test, and its solo and multiplayer run (by data)."""
-    for slug in ([wanted] if wanted else candidate_slugs()):
-        ctx, page, _ = open_profile(browser, base, slug, (1600, 790, 1, False))
-        try:
-            runs = page.evaluate(PICK_JS)
-        finally:
-            ctx.close()
-        if runs["solo"] and runs["multi"]:
-            return slug, runs
-    sys.exit("check_overflow: no local profile has both a solo and a linked multiplayer run")
+    """The profile to test (`wanted`, else the pinned one), and its solo and multiplayer run (by data)."""
+    slug = wanted or candidate_slugs()[0]
+    ctx, page, _ = open_profile(browser, base, slug, (1600, 790, 1, False))
+    try:
+        runs = page.evaluate(PICK_JS)
+    finally:
+        ctx.close()
+    if not (runs["solo"] and runs["multi"]):
+        sys.exit(f"check_overflow: profile {slug} lacks a solo or a linked multiplayer run")
+    return slug, runs
 
 
 def expand_folds(page, required=False):
@@ -475,7 +470,7 @@ def run_size(base, slug, runs, size, pages, shots, verbose, empty_char=True):
 def main():
     ap = argparse.ArgumentParser(description="Check the site for sideways overflow and clipped text in a real browser (local only).")
     ap.add_argument("--base", help="use this already running local server (localhost / 127.0.0.1 only)")
-    ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a linked multiplayer run)")
+    ap.add_argument("--profile", help="profile slug (default: the pinned profile)")
     ap.add_argument("--sizes", default=DEFAULT_SIZES, help=f"WxH[@scale][m] list (default {DEFAULT_SIZES}; m = phone)")
     ap.add_argument("--pages", help=f"comma list of {','.join(PAGES)} (default all)")
     ap.add_argument("--no-empty-char", action="store_true",

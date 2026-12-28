@@ -44,10 +44,11 @@ _DIST = _HERE / "dist"
 _SITE_BOOT_JS = _HERE / "site" / "boot.js"
 # js/*.js files every page needs, the finder at / included, which never loads
 # app.js: popup-place.js, tooltip.js and item-tips.js show
-# the card and relic popouts on the site-wide stats. Each is served on its own,
+# the card and relic popouts on the site-wide stats, and jump-setup.js runs the
+# Hall of Fame's Jump to bar. Each is served on its own,
 # ahead of boot.js, and left out of app.js. They keep their place in run.py's
 # _JS_MODULES, which its local file still inlines in full.
-SHARED_JS = ("popup-place.js", "tooltip.js", "item-tips.js")
+SHARED_JS = ("popup-place.js", "tooltip.js", "item-tips.js", "jump-setup.js")
 # Hand-written pages: site/pages/<name>.html is served at /<name> (see
 # site/pages/README.md). infra/slay_my_stats/slay_my_stats_stack.py lists the
 # same folder to route those URLs, and tools/serve_site.py reads it live.

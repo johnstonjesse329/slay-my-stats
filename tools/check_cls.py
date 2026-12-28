@@ -215,7 +215,7 @@ def check_still(browser, base, slug, size, fails, shots):
 def main():
     ap = argparse.ArgumentParser(description="Check layout shift while pages load slowly (local only).")
     ap.add_argument("--base", help="use this already running local server (localhost / 127.0.0.1 only)")
-    ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a linked multiplayer run)")
+    ap.add_argument("--profile", help="profile slug (default: the pinned profile)")
     ap.add_argument("--sizes", default=DEFAULT_SIZES)
     ap.add_argument("--still-sizes", default=STILL_SIZES, help="window sizes of the stillness check (default: all of STILL_SIZES)")
     ap.add_argument("--still", action="store_true", help="only the stillness check of the Overview (STILL_SIZES, STILL_PROFILES)")

@@ -24,6 +24,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
       "touch": true,                     optional: a touchscreen context (needed for tap)
       "ready_when": "css selector",      required; visible only once the page has loaded its data
       "patch_runs": {"mod": "SpeedX", "which": "newest"},   optional; see "Patched runs" below
+      "hold_months": true,               optional boolean; see "Held month files" below
       "upload_stub": {"files": [{"name": "1.run", "text": "{}"}], "result": {...}},   optional: for the /upload page, stands in for sign-in, the upload URL, S3 and the result poll, so a pick_files step can run on any stage
       "steps": [                         optional, run in order
         {"click": "selector"},
@@ -102,6 +103,15 @@ expectation or step, an HTTP 4xx/5xx, or a page that stays unready with its data
 itself and the optional `_fight-demand.json.gz` never count as stalled, and after an HTTP 5xx on any data file or an
 uncaught page error there is no retry (a 404 alone does not switch it off). With a screenshot folder,
 the first try's screenshot is kept as `...--stalled.png`.
+
+## Held month files
+
+A change to what the page shows while it is still loading can't be seen once the data is in. A check may carry
+`"hold_months": true`: every month-file request (`/users/<slug>/<YYYY-MM>.json.gz`, with any query) is intercepted in
+the browser and left unanswered, on every build and stage, so the page stays in its loading state. The profile summary
+and everything else load as usual, and the held files never count as a stalled download. `ready_when` must name
+something drawn before the months arrive (`#player-name`). The page gives up on silent downloads after a while, so
+assert on what it shows in the first few seconds.
 
 ## Patched runs
 

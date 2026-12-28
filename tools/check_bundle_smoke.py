@@ -89,7 +89,7 @@ def run(base, profile):
 
 def main():
     ap = argparse.ArgumentParser(description="Smoke check of the site's scripts: no script error or failed load on any page (local only).")
-    ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a multiplayer run)")
+    ap.add_argument("--profile", help="profile slug (default: the pinned profile)")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
     if not (co.ROOT / "dist").exists():

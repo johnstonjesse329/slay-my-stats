@@ -2486,7 +2486,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 /* Text whose title opens on a tap (js/tooltip.js): marked on touch screens, where nothing hovers. */
 @media (hover: none) {
   .act-count[title] > span:not(.act-count-who), .ka-vs[title], .seeds-chip-qty-label[title],
-  .partners-lblrow th[title], .partners-lblrow + tr > th[title], .run-records-badge[title] strong {
+  .run-records-badge[title] strong {
     text-decoration: underline dotted; text-underline-offset: 0.2em;
   }
 }
@@ -4567,4 +4567,19 @@ html.profile-loading:not(.profile-elsewhere) #page-overview > * { display: none;
 /* A run opened before its sections are drawn (a multiplayer run waits for its partners' copies): the
    floor charts are static markup, so they would paint alone at the top and be pushed down. */
 #detail-run-header:empty ~ #detail-floor-charts { display: none; }
+/* "Loading runs" under the band (site/boot.js addLoadingNote). Out of the flow, so it moves nothing when it
+   comes or goes, and unseen for its first half second, so a fast load never flashes it. It has no top, so it
+   sits where it would in #main-content without positioning it: a link to another tab keeps profile-loading on. */
+.profile-loading-note { display: none; }
+html.profile-loading .profile-loading-note { display: flex; justify-content: center; align-items: center; gap: 8px;
+  position: absolute; left: 0; right: 0; margin: 48px 0 0; font-size: var(--fs-md); font-weight: 400;
+  color: var(--text-dim); opacity: 0; animation: profile-loading-in 1ms linear 500ms forwards; }
+.profile-loading-note i { display: inline-block; font-style: normal; animation: upload-spin 1s linear infinite; }
+/* The text changes after 8 s. Its box is as wide as the longer text (data-later) from the start, so the
+   centred note does not shift the spinner and words sideways. */
+.profile-loading-note span { display: grid; white-space: nowrap; }
+.profile-loading-note span::after { content: attr(data-later); height: 0; overflow: hidden; visibility: hidden; }
+@keyframes profile-loading-in { to { opacity: 1; } }
+@media (max-width: 900px) { html.profile-loading .profile-loading-note { margin-top: 32px; } }
+@media (prefers-reduced-motion: reduce) { .profile-loading-note i { animation: none; } }
 .help-tip-sub { color: var(--text-faint); }

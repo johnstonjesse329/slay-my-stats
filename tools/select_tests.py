@@ -16,6 +16,8 @@ What it can classify:
   one of its folders, or it uses page rendering (page_names: build_site, and every name in run.py/build_site.py
   that reaches a web file). Importing run.py to parse runs is not enough. Not site/pages/: the CDK stack lists
   those, so a change there is treated like any other ASSETS change.
+- A .mjs file in tools/ (SCRIPTS: a helper a hand-run browser tool starts): picked like the .py files with a
+  string naming it.
 - A web, doc or image file (see ASSETS) in any other change: no transitive walk. The .py files with a string naming the file or one
   of its folders (build_site.py globbing js/), the tests that import or load one of those directly, and any
   test whose source names the file. Most of the repo imports run.py or build_site.py for parsing alone.
@@ -130,6 +132,7 @@ WORKFLOW = (
 )
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",
            "infra/app.py", "build_site.py")
+SCRIPTS = ("tools/*.mjs",)
 ASSETS = ("js/*.js", "site/*", "dashboard.css", "docs/*", "images/*", "intent-checks/*", "README.md")
 
 
@@ -368,10 +371,13 @@ def _through(root: Path, changed: set) -> set:
 
 def _reach(graph: "Graph", path: str) -> tuple[set, set]:
     """(files whose tests `path` picks, files to search for a conftest)."""
+    name = Path(path).name
+    if _match(path, SCRIPTS):
+        reached = graph.dependents({f for f, ss in graph.strings.items() if any(s.split("/")[-1] == name for s in ss)})
+        return reached, reached
     if not _match(path, ASSETS):
         reached = graph.dependents({path})
         return reached, reached
-    name = Path(path).name
     words = {name, *Path(path).parts[:-1]}
     seeds = {f for f, ss in graph.strings.items()
              if any(s in words or name in s or words & set(s.split("/")) for s in ss)}
@@ -401,7 +407,7 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
         if _match(path, FULL):
             return full(f"{path} changes what every test sees")
         if (not (path.endswith(".py") and _match(path, MODULES))
-                and not _match(path, ASSETS + RUNNER_DATA + RUNNER + ("run.py",))):
+                and not _match(path, ASSETS + SCRIPTS + RUNNER_DATA + RUNNER + ("run.py",))):
             return full(f"{path} cannot be classified")
         if Path(path).stem == "__init__" and not _match(path, ASSETS):
             return full(f"{path} is a package file")
