@@ -4369,6 +4369,8 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
      scrolls away there). The floor charts' player and act picker docks under it while its charts are on screen, so
      switching never means scrolling back up. The Jump-to bar is 44px buttons + padding + border tall here. */
   body[data-page="detail"] #shared-filter-bar { position: static; }
+  /* Open, it anchors its own panel box again. */
+  body[data-page="detail"] #shared-filter-bar.expanded { position: relative; }
   #detail-content, .detail-section-nav { --detail-nav-h: calc(44px + 0.8rem + 2px); }
   /* The Run page's bar is slimmer than the Overview's. */
   #detail-content .detail-section-nav { padding-block: 0.2rem; }
@@ -4435,7 +4437,8 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 
   /* The page's own filter rows, moved into the open panel (syncPageFilterRows). */
   .filter-bar-2row.expanded #filter-page-slot { display: flex; flex-direction: column; gap: 0.6rem; }
-  #filter-page-slot:empty { display: none !important; }
+  /* Nothing showing in it (empty, or only a hidden row): no gap. */
+  #filter-page-slot:not(:has(> :not([hidden]))) { display: none !important; }
   #filter-page-slot > .filter-bar, #shared-filter-bar #filter-page-slot > div { margin: 0; padding: 0; border: 0; background: none; }
   #filter-page-slot .tag-filter-summary { pointer-events: none; }
   #filter-page-slot .tag-filter-text, #filter-page-slot .tag-filter-caret { display: none; }

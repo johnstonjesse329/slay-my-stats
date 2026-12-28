@@ -357,7 +357,6 @@ function syncEventsFoldAll() {
 }
 
 function renderEventsPage() {
-  if (currentPage === "events") updateFilterSummary();
   loadSiteStatsForFavs();
   const you = eventChoices(eventTalliesYou());
   const allTally = eventTalliesAll();
@@ -434,4 +433,5 @@ document.getElementById("events-act-chips").addEventListener("click", e => {
   if (!b) return;
   eventsAct = b.dataset.act === eventsAct ? "all" : b.dataset.act;
   renderEventsPage();
+  updateFilterSummary();
 });

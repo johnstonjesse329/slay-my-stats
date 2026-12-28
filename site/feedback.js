@@ -1196,7 +1196,7 @@
   if($('filters-toggle')) $('filters-toggle').onclick=e=>{const open=$('controls').classList.toggle('open');e.currentTarget.setAttribute('aria-expanded',open);};
   // The board's phone ✕: every filter in the panel back to its default. The search and the sort stay.
   if($('filters-x')) $('filters-x').onclick=()=>{
-    autoNew=false;setStatus('open');scope='site';
+    autoNew=false;status='open';sortBeforeNew=null;scope='site';  // not setStatus: the sort stays as it is
     filterKind=filterSource=envFilter=filterAuthor='';$('filter-author').value='';
     syncEnvSelect();$('filters-x').hidden=true;$('filters-count').textContent='';$('filters-toggle').classList.remove('active');
     $('filters-toggle').focus({preventScroll:true});load(true);

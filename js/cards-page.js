@@ -12,10 +12,13 @@ let cardsSortKey      = "offered";
 let cardsSortDir      = -1; // -1 = descending
 
 (function initCardsFilters() {
+  // A choice the shared bar names on phones (cardsPagePills): redraw the page, then the bar.
+  const redrawChoice = () => { renderCardsPage(); updateFilterSummary(); };
+
   // Colorless checkbox (always relevant, regardless of character selection)
   document.getElementById("cards-include-colorless").addEventListener("change", (e) => {
     cardsIncludeColorless = e.target.checked;
-    renderCardsPage();
+    redrawChoice();
   });
 
   // Card name filter
@@ -27,13 +30,13 @@ let cardsSortDir      = -1; // -1 = descending
   // Only runs since a card's last change (DATA.cardLastChange): older runs played a different card.
   document.getElementById("cards-since-change").addEventListener("change", (e) => {
     cardsSinceChange = e.target.checked;
-    renderCardsPage();
+    redrawChoice();
   });
 
   // "Include other characters' cards" checkbox (only relevant when one character is selected)
   document.getElementById("cards-include-other-chars").addEventListener("change", (e) => {
     cardsIncludeOtherChars = e.target.checked;
-    renderCardsPage();
+    redrawChoice();
   });
 
   // You / All players: phones have room for four of the eight figure columns,
@@ -52,7 +55,7 @@ let cardsSortDir      = -1; // -1 = descending
       cardsActiveType = t;
       ["all","attack","skill","power"].forEach(x =>
         document.getElementById(`cards-type-${x}`).classList.toggle("active", x === t));
-      renderCardsPage();
+      redrawChoice();
     });
   });
 
@@ -62,7 +65,7 @@ let cardsSortDir      = -1; // -1 = descending
       cardsActiveRarity = r;
       ["all","common","uncommon","rare"].forEach(x =>
         document.getElementById(`cards-rarity-${x}`).classList.toggle("active", x === r));
-      renderCardsPage();
+      redrawChoice();
     });
   });
 })();
@@ -214,7 +217,6 @@ function globalCardTallies() {
 function renderCardsPage() {
   renderCardFavorites();
   renderActFilter("cards-act-group", renderCardsPage);
-  if (currentPage === "cards") updateFilterSummary();
   const raw  = aggregateCards();
   const global = globalCardTallies();
   const wait = global && actPending() ? "…" : "—";

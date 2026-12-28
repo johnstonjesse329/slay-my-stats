@@ -183,8 +183,19 @@ function syncPageFilterRows() {
       filterRowHomes.set(node, home);
       slot.append(node);
     }
+    // In the panel the chips always show, so their heading is a plain heading: no button role or state.
     const heading = node.querySelector(".tag-filter-summary");
-    if (heading) heading.tabIndex = moved ? 0 : -1;
+    if (!heading) return;
+    heading.tabIndex = moved ? 0 : -1;
+    if (moved) {
+      heading.removeAttribute("role");
+      heading.removeAttribute("aria-level");
+      heading.setAttribute("aria-expanded", String(node.classList.contains("expanded")));
+    } else {
+      heading.setAttribute("role", "heading");
+      heading.setAttribute("aria-level", "3");
+      heading.removeAttribute("aria-expanded");
+    }
   });
   // Moving a node drops its focus: give it back, or to the summary where the control is now out of sight.
   if (!movedFocus) return;
