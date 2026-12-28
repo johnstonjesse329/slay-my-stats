@@ -309,7 +309,7 @@
     return (index.players || []).sort((a, b) => (b.updated || 0) - (a.updated || 0));
   }
 
-  // The More menu (the bar's About, Feedback and What's new on narrow screens; on wide ones its
+  // The bar's menu (About, Feedback and What's new behind the Menu button on narrow screens; on wide ones its
   // links are plain bar links and the button is hidden). Closes on a press outside, on Escape
   // (focus back to the button) and when a link in it is followed.
   function wireMoreMenu() {

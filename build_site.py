@@ -885,7 +885,7 @@ def build_index_html() -> str:
     leaves the whole page blank.
     """
     # (href, label, group): "browse" at the left after the search, "more" on the right (folded into a
-    # More menu on narrow screens), "primary" the Upload button, last on the right and always shown.
+    # Menu button on narrow screens), "primary" the Upload button, last on the right and always shown.
     links = []
     for name, f, label in site_pages():
         if label:
