@@ -726,6 +726,25 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         entry, = self.helped([first, self.split_shop(["CARD.B"], pick=0)])
         self.assertNotIn("followedCall", entry)
 
+    def test_help_shop_asked_later_never_gets_a_mark_verdict(self):
+        first = self.split_shop(["CARD.A", "CARD.B"], asked=False, taken=["CARD.A"])
+        first["options"] = [{"id": "CARD.A", "mark": "green"}, "CARD.B"]
+        entry, = self.helped([first, self.split_shop(["CARD.B"])])
+        self.assertNotIn("followed", entry)
+        entry, = self.helped([first, self.split_shop(["CARD.B"], error="NoDeck")])
+        self.assertEqual(entry["error"], "NoDeck")
+        self.assertNotIn("followed", entry)
+        entry, = self.helped([dict(first, asked=True, error="NoDeck"), self.split_shop(["CARD.B"], asked=False)])
+        self.assertNotIn("followed", entry)
+        entry, = self.helped([first, self.split_shop(["CARD.B", "CARD.A"], pick=0)])
+        self.assertIs(entry["followedCall"], False)  # CARD.B was not bought from the asked part on
+        self.assertNotIn("followed", entry)
+
+    def test_help_shop_later_choice_counts_cleaned_options(self):
+        entry, = self.helped([self.split_shop(["CARD.A", "CARD.B", "CARD.MOD-X"], asked=False),
+                              self.split_shop(["CARD.B", "CARD.MOD-X"], pick=0)])
+        self.assertNotIn("followedCall", entry)
+
     def test_help_shop_without_any_taken_list_has_none(self):
         parts = [self.split_shop(["CARD.A", "CARD.B"], pick=-1), self.split_shop(["CARD.B"])]
         for p in parts:

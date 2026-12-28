@@ -1582,10 +1582,12 @@ def _merge_shop_repeats(entries, run_floors=(), visits=None):
 
     `visits` (a dict) gets, by id() of a merged entry, what _help_used needs to judge it:
       "src"       some member had a call with a "src" (the mod then lists every purchase)
-      "unjudged"  the member asked on has no call that can be judged: no "call" (the first's is kept as "callRaw"),
-                  that member's "error", and no verdict
-      "later"     the call comes from a later member: judge it on "since" (the purchases from that member on, None when
-                  unknown), and not at all ("choice" False) when that member had one option or none
+      "unjudged"  the member asked on has no call that can be judged, and some member had a "src" call, or it is not the
+                  first member, or it has an "error": no "call" (the first's is kept as "callRaw"), that member's
+                  "error", and no verdict
+      "later"     the call comes from a later member: no mark-based "followed" (the first member's marks were not seen);
+                  judge the call on "since" (the purchases from that member on, None when unknown), and not at all
+                  ("choice" False) when that member had one option or none
     """
     slots, owner, shops = [], [], {}  # slots: member indexes of each output entry; owner: the slot of each raw entry
     restocks = set()
@@ -1634,8 +1636,10 @@ def _merge_shop_repeats(entries, run_floors=(), visits=None):
             asked = next((n for n, g in enumerate(group) if g.get("asked") is not False), None)
             info = {"src": any(_src_call(g) for g in group)}
             entry = first
-            if asked is not None and info["src"]:
-                part = group[asked]
+            part = group[asked] if asked is not None else {}
+            # asked later, on marks never seen (the first member's), or given nothing (an error): only a call of that
+            # member can be judged, src calls elsewhere or not
+            if asked is not None and (info["src"] or asked or part.get("error")):
                 options = part.get("options") if isinstance(part.get("options"), list) else []
                 judged = _shop_call_from(first, part)
                 if judged is None:
@@ -1649,7 +1653,7 @@ def _merge_shop_repeats(entries, run_floors=(), visits=None):
                             entry[k] = part[k]
                 elif asked:
                     entry = judged
-                    info.update(later=True, since=bought(asked), choice=len(options) > 1)
+                    info.update(later=True, since=bought(asked), choice=len(_help_card_options(options)) > 1)
             first = dict(entry, repeats=group[1:])  # the later entries whole: their values etc.
             first.pop("taken", None)
             if taken is not None:
@@ -2027,7 +2031,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
             entry["tookRed"] = "red" in took
             # an empty list on a card or grid screen is no choice to judge; only a shop's empty list means "bought nothing"
             judged = bool(taken) or kind == "shop"
-            if judged and not visit.get("unjudged") and (skip or any(o.get("mark") in ("green", "yellow") for o in options)):
+            if judged and not (visit.get("unjudged") or visit.get("later")) and (skip or any(o.get("mark") in ("green", "yellow") for o in options)):
                 entry["followed"] = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
             if call and kind == "shop" and "src" in call:
                 purchases = mod_taken if mod_taken is not None else taken
