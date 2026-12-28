@@ -1093,6 +1093,7 @@ class Intent(Env):
         spec["rederive"] = True
         self.branch(name, {"js/new.js": "x", self.ic.spec_path(name): json.dumps(spec)})
         self.ready(name)
+        self.assertEqual([k["reparse"] for k in self.serves], [[], []])
         self.assertEqual([(k["rederive"], k["label"], k["slug"]) for k in self.serves],
                          [(True, "branch", "feat-ui"), (True, "baseline", "feat-ui")])
 
