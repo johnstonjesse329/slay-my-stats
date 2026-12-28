@@ -1,9 +1,12 @@
 {
   "branch": "phone-filters-closed",
-  "summary": "On phones the Cards, Relics, Runs and OP runs filters live in a closed Filters bar, which counts or names what is filtered and offers Clear",
+  "summary": "On phones every page's filters sit behind one Filters control: Cards, Relics, Runs, OP runs, Events, Seeds, Players, Tips and Feedback",
   "acceptance": [
-    "On a phone, Cards, Relics, Runs and OP runs show no filter rows until Filters is opened; the search box and sort stay on the page",
-    "With a filter picked, the closed bar counts or names it and a Clear button beside it resets it without opening the bar",
+    "On a phone, Cards, Relics, Runs, OP runs, Events, Seeds, Tips and Feedback show no filter rows until Filters is opened; search boxes stay on the page",
+    "With a filter picked, the closed control counts it and a Clear button joined to it resets it without opening",
+    "On a phone, Events keeps its search and Expand all on one row, with the act chips in the Filters panel",
+    "On a phone, Seeds has its two searches side by side, You / All players as a select by the heading, and Clear all in the Filters panel",
+    "On a phone, Players has the search and a sort select on one row",
     "Desktop is unchanged"
   ],
   "checks": [
@@ -131,6 +134,90 @@
         {
           "selector": "#op-runs .roster-chars",
           "visible": true
+        }
+      ]
+    },
+    {
+      "name": "Phone Events act chips are in the shared bar",
+      "path": "/u/{player}#events",
+      "viewport": [
+        390,
+        844
+      ],
+      "ready_when": "#page-events[data-ready] #events-search",
+      "expect": [
+        {
+          "selector": "#shared-filter-bar #events-act-chips",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": "#events-search",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "name": "Phone Seeds Clear all is in the shared bar",
+      "path": "/u/{player}#seeds",
+      "viewport": [
+        390,
+        844
+      ],
+      "ready_when": "#page-seeds[data-ready] #seeds-card-input",
+      "expect": [
+        {
+          "selector": "#shared-filter-bar #seeds-clear-btn",
+          "count": 1,
+          "new": true
+        },
+        {
+          "selector": "#seeds-card-input",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "name": "Phone Players sorts with a select",
+      "path": "/players",
+      "viewport": [
+        390,
+        844
+      ],
+      "ready_when": ".roster-card",
+      "expect": [
+        {
+          "selector": ".roster-controls select.roster-sortsel",
+          "visible": true,
+          "new": true
+        },
+        {
+          "selector": ".roster-controls .finder-input",
+          "visible": true
+        }
+      ]
+    },
+    {
+      "name": "Phone Tips keeps its character tabs behind Filters",
+      "path": "/tips",
+      "viewport": [
+        390,
+        844
+      ],
+      "ready_when": ".tips-list .tips-row",
+      "expect": [
+        {
+          "selector": ".tips-filterrow .filters-btn",
+          "visible": true,
+          "new": true
+        },
+        {
+          "selector": ".tips-panel",
+          "style": [
+            "display",
+            "none"
+          ],
+          "new": true
         }
       ]
     }
