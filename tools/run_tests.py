@@ -93,6 +93,13 @@ everything runs. A release passes the commit prod was on before, since main has 
 counts what was left out and names the base; --all runs it too, and --files, --calibrate and --update-* always
 work on the full set.
 
+Turns: runs in different worktrees take turns (tools/run_lock.py, OS file locks in the common git dir), one at a
+time, and the waiting does not count toward the deadline. A release run (--base or --release) goes ahead of other
+waiting runs; it does not stop one that has started. A run whose files are all timed and add up to 60 s or less
+does not wait for a busy main lane: it runs beside it with at most 2 workers (one such run at a time). Children get
+RUN_TESTS_LOCK_HELD, so a runner started by a test does not wait for its parent. A --root other than this repo
+takes no lock. A lock that cannot be used only warns.
+
 --changed [BASE] (default origin/main) runs only the files the difference from BASE needs, chosen by
 tools/select_tests.py; --list prints them with the reason and runs nothing.
 """
@@ -118,6 +125,11 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_lock  # noqa: E402
+
+SMALL_RUN_S = 60  # a run this short may go beside another one
+SMALL_WORKERS = 2
 DEFAULT_BASELINE = Path(__file__).resolve().parent / "test_baseline_failures.json"
 DEFAULT_TIMINGS = Path(__file__).resolve().parent / "test_timings.json"
 # Browser scripts that match test_*.py but define no pytest tests (checked: no
@@ -167,6 +179,7 @@ TOOL_TESTS = (
     "tools/test_install_shared_hooks.py",
     "tools/test_post_checkout.py",
     "tools/test_release.py",
+    "tools/test_run_lock.py",
     "tools/test_run_tests.py",
     "tools/test_whats_at.py",
 )
@@ -421,6 +434,7 @@ def child_env(tmp: Path, idx: int) -> dict:
     env = {k: v for k, v in os.environ.items() if k.upper() not in DROPPED_ENV}
     env.update(TMP=str(d), TEMP=str(d), TMPDIR=str(d), PYTHONPYCACHEPREFIX=str(tmp / "pyc"),
                RUN_TESTS_CHILD="1",
+               RUN_TESTS_LOCK_HELD="1",  # run_lock.HELD_VAR
                # git must not walk from a temp dir up into the repo that holds local_data/
                GIT_CEILING_DIRECTORIES=str(tmp.parent))
     env.update({v: "1" for v in THREAD_VARS})
@@ -919,7 +933,33 @@ def calibrate(files: list[Path], root: Path, a) -> int:
     return 0
 
 
+def take_turn(a, root: Path, files: list[Path], held: list) -> None:
+    """Wait for this run's turn (tools/run_lock.py); the lease goes into `held`. A small run gets fewer workers."""
+    if not files or os.environ.get(run_lock.HELD_VAR) or (a.lock_dir is None and root != REPO):
+        return
+    release = a.release or a.base is not None
+    small = False
+    if not release and not a.calibrate:  # calibrating measures a file alone
+        timings = load_timings(Path(a.timings))
+        secs = [timings.get(f.relative_to(root).as_posix(), {}).get("seconds") for f in files]
+        small = None not in secs and sum(secs) <= SMALL_RUN_S
+    folder = Path(a.lock_dir) if a.lock_dir else run_lock.lock_dir(REPO)
+    lease = run_lock.acquire(folder, {"folder": root.name, "files": len(files)}, small=small, release=release)
+    held.append(lease)
+    if lease.lane == "small":
+        a.workers = min(a.workers, SMALL_WORKERS)
+
+
 def main(argv: list[str] | None = None) -> int:
+    held: list = []
+    try:
+        return _main(argv, held)
+    finally:  # every exit, Ctrl-C included
+        for lease in held:
+            lease.release()
+
+
+def _main(argv: list[str] | None, held: list) -> int:
     ap = argparse.ArgumentParser(description="Parallel per-file pytest runner")
     ap.add_argument("--files", nargs="+", help="run only these files")
     ap.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
@@ -929,6 +969,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="also run the tool and study tests the diff against --base does not select")
     ap.add_argument("--base", metavar="COMMIT",
                     help="what a plain run diffs against to leave tool and study tests out (default origin/main)")
+    ap.add_argument("--release", action="store_true",
+                    help="a release run: goes ahead of other runs waiting their turn (--base does the same)")
+    ap.add_argument("--lock-dir", help=argparse.SUPPRESS)
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
     ap.add_argument("--cap", type=float, default=240, help="per-file seconds")
     ap.add_argument("--deadline", type=float, default=570, help="whole-run seconds")
@@ -1000,6 +1043,7 @@ def main(argv: list[str] | None = None) -> int:
             print("ERROR: not test files the runner discovers: "
                   + ", ".join(str(m) for m in sorted(want - {p.resolve() for p in cal})), file=sys.stderr)
             return 2
+        take_turn(a, root, cal, held)
         return calibrate(cal, root, a)
     if a.files:
         want = {Path(f).resolve() for f in a.files}
@@ -1051,6 +1095,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"WARNING: the baseline was generated with {baseline_state}; this run has {data_state}. "
               f'Entries for the {baseline_state} state are "not checked".', file=sys.stderr)
 
+    take_turn(a, root, files, held)  # before anything is timed: waiting is not part of the deadline
     scratch_parent = root / "local_data"
     scratch_parent.mkdir(exist_ok=True)
     swept = sweep_dead_runs(scratch_parent)

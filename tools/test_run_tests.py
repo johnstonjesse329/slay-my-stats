@@ -127,42 +127,39 @@ def test_collection_error_and_empty(tree):
     assert rc == 1 and "EMPTY" in out
 
 
-def timeout_kills_grandchild(tree, caps):
-    """A test that hangs with a grandchild is timed out and the grandchild dies with it. Under load (or with a
-    tiny cap) the kill can land before the test has written the pid, which proves nothing: retry with the next cap.
-    Returns the cap that did."""
-    (tree / "out").mkdir()
-    pidfile = tree / "out" / "pid.txt"
-    add(tree, "test_t.py",
-        "import subprocess, sys, time\n"
-        "def test_hang():\n"
-        "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
-        f"    open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
-        "    time.sleep(120)\n")
-    for cap in caps:
-        rc, out = run(tree, "--cap", str(cap))
-        assert rc == 1 and "TIMEOUT" in out
-        if pidfile.exists() and pidfile.read_text():
-            break
-    else:
-        pytest.fail(f"the test was killed before it started its grandchild at every cap {caps}")
-    pid = int(pidfile.read_text())
-    time.sleep(0.5)
-    if sys.platform == "win32":
-        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True)
-        assert str(pid) not in r.stdout
-    else:
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
-    return cap
+def test_kill_tree_kills_the_grandchild(tmp_path):
+    """The kill a timed-out file gets, applied once the grandchild has said it is up."""
+    pidfile = tmp_path / "pid.txt"
+    grandchild = ("import os, sys, time\n"
+                  "open(sys.argv[1] + '.tmp', 'w').write(str(os.getpid()))\n"
+                  "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n"
+                  "time.sleep(120)\n")
+    child = ("import subprocess, sys, time\n"
+             "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+             "time.sleep(120)\n")
+    kw = {"start_new_session": True} if os.name != "nt" else {}
+    proc = subprocess.Popen([sys.executable, "-c", child, grandchild, str(pidfile)], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, **kw)
+    try:
+        end = time.monotonic() + 45
+        while not pidfile.exists() and time.monotonic() < end:
+            time.sleep(0.05)
+        assert pidfile.exists(), "the grandchild never started"
+        pid = int(pidfile.read_text())
+        assert rt.pid_alive(pid)
+    finally:
+        rt.kill_tree(proc)
+        proc.wait()
+    end = time.monotonic() + 10
+    while rt.pid_alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not rt.pid_alive(pid)
 
 
-def test_timeout_kills_grandchild(tree):
-    timeout_kills_grandchild(tree, (3, 10, 30))
-
-
-def test_timeout_probe_retries_a_cap_that_kills_before_the_grandchild_starts(tree):
-    assert timeout_kills_grandchild(tree, (0.05, 15)) == 15
+def test_a_file_over_its_cap_is_a_timeout(tree):
+    add(tree, "test_t.py", "import time\ndef test_hang():\n    time.sleep(120)\n")
+    rc, out = run(tree, "--cap", "1")
+    assert rc == 1 and "TIMEOUT: infra/tests/test_t.py" in out
 
 
 def test_deadline_marks_not_run(tree):

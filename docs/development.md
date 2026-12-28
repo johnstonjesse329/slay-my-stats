@@ -57,10 +57,14 @@ parse against the game's own labels.
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
+Runs in different worktrees take turns, so they do not slow each other past the deadline, and time spent waiting does
+not count toward it. A release run (`--base` or `--release`) goes ahead of other waiting runs. A run of timed files
+adding up to 60 seconds or less does not wait: it runs beside the current one with at most 2 workers.
+
 A plain run leaves two groups out unless what differs from `--base COMMIT` (default `origin/main`, uncommitted files
 included) selects them:
 
-- tests of the workflow tools (`TOOL_TESTS` in `tools/run_tests.py`: ship, release, the runner, the git hooks,
+- tests of the workflow tools (`TOOL_TESTS` in `tools/run_tests.py`: ship, release, the runner and its lock, the git hooks,
   `whats_at`);
 - finished-study tests in `tools/power_curve/` (all but `STUDY_KEPT`: `derive_telemetry`, `fight_demand`,
   `real_runs`, `data_coverage`).
