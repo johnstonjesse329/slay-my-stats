@@ -1,0 +1,73 @@
+{
+  "branch": "undo-fight-damage",
+  "summary": "Damage per turn and the turn records go back to the earlier reading of the event log",
+  "acceptance": [
+    "Run 1796536348 Act 2 shows 35.8 damage per turn again (not 34.1); its other acts keep their figures",
+    "Run 1797185918 shows 21 as highest energy in a turn (not 13) and 15 as most cards played in a turn (not 16)",
+    "A record that does not differ between the readings stays (run 1796536348: 42 energy)"
+  ],
+  "player": "splitswigs",
+  "rederive": true,
+  "checks": [
+    {
+      "name": "Damage per turn shows the earlier figure",
+      "path": "/u/{player}#detail/1796536348",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [
+        {
+          "wait_for": "#detail-keep-acts .ka-flow"
+        }
+      ],
+      "expect": [
+        {
+          "selector": "#detail-keep-acts .ka-flow:has-text(\"22.7\")",
+          "min": 1
+        },
+        {
+          "selector": "#detail-keep-acts .ka-flow:has-text(\"35.8\")",
+          "min": 1,
+          "new": true
+        },
+        {
+          "selector": "#detail-keep-acts .ka-flow:has-text(\"34.1\")",
+          "absent": true,
+          "new": true
+        },
+        {
+          "selector": ".run-records-table tr:has-text(\"Highest energy in a single turn\") b",
+          "text": "42"
+        }
+      ]
+    },
+    {
+      "name": "Turn records show the earlier figures",
+      "path": "/u/{player}#detail/1797185918",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [
+        {
+          "wait_for": ".run-records-table"
+        }
+      ],
+      "expect": [
+        {
+          "selector": ".run-records-table tr:has-text(\"Highest energy in a single turn\") b",
+          "text": "21",
+          "new": true
+        },
+        {
+          "selector": ".run-records-table tr:has-text(\"Most cards played in a turn\") b",
+          "text": "15",
+          "new": true
+        }
+      ]
+    }
+  ]
+}
