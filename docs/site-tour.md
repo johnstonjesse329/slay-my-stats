@@ -75,7 +75,7 @@ filters set on Runs, Cards, Relics and Seeds are restored when you leave it. Run
 matching run count (and on Cards, Relics and Events the modes counted). Each filter that differs from the
 built-in default (the ascension Split columns layout aside) gets a removable pill under it (with the bar closed, on desktop only) and highlights the bar; the Runs
 list's own filters (archetypes, played with, act reached) show as pills too.
-On a phone, the Cards, Relics and Runs filter rows sit inside the closed bar. It names what is filtered, and its Clear button resets those filters but keeps your search. A long summary ends with "+N more". The OP runs page's character, Solo / Multi and mode controls sit behind a closed Filters bar of their own; its search and sort stay on the page. Clear filters, beside the pills
+Clear filters, beside the pills
 and on a list the filters have emptied (where it also clears that page's search and chips), puts the current page's
 filters back to the defaults and keeps your saved default. A Runs list with nothing in it shows no run.
 Reset filters also clears the saved default in
@@ -86,3 +86,4 @@ It selects a matching preset as controls change, otherwise prompting to choose a
 Named presets are stored in this browser; Save as default remembers the current
 selection for future visits. Copy filter link includes the selections and takes precedence
 over the recipient's saved default; opening a link does not overwrite that default.
+On a phone, the Cards, Relics and Runs filter rows sit inside the closed bar. It names what is filtered, and its Clear button resets those filters but keeps your search. A long summary ends with "+N more". The OP runs page's character, Solo / Multi and mode controls sit behind a closed Filters bar of their own; its search and sort stay on the page.
