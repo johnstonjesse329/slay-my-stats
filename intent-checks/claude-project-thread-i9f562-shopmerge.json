@@ -1,0 +1,24 @@
+{
+  "branch": "claude/project-thread-i9f562-shopmerge",
+  "summary": "The run page Suggestions panel counts one shop visit as one screen, even with other screens between its entries",
+  "acceptance": [
+    "A shop visit interrupted by a card removal shows one shop row on its floor",
+    "Run 1797294726 shows 42 asked (40 of 41 followed), not 43 (41 of 42)"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "One shop visit is one screen",
+      "path": "/u/{player}#detail/1797294726",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-help .run-help",
+      "expect": [
+        {"selector": "details.run-help-floor:has(.run-help-floor-n:text-is('Floor 45')) .run-help-entry", "min": 1},
+        {"selector": "details.run-help-floor:has(.run-help-floor-n:text-is('Floor 45')) .run-help-screen:text-is('Shop')", "count": 1, "new": true},
+        {"selector": "#detail-help .run-help-sum tbody tr:nth-child(1) td:nth-child(2)", "text": "42", "new": true},
+        {"selector": "#detail-help .run-help-sum tbody tr:nth-child(1) td:nth-child(3)", "text": "40 of 41", "new": true},
+        {"selector": "#detail-help summary .deck-group-count", "text": "42 asked", "new": true}
+      ]
+    }
+  ]
+}
