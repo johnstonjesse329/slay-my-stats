@@ -267,8 +267,10 @@ function helpEntryParts(run, entry) {
         ? { key: botId, mark: "none", label: helpOtherLabel(botId) }
         : { key: "SKIP", mark: "none", label: entry.kind === "shop" && src ? "Proceed" : "Skip" });  // a call of Skip carries no mark; leaving a shop is the game's Proceed button (PROCEED_BUTTON)
     }
-    // A shop with a shown call lists every purchase (relics, potions, the removal too), not only the cards.
-    takenList = entry.kind === "shop" && src && Array.isArray(entry.modTaken) ? entry.modTaken : entry.taken;
+    // A shop with a shown call lists every purchase (relics, potions, the removal too), not only the cards; "runBought"
+    // (the run file's purchases, where the mod's list came out empty) stands in for it.
+    const bought = entry.runBought || entry.modTaken;
+    takenList = entry.kind === "shop" && src && Array.isArray(bought) ? bought : entry.taken;
     // A taken Skip with no Skip among the options (the player passed on a screen whose call named a card) still draws its pill.
     if (!options.some(o => o.key === "SKIP") && helpTakenKeys(takenList)?.includes("SKIP")) {
       options.push({ key: "SKIP", mark: "none", label: entry.kind === "shop" && src ? "Proceed" : "Skip" });

@@ -94,6 +94,10 @@ PARSER_SCOPES = {
     # it adds (logHealth, logCut) come from a matched line or from the --measured --all re-read of the stored log.
     28: {"label": "mod uploads with log health", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"logHealth\"",
          "handler_unchanged": True},
+    # 29: a shop entry with a call "src" may get "runBought" (and a followedCall judged by it). Differences between the
+    # mod and the run file are log lines only, not stored.
+    29: {"label": "mod uploads with a shown call", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"src\"",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
