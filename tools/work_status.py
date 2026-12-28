@@ -33,9 +33,12 @@ READ_TRIES = 5
 BROKEN_AFTER = 3
 CONFIRM_S = 10                 # one look: the pause before a second look agrees that a release stopped
 SUMMARY_CUT = 100
+SCHEMA = 2                     # of the snapshot saved in the watch state; raise it when its shape changes
 LONG_GO_AHEAD_S = 15 * 60      # ready for prod for longer than this is said to be unusual
 READY = "READY FOR PROD, waiting for the go-ahead"
 HEARTBEAT = "Still running."
+STILL_WAITING = "Still waiting for the go-ahead."
+STARTED = "Work started."
 
 SCRIPT_RE = re.compile(r'(?:^|[\\/\s"])(release|run_tests|ship|deploy|upload_check|export_check|intent_check|'
                        r'prod_check)\.py"?(?=\s|$)(.*)', re.S)
@@ -233,11 +236,7 @@ def deploy_of(main: Path, common: Path, procs: list) -> dict | None:
             "stalled": stalled[-1] if stalled else ("a step" if fresh_alert else None)}
 
 
-def collect(main: Path, common: Path, now: float, processes=list_processes) -> dict:
-    # processes before records: a release.py that has just exited had already written what it did
-    rows = processes()
-    procs = relevant(rows or [])
-    state = read_json(common / "release-queue.json") or {}
+def release_records(state: dict) -> dict:
     entries = state.get("entries") or {}
     history = state.get("history") or []
 
@@ -258,7 +257,8 @@ def collect(main: Path, common: Path, now: float, processes=list_processes) -> d
                 "built": epoch(c.get("built_at")), "gamma": epoch(c.get("gamma_deployed_at")),
                 "prod": epoch(c.get("deployed_at")), "checks": checks, "approval": approved,
                 "approval_at": epoch(approval.get("at")) if approved else None,
-                "summaries": [(entries.get(b) or {}).get("summary") or b for b in c.get("members") or {}]}
+                "summaries": [((c.get("entries") or {}).get(b) or {}).get("summary")
+                              or (entries.get(b) or {}).get("summary") or b for b in c.get("members") or {}]}
 
     current = state.get("release")
     durations = [epoch(c.get("deployed_at")) - epoch(c.get("built_at")) for c in history
@@ -267,6 +267,29 @@ def collect(main: Path, common: Path, now: float, processes=list_processes) -> d
     members = (current or {}).get("members") or {} if (current or {}).get("state") == "active" else {}
     queued = sorted(((b, e) for b, e in entries.items() if e.get("state") == "ready" and b not in members),
                     key=lambda x: x[1].get("ready_at") or "")
+    return {"release": brief(current), "recent": [brief(c) for c in history[-HISTORY_KEPT:]],
+            "normal_s": statistics.median(durations) if durations else None,
+            "normal_count": len(durations),
+            "queue": [{"summary": e.get("summary") or b, "ready": epoch(e.get("ready_at"))} for b, e in queued]}
+
+
+def collect(main: Path, common: Path, now: float, processes=list_processes) -> dict:
+    # processes before records: a release.py that has just exited had already written what it did
+    rows = processes()
+    procs = relevant(rows or [])
+    unreadable = []
+
+    def part(name, read, default):
+        """One part that cannot be read does not take the others with it."""
+        try:
+            return read()
+        except Exception as e:  # noqa: BLE001
+            unreadable.append(f"{name}: {type(e).__name__}: {e}")
+            return default
+
+    state = part("release records", lambda: read_json(common / "release-queue.json"), None) or {}
+    records = part("release records", lambda: release_records(state), {
+        "release": None, "recent": [], "normal_s": None, "normal_count": 0, "queue": []})
     return {
         "now": now, "processes_read": rows is not None, "stopped_confirmed": False,
         "procs": [{k: p[k] for k in ("kind", "sub", "pid", "created")} |
@@ -274,13 +297,12 @@ def collect(main: Path, common: Path, now: float, processes=list_processes) -> d
                    "rollback": "--rollback" in p["cmd"], "redeploy": "--redeploy" in p["cmd"],
                    "ref": next(iter(re.findall(r"--(?:ref|redeploy)[ =]([0-9a-f]{7,40})", p["cmd"])), None)}
                   for p in procs],
-        "deployed": [{"at": epoch(x.get("ts")), "stage": x.get("stage"), "failed_step": x.get("failed_step")}
-                     for x in timing_rows(main / "local_data" / "deploy-timings.jsonl")[-5:]],
-        "release": brief(current), "recent": [brief(c) for c in history[-HISTORY_KEPT:]],
-        "normal_s": statistics.median(durations) if durations else None, "normal_count": len(durations),
-        "queue": [{"summary": e.get("summary") or b, "ready": epoch(e.get("ready_at"))} for b, e in queued],
-        "tests": test_runs(main, common, procs, current),
-        "deploy": deploy_of(main, common, procs),
+        "deployed": part("deploy timings", lambda: [
+            {"at": epoch(x.get("ts")), "stage": x.get("stage"), "failed_step": x.get("failed_step")}
+            for x in timing_rows(main / "local_data" / "deploy-timings.jsonl")[-5:]], []),
+        "tests": part("test runs", lambda: test_runs(main, common, procs, state.get("release")), []),
+        "deploy": part("deploy", lambda: deploy_of(main, common, procs), None),
+        **records, "unreadable": unreadable,
     }
 
 
@@ -316,6 +338,8 @@ def activity(s: dict) -> str | None:
 
 def headline(s: dict) -> str | None:
     n = num(s["release"]["id"]) if s["release"] else ""
+    if activity(s) == "prod" and s["release"]["prod"]:
+        return f"Release {n} is live on prod"
     return {"undo": f"Running the undo test: putting the test site back to the version before release {n}",
             "back": f"Putting release {n} back on the test site",
             "prod": f"Shipping release {n} to prod"}.get(activity(s))
@@ -355,6 +379,9 @@ def judge(s: dict) -> dict:
     problems = []  # (kind, key, sentence)
     approval = long = False
     release_runs = release_procs(s)
+    if s["unreadable"]:
+        names = ", ".join(dict.fromkeys(x.split(":")[0] for x in s["unreadable"]))
+        problems.append(("COULD NOT CHECK", "unreadable", f"Could not be read: {names}."))
     if not s["processes_read"]:
         problems.append(("COULD NOT CHECK", "processes", "The list of running programs could not be read."))
     if r:
@@ -420,9 +447,9 @@ def mark_steps(s: dict, seen: dict) -> dict:
     return out
 
 
-def recorded_events(prev: dict, cur: dict) -> list[tuple[float, str]]:
-    """What the release records say happened since the last look, each with its own time, so a whole release
-    between two looks still reads step by step."""
+def recorded_events(prev: dict, cur: dict) -> list[tuple[float, str, bool]]:
+    """What the release records say happened since the last look, each with its own time and whether it is news
+    enough for a post of its own, so a whole release between two looks still reads step by step."""
     since, now, current = prev["now"], cur["now"], cur["release"]
     known = {c["id"]: c for c in prev["recent"] + [prev["release"]] if c}
     out = []
@@ -437,63 +464,88 @@ def recorded_events(prev: dict, cur: dict) -> list[tuple[float, str]]:
 
         o = old or {"checks": {}}
         if new(c["gamma"], o.get("gamma")):
-            out.append((c["gamma"], f"Release {num(c['id'])} went live on gamma (the test site) {when(c['gamma'], now)}."))
+            out.append((c["gamma"], f"Release {num(c['id'])} went live on gamma (the test site) {when(c['gamma'], now)}.", False))
         for name, check in c["checks"].items():
             was = o["checks"].get(name, {}).get("verdict")
             at, verdict = check["at"], check["verdict"]
             if at is None or verdict == was or not (old or at > since):
                 continue
             if name == "tests" and verdict == "passed":
-                out.append((at, f"Release {num(c['id'])} passed its tests {when(at, now)}."))
+                out.append((at, f"Release {num(c['id'])} passed its tests {when(at, now)}.", False))
             elif verdict == "failed" and not (current and c["id"] == current["id"]):
-                out.append((at, f"Failed: the {name} check of release {num(c['id'])} {when(at, now)}."))
+                out.append((at, f"Failed: the {name} check of release {num(c['id'])} {when(at, now)}.", True))
         if new(c["prod"], o.get("prod")):
-            out.append((c["prod"], f"Release {num(c['id'])} went live on prod {when(c['prod'], now)}."))
+            out.append((c["prod"], f"Release {num(c['id'])} went live on prod {when(c['prod'], now)}.", True))
     return sorted(out)
 
 
-def events(prev: dict | None, cur: dict) -> list[str]:
-    """What happened between two snapshots, as sentences."""
-    out = []
-    j, r = judge(cur), cur["release"]
+def go_ahead_overdue(s: dict) -> str | None:
+    """The release that has been ready for prod for longer than usual on this look."""
+    r = s["release"]
+    late = r and r["approval_at"] and s["now"] - r["approval_at"] > LONG_GO_AHEAD_S and judge(s)["approval"]
+    return r["id"] if late else None
+
+
+def ready_note(r: dict, now: float) -> tuple[float, str]:
+    return r["approval_at"] or now, (f"Release {num(r['id'])} was ready for prod, waiting for the go-ahead "
+                                     f"{when(r['approval_at'], now)}.")
+
+
+def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, str]]]:
+    """What happened between two snapshots: (news that makes a post, steps that wait for the next post)."""
+    posts, notes = [], []
+    j, r, now = judge(cur), cur["release"], cur["now"]
     pj = judge(prev) if prev else None
     doing, did = activity(cur), activity(prev) if prev else None
-    if is_running(cur) and not (prev and is_running(prev)) and not doing:
-        out.append("Work started.")
+    if is_running(cur):
+        posts.append(STARTED)  # the watch says it once per release or test run
     if prev:
-        out += [text for _, text in recorded_events(prev, cur)]
+        for at, text, news in recorded_events(prev, cur):
+            posts.append(text) if news else notes.append((at, text))
         before = prev["release"]
         pids = {t["pid"] for t in cur["tests"]}
         if before and r and (before["id"], before["tip"]) != (r["id"], r["tip"]) \
                 and before["state"] == "active" and any(t["release"] and t["pid"] not in pids for t in prev["tests"]):
             by = f"release {num(r['id'])}" if r["id"] != before["id"] else f"a newer build of release {num(r['id'])}"
-            out.append(f"The test run for release {num(before['id'])} ended, replaced by {by}.")
+            notes.append((now, f"The test run for release {num(before['id'])} ended, replaced by {by}, "
+                               f"seen {when(now, now)}."))
     if did in ("undo", "back") and doing != did:
         n = num(prev["release"]["id"])
         name = "undo test" if did == "undo" else f"redeploy of release {n}"
         row = next((x for x in reversed(cur["deployed"]) if x["stage"] == "gamma" and x["at"]
                     and x["at"] >= prev["now"] - 60), None)
         if not row:
-            out.append(f"The {name} ended; its result is not recorded.")
+            notes.append((now, f"The {name} ended {when(now, now)}; its result is not recorded."))
         elif row["failed_step"]:
-            out.append(f"Failed: the {name}, at step {row['failed_step']}.")
+            posts.append(f"Failed: the {name}, at step {row['failed_step']}.")
         else:
-            out.append("Undo test finished." if did == "undo" else f"Release {n} is back on the test site.")
+            done = "Undo test finished" if did == "undo" else f"Release {n} was back on the test site"
+            notes.append((row["at"], f"{done} {when(row['at'], now)}."))
     if doing and doing != did:
-        out.append({"undo": "Undo test started.", "back": headline(cur) + ".", "prod": headline(cur) + "."}[doing])
-    old_keys = {p[1] for p in pj["problems"]} if pj else set()
+        at = min((p["created"] for p in deploying(cur) + release_procs(cur)), default=now)
+        said = {"undo": "Undo test started", "back": f"Started putting release {num(r['id'])} back on the test site",
+                "prod": f"Started shipping release {num(r['id'])} to prod"}[doing]
+        notes.append((at, f"{said} {when(at, now)}."))
+    old = {p[1]: p for p in pj["problems"]} if pj else {}
     for kind, key, text in j["problems"]:
-        if key not in old_keys:
+        if key not in old:
             lead = "Work ended unexpectedly" if key.endswith(":stopped") else \
                 {"FAILED": "Failed", "COULD NOT CHECK": "Could not check", "STUCK?": "Looks stuck",
                  "LONG WAIT": "Long wait"}[kind]
-            out.append(f"{lead}: {text}")
+            posts.append(f"{lead}: {text}")
+    new_keys = {p[1] for p in j["problems"]}
+    posts += [f"No longer stuck: {text}" for kind, key, text in old.values() if kind == "STUCK?" and key not in new_keys]
     if j["approval"] and not (pj and pj["approval"]):
-        out.append(f"Release {num(r['id'])} is ready for prod, waiting for the go-ahead (since {clock(r['approval_at'])})."
-                   if r["approval_at"] else f"Release {num(r['id'])} is ready for prod, waiting for the go-ahead.")
-    if not out and prev and is_running(prev) and not is_running(cur) and not stopped_candidate(cur):
-        out.append("The running work has finished.")
-    return out
+        notes.append(ready_note(r, now))
+    late = go_ahead_overdue(cur)
+    if late and not (prev and go_ahead_overdue(prev) == late):
+        posts.append(f"Release {num(late)} has waited {span(now - r['approval_at'])} for the go-ahead, "
+                     "longer than usual.")
+    # an open release between two of its steps has not finished
+    if prev and is_running(prev) and not is_running(cur) and not (r and r["state"] == "active") \
+            and not any(p != STARTED for p in posts):
+        posts.append("The running work has finished.")
+    return posts, sorted(notes)
 
 
 # ---- wording ----
@@ -565,11 +617,15 @@ def render(s: dict) -> str:
                 [f"running the {p['kind'].split('_')[0]} check" for p in s["procs"] if p["kind"].endswith("_check")]
         state = "ready for prod" if j["approval"] else " and ".join(dict.fromkeys(doing)) or (
             "between steps" if release_procs(s) else "not being run by any program right now")
+        if r["prod"] and r["checks"].get("prod", {}).get("verdict") in (None, "running"):
+            what = "The last checks on prod are still running"
         add("Now", (f"{what}." if what else f"Release {num(r['id'])} is {state}.") + f" {cut('; '.join(r['summaries']))}")
         if r["gamma"]:
             on.append(f"It went live on gamma (the test site) at {clock(r['gamma'])}.")
         if r["checks"].get("tests", {}).get("verdict") == "passed":
             on.append("Tests passed.")
+    elif any(x.startswith("release records") for x in s["unreadable"]):
+        add("Now", "The release records could not be read.")
     elif is_running(s):
         names = sorted({"release tool" if p["kind"] == "release" else p["kind"].replace("_", " ") for p in s["procs"]})
         add("Now", f"No release is in progress. Running: {', '.join(names)}.")
@@ -611,6 +667,9 @@ def render(s: dict) -> str:
             else "Normal. The release session gives the go-ahead, nothing needed from you.")
     elif is_running(s):
         add("Looks", "Taking longer than usual." if j["long"] else "No problem recorded.")
+    if any(x.startswith("release records") for x in s["unreadable"]):
+        add("Looks", j["problems"][0][2])
+        return "\n".join(lines)
     if not active:
         last = r if r and r["state"] != "active" else next((c for c in reversed(s["recent"]) if c), None)
         add("Last release", ended(last, now) if last else "Not recorded.")
@@ -651,13 +710,49 @@ def lock_watch(state: Path):
 
 
 def post(state: Path, memory: dict, found: list, status: str, now: float, every_s: float, running: bool) -> str:
+    notes = sorted(memory.get("notes", []))
     ident = uuid.uuid4().hex[:8]
     tail = (f"Next update by {clock(now + every_s)} at the latest, sooner if something changes." if running
             else "Next update when something starts.")
+    if notes:
+        since = "- **Since the last update:** " + " ".join(text for _, text in notes)
+        status = f"{status}\n{since}" if status else since
     text = f"UPDATE {ident}\n" + "\n".join(found) + (f"\n\n{status}" if status else "") + f"\n\n{tail}"
-    memory.update(pending={"id": ident, "events": found, "at": now}, last_post_at=now)
+    memory.update(pending={"id": ident, "events": found, "notes": notes, "at": now}, last_post_at=now, notes=[])
     save(state, memory)
     return text
+
+
+def work_keys(s: dict) -> list[str]:
+    """What "work started" is said once for: the open release, else each test run or program."""
+    r = s["release"]
+    if r and r["state"] == "active":
+        return [r["id"]]
+    return [f"tests:{t['pid']}" for t in s["tests"]] or [f"{p['kind']}:{p['pid']}" for p in s["procs"]]
+
+
+def compare(memory: dict, cur: dict) -> tuple[list, list]:
+    """The events since the saved look. A saved look of another shape is dropped, and what the release records date
+    after the last message is reported in its place."""
+    last = memory.get("last")
+    if not memory.pop("stale", False):
+        try:
+            confirm(last, cur)
+            return events(last, cur)
+        except (KeyError, TypeError, AttributeError, IndexError):
+            pass
+    cur["stopped_confirmed"] = False
+    since = memory.get("last_post_at")
+    if since is None:
+        return events(None, cur)
+    posts, notes = [], []
+    for at, text, news in recorded_events({"now": since, "recent": [], "release": None}, cur):
+        posts.append(text) if news else notes.append((at, text))
+    j, r = judge(cur), cur["release"]
+    if j["approval"] and r["approval_at"] and r["approval_at"] > since:
+        notes.append(ready_note(r, cur["now"]))
+    memory["started"] = memory.get("started", []) + work_keys(cur)  # it was running before; nothing has started
+    return posts + [f"Failed: {text}" for kind, _, text in j["problems"] if kind == "FAILED"], notes
 
 
 def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clock_=time.time,
@@ -669,36 +764,57 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
     except (OSError, ValueError):
         memory = {}
     pending = memory.get("pending")
+    if memory.get("schema") != SCHEMA:
+        memory["stale"] = True
+    memory["schema"] = SCHEMA
     unsent = None  # events of a message nobody acknowledged
     if pending and pending["id"] != ack:
-        unsent = [e for e in pending["events"] if e != HEARTBEAT]
+        unsent = [e for e in pending.get("events", []) if e not in (HEARTBEAT, STILL_WAITING)]
+        memory["notes"] = pending.get("notes", []) + memory.get("notes", [])
+        memory["pending"] = None
     elif pending:
         memory["pending"] = None
         save(state, memory)
     failures = 0
     while True:
         now = clock_()
+        cur = None
         try:
             cur = look(now)
-            confirm(memory.get("last"), cur)
             memory["seen_steps"] = mark_steps(cur, memory.get("seen_steps") or {})
-            found = events(memory.get("last"), cur)
+            if cur["unreadable"]:
+                raise RuntimeError("; ".join(cur["unreadable"]))
+            found, notes = compare(memory, cur)
+            started = memory.get("started", [])
+            keys = [k for k in work_keys(cur) if k not in started]
+            if STARTED in found and not keys:
+                found.remove(STARTED)
+            if is_running(cur):
+                memory["started"] = (started + keys)[-200:]
+            memory["notes"] = memory.get("notes", []) + [list(n) for n in notes]
+            waiting = judge(cur)["approval"]
+            beat = HEARTBEAT if is_running(cur) else STILL_WAITING
             if unsent is not None:
                 found = list(dict.fromkeys(unsent + found)) or \
-                    [HEARTBEAT if is_running(cur) else "The running work has finished."]
-            elif not found and is_running(cur) and now - memory.get("last_post_at", 0) >= every_s:
-                found = [HEARTBEAT]
+                    [beat if is_running(cur) or waiting else "The running work has finished."]
+            elif not found and now - memory.get("last_post_at", 0) >= every_s \
+                    and (is_running(cur) or (waiting and "last_post_at" in memory)):
+                found = [beat]
             memory["last"] = cur
             if found:
-                return post(state, memory, found, render(cur), now, every_s, is_running(cur))
+                return post(state, memory, found, render(cur), now, every_s, is_running(cur) or waiting)
             save(state, memory)
             failures = 0
         except Exception as e:  # noqa: BLE001 -- a watch must not die silently
             failures += 1
             if failures >= BROKEN_AFTER:
-                broken = (f"The status reader is broken: {failures} looks in a row failed with "
-                          f"{type(e).__name__}: {cut(str(e))}")
-                return post(state, memory, (unsent or []) + [broken], "", now, every_s, True)
+                broken = [f"The status reader is broken: it failed {failures} times in a row.",
+                          f"Detail: {type(e).__name__}: {cut(str(e))}"]
+                try:
+                    status = render(cur) if cur else ""
+                except Exception:  # noqa: BLE001 -- the report goes out without the status
+                    status = ""
+                return post(state, memory, (unsent or []) + broken, status, now, every_s, True)
         sleep(poll_s)
 
 

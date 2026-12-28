@@ -178,9 +178,10 @@ def test_events_between_watches_use_recorded_times(repo):
                        checks={"tests": {"verdict": "passed", "at": stamp(T0 + 240), "tip": "a" * 40}}))
     repo.procs = []
     out = watch(repo, T0 + 600, ack_of(first))
-    lines = out.split("\n")[1:4]
-    assert [w in line for w, line in zip(("gamma", "passed its tests", "live on prod"), lines)] == [True] * 3
-    assert ws.clock(T0 + 120) in lines[0] and "Next update when something starts." in out
+    since = out.partition("Since the last update:")[2]
+    assert "went live on prod" in out.split("\n")[1] and "gamma" not in out.split("\n")[1]
+    assert since.index("gamma") < since.index("passed its tests") and ws.clock(T0 + 120) in since
+    assert "Next update when something starts." in out
 
 
 def test_unacknowledged_message_is_merged_not_blocking(repo):
@@ -188,7 +189,8 @@ def test_unacknowledged_message_is_merged_not_blocking(repo):
     first = watch(repo, T0 + 30)
     repo.state(release(gamma_deployed_at=stamp(T0 + 40)))
     second = watch(repo, T0 + 60)
-    assert ack_of(second) != ack_of(first) and "Work started." in second and "live on gamma" in second
+    assert ack_of(second) != ack_of(first) and "live on gamma" in second.partition("Since the last update:")[2]
+    assert second.split("\n")[1] == "Work started."  # a step on its own makes no post
     third = watch(repo, T0 + 2000, ack_of(second))
     assert "Still running." in third
     fourth = watch(repo, T0 + 2100)  # heartbeat not acknowledged: replaced, not repeated
@@ -201,7 +203,7 @@ def test_superseded_test_run_is_not_a_failure(repo):
     first = watch(repo, T0 + 30)
     repo.state(release("R3"), [release("R2", "invalid")])
     repo.procs = [RUN]
-    out = watch(repo, T0 + 60, ack_of(first))
+    out = watch(repo, T0 + 60, ack_of(first), every=1)
     assert "ended, replaced by release R3" in out and "Failed" not in out
 
 
@@ -212,7 +214,10 @@ def test_truncated_queue_is_retried_and_broken_reader_reports(repo, monkeypatch)
     assert ws.read_json(path, lambda s: path.write_text(good, encoding="utf-8"))["release"]["id"] == "R2"
     path.write_text(good[:20], encoding="utf-8")
     monkeypatch.setattr(ws.time, "sleep", lambda s: None)
-    assert "status reader is broken" in watch(repo, T0)
+    out = watch(repo, T0)
+    first_line = out.split("\n")[1]
+    assert "status reader is broken" in first_line and "Error" not in first_line and "Detail: " in out
+    assert "The release records could not be read." in out
 
 
 def test_short_number_and_cut():
@@ -223,21 +228,60 @@ def test_short_number_and_cut():
 
 def test_undo_test_redeploy_and_prod_say_what_is_running(repo):
     repo.state(release(gamma_deployed_at=stamp(T0), approval={"tip": "a" * 40, "at": stamp(T0)}))
-    first = watch(repo, T0 + 30)
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30, every=1)
     assert "ready for prod" in first
     repo.procs = [proc(60, "python tools/ship.py gamma --redeploy bbbbbbb --rollback")]
-    undo = watch(repo, T0 + 60, ack_of(first))
-    assert "Undo test started." in undo and "Running the undo test" in undo and "go-ahead" not in undo
+    undo = watch(repo, T0 + 60, ack_of(first), every=1)
+    assert "Undo test started at" in undo and "Running the undo test" in undo and "go-ahead" not in undo
     repo.write(repo.main / "local_data" / "deploy-timings.jsonl",
                json.dumps({"ts": stamp(T0 + 80), "stage": "gamma", "failed_step": None}) + "\n")
     repo.procs = [proc(61, "python tools/deploy.py --stage gamma --ref " + "a" * 40)]
-    back = watch(repo, T0 + 90, ack_of(undo))
-    assert "Undo test finished." in back and "Putting release R2 back on the test site" in back
+    back = watch(repo, T0 + 90, ack_of(undo), every=1)
+    assert "Undo test finished at" in back and "Started putting release R2 back on the test site" in back
     repo.procs = []
-    after = watch(repo, T0 + 120, ack_of(back))
-    assert "Release R2 is back on the test site." in after and "went live on gamma (the test site) at" in after
+    after = watch(repo, T0 + 120, ack_of(back), every=1)
+    assert "Release R2 was back on the test site at" in after and "went live on gamma (the test site) at" in after
     repo.procs = [proc(62, "python tools/ship.py prod --confirm-prod aaaaaaa")]
     assert ws.judge(repo.look(T0 + 150))["state"] == "Shipping release R2 to prod"
+
+
+def test_state_file_of_an_older_shape_is_carried_over(repo):
+    old = {"seen_steps": {}, "last_post_at": T0 + 30, "pending": {"id": "old1", "events": ["Work started."], "at": T0},
+           "last": {"now": T0 + 30, "processes_read": True, "stopped_confirmed": False, "recent": [],
+                    "procs": [{"kind": "ship", "sub": "gamma", "pid": 1, "created": T0, "continue": False}],
+                    "release": {"id": "R2", "tip": "a" * 40, "state": "active", "reason": "", "built": T0,
+                                "gamma": None, "prod": None, "checks": {}, "approval": False,
+                                "approval_at": None, "summaries": ["A fix"]},
+                    "tests": [], "deploy": None, "queue": [], "normal_s": None, "normal_count": 0}}
+    repo.state(release(gamma_deployed_at=stamp(T0 + 90)))
+    repo.procs = [RUN]
+    for schema in (None, ws.SCHEMA):  # no schema number, and a matching one over a look that cannot be compared
+        repo.write(repo.main / "feed.json", json.dumps({**old, "schema": schema}))
+        out = watch(repo, T0 + 120, every=1)
+        assert "Work started." in out and "went live on gamma" in out and "broken" not in out
+    assert json.loads((repo.main / "feed.json").read_text())["schema"] == ws.SCHEMA
+
+
+def test_long_wait_for_the_go_ahead_is_pushed_once(repo):
+    repo.state(release(approval={"tip": "a" * 40, "at": stamp(T0)}))
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30)
+    repo.procs = []
+    late = watch(repo, T0 + 60, ack_of(first), every=3600)
+    assert "has waited 15 min for the go-ahead" in late
+    assert not ws.events(repo.look(T0 + 1500), repo.look(T0 + 2000))[0]
+
+
+def test_deployed_release_is_live_and_keeps_its_summary(repo):
+    shipped = release(state="deployed", deployed_at=stamp(T0 + 100), entries={"b": {"summary": "A fix"}})
+    repo.state(shipped, entries={"other": {"summary": "x", "state": "dropped"}})
+    repo.procs = [proc(70, "python tools/release.py run --continue aaaaaaa")]
+    text = ws.render(repo.look(T0 + 120))
+    assert "Release R2 is live on prod**" in text and "Shipping" not in text
+    assert "The last checks on prod are still running. A fix" in text
+    repo.state({**shipped, "checks": {"prod": {"verdict": "passed", "tip": "a" * 40}}})
+    assert "still running" not in ws.render(repo.look(T0 + 130))
 
 
 def test_second_watcher_is_refused(tmp_path):
