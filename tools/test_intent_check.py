@@ -57,6 +57,19 @@ class Validate(unittest.TestCase):
     def test_good_spec_is_valid(self):
         self.assertEqual(self.problems(), [])
 
+    def test_a_request_expectation_needs_a_regex_and_one_of_min_max(self):
+        def one(**e):
+            return lambda o: o["checks"][0].update(expect=[{"new": True, **e}])
+        self.assertEqual(self.problems(one(request=r"^/users/{player}/\d{4}-\d{2}$", min=1)), [])
+        self.assertEqual(self.problems(one(request="x", max=0)), [])
+        self.has(one(request="(", min=1), "not a valid regular expression")
+        self.has(one(request="", min=1), "non-empty regular expression")
+        self.has(one(request="x"), "exactly one of min, max")
+        self.has(one(request="x", min=1, max=2), "exactly one of min, max")
+        self.has(one(request="x", min=-1), "min must be a non-negative integer")
+        self.has(one(request="x", count=1), "unknown key 'count'")
+        self.has(one(request="x", min=1, selector="#a"), "unknown key 'selector'")
+
     def test_rederive_is_an_optional_boolean(self):
         self.assertEqual(self.problems(lambda o: o.update(rederive=True)), [])
         self.assertEqual(self.problems(lambda o: o.update(rederive=False)), [])
@@ -375,9 +388,9 @@ class Runner(unittest.TestCase):
         seen = []
         orig = ic.evaluate
 
-        def spy(page, e):
+        def spy(page, e, **kw):
             seen.append(page.locator("#box").evaluate("el => el.scrollTop"))
-            return orig(page, e)
+            return orig(page, e, **kw)
         with mock.patch.object(ic, "evaluate", spy):
             r = self.run_it([{"selector": "#box", "visible": True}], steps=[{"scroll": ["#box", 200]}])
         self.assertTrue(r.ok, r.failures)
@@ -693,7 +706,7 @@ class PatchedRuns(unittest.TestCase):
 PROFILE_HTML = """<!doctype html><html><body><div id="r" hidden></div><script>
 fetch('/users/zed.json.gz').then(r=>r.json()).then(async s=>{
   const ms=Object.keys(s.months).sort(); let n=0;
-  for (const m of ms){const d=await (await fetch('/users/zed/'+m+'.json.gz?v=1')).json();
+  for (const m of ms){const d=await (await fetch('/users/zed/'+m+'.json.gz')).json();
     n+=d.runs.filter(r=>(r.mods||[]).some(x=>x.id==='SpeedX')).length;}
   document.getElementById('r').textContent=String(n); document.getElementById('r').hidden=false;});
 </script></body></html>"""
@@ -764,6 +777,34 @@ class PatchedRunsBrowser(unittest.TestCase):
         self.addCleanup(setattr, ProfileServer, "EMPTY", False)
         res = self.run_it({"mod": "SpeedX", "which": "newest"}, 1)
         self.assertTrue(any("patch_runs" in f for f in res.failures), res.failures)
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class RequestsBrowser(PatchedRunsBrowser):
+    """PROFILE_HTML asks for the summary and each of its two months at plain addresses."""
+    MONTHS = r"^/users/{player}/\d{4}-\d{2}\.json\.gz$"
+
+    def run_requests(self, baseline=False, **e):
+        c = {"name": "t", "path": "/p/{player}", "ready_when": "#r", "expect": [e]}
+        spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "player": "zed", "checks": [c]}
+        return ic.run_spec([spec], self.url, baseline=baseline)
+
+    def test_min_and_max_count_the_requests(self):
+        for e in ({"min": 2}, {"max": 2}):
+            self.assertEqual(self.run_requests(request=self.MONTHS, **e).failures, [])
+        self.assertEqual(self.run_requests(request=r"\.json\.gz\?v=", max=0).failures, [])
+        for e in ({"min": 3}, {"max": 1}):
+            failures = self.run_requests(request=self.MONTHS, **e).failures
+            self.assertEqual(len(failures), 1, failures)
+            self.assertIn(f"request {self.MONTHS}", failures[0])
+            self.assertIn("observed 2", failures[0])
+            self.assertNotIn("2026-01", failures[0])   # the pattern and the count, never what matched
+
+    def test_a_new_one_that_passes_on_the_baseline_proves_nothing(self):
+        res = self.run_requests(baseline=True, request=self.MONTHS, min=1, new=True)
+        self.assertTrue(any("already passes" in f for f in res.failures), res.failures)
+
+    test_exactly_one_run_gets_the_mod = test_no_run_to_patch_fails_loudly = None   # the parent's own tests
 
 
 @unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")

@@ -1,9 +1,13 @@
 {
   "branch": "claude/project-thread-h3209k",
-  "summary": "The team page's rows for damage and block given to teammates no longer have a tooltip or a dotted underline",
+  "summary": "Tooltips that repeat what is on screen are gone, and the Build list opens above its button when there is no room below",
   "acceptance": [
     "The two teammate rows in Player records keep their labels and numbers",
-    "Neither row has a tooltip, and on touch screens neither has a dotted underline"
+    "Neither row has a tooltip, and on touch screens neither has a dotted underline",
+    "The Partners rating bars, the win badges, the run's rating marks and the Fight turns meter have no tooltip",
+    "The per-act bars and the Damage taken meter keep their tooltips",
+    "With the Build button low in the window, the list opens upward and stays on screen",
+    "With room below, the list still opens downward"
   ],
   "player": "splitswigs",
   "checks": [
@@ -27,6 +31,14 @@
         },
         {
           "selector": ".partners-records th[title]",
+          "absent": true
+        },
+        {
+          "selector": ".partners-side .keep-bars",
+          "min": 1
+        },
+        {
+          "selector": ".partners-side .keep-bars[title]",
           "absent": true,
           "new": true
         }
@@ -51,8 +63,156 @@
         },
         {
           "selector": ".partners-records th[title]",
+          "absent": true
+        },
+        {
+          "selector": ".partners-side .keep-bars",
+          "min": 1
+        },
+        {
+          "selector": ".partners-side .keep-bars[title]",
           "absent": true,
           "new": true
+        }
+      ]
+    },
+    {
+      "name": "Phone run page has no repeating tooltips",
+      "path": "/u/{player}#detail/1797307859",
+      "viewport": [
+        390,
+        844
+      ],
+      "touch": true,
+      "ready_when": ".run-records-badge",
+      "expect": [
+        {
+          "selector": ".run-records-badge small",
+          "min": 1
+        },
+        {
+          "selector": ".ram-run .keep-bars[aria-label]",
+          "min": 1
+        },
+        {
+          "selector": ".ram-act .keep-bars[title]",
+          "min": 1
+        },
+        {
+          "selector": ".keep-meter[title^='Damage taken']",
+          "min": 1
+        },
+        {
+          "selector": ".keep-meter[aria-label^='Fight turns']",
+          "min": 1
+        },
+        {
+          "selector": ".run-records-badge[title]",
+          "absent": true,
+          "new": true
+        },
+        {
+          "selector": ".ram-run .keep-bars[title]",
+          "absent": true,
+          "new": true
+        },
+        {
+          "selector": ".keep-meter[title^='Fight turns']",
+          "absent": true,
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "Desktop run page has no repeating tooltips",
+      "path": "/u/{player}#detail/1797307859",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "ready_when": ".run-records-badge",
+      "expect": [
+        {
+          "selector": ".run-records-badge small",
+          "min": 1
+        },
+        {
+          "selector": ".ram-run .keep-bars[aria-label]",
+          "min": 1
+        },
+        {
+          "selector": ".ram-act .keep-bars[title]",
+          "min": 1
+        },
+        {
+          "selector": ".keep-meter[title^='Damage taken']",
+          "min": 1
+        },
+        {
+          "selector": ".keep-meter[aria-label^='Fight turns']",
+          "min": 1
+        },
+        {
+          "selector": ".run-records-badge[title]",
+          "absent": true,
+          "new": true
+        },
+        {
+          "selector": ".ram-run .keep-bars[title]",
+          "absent": true,
+          "new": true
+        },
+        {
+          "selector": ".keep-meter[title^='Fight turns']",
+          "absent": true,
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "Low Build button opens the list upward",
+      "path": "/u/{player}",
+      "viewport": [
+        1280,
+        720
+      ],
+      "ready_when": "#asc-tracker-cards .asc-card",
+      "steps": [
+        {
+          "click": "#shared-filter-summary"
+        },
+        {
+          "click": "#shared-build-toggle"
+        }
+      ],
+      "expect": [
+        {
+          "selector": "#shared-build-panel.opens-up",
+          "visible": true,
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "With room below the list opens downward",
+      "path": "/u/{player}",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "ready_when": "#asc-tracker-cards .asc-card",
+      "steps": [
+        {
+          "click": "#shared-filter-summary"
+        },
+        {
+          "click": "#shared-build-toggle"
+        }
+      ],
+      "expect": [
+        {
+          "selector": "#shared-build-panel:not(.opens-up)",
+          "visible": true
         }
       ]
     }

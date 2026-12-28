@@ -1748,28 +1748,31 @@
 
   // Every run on a profile, oldest first. The summary lists its months; each
   // month's runs are in /users/<slug>/<YYYY-MM>.json.gz, fetched all at once.
-  // A month that's missing (403/404) counts as empty: a rebuild can be
-  // between removing it and rewriting the summary. A profile from before
-  // month files has its runs in the summary itself.
+  // An emptied month is deleted before the summary is rewritten, so for a few
+  // seconds a listed month can be missing: wait, read the summary again and load
+  // what it now lists, at most twice, then give up. A profile from before month
+  // files has its runs in the summary itself.
   async function loadRuns(slug, userDoc) {
-    if (!userDoc.months) return userDoc.runs || [];
-    const urls = Object.keys(userDoc.months).sort().map(m => {
-      // The URL carries a key built from the month's run list (how many runs and
-      // the newest start time), so the browser reuses its copy until a run is
-      // added to or removed from that month, instead of revalidating every visit.
-      const runsInMonth = userDoc.months[m] || [];
-      // The parser version is in the key too: a rebuild under a new parser rewrites
-      // every month without changing its run list, and without it a returning
-      // browser would keep the old month (old ancient offers) for a year.
-      const key = `${runsInMonth.length}-${runsInMonth[runsInMonth.length - 1] || 0}-${userDoc.v || 0}-p${userDoc.parser || 0}`;
-      return `/users/${slug}/${m}.json.gz?v=${key}`;
-    });
-    return (await downloadMonths(urls)).flat();
+    let doc = userDoc;
+    for (let retries = 0; ; retries++) {
+      if (!doc.months) return doc.runs || [];
+      const names = Object.keys(doc.months).sort();
+      const months = await downloadMonths(names.map(m => `/users/${slug}/${m}.json.gz`));
+      if (!months.includes(null)) return months.flat();
+      if (retries === 2) throw new Error(`month files missing: ${names.filter((m, i) => months[i] === null).join(", ")}`);
+      await new Promise(done => setTimeout(done, 2000));
+      // The signal covers the body too.
+      const resp = await fetch(`/users/${slug}.json.gz`, { cache: "no-cache", signal: AbortSignal.timeout(15000) });
+      if (!resp.ok) throw new Error(`summary of ${slug}: ${resp.status}`);
+      doc = await resp.json();
+      if (!doc.months && !Array.isArray(doc.runs)) throw new Error(`summary of ${slug}: no months and no runs`);
+    }
   }
 
-  // The runs in each month file, in the order of urls. A download can start and
-  // then stop sending. A silent one is left running, since it may be about to
-  // finish, and a backup is raced against it; the first complete file wins.
+  // The runs in each month file, in the order of urls, null for a missing one.
+  // A download can start and then stop sending. A silent one is left running,
+  // since it may be about to finish, and a backup is raced against it; the first
+  // complete file wins.
   async function downloadMonths(urls) {
     const TICK_MS = 500;
     // Until a month byte arrives, a very slow line may still be busy with app.js on
@@ -1779,7 +1782,10 @@
     const FIRST_GIVE_UP_MS = 60000;   // silence before the error page, while nothing has arrived
     const GIVE_UP_MS = 30000;         // silence before the error page, once something has
     const TRIES = [
-      {},
+      // A month can be rewritten behind the same address, and its file carries a
+      // year of max-age: the browser keeps its copy but asks the server on every
+      // visit, and an unchanged file is a 304.
+      { cache: "no-cache" },
       // "reload" skips a half-written cached copy. Without credentials the browser
       // opens a separate connection: every request shares one HTTP/2 connection,
       // and a backup on it could sit behind the same stall.
@@ -1851,9 +1857,9 @@
           live.delete(abort);
           if (done || over) return;
           if (runs) return finish(resolve, runs);
-          // A missing month is empty: the first request decides that. Without
+          // The first request can say a month is missing. Without
           // credentials a 403/404 proves nothing (gamma needs its sign-in cookie).
-          if (n === 0) return finish(resolve, []);
+          if (n === 0) return finish(resolve, null);
           if (n === 2) missing = true;
           failed(n, new Error(`${url}: missing`));
         }, error => {
@@ -1878,7 +1884,7 @@
         if (n === 0) { firstFailed = true; backUp(); }
         if (n === 1) request(2);
         if (n === 2) lastFailed = true;
-        if (firstFailed && lastFailed) finish(missing ? resolve : reject, missing ? [] : error);
+        if (firstFailed && lastFailed) finish(missing ? resolve : reject, missing ? null : error);
       };
 
       unbacked.add(ask);

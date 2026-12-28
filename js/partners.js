@@ -623,11 +623,10 @@ const partnersDoc = slug => partnersOnce(partnersCache.docs, slug,
 const partnersCoop = slug => partnersOnce(partnersCache.coops, slug,
   () => partnersJson(`/users/${encodeURIComponent(slug)}/_coop.json.gz`, { cache: "no-cache" }).then(d => d ? (d.runs || {}) : {}));
 
-function partnersMonth(slug, doc, month) {
-  const list = doc.months[month] || [];
-  const key = `${list.length}-${list[list.length - 1] || 0}-${doc.v || 0}-p${doc.parser || 0}`;
+// "no-cache": a month file can be rewritten while its run list stays the same.
+function partnersMonth(slug, month) {
   return partnersOnce(partnersCache.months, `${slug}/${month}`,
-    () => partnersJson(`/users/${encodeURIComponent(slug)}/${month}.json.gz?v=${key}`).then(d => d ? (d.runs || []) : null));
+    () => partnersJson(`/users/${encodeURIComponent(slug)}/${month}.json.gz`, { cache: "no-cache" }).then(d => d ? (d.runs || []) : null));
 }
 
 // The partner's copies of the linked runs: Map ts -> run, loading each month once.
@@ -642,7 +641,7 @@ async function partnersCopies(slug, wanted) {
     if (month) byMonth.set(month, true);
   });
   await partnersPool([...byMonth.keys()], async month => {
-    ((await partnersMonth(slug, doc, month)) || []).forEach(r => copies.set(r.ts, r));
+    ((await partnersMonth(slug, month)) || []).forEach(r => copies.set(r.ts, r));
   });
   return copies;
 }
@@ -847,7 +846,7 @@ async function renderPartnersList(box, token) {
   if (!found.length) box.innerHTML = head;
 }
 
-const partnersBarsHtml = (key, n) => `<span class="partners-side">${keepBarsHtml(key === "op" ? "op" : "ahead", 4, key === "op" ? "OP" : "Hype")}<b>${fmtInt(n)}</b></span>`;
+const partnersBarsHtml = (key, n) => `<span class="partners-side">${keepBarsHtml(key === "op" ? "op" : "ahead", 4, key === "op" ? "OP" : "Hype", "")}<b>${fmtInt(n)}</b></span>`;
 
 function partnersReading(run) {
   try {

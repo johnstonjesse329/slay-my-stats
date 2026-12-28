@@ -1,5 +1,6 @@
 """Tests for per-build game data:  python -m unittest tools/test_game_builds.py"""
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -113,6 +114,93 @@ class SinceRuleParity(unittest.TestCase):
             handler._known = None
         self.assertEqual(out, want)
         self.assertEqual(want, [True, True, True, True, False, False])
+
+    def test_js_shows_all_players_for_the_lambdas_since_version(self):
+        """The All players columns show, with the since-last-change box ticked, for totals the current Lambda
+        writes (handler.SINCE_VERSION) and later ones, not for older ones."""
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "infra" / "lambda" / "ingest"))
+        import handler
+        src = (Path(__file__).resolve().parent.parent / "js" / "cards-page.js").read_text(encoding="utf-8")
+        const = re.search(r"^const CARDS_SINCE_MIN_VERSION = (\d+);", src, re.M)
+        self.assertIsNotNone(const)
+        self.assertLessEqual(int(const[1]), handler.SINCE_VERSION)
+        start = src.index("function globalCardTallies")
+        func = src[start:src.index("function renderCardsPage")]
+        versions = [handler.SINCE_VERSION, handler.SINCE_VERSION + 1, None, 1]
+        # A: never changed. B: changed, with runs since the change. C: changed, with none since.
+        a, b, b_since, c = [1, 1, 0, 0, 2, 0], [9, 4, 2, 1, 20, 5], [3, 2, 1, 1, 8, 2], [6, 3, 0, 0, 7, 1]
+        picks = {"X": {"cards": {"CARD.A": a, "CARD.B": b, "CARD.C": c}, "cardsSince": {"CARD.B": b_since}}}
+        script = ("""const DATA = {cardLastChange: {"CARD.B": "v0.113.0", "CARD.C": "v0.113.0"}}, sharedActiveChar = "ALL";
+const actPending = () => false, activeAct = () => 0;
+const favTalliesAll = () => ({picks: %s});
+let siteStatsForFavs, cardsSinceChange;
+%s
+%s
+console.log(JSON.stringify([true, false].map(ticked => %s.map(v => {
+  cardsSinceChange = ticked;
+  siteStatsForFavs = v === null ? {pickSlots: 7} : {pickSlots: 7, sinceVersion: v};
+  return globalCardTallies();
+}))));""" % (json.dumps(picks), const[0], func, json.dumps(versions)))
+        out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+        since = {"CARD.A": a, "CARD.B": b_since}
+        every = {"CARD.A": a, "CARD.B": b, "CARD.C": c}
+        self.assertEqual(out, [[since, since, None, None], [every] * 4])
+
+
+class StatsVersionChecks(unittest.TestCase):
+    """Class guard: a page that compares a stats version with a value the server no longer writes silently
+    hides what it guards. Every such check in the site's JS has to pass for what handler.py writes now.
+    When handler.SINCE_VERSION's counting rule changes, raise CARDS_SINCE_MIN_VERSION (js/cards-page.js) too."""
+    FIELDS = "pickSlots|ascPickVersion|actPickVersion|eventsVersion|sinceVersion|offersVersion"
+    CHECK = re.compile(r"\b(%s)\s*(===|!==|>=)\s*(\d+|[A-Za-z_]\w*)" % FIELDS)
+
+    @classmethod
+    def checks(cls, sources, server):
+        """([(file, line, field)] found, ["file:line: why"] that the server's value does not pass)."""
+        consts = {name: int(n) for text in sources.values()
+                  for name, n in re.findall(r"^\s*const (\w+)\s*=\s*(\d+)\s*;", text, re.M)}
+        found, bad = [], []
+        for path, text in sources.items():
+            for line, row in enumerate(text.splitlines(), 1):
+                for field, op, raw in cls.CHECK.findall(row):
+                    found.append((path, line, field))
+                    want = int(raw) if raw.isdigit() else consts.get(raw)
+                    have = server.get(field)
+                    if want is None or have is None or not (have >= want if op == ">=" else have == want):
+                        bad.append(f"{path}:{line}: {field} {op} {raw}, the server writes {have}")
+        return found, bad
+
+    @staticmethod
+    def server():
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "infra" / "lambda" / "ingest"))
+        import handler
+        return {**handler.empty_acts(), **handler.empty_stats()}
+
+    def test_every_check_passes_for_what_the_server_writes(self):
+        root = Path(__file__).resolve().parent.parent
+        sources = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+                   for folder in ("js", "site") for p in sorted((root / folder).glob("*.js"))}
+        found, bad = self.checks(sources, self.server())
+        self.assertEqual(bad, [])
+        # The known ones, so a scan that stops matching fails.
+        self.assertLessEqual({("js/cards-page.js", "pickSlots"), ("js/cards-page.js", "sinceVersion"),
+                              ("js/cards-page.js", "ascPickVersion"), ("js/relics-page.js", "pickSlots"),
+                              ("js/events-page.js", "eventsVersion"), ("js/render-helpers.js", "actPickVersion")},
+                             {(path, field) for path, _, field in found})
+
+    def test_a_stale_check_is_named(self):
+        sample = {"js/x.js": "const MIN = 99;\n"
+                             "if (s.sinceVersion !== 1) return null;\n"
+                             "if (!(s.sinceVersion >= MIN)) return null;\n"
+                             "const ok = s.offersVersion === 3;\n"
+                             "if (s.pickSlots >= UNDEFINED) return;\n"}
+        _, bad = self.checks(sample, self.server())
+        self.assertEqual([b.split(": ")[0] for b in bad], ["js/x.js:2", "js/x.js:3", "js/x.js:4", "js/x.js:5"])
 
 
 class Blobs(unittest.TestCase):

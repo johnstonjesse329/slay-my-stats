@@ -246,10 +246,10 @@ function runDetailHash(ts) {
   return `detail/${ts}${view ? "/" + view : ""}`;
 }
 
-// A partner's copy of a run, from their profile: their summary names the month it is in, and the
-// month file is fetched with the same key boot.js's loadRuns uses, so it is the browser's cached
-// copy when they have been visited. Null when it can't be had; a failure isn't kept, so the next
-// click tries again.
+// A partner's copy of a run, from their profile: their summary names the month it is in. A month
+// file can be rewritten while its run list stays the same, so the browser asks the server each time
+// ("no-cache") and keeps its own copy when nothing changed. Null when it can't be had; a failure
+// isn't kept, so the next click tries again.
 const partnerDocs = new Map(), partnerCopies = new Map();
 function loadPartnerCopy(slug, ts) {
   const key = `${slug}/${ts}`;
@@ -261,8 +261,7 @@ function loadPartnerCopy(slug, ts) {
     if (!doc.months) return (doc.runs || []).find(r => r.ts === ts) || null;
     const month = Object.keys(doc.months).find(m => (doc.months[m] || []).includes(ts));
     if (!month) return null;
-    const list = doc.months[month];
-    const resp = await fetch(`${base}/${month}.json.gz?v=${list.length}-${list[list.length - 1] || 0}-${doc.v || 0}`);
+    const resp = await fetch(`${base}/${month}.json.gz`, { cache: "no-cache" });
     return resp.ok ? ((await resp.json()).runs || []).find(r => r.ts === ts) || null : null;
   })().catch(() => null).then(run => {
     if (!run) { partnerCopies.delete(key); partnerDocs.delete(slug); }
@@ -4748,7 +4747,7 @@ function runActMarksHtml(run, party = null) {
   }).join("");
   const mark = (name, x) => {
     const tone = x.op ? "op" : x.verdict, word = x.op ? "OP" : KEEP_WORDS[x.verdict];
-    return `<span class="ram-run">${name}${keepBarsHtml(tone, 4, `${name}: ${word}`)}<b class="ram-word ${tone}">${word}</b></span>`;
+    return `<span class="ram-run">${name}${keepBarsHtml(tone, 4, `${name}: ${word}`, "")}<b class="ram-word ${tone}">${word}</b></span>`;
   };
   if (!party) return `<span class="run-act-marks"><span class="ram-acts">${actHtml}</span>${mark("Run", r)}</span>`;
   return `<span class="run-act-marks ram-multi"><span class="ram-acts">${actHtml}</span>${mark("Party", party.reading)}${mark(you, r)}</span>`;
@@ -4803,7 +4802,7 @@ function renderKeepActs(run, nodes, measured) {
   // and (when it has room) its word, the act's own figure on a pointer, and the two cut points under the zone edges they belong to. The meter runs a
   // little past Rough.
   // aheadEnd is where the Hype zone stops (0 for none), low where Rough starts.
-  const meter = (taken, aheadEnd, low, label) => {
+  const meter = (taken, aheadEnd, low, label, hover = true) => {
     const top = Math.max(low * 1.3, taken * 1.1, 1);
     const pct = v => Math.min(100, Math.max(0, v / top * 100));
     const hype = aheadEnd - 1;
@@ -4811,7 +4810,7 @@ function renderKeepActs(run, nodes, measured) {
     const zone = (tone, w, text) => `<span class="ks-zone ${tone}" style="flex:${w} 1 0"><b aria-hidden="true">${keepBarsHtml(tone, 3, KEEP_WORDS[tone], ` aria-hidden="true"`)}</b><span class="ks-word">${text}</span></span>`;
     const cut = (cls, w, text) => `<span class="ks-cut ${cls}" style="flex:${w} 1 0">${text}</span>`;
     const at = pct(taken);
-    return `<div class="keep-meter" role="img" aria-label="${label}" title="${label}">` +
+    return `<div class="keep-meter" role="img" aria-label="${label}"${hover ? ` title="${label}"` : ""}>` +
       `<div class="ks-bar">` +
       (hypeW ? zone("ahead", hypeW, KEEP_WORDS.ahead) : "") + zone("meeting", lowAt - hypeW, KEEP_WORDS.meeting) + zone("behind", 100 - lowAt, KEEP_WORDS.behind) +
       `<i class="ks-mark${at < 12 ? " first" : at > 88 ? " last" : ""}" style="left:${at}%"><b>${taken}</b></i></div>` +
@@ -4851,7 +4850,7 @@ function renderKeepActs(run, nodes, measured) {
     const held = keepMark((x.winTaken + 1) / (x.taken + 1), x.cut.guard), speed = keepMark(x.winTurns / x.turns, x.cut.pace);
     const taken = Math.round(x.taken);
     return [row(keepIcon("turns", KEEP_DEMAND_COLOR), "Fight turns", x.turns, { vs: vs(x.winTurns, "turns") }) +
-      meter(x.turns, fast >= 1 ? fast + 1 : 0, slow, `Fight turns ${x.turns}: ${KEEP_WORDS[speed]}. Hype at ${fast} or fewer, Rough at ${slow} or more.`),
+      meter(x.turns, fast >= 1 ? fast + 1 : 0, slow, `Fight turns ${x.turns}: ${KEEP_WORDS[speed]}. Hype at ${fast} or fewer, Rough at ${slow} or more.`, false),
       row(keepIcon("taken", KEEP_LINES.taken.color), "Damage taken", taken, { vs: vs(x.winTaken, "damage") }) +
       meter(taken, cuts.hype >= 0 ? cuts.hype + 1 : 0, cuts.low, `Damage taken ${taken}: ${KEEP_WORDS[held]}. ${keepRule(x.winTaken, x.cut)}`)];
   };
@@ -5023,9 +5022,9 @@ function keepIncomingTip(r, mp = false) {
     r.winGross ? one(r.winGross.total) : "—", one(r.winGrossRate) ?? "—", "ft-through");
   const healed = r.healedAll ? frow(keepIcon("healed", k.healed), "Healed", r.healedAll, one(r.healedAll / r.turns), "—", "—") : "";
   if (r.grossArrived === undefined) return `<table>${fightHead}${healed}${through}</table>${coverage}${mp ? COOP_BLOCK_NOTICE : ""}`;
-  const seg = (v, color, what) => v > 0 ? `<span style="flex:${v} 1 0;background:${color}" title="${what}"></span>` : "";
+  const seg = (v, color) => v > 0 ? `<span style="flex:${v} 1 0;background:${color}"></span>` : "";
   return `<div class="ft-split" role="img" aria-label="${Math.round(r.grossBlocked)} blocked, ${r.grossTaken} HP lost">` +
-    seg(r.grossBlocked, k.blocked, "Blocked") + seg(r.grossTaken, k.through, "HP lost") + `</div>` +
+    seg(r.grossBlocked, k.blocked) + seg(r.grossTaken, k.through) + `</div>` +
     `<table>${fightHead}` +
     frow(swatch(KEEP_DEMAND_COLOR), "Arrived", Math.round(r.grossArrived), one(r.grossArrived / r.turns), "—", "—") +
     frow(keepIcon("blocked", k.blocked), `Blocked ${share(r.grossBlocked)}`, Math.round(r.grossBlocked), one(r.grossBlocked / r.turns), "—", "—") +

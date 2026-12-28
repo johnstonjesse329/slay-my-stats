@@ -60,6 +60,7 @@ tools/preview.py builds, starts this server and checks it serves the fresh build
 """
 
 import email.parser
+import hashlib
 import json
 import os
 import subprocess
@@ -116,6 +117,10 @@ _CONTENT_TYPES = {
     ".woff2": "font/woff2",
     ".gz":   "application/gzip",
 }
+
+
+_MONTH_PATH = re.compile(r"/users/[^/]+/\d{4}-\d{2}\.json\.gz")
+_ETAGS: dict[tuple, str] = {}   # (path, mtime_ns, size) -> ETag of a month file
 
 
 def _content_type(path: Path) -> str:
@@ -327,9 +332,37 @@ class Handler(BaseHTTPRequestHandler):
         if file_path is None or not file_path.is_file():
             self.send_error(404)
             return
-        self._send_body(file_path.read_bytes(), content_type or _content_type(file_path), content_encoding)
+        # A month file is served as the real bucket serves it: kept for a year, with an ETag, and a
+        # 304 when the browser's copy still matches. The ETag is kept until the file changes, so a 304
+        # reads nothing.
+        etag = key = None
+        if _MONTH_PATH.fullmatch(urlsplit(self.path).path):
+            stat = file_path.stat()
+            key = (file_path, stat.st_mtime_ns, stat.st_size)
+            etag = _ETAGS.get(key)
+            if etag and self.headers.get("If-None-Match") == etag:
+                self._send_not_modified(etag)
+                return
+        body = file_path.read_bytes()
+        if key and not etag:
+            etag = _ETAGS[key] = f'"{hashlib.md5(body).hexdigest()}"'
+            if self.headers.get("If-None-Match") == etag:
+                self._send_not_modified(etag)
+                return
+        self._send_body(body, content_type or _content_type(file_path), content_encoding, etag)
 
-    def _send_body(self, body: bytes, content_type: str, content_encoding: str | None = None):
+    def _send_not_modified(self, etag: str):
+        self.protocol_version = "HTTP/1.1"   # Chromium ignores an ETag on an HTTP/1.0 response
+        self.send_response(304)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "public, max-age=31536000")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    def _send_body(self, body: bytes, content_type: str, content_encoding: str | None = None,
+                   etag: str | None = None):
+        if etag:
+            self.protocol_version = "HTTP/1.1"
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         # Text assets are the ones edited and reloaded while working on the site.
@@ -348,9 +381,10 @@ class Handler(BaseHTTPRequestHandler):
         elif content_type.startswith("text/html"):
             # The index, router pages and page-*.html name the current hashed files: never cached.
             self.send_header("Cache-Control", "no-store")
-        elif "?v=" in self.path and "/users/" in self.path:
-            # A month file at its versioned URL: the real bucket lets browsers keep it.
+        elif etag:
             self.send_header("Cache-Control", "public, max-age=31536000")
+            self.send_header("ETag", etag)
+            self.send_header("Connection", "close")
         elif content_type.startswith("text/") or "json" in content_type:
             self.send_header("Cache-Control", "no-store")
         if content_encoding:

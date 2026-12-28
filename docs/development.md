@@ -161,7 +161,8 @@ daily run; one that starts during it waits for it to finish. Logs and `last.json
   not run them.
 - **Stalled month downloads.** `python tools/check_month_stall.py` (after `python build_site.py`; needs node) serves
   a local profile over HTTP/2, stalls, resets or slows its month downloads, and fails if the page does not recover
-  or show its error as it should. It is run by hand and never touches a live site.
+  or show its error as it should. It also reloads in one browser to check that kept month files are asked about
+  again (304 when unchanged, new contents when not); `--only warm` times a first load and a reload. It is run by hand and never touches a live site.
 - **Other flags.** `--files` runs a subset, `--workers` sets parallelism, `--no-baseline` treats every failure
   as new, `--collect-check` compares the total with `pytest --collect-only`. `--clean-new` deletes new untracked
   tempfile folders in `tools/` or `infra/`; without it new entries are only reported.
@@ -384,7 +385,7 @@ gamma with the full test suite running alongside it,
 upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), then it writes
 `output/releases/<release id>.md` (members,
 checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages
-changed) and stops. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
+changed) and stops. Under the suite's line the file names the test files the suite left out, and without a `cdk diff` it says none was needed. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
 removed afterwards.
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and

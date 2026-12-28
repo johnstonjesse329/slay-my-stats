@@ -1603,7 +1603,8 @@ PICK_KINDS = (("cards", "cardsOffered"), ("relics", "relicsOffered"))
 # or after the card's last change (card_versions.json, tools/build_card_versions.py), beta builds included, for
 # the Cards page's "Only runs since each card's last change". Only cards with a recorded change have one; the rest
 # read "cards". It sits among the kinds, so ascension cohorts, acts and merges carry it. A recount is due when
-# SINCE_VERSION or card_versions.json changes (tools/deploy.py).
+# SINCE_VERSION or card_versions.json changes (tools/deploy.py). When the counting rule changes, raise
+# CARDS_SINCE_MIN_VERSION in js/cards-page.js too.
 SINCE_VERSION = 2   # 2: beta builds count
 CARD_VERSIONS_FILE = Path(__file__).with_name("card_versions.json")
 _BUILD_RX = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
