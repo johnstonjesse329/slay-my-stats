@@ -11,6 +11,7 @@ import gzip
 import io
 import json
 import logging
+from unittest import mock
 import os
 import re
 import subprocess
@@ -803,6 +804,66 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
     def test_help_shop_entry_without_a_src_is_not_checked_for_missing_buys(self):
         _, lines = self.shop_visit([], src=None, bought_relics=["RELIC.X"])
         self.assertEqual(lines, [])
+
+    def test_help_malformed_shop_stats_never_break_the_parse(self):
+        for node in ({"bought_relics": 5}, {"bought_relics": [["x"], {}, 3]}, {"bought_potions": "x"},
+                     {"bought_potions": [{}]}, {"potion_choices": [{"choice": ["x"], "was_picked": True}]},
+                     {"potion_choices": [{"choice": 7, "was_picked": True}]}):
+            _, lines = self.shop_visit([], **node)
+            self.assertEqual(lines, [], node)
+        bad = {"map_point_type": "shop", "player_stats": [{"relic_choices": [5, {"choice": {}, "was_picked": True}],
+                                                           "potion_choices": 5}]}
+        self.assertEqual(handler.run._shop_buys({"map_point_history": [[bad]]}, 0, {1: [["x"], 4]}),
+                         {1: {"ids": [], "potionsSure": False}})
+
+    def test_help_a_fault_in_the_comparison_is_a_warning_and_the_run_parses(self):
+        with mock.patch.object(handler.run, "help_disagreements", side_effect=TypeError("boom")):
+            entry, lines = self.shop_visit([])
+        self.assertEqual(entry["kind"], "shop")
+        line, = lines
+        self.assertTrue(line.startswith("run.help comparison failed"), line)
+
+    def test_help_bought_potions_are_purchases_even_with_a_potion_pickup_relic(self):
+        _, lines = self.shop_visit(["RELIC.CAULDRON"], bought_relics=["RELIC.CAULDRON"], bought_potions=["POTION.Y"],
+                                   potion_choices=[{"choice": "POTION.Z", "was_picked": True}])
+        line, = lines
+        self.assertIn("['POTION.Y']", line)
+
+    def test_help_missing_buys_need_a_src_call_on_every_entry_with_a_list(self):
+        sourced = {"kind": "shop", "floor": 1, "options": [{"id": "CARD.A"}], "modTaken": [], "call": {"src": "bot"}}
+        buys = {1: {"ids": ["RELIC.X"], "potionsSure": False}}
+        other = {"kind": "shop", "floor": 1, "options": [{"id": "CARD.B"}], "modTaken": []}
+        self.assertEqual(handler.run.help_disagreements([sourced, other], buys), [])
+        del other["modTaken"]
+        self.assertEqual(len(handler.run.help_disagreements([sourced, other], buys)), 1)
+
+    def test_pickup_relics_match_the_game_source(self):
+        relics = (Path(__file__).resolve().parents[3] / "sts2-history-dashboard" / "pck_recover_full" / "src" / "Core"
+                  / "Models" / "Relics")
+        if not relics.is_dir():
+            self.skipTest("no decompiled game source")
+        handed = {"card": r"CardPileCmd\.Add\([^;]*PileType\.Deck|AddCurses?ToDeck|CardCmd\.Transform|new (?:Special)?CardReward\(",
+                  "removal": r"CardPileCmd\.RemoveFromDeck\(", "potion": r"PotionCmd\.TryToProcure|new PotionReward\(",
+                  "relic": r"new RelicReward\(|RelicCmd\.(?:Obtain|Replace)\b"}
+        found = {kind: set() for kind in handed}
+        for f in relics.glob("*.cs"):
+            code = f.read_text(encoding="utf-8-sig")
+            methods = {}  # name -> body, by the tab-indented braces of a class member
+            for m in re.finditer(r"^\t[^\t\n=]*?\b(\w+)\([^\n]*\)\n\t\{\n(.*?)^\t\}", code, re.M | re.S):
+                methods[m[1]] = methods.get(m[1], "") + m[2]
+            seen, queue = set(), ["AfterObtained"]
+            while queue:  # AfterObtained and every method of the class it reaches
+                name = queue.pop()
+                if name in methods and name not in seen:
+                    seen.add(name)
+                    queue += re.findall(r"\b(\w+)\(", methods[name])
+            body = "".join(methods[n] for n in seen)
+            for kind, pattern in handed.items():
+                if re.search(pattern, body):
+                    found[kind].add("RELIC." + re.sub(r"(?<!^)(?=[A-Z])", "_", f.stem).upper())
+        self.maxDiff = None
+        self.assertEqual({k: sorted(v) for k, v in found.items()},
+                         {k: sorted(v) for k, v in handler.run.PICKUP_RELICS.items()})
 
     def test_help_options_as_strings_or_objects_with_marks(self):
         entry, = self.helped([{"kind": "card", "floor": 1, "options": [
