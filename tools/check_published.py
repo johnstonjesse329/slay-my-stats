@@ -10,16 +10,27 @@ The account folder names are private: nothing here prints them or writes them to
 Each rule below works a figure out from the source on its own and compares it with the published
 one. No page or ingest code is imported (no run.py, handler.py, records.py): a shared definition
 would agree with itself. A failure with no written exception makes the exit code 1; there is no
-percentage threshold.
+percentage threshold. So does a rule that was run and checked nothing.
+
+A run missing from the page is excused only when no uploaded copy of it could be published: each
+copy is judged alone (under 3 floors, no integer ascension, or content the site holds a run for).
+Where one run was uploaded more than once, the copy compared is the last publishable one in upload
+order (files by name, which starts with the upload time, then line order), since a later upload
+replaces an earlier parse and a held or refused copy replaces nothing.
 
 A log can be missing events, and a count from such a log proves nothing. A solo run whose energy
 does not add up on a turn without auto-plays is reported as "unproven", and a co-op log with no
 seat numbers as "no seats": neither passes nor fails its turn records.
 
-Known gaps: retried fights are removed from a log with derive_telemetry.public_events, the one
-piece shared with the site, so a mistake there is invisible here. Where one run was uploaded more
-than once, the copy whose result, floor count and minutes match the page is the one compared. A
-figure the check reads wrong in the same way the site does is not caught either.
+Known gaps:
+- Retried fights are removed from a log with derive_telemetry.public_events, the one piece shared
+  with the site, so a mistake there is invisible here.
+- A copy the site refuses because a parsed string is unsafe is not recognised, so such a run is
+  reported as missing.
+- Site totals not compared: relic, potion and other non-card picks, events, the pick slots other
+  than "picked" and "offers" (wins, shop, skip wins, handed over), cardsSince, the per-act picks
+  (users/_stats_acts.json.gz) and the player list figures (users/_index.json.gz).
+- A figure the check reads wrong in the same way the site does is not caught.
 
 --diff compares two published folders (each a users/ folder or a folder holding one) and lists
 every changed value as run, field, old, new. Exit 1 when anything changed.
@@ -50,10 +61,14 @@ UNCOUNTED_MODES = ("daily", "blitz", "custom")  # site totals count these in all
 # HeftyTablet.cs, MassiveScroll.cs; Models/Events/RoomFullOfCheese.cs, BrainLeech.cs).
 CHOICE_RELICS = {"RELIC.LEAD_PAPERWEIGHT", "RELIC.HEFTY_TABLET", "RELIC.MASSIVE_SCROLL"}
 CHOICE_EVENTS = {"EVENT.ROOM_FULL_OF_CHEESE", "EVENT.BRAIN_LEECH"}
+# Game events event_catalog.json leaves out: the Ancients and the Fake Merchant.
+EVENTS_OUTSIDE_CATALOG = ("EVENT.DARV", "EVENT.NEOW", "EVENT.NONUPEIPE", "EVENT.OROBAS", "EVENT.PAEL",
+                          "EVENT.TANX", "EVENT.TEZCATARA", "EVENT.THE_ARCHITECT", "EVENT.VAKUU",
+                          "EVENT.FAKE_MERCHANT")
 NOT_CHOSEN_TYPES = ("Curse", "Status", "Quest")  # handed over, never picked from a screen
 # Any text after the dot: mod content uses hyphens and other characters the game's own IDs do not.
 GAME_ID = re.compile(r'"((?:CARD|RELIC|CHARACTER)\.[^"\\]+)"')
-EVENT_ID = re.compile(r'"(EVENT\.[^"\\]+)"')
+EVENT_ID = re.compile(r'"(EVENT\.[A-Z0-9_]+)"')  # as the site reads them
 
 
 # -- Reading ------------------------------------------------------------------
@@ -69,6 +84,17 @@ def number(v):
 
 def ids(items, key="id"):
     return [x.get(key) for x in items or [] if isinstance(x, dict) and x.get(key)]
+
+
+def version_tuple(v):
+    return tuple(int(n) for n in re.findall(r"\d+", v if isinstance(v, str) else ""))
+
+
+def gameplay_mod(doc):
+    """Whether the run lists a mod that says it changes gameplay (only the mod's uploads list any)."""
+    reported = doc.get("slay_my_stats_mod")
+    mods = reported.get("mods") if isinstance(reported, dict) else None
+    return isinstance(mods, list) and any(isinstance(m, dict) and m.get("affects_gameplay") is True for m in mods)
 
 
 def nodes_of(doc):
@@ -96,6 +122,7 @@ class Game:
     """Game data the rules read: card types and every known content ID, over all the game-build snapshots."""
     card_types: dict
     known: frozenset
+    builds: frozenset = frozenset()  # versions with a snapshot or an approved mapping to one
 
     @classmethod
     def load(cls, root=ROOT):
@@ -112,8 +139,10 @@ class Game:
         known |= {k for k in read(root / "tools" / "retired_ids.json") if not k.startswith("_")}
         events = root / "event_catalog.json"
         if events.is_file():
-            known |= set(read(events))
-        return cls({k: v.get("type") for k, v in cards.items()}, frozenset(known))
+            known |= set(read(events)) | set(EVENTS_OUTSIDE_CATALOG)
+        builds = set(snapshots.builds)
+        builds |= {b for b, target in snapshots.policy["mappings"].items() if target in snapshots.builds}
+        return cls({k: v.get("type") for k, v in cards.items()}, frozenset(known), frozenset(builds))
 
     def unknown_in(self, doc):
         """Content IDs of a run that the game data does not have."""
@@ -122,18 +151,65 @@ class Game:
             found |= set(EVENT_ID.findall(json.dumps(doc.get("map_point_history") or [])))
         return found - self.known
 
+    def holds(self, doc):
+        """Whether the site keeps this copy off the page for content it does not know. It does not
+        on a version newer than the first snapshot that has none of its own, unless the run lists
+        a gameplay mod: the unknown IDs are then taken to be the new game's."""
+        if not self.unknown_in(doc):
+            return False
+        build = doc.get("build_id")
+        no_snapshot = (bool(self.builds) and bool(version_tuple(build)) and build not in self.builds
+                       and version_tuple(build) >= min(map(version_tuple, self.builds)))
+        return not no_snapshot or gameplay_mod(doc)
+
+
+_GAME = None  # loaded once per process, and only if a rule asks for it
+
+
+def use_game(game):
+    global _GAME
+    _GAME = game
+
+
+def the_game():
+    if _GAME is None:
+        use_game(Game.load())
+    return _GAME
+
+
+def why_unpublishable(doc):
+    """Why the site would not publish this copy of a run, or None if it would."""
+    if len(nodes_of(doc)) < 3:
+        return "under 3 floors"
+    if type(doc.get("ascension")) is not int:
+        return "refused: no ascension"
+    if the_game().holds(doc):
+        return "held: content the game data does not have"
+    return None
+
+
+def published_copy(docs):
+    """Of one run's copies in upload order, the one the page is built from."""
+    if len(docs) > 1:
+        for doc in reversed(docs):
+            if not why_unpublishable(doc):
+                return doc
+    return docs[-1]
+
 
 def log_facts(log, seat, solo):
     """Most cards played by hand in one turn and most energy in one turn (the energy the turn
-    opened with plus what was gained after that), for one seat. None where the log cannot say.
-    "unjudged" names why the log cannot prove a count at all."""
+    opened with plus what was gained after that), for one seat. None where the log cannot say,
+    with the reason in "why". "unjudged" names why the log cannot prove either count."""
     plays, opened, gained, spent, left = Counter(), {}, Counter(), Counter(), {}
     indexed = False  # only logs with playIndex tell a replayed card from a second play
+    attributed = False  # logs from before action0 did not record gained energy
     auto, seats = set(), False
     for e in public_events(log):
         a, k = e.get("a") or {}, e.get("k")
         turn = (e.get("f"), e.get("t"))
         seats = seats or a.get("sourceSlot") is not None or a.get("targetSlot") is not None
+        attributed = attributed or k == "action0"
         if k == "play1" and (a.get("sourceSlot") or 0) == seat:
             if a.get("auto") is not False:
                 auto.add(turn)
@@ -155,9 +231,16 @@ def log_facts(log, seat, solo):
     elif solo and indexed and any(opened[t] + gained[t] - spent[t] - left[t] != 0
                                   for t in opened if t not in auto and left.get(t) is not None):
         unjudged = "unproven"
-    return {"cards": max(plays.values(), default=0) if indexed else None,
-            "energy": max((v + gained[t] for t, v in opened.items()), default=0) if opened else None,
-            "unjudged": unjudged}
+    why = {}
+    if not indexed:
+        why["cards"] = "no play in the log carries a play index"
+    if not opened:
+        why["energy"] = "the log records no turn's opening energy"
+    elif not attributed:
+        why["energy"] = "the log is from before gained energy was recorded"
+    return {"cards": None if "cards" in why else max(plays.values(), default=0),
+            "energy": None if "energy" in why else max(v + gained[t] for t, v in opened.items()),
+            "why": why, "unjudged": unjudged}
 
 
 # -- One run ------------------------------------------------------------------
@@ -194,7 +277,8 @@ def fight_count(run):
     return differs("fights (count)", len(run.pub.get("fights") or []), len(run.fight_nodes))
 
 
-# Each rule returns (items checked, [(field, published, expected)]).
+# Each rule returns (items checked, [(field, published, expected)]), and may add a third list:
+# one reason for each figure it could not judge.
 
 def rule_identity(run):
     d, r = run.doc, run.pub
@@ -257,26 +341,28 @@ def _picked(s, key):
 
 def rule_choice_pick(run):
     """A card taken from a choose-a-card screen shows on its floor as taken."""
-    checked, bad = 0, []
+    checked, bad, unjudged = 0, [], []
     for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
         if n >= len(run.timeline) or run.timeline[n].get("type") == "shop":
             continue
         room = (node.get("rooms") or [{}])[0].get("model_id")
         if not (CHOICE_RELICS & set(ids(_picked(s, "relic_choices"), "choice")) or room in CHOICE_EVENTS):
             continue
-        if len(_picked(s, "card_choices")) == len(s.get("card_choices") or []):
-            continue  # no turned-down card listed: the file records no screen, the card may be a hand-out
-        flagged = Counter((c.get("card") or {}).get("id") for c in _picked(s, "card_choices"))
-        floor = run.timeline[n]
-        shown = Counter((floor.get("cardsRewarded") or []) + (floor.get("cardsBought") or []))
         taken = Counter(c for c in ids(s.get("cards_gained"))
                         if run.game.card_types.get(c) not in NOT_CHOSEN_TYPES)
+        flagged = Counter((c.get("card") or {}).get("id") for c in _picked(s, "card_choices"))
+        if len(_picked(s, "card_choices")) == len(s.get("card_choices") or []):
+            # no turned-down card listed: the file records no screen, the card may be a hand-out
+            unjudged += ["gained card at a screen listing no turned-down card"] * sum((taken - flagged).values())
+            continue
+        floor = run.timeline[n]
+        shown = Counter((floor.get("cardsRewarded") or []) + (floor.get("cardsBought") or []))
         for card, count in (taken - flagged).items():
             checked += 1
             if shown[card] < count + flagged[card]:
                 where = "skipped" if card in (floor.get("cardsSkipped") or []) else "missing"
                 bad.append((f"timeline[{n}].cardsRewarded", where, card))
-    return checked, bad
+    return checked, bad, unjudged
 
 
 def _held_before(run, gained, lost, start):
@@ -310,27 +396,27 @@ def rule_fight_relics(run):
 
 
 def rule_fight_result(run):
-    """An elite or boss is lost only where the run ended with this player at 0 HP."""
+    """An elite or boss is lost only where an unwon run ended with this player at 0 HP."""
     bad = fight_count(run)
+    won = bool(run.doc.get("win")) and not run.doc.get("was_abandoned")
     for n, k, fight in run.fights():
-        ended_here = n == len(run.nodes) - 1 and not run.pub.get("won")
+        ended_here = n == len(run.nodes) - 1 and not won
         hp = number(run.stats[n].get("current_hp"))
         bad += differs(f"fights[{k}].won", fight.get("won"), not (ended_here and not (hp or 0) > 0))
     return len(run.fight_nodes), bad
 
 
 def _turn_record(run, key, fact):
-    records = run.pub.get("records")
-    if not records or run.log is None:
-        return 0, []
+    if run.log is None:
+        return 0, []  # no log to compare with
     if run.log["unjudged"]:
         raise NotJudged(run.log["unjudged"])
     want = run.log[fact]
     if want is None:
-        return 0, []
-    shown = (records.get(key) or {}).get("n")
-    if shown is None and (fact == "energy" or not want):
-        return 0, []  # the page says "not recorded", or there is nothing to show
+        raise NotJudged(run.log["why"][fact])
+    shown = ((run.pub.get("records") or {}).get(key) or {}).get("n")
+    if shown is None and not want:
+        return 0, []  # nothing to show
     return 1, differs(f"records.{key}.n", shown, want)
 
 
@@ -369,7 +455,7 @@ RULES = [
     Rule("choice_pick", "timeline[].cardsRewarded", "cards_gained at a choose-a-card screen", rule_choice_pick),
     Rule("potions_held", "fights[].potions", "potion_choices, potion_used, potion_discarded", rule_potions),
     Rule("relics_held", "fights[].relics", "players[].relics, relic_choices, relics_removed", rule_fight_relics),
-    Rule("fight_result", "fights[].won", "current_hp on the run's last node", rule_fight_result,
+    Rule("fight_result", "fights[].won", "win, was_abandoned, current_hp on the last node", rule_fight_result,
          (("abandoned run, the fight it was quit in", abandoned_in_fight),)),
     Rule("cards_in_turn", "records.cardsInTurn", "log play1 events", rule_cards_turn),
     Rule("energy_in_turn", "records.energyInTurn", "log turn0 and energy+ events", rule_energy_turn),
@@ -380,27 +466,34 @@ BY_NAME = {r.name: r for r in RULES}
 
 # -- Site totals --------------------------------------------------------------
 
-def add_to_totals(t, pub):
-    """One published run into a flat {path: number} count of what the site-wide stats hold."""
+def add_to_totals(t, pub, slug=None):
+    """One published run into a flat {path: number} count of what the site-wide stats hold. A won
+    run is also noted as a tuple key, a candidate for the fastest win."""
     mods = pub.get("mods") or []
-    if pub.get("floor") in (0, 1, 2) or any(str(m.get("id") or "").strip().lower() in ASSISTED_MODS for m in mods):
+    if pub.get("floor") in (0, 1, 2) or pub.get("assisted") is True \
+            or any(str(m.get("id") or "").strip().lower() in ASSISTED_MODS for m in mods):
         return
     t["allRuns"] += 1
     if pub.get("mode") in UNCOUNTED_MODES:
         return
     mode, won, char = "multi" if pub.get("mp") else "solo", bool(pub.get("won")), pub.get("char") or "UNKNOWN"
+    mins, asc = pub.get("mins") or 0, pub.get("asc")
+    cohort = "dread" if pub.get("mode") == "dread" else str(asc) if type(asc) is int and asc >= 0 else "unknown"
     t[f"{mode}.runs"] += 1
     t[f"{mode}.wins"] += won
-    t[f"{mode}.minutes"] += pub.get("mins") or 0
-    pairs = [("chars", char)]
-    pairs += [("cards", i) for i in {c.get("id") for c in pub.get("finalDeck") or []} if i]
-    pairs += [("relics", i) for i in {c.get("id") for c in pub.get("finalRelics") or []} if i]
-    for kind, key in pairs:
-        t[f"{mode}.{kind}.{key}.runs"] += 1
-        t[f"{mode}.{kind}.{key}.wins"] += won
+    t[f"{mode}.minutes"] += mins
+    if won and mins > 0:
+        t[("fastestWin", mode, mins, slug, char, pub.get("ts"))] += 1
+    pairs = [(f"chars.{char}", won), (f"ascPicks.{cohort}.chars.{char}", won)]
+    pairs += [(f"cards.{i}", won) for i in {c.get("id") for c in pub.get("finalDeck") or []} if i]
+    pairs += [(f"relics.{i}", won) for i in {c.get("id") for c in pub.get("finalRelics") or []} if i]
+    for key, win in pairs:
+        t[f"{mode}.{key}.runs"] += 1
+        t[f"{mode}.{key}.wins"] += win
     for card, offers in (pub.get("cardsOffered") or {}).items():
-        t[f"{mode}.picks.{char}.{card}.offers"] += len(offers)
-        t[f"{mode}.picks.{char}.{card}.picked"] += sum(bool(o.get("picked")) for o in offers)
+        for at in (f"{mode}.picks.{char}.{card}", f"{mode}.ascPicks.{cohort}.picks.{char}.{card}"):
+            t[f"{at}.offers"] += len(offers)
+            t[f"{at}.picked"] += sum(bool(o.get("picked")) for o in offers)
     fights = pub.get("fights") or []
     if not won and fights and fights[-1].get("won") is False and fights[-1].get("enc"):
         t[f"{mode}.killers.{fights[-1]['enc']}"] += 1
@@ -409,20 +502,44 @@ def add_to_totals(t, pub):
 def published_totals(stats):
     """The same flat count, read from _stats.json.gz."""
     t = Counter(allRuns=stats.get("allRuns", 0))
+
+    def pairs(prefix, table):
+        for key, (runs, wins) in (table or {}).items():
+            t[f"{prefix}.{key}.runs"], t[f"{prefix}.{key}.wins"] = runs, wins
+
+    def picks(prefix, by_char):
+        for char, kinds in (by_char or {}).items():
+            for card, q in (kinds.get("cards") or {}).items():
+                t[f"{prefix}.{char}.{card}.picked"] = q[0]
+                t[f"{prefix}.{char}.{card}.offers"] = q[4] if len(q) > 4 else 0
+
     for mode in ("solo", "multi"):
         m = stats.get(mode) or {}
         for k in ("runs", "wins", "minutes"):
             t[f"{mode}.{k}"] = m.get(k, 0)
         for kind in ("chars", "cards", "relics"):
-            for key, (runs, wins) in (m.get(kind) or {}).items():
-                t[f"{mode}.{kind}.{key}.runs"], t[f"{mode}.{kind}.{key}.wins"] = runs, wins
+            pairs(f"{mode}.{kind}", m.get(kind))
         for enc, n in (m.get("killers") or {}).items():
             t[f"{mode}.killers.{enc}"] = n
-        for char, kinds in (m.get("picks") or {}).items():
-            for card, q in (kinds.get("cards") or {}).items():
-                t[f"{mode}.picks.{char}.{card}.picked"] = q[0]
-                t[f"{mode}.picks.{char}.{card}.offers"] = q[4] if len(q) > 4 else 0
+        picks(f"{mode}.picks", m.get("picks"))
+        for cohort, grouped in (m.get("ascPicks") or {}).items():
+            pairs(f"{mode}.ascPicks.{cohort}.chars", grouped.get("chars"))
+            picks(f"{mode}.ascPicks.{cohort}.picks", grouped.get("picks"))
     return t
+
+
+def fastest_wins(stats, candidates):
+    """(field, published, expected) of each mode's fastest win record. Any run tied for the
+    fastest may hold it."""
+    for mode in ("solo", "multi"):
+        rec = ((stats.get(mode) or {}).get("records") or {}).get("fastestWin")
+        mine = [c[2:] for c in candidates if c[1] == mode]
+        if not rec and not mine:
+            continue
+        best = min((c[0] for c in mine), default=None)
+        got = tuple(rec.get(k) for k in ("mins", "slug", "char", "ts")) if rec else None
+        tied = [c for c in mine if c[0] == best]
+        yield f"{mode}.records.fastestWin", got, got if got in tied else (tied[0] if tied else None)
 
 
 # -- Running ------------------------------------------------------------------
@@ -433,10 +550,10 @@ def published_runs(data, slug):
 
 
 def raw_runs(data, account, wanted):
-    """{ts: [copies]} of one account's uploads, and {ts: log} of the newest upload that holds
-    a log for a run in `wanted`."""
+    """{ts: [copies]} of one account's uploads in upload order, and {ts: log} of the newest
+    upload that holds a log for a run in `wanted`."""
     copies, logs = defaultdict(list), {}
-    for path in sorted((data / "raw" / account).glob("*.gz"), reverse=True):
+    for path in sorted((data / "raw" / account).glob("*.gz"), key=lambda p: p.name):
         with gzip.open(path, "rt", encoding="utf-8") as f:
             for line in f:
                 try:
@@ -447,23 +564,29 @@ def raw_runs(data, account, wanted):
                     continue
                 ts = doc.get("start_time")
                 log = (doc.pop("telemetry", None) or {}).get("log")
-                if log and ts in wanted and ts not in logs:
+                if isinstance(log, list) and log and ts in wanted:
                     logs[ts] = log
-                if doc not in copies[ts]:
-                    copies[ts].append(doc)
+                if doc in copies[ts]:
+                    copies[ts].remove(doc)  # keeps its latest place
+                copies[ts].append(doc)
     return copies, logs
 
 
-def check_player(data, account, slug, game, rule_names, since):
+def check_player(data, account, slug, rule_names, since):
     """Every rule over one player. account is None for a profile with no uploads, slug None for
     uploads with no profile."""
     checked, passed, found, totals = Counter(), Counter(), [], Counter()
+    per_run = [r.name for r in RULES if r.fn and r.name in rule_names]
     pubs = published_runs(data, slug) if slug else []
-    for _, pub in pubs:
-        add_to_totals(totals, pub)
+    if "site_totals" in rule_names:
+        for _, pub in pubs:
+            add_to_totals(totals, pub, slug)
+    if not per_run and "completeness" not in rule_names:
+        return checked, passed, found, totals
     by_ts = dict(pubs)
     name = slug or "no-profile"
-    copies, logs = raw_runs(data, account, by_ts.keys()) if account else ({}, {})
+    wants_log = bool({"cards_in_turn", "energy_in_turn"} & rule_names)
+    copies, logs = raw_runs(data, account, by_ts.keys() if wants_log else ()) if account else ({}, {})
 
     def note(rule, ts, build, field, published, expected, exception=None, unjudged=None):
         found.append({"rule": rule, "run": name, "ts": ts, "version": build or "?", "field": field,
@@ -490,38 +613,31 @@ def check_player(data, account, slug, game, rule_names, since):
             if max(len(nodes_of(d)) for d in docs) < 3:
                 continue  # under 3 floors: never published
             checked["completeness"] += 1
-            if any(game.unknown_in(d) for d in docs):
-                reason = "held: content the game data does not have"
-            elif all(type(d.get("ascension")) is not int for d in docs):
-                reason = "refused: no ascension"
-            else:
-                reason = None
-            note("completeness", ts, docs[0].get("build_id"), "runs", "not published", "published", reason)
+            whys = [why_unpublishable(d) for d in docs]
+            reason = "; ".join(sorted(set(whys))) if all(whys) else None
+            note("completeness", ts, docs[-1].get("build_id"), "runs", "not published", "published", reason)
 
-    for ts, pub in by_ts.items():
+    for ts, pub in by_ts.items() if per_run else ():
         if ts not in copies or not wanted_time(ts):
             continue
-        mins = lambda d: round((d.get("run_time") or 0) / 60, 1)
-        doc = max(copies[ts], key=lambda d: (bool(d.get("win")) == pub.get("won"),
-                                             len(nodes_of(d)) == pub.get("floor"), mins(d) == pub.get("mins")))
+        doc = published_copy(copies[ts])
         seat = seat_of(doc, account)
         run = None
         if seat is not None:
-            need_log = ts in logs and pub.get("records") and {"cards_in_turn", "energy_in_turn"} & rule_names
-            facts = log_facts(logs[ts], seat, len(doc.get("players") or []) <= 1) if need_log else None
-            run = Run(pub, doc, seat, facts, game)
-        for rule in (BY_NAME[r] for r in rule_names):
-            if not rule.fn:
-                continue
+            facts = log_facts(logs[ts], seat, len(doc.get("players") or []) <= 1) if ts in logs else None
+            run = Run(pub, doc, seat, facts, the_game() if "choice_pick" in per_run else None)
+        for rule in (BY_NAME[r] for r in per_run):
             if run is None:
                 checked[rule.name] += 1
                 note(rule.name, ts, pub.get("build"), "players", "published", "uploader not in the run")
                 continue
             try:
-                n, bad = rule.fn(run)
+                n, bad, *unjudged = rule.fn(run)
             except NotJudged as why:
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
                 continue
+            for why in unjudged[0] if unjudged else ():
+                note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
             if not n and not bad:
                 continue  # nothing in this run for the rule
             checked[rule.name] += 1
@@ -531,6 +647,11 @@ def check_player(data, account, slug, game, rule_names, since):
                 reason = next((why for why, test in rule.exceptions if test(run, field, published, expected)), None)
                 note(rule.name, ts, pub.get("build"), field, published, expected, reason)
     return checked, passed, found, totals
+
+
+def _start_worker(game):
+    avoid_cpu0()
+    use_game(game)
 
 
 def _job(job):
@@ -557,16 +678,17 @@ def players(data):
     return out
 
 
-def check(data, game, rule_names=None, since=None, workers=0):
+def check(data, game=None, rule_names=None, since=None, workers=0):
     """(checked, passed, found) by rule. An entry of found is a failure unless it carries an
     "exception" that explains it or an "unjudged" reason why nothing could be proven."""
     data = Path(data)
     names = set(rule_names or BY_NAME)
-    jobs = [(data, account, slug, game, names, since) for account, slug in players(data)]
+    jobs = [(data, account, slug, names, since) for account, slug in players(data)]
     if workers > 1:
-        with ProcessPoolExecutor(workers, initializer=avoid_cpu0) as pool:
+        with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(game,)) as pool:
             results = list(pool.map(_job, jobs))
     else:
+        use_game(game)
         results = [_job(j) for j in jobs]
     checked, passed, found, totals = Counter(), Counter(), [], Counter()
     for c, p, f, t in results:
@@ -575,11 +697,15 @@ def check(data, game, rule_names=None, since=None, workers=0):
         found += f
         totals.update(t)
     if "site_totals" in names and since is None:  # totals are all-time: not checkable for part of it
-        site = published_totals(read_gz(data / "users" / "_stats.json.gz"))
-        for key in sorted(set(site) | set(totals)):
+        stats = read_gz(data / "users" / "_stats.json.gz")
+        candidates = [k for k in totals if isinstance(k, tuple)]
+        for key in candidates:
+            del totals[key]
+        site = published_totals(stats)
+        compared = [(k, site[k], totals[k]) for k in sorted(set(site) | set(totals))]
+        for key, got, want in compared + list(fastest_wins(stats, candidates)):
             checked["site_totals"] += 1
-            got, want = site[key], totals[key]
-            if abs(got - want) <= (0.5 if key.endswith("minutes") else 0):
+            if got == want or (key.endswith("minutes") and abs(got - want) <= 0.5):
                 passed["site_totals"] += 1
             else:
                 found.append({"rule": "site_totals", "run": "_stats", "ts": None, "version": "all", "field": key,
@@ -613,6 +739,8 @@ def report(rule_names, checked, passed, found):
     for kind, label in (("exception", "known exception"), ("unjudged", "not judged")):
         for (rule, why), n in sorted(Counter((f["rule"], f[kind]) for f in found if f[kind]).items()):
             lines.append(f"{label}, {rule}: {why}: {n}")
+    empty = [r.name for r in RULES if r.name in rule_names and not checked[r.name]]
+    lines += [f"FAILED, nothing checked: {name}" for name in empty]
     for rule in RULES:
         by_version = defaultdict(dict)
         for f in unexplained.get(rule.name, []):
@@ -623,7 +751,7 @@ def report(rule_names, checked, passed, found):
         for version, runs in sorted(by_version.items(), key=lambda kv: -len(kv[1])):
             examples = "; ".join(f"{f['run']} {f['ts'] or f['field']}" for f in list(runs.values())[:3])
             lines.append(f"  {version}: {len(runs)} (e.g. {examples})")
-    return "\n".join(lines), any(unexplained.values())
+    return "\n".join(lines), bool(empty) or any(unexplained.values())
 
 
 # -- Diff ---------------------------------------------------------------------
@@ -692,18 +820,15 @@ def main(argv=None):
     if args.since:
         since = datetime.datetime.fromisoformat(args.since).replace(tzinfo=datetime.timezone.utc).timestamp()
     names = set(args.rule or BY_NAME)
-    if since is not None:
+    if since is not None and not args.rule:
         names.discard("site_totals")
     avoid_cpu0()
-    checked, passed, found = check(args.data, Game.load(), names, since, max(1, min((os.cpu_count() or 2) - 1, 11)))
+    checked, passed, found = check(args.data, None, names, since, max(1, min((os.cpu_count() or 2) - 1, 11)))
     out.write_text(json.dumps([{**f, "run": f["run"] if f["ts"] is None else f"{f['run']} {f['ts']}"}
                                for f in found]), encoding="utf-8")
     text, failed = report(names, checked, passed, found)
     print(text)
     print(f"\nevery failure: {out}")
-    if not checked:
-        print("nothing was checked")
-        return 1
     return 1 if failed else 0
 
 

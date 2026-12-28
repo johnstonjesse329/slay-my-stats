@@ -184,7 +184,9 @@ daily run, and the daily run pauses for one that starts during it. Logs and `las
 and the mod's event logs, one line per rule (`--rule NAME`, `--since YYYY-MM-DD`, `--out FILE`). `DIR` holds
 `raw/<account>/`, `ids/` and `users/`, and is only read. Exit 1 means a failure with no written exception;
 every failure is in `local_data/check_published.json`. `--diff OLD NEW` lists each value that differs between
-two published copies. It reads the game data files (`card_data.json`, `relic_data.json`) from the repo folder.
+two published copies. A rule that checked nothing also exits 1. For game data it reads, from the checkout it
+runs in, the game-build snapshots in `game_builds/` (required) with `tools/game_builds_policy.json`,
+`tools/retired_ids.json` and `event_catalog.json`.
 
 ### Reading raw uploads and telemetry from S3
 

@@ -34,7 +34,7 @@ def run_file():
 
 
 def log():
-    ev = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), ("turn0", {"energy": 3}), ("energy+", {"n": 1}),
+    ev = [("fight0", {"enc": "ENCOUNTER.MADE_UP_BOSS"}), ("action0", {}), ("turn0", {"energy": 3}), ("energy+", {"n": 1}),
           ("play1", {"auto": False, "playIndex": 0, "energySpent": 2}), ("side1", {"side": "Player", "energy": 2})]
     return [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(ev)]
 
@@ -52,13 +52,12 @@ def page():
     }
 
 
-def totals(pub):
-    t = cp.Counter()
-    cp.add_to_totals(t, pub)
-    stats = {"allRuns": t["allRuns"], "solo": {"runs": 1, "wins": 1, "minutes": 10.0, "chars": {"TESTER": [1, 1]},
-             "cards": {"CARD.BONK": [1, 1], "CARD.ZAP": [1, 1]},
-             "relics": {"RELIC.ROCK": [1, 1], "RELIC.HEFTY_TABLET": [1, 1]}}, "multi": {}}
-    return stats
+def totals():
+    return {"allRuns": 1, "solo": {"runs": 1, "wins": 1, "minutes": 10.0, "chars": {"TESTER": [1, 1]},
+            "cards": {"CARD.BONK": [1, 1], "CARD.ZAP": [1, 1]},
+            "relics": {"RELIC.ROCK": [1, 1], "RELIC.HEFTY_TABLET": [1, 1]},
+            "ascPicks": {"3": {"chars": {"TESTER": [1, 1]}, "picks": {}}},
+            "records": {"fastestWin": {"slug": SLUG, "char": "TESTER", "mins": 10.0, "ts": TS}}}, "multi": {}}
 
 
 def write(path, doc):
@@ -72,7 +71,7 @@ def folder(tmp_path, pub=None, stats=None, events=None, raw=None):
     write(tmp_path / "raw" / ACCOUNT / "a.jsonl.gz", {**(raw or run_file()), "telemetry": {"log": events or log()}})
     write(tmp_path / "ids" / f"{ACCOUNT}.json.gz", {"slug": SLUG})
     write(tmp_path / "users" / SLUG / "2026-09.json.gz", {"runs": [pub]})
-    write(tmp_path / "users" / "_stats.json.gz", stats or totals(page()))
+    write(tmp_path / "users" / "_stats.json.gz", stats or totals())
     return tmp_path
 
 
@@ -128,10 +127,118 @@ def test_a_run_missing_from_the_page_fails_completeness_unless_held(tmp_path):
     assert failed(data) == set()
 
 
-def test_a_wrong_site_total_fails(tmp_path):
-    stats = totals(page())
-    stats["solo"]["wins"] = 0
+@pytest.mark.parametrize("path, value", [
+    (["solo", "wins"], 0),
+    (["solo", "records", "fastestWin", "mins"], 9.0),
+    (["solo", "records", "fastestWin", "ts"], TS + 1),
+    (["solo", "ascPicks", "3", "chars", "TESTER"], [1, 0]),
+])
+def test_a_wrong_site_total_fails(tmp_path, path, value):
+    stats = totals()
+    corrupt(path, value)(stats)
     assert failed(folder(tmp_path, stats=stats)) == {"site_totals"}
+
+
+def add_copy(data, doc, name="b"):
+    write(data / "raw" / ACCOUNT / f"{name}.jsonl.gz", doc)
+
+
+def missing_run(**changes):
+    return {**run_file(), "start_time": TS + 1, **changes}
+
+
+def modded(doc):
+    doc = copy.deepcopy(doc)
+    doc["players"][0]["deck"].append({"id": "CARD.FROM-A_MOD"})
+    return doc
+
+
+def test_a_missing_run_that_visited_an_event_outside_the_catalog_fails(tmp_path):
+    (tmp_path / "game_builds").mkdir()
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "game_builds" / "v0.1.0.json").write_text(json.dumps({"catalog": {
+        "cardData": {"CARD.ZAP": {}, "CARD.BONK": {"pool": "TESTER"}},
+        "relicData": {"RELIC.ROCK": {}, "RELIC.HEFTY_TABLET": {}}}}), encoding="utf-8")
+    (tmp_path / "tools" / "retired_ids.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "event_catalog.json").write_text(json.dumps({"EVENT.LISTED": {}}), encoding="utf-8")
+    game = cp.Game.load(tmp_path)
+    other = missing_run(build_id="v0.1.0")
+    other["map_point_history"][0][0]["rooms"] = [{"model_id": "EVENT.NEOW"}]
+    data = folder(tmp_path / "data")
+    add_copy(data, other)
+    assert [f["rule"] for f in cp.failures(cp.check(data, game, {"completeness"})[2])] == ["completeness"]
+
+
+def test_one_blocked_copy_and_one_good_copy_of_a_missing_run_fails(tmp_path):
+    data = folder(tmp_path)
+    add_copy(data, modded(missing_run()), "b")
+    assert failed(data) == set()
+    add_copy(data, missing_run(), "c")
+    assert failed(data) == {"completeness"}
+
+
+def test_unknown_content_on_a_version_with_no_snapshot_holds_only_with_a_gameplay_mod(tmp_path):
+    game = cp.Game(GAME.card_types, GAME.known, frozenset({"v0.1.0"}))
+    data = folder(tmp_path)
+    other = modded(missing_run(build_id="v0.2.0"))
+    add_copy(data, other)
+    assert cp.failures(cp.check(data, game, {"completeness"})[2])
+    add_copy(data, {**other, "slay_my_stats_mod": {"mods": [{"id": "x", "affects_gameplay": True}]}})
+    assert not cp.failures(cp.check(data, game, {"completeness"})[2])
+
+
+def test_the_last_publishable_copy_is_the_one_compared(tmp_path):
+    later = {**run_file(), "seed": "NEWER"}
+    data = folder(tmp_path)
+    add_copy(data, later, "b")
+    add_copy(data, modded({**later, "seed": "HELD"}), "c")
+    found = cp.failures(cp.check(data, GAME, {"identity"})[2])
+    assert [(f["field"], f["published"], f["expected"]) for f in found] == [("seed", "SEED", "NEWER")]
+
+
+@pytest.mark.parametrize("rule, key", [("cards_in_turn", "cardsInTurn"), ("energy_in_turn", "energyInTurn")])
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_record_missing_from_the_page_fails_when_the_log_gives_it(tmp_path, rule, key, whole):
+    pub = page()
+    del (pub if whole else pub["records"])["records" if whole else key]
+    assert rule in failed(folder(tmp_path, pub))
+
+
+def test_a_log_that_cannot_give_a_figure_is_not_judged(tmp_path):
+    events = [e for e in log() if e["k"] != "action0"]
+    del events[3]["a"]["playIndex"]
+    found = cp.check(folder(tmp_path, events=events), GAME, {"cards_in_turn", "energy_in_turn"})[2]
+    assert sorted(f["rule"] for f in found if f["unjudged"]) == ["cards_in_turn", "energy_in_turn"]
+
+
+def test_a_retried_fight_counts_only_the_attempt_that_stood():
+    def play(f):
+        return f, "play1", {"auto": False, "playIndex": 0, "energySpent": 1}
+
+    fight = {"enc": "ENCOUNTER.MADE_UP_BOSS"}
+    ev = [(0, "fight0", fight), (0, "action0", {}), (0, "turn0", {"energy": 3}), (0, "energy+", {"n": 5}),
+          play(0), play(0), play(0), (0, "restart", {"attempt": 1, "turn": 1}),
+          (1, "fight0", {**fight, "attempt": 2}), (1, "action0", {}), (1, "turn0", {"energy": 3}),
+          play(1), (1, "side1", {"side": "Player", "energy": 2})]
+    events = [{"q": q, "f": f, "t": 1, "k": k, "a": a} for q, (f, k, a) in enumerate(ev)]
+    facts = cp.log_facts(events, 0, solo=True)
+    # by hand: the replay played 1 card on 3 energy; the abandoned attempt's 3 cards and 8 energy do not count
+    assert (facts["cards"], facts["energy"], facts["unjudged"]) == (1, 3, None)
+
+
+def test_gained_cards_at_a_screen_with_nothing_turned_down_are_counted_as_not_judged(tmp_path):
+    raw = run_file()
+    raw["map_point_history"][0][0]["player_stats"][0]["card_choices"] = []
+    found = cp.check(folder(tmp_path, raw=raw), GAME, {"choice_pick"})[2]
+    assert [f["unjudged"] for f in found] == ["gained card at a screen listing no turned-down card"]
+
+
+def test_a_rule_that_checked_nothing_fails(tmp_path):
+    checked, passed, found = cp.check(folder(tmp_path), GAME, {"choice_pick"}, since=TS + 1)
+    text, failed_ = cp.report({"choice_pick"}, checked, passed, found)
+    assert failed_ and "nothing checked: choice_pick" in text
+    assert cp.main(["--data", str(tmp_path), "--rule", "site_totals", "--since", "2026-01-01",
+                    "--out", str(tmp_path.parent / "out.json")]) == 1
 
 
 def test_an_abandoned_fight_stored_as_lost_is_excepted(tmp_path):
@@ -139,6 +246,13 @@ def test_an_abandoned_fight_stored_as_lost_is_excepted(tmp_path):
     pub["won"] = pub["fights"][0]["won"] = False
     found = cp.check(folder(tmp_path, pub, raw=raw), GAME, {"fight_result"})[2]
     assert found and cp.failures(found) == []
+
+
+def test_an_abandoned_run_takes_its_outcome_from_the_run_file(tmp_path):
+    raw, pub = {**run_file(), "was_abandoned": True}, page()
+    raw["map_point_history"][0][2]["player_stats"][0]["current_hp"] = 0
+    # the page wrongly says won, which must not make the lost fight look right
+    assert "fight_result" in failed(folder(tmp_path, pub, raw=raw))
 
 
 def test_a_log_whose_energy_does_not_add_up_is_unproven(tmp_path):
