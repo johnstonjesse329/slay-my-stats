@@ -101,9 +101,6 @@ PARSER_SCOPES = {
     # and held logic rebuild_profile derives do not count help screens.
     29: {"label": "mod uploads with a shop", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"kind\":\"shop\"",
          "handler_unchanged": True},
-    # 30: HP entering a floor, choose-a-card picks and the potions and relics held at a fight are read from the run's
-    # map history, which every upload type carries.
-    30: {"all": "HP entering a floor, choose-a-card picks and the potions and relics held at a fight can change in any run, from any upload type"},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"
