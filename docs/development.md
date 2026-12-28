@@ -84,15 +84,19 @@ can be selected. `--base` cannot be combined with `--changed`, which takes its o
 selection and the reason for each file without running anything. `tools/select_tests.py` picks them:
 
 - A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
-- A change to web files alone (`js/`, `site/`, `dashboard.css`) selects the tests whose source names the file or one
-  of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that reaches a web
-  file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next line.
-- Web files in a mixed change, docs, images and `intent-checks/` select the code naming the file or its folder, the
-  tests that import or load that code directly, and tests whose source names the file.
+- A web file (`js/`, `site/`, `dashboard.css`), whatever else changed with it, selects the tests whose source names
+  the file or one of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that
+  reaches a web file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next
+  line.
+- Docs, images and `intent-checks/` select the code naming the file or its folder, the tests that import or load that
+  code directly, and tests whose source names the file.
+- The installer scripts (`tools/install_build_watch.ps1`, `tools/install_daily_tests.ps1`) are workflow tools and
+  select the tests listed for them (`INSTALLERS`). Any other `.ps1` runs the full suite.
 - The runner's recorded timings and known failures (`test_timings.json`, `test_baseline_failures.json`) select the
   runner's own tests.
-- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
-  change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
+- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). The
+  ones that read no web file or intent check (`NOT_WEB`) are left out only when every changed file is a web file, an
+  intent check, or a `run.py` page edit (which keeps `test_derive_telemetry.py`).
 - An edit to `run.py` that only changes the bodies of page-building functions selects the tests that use page building
   or read `run.py` as text. Any other `run.py` edit runs the full suite. An edit to the runner, its lock or the
   selector selects their tests and the tests that import or name them.
