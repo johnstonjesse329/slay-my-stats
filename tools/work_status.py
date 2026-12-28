@@ -39,7 +39,7 @@ BROKEN_AFTER = 3
 CONFIRM_S = 10                 # one look: the pause before a second look agrees that a release stopped
 SUMMARY_CUT = 100
 BRIEF_RUN_S = 60               # a test run outside a release is not mentioned before it is this old
-SCHEMA = 6                     # of the snapshot saved in the watch state; raise it when its shape changes
+SCHEMA = 7                     # of the snapshot saved in the watch state; raise it when its shape changes
 LONG_GO_AHEAD_S = 15 * 60      # ready for prod for longer than this is said to be unusual
 READY = "READY FOR PROD, waiting for the go-ahead"
 HEARTBEAT = "Still running."
@@ -291,8 +291,11 @@ def release_records(state: dict, jobs_done: list) -> dict:
                   and (c.get("waivers") or {}).get(n, {}).get("tip") != tip}
         for stage, r in ((c.get("intent") or {}).get("results") or {}).items():
             if r.get("tip") == tip and not r.get("ok"):
+                failures = r.get("failures") or []
+                first = re.sub(r"https?://\S+\s*", "", str(failures[0])) if failures else ""
                 checks[f"{stage} page"] = {"verdict": "unchecked" if r.get("inconclusive") else "failed",
-                                           "at": epoch(r.get("at"))}
+                                           "at": epoch(r.get("at")), "count": len(failures), "of": r.get("checks"),
+                                           "first": cut(first, 160)}
         approval = c.get("approval") or {}
         approved = bool(tip) and approval.get("tip") == tip
         return {"id": c.get("id"), "tip": tip, "state": c.get("state"), "reason": c.get("invalid_reason") or "",
@@ -324,6 +327,12 @@ def release_records(state: dict, jobs_done: list) -> dict:
             "normal_s": statistics.median(durations) if durations else None,
             "normal_count": len(durations),
             "queue": [{"summary": e.get("summary") or b, "ready": epoch(e.get("ready_at"))} for b, e in queued]}
+
+
+def run_branches(cmd: str) -> list[str]:
+    """The branches `release.py run` was given."""
+    m = re.search(r'release\.py"?\s+run((?:\s+(?!-)\S+)*)', cmd)
+    return m[1].split() if m else []
 
 
 def ready_args(cmd: str) -> dict:
@@ -358,7 +367,7 @@ def collect(main: Path, common: Path, now: float, processes=list_processes) -> d
         "now": now, "processes_read": rows is not None, "stopped_confirmed": False,
         "procs": [{k: p[k] for k in ("kind", "sub", "pid", "created", "owner")} |
                   {"continue": p["kind"] == "release" and "--continue" in p["cmd"],
-                   "rollback": "--rollback" in p["cmd"], "redeploy": "--redeploy" in p["cmd"], **ready_args(p["cmd"]),
+                   "branches": run_branches(p["cmd"]), "rollback": "--rollback" in p["cmd"], "redeploy": "--redeploy" in p["cmd"], **ready_args(p["cmd"]),
                    "ref": next(iter(re.findall(r"--(?:ref|redeploy)[ =]([0-9a-f]{7,40})", p["cmd"])), None)}
                   for p in procs],
         "deployed": part("deploy timings", lambda: [
@@ -369,7 +378,7 @@ def collect(main: Path, common: Path, now: float, processes=list_processes) -> d
         "deploy": part("deploy", lambda: deploy_of(main, common, procs), None),
         **records, "unreadable": unreadable, "gone_confirmed": [], "gone_since": {}, "idle_since": None,
         "continue_died": None,
-        "entries": part("release records", lambda: {b: {"state": e.get("state"), "ready": epoch(e.get("ready_at"))}
+        "entries": part("release records", lambda: {b: {"state": e.get("state"), "ready": epoch(e.get("ready_at")), "summary": e.get("summary")}
                                                     for b, e in (state.get("entries") or {}).items()}, {}),
     }
     snapshot["jobs"], snapshot["bad_records"] = jobs, bad
@@ -449,7 +458,7 @@ def add_records(s: dict, entries: dict) -> None:
             continue
         if not any(p["pid"] in pids for p in s["procs"]):
             s["procs"].append({"kind": "run_tests" if j["kind"] == "tests" else "release", "sub": "run",
-                               "pid": j["pid"], "created": j["started"], "owner": None, "continue": False, "rollback": False,
+                               "pid": j["pid"], "created": j["started"], "owner": None, "branches": [], "continue": False, "rollback": False,
                                "redeploy": False, "ref": None})
         if j["kind"] == "tests":
             s["tests"].append({
@@ -489,6 +498,12 @@ def result_line(j: dict) -> tuple[str, bool] | None:
     return f"{name} stopped: {detail or 'reason not recorded'}.", True
 
 
+def told_by_page_check(s: dict, j: dict) -> bool:
+    """A release run that ended over a failed page check: the check's own post is the story."""
+    r = s["release"]
+    return j["kind"] == "release" and bool(r) and j["name"] == r["id"] and failed_page(r)
+
+
 def record_events(memory: dict, cur: dict) -> tuple[list, list]:
     """Every journal line not reported yet. The state file keeps the last line number seen per job."""
     posts, notes = [], []
@@ -504,7 +519,7 @@ def record_events(memory: dict, cur: dict) -> tuple[list, list]:
             if e["event"] == "first failure":
                 posts.append(f"{job_name(j)} has its first new failure: {e['name']}."
                              + (" It keeps going." if j["ended"] is None else ""))
-            elif e["event"] == "ended" and (line := result_line(j)):
+            elif e["event"] == "ended" and not told_by_page_check(cur, j) and (line := result_line(j)):
                 posts.append(line[0]) if line[1] else notes.append((e["at"], line[0]))
             elif e["event"] in ("waiting", "resumed"):
                 what = f"started waiting on {e['on']}" if e["event"] == "waiting" else "carried on"
@@ -693,6 +708,31 @@ def worked(s: dict, j: dict) -> float:
     return now - j["started"] - j["waited_s"] - (now - j["waiting_since"] if j["waiting_since"] else 0)
 
 
+def replaced(c: dict) -> bool:
+    return c["state"] == "invalid" and " moved to " in c["reason"]
+
+
+def failed_page(r: dict) -> bool:
+    return any(n.endswith(" page") and c["verdict"] == "failed" for n, c in r["checks"].items())
+
+
+def starting(s: dict) -> str | None:
+    """A release run that is the news: not yet in the record, or just given its number."""
+    r = s["release"]
+    runs = [p for p in s["procs"] if p["kind"] == "release" and p["sub"] == "run" and not p["continue"]]
+    if not runs:
+        return None
+    if r and r["state"] == "active":
+        new = not r["gamma"] and not r["checks"] and not r["approval"]
+        after = s["recent"] and replaced(s["recent"][-1])  # it follows one that was replaced
+        return f"Release {num(r['id'])} has started" if new and after and not release_job(s) else None
+    if release_open(s):
+        return None
+    names = [b for p in runs for b in p["branches"]]
+    said = "; ".join((s["entries"].get(b) or {}).get("summary") or b for b in names)
+    return f"Starting a release: {cut(said)}" if said else "Starting a release"
+
+
 def judge(s: dict) -> dict:
     now, r = s["now"], s["release"]
     problems = []  # (kind, key, sentence)
@@ -708,11 +748,14 @@ def judge(s: dict) -> dict:
         if r["state"] in ("active", "deployed"):
             for name, c in r["checks"].items():
                 if c["verdict"] == "failed":
-                    problems.append(("FAILED", f"{r['id']}:{name}", f"The {name} check failed."))
+                    what = f"The {name} check failed."
+                    if c.get("count"):
+                        what = f"{c['count']} of {c['of']} page checks failed on {name.split()[0]}: {c['first']}"
+                    problems.append(("FAILED", f"{r['id']}:{name}", what))
                 elif c["verdict"] == "unchecked":
                     problems.append(("COULD NOT CHECK", f"{r['id']}:{name}", f"The {name} check could not reach "
                                      "a result."))
-        if r["state"] == "invalid" and release_runs:
+        if r["state"] == "invalid" and release_runs and not replaced(r):
             problems.append(("FAILED", f"{r['id']}:invalid", "The release was set aside while it was still running."))
         if r["state"] == "active":
             approval = r["approval"] and not deploying(s) and not any(p["continue"] for p in release_runs)
@@ -721,7 +764,8 @@ def judge(s: dict) -> dict:
                 approval = False
                 problems.append(trouble)
             elif s["stopped_confirmed"]:
-                problems.append(("FAILED", f"{r['id']}:stopped", f"Release {num(r['id'])} stopped before finishing."))
+                why = "because of the failed page check" if failed_page(r) else "before finishing"
+                problems.append(("FAILED", f"{r['id']}:stopped", f"Release {num(r['id'])} stopped {why}."))
             elif not approval and release_runs and r["built"] and s["normal_s"]:
                 ratio = release_seconds(s) / s["normal_s"]
                 long = ratio >= LONG_FACTOR
@@ -787,6 +831,8 @@ def judge(s: dict) -> dict:
         state = side_job(s)
     if state == "On track" and only_tests(s):
         state = tests_headline(s)
+    if not worst and starting(s):
+        state = starting(s)
     if not worst and stopped_candidate(s):
         state = (f"Release {num(r['id'])} is merged, the next step has not started"
                  if not r["gamma"] and not r["checks"] else f"Release {num(r['id'])} has no program running it right now")
@@ -880,6 +926,11 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
             by = f"release {num(r['id'])}" if r["id"] != before["id"] else f"a newer build of release {num(r['id'])}"
             notes.append((now, f"The test run for release {num(before['id'])} ended, replaced by {by}, "
                                f"seen {when(now, now)}."))
+    if prev:
+        seen = {c["id"]: c for c in prev["recent"] + [prev["release"]] if c}
+        for c in cur["recent"] + [r]:
+            if c and replaced(c) and c["id"] in seen and not replaced(seen[c["id"]]):
+                notes.append((now, f"Release {num(c['id'])} was replaced: its branch was updated."))
     if did in ("undo", "back") and doing != did:
         n = num(prev["release"]["id"])
         name = "undo test" if did == "undo" else f"redeploy of release {n}"
@@ -905,7 +956,8 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
             lead = "Work ended unexpectedly" if key.endswith(":stopped") else \
                 {"FAILED": "Failed", "COULD NOT CHECK": "Could not check", "STUCK?": "Looks stuck",
                  "LONG WAIT": "Long wait"}[kind]
-            posts.append(text if key.startswith("gone:") or text.startswith(lead) else f"{lead}: {text}")
+            own = key.startswith("gone:") or text.startswith(lead) or " because of the failed page check" in text
+            posts.append(text if own else f"{lead}: {text}")
     new_keys = {p[1] for p in j["problems"]}
     posts += [f"No longer stuck: {text}" for kind, key, text in old.values()
               if kind == "STUCK?" and key not in new_keys and progressed(prev, cur, key)]
@@ -953,13 +1005,13 @@ def span(seconds: float) -> str:
     return f"{m} min" if m < 90 else f"{m // 60} h {m % 60} min"
 
 
-def cut(text: str) -> str:
+def cut(text: str, limit: int = SUMMARY_CUT) -> str:
     text = " ".join(text.split()).replace("\u2014", ",").replace("\u2192", "to")
-    if len(text) <= SUMMARY_CUT:
+    if len(text) <= limit:
         return text
-    head = text[:SUMMARY_CUT + 1]
+    head = text[:limit + 1]
     end = max((m.end() for m in re.finditer(r"[.!?](?= )", head)), default=0)
-    if end >= SUMMARY_CUT // 2:
+    if end >= limit // 2:
         return head[:end]
     return head.rsplit(" ", 1)[0].rstrip(" ,;:.(") + "..."
 

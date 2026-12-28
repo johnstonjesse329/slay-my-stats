@@ -649,3 +649,37 @@ def test_saved_state_holds_no_journal_and_history_is_read_from_its_tail(records)
     history = records.main / "progress" / "history.jsonl"
     history.write_text("x\n" * 200000 + json.dumps({"kind": "tests"}) + "\n", encoding="utf-8")
     assert len(ws.tail_rows(history)) == 1
+
+
+def test_a_replaced_release_is_not_a_failure_and_the_new_run_is_the_headline(repo):
+    old = release("20261228-24", "invalid", invalid_reason="claude/x moved to d4b4426 after the release was built")
+    entries = {"claude/x": {"summary": "Boss deaths count Act 3 only", "state": "ready"}}
+    repo.state(release("20261228-24"), entries=entries)
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30)
+    repo.state(old, entries=entries)
+    repo.procs = [proc(12, "python tools/release.py run claude/x", created=T0 + 40)]
+    s = repo.look(T0 + 50)
+    assert ws.judge(s)["state"] == "Starting a release: Boss deaths count Act 3 only" and not ws.judge(s)["problems"]
+    out = watch(repo, T0 + 60, ack_of(first), every=1)
+    assert "Release 24 was replaced: its branch was updated" in out and "FAILED" not in out
+    repo.state(release("20261228-25"), [old], entries)
+    assert ws.judge(repo.look(T0 + 70))["state"] == "Release 25 has started"
+    repo.state(old, entries=entries)
+    repo.procs = []
+    assert ws.judge(repo.look(T0 + 80))["state"] == "Nothing is running"
+
+
+def test_a_failed_page_check_is_named_and_the_stop_is_the_same_story(repo):
+    failures = ["claude-x: Card hover lists every card: https://gamma.example.com/u/a#detail/1: .stat min 1, got 0" + "y" * 200]
+    broken = release(gamma_deployed_at=stamp(T0), intent={"results": {"gamma": {
+        "tip": "a" * 40, "ok": False, "checks": 6, "failures": failures, "at": stamp(T0 + 5)}}})
+    repo.state(broken)
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30)
+    assert "1 of 6 page checks failed" in first and "Card hover lists every card: .stat min 1" in first
+    assert "https://" not in first and "y" * 170 not in first
+    repo.procs = []
+    out = watch(repo, T0 + 60, ack_of(first), every=1)
+    assert "Release R2 stopped because of the failed page check" in out
+    assert "Work ended unexpectedly" not in out
