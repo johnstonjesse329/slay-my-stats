@@ -741,7 +741,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertNotIn("followed", entry)
 
     def test_help_shop_later_choice_counts_cleaned_options(self):
-        entry, = self.helped([self.split_shop(["CARD.A", "CARD.B", "CARD.MOD-X"], asked=False),
+        entry, = self.helped([self.split_shop(["CARD.A", "CARD.B"], asked=False),
                               self.split_shop(["CARD.B", "CARD.MOD-X"], pick=0)])
         self.assertNotIn("followedCall", entry)
 

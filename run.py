@@ -1639,7 +1639,8 @@ def _merge_shop_repeats(entries, run_floors=(), visits=None):
             part = group[asked] if asked is not None else {}
             # asked later, on marks never seen (the first member's), or given nothing (an error): only a call of that
             # member can be judged, src calls elsewhere or not
-            if asked is not None and (info["src"] or asked or part.get("error")):
+            errored = isinstance(part.get("error"), str) and bool(part["error"])  # as _help_used keeps it
+            if asked is not None and (info["src"] or asked or errored):
                 options = part.get("options") if isinstance(part.get("options"), list) else []
                 judged = _shop_call_from(first, part)
                 if judged is None:
