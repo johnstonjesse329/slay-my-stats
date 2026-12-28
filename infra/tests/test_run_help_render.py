@@ -44,6 +44,15 @@ class RunHelpRender(unittest.TestCase):
     CARD = {"kind": "card", "floor": 2, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}],
             "taken": ["CARD.A"], "call": {"src": "bot", "pick": 0}, "followedCall": True}
 
+    def test_a_one_card_shop_stays_when_asked_on_or_bought_from(self):
+        def tags(**extra):
+            shop = {"kind": "shop", "floor": 2, "options": [{"id": "CARD.A"}], "taken": [], "modTaken": [],
+                    "call": {"src": "bot", "pick": -1}, **extra}
+            return render({"help": [shop]}, 2, [shop])["panel"].count('class="run-help-floor-n"')
+        self.assertEqual(tags(asked=True), 1)
+        self.assertEqual(tags(asked=False), 0)
+        self.assertEqual(tags(asked=False, taken=["RELIC.X"], modTaken=["RELIC.X"]), 1)
+
     def test_no_source_label_anywhere_and_both_sources_look_the_same(self):
         out = {}
         for src in ("bot", "ours"):
@@ -210,6 +219,16 @@ class RunHelpRender(unittest.TestCase):
     SHOP = {"kind": "shop", "floor": 3, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}], "taken": ["CARD.A"],
             "modTaken": ["CARD.A", "RELIC.X", "CARD_REMOVAL"], "call": {"src": "bot", "pick": 1}, "bot": {"id": "CARD.B"},
             "followedCall": False}
+
+    def test_shop_rows_and_entries_marked_apart_are_not_folded_into_the_one_before(self):
+        count = lambda help, floor: table(render({"help": help}, floor, [])["panel"])["Total"][0]
+        self.assertEqual(count([self.SHOP, self.SHOP], 3), "2")
+        sel = {"kind": "card_select", "floor": 4, "asked": True, "options": ["CARD.A", "CARD.B"], "taken": ["CARD.A"],
+               "call": {"src": "bot", "pick": 0}, "followedCall": True}
+        self.assertEqual(count([sel, sel], 4), "1")
+        self.assertEqual(count([sel, dict(sel, apart=True)], 4), "2")
+        dropped = dict(sel, options=["CARD.A"], apart=True)  # a one-option call is not drawn; its mark carries on
+        self.assertEqual(count([sel, dropped, sel], 4), "2")
 
     def test_shop_lists_every_purchase_and_names_the_advised_card(self):
         html = render({}, 3, [self.SHOP])["floor"]

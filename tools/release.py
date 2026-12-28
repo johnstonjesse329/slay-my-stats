@@ -523,7 +523,8 @@ def intent_ready(repo, cfg, branch: str, sha: str, say=print) -> dict | None:
         say(f"intent: running {path} against {'origin/' + cfg['BASE'] + ' (baseline: new expectations must fail)' if baseline else 'the branch build'}...")
         try:
             with intent_worktree(repo, ref, kind, say) as wt, ic.serve_local(wt, [player], rederive=obj.get("rederive") is True,
-                                                                           slug=ic.branch_slug(branch), label=kind) as url:
+                                                                           slug=ic.branch_slug(branch), label=kind,
+                                                                           reparse=ic.reparse_uploads(obj)) as url:
                 res = ic.run_spec([obj], url, shots_dir=shots, baseline=baseline)
         except ic.IntentError as e:
             raise Refused(f"the intent check could not run: {e}")
@@ -613,7 +614,8 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
                 # A spec that asks for re-derived data is served apart, so the others see the data they always did.
                 for o in again:
                     with ic.serve_local(wt, [o.get("player") or ic.DEFAULT_PLAYER], rederive=True,
-                                        slug=ic.branch_slug(o["branch"]), label="release") as url:
+                                        slug=ic.branch_slug(o["branch"]), label="release",
+                                        reparse=ic.reparse_uploads(o)) as url:
                         res = ic.merge_results(res, ic.run_spec([o], url, shots_dir=shots_dir, keep_shots=shots))
             else:
                 reached, seen = ic.wait_for_sha(lambda: served_sha(repo, stage), tip, wait, say, sleep)

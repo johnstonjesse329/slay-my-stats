@@ -23,6 +23,7 @@ ALLOWLIST = {
     # single-player listing.
     "upload_check.py",
     "build_showcase.py",      # reads single telemetry keys for the showcase build
+    "intent_check.py",        # its raw/ paths are local files under local_data on disk; it never calls S3
 }
 
 READS = re.compile(r"get_object|list_objects_v2|\.paginate\(|\.list\(|\.get\(")

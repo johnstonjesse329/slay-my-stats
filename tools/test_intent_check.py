@@ -22,6 +22,8 @@ ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 import intent_check as ic  # noqa: E402
 
+REAL_RUN = subprocess.run  # some tests replace subprocess.run
+
 try:
     import playwright.sync_api  # noqa: F401
     HAVE_PW = True
@@ -60,6 +62,19 @@ class Validate(unittest.TestCase):
         self.has(lambda o: o.update(rederive="yes"), "rederive must be true or false")
         self.has(lambda o: o.update(rederive=1), "rederive must be true or false")
         self.has(lambda o: o.update(rederived=True), "unknown key 'rederived'")
+
+    def test_reparse_takes_upload_stamps_only_and_needs_rederive(self):
+        name = "20260101T000000Z"
+        good = {"uploads": [name]}
+        self.assertEqual(self.problems(lambda o: o.update(rederive=True, reparse=good)), [])
+        self.has(lambda o: o.update(reparse=good), "reparse needs")
+        for bad in ({"uploads": []}, {"uploads": ["raw/1/" + name]}, {"uploads": [name + "-AAAAAAAAAAAAAAAA.mod.ndjson.gz"]},
+                    {"uploads": [name + "-AAAAAAAAAAAAAAAA"]}, {"uploads": [name + "\n"]}, {"uploads": name}, {}):
+            self.has(lambda o: o.update(rederive=True, reparse=bad), "reparse.uploads must be")
+        self.has(lambda o: o.update(rederive=True, reparse=[name]), "reparse must be")
+        self.has(lambda o: o.update(rederive=True, reparse={**good, "all": True}), "unknown key 'all'")
+        self.assertEqual(ic.reparse_uploads({"reparse": good}), [name])
+        self.assertEqual(ic.reparse_uploads({}), [])
 
     def test_patch_runs_schema(self):
         def add(v):
@@ -504,7 +519,7 @@ class Rederive(unittest.TestCase):
     def test_a_scratch_copy_is_derived_with_the_worktrees_code_and_removed(self):
         cmd, kw = self.run_derive("baseline")
         self.assertEqual(kw["cwd"], self.wt.resolve())
-        self.assertEqual(cmd[4:], [str(self.scratch / "feat-x" / "baseline"), "111", "pat"])
+        self.assertEqual(cmd[4:], [str(self.scratch / "feat-x" / "baseline"), "111", "pat", str(self.main)])
         self.assertEqual(cmd[3], str(self.wt.resolve()))  # the code that reads the logs is this worktree's own
         self.assertEqual(self.during, ["telemetry/111/1.json.gz", "users/_index.json.gz", "users/pat.json.gz",
                                        "users/pat/2026-12.json.gz"])
@@ -547,6 +562,61 @@ class Rederive(unittest.TestCase):
         with self.assertRaisesRegex(ic.IntentError, "scratch folder"):
             with ic.rederived_users(self.wt, "pat", "feat-x", "branch", scratch_root=self.base / "no-drive" / "scratch"):
                 pass
+
+    def test_reparse_copies_only_the_listed_uploads_and_hands_them_to_the_worktree(self):
+        data = self.main / "local_data"
+        (data / "raw" / "111").mkdir(parents=True)
+        (data / "coop").mkdir()
+        (data / "coop" / "s.json.gz").write_bytes(b"seed")
+        one, two = "20260101T000000Z", "20260102T000000Z"
+        full = one + "-AAAAAAAAAAAAAAAA.mod.ndjson.gz"
+        for name in (full, two + "-BBBBBBBBBBBBBBBB.ndjson.gz"):
+            (data / "raw" / "111" / name).write_bytes(b"raw")
+        with ic.rederived_users(self.wt, "pat", "feat-x", "branch", scratch_root=self.scratch,
+                                reparse=[one]):
+            pass
+        cmd, _ = self.calls[-1]
+        self.assertEqual(cmd[-1], full)
+        self.assertEqual([p for p in self.during if p.startswith(("raw/", "coop/"))], ["coop/s.json.gz", "raw/111/" + full])
+        self.assertIn("ids/111.json.gz", self.during)
+
+    def refused_upload(self, message):
+        with self.assertRaisesRegex(ic.IntentError, message):
+            with ic.rederived_users(self.wt, "pat", "feat-x", "branch", scratch_root=self.scratch,
+                                    reparse=["20260101T000000Z"]):
+                pass
+        self.assertEqual(self.calls, [])
+
+    def test_a_missing_upload_is_refused_before_anything_runs(self):
+        self.refused_upload(r"no raw upload 20260101T000000Z for pat. Copy .*local_data")
+
+    def test_two_uploads_with_one_stamp_are_refused(self):
+        raw = self.main / "local_data" / "raw" / "111"
+        raw.mkdir(parents=True)
+        for name in ("20260101T000000Z-AAAAAAAAAAAAAAAA.ndjson.gz", "20260101T000000Z-BBBBBBBBBBBBBBBB.mod.ndjson.gz"):
+            (raw / name).write_bytes(b"raw")
+        self.refused_upload(r"2 raw uploads of pat start 20260101T000000Z")
+
+    def test_held_or_rejected_runs_refuse_the_reparse_with_the_counts(self):
+        """The real REDERIVE script, against stand-ins for the worktree's modules."""
+        stubs = self.base / "stubs"
+        stubs.mkdir()
+        (stubs / "preview.py").write_text("ROOT = None\ndef sync_inputs(*a): pass\ndef borrowed_names(m): return [[]]\n")
+        (stubs / "rebuild_profiles.py").write_text("def rederive_measured(*a, **k): return {'runs': 1}\n")
+        name = "20260101T000000Z-AAAAAAAAAAAAAAAA.ndjson.gz"
+
+        def run(**counts):
+            got = {"status": "done", "slug": "pat", "added": 3, "duplicates": 0, **counts}
+            (stubs / "handler.py").write_text(f"def DirStore(root): pass\ndef process_upload(*a, **k): return {got!r}\n")
+            return REAL_RUN([sys.executable, "-B", "-c", ic.REDERIVE, str(stubs), "root", "111", "pat", "main", name],
+                                  cwd=stubs, capture_output=True, text=True)
+
+        self.assertEqual(run(held=0, rejected=0).returncode, 0)
+        for held, rejected in ((2, 0), (0, 1)):
+            p = run(held=held, rejected=rejected)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn(f"20260101T000000Z left runs out: {held} held, {rejected} rejected", p.stderr)
+            self.assertNotIn("AAAAAAAAAAAAAAAA", p.stderr)
 
     def test_serve_local_serves_the_scratch_users_only_when_asked(self):
         seen = []

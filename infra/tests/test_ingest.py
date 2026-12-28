@@ -10,6 +10,8 @@ import contextlib
 import gzip
 import io
 import json
+import logging
+from unittest import mock
 import os
 import re
 import subprocess
@@ -641,24 +643,24 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         marks = {"CARD.KI_WHIP", "CARD.CHO_KI", "CARD.CHO_READY", "CARD.PURITY"}
 
         def shop(ids, floor=8, **extra):
-            return {"kind": "shop", "floor": floor, "asked": True, "taken": [],
+            return {"kind": "shop", "floor": floor, "asked": False, "taken": [],
                     "options": [{"id": i, "mark": "yellow"} if i in marks else i for i in ids], **extra}
         e2 = [i for i in full if i not in ("CARD.KI_WHIP", "CARD.CHO_KI")]
         e3 = [i for i in e2 if i != "CARD.PURITY"]
         e4 = [i for i in e3 if i != "CARD.CHO_READY"]
         entry, = self.helped([shop(full), shop(e2, followed=False), shop(e3), shop(e4)])
         self.assertEqual(entry["taken"], ["CARD.KI_WHIP", "CARD.CHO_KI", "CARD.PURITY", "CARD.CHO_READY"])
-        self.assertIs(entry["followed"], True)
+        self.assertNotIn("followed", entry)  # no run file: a stock difference alone earns no verdict
         self.assertEqual([o["id"] for o in entry["options"]], full)
-        self.assertTrue(entry["asked"])
+        self.assertFalse(entry["asked"])
 
     def test_help_merged_shop_visit_keeps_every_entrys_values(self):
         def vals(n, bars):
             return {"model": 7, "need": 0, "take": [0.1] * n, "bars": [bars] * n}
         entry, = self.helped([
-            {"kind": "shop", "floor": 8, "options": ["CARD.A", "CARD.B", "CARD.C"], "values": vals(3, 2), "party": 1},
-            {"kind": "shop", "floor": 8, "options": ["CARD.B", "CARD.C"], "values": vals(2, 1), "pick1": False},
-            {"kind": "shop", "floor": 8, "options": ["CARD.C"], "values": vals(1, 0), "error": "x"}])
+            {"kind": "shop", "floor": 8, "asked": False, "options": ["CARD.A", "CARD.B", "CARD.C"], "values": vals(3, 2), "party": 1},
+            {"kind": "shop", "floor": 8, "asked": False, "options": ["CARD.B", "CARD.C"], "values": vals(2, 1), "pick1": False},
+            {"kind": "shop", "floor": 8, "asked": False, "options": ["CARD.C"], "values": vals(1, 0), "error": "x"}])
         self.assertEqual(entry["values"], vals(3, 2))
         self.assertEqual([r["values"] for r in entry["repeats"]], [vals(2, 1), vals(1, 0)])
         self.assertEqual((entry["repeats"][0]["pick1"], entry["repeats"][1]["error"]), (False, "x"))
@@ -672,10 +674,69 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                            {"kind": "shop", "floor": 9, "options": ["CARD.A"]}])
         self.assertEqual([e["floor"] for e in got], [2, 9])
 
-    def test_help_shop_entries_that_are_not_subsets_are_not_merged(self):
-        got = self.helped([{"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.B"]},
-                           {"kind": "shop", "floor": 2, "options": ["CARD.A", "CARD.C"]}])
-        self.assertEqual(len(got), 2)
+    # --- shop rows: each asked entry is its own, the others fold into one of them, a visit never asked on is one ---
+
+    def shop_entry(self, options, taken=(), asked=True, pick=None, floor=2, marks=()):
+        e = {"kind": "shop", "floor": floor, "asked": asked, "taken": list(taken),
+             "options": [{"id": i, "mark": "green"} if i in marks else i for i in options]}
+        if pick is not None:
+            e["call"] = {"src": "bot", "pick": pick}
+        return e
+
+    def test_every_asked_shop_entry_stays_its_own_row(self):
+        shelf = ["CARD.A", "CARD.B", "CARD.C"]
+        got = self.helped([self.shop_entry(shelf, ["CARD.A"], pick=0), self.shop_entry(shelf[1:], ["CARD.B"], pick=0),
+                           self.shop_entry(shelf[2:], [], pick=-1)])
+        self.assertEqual([e["taken"] for e in got], [["CARD.A"], ["CARD.B"], []])
+        self.assertEqual([len(e["options"]) for e in got], [3, 2, 1])
+        self.assertEqual([e.get("followedCall") for e in got], [True, True, None])
+        self.assertEqual([("repeats" in e, "apart" in e) for e in got], [(False, False)] * 3)
+
+    def test_a_shop_entry_not_asked_on_folds_into_the_asked_row_before_it(self):
+        shelf = ["CARD.A", "CARD.B", "CARD.C"]
+        sel = {"kind": "card_select", "floor": 2, "options": ["CARD.X", "CARD.Y"], "taken": ["CARD.X"], "call": {"src": "bot", "pick": 0}}
+        got = self.helped([self.shop_entry(shelf, ["CARD.A"], pick=1, marks=["CARD.B"]), sel,
+                           self.shop_entry(shelf[1:], ["CARD.B"], asked=False, pick=0),
+                           self.shop_entry(shelf[1:], ["CARD.C"], pick=1)])
+        self.assertEqual([e["kind"] for e in got], ["shop", "card_select", "shop"])
+        first = got[0]
+        self.assertEqual((first["asked"], first["taken"], first["modTaken"], len(first["repeats"])),
+                         (True, ["CARD.A", "CARD.B"], ["CARD.A", "CARD.B"], 1))
+        # the call's pick was bought from the folded entry only: the asked row did not follow it
+        self.assertEqual((first["followedCall"], first["followed"]), (False, False))
+        self.assertEqual((got[2]["taken"], got[2]["followedCall"]), (["CARD.C"], True))
+
+    def test_a_shop_entry_not_asked_on_folds_forward_when_no_asked_row_precedes(self):
+        shelf = ["CARD.A", "CARD.B"]
+        got = self.helped([self.shop_entry(shelf, ["CARD.A"], asked=False),
+                           self.shop_entry(shelf[1:], [], pick=-1)])
+        entry, = got
+        self.assertEqual((entry["asked"], entry["taken"], [o["id"] for o in entry["options"]]), (True, ["CARD.A"], ["CARD.B"]))
+        row, = self.helped([self.shop_entry(shelf, ["CARD.A"], asked=False),
+                            self.shop_entry(shelf, [], pick=-1)])
+        self.assertEqual((row["taken"], row["followedCall"]), (["CARD.A"], True))  # left with nothing bought, as asked
+
+    def test_a_visit_never_asked_on_is_one_row_judged_on_the_first_call_and_every_purchase(self):
+        shelf = ["CARD.A", "CARD.B", "CARD.C"]
+        other = {"kind": "card", "floor": 2, "options": ["CARD.X"]}
+        got = self.helped([self.shop_entry(shelf, ["CARD.A"], asked=False, pick=1), other,
+                           self.shop_entry(shelf[1:], ["CARD.B", "RELIC.X"], asked=False, pick=0),
+                           self.shop_entry(["CARD.D"], ["CARD.D"], asked=False, pick=0)])
+        shop, = [e for e in got if e["kind"] == "shop"]
+        self.assertEqual((shop["asked"], shop["taken"], shop["followedCall"]),
+                         (False, ["CARD.A", "CARD.B", "RELIC.X", "CARD.D"], True))
+
+    def test_entries_left_next_to_each_other_by_folding_are_marked_apart(self):
+        sel = {"kind": "card_select", "floor": 2, "options": ["CARD.X", "CARD.Y"], "taken": ["CARD.X"], "call": {"src": "bot", "pick": 0}}
+        shelf = ["CARD.A", "CARD.B"]
+        got = self.helped([self.shop_entry(shelf), sel, self.shop_entry(shelf, asked=False), dict(sel, options=["CARD.Y"])])
+        self.assertEqual([(e["kind"], e.get("apart", False)) for e in got],
+                         [("shop", False), ("card_select", False), ("card_select", True)])
+
+    def test_help_violations_fire_on_a_not_asked_shop_row_beside_another(self):
+        row = {"kind": "shop", "floor": 3, "options": [{"id": "A"}], "taken": []}
+        self.assertEqual(handler.run.help_violations([dict(row, asked=True), dict(row, asked=True)]), [])
+        self.assertEqual(len(handler.run.help_violations([dict(row, asked=True), dict(row, asked=False)])), 1)
 
     def test_help_violations_fire_on_a_crafted_repeat_and_a_verdict_without_pick(self):
         opts = [{"id": "A"}, {"id": "B"}]
@@ -704,17 +765,63 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         for marks in (True, False):
             with self.subTest(marks=marks), self.assertNoLogs("run", "ERROR"):
                 shelf = [("CARD.A", False), ("CARD.B", False), ("CARD.C", False), ("CARD.D", False)]
-                entry, = self.helped(self.old_shop_entries(marks), floors=[shelf])
-                self.assertEqual((entry["taken"], entry["takenFrom"], entry["modTaken"]), ([], "run", []))
-                self.assertEqual(entry["tookMarks"], [])
-                self.assertEqual(handler.run.help_violations([entry]), [])
-                self.assertNotIn("followedCall", entry)
-                if not marks:
-                    self.assertNotIn("followed", entry)
+                for entry in self.helped(self.old_shop_entries(marks), floors=[shelf]):  # both asked: two rows
+                    self.assertEqual((entry["taken"], entry["modTaken"], entry["tookMarks"]), ([], [], []))
+                    self.assertEqual(handler.run.help_violations([entry]), [])
+                    self.assertNotIn("followedCall", entry)
+                    if not marks:
+                        self.assertNotIn("followed", entry)
 
     def test_old_shop_stock_shrink_still_counts_when_the_run_file_cannot_say(self):
-        entry, = self.helped(self.old_shop_entries(True))  # no shop on that floor in the run file
-        self.assertEqual((entry["taken"], entry["takenFrom"]), (["CARD.A", "CARD.D"], "mod"))
+        first, second = self.helped(self.old_shop_entries(True))  # no shop on that floor in the run file
+        self.assertEqual((first["taken"], first["takenFrom"], second["taken"]), (["CARD.A", "CARD.D"], "mod", []))
+
+    def test_old_shop_stock_shrink_is_one_rows_buy_only_when_the_run_file_confirms_it(self):
+        shelf = [("CARD.A", True), ("CARD.B", False), ("CARD.C", False), ("CARD.D", False)]
+        first, second = self.helped(self.old_shop_entries(True), floors=[shelf])
+        self.assertEqual((first["taken"], first["followed"], second["taken"]), (["CARD.A"], True, []))
+
+    def old_row(self, options, marked, asked=True):
+        return {"kind": "shop", "floor": 1, "asked": asked, "taken": [],
+                "options": [{"id": i, "mark": "green"} if i == marked else i for i in options]}
+
+    def test_old_shop_buy_no_stock_change_shows_goes_to_the_row_that_offered_it(self):
+        shelf = [("CARD.A", True), ("CARD.B", False), ("CARD.C", False)]
+        entry, = self.helped([self.old_row(["CARD.A", "CARD.B", "CARD.C"], "CARD.A"),
+                              self.old_row(["CARD.D", "CARD.B", "CARD.C"], None, asked=False)], floors=[shelf])
+        self.assertEqual((entry["taken"], entry["followed"]), (["CARD.A"], True))
+
+    def test_old_shop_rows_each_get_their_confirmed_buy(self):
+        shelf = [("CARD.A", True), ("CARD.B", False), ("CARD.C", True)]
+        first, second = self.helped([self.old_row(["CARD.A", "CARD.B", "CARD.C"], "CARD.A"),
+                                     self.old_row(["CARD.B", "CARD.C"], "CARD.C")], floors=[shelf])
+        self.assertEqual((first["taken"], first["followed"]), (["CARD.A"], True))
+        self.assertEqual((second["taken"], second["takenFrom"], second["followed"]), (["CARD.C"], "run", True))
+        self.assertEqual(second["modTaken"], [])
+
+    def test_old_shop_buy_nobody_offered_leaves_the_last_row_unjudged(self):
+        shelf = [("CARD.A", False), ("CARD.B", False), ("CARD.Z", True)]
+        first, second = self.helped([self.old_row(["CARD.A", "CARD.B"], "CARD.A"),
+                                     self.old_row(["CARD.A", "CARD.B"], "CARD.A")], floors=[shelf])
+        self.assertIs(first["followed"], False)
+        self.assertNotIn("followed", second)
+
+    def test_old_shop_unconfirmed_stock_shrink_never_earns_followed(self):
+        first, _ = self.helped(self.old_shop_entries(True))
+        self.assertNotIn("followed", first)
+
+    def test_a_src_shop_row_is_never_followed_on_a_stock_shrink(self):
+        got = self.helped([self.shop_entry(["CARD.A", "CARD.B"], pick=0, marks=["CARD.A"]),
+                           self.shop_entry(["CARD.B"], pick=-1)])
+        self.assertEqual((got[0]["taken"], got[0]["followed"], got[0]["followedCall"]), ([], False, False))
+
+    def test_help_comparison_reads_the_folded_entries_stock_and_taken(self):
+        row = {"kind": "shop", "floor": 1, "options": [{"id": "CARD.A"}], "modTaken": [], "call": {"src": "bot"},
+               "repeats": [{"options": ["CARD.B"], "taken": ["RELIC.X"]}]}
+        buys = {1: {"ids": ["RELIC.X", "CARD.B"], "potionsSure": False}}
+        problem, = handler.run.help_disagreements([row], buys)
+        self.assertIn("['CARD.B']", problem)
+        self.assertNotIn("RELIC.X", problem)
 
     def test_old_grid_entry_with_empty_taken_has_no_verdict(self):
         opts = [{"id": "CARD.A", "mark": "yellow"}, "CARD.B", {"id": "CARD.C", "mark": "yellow"}]
@@ -749,7 +856,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                                   "relic_choices": [{"choice": "RELIC.X", "was_picked": True}],
                                   "potion_choices": [{"choice": "POTION.Y", "was_picked": True}],
                                   "current_gold": 53, "gold_spent": 332}]}
-        shop = lambda ids: {"kind": "shop", "floor": 1, "asked": True, "taken": [],
+        shop = lambda ids: {"kind": "shop", "floor": 1, "asked": False, "taken": [],
                             "options": [{"id": i, "mark": "yellow"} if i != "CARD.B" else i for i in ids]}
         mod = {"help": [shop(shelf), shop(["CARD.B", "CARD.C"]), shop(["CARD.B"])]}
         parsed = handler.run.parse_run_data(
@@ -761,9 +868,102 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual((entry["taken"], entry["takenFrom"], entry["followed"]), (["CARD.A", "CARD.C"], "run", True))
         self.assertEqual(handler.run.help_violations(parsed["help"]), [])
 
-    def test_help_violation_when_run_shows_nothing_the_mod_saw_taken(self):
-        self.assertEqual(len(handler.run.help_violations([{"kind": "shop", "floor": 1, "options": [{"id": "A"}],
-            "taken": [], "takenFrom": "run", "modTaken": ["A"]}])), 1)
+    def shop_visit(self, mod_taken, src="bot", options=("CARD.A", "CARD.B"), **node):
+        """Parse a run whose one node is a shop with these player stats; returns (help entry, warning lines)."""
+        raw = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [node]}
+        entry = {"kind": "shop", "floor": 1, "asked": True, "options": list(options), "taken": list(mod_taken),
+                 "bot": {"id": "LEAVE"}}
+        if src:
+            entry["call"] = {"src": src, "pick": -1}
+        with self.assertLogs("run", "WARNING") as logs:
+            logging.getLogger("run").warning("sentinel")
+            parsed = handler.run.parse_run_data(
+                minimal_run(1700000002, map_point_history=[[raw]], slay_my_stats_mod={"help": [entry]}), steam_id=STEAM_ID)
+        self.assertEqual([r for r in logs.records if r.levelname == "ERROR"], [])
+        return parsed["help"][0], [r.getMessage() for r in logs.records[1:]]
+
+    def test_help_relic_only_shop_visit_logs_nothing(self):
+        _, lines = self.shop_visit(["RELIC.X"], bought_relics=["RELIC.X"])
+        self.assertEqual(lines, [])
+
+    def test_help_mod_listing_an_unbought_card_is_a_warning(self):
+        _, lines = self.shop_visit(["CARD.A"], card_choices=[{"card": {"id": "CARD.A"}, "was_picked": False}])
+        line, = lines
+        self.assertTrue(line.startswith("run.help mod and run file differ"), line)
+        self.assertIn("CARD.A", line)
+
+    def test_help_empty_mod_list_with_purchases_is_a_warning(self):
+        entry, lines = self.shop_visit([], cards_gained=[{"id": "CARD.A"}], relic_choices=[{"choice": "RELIC.X", "was_picked": True}],
+                                       cards_removed=[{"id": "CARD.STRIKE"}], potion_choices=[{"choice": "POTION.Y", "was_picked": True}])
+        self.assertEqual(entry["modTaken"], [])
+        line, = lines
+        self.assertIn("['CARD.A', 'RELIC.X', 'POTION.Y', 'CARD_REMOVAL']", line)
+
+    def test_help_pickup_relic_items_are_not_purchases(self):
+        gained = {"cards_gained": [{"id": "CARD.A"}], "potion_choices": [{"choice": "POTION.Y", "was_picked": True}]}
+        _, lines = self.shop_visit(["RELIC.ORRERY", "POTION.Y"], bought_relics=["RELIC.ORRERY"], **gained)
+        self.assertEqual(lines, [])
+        _, lines = self.shop_visit([], bought_relics=["RELIC.ORRERY"], **gained)
+        self.assertIn("['RELIC.ORRERY', 'POTION.Y']", lines[0])
+
+    def test_help_shop_entry_without_a_src_is_not_checked_for_missing_buys(self):
+        _, lines = self.shop_visit([], src=None, bought_relics=["RELIC.X"])
+        self.assertEqual(lines, [])
+
+    def test_help_malformed_shop_stats_never_break_the_parse(self):
+        for node in ({"bought_relics": 5}, {"bought_relics": [["x"], {}, 3]}, {"bought_potions": "x"},
+                     {"bought_potions": [{}]}, {"potion_choices": [{"choice": ["x"], "was_picked": True}]},
+                     {"potion_choices": [{"choice": 7, "was_picked": True}]}):
+            _, lines = self.shop_visit([], **node)
+            self.assertEqual(lines, [], node)
+        bad = {"map_point_type": "shop", "player_stats": [{"relic_choices": [5, {"choice": {}, "was_picked": True}],
+                                                           "potion_choices": 5}]}
+        self.assertEqual(handler.run._shop_buys({"map_point_history": [[bad]]}, 0, {1: [["x"], 4]}),
+                         {1: {"ids": [], "potionsSure": False}})
+
+    def test_help_a_fault_in_the_comparison_is_a_warning_and_the_run_parses(self):
+        with mock.patch.object(handler.run, "help_disagreements", side_effect=TypeError("boom")):
+            entry, lines = self.shop_visit([])
+        self.assertEqual(entry["kind"], "shop")
+        line, = lines
+        self.assertTrue(line.startswith("run.help comparison failed"), line)
+
+    def test_help_bought_potions_are_purchases_even_with_a_potion_pickup_relic(self):
+        _, lines = self.shop_visit(["RELIC.CAULDRON"], bought_relics=["RELIC.CAULDRON"], bought_potions=["POTION.Y"],
+                                   potion_choices=[{"choice": "POTION.Z", "was_picked": True}])
+        line, = lines
+        self.assertIn("['POTION.Y']", line)
+
+    def test_help_missing_buys_need_a_src_call_on_every_entry_with_a_list(self):
+        sourced = {"kind": "shop", "floor": 1, "options": [{"id": "CARD.A"}], "modTaken": [], "call": {"src": "bot"}}
+        buys = {1: {"ids": ["RELIC.X"], "potionsSure": False}}
+        other = {"kind": "shop", "floor": 1, "options": [{"id": "CARD.B"}], "modTaken": []}
+        self.assertEqual(handler.run.help_disagreements([sourced, other], buys), [])
+        del other["modTaken"]
+        self.assertEqual(len(handler.run.help_disagreements([sourced, other], buys)), 1)
+
+    def test_pickup_relics_match_the_game_source(self):
+        # A fixed copy of what the game source says, so this runs the same everywhere (the deploy export has no
+        # decompile). To refresh after a game patch: in MegaCrit.Sts2.Core.Models.Relics, take each relic whose
+        # AfterObtained, or a method of its class that it calls, matches
+        #   card:    CardPileCmd.Add(..PileType.Deck, AddCurse(s)ToDeck, CardCmd.Transform, new (Special)CardReward(
+        #   removal: CardPileCmd.RemoveFromDeck(
+        #   potion:  PotionCmd.TryToProcure, new PotionReward(
+        #   relic:   new RelicReward(, RelicCmd.Obtain, RelicCmd.Replace
+        # and update both this list and run.PICKUP_RELICS. A relic's id is its class name in UPPER_SNAKE_CASE.
+        expected = {
+            "card": """ARCANE_SCROLL ARCHAIC_TOOTH ASTROLABE BLOOD_SOAKED_ROSE BYRDINE BYRDPIP CALLING_BELL CLAWS
+                CURSED_PEARL DISTINGUISHED_CAPE DOLLYS_MIRROR DOWSING_ROD DUSTY_TOME GLASS_EYE HEFTY_TABLET JEWELRY_BOX
+                KALEIDOSCOPE LARGE_CAPSULE LEAD_PAPERWEIGHT LEAFY_POULTICE LOST_COFFER MASSIVE_SCROLL NEOWS_BONES
+                NEOWS_SACRIFICE NEOWS_TORMENT NEW_LEAF ORRERY PAELS_HORN PANDORAS_BOX PRESERVED_FOG SCROLL_BOXES
+                SEA_GLASS SERE_TALON STORYBOOK TANXS_WHISTLE""",
+            "removal": "BIIIG_HUG EMPTY_CAGE PAELS_TOOTH PRECARIOUS_SHEARS PRECISE_SCISSORS PRESERVED_FOG",
+            "potion": "ALCHEMICAL_COFFER CAULDRON LOST_COFFER NEOWS_SACRIFICE PHIAL_HOLSTER",
+            "relic": "CALLING_BELL LARGE_CAPSULE NEOWS_BONES SMALL_CAPSULE TOUCH_OF_OROBAS TOY_BOX",
+        }
+        self.maxDiff = None
+        self.assertEqual({k: sorted(f"RELIC.{r}" for r in v.split()) for k, v in expected.items()},
+                         {k: sorted(v) for k, v in handler.run.PICKUP_RELICS.items()})
 
     def test_help_options_as_strings_or_objects_with_marks(self):
         entry, = self.helped([{"kind": "card", "floor": 1, "options": [
@@ -3430,7 +3630,8 @@ class HelpLogKeepsEverythingTests(Uploads, unittest.TestCase):
         if found is None:
             self.skipTest("no slay-my-stats-mod repo next to this one (set SMS_HELPLOG_CS)")
         text, source = found
-        snap = set(json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))["fields"])
+        doc = json.loads((REPO / "tools" / "helplog_fields.json").read_text(encoding="utf-8"))
+        snap = set(doc["fields"])
         written = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]\s*=', text))
         self.assertTrue({"kind", "floor", "call", "values", "weights", "eliteChecks"} <= written, written)
         self.assertEqual(sorted(written - snap), [],
@@ -3438,7 +3639,7 @@ class HelpLogKeepsEverythingTests(Uploads, unittest.TestCase):
                          "tools/helplog_fields.json and run.HELP_LOG_FIELDS, and give tools/run_db.py a column (ADVICE_*_FIELDS); "
                          f"compared against {source}")
         mentioned = set(re.findall(r'\["([A-Za-z][A-Za-z0-9_]*)"\]', text))
-        self.assertEqual(sorted(snap - mentioned), [], f"in the snapshot but HelpLog.cs no longer writes it (compared against {source})")
+        self.assertEqual(sorted(snap - mentioned - set(doc.get("pending", []))), [], f"in the snapshot but HelpLog.cs no longer writes it (compared against {source})")
 
 
 class TelemetryTests(Uploads, unittest.TestCase):

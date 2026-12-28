@@ -94,6 +94,13 @@ PARSER_SCOPES = {
     # it adds (logHealth, logCut) come from a matched line or from the --measured --all re-read of the stored log.
     28: {"label": "mod uploads with log health", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"logHealth\"",
          "handler_unchanged": True},
+    # 29: a shop visit's entries are sorted into rows (each asked entry its own, the others folded into one of them) and
+    # judged per row, and entries that must not read as repeats get "apart"; only mod uploads with a shop help entry can
+    # parse differently (the raw line is stored as the mod wrote it, compact JSON, so the needle is its "kind":"shop"; a
+    # map entry's "shop" key does not match). handler.py is untouched and reads no run "help": the month files, tallies
+    # and held logic rebuild_profile derives do not count help screens.
+    29: {"label": "mod uploads with a shop", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"kind\":\"shop\"",
+         "handler_unchanged": True},
 }
 
 SIDECAR_KEY = "analytics/deploy/profile-rebuild-known-ids.json.gz"

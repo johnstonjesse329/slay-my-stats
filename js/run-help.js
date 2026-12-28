@@ -353,24 +353,38 @@ function helpFloorHtml(run, floor, entries) {
 const HELP_DRAWN = ["card", "shop", "grid", "map", "ancient", "event", "map_pick", "rest", "reward", "treasure", "card_select"];
 
 // The entries of a run as decisions, shared by the panel, the Timeline tile and its tooltip so all three agree:
-//  d) a call with a src on a screen of one option or none (the Proceed after a rest, a single map node) is no choice: not drawn;
+//  d) a call with a src on a screen of one option or none (the Proceed after a rest, a single map node) is no choice: not drawn
+//     (a shop asked on or bought from is always drawn);
 //  c) a screen of a new kind (reward, event, rest, ...) with no call and no verdict is a bare pill: not drawn;
 //  b) in a solo run a reward screen is a pickup order, not a decision: it stays only when the call's pick is Skip / Proceed
 //     or a potion, and is dropped otherwise (the card screen that follows carries the decision);
 //  a) a screen asked again after each pickup (consecutive entries of one kind on one floor, each one's options within the
 //     previous one's) is ONE decision: the first ask's options and call, judged followed if its pick was taken during the visit.
+//     Shop entries are never folded here (the parser's rows are final: run.py _merge_shop_repeats), nor is one it marked
+//     "apart" (folding shop entries had left it next to the one before).
 const HELP_PLAIN_KINDS = ["card", "shop", "grid", "map", "ancient"];
 const helpKeys = o => (Array.isArray(o) && !(o.length === 2 && o.every(Number.isInteger)) ? o : [o]).filter(x => x != null).map(helpItemKey);
 const helpPickKey = e => e.call.pick < 0 ? "SKIP" : helpItemKey((e.options || [])[e.call.pick]);
 function helpNormalize(run) {
   // A map move is logged on the floor it was made from; its taken node is the room of the next floor, so it is listed there.
   const moved = e => HELP_MAP_KINDS.includes(e.kind) && Number.isInteger(e.floor) ? { ...e, floor: e.floor + 1 } : e;
-  const kept = helpDedupe(run.help).filter(e => HELP_DRAWN.includes(e.kind)).map(moved).filter(e => {
-    if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1)) return false;  // a src call with no choice
+  const drawn = e => {
+    if (!HELP_DRAWN.includes(e.kind)) return false;
+    // a src call with no choice; a shop has relics, potions and the removal too, so an asked screen or a buy stays
+    const shopStays = e.kind === "shop" && (helpAsked(e) || helpKeys(e.modTaken ?? e.taken ?? []).some(k => k !== "SKIP"));
+    if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1) && !shopStays) return false;
     if (!HELP_PLAIN_KINDS.includes(e.kind) && !e.call?.src && e.followed == null && e.followedCall == null) return false;
     if (e.kind === "reward" && !run.mp && e.call?.src && e.call.pick >= 0 && !/POTION/.test(helpPickKey(e))) return false;
     return true;
-  });
+  };
+  const live = new Set(helpDedupe(run.help)), kept = [];
+  let apart = false;  // carried over a dropped entry to the next one drawn
+  for (const e of run.help || []) {
+    apart ||= !!e.apart;
+    if (!live.has(e) || !drawn(e)) continue;
+    kept.push(apart ? { ...moved(e), apart } : moved(e));
+    apart = false;
+  }
   const out = [];
   let group = null;
   const close = () => {
@@ -388,7 +402,7 @@ function helpNormalize(run) {
   };
   for (const e of kept) {
     const prev = group ? group[group.length - 1] : out[out.length - 1];
-    const within = prev && prev.kind === e.kind && prev.floor === e.floor && Array.isArray(prev.options) && Array.isArray(e.options)
+    const within = prev && e.kind !== "shop" && !e.apart && prev.kind === e.kind && prev.floor === e.floor && Array.isArray(prev.options) && Array.isArray(e.options)
       && e.options.length > 0 && e.options.every(o => prev.options.some(p => helpItemKey(p) === helpItemKey(o)));
     if (within) { if (!group) group = [prev]; group.push(e); out.push(e); }
     else { close(); out.push(e); }
