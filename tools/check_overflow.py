@@ -82,7 +82,9 @@ TARGETS = [
     ("op run name", ".opb-player", ".opb-tile"),
     ("hall of fame name", ".showcase-runs .site-row-name", "td"),
     ("hall of fame chip", ".hof-chips .pill span:first-child", ".pill"),
-    ("hall of fame table", ".hof-feat .showcase-runs, .hof-flawless .showcase-runs", ".hof-feat, .hof-flawless"),
+    ("hall of fame table", ".hof-item .showcase-runs", ".hof-item"),
+    ("hall of fame cell", ".hof-item .showcase-runs td", ".showcase-runs"),
+    ("hall of fame heading", ".hof-top > h2, .hof-item h3", ".hof-top"),
 ]
 
 # What a page must show (at least one visible match each), or the check fails: a selector that
@@ -96,7 +98,7 @@ EXPECT = {
     "relics": [".relics-name", ".site-links .site-link"],
     "players": [".rs-name", ".site-links .site-link"],
     "op-runs": [".opb-player", ".opb-tile", ".site-links .site-link"],
-    "hall-of-fame": [".hof-feat h3, .hof-select", ".showcase-runs th", ".site-links .site-link"],
+    "hall-of-fame": [".hof-top > h2", ".hof-feat h3", ".hof-flawless .showcase-runs th", ".hof-a10 .pill", ".site-links .site-link"],
 }
 # Icons and swatches inside a checked element keep their own size: one that a long name squeezes (a flex item
 # that may shrink) is wrong even when nothing overflows.
@@ -271,6 +273,11 @@ def install_fixtures(page, slug, month, empty_char=True):
         doc = resp.json()
         for r in [r for rows in doc.get("feats", {}).values() for r in rows] + doc.get("flawless", []) + doc.get("a10", []):
             r["name"] = LONG_NAME
+        # Every record table gets a row, whatever the local data holds.
+        feats = doc.setdefault("feats", {})
+        for key in ("deck_big", "deck_small", "fastest", "damage", "hit", "block", "cards", "energy"):
+            if not feats.get(key):
+                feats[key] = [{"name": LONG_NAME, "slug": slug, "ts": 1760000000}]
         # The widest row a record can draw: the longest character, a multiplayer run, long figures and a card name.
         for key, rows in doc.get("feats", {}).items():
             for r in rows:

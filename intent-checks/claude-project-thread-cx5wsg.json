@@ -1,17 +1,44 @@
 {
   "branch": "claude/project-thread-cx5wsg",
-  "summary": "Hall of Fame headings say Run records and Fight records",
+  "summary": "Hall of Fame records are grouped as Decks, Wins and Fights, all shown without menus",
   "acceptance": [
-    "The Hall of Fame's record groups are headed Run records and Fight records"
+    "The Hall of Fame's groups are headed Decks, Wins and Fights",
+    "No record is hidden behind a menu: all record tables and the flawless table are on the page"
   ],
   "checks": [
     {
-      "name": "Hall of Fame headings",
+      "name": "Hall of Fame groups",
       "path": "/hall-of-fame",
       "ready_when": "#hall-of-fame .hof-feat",
       "expect": [
-        {"selector": "#hall-of-fame .hof-top:nth-of-type(1) h2", "text": "Run records", "new": true},
-        {"selector": "#hall-of-fame .hof-top:nth-of-type(2) h2", "text": "Fight records", "new": true}
+        {
+          "selector": "#hall-of-fame .hof-top:nth-of-type(1) h2",
+          "text": "Decks",
+          "new": true
+        },
+        {
+          "selector": "#hall-of-fame .hof-top:nth-of-type(2) h2",
+          "text": "Wins",
+          "new": true
+        },
+        {
+          "selector": "#hall-of-fame .hof-top:nth-of-type(3) h2",
+          "text": "Fights",
+          "new": true
+        },
+        {
+          "selector": "#hall-of-fame select",
+          "absent": true,
+          "new": true
+        },
+        {
+          "selector": "#hall-of-fame .hof-feat .showcase-runs",
+          "count": 8
+        },
+        {
+          "selector": "#hall-of-fame .hof-flawless .showcase-runs",
+          "count": 1
+        }
       ]
     }
   ]
