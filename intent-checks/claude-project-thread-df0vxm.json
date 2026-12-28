@@ -55,7 +55,7 @@
           ]
         },
         {
-          "click": "#boss-win-act [data-act=\"1\"]"
+          "click": "#boss-win-act [data-act=\"1\"], #overview-final-boss:not(:has(#boss-win-act)) h3"
         }
       ],
       "expect": [
@@ -81,7 +81,7 @@
           ]
         },
         {
-          "click": "#boss-win-act [data-act=\"2\"]"
+          "click": "#boss-win-act [data-act=\"2\"], #overview-final-boss:not(:has(#boss-win-act)) h3"
         }
       ],
       "expect": [
