@@ -16,9 +16,7 @@ tools/daily_data_check_accepted.json does not account for, when a rule checked n
 could not finish; the same set of failures is shown once. Only the tool's own messages are logged: any
 other exception may name an account, so its type and place only.
 
-The accepted list holds conditions: {"rule", "version", "field", "reason"}. An entry may also name one run by
-"start_time" (int), never a player: it then matches that run alone, and each check logs it as known, or as no
-longer needed once it matches nothing.
+The accepted list holds conditions, never runs or players: {"rule", "version", "field", "reason"}.
 tools/install_daily_data_check.ps1 registers the task.
 """
 from __future__ import annotations
@@ -212,26 +210,14 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
 def load_accepted(path: Path) -> list:
     entries = json.loads(path.read_text(encoding="utf-8"))["accepted"]
     for e in entries:
-        if (set(e) - {"start_time"} != {"rule", "version", "field", "reason"} or e["rule"] not in cp.BY_NAME
-                or not all(e.values()) or type(e.get("start_time", 0)) is not int):
-            raise Failure("an accepted-list entry needs a known rule, a version, a field and a reason, "
-                          "and may name a start_time, only")
+        if (set(e) != {"rule", "version", "field", "reason"} or e["rule"] not in cp.BY_NAME
+                or not all(e.values())):
+            raise Failure("an accepted-list entry needs a known rule, a version, a field and a reason only")
     return entries
 
 
 def accepted(finding: dict, entries: list) -> bool:
-    return any(matches(e, finding) for e in entries)
-
-
-def matches(entry: dict, finding: dict) -> bool:
-    return (all(entry[k] == finding[k] for k in ("rule", "version", "field"))
-            and ("start_time" not in entry or entry["start_time"] == finding["ts"]))
-
-
-def known_lines(failures: list, entries: list) -> list:
-    """A line for each entry that names a run: still known, or no longer needed."""
-    return [f"{'known' if any(matches(e, f) for f in failures) else 'no longer needed'}: "
-            f"{e['rule']} {e['start_time']}: {e['reason']}" for e in entries if "start_time" in e]
+    return any(all(e[k] == finding[k] for k in ("rule", "version", "field")) for e in entries)
 
 
 def item(finding: dict) -> tuple:
@@ -414,8 +400,6 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                                                   scratch / f"{started:%Y%m%d-%H%M%S}", cache_root, started, say,
                                                   workers, wait, sleep)
             say(cp.report(set(cp.BY_NAME), checked, passed, found)[0])
-            for line in known_lines(cp.failures(found), entries):
-                say(line)
             bad = [f for f in cp.failures(found) if not accepted(f, entries)]
             note = cp.NO_KEY_PROFILE if any(f["field"] == cp.NO_KEY_PROFILE for f in bad) else ""
             failing = sorted({item(f) for f in bad}, key=str)

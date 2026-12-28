@@ -129,25 +129,10 @@ def test_the_accepted_list_matches_rule_version_and_field(tmp_path, quiet):
     assert run(tmp_path, bucket())[2]["verdict"] == "error"
 
 
-def test_an_entry_with_a_start_time_matches_only_that_run(tmp_path, quiet, capsys):
-    entry = {"rule": "hp_entering", "version": "v1", "field": "timeline[2].hpBefore", "reason": "why",
-             "start_time": made.TS}
-    for change, rc in (({}, 0), ({"start_time": made.TS + 1}, 1), ({"field": "other"}, 1), ({"rule": "minutes"}, 1)):
-        quiet.write_text(json.dumps({"accepted": [{**entry, **change}]}), encoding="utf-8")
-        assert run(tmp_path, bucket(wrong_page()))[0] == rc
-        e = {**entry, **change}
-        said = "no longer needed" if change else "known"
-        assert f"{said}: {e['rule']} {e['start_time']}: why\n" in capsys.readouterr().out
-    quiet.write_text(json.dumps({"accepted": [{**entry, "start_time": str(made.TS)}]}), encoding="utf-8")
-    assert run(tmp_path, bucket())[2]["verdict"] == "error"
-
-
-def test_a_stale_entry_is_logged_and_passes(tmp_path, quiet):
+def test_an_entry_may_not_name_a_run(tmp_path, quiet):
     quiet.write_text(json.dumps({"accepted": [{"rule": "hp_entering", "version": "v1", "field": "x",
                                                "start_time": made.TS, "reason": "why"}]}), encoding="utf-8")
-    rc, shown, last, _ = run(tmp_path, bucket())
-    assert (rc, shown, last["verdict"]) == (0, [], "passed")
-    assert f"no longer needed: hp_entering {made.TS}: why" in Path(last["log"]).read_text(encoding="utf-8")
+    assert run(tmp_path, bucket())[2]["verdict"] == "error"
 
 
 def test_the_committed_accepted_list_loads(monkeypatch):
