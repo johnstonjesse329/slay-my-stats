@@ -37,7 +37,8 @@ const calls = [], signals = [];
 const summaries = [];
 function fakeFetch(url, opts) {
   if (url === "/users/a.json.gz") {
-    summaries.push(opts);
+    const { signal, ...options } = opts;
+    summaries.push(options);
     const months = listed && Object.fromEntries(listed.map(m => [m, [1]]));
     return Promise.resolve({ ok: !!listed, status: listed ? 200 : 500, json: async () => ({ months }) });
   }
@@ -180,18 +181,21 @@ class MonthDownload(unittest.TestCase):
         self.check({"2026-01": [{"at": [100, 13000]}, {"status": 404}, {"status": 404}]},
                    ["2026-01"], {"2026-01": 3})
 
-    def test_a_month_deleted_meanwhile_is_empty_with_one_request(self):
+    def test_a_month_deleted_meanwhile_is_dropped_after_one_recheck(self):
         for status in (403, 404):
             out = self.check({"2026-01": [{"status": status}], "2026-02": [{}]},
-                             ["2026-02"], {"2026-01": 1, "2026-02": 1}, listed=["2026-02"])
+                             ["2026-02"], {"2026-01": 1, "2026-02": 2}, listed=["2026-02"])
             self.assertEqual(out["summaries"], [ASK])
+            self.assertEqual(out["end"], 2000)
 
     def test_a_missing_month_the_summary_still_lists_is_an_error(self):
         for status in (403, 404):
-            for listed in (["2026-01", "2026-02"], None):
-                out = self.fails({"2026-01": [{"status": status}], "2026-02": [{}]},
-                                 {"2026-01": 1, "2026-02": 1}, listed=listed)
-                self.assertEqual(out["summaries"], [ASK])
+            gone = [{"status": status}] * 3
+            out = self.fails({"2026-01": gone, "2026-02": [{}]}, {"2026-01": 3, "2026-02": 3},
+                             listed=["2026-01", "2026-02"])
+            self.assertEqual(out["summaries"], [ASK, ASK])
+            out = self.fails({"2026-01": gone, "2026-02": [{}]}, {"2026-01": 1, "2026-02": 1}, listed=None)
+            self.assertEqual(out["summaries"], [ASK])
 
     def test_a_failed_first_request_is_backed_up_at_once(self):
         out = self.check({"2026-01": [{"at": [1000], "error": True}, {}]}, ["2026-01"], {"2026-01": 2})
@@ -202,7 +206,7 @@ class MonthDownload(unittest.TestCase):
     def test_after_a_failed_first_request_only_credentials_can_say_missing(self):
         plans = {"2026-01": [{"status": 500}, {"status": 404}, {"status": 404}]}
         self.check(plans, [], {"2026-01": 3})
-        self.fails(plans, {"2026-01": 3}, listed=["2026-01"])
+        self.fails({"2026-01": plans["2026-01"] + [{"status": 404}] * 2}, {"2026-01": 5}, listed=["2026-01"])
         self.fails({"2026-01": [{"status": 500}, {"status": 404}, {"status": 500}]}, {"2026-01": 3})
 
     def test_three_failures_are_an_error_and_stop_the_other_months(self):

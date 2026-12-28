@@ -55,10 +55,21 @@ class Site(BaseHTTPRequestHandler):
         if self.path == "/":
             return self.answer(200, b"<!doctype html>", {"Content-Type": "text/html"})
         path = self.path.partition("?")[0]
-        if path not in self.server.files:
+        files = self.server.files
+        if path == SUMMARY and self.server.summaries:
+            queue = self.server.summaries
+            summary = queue.pop(0) if len(queue) > 1 else queue[0]
+            if summary == "stall":  # headers and part of the body, then nothing
+                self.server.log.append((self.path, 200))
+                self.answer(200, b"{", {"Content-Type": "application/json"}, length=100)
+                self.wfile.flush()
+                self.server.release.wait(30)
+                return
+            files = {} if summary is None else {SUMMARY: summary}
+        if path not in files:
             self.server.log.append((self.path, 404))
             return self.answer(404, b"", {})
-        body = gzip.compress(json.dumps(self.server.files[path]).encode(), mtime=0)
+        body = gzip.compress(json.dumps(files[path]).encode(), mtime=0)
         headers = {"Content-Type": "application/json", "Content-Encoding": "gzip",
                    "Cache-Control": "public, max-age=31536000",
                    "ETag": f'"{hashlib.md5(body).hexdigest()}"'}
@@ -66,12 +77,12 @@ class Site(BaseHTTPRequestHandler):
         self.server.log.append((self.path, status))
         self.answer(status, body if status == 200 else b"", headers)
 
-    def answer(self, status, body, headers):
+    def answer(self, status, body, headers, length=None):
         self.send_response(status)
         for name, value in headers.items():
             self.send_header(name, value)
         if status != 304:
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(length or len(body)))
         self.end_headers()
         self.wfile.write(body)
 
@@ -95,9 +106,12 @@ def server():
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     httpd.files = {"/users/pal.json.gz": {"v": 2, "months": {"2026-01": [TS]}}}
     httpd.log = []
+    httpd.summaries = []
+    httpd.release = threading.Event()
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     yield httpd
+    httpd.release.set()
     httpd.shutdown()
     httpd.server_close()
 
@@ -128,29 +142,72 @@ def test_a_rewritten_month_is_seen_and_an_unchanged_one_is_a_304(browser, server
 
 
 SUMMARY = "/users/pal.json.gz"
+# The page's waits, without the waiting: the 2 s before a recheck runs at once, and the recheck's 15 s limit is 300 ms.
+FAST = """(() => {
+  window.waited = [];
+  const wait = window.setTimeout, limit = AbortSignal.timeout.bind(AbortSignal);
+  window.setTimeout = (fn, ms) => { if (ms === 2000) { waited.push(ms); ms = 0; } return wait(fn, ms); };
+  AbortSignal.timeout = ms => { waited.push(ms); return limit(300); };
+})();"""
 
 
-@pytest.mark.parametrize("listed, expected", [
-    (["2026-01", "2026-02"], "error"),  # still listed: the month is lost
-    (None, "error"),                    # the summary can't be read
-    (["2026-01"], ["OLD"]),             # deleted meanwhile: empty
-])
-def test_a_missing_month_is_an_error_only_while_the_summary_lists_it(browser, server, listed, expected):
-    server.files = {MONTH: month_file("OLD")}
-    if listed:
-        server.files[SUMMARY] = {"v": 2, "months": {month: [TS] for month in listed}}
+def listing(*months):
+    return {"v": 2, "months": {f"2026-{m}": [TS] for m in months}}
+
+
+def recheck(browser, server, months, summaries):
+    """loadRuns for a page that read a summary listing `months`; each later read of it gets the next of
+    `summaries` (the last one again after that). Returns (seeds or "error", summary reads, the waits)."""
+    server.summaries = list(summaries)
+    server.log.clear()
     context = browser.new_context()
     try:
         page = context.new_page()
         page.goto(f"http://127.0.0.1:{server.server_port}/")
+        page.add_script_tag(content=FAST)
         page.add_script_tag(content=LOAD_RUNS)
-        got = page.evaluate(
-            "loadRuns('pal', { months: { '2026-01': [1], '2026-02': [1] } })"
-            ".then(runs => runs.map(r => r.seed), () => 'error')")
-        assert got == expected
-        assert [path for path, _ in server.log].count(SUMMARY) == 1
+        got = page.evaluate("doc => loadRuns('pal', doc).then(runs => runs.map(r => r.seed), () => 'error')",
+                            listing(*months))
+        return got, [path for path, _ in server.log].count(SUMMARY), page.evaluate("waited")
     finally:
         context.close()
+
+
+def serve_months(server, *months):
+    server.files = {f"/users/pal/2026-{m}.json.gz": month_file(m) for m in months}
+
+
+def test_a_month_still_listed_on_the_first_recheck_only_loads_the_rest(browser, server):
+    serve_months(server, "02")
+    assert recheck(browser, server, ["01", "02"], [listing("01", "02"), listing("02")]) == (
+        ["02"], 2, [2000, 15000, 2000, 15000])
+
+
+def test_the_refreshed_months_are_the_ones_loaded(browser, server):
+    serve_months(server, "02", "03")
+    assert recheck(browser, server, ["01", "02"], [listing("02", "03")])[:2] == (["02", "03"], 1)
+
+
+def test_a_month_still_listed_after_two_rechecks_is_an_error(browser, server):
+    serve_months(server, "02")
+    assert recheck(browser, server, ["01", "02"], [listing("01", "02")])[:2] == ("error", 2)
+    assert [path for path, _ in server.log].count(MONTH) == 3
+
+
+@pytest.mark.parametrize("summary", [{}, None], ids=["empty", "unreadable"])
+def test_a_recheck_that_names_no_runs_is_an_error(browser, server, summary):
+    serve_months(server, "02")
+    assert recheck(browser, server, ["01", "02"], [summary])[:2] == ("error", 1)
+
+
+def test_a_recheck_in_the_older_form_returns_its_runs(browser, server):
+    serve_months(server, "02")
+    assert recheck(browser, server, ["01", "02"], [month_file("OLD")])[:2] == (["OLD"], 1)
+
+
+def test_a_recheck_that_stalls_mid_body_is_an_error(browser, server):
+    serve_months(server, "02")
+    assert recheck(browser, server, ["01", "02"], ["stall"])[:2] == ("error", 1)
 
 
 def test_the_summary_is_not_fetched_again_when_every_month_arrives(browser, server):

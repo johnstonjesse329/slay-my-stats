@@ -66,6 +66,7 @@ CAPS_S = {"slow": 90, "slow-2g": 240}
 HEAL_MAX_MS = 10_000
 SLOW_ONLY = ("slow-2g",)         # too long for a normal run
 ONLY = ("warm",)                 # a measurement, run by name
+TWO_MONTHS = ("changed-stall", "same-stall")   # another month's answer is what starts the backup in time
 SIDE_BY_SIDE = 4
 
 SCENARIOS = {
@@ -388,12 +389,18 @@ def main():
         users = users_dir()
         os.environ["SMS_LOCAL_USERS"] = str(users)
         profile = choose_profile(users, args.profile)
+        names = [args.only] if args.only else [n for n in SCENARIOS
+                                              if n not in ONLY and (args.slow or n not in SLOW_ONLY)]
         cert, key, spki = make_certificate(work)
+        if len(profile["months"]) < 2:
+            print(f"check_month_stall: {' and '.join(TWO_MONTHS)} need a profile with at least two months; "
+                  f"{profile['slug']} has {len(profile['months'])}, so they are not run", file=sys.stderr)
+            names = [n for n in names if n not in TWO_MONTHS]
+            if not names:
+                return 2
         proc, base = start_server()
         common = {"upstream": base, "cert": str(cert), "key": str(key),
                   "overlay": str(args.dist.resolve()) if args.dist else None}
-        names = [args.only] if args.only else [n for n in SCENARIOS
-                                              if n not in ONLY and (args.slow or n not in SLOW_ONLY)]
         results = asyncio.run(run_all(names, profile, common, work, spki))
     except (Exception, SystemExit) as exc:   # no verdict: not a pass
         print(f"check_month_stall: could not finish ({type(exc).__name__}): {str(exc)[:400]}", file=sys.stderr)

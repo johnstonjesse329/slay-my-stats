@@ -125,7 +125,8 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 A month download can start and then stop sending, so the page races a backup request for a month that has gone
 silent, and the first complete file wins. The silence allowed before a backup is 15 s while nothing has arrived and
 4 s once something has. The page shows its error after 60 s of silence if nothing has arrived, else after 30 s.
-It also shows the error when a month the summary lists is missing, unless a freshly fetched summary no longer lists it.
+A month the summary lists can be missing for a few seconds (it is deleted before the summary is rewritten), so the page
+then waits 2 s, reads the summary again and loads what it now lists, at most twice, before showing the error.
 
 ### Stored data
 

@@ -1748,26 +1748,31 @@
 
   // Every run on a profile, oldest first. The summary lists its months; each
   // month's runs are in /users/<slug>/<YYYY-MM>.json.gz, fetched all at once.
-  // A listed month that's missing (403/404) is an error, unless a fresh summary
-  // no longer lists it: it was deleted meanwhile, so it is empty. A profile from
-  // before month files has its runs in the summary itself.
+  // An emptied month is deleted before the summary is rewritten, so for a few
+  // seconds a listed month can be missing: wait, read the summary again and load
+  // what it now lists, at most twice, then give up. A profile from before month
+  // files has its runs in the summary itself.
   async function loadRuns(slug, userDoc) {
-    if (!userDoc.months) return userDoc.runs || [];
-    const names = Object.keys(userDoc.months).sort();
-    const months = await downloadMonths(names.map(m => `/users/${slug}/${m}.json.gz`));
-    if (months.includes(null)) {
-      const resp = await fetch(`/users/${slug}.json.gz`, { cache: "no-cache" });
+    let doc = userDoc;
+    for (let retries = 0; ; retries++) {
+      if (!doc.months) return doc.runs || [];
+      const names = Object.keys(doc.months).sort();
+      const months = await downloadMonths(names.map(m => `/users/${slug}/${m}.json.gz`));
+      if (!months.includes(null)) return months.flat();
+      if (retries === 2) throw new Error(`month files missing: ${names.filter((m, i) => months[i] === null).join(", ")}`);
+      await new Promise(done => setTimeout(done, 2000));
+      // The signal covers the body too.
+      const resp = await fetch(`/users/${slug}.json.gz`, { cache: "no-cache", signal: AbortSignal.timeout(15000) });
       if (!resp.ok) throw new Error(`summary of ${slug}: ${resp.status}`);
-      const listed = (await resp.json()).months || {};
-      const lost = names.filter((m, i) => months[i] === null && listed[m]);
-      if (lost.length) throw new Error(`month files missing: ${lost.join(", ")}`);
+      doc = await resp.json();
+      if (!doc.months && !Array.isArray(doc.runs)) throw new Error(`summary of ${slug}: no months and no runs`);
     }
-    return months.flatMap(runs => runs || []);
   }
 
   // The runs in each month file, in the order of urls, null for a missing one.
-  // A download can start and then stop sending. A silent one is left running, since it may be about to
-  // finish, and a backup is raced against it; the first complete file wins.
+  // A download can start and then stop sending. A silent one is left running,
+  // since it may be about to finish, and a backup is raced against it; the first
+  // complete file wins.
   async function downloadMonths(urls) {
     const TICK_MS = 500;
     // Until a month byte arrives, a very slow line may still be busy with app.js on
