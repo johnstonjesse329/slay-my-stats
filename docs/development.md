@@ -67,6 +67,14 @@ adding up to 60 seconds or less does not wait: it runs beside the current one wi
 If whatever starts the run has a time limit, run it in the background, or pass `--max-wait SECONDS` to have it give
 up with exit code 2.
 
+**Progress records.** A test run and `release.py run` record what they are doing in `progress/` under the shared git
+folder (`SMS_PROGRESS_DIR` overrides it), through `tools/progress.py`. Each job has a snapshot
+(`<kind>-<pid>-<start>.json`: step, done of total, failures, what it waits for and since when, expected seconds, how it
+ended) and a journal (`.jsonl`). `history.jsonl` gets one row per finished job. A job with no `ended` whose process is
+gone died without saying so. Files of jobs ended or dead for 7 days are removed. Child runs, `--root` elsewhere,
+`--lock-dir`, `--calibrate` and `--list` record nothing. A recording failure prints one warning and changes nothing
+else. Deploys keep their own record (`::step` lines and `deploy-timings.jsonl`).
+
 A plain run leaves two groups out unless what differs from `--base COMMIT` (default `origin/main`, uncommitted files
 included) selects them:
 

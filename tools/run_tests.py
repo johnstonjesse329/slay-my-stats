@@ -114,6 +114,9 @@ is killed takes its test processes with it. Children get
 RUN_TESTS_LOCK_HELD, so a runner started by a test does not wait for its parent. A --root other than this repo
 takes no lock. A lock that cannot be used only warns.
 
+Progress (tools/progress.py): a run of this repo records what it waits for, how many units are done of how many, new
+failures and how it ended. Child runs, --root elsewhere, --lock-dir, --calibrate and --list record nothing.
+
 --changed [BASE] (default origin/main) runs only the files the difference from BASE needs, chosen by
 tools/select_tests.py; --list prints them with the reason and runs nothing.
 """
@@ -145,7 +148,9 @@ from select_tests import TOOL_TESTS  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import progress  # noqa: E402
 import run_lock  # noqa: E402
+from progress import pid_alive  # noqa: E402
 
 SMALL_RUN_S = 60  # a run this short may go beside another one
 SMALL_WORKERS = 2
@@ -259,26 +264,6 @@ def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) 
         for name in sorted(picked):
             print(f"  {name}: {picked[name]}")
     return [rel[n] for n in sorted(picked)]
-
-
-def pid_alive(pid: int) -> bool:
-    if os.name == "nt":
-        import ctypes
-        k32 = ctypes.windll.kernel32
-        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return k32.GetLastError() == 5  # access denied: it exists
-        code = ctypes.c_ulong()
-        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
-        k32.CloseHandle(h)
-        return bool(ok) and code.value == 259  # STILL_ACTIVE
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -1090,6 +1075,7 @@ class Turn:
         self.held, self.folder, self.info, self.budget = held, folder, info or {}, budget
         self.state, self.clock = state, clock
         self.cond = threading.Condition()
+        self.job = progress.OFF
         self._wait = wait or self.cond.wait
         self._sleep = sleep or _STOP.wait
         self.alive = alive or pid_alive
@@ -1193,6 +1179,7 @@ class Turn:
             left = self.budget - self.paused
             start = self.clock()
             self.say(f"Paused for the release run in {self._release[1]}")
+            self.job.waiting(f"the release run in {self._release[1]} (pid {self._release[0]})")
             for lease in self.held:
                 lease.release()
             try:
@@ -1214,6 +1201,7 @@ class Turn:
                 self._stop(f"the worktree {what}; run it again.")
                 return
             self.say(f"Resumed after {self.clock() - start:.0f} s")
+            self.job.resumed()
         except _Cancelled:
             pass
         except BaseException:
@@ -1243,7 +1231,18 @@ def make_turn(a, root: Path, files: list[Path], held: list) -> Turn:
     return Turn(held, folder, {"folder": root.name, "files": len(files)}, budget, state=lambda: tree_state(root))
 
 
-def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_diff: bool = False) -> int:
+def lock_holder(folder: Path) -> str:
+    """The run in the way, for the progress record: a queued release, else whoever holds the main lane."""
+    for name in ("release", "main"):
+        h = run_lock._Lock(Path(folder) / f"{name}.lock").holder()
+        if (h.get("folder") and h.get("pid") != os.getpid() and (name == "main" or h.get("release"))
+                and pid_alive(h.get("pid") or 0)):
+            return f"{h['folder']} (pid {h['pid']})"
+    return "another test run"
+
+
+def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_diff: bool = False,
+              job: progress.Job = progress.OFF) -> int:
     """Wait for this run's turn (tools/run_lock.py); the lease goes into `held`. A small run gets fewer workers.
     `from_diff`: the files were picked from the diff, so the worktree must not change while waiting.
     Returns 0 to go on, or the exit code of a run that must not start."""
@@ -1259,18 +1258,25 @@ def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_d
                     for e in entries)
         small = known and sum(e["seconds"] for e in entries) <= SMALL_RUN_S
     before: list = []
+
+    def on_wait():
+        if from_diff:
+            before.append(worktree_state(root))
+        job.waiting(lock_holder(folder))
+
     try:
         folder = Path(a.lock_dir) if a.lock_dir else run_lock.lock_dir(REPO)
         lease = run_lock.acquire(folder, {"folder": root.name, "files": len(files)}, small=small, release=release,
-                                 alone=bool(a.calibrate), max_wait=a.max_wait,
-                                 on_wait=(lambda: before.append(worktree_state(root))) if from_diff else None)
+                                 alone=bool(a.calibrate), max_wait=a.max_wait, on_wait=on_wait)
     except run_lock.GaveUp as e:
         print(f"ERROR: {e}", file=sys.stderr)
+        job.end("stopped", str(e))
         return 2
     except OSError as e:
         print(f"WARNING: the test run lock cannot be found ({e}); running without it.", file=sys.stderr)
         lease = run_lock.Lease()
     held.append(lease)
+    job.resumed()
     if on_turn:
         on_turn()
     if before and worktree_state(root) != before[0]:
@@ -1285,14 +1291,23 @@ def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_d
 def main(argv: list[str] | None = None, on_turn=None) -> int:
     """`on_turn` runs once the run has its turn; only the command-line entry passes one."""
     held: list = []
+    jobs = [progress.OFF]  # _main puts the run's record here
     try:
-        return _main(argv, held, on_turn)
+        code = _main(argv, held, on_turn, jobs)
+        jobs[0].end("green" if code == 0 else "stopped")  # an early return; a full run has ended it already
+        return code
+    except KeyboardInterrupt:
+        jobs[0].end("interrupted")
+        raise
+    except BaseException as e:
+        jobs[0].end("stopped", type(e).__name__)
+        raise
     finally:  # every exit, Ctrl-C included
         for lease in held:
             lease.release()
 
 
-def _main(argv: list[str] | None, held: list, on_turn) -> int:
+def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
     ap = argparse.ArgumentParser(description="Parallel per-file pytest runner")
     ap.add_argument("--files", nargs="+", help="run only these files")
     ap.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
@@ -1430,9 +1445,14 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
               f'Entries for the {baseline_state} state are "not checked".', file=sys.stderr)
 
     # before anything is timed: waiting is not part of the deadline
-    if rc := take_turn(a, root, files, held, on_turn, from_diff=bool(base) or a.changed is not None):
+    if root == REPO and not a.lock_dir and not os.environ.get(run_lock.HELD_VAR):
+        jobs[0] = progress.start("tests", root.name, parent=os.environ.get(progress.PARENT_VAR), worktree=str(root))
+    job = jobs[0]
+    if rc := take_turn(a, root, files, held, on_turn, from_diff=bool(base) or a.changed is not None, job=job):
         return rc
     turn = make_turn(a, root, files, held)  # reads the worktree before the first test runs
+    turn.job = job
+    job.step("preflight")
     scratch_parent = root / "local_data"
     scratch_parent.mkdir(exist_ok=True)
     swept = sweep_dead_runs(scratch_parent)
@@ -1511,6 +1531,21 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
                       "this run is likely to time out. Split the slowest files or lower the load.")
             futs = [(f, pool.submit(run_file, f, root, tmp, i, caps[f], turn.deadline_at, sh, rel_of[f], lab, turn))
                     for i, (_, f, sh, lab) in enumerate(units)]
+            job.plan(len(units) + len(plan_failed), est)
+            job.step("tests")
+
+            def tally(fut, label: str) -> None:  # in the pool thread, as each unit finishes
+                if fut.cancelled() or fut.exception() or (r := fut.result())["status"] == "NOT RUN":
+                    return
+                new_now = [key for key, _, _ in classify([r], baseline, not a.no_baseline)[0]]
+                if r["status"] in ("TIMEOUT", "CRASH"):
+                    new_now.append(f"{r['status']} {label}")
+                job.count(1, new_now)
+
+            for (_, fut), unit in zip(futs, units):
+                fut.add_done_callback(lambda done, label=unit[3]: tally(done, label))
+            for r in plan_failed.values():
+                job.count(1, [f"CRASH {r['file']}"])
             by_file: dict[Path, list[dict]] = {f: [r] for f, r in plan_failed.items()}
             for f, fut in futs:
                 by_file.setdefault(f, []).append(wait_result(fut))
@@ -1690,6 +1725,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
     if warning:
         print(warning)
     code = 1 if (new or bad_status or unclean or not_run) else 0
+    job.end("stopped" if turn.why else "not green" if code else "green", turn.why)
     print(f"RESULT: {'not green' if code else 'green'}")   # keep last: release.py run reads it from an adopted run
     return code
 

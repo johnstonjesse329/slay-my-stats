@@ -52,6 +52,73 @@ def _clean_env(extra=None):
     return env
 
 
+def records(folder):
+    return [json.loads(p.read_text(encoding="utf-8")) for p in Path(folder).glob("tests-*.json")]
+
+
+def as_this_repo(tree, tmp_path, monkeypatch):
+    """main() run in process with the fake tree as "this repo", the only kind of run that records progress."""
+    folder = tmp_path / "progress"
+    monkeypatch.setenv("SMS_PROGRESS_DIR", str(folder))
+    monkeypatch.delenv("RUN_TESTS_LOCK_HELD", raising=False)
+    monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+    monkeypatch.setattr(rt, "REPO", tree.resolve())
+    return folder, ["--root", str(tree), "--baseline", str(tree / "baseline.json"), "--workers", "2", "--all"]
+
+
+def test_progress_counts_new_failures_only(tree, tmp_path, monkeypatch):
+    folder, args = as_this_repo(tree, tmp_path, monkeypatch)
+    monkeypatch.setenv("SMS_PROGRESS_PARENT", "r7")
+    add(tree, "test_a.py", PASS)
+    add(tree, "test_b.py", FAIL)
+    assert rt.main(args) == 1
+    [r] = records(folder)
+    assert (r["done"], r["total"], r["failed"], r["verdict"], r["parent"]) == (2, 2, 1, "not green", "r7")
+    assert r["failures"][0].endswith("::test_bad") and r["waiting_since"] is None and r["waited_s"] == 0
+    journal = next(folder.glob("tests-*.jsonl")).read_text(encoding="utf-8")
+    assert '"waiting"' not in journal and '"first failure"' in journal
+    for f in folder.glob("tests-*"):
+        f.unlink()
+    assert rt.main([*args, "--update-baseline"]) == 0
+    for f in folder.glob("tests-*"):
+        f.unlink()
+    assert rt.main(args) == 0
+    [r] = records(folder)
+    assert (r["done"], r["failed"], r["verdict"]) == (2, 0, "green")
+
+
+def test_progress_records_the_wait_for_a_turn(tree, tmp_path, monkeypatch):
+    folder, args = as_this_repo(tree, tmp_path, monkeypatch)
+    add(tree, "test_a.py", PASS)
+    locks = rt.run_lock.lock_dir(tree)
+    locks.mkdir(parents=True)
+    other = rt.run_lock._Lock(locks / "main.lock")
+    assert other.try_take()
+    other.write({"folder": "elsewhere", "pid": os.getppid()})
+    try:
+        assert rt.main([*args, "--max-wait", "0.2"]) == 2
+    finally:
+        other.drop()
+    [r] = records(folder)
+    assert r["verdict"] == "stopped" and r["waited_s"] > 0
+    journal = next(folder.glob("tests-*.jsonl")).read_text(encoding="utf-8")
+    assert f"elsewhere (pid {os.getppid()})" in journal
+
+
+def test_child_and_foreign_root_runs_record_nothing(tree, tmp_path, monkeypatch):
+    folder, args = as_this_repo(tree, tmp_path, monkeypatch)
+    add(tree, "test_a.py", PASS)
+    monkeypatch.setenv("RUN_TESTS_LOCK_HELD", "1")
+    assert rt.main(args) == 0
+    monkeypatch.delenv("RUN_TESTS_LOCK_HELD")
+    assert rt.main([*args, "--lock-dir", str(tmp_path / "locks")]) == 0
+    assert rt.main([*args, "--calibrate", str(tree / "infra" / "tests" / "test_a.py"),
+                    "--timings", str(tmp_path / "t.json")]) == 0
+    monkeypatch.setattr(rt, "REPO", REPO)
+    assert rt.main(args) == 0
+    assert records(folder) == []
+
+
 def add(root, name, body):
     p = root / "infra" / "tests" / name
     p.write_text(body, encoding="utf-8")

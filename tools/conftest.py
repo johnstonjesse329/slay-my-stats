@@ -18,6 +18,13 @@ _STATE, _MISSING = local_data.status()
 _ROOT = local_data.ROOT
 
 
+@pytest.fixture(autouse=True)
+def _progress_in_a_temp_folder(tmp_path_factory, monkeypatch):
+    """No test writes a progress record (tools/progress.py) to the real folder."""
+    monkeypatch.setenv("SMS_PROGRESS_DIR", str(tmp_path_factory.mktemp("progress")))
+    monkeypatch.delenv("SMS_PROGRESS_PARENT", raising=False)
+
+
 def _key(path):
     """Repo-relative, forward-slash, case-folded path (case-insensitive on Windows), or None outside the repo."""
     try:

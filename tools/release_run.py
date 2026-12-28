@@ -10,6 +10,8 @@ Every step is "done" only from evidence read at the time (git, what the stage se
 recorded for this exact tip), so a run can be interrupted anywhere and started again. The full test suite runs once
 per release tip, alongside the gamma deploy, and prod needs it passed (it cannot be waived).
 
+Each run records its progress (tools/progress.py): the step, what it waits for and how it ended.
+
 Exit codes: 0 done, 1 a step failed, 2 a step could not be checked, 3 waiting for approval. The last line says which
 and gives the next command. This module never rolls prod back by itself.
 """
@@ -27,10 +29,12 @@ from pathlib import Path
 
 import export_check
 import local_game_data
+import progress
 import release
 import ship
 import upload_check
 import worktree_setup
+from progress import proc_start
 
 DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
 CMD = "python tools/release.py run"
@@ -122,34 +126,6 @@ class Background:
             kill_tree(self.proc)
 
 
-def proc_start(pid: int) -> str | None:
-    """When process `pid` started, as an opaque string; None when it is not running. A pid alone can be reused."""
-    from run_tests import pid_alive
-    if not pid_alive(pid):
-        return None
-    if os.name == "nt":
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32")
-        k32.OpenProcess.restype = wintypes.HANDLE
-        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        k32.GetProcessTimes.argtypes = (wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4)
-        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return None
-        t = [wintypes.FILETIME() for _ in range(4)]
-        ok = k32.GetProcessTimes(h, *map(ctypes.byref, t))
-        k32.CloseHandle(h)
-        return f"{t[0].dwHighDateTime}.{t[0].dwLowDateTime}" if ok else None
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-        return None if fields[0] == "Z" else fields[19]   # a zombie has ended
-    except OSError:
-        p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
-        return p.stdout.strip() or None
-
-
 def alive(r: dict) -> bool:
     """Whether the suite a "running" result names is still that process."""
     return bool(r.get("started")) and proc_start(r["pid"]) == r["started"]
@@ -185,6 +161,7 @@ def end_suites(repo, keep_tip: str | None = None, say=print) -> None:
                 raise release.Refused(f"the test suite still running for {r['tip'][:7]} (pid {r['pid']}) did not "
                                       "end, so the release worktree was not changed.")
             time.sleep(0.5)
+        progress.close_for(r["pid"], f"ended for another release tip than {r['tip'][:7]}", repo)
     if found:
         with release.queue(repo) as data:
             for c, _ in list(recorded(data)):
@@ -435,6 +412,7 @@ class Run:
         self.main_dir = release.common_dir(repo).parent
         self.py = ship.venv_python()
         self.watching, self.moved, self.suite_base = False, "", ""   # the suite this run waits for
+        self.job = progress.OFF
 
     def daily_warning(self) -> str:
         """The daily test run's warning, or "". It never blocks or changes a verdict."""
@@ -516,6 +494,7 @@ class Run:
         if not started or not started[0]:
             return
         started[0].kill()
+        progress.close_for(started[0].pid, "the release run gave up", self.repo)
         c = self.rel()
         r = ((c or {}).get("checks") or {}).get("tests") or {}
         if r.get("verdict") == "running" and log_result(r) is None:
@@ -533,6 +512,7 @@ class Run:
         if settled(c, "tests", base):
             self.say("run: full test suite: done.")
             return None
+        self.job.step("tests start")
         end_suites(self.repo, c["tip"], self.say)
         r = (c.get("checks") or {}).get("tests") or {}
         if r.get("verdict") == "running" and r.get("tip") == c["tip"]:
@@ -563,7 +543,8 @@ class Run:
             copy_game_data(self.main_dir, wt)
             self.say(f"run: tools/run_tests.py {' '.join(args)} (in the background, "
                      f"it may wait its turn behind other test runs; output in {log})")
-            handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt, _env(), log)
+            handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt,
+                                       {**_env(), progress.PARENT_VAR: c["id"]}, log)
             record(self.repo, c, "tests", "running", f"run_tests.py running, log {log}", pid=handle.pid,
                    started=proc_start(handle.pid), log=str(log), base=base)
             self.watching, self.suite_base = True, base
@@ -578,9 +559,12 @@ class Run:
         handle, log = started
         c = self.rel()
         rc = 127
+        self.job.step("tests")
         if handle:
             self.say("run: waiting for the full test suite...")
+            self.job.waiting(f"the full test suite (pid {handle.pid})")
             rc = handle.wait()
+            self.job.resumed()
         text = log.read_text(encoding="utf-8", errors="replace") if handle and log.is_file() else ""
         verdict = "unchecked" if rc is None else tests_verdict(rc, text)
         detail = f"run_tests.py exit {'unknown' if rc is None else rc}, log {log}"
@@ -622,6 +606,7 @@ class Run:
             self.say("run: merge: done.")
             return
         wt = self.main_dir.parent / f"{self.main_dir.name}-release"
+        self.job.step("merge")
         if release.cmd_merge(self.repo, wt, say=self.say, branches=names, also=also):
             raise Stop(FAILED, "the merge did not produce a usable release (see above).", f"{CMD} {' '.join(names)}")
 
@@ -630,6 +615,7 @@ class Run:
         if release.intent_state(c, stage, c["tip"]) != "missing":
             self.say(f"run: intent {stage}: done.")
             return
+        self.job.step(f"intent {stage}")
         rc, _ = self.tool(c, "release.py", "intent", "run", stage)
         c = self.rel()
         if release.intent_state(c, stage, c["tip"]) != "missing":
@@ -652,6 +638,7 @@ class Run:
         else:
             live = pushed and self.served(stage) == tip and self.passed(stage, tip)
         if not live:
+            self.job.step(stage)
             args = [stage, *(["--redeploy", tip] if pushed else []), *extra]
             rc, _ = self.tool(c, "ship.py", *args)
             release.fetch_all(self.repo)
@@ -678,11 +665,14 @@ class Run:
             self.say("run: upload check: done.")
             return
         args = ("upload_check.py", "--expect-commit", c["tip"])
+        self.job.step("upload")
         rc, _ = self.tool(c, *args)
         if rc == UNCHECKED:
             self.say(f"run: the upload check could not judge (the gamma smoke test uses the same account, which has a "
                      f"60 s cooldown): waiting {RETRY_AFTER_S} s and retrying once.")
+            self.job.waiting("the upload account's cooldown")
             self.sleep(RETRY_AFTER_S)
+            self.job.resumed()
             rc, _ = self.tool(c, *args)
         verdict = {0: "passed", 1: "failed"}.get(rc, "unchecked")
         record(self.repo, c, "upload", verdict, f"upload_check.py exit {rc}")
@@ -711,6 +701,7 @@ class Run:
                                f"{self.origin('BASE')}..{c['tip']}", "--", "site/pages/*.html")
         if not pages and not any(n in LAMBDA_INPUTS or infra_change(n) for n in files):
             return None
+        self.job.step("aws diff")
         env = _env()
         venv = self.main_dir / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
         env["PATH"] = f"{venv}{os.pathsep}{env.get('PATH', '')}"
@@ -743,6 +734,7 @@ class Run:
             waived = (c.get("waivers") or {}).get("aws") or {}
             waived = waived if waived.get("tip") == c["tip"] and settled(c, "aws") else None
             aws = None if waived else self.aws_changes(c, files)
+            self.job.step("approval")
             c = self.rel()
             entries = release.read_state(self.repo)["entries"]
             text = [f"# Release {c['id']}: {c['tip']}", "", "## Members"]
@@ -824,6 +816,7 @@ class Run:
             self.deploy("prod", confirm=tip[:7])
             return
         if not kept:
+            self.job.step("prod before")
             kept = {"tip": tip, "main": self.origin("BASE"), "report": self.report(c)}
             bad = healthy(kept["report"])
             if bad:
@@ -848,6 +841,7 @@ class Run:
         if settled(c, "prod"):
             self.say("run: prod comparison: done.")
             return
+        self.job.step("prod check")
         try:
             result = self.report(c, "--against", str(before))["comparison"]
             new, unchecked = result["new"], result["unchecked"]
@@ -903,6 +897,7 @@ class Run:
         if names:
             self.merge(names, also)
         c = self.current()
+        self.job.rename(c["id"])
         tip = c["tip"]
         if confirm is not None:
             if len(confirm) < 7 or not tip.startswith(confirm):
@@ -1000,13 +995,24 @@ def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool =
             say("run: dry run; nothing was changed.")
             return DONE
         with release.shipper_lock(repo):
+            name = " ".join(names) or (r.rel() or {}).get("id") or "release"
+            r.job = progress.start("release", name, worktree=str(r.repo))
             r.go(names, also, confirm)
     except Stop as e:
+        r.job.end({FAILED: "failed", UNCHECKED: "unchecked", APPROVAL: "waiting for go-ahead"}[e.code], e.why)
         word = {FAILED: "FAILED", UNCHECKED: "COULD NOT CHECK", APPROVAL: "WAITING FOR APPROVAL"}[e.code]
         say(f"run: {word}: {e.why} Next: {e.nxt}")
         return e.code
     except release.Refused as e:
+        r.job.end("failed", str(e))
         say(f"run: FAILED: {e} Next: {CMD}")
         return FAILED
+    except KeyboardInterrupt:
+        r.job.end("interrupted")
+        raise
+    except BaseException as e:
+        r.job.end("failed", type(e).__name__)
+        raise
+    r.job.end("done")
     say("run: DONE. Nothing left to do. Next: python tools/release.py status")
     return DONE
