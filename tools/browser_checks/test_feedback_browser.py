@@ -298,6 +298,13 @@ def check_board(page, notes, about, replies, state, name):
     board.get_by_label('Author').fill('cy')
     expect(board.locator('details.row')).to_have_count(1)
     board.get_by_label('Author').fill('')
+    if page.evaluate('innerWidth') <= 600:  # the panel's clear button resets the filters and leaves the sort alone
+        board.get_by_label('Sort by').select_option('newest')
+        board.get_by_label('Status').select_option('new')
+        expect(board.get_by_label('Sort by')).to_have_value('activity')
+        board.locator('#filters-x').click()
+        expect(board.get_by_label('Status')).to_have_value('open')
+        expect(board.get_by_label('Sort by')).to_have_value('activity')
     expect(board.locator('details.row')).to_have_count(2)
     expect(board.get_by_role('button', name='Everyone', exact=True)).to_have_attribute('aria-pressed', 'true')
     # The board opens on Open notes by Recent activity (note one's reply is newer than note two).

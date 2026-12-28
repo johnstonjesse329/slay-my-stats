@@ -186,6 +186,25 @@ def main():
             load(f"detail/{ts}")
             assert page.locator("#detail-content").is_visible()
             assert page.locator(f".detail-run-item.active[data-ts='{ts}']").count() == 1
+            if phone:
+                # The Favorites select follows a switch made with the buttons on a wider window.
+                page.evaluate("localStorage.clear()")   # the run-link case above saved an empty date range
+                load("relics")
+                page.set_viewport_size({"width": 900, "height": height})
+                page.locator("#relics-who-all").click()
+                page.set_viewport_size({"width": width, "height": height})
+                assert page.locator("#relics-fav-selects option:checked").inner_text() == "All players"
+
+                # Cards and Relics share the act: the page left behind redraws with the new pick.
+                load("cards")
+                toggle_bar()
+                page.locator("#cards-act-group [data-act='1']").click()
+                tab("relics")
+                tab("cards")
+                page.locator("#cards-act-group [data-act='2']").click()
+                tab("relics")
+                page.locator("#relics-act-group .active", has_text="Act 2").wait_for(state="attached")
+                assert "Act 2" in page.locator("#shared-filter-bar .filters-text").inner_text()
             page.context.close()
         browser.close()
     assert not errors, errors
