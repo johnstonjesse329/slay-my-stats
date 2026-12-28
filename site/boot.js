@@ -505,6 +505,12 @@
     const sortSeg = segmented(Object.entries(SORTS).map(([v, label]) => [v, [label]]), sortBy,
                               v => { sortBy = v; page = 0; render(); });
     sortSeg.group.setAttribute("aria-label", "Sort");
+    // Phones: the same choices as a select beside the search, in place of the buttons (players.css).
+    sortSeg.group.classList.add("roster-sortseg");
+    const sortSel = el("select", { className: "roster-sort roster-sortsel" },
+      Object.entries(SORTS).map(([value, textContent]) => el("option", { value, textContent })));
+    sortSel.setAttribute("aria-label", "Sort");
+    sortSel.addEventListener("change", () => { sortBy = sortSel.value; page = 0; render(); });
     // Ties: Wins (Standard-mode wins below A10) go to more A10 wins, A10 wins go to more Dread wins, Dread wins and OP runs to more A10 wins, then the newest run.
     // Recent is the newest run, not the index's "updated": a profile rebuild re-stamps that.
     const order = {
@@ -555,6 +561,7 @@
       pager.hidden = pages < 2;
       pager.innerHTML = pages < 2 ? "" : pagerHtml(pages, hits.length);
       sortSeg.mark(sortBy);
+      sortSel.value = sortBy;
       const next = new URLSearchParams(location.search);
       next.delete("level");  // the old filters (?level=a10&char=fool): dropped, the page opens on Recent
       next.delete("char");
@@ -566,7 +573,7 @@
     window.rosterFilter = { count: () => grid.children.length };
     input.addEventListener("input", () => { page = 0; render(); });
     host.textContent = "";
-    host.append(el("div", { className: "roster-controls" }, [input, sortSeg.group]), grid, none, noneClear, pager);
+    host.append(el("div", { className: "roster-controls" }, [input, sortSel, sortSeg.group]), grid, none, noneClear, pager);
     render();
   }
 

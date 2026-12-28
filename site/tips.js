@@ -23,6 +23,7 @@
     showAll: n => `Show all ${n}`,
     none: "No tips",
     showOutdated: "Show outdated tips",
+    filters: "Filters",
     outdatedNote: b => `From build ${b}, since changed.`,
     seeNewer: "See the newer tip.",
     buildAtUpload: b => `Build current at upload: ${b}`,
@@ -206,8 +207,22 @@
     const outdatedLabel = el("label", { className: "tips-outdated-toggle" }, [outdatedBox, document.createTextNode(TEXT.showOutdated)]);
     outdatedLabel.hidden = !tips.some(isOutdated);
 
+    // Phones: the controls sit behind the shared Filters control (dashboard.css), with the picked character
+    // and its count beside it; on a wider window the wrappers add no box (players.css).
+    const filtersBtn = el("button", { type: "button", className: "filter-summary filters-btn" });
+    filtersBtn.innerHTML = `<span class="filter-label">${TEXT.filters}</span> <span class="filters-count"></span>`;
+    filtersBtn.setAttribute("aria-expanded", "false");
+    const filtersX = el("button", { type: "button", className: "filters-x", textContent: "✕", hidden: true });
+    filtersX.setAttribute("aria-label", TEXT.clear);
+    const filtersCtl = el("div", { className: "filters-ctl" }, [filtersBtn, filtersX]);
+    const picked = el("span", { className: "tips-picked" });
+    const controls = el("div", { className: "tips-controls" }, [el("div", { className: "tips-filterrow" }, [filtersCtl, picked]),
+      el("div", { className: "tips-panel" }, [el("div", { className: "tips-top" }, [tabs, creatorSelect]), chips, topicSelect, outdatedLabel])]);
+    filtersBtn.addEventListener("click", () => filtersBtn.setAttribute("aria-expanded", String(controls.classList.toggle("expanded"))));
+    filtersX.addEventListener("click", () => { set({ ...DEFAULTS }); filtersBtn.focus({ preventScroll: true }); });
+
     host.textContent = "";
-    host.append(el("div", { className: "tips-controls" }, [el("div", { className: "tips-top" }, [tabs, creatorSelect]), chips, topicSelect, outdatedLabel]), list);
+    host.append(controls, list);
 
     function tipHtml(t) {
       const act = t.act !== "any" ? `<span class="tips-act">${TEXT.act(t.act)}</span>` : "";
@@ -236,6 +251,11 @@
       }
       creatorSelect.value = state.creator;
       outdatedBox.checked = state.outdated;
+      const on = Object.keys(DEFAULTS).filter(k => state[k] !== DEFAULTS[k]).length;
+      filtersCtl.classList.toggle("on", on > 0);
+      filtersCtl.querySelector(".filters-count").textContent = on || "";
+      filtersX.hidden = !on;
+      picked.innerHTML = tabBtns.get(state.char).innerHTML;
       const shown = groups(doc, state, expanded);
       list.classList.toggle("tips-single", state.topic !== "all");
       if (!shown.length) {

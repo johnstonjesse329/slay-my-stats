@@ -43,7 +43,7 @@
     const who = `<input id="filter-author" type="search" list="author-names" placeholder="Anyone" aria-label="Author" autocomplete="off"><datalist id="author-names"></datalist>`;
     const controls = `<div id="scope" role="group" aria-label="Inbox scope">${scopes}</div>
       <div id="filters"><select id="filter-status" aria-label="Status"><option value="new">${TEXT.newForYou}</option><option value="open">Open</option><option value="waiting">${TEXT.needsInfo}</option><option value="backlog">Backlog</option><option value="resolved">Resolved</option><option value="all">All</option></select><select id="filter-kind" aria-label="Type"><option value="">Any type</option><option value="bug">Bug</option><option value="feature">Feature request</option><option value="improvement">Improvement idea</option><option value="kudos">Kudos</option></select>${source}${env}${board ? who : ''}</div>
-      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>${board ? '<button id="filters-toggle" type="button" aria-expanded="false" aria-controls="filters">Filters</button>' : ''}`;
+      <div id="find"><input id="search" type="search" placeholder="Search notes" aria-label="Search notes">${board ? '' : who}<select id="sort" aria-label="Sort by"><option value="newest">Newest</option><option value="votes">Most upvotes</option><option value="activity">${TEXT.recentActivity}</option></select></div>${board ? '<button id="filters-toggle" type="button" aria-expanded="false" aria-controls="filters"><span>Filters</span><span id="filters-count"></span></button><button id="filters-x" type="button" aria-label="Clear filters" hidden>✕</button>' : ''}`;
     return `<div id="summary-row"><p id="summary"></p><button id="toggle-all" type="button">Expand all</button></div>
       ${board ? `<div id="controls">${controls}</div>` : controls}
       <div id="notes"></div>
@@ -1068,8 +1068,8 @@
     const open=visible.filter(note=>stateOf(note)==='open').length,backlogged=visible.filter(note=>stateOf(note)==='backlog').length;
     $('filter-status').value=status;$('sort').value=sort;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
     if(board){  // Phones fold the filters away; the button says how many are set.
-      const set=(status!=='open')+!!filterKind+!!filterSource+!!envFilter+!!filterAuthor+(sort!=='activity');
-      $('filters-toggle').textContent=set?`Filters (${set})`:'Filters';$('filters-toggle').classList.toggle('active',!!set);
+      const set=(scope==='mine')+(status!=='open')+!!filterKind+!!filterSource+!!envFilter+!!filterAuthor+(sort!=='activity');
+      $('filters-count').textContent=set||'';$('filters-toggle').classList.toggle('active',!!set);$('filters-x').hidden=!set;
     }
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
     $('summary').innerHTML=`<b>${visible.length}</b> note${visible.length===1?'':'s'}${nextCursor?'+':''}${visible.length<notes.length?` of ${notes.length} loaded`:''} · ${open} open${backlogged?` · ${backlogged} backlog`:''}${board?'':` · ${places} ${places===1?'place':'places'}`}`;
@@ -1194,6 +1194,13 @@
   $('filter-author').oninput=e=>{filterAuthor=e.target.value.trim().toLowerCase();renderInbox();};
   $('sort').onchange=e=>{sort=e.target.value;load(true);};
   if($('filters-toggle')) $('filters-toggle').onclick=e=>{const open=$('controls').classList.toggle('open');e.currentTarget.setAttribute('aria-expanded',open);};
+  // The board's phone ✕: every choice in the panel back to its default. The search stays.
+  if($('filters-x')) $('filters-x').onclick=()=>{
+    autoNew=false;sortBeforeNew=null;status='open';sort='activity';scope='site';
+    filterKind=filterSource=envFilter=filterAuthor='';$('filter-author').value='';
+    syncEnvSelect();$('filters-x').hidden=true;$('filters-count').textContent='';$('filters-toggle').classList.remove('active');
+    $('filters-toggle').focus({preventScroll:true});load(true);
+  };
   inboxes.push({syncEnvSelect});
   if(envs.length) syncEnvSelect();
   return {load, say, syncEnvSelect, scope:()=>scope,
@@ -1338,24 +1345,35 @@
       #controls #filters{flex:0 1 auto}#controls #find{flex:1 1 260px}
       #controls #filters select,#controls #find select{flex:0 0 auto;width:auto}
       #controls #find input{flex:1 1 160px}#controls #filter-author{flex:0 1 150px;min-width:110px}
-      #filters-toggle{display:none}
-      /* Phones: scope, search and a Filters button on one line; the button opens two more lines,
-         status, type and source; author, environment and sort. The two empty flex items (::before,
-         ::after) are the line breaks. Status, type and source share their line by how long their
-         words run; environment and sort keep their own width. */
-      @media(max-width:600px){
-        #controls{gap:6px}
-        #controls #filters-toggle{display:block;flex:none;padding:4px 8px}
-        #controls #filters-toggle.active{background:var(--raise,#302949);border-color:transparent;color:#fff}
-        #controls:not(.open) #filters > *,#controls:not(.open) #sort,#controls:not(.open)::before,#controls:not(.open)::after{display:none!important}
-        #controls #scope button{padding-left:10px;padding-right:10px}#controls #filters,#controls #find{display:contents}
-        #controls::before,#controls::after{content:'';flex:0 0 100%;height:0;margin:-3px 0}
-        #controls::before{order:1}#controls::after{order:3}
-        #controls #search{flex:1 1 120px!important;min-width:0}
-        #controls #filters > select{order:2;width:0;min-width:0;padding:4px 4px}
-        #controls #filter-status{flex:1 1 0!important}#controls #filter-kind{flex:1.6 1 0!important}#controls #filter-source{flex:1.9 1 0!important}
-        #controls #filter-author{order:4;flex:1 1 0!important;width:0;min-width:60px;padding:4px 6px}
-        #controls #filters > #filter-env,#controls #sort{order:4;flex:0 0 auto!important;width:auto;padding:4px 6px}
+      #filters-toggle,#filters-x{display:none}
+      /* Phones: the search and the shared Filters control (the look of .filters-ctl in dashboard.css, which
+         does not reach into this shadow root) on one line; the button opens the scope and sort, then
+         status, type and source, then author and environment. The empty flex items (#controls::before and
+         ::after, #filters::after) are the line breaks. */
+      @media(max-width:700px){
+        #controls{gap:8px 6px}
+        #controls #filters,#controls #find{display:contents}
+        #controls:not(.open) #scope,#controls:not(.open) #filters > *,#controls:not(.open) #sort{display:none!important}
+        #controls #search{flex:1 1 0!important;width:0;min-width:0;min-height:46px}
+        #controls #filters-toggle,#controls #filters-x:not([hidden]){display:inline-flex;flex:none;align-items:center;justify-content:center;gap:8px;min-height:46px;margin:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--text);font-size:var(--fs-md);font-weight:600;white-space:nowrap}
+        #controls #filters-toggle{padding:0 12px}
+        #controls #filters-toggle[aria-expanded="true"]{background:var(--raise)}
+        #controls #filters-toggle.active{box-shadow:inset 3px 0 0 var(--gold);border-radius:var(--r-ctl) 0 0 var(--r-ctl)}
+        #controls #filters-x:not([hidden]){width:44px;padding:0;margin-left:-7px;border-radius:0 var(--r-ctl) var(--r-ctl) 0;font-weight:400}
+        #filters-count{min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:var(--gold);color:var(--bg-deep);font-size:var(--fs-xs);font-weight:700;line-height:20px;text-align:center}
+        #filters-count:empty{display:none}
+        #controls.open::before,#controls.open::after,#controls.open #filters::after{content:'';flex:0 0 100%;height:0;margin:-4px 0}
+        #controls::before{order:1}#controls::after{order:3}#controls.open #filters::after{order:5}
+        #controls #scope{order:2}#controls #scope button{padding-left:14px;padding-right:14px}
+        #controls #sort{order:2;flex:1 0 130px!important;padding:4px 6px}
+        #controls #filters > select{order:4;width:0;min-width:0;padding:4px 4px}
+        #controls #filters > #filter-status{flex:0 0 auto!important;width:auto}#controls #filter-kind{flex:1 1 0!important}#controls #filter-source{flex:1.15 1 0!important}
+        #controls #filter-author{order:6;flex:1 1 0!important;width:0;min-width:60px;padding:4px 6px}
+        #controls #filters > #filter-env{order:6;flex:0 0 auto!important;width:auto}
+      }
+      @media(max-width:374.98px){
+        #controls #filters > #filter-status,#controls #filter-kind{flex:1 1 40%!important;width:0}
+        #controls #filter-source{flex:1 1 100%!important}
       }
       #board-body{container:notes-box/inline-size}
       #notes{border-top:1px solid #2a2740}
