@@ -1,0 +1,39 @@
+{
+  "branch": "claude/project-thread-1o7tng",
+  "summary": "On phones the run summary's result, ratings, numbers and boons use the full card width below the portrait",
+  "acceptance": [
+    "At 390 wide the portrait sits beside only the name, floor, date, seed and attempts",
+    "The Jump to bar on phones is slimmer and keeps its 44px buttons",
+    "The play-assisting tag has no border and its popup names the mod"
+  ],
+  "checks": [
+    {
+      "name": "Run summary card at phone width",
+      "path": "/u/{player}#detail",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": "#detail-run-header .rh-banner.rh-has-portrait",
+      "expect": [
+        {"selector": "#detail-run-header .rh-result", "visible": true},
+        {"selector": "#detail-run-header .rh-portrait", "style": ["float", "left"], "new": true},
+        {"selector": "#detail-run-header .rh-banner", "style": ["padding-left", "16px"], "new": true},
+        {"selector": "#detail-content .detail-section-nav", "style": ["padding-top", "3.2px"], "new": true},
+        {"selector": "#detail-content .detail-section-nav .toggle-btn", "style": ["min-height", "44px"]}
+      ]
+    },
+    {
+      "name": "Play-assisting tag names the mod",
+      "path": "/u/{player}#detail",
+      "viewport": [390, 844],
+      "touch": true,
+      "ready_when": ".detail-run-item .detail-run-char",
+      "patch_runs": {"mod": "SpeedX", "which": "newest"},
+      "steps": [{"click": ".detail-run-rows .detail-run-item:first-child"}],
+      "expect": [
+        {"selector": "#detail-run-header span.run-assisted-tag", "text": "Play-assisting mod detected"},
+        {"selector": "#detail-run-header span.run-assisted-tag", "attr": ["data-tip", "SpeedX 1.0"], "new": true},
+        {"selector": "#detail-run-header span.run-assisted-tag", "style": ["border-top-style", "none"], "new": true}
+      ]
+    }
+  ]
+}

@@ -168,15 +168,17 @@ function runIsModded(run) { return (run.mods || []).length > 0; }
 // and is left out of site-wide figures by the server. This list must match run.py's ASSISTED_MOD_IDS
 // (tools/check_assisted_mods.py fails when they differ); ids compare case-insensitively.
 const ASSISTED_MOD_IDS = ["SpireAdvisor", "SpeedX"];
-// Mirrors run.py's run_is_assisted: the server's sticky "assisted" flag, or an assisted mod in run.mods.
-function runIsAssisted(run) {
-  if (!run) return false;
-  if (run.assisted === true) return true;
-  if (!Array.isArray(run.mods)) return false;
-  return run.mods.some(m => {
+// The entries of run.mods that can play for the player.
+function assistedMods(run) {
+  if (!run || !Array.isArray(run.mods)) return [];
+  return run.mods.filter(m => {
     const id = m && typeof m === "object" ? m.id : m;
     return typeof id === "string" && ASSISTED_MOD_IDS.some(a => a.toLowerCase() === id.trim().toLowerCase());
   });
+}
+// Mirrors run.py's run_is_assisted: the server's sticky "assisted" flag, or an assisted mod in run.mods.
+function runIsAssisted(run) {
+  return !!run && (run.assisted === true || assistedMods(run).length > 0);
 }
 function modsShowRun(mods, run) {
   if (mods === "modded")  return runIsModded(run);

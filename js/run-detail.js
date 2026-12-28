@@ -148,12 +148,18 @@ function moddedTagHtml(run, focusable = false) {
 // Shown on the profile that owns the run only; the server keeps it off every site-wide figure.
 const ASSISTED_TAG_LABEL = "Play-assisting mod detected";
 const ASSISTED_RUN_NOTE = "A mod that can play for you was loaded, so this run stays on this profile and is left out of site-wide stats.";
-// The run list shows a compact mark so rows don't wrap; the label is its tip and accessible name.
+const ASSISTED_ICON = `<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.2v4M8 4.6v.1"/></svg>`;
+// The popup names the mods, one "id version" a line. A run flagged without a stored mod list has no
+// names, so its header tag is plain text. The run list shows the icon alone so rows don't wrap; the
+// label leads its popup.
 function assistedTagHtml(run, { compact = false, focusable = false } = {}) {
   if (!runIsAssisted(run)) return "";
   const label = escapeHtml(ASSISTED_TAG_LABEL);
-  if (compact) return `<span class="run-assisted-mark" data-tip="${label}" aria-label="${label}" role="img"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.6"/><path d="M8 7.2v4M8 4.6v.1"/></svg></span>`;
-  return `<span class="run-assisted-tag" data-tip="${label}" aria-label="${label}"${focusable ? ` tabindex="0"` : ""}>${label}</span>`;
+  const names = assistedMods(run).map(m => escapeHtml(typeof m === "string" ? m : `${m.id}${m.version ? ` ${m.version}` : ""}`));
+  const tip = [label, ...names].join("\n");
+  if (compact) return `<span class="run-assisted-mark" data-tip="${tip}" aria-label="${tip}" role="img">${ASSISTED_ICON}</span>`;
+  const popup = names.length ? ` data-tip="${names.join("\n")}" aria-label="${tip}"${focusable ? ` tabindex="0"` : ""}` : "";
+  return `<span class="run-assisted-tag"${popup}>${ASSISTED_ICON}<span class="run-assisted-label">${label}</span></span>`;
 }
 const assistedNoteHtml = run => runIsAssisted(run) ? `<p class="rh-assisted-note">${escapeHtml(ASSISTED_RUN_NOTE)}</p>` : "";
 
@@ -4728,8 +4734,8 @@ function runActMarksHtml(run, party = null) {
     const tone = x.op ? "op" : x.verdict, word = x.op ? "OP" : KEEP_WORDS[x.verdict];
     return `<span class="ram-run">${name}${keepBarsHtml(tone, 4, `${name}: ${word}`)}<b class="ram-word ${tone}">${word}</b></span>`;
   };
-  if (!party) return `<span class="run-act-marks">${actHtml}${mark("Run", r)}</span>`;
-  return `<span class="run-act-marks ram-multi">${actHtml}${mark("Party", party.reading)}${mark(you, r)}</span>`;
+  if (!party) return `<span class="run-act-marks"><span class="ram-acts">${actHtml}</span>${mark("Run", r)}</span>`;
+  return `<span class="run-act-marks ram-multi"><span class="ram-acts">${actHtml}</span>${mark("Party", party.reading)}${mark(you, r)}</span>`;
 }
 
 // The Everyone view's grid at the top of the run card: the party's average, then each player,
