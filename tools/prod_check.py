@@ -5,7 +5,8 @@
 
 --against takes an earlier run's --json output (say, from before a release) and reports only what changed; the
 window starts at that report's "now". A "state" check's failing item is NEW when it was not failing before; an
-"event" check's is NEW whenever it happens in the new window. A check that SKIPs or crashes in the new run,
+"event" check's is NEW whenever it happens in the new window (an item it marks as state, like a missing
+alert topic, counts as a state check's). A check that SKIPs or crashes in the new run,
 or an unusable before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 COULD NOT
 CHECK and nothing NEW. compare(before, after) does the same in-process.
 
@@ -356,6 +357,10 @@ class Ctx:
 # ---------------------------------------------------------------------------
 # The checks. Each returns (status, one evidence line[, failing items: stable keys, no counts or times]).
 
+class State(str):
+    """A failing item of an "event" check that says how things are now, not that something happened."""
+
+
 def check_versions(ctx: Ctx):
     """Prod must serve origin/main's tip. Gamma drifting from origin/gamma is a note, not a prod failure."""
     main, gamma = ctx.process(ctx.git_tip, "main"), ctx.process(ctx.git_tip, "gamma")
@@ -464,7 +469,7 @@ def alert_topics(ctx: Ctx) -> list[tuple[str, str]]:
 def check_sns(ctx: Ctx):
     topics = alert_topics(ctx)
     if len(topics) != 1:
-        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}", ["AlertTopic missing or duplicated"]
+        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}", [State("AlertTopic missing or duplicated")]
     region, name = topics[0]
     (published, p_points), (failed_n, f_points) = side_by_side(
         lambda m: ctx.metric(region, "AWS/SNS", m, ("TopicName", name)),
@@ -512,7 +517,7 @@ def check_lambda(ctx: Ctx):
     metric_text = f"{PROD_ERRORS_METRIC} {int(metric)}" + ("" if m_pts else " (no datapoints: none logged, or the metric is not deployed yet)")
     note = f"gamma errors: {gamma_errors}; {metric_text}"
     if not prod:
-        return FAIL, "no prod Lambda functions found", ["no prod functions"]
+        return FAIL, "no prod Lambda functions found", [State("no prod functions")]
     if problems or metric:
         keys += [PROD_ERRORS_METRIC] if metric else []
         return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}", keys
@@ -533,7 +538,7 @@ def check_log_scan(ctx: Ctx):
     invariants = len(ctx.filter_events(ctx.prod_group("ProcessLogGroup"), INVARIANT_PATTERN))
     info = f"INFO run.help invariant lines (prod Process): {invariants}; gamma matches: {gamma_counts}"
     if not scanned:
-        return FAIL, "no log groups found", ["no log groups"]
+        return FAIL, "no log groups found", [State("no log groups")]
     if prod_counts:
         top = ", ".join(f"{g.split('-')[1][:28]}={n}" for g, n in prod_counts.items())
         keys = [re.sub(r"[0-9A-F]{8}$", "", g.split("-")[1]) for g in prod_counts]
@@ -671,7 +676,8 @@ def run_checks(ctx: Ctx, checks=None, expected: int = EXPECTED_CHECKS) -> dict:
             status, evidence, crashed = FAIL, f"check raised {type(e).__name__}: {str(e)[:200]}", True
         return {"n": number, "name": name, "status": status, "evidence": evidence,
                 "kind": "state" if name in STATE_CHECKS else "event",
-                "items": (items or [name]) if status == FAIL else [], "crashed": crashed}
+                "items": (items or [name]) if status == FAIL else [], "crashed": crashed,
+                "state_items": [i for i in items if isinstance(i, State)]}
     results = side_by_side(one, checks)
     counts = collections.Counter(r["status"] for r in results)
     ok = counts[FAIL] == 0
@@ -719,7 +725,7 @@ def _usable(report) -> bool:
 
 def compare(before: dict | None, after: dict) -> dict:
     """{"new": [...], "unchecked": [...], "still": [...], "new_state": [...]} between two run_checks reports;
-    "new_state" is the part of "new" that comes from state checks."""
+    "new_state" is the part of "new" that is state (a state check's item, or one an event check marked State)."""
     out = {"new": [], "unchecked": [], "still": [], "new_state": []}
     if not _usable(before):
         out["unchecked"].append("whole comparison: the before report is missing, unreadable or had dropped checks")
@@ -741,11 +747,12 @@ def compare(before: dict | None, after: dict) -> dict:
         failed_before = set(was["items"]) if had_verdict else set()
         for item in r["items"]:
             line = name if item == name else f"{name}: {item}"
+            state = r["kind"] == "state" or item in r.get("state_items", ())
             if item not in failed_before:
                 out["new"].append(line)
-                if r["kind"] == "state":
+                if state:
                     out["new_state"].append(line)
-            elif r["kind"] == "event":
+            elif not state:
                 out["new"].append(f"{line} (also failed before)")
             else:
                 out["still"].append(f"{line}: still failing (was failing before)")

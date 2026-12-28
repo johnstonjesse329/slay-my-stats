@@ -2719,12 +2719,12 @@ def main() -> int:
                     run_lanes(lanes)
                     record_validated(stage, commit)
                 else:
-                    clear_stage_ok(stage)
                     with TIMINGS.step("ingest tests") as st:
                         check_tests(commit, st)
                     require_feedback_table(commit)
                     if stage == "prod":
                         require_gamma_ok(commit)
+                    clear_stage_ok(stage)   # after the gates that write nothing: a refusal keeps the old pass
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):
                         smoke_test_ingest(ingest_function_url())

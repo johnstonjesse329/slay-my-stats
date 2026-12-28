@@ -1367,7 +1367,9 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
               "select; run them with --all, or name them with --files.")
     if warning:
         print(warning)
-    return 1 if (new or bad_status or unclean or not_run) else 0
+    code = 1 if (new or bad_status or unclean or not_run) else 0
+    print(f"RESULT: {'not green' if code else 'green'}")   # keep last: release.py run reads it from an adopted run
+    return code
 
 
 if __name__ == "__main__":

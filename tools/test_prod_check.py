@@ -612,6 +612,24 @@ class Compare(unittest.TestCase):
             self.assertTrue(pc._usable(pc.load_report(path)))
 
 
+class StateItems(unittest.TestCase):
+    """An event check's state item is compared like a state check's."""
+
+    def report(self):
+        def sns(ctx):
+            return pc.FAIL, "none", [pc.State("AlertTopic missing or duplicated")]
+        return json.loads(json.dumps(pc.run_checks(make_ctx(), checks=[(1, "SNS", sns)], expected=1))), pc.run_checks(
+            make_ctx(), checks=[(1, "SNS", sns)], expected=1)
+
+    def test_new_is_state_and_unchanged_is_still_failing(self):
+        old, after = self.report()
+        out = pc.compare(report_of(entry("SNS")), after)
+        self.assertEqual(out["new_state"], ["SNS: AlertTopic missing or duplicated"])
+        out = pc.compare(old, after)
+        self.assertEqual(out["new"], [])
+        self.assertEqual(len(out["still"]), 1)
+
+
 class AgainstCli(unittest.TestCase):
     def run_main(self, before, after_entries):
         seen = []

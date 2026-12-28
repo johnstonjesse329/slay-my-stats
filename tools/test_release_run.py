@@ -42,8 +42,14 @@ _PATCHES, _BEFORE = [], {}
 
 
 def real_passes():
-    return {f.name: f.read_bytes() for p in ("*-ok", "*-ui-base", "*-validated")
-            for f in REAL_GIT.glob("slay-my-stats-" + p) if f.is_file()}
+    found = {}
+    for p in ("*-ok", "*-ui-base", "*-validated"):
+        for f in REAL_GIT.glob("slay-my-stats-" + p):
+            try:
+                found[f.name] = f.read_bytes()
+            except FileNotFoundError:
+                pass   # another session's deploy removed it just now
+    return found
 
 
 def setUpModule():
@@ -91,6 +97,8 @@ class Fake:
         self.tests_cmds.append(cmd)
 
         class Handle:
+            pid = 999999999   # no such process
+
             def wait(self):
                 fake.calls.append("tests wait")
                 Path(log).write_text(fake.tests_out, encoding="utf-8")
@@ -106,8 +114,9 @@ class Fake:
             self.crash.discard(name)
             raise Crash(name)
 
-    def run(self, cmd, cwd, env=None, capture=False):
+    def run(self, cmd, cwd, env=None, capture=False, timeout=None):
         if cmd[0] == "cdk":
+            self.cdk_timeout = timeout
             self.calls.append("cdk")
             return self.fail.get("cdk", 0), self.cdk_out
         name, args = Path(cmd[1]).name, cmd[2:]
@@ -181,6 +190,8 @@ class World(Env):
 
     def setUp(self):
         super().setUp()
+        # what the real repo ignores and a run writes
+        (self.work / ".git" / "info" / "exclude").write_text("power_data.json\ngame_builds/\noutput/\nlocal_data/\n")
         self.fake = Fake(self)
         main = sh(self.work, "git", "rev-parse", "origin/main")
         self.live = {"gamma": main, "prod": main}
@@ -317,6 +328,15 @@ class Failures(World):
         self.fake.cdk_out = "no ending"
         self.assertEqual(self.go("a"), 2, self.out())
         self.assertNotIn("approval", self.rel())
+        self.assertEqual(self.fake.cdk_timeout, 600)
+
+    def test_cdk_timeout_can_be_waived(self):
+        self.add({"infra/a.txt": "a"})
+        self.fake.fail["cdk"] = release_run.TIMED_OUT
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertIn("timed out after 10 minutes", self.out())
+        release_run.cmd_waive(self.work, "aws", "looked", say=self.sayfn)
+        self.assertEqual(self.go(), 3, self.out())
 
     def test_stage_unreadable_is_unchecked(self):
         self.add()
@@ -409,6 +429,27 @@ class Recovery(World):
         self.fake.prod_check = check
         self.assertEqual(self.cont(), 1, self.out())
 
+    def test_an_unread_check_is_kept_in_the_detail(self):
+        self.compare_with({"new_state": [], "unchecked": ["SNS: raised"]})
+        detail = self.rel()["checks"]["prod"]["detail"]
+        self.assertIn("uploads: errors", detail)
+        self.assertIn("SNS: raised", detail)
+
+    def test_a_skipped_check_ships_nothing(self):
+        self.approve()
+        real = self.fake.prod_check
+
+        def skipped(label, args):
+            rc, out = real(label, args)
+            doc = json.loads(out)
+            doc["checks"][0].update(status="SKIP", evidence="task not found")
+            return rc, json.dumps(doc)
+
+        self.fake.prod_check = skipped
+        self.assertEqual(self.cont(), 2, self.out())
+        self.assertIn("COULD NOT CHECK: site: task not found", self.out())
+        self.assertNotIn("ship prod", self.fake.calls)
+
     def test_one_off_event_can_be_waived(self):
         self.compare_with({"new_state": []})
         self.assertIn("waive prod", self.out())
@@ -416,7 +457,7 @@ class Recovery(World):
         self.assertEqual(self.go(), 0, self.out())
 
     def test_other_failures_cannot(self):
-        for state in ({}, {"new_state": ["uploads: errors"]}):
+        for state in ({}, {"new_state": ["uploads: errors"]}, {"new_state": [], "unchecked": ["SNS: raised"]}):
             with self.subTest(state):
                 self.compare_with(state)
                 self.assertNotIn("waive prod", self.out())
@@ -456,7 +497,7 @@ class Suite(World):
         self.fake.tests_out = "NEW FAILURE t.py::x: boom\nTOTAL collected=1 passed=0 failed=1\n"
         self.assertEqual(self.go("a"), 1, self.out())
         self.assertIn("NEW FAILURE t.py::x: boom", self.out())
-        self.assertIn(".tests.log", self.out())
+        self.assertRegex(self.out(), r"\.tests-\d+\.log")
         self.assertNotIn("approval", self.rel())
         with self.assertRaises(release.Refused):
             release_run.cmd_waive(self.work, "tests", "r")
@@ -506,6 +547,131 @@ class Suite(World):
         self.assertRegex(why, "full test suite.*release.py run")
 
 
+class Killed(World):
+    """A run that died while the suite ran on."""
+
+    def left_running(self, log_text, code="import time; time.sleep(60)"):
+        self.add()
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        del self.fake.fail["ship gamma"], self.fake.calls[:]
+        proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        log = self.work / "output" / "releases" / "left.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(log_text, encoding="utf-8")
+        release_run.record(self.work, self.rel(), "tests", "running", "d", pid=proc.pid,
+                           started=release_run.proc_start(proc.pid), log=str(log))
+        return proc
+
+    def adopt(self, log_text, code):
+        proc = self.left_running(log_text)
+        self.slept = []
+
+        def sleep(s):
+            proc.kill()
+            proc.wait()
+
+        rc = release_run.cmd_run(self.work, say=self.sayfn, runner=self.fake, sleep=sleep)
+        self.assertEqual(rc, code, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+
+    def test_green_log_passes(self):
+        self.adopt("TOTAL collected=1 passed=1\nRESULT: green\n", 3)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
+
+    def test_red_log_fails(self):
+        self.adopt("TOTAL collected=1 failed=1\nRESULT: not green\n", 1)
+
+    def test_log_without_a_verdict_is_unchecked_and_runs_again(self):
+        self.adopt("TOTAL collected=1 passed=1\n", 2)
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_dead_one_starts_again(self):
+        proc = self.left_running("TOTAL collected=1\nRESULT: green\n")
+        proc.kill()
+        proc.wait()
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_one_for_another_tip_is_ended(self):
+        proc = self.left_running("")
+        self.branch("b", {"b.txt": "b"})
+        self.ready("b")
+        self.assertEqual(self.go("a", "b"), 3, self.out())
+        self.assertIsNotNone(proc.wait(timeout=30))
+        self.assertIn("tests start", self.fake.calls)
+
+
+class Clean(World):
+    def test_a_dirty_worktree_stops_before_the_suite(self):
+        self.add()
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        del self.fake.fail["ship gamma"], self.fake.calls[:]
+        (self.work.parent / f"{self.work.name}-release" / "stray.txt").write_text("x")
+        self.assertEqual(self.go(), 1, self.out())
+        self.assertIn("stray.txt", self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+
+    def test_a_change_while_it_ran_is_unchecked(self):
+        self.add()
+        ship = self.fake.ship
+
+        def dirtying(args):
+            (self.work.parent / f"{self.work.name}-release" / "stray.txt").write_text("x")
+            return ship(args)
+
+        self.fake.ship = dirtying
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+        self.assertIn("stray.txt", self.out())
+
+
+class Rehearsal(World):
+    def on_main(self):
+        sh(self.work, "git", "fetch", "-q", "origin")
+        return sh(self.work, "git", "ls-tree", "--name-only", "origin/main").split()
+
+    def release(self, *names):
+        """run, the approval stop, then --continue: prod is untouched until then."""
+        before = self.live["prod"]
+        del self.fake.calls[:]
+        self.assertEqual(self.go(*names), 3, self.out())
+        self.assertEqual(self.live["prod"], before)
+        self.assertNotIn("ship prod", self.fake.calls)
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertIn("run: DONE", self.out())
+        self.assertIn("ship prod", self.fake.calls)
+        self.assertEqual(self.rel()["state"], "deployed")
+        self.assertEqual(self.live["prod"], self.rel()["tip"])
+
+    def test_ship_undo_and_bring_back(self):
+        self.add()
+        self.release("a")
+        self.assertIn("a.txt", self.on_main())
+        self.assertNotIn("a", self.state()["entries"])
+
+        self.assertEqual(release.cmd_undo(self.work, ["a"], say=self.sayfn), 0, self.out())
+        revert = self.rel()["undoes"]["a"][0]["revert"]
+        self.release()
+        self.assertEqual(self.rel()["kind"], "undo")
+        self.assertNotIn("a.txt", self.on_main())
+        self.assertNotIn("a", self.state()["entries"])
+
+        sh(self.work, "git", "checkout", "-q", "-B", "a-again", "origin/main")
+        sh(self.work, "git", "revert", "--no-edit", revert)
+        sh(self.work, "git", "push", "-q", "origin", "a-again")
+        self.ready("a-again")
+        self.assertEqual(self.state()["entries"]["a-again"]["state"], "ready")
+        self.release("a-again")
+        self.assertIn("a.txt", self.on_main())
+        self.assertEqual(list(self.rel()["members"]), ["a-again"])
+        self.assertNotIn("a-again", self.state()["entries"])
+
+
 class RolledBack(World):
     def deployed_unsettled(self):
         self.approve()
@@ -529,10 +695,31 @@ class RolledBack(World):
             release_run.Run(self.work, self.sayfn, self.fake).deploy("prod", confirm=self.rel()["tip"][:7])
         self.assertEqual(self.fake.calls, [])
 
-    def test_tip_without_a_pass_is_never_redeployed(self):
+    def test_tip_without_a_pass_names_the_redeploy_first(self):
         self.deployed_unsettled()
         (release.common_dir(self.work) / release_run.PROD_OK_FILE).unlink()
-        self.refused("without a recorded deploy pass")
+        self.assertEqual(self.go(), 1, self.out())
+        tip = self.rel()["tip"]
+        last = self.out().splitlines()[-1]
+        self.assertIn("without a recorded deploy pass", last)
+        redeploy = last.index(f"ship.py prod --redeploy {tip} --confirm-prod {tip[:7]}")
+        self.assertLess(redeploy, last.index("release.py undo a"))
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_settled_release_still_checks_prod(self):
+        self.approve()
+        self.assertEqual(self.cont(), 0, self.out())
+        del self.fake.calls[:]
+        self.live["prod"] = sh(self.work, "git", "rev-parse", f"{self.rel()['tip']}~1")
+        self.refused("not the release tip")
+
+    def test_one_shipped_by_hand_has_no_approval_and_just_says_done(self):
+        self.approve()
+        self.assertEqual(self.cont(), 0, self.out())
+        with release.queue(self.work) as data:
+            del data["release"]["approval"]
+        self.live["prod"] = "0" * 40
+        self.assertEqual(self.go(), 0, self.out())
 
 
 class Aws(World):
@@ -674,6 +861,13 @@ class Resume(World):
                     self.assertEqual(self.fake.calls.count("before"), 1)
             self.doCleanups()
             self.setUp()
+
+
+class Timeout(unittest.TestCase):
+    def test_the_program_is_ended(self):
+        rc, _ = release_run.Runner().run([sys.executable, "-c", "import time; time.sleep(60)"], ROOT, capture=True,
+                                         timeout=1)
+        self.assertEqual(rc, release_run.TIMED_OUT)
 
 
 class Inputs(unittest.TestCase):

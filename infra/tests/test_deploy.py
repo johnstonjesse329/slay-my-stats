@@ -51,8 +51,14 @@ _PATCHES, _BEFORE, _REAL = [], {}, []
 
 
 def real_passes():
-    return {f.name: f.read_bytes() for p in ("*-ok", "*-ui-base", "*-validated")
-            for f in _REAL[0].glob("slay-my-stats-" + p) if f.is_file()}
+    found = {}
+    for p in ("*-ok", "*-ui-base", "*-validated"):
+        for f in _REAL[0].glob("slay-my-stats-" + p):
+            try:
+                found[f.name] = f.read_bytes()
+            except FileNotFoundError:
+                pass   # another session's deploy removed it just now
+    return found
 
 
 def guarded(fn, path):
@@ -238,6 +244,12 @@ class StageOk(unittest.TestCase):
         deploy.clear_stage_ok("prod")
         self.assertFalse(f.exists())
         self.assertTrue((self.dir / "slay-my-stats-gamma-ok").exists())
+
+    def test_a_file_vanishing_under_real_passes_is_tolerated(self):
+        (self.dir / "slay-my-stats-gamma-ok").write_text("a" * 40, encoding="utf-8")
+        with mock.patch.dict(globals(), _REAL=[self.dir]), \
+                mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
+            self.assertEqual(real_passes(), {})
 
     def test_clearing_gamma_keeps_the_browser_check_base(self):
         (self.dir / "slay-my-stats-gamma-ok").write_text("a" * 40, encoding="utf-8")
