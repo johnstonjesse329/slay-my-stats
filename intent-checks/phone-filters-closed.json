@@ -93,7 +93,7 @@
           "visible": true
         },
         {
-          "selector": "#op-runs .roster-controls > span > select.roster-sort",
+          "selector": "#op-runs .roster-controls > span > select.roster-sort:not([aria-label='Mode'])",
           "count": 1
         }
       ]
