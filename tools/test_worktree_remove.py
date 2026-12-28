@@ -480,6 +480,29 @@ class WorktreeRemoveTests(unittest.TestCase):
         self.assertEqual(rc, 0, out + err)
         self.assertNotIn("!!!!!!", err)
 
+    def shrink_during_removal(self, rel):
+        f = self.main / rel
+        f.parent.mkdir(parents=True)
+        f.write_text("a long first version")
+        with mock.patch.object(wr, "_hook", lambda path: f.write_text("x")):
+            rc, out, err = self.run_capture(self.wt)
+        self.assertEqual(f.read_text(), "x")
+        return rc, out, err
+
+    def test_the_live_progress_feed_shrinking_is_not_a_loss(self):
+        rc, out, err = self.shrink_during_removal("local_data/progress/feed.json")
+        self.assertEqual(rc, 0, out + err)
+        self.assertNotIn("!!!!!!", err)
+
+    def test_a_file_shrinking_elsewhere_in_local_data_is_a_loss(self):
+        rc, out, err = self.shrink_during_removal("local_data/progress-notes/x.json")
+        self.assertEqual(rc, wr.EXIT_LOSS, out + err)
+        self.assertIn("progress-notes/x.json", err)
+
+    def test_target_inside_the_progress_folder_refused(self):
+        target = self.main / "local_data" / "progress" / "x"
+        self.assertIn("protected", wr.protected_conflict(target, self.main, ("card_final",)))
+
     def test_target_inside_protected_root_refused(self):
         nested = self.main / "card_final" / "wt"
         sh("git", "worktree", "add", "-b", "nested2", str(nested), "origin/gamma", cwd=self.main)

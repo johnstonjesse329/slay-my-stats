@@ -164,6 +164,9 @@ def protected_conflict(p: Path, main: Path, roots: tuple[str, ...]) -> str | Non
 
 EXCLUDED = ("local_data/deploy-build", "local_data/worktrees", "local_data/feedback/worktrees",
             "local_data/ready-builds")   # tools/export_check.py makes and removes these
+# Rewritten while we run (tools/work_status.py --watch), so left out of the before/after
+# check only: unlike EXCLUDED, these stay protected as removal targets.
+LIVE = ("local_data/progress",)
 
 
 def inventory(root: Path, skip: tuple[str, ...] = ()) -> dict[str, tuple]:
@@ -197,7 +200,7 @@ def inventory(root: Path, skip: tuple[str, ...] = ()) -> dict[str, tuple]:
 
 def snapshot(main: Path, roots: tuple[str, ...],
              skip_abs: tuple[Path, ...] = ()) -> dict[str, tuple]:
-    skip = list(EXCLUDED)
+    skip = [*EXCLUDED, *LIVE]
     for sp in skip_abs:
         try:
             skip.append(Path(sp).relative_to(main).as_posix())
