@@ -177,7 +177,8 @@ def _blocking(blocker: _Lock, queue: _Lock, main: _Lock) -> tuple[str, str]:
 
 def _waiting_line(what: str, verb: str, waited: float) -> str:
     return (f"Waiting for {what} to {verb}; waited {waited:.0f}s. This does not count toward the deadline. "
-            "If your caller has a time limit, run this in the background.")
+            "If your caller has a time limit, run this in the background. "
+            "A full run can outlast ten minutes.")
 
 
 def acquire(folder: Path, info: dict, small: bool = False, release: bool = False, alone: bool = False,

@@ -103,8 +103,10 @@ selection and the reason for each file without running anything. `tools/select_t
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
 only inside a command line string. Run `python tools/run_tests.py --all` before shipping, and after a game-data refresh.
 
-- **Ten-minute rule.** The whole run stays under ten minutes. Each file has a cap (`--cap`, 240 s) and
-  the whole run has a deadline (`--deadline`, 570 s); neither is ever raised without the maintainer's approval. When a limit hits, the process
+- **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
+  has a cap of 3x its recorded time, at least 240 s and at most 600 s (240 s with no usable time; `--cap N` applies
+  to every file), and the whole run has a deadline (`--deadline`, 900 s). Neither is raised without the maintainer's
+  approval. A file over 2x its recorded time and at least 20 s over it prints `!! SLOW`, as a warning only. When a limit hits, the process
   tree is killed and the file shows TIMEOUT, or NOT RUN if it never started. Every file or shard that did
   not run is listed by name and the exit code is non-zero, so a run that hit the deadline is never green.
   A preflight line prints the estimated wall time (the longer of the longest shard and total/workers) and

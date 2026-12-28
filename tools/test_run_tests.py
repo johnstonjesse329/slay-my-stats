@@ -872,3 +872,50 @@ def test_the_base_of_the_left_out_diff_can_be_given(tree, capsys):
     assert "against origin/main " in got and "WARNING: HEAD" not in got
     with pytest.raises(SystemExit):
         rt.main(args + ["--base", "before", "--changed"])
+
+
+@pytest.mark.parametrize("entry, explicit, want", [
+    (None, None, 240),                                       # unknown
+    ({"seconds": 0}, None, 240),
+    ({"seconds": 30}, None, 240),                            # normal
+    ({"seconds": 150}, None, 450),                           # slow
+    ({"seconds": 400}, None, 600),                           # over the ceiling
+    ({"seconds": 150, "capped": True}, None, 240),
+    ({"seconds": 150}, 5, 5),                                # explicit --cap
+    ({"seconds": 400}, 900, 900),
+])
+def test_file_cap(entry, explicit, want):
+    assert rt.file_cap(entry, explicit) == want
+
+
+@pytest.mark.parametrize("actual, entry, slow", [
+    (61, {"seconds": 30}, True),
+    (60, {"seconds": 30}, False),                            # not over 2x
+    (22, {"seconds": 5}, False),                             # over 2x, under 20 s more
+    (25, {"seconds": 5}, True),
+    (500, None, False),
+    (500, {"seconds": 30, "capped": True}, False),
+])
+def test_slow_line(actual, entry, slow):
+    line = rt.slow_line("a.py", actual, entry)
+    assert bool(line) == slow
+    assert not slow or line == f"!! SLOW: a.py took {actual} s, usually {entry['seconds']} s"
+
+
+def test_a_slow_file_warns_and_still_passes(tree, monkeypatch, capsys):
+    add(tree, "test_b.py", "import time\ndef test_b():\n    time.sleep(2.5)\n")
+    t = tree / "t.json"
+    t.write_text(json.dumps({"infra/tests/test_b.py": 1}))
+    monkeypatch.setattr(rt, "SLOW_MARGIN_S", 0)
+    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(t),
+                  "--shard-over", "1000"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "!! SLOW: infra/tests/test_b.py took" in out, out
+    assert "of the 900s deadline" in out
+
+
+def test_a_stuck_test_times_out_on_the_default_cap(tree, monkeypatch, capsys):
+    add(tree, "test_t.py", "import time\ndef test_hang():\n    time.sleep(120)\n")
+    monkeypatch.setattr(rt, "CAP_FLOOR_S", 2)
+    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(tree / "t.json")])
+    assert rc == 1 and "TIMEOUT: infra/tests/test_t.py" in capsys.readouterr().out
