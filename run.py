@@ -2372,6 +2372,7 @@ _JS_MODULES = [
     "update.js",
     "page-nav.js",
     "sticky-offsets.js",
+    "jump-setup.js",
     "jump-bar.js",
     "cards-page.js",
     "relics-page.js",

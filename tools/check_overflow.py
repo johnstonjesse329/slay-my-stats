@@ -98,7 +98,7 @@ EXPECT = {
     "relics": [".relics-name", ".site-links .site-link"],
     "players": [".rs-name", ".site-links .site-link"],
     "op-runs": [".opb-player", ".opb-tile", ".site-links .site-link"],
-    "hall-of-fame": [".hof-top > h2", ".hof-feat h3", ".hof-flawless .showcase-runs th", ".hof-a10 .pill", ".site-links .site-link"],
+    "hall-of-fame": [".hof-top > h2", ".hof-feat h3", ".hof-flawless .showcase-runs th", "#hof-a10 .pill", ".site-links .site-link"],
 }
 # Icons and swatches inside a checked element keep their own size: one that a long name squeezes (a flex item
 # that may shrink) is wrong even when nothing overflows.
