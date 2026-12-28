@@ -25,7 +25,18 @@ AGREES = """() => {
   const who = row.querySelector('.detail-run-char .char-label').textContent.trim();
   const word = cell('won') === 'W' ? 'Win' : 'Loss';
   const asc = cell('asc');   // empty for Dread, which is its gem
-  return line.startsWith(who + ' ' + asc) && line.includes(word + ' · ' + cell('floor') + ' · ' + cell('date'));
+  // A row for one of several same-day attempts shows only the start time; the line has the date before it.
+  const date = cell('date'), tail = line.split(' · ').pop();
+  const dated = date.includes('/') ? tail === date : /^\\d+\/\\d+\/\\d\\d /.test(tail) && tail.endsWith(' ' + date);
+  return line.startsWith(who + ' ' + asc) && line.includes(word + ' · ' + cell('floor') + ' · ') && dated;
+}"""
+# The open row is the run asked for and the line matches it (the line waits for the run's build data).
+SHOWS = "ts => document.querySelector('.detail-run-item.active')?.dataset.ts === ts && (" + AGREES + ")()"
+# The stuck floor-chart controls against the bottom of the Jump to bar.
+JOIN = """() => {
+  const nav = document.querySelector('#detail-content .detail-section-nav').getBoundingClientRect();
+  const controls = document.querySelector('#detail-content .detail-floor-controls').getBoundingClientRect();
+  return {height: controls.height, gap: controls.top - nav.bottom};
 }"""
 # Where the jump landed: the section's top against the bottom of the line and bar.
 LANDING = """id => {
@@ -53,22 +64,24 @@ def runs(browser, base, errors):
     page = open_page(browser, base, f"/u/{SLUG}#detail", ".detail-run-item.active", errors)
     line = page.locator("#detail-run-line")
     assert line.is_visible() and page.evaluate(AGREES), line.inner_text()
-    first = line.inner_text()
     rows = page.locator(".detail-run-item")
+    first, second = (rows.nth(i).get_attribute("data-ts") for i in (0, 1))
     rows.nth(1).click()
-    assert page.evaluate(AGREES) and line.inner_text() != first, (first, line.inner_text())
-    second = line.inner_text()
+    page.wait_for_function(SHOWS, arg=second)
     # A link to the first run again (the hash) is followed by the line too.
-    ts = rows.nth(0).get_attribute("data-ts")
-    page.evaluate("ts => { location.hash = 'detail/' + ts; }", ts)
-    page.wait_for_function("t => document.getElementById('detail-run-line').innerText !== t", arg=second)
-    assert line.inner_text() == first and page.evaluate(AGREES), (first, line.inner_text())
+    page.evaluate("ts => { location.hash = 'detail/' + ts; }", first)
+    page.wait_for_function(SHOWS, arg=first)
     for section in ("detail-deck-relics", "detail-timeline", "detail-floor-charts"):
         page.click(f"#detail-content [data-section='{section}']")
         page.wait_for_timeout(600)
         got = page.evaluate(LANDING, section)
         assert got["lineTop"] <= 0.5 and got["navTop"] <= got["lineBottom"] + 0.5, got   # stuck, with no gap
         assert got["navBottom"] - 0.5 <= got["top"] < got["navBottom"] + 60, (section, got)
+    # Further into the floor charts their controls are stuck, flush under the bar.
+    page.evaluate("scrollBy(0, 600)")
+    page.wait_for_timeout(600)
+    got = page.evaluate(JOIN)
+    assert got["height"] > 0 and abs(got["gap"]) <= 0.5, got
     assert page.evaluate(NO_OVERFLOW)
     page.context.close()
 

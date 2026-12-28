@@ -4413,12 +4413,11 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   /* The Run page's bar is slimmer than the Overview's. */
   #detail-content .detail-section-nav { padding-block: 0.2rem; }
   #detail-content, #detail-content .detail-section-nav { --detail-nav-h: calc(44px + 0.4rem + 2px); }
-  #detail-content .detail-floor-controls { position: sticky; top: calc(var(--detail-nav-h) - 2px); }
+  #detail-content .detail-floor-controls { position: sticky; top: calc(var(--detail-nav-h) - 3px); }
   #detail-content .detail-floor-controls .keep-actpick { position: static; }
   /* The line naming the open run sticks where the bar did, and the bar sticks under it (1px over, so a
      fraction of a pixel never opens a gap). --detail-nav-h counts both (js/sticky-offsets.js). */
   .detail-run-line { display: block; position: sticky; top: calc(var(--filter-bar-h, 0px) - 2px); z-index: 8; margin: 0; padding: 8px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-inset) var(--r-inset) 0 0; font-size: var(--fs-md); line-height: 1.35; overflow-wrap: anywhere; }
-  .detail-run-line .detail-run-year { display: inline; }
   #detail-content .detail-section-nav { top: calc(var(--filter-bar-h, 0px) + var(--detail-run-line-h, 0px) - 3px); border-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
   html:has(body[data-page="detail"]) { scroll-padding-top: calc(var(--filter-bar-h, 0px) + var(--detail-run-line-h, 0px) + 46px + 1rem); }
 

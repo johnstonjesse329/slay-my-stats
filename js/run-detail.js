@@ -417,12 +417,16 @@ const localDay = ts => new Date(ts * 1000).toDateString();
 const fmtShortTime = ts => new Date(ts * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
   .replace(/\s?([AaPp])\.?[Mm]\.?$/, (_, x) => x.toLowerCase());
 
+// Whether another attempt on the run's seed started the same day, so the date can't tell them apart.
+function sharesStartDay(run) {
+  const att = seedAttempt(run);
+  return Boolean(att && att.runs.some(r => r !== run && localDay(r.ts) === localDay(run.ts)));
+}
+
 // The run list's date cell: the date, or for a seed's attempts started on the same day, the
 // start time (the date is the same, so it can't tell them apart).
 function runDateCellHtml(run, fmtDate) {
-  const att = seedAttempt(run);
-  const sameDay = att && att.runs.some(r => r !== run && localDay(r.ts) === localDay(run.ts));
-  if (!sameDay) return fmtDate(run.ts).replace(/\/\d+$/, `<span class="detail-run-year">$&</span>`);
+  if (!sharesStartDay(run)) return fmtDate(run.ts).replace(/\/\d+$/, `<span class="detail-run-year">$&</span>`);
   const full = new Date(run.ts * 1000).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   return `<span data-tip="${escapeHtml(full)}">${fmtShortTime(run.ts)}</span>`;
 }
@@ -523,12 +527,13 @@ function detailListPills() {
 const fmtListDate = ts => { const d = new Date(ts * 1000); return `${d.getMonth()+1}/${d.getDate()}/${String(d.getFullYear()).slice(-2)}`; };
 
 // The line over the Jump to bar naming the open run (phones only, by CSS), built from what its row in
-// the list shows so the two agree.
+// the list shows so the two agree. It always has the date, with the start time after it when the row
+// shows only that.
 function renderDetailRunLine(run) {
   document.getElementById("detail-run-line").innerHTML =
     `<b>${escapeHtml(fmtCharName(run.char))} ${ascHtml(runAsc(run), "detail-run-dread", true)}</b> ` +
     `<span style="color:${run.won ? COLORS.win : COLORS.lossText}">${run.won ? "Win" : "Loss"}</span>` +
-    ` · ${run.floor != null ? `F${escapeHtml(String(run.floor))}` : "—"} · ${runDateCellHtml(run, fmtListDate)}`;
+    ` · ${run.floor != null ? `F${escapeHtml(String(run.floor))}` : "—"} · ${fmtListDate(run.ts)}${sharesStartDay(run) ? ` ${fmtShortTime(run.ts)}` : ""}`;
 }
 
 // True while the list is empty, so a run still loading (its build data) is not drawn over an empty list.
@@ -666,9 +671,9 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 let detailRenderToken = 0;
 function renderDetailRun(run) {
   if (detailListEmpty) return;
-  renderDetailRunLine(run);
   // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
   if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); })) return;
+  renderDetailRunLine(run);   // with the details under it, never ahead of them
   document.getElementById("detail-placeholder").style.display = "none";
   const content = document.getElementById("detail-content");
   content.style.display = "";

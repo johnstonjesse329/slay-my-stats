@@ -15,7 +15,26 @@
       "ready_when": ".detail-run-item.active",
       "expect": [
         {"selector": "#detail-run-line", "visible": true, "new": true},
-        {"selector": "#detail-run-line", "text": " · F", "new": true}
+        {"selector": "#detail-run-line", "text": " · F", "new": true},
+        {"selector": "#detail-run-line", "style": ["position", "sticky"], "new": true}
+      ]
+    },
+    {
+      "name": "Desktop Runs has no run line",
+      "path": "/u/{player}#detail",
+      "viewport": [1920, 1080],
+      "ready_when": ".detail-run-item.active",
+      "expect": [
+        {"selector": "#detail-run-line", "style": ["display", "none"], "new": true}
+      ]
+    },
+    {
+      "name": "Desktop partner tiles stay stacked",
+      "path": "/u/{player}#partners",
+      "viewport": [1920, 1080],
+      "ready_when": ".partners-grid .roster-card",
+      "expect": [
+        {"selector": ".partners-grid .roster-card", "style": ["flex-direction", "column"]}
       ]
     },
     {
@@ -34,7 +53,7 @@
       "viewport": [390, 844],
       "touch": true,
       "ready_when": "#asc-tracker-cards .asc-card",
-      "steps": [{"tap": "#asc-tracker-cards .asc-card .asc-toggle"}],
+      "steps": [{"tap": "#asc-tracker-cards .asc-card:not(:has(.asc-toggle)) .asc-name, #asc-tracker-cards .asc-card .asc-toggle"}],
       "expect": [
         {"selector": "#asc-tracker-cards .asc-card.asc-open .asc-pips", "visible": true, "new": true},
         {"selector": "#asc-tracker-cards .asc-card.asc-open .asc-milestone-open", "visible": true, "new": true}
