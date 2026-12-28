@@ -17,6 +17,7 @@ PATHS = [str(REPO), str(REPO / "infra" / "lambda" / "ingest"), str(REPO / "tools
 sys.path[:0] = PATHS
 
 import handler  # noqa: E402
+import rebuild_profiles  # noqa: E402
 import shared_dir_store  # noqa: E402
 from shared_dir_store import SharedDirStore  # noqa: E402
 
@@ -116,6 +117,17 @@ class SharedDirStoreTests(unittest.TestCase):
         holder.wait(timeout=30)
         with mock.patch.object(shared_dir_store, "TIMEOUT_S", 5.0):
             self.assertIsNone(self.store.get("k"))
+
+    def test_rebuild_profiles_wraps_a_local_store_in_both_places(self):
+        self.addCleanup(setattr, rebuild_profiles, "_STORE", rebuild_profiles._STORE)
+        rebuild_profiles._init_worker(None, str(self.root))
+        self.assertIsInstance(rebuild_profiles._STORE, SharedDirStore)
+        with mock.patch.object(sys, "argv", ["rebuild_profiles.py", "--index"]), \
+                mock.patch.object(rebuild_profiles, "_DATA_DIR", self.root), \
+                mock.patch.object(handler, "reindex_players", return_value=0) as reindex, \
+                mock.patch("builtins.print"):
+            rebuild_profiles.main()
+        self.assertIsInstance(reindex.call_args.args[0], SharedDirStore)
 
 
 if __name__ == "__main__":
