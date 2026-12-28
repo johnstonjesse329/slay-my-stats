@@ -3259,6 +3259,8 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
   <div id="detail-main">
     <div id="detail-placeholder" class="detail-placeholder">Select a run from the list to view its timeline.</div>
     <div id="detail-content" style="display:none">
+      <!-- Phones: names the open run, joined to the top of the Jump to bar (js/run-detail.js fills it). -->
+      <p class="detail-run-line" id="detail-run-line"></p>
       <!-- One button per section below, in page order: infra/tests/test_jump_bar.py fails when they drift. -->
       <nav class="detail-section-nav" aria-label="Run sections">
         <span class="detail-section-nav-label">Jump to</span>

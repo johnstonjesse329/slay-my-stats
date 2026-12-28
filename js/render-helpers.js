@@ -304,6 +304,9 @@ function winStreaks(runs) {
   return { best, current, wins, runs: runs.length };
 }
 
+// Phones show each tracker card as one row: the characters whose card is open, kept so a redraw leaves them open.
+const ascOpenCards = new Set();
+
 // Run readings by character: which rows to show. Kept here so a filter change, which rebuilds the box, keeps the choice.
 let readingsView = "both";
 function readingsShowHtml() {
@@ -327,6 +330,8 @@ function renderAscTracker() {
     standard.some(run => run.char === char && run.won && run.asc >= maxAsc)));
 
   const block = (char, color, mode) => {
+    // A phone's row has room for "Multi" only.
+    const label = mode.label === "Multiplayer" ? `Multi<span class="asc-label-rest">player</span>` : mode.label;
     const textColor = charTextColor(char);
     const t = aggregateAscTracker(standard.filter(run => run.char === char && mode.test(run)));
     const won = t && t.highestWin ? t.highestWin.value : -1;
@@ -348,9 +353,9 @@ function renderAscTracker() {
     }).join("") + gem;
     if (!t) {
       return `<div class="asc-mode">
-        <div class="asc-mode-label">${mode.label}</div>
+        <div class="asc-mode-label">${label}</div>
         <div class="asc-big asc-none">—</div>
-        <div class="asc-sub">No runs</div>
+        <div class="asc-sub asc-sub-none">No runs</div>
         <div class="asc-pips">${pips}</div>
         <div class="asc-now">No runs yet</div>
         ${dreadRecord}
@@ -365,9 +370,9 @@ function renderAscTracker() {
       (t.highestWin && t.highestWin.value === t.top ? `\nFirst won ${fmtDate(t.highestWin.ts)}` : "");
     const now = `<span class="asc-current">A${t.top}:</span> ${record}`;
     return `<div class="asc-mode">
-      <div class="asc-mode-label">${mode.label}</div>
+      <div class="asc-mode-label">${label}</div>
       <div class="asc-big${t.highestWin ? "" : " asc-none"}" style="color:${textColor}">${big}</div>
-      <div class="asc-sub">${t.highestWin ? `Highest ascension won · ${fmtDate(t.highestWin.ts)}` : "No wins yet"}</div>
+      <div class="asc-sub${t.highestWin ? "" : " asc-sub-none"}">${t.highestWin ? `Highest ascension won · ${fmtDate(t.highestWin.ts)}` : "No wins yet"}</div>
       <div class="asc-pips">${pips}</div>
       <div class="asc-now" tabindex="0" data-tip="${topDates}">${now}</div>
       ${dreadRecord}
@@ -416,17 +421,27 @@ function renderAscTracker() {
     `</div>`;
 
   const el = document.getElementById("asc-tracker-cards");
-  el.innerHTML = DATA.characters.map(char => {
+  el.innerHTML = DATA.characters.map((char, i) => {
     const color = charColor(char);
     // Headed by the character-select portrait; the small head if there's none.
     const portrait = (DATA.charIcons || {})[char]?.select;
-    return `<div class="asc-card" style="--c:${color}">
+    const open = ascOpenCards.has(char);
+    return `<div class="asc-card${open ? " asc-open" : ""}" style="--c:${color}">
       ${portrait
-        ? `<div class="asc-char"><img class="asc-portrait" src="${portrait}" alt=""><div class="asc-name">${charLabelHtml(char, true, false)}</div></div>`
-        : `<div class="asc-name">${charLabelHtml(char, true)}</div>`}
+        ? `<div class="asc-char"><img class="asc-portrait" src="${portrait}" alt=""><div class="asc-name" id="asc-name-${i}">${charLabelHtml(char, true, false)}</div></div>`
+        : `<div class="asc-name" id="asc-name-${i}">${charLabelHtml(char, true)}</div>`}
+      <button type="button" class="asc-toggle" data-char-index="${i}" aria-expanded="${open}" aria-labelledby="asc-name-${i}"></button>
       ${ASC_TRACKER_MODES.map(mode => block(char, color, mode)).join("")}
     </div>`;
   }).join("");
+
+  el.querySelectorAll(".asc-toggle").forEach(button => button.addEventListener("click", () => {
+    const char = DATA.characters[+button.dataset.charIndex];
+    const open = !ascOpenCards.has(char);
+    ascOpenCards[open ? "add" : "delete"](char);
+    button.closest(".asc-card").classList.toggle("asc-open", open);
+    button.setAttribute("aria-expanded", String(open));
+  }));
 
   el.querySelectorAll(".asc-milestone-open").forEach(button => button.addEventListener("click", () => {
     const mode = ASC_TRACKER_MODES.find(m => m.label === button.dataset.mode);

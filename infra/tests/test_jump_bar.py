@@ -10,7 +10,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 # Direct children of #detail-content that are not sections of the page.
-NOT_SECTIONS = set()
+NOT_SECTIONS = {"detail-run-line"}
 
 
 class _Content(HTMLParser):

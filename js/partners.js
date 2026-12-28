@@ -723,6 +723,14 @@ const PARTNERS_STYLE = `
   .partners-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
   .partners-figs .card { padding: 0.6rem 0.7rem; }
   .partners-figs .card .label { font-size: var(--fs-sm); }
+  /* A tile is one short row: the names side by side on the left, runs and record on the right. */
+  .partners-grid { gap: 8px; }
+  .partners-grid .roster-card { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
+  .partners-grid .partners-names { flex: 1; flex-direction: row; flex-wrap: wrap; column-gap: 10px; }
+  .partners-grid .partners-names .rs-name { font-size: var(--fs-md); }
+  /* Fixed columns, so the figures and their divider line up from row to row. */
+  .partners-grid .rs-tiles { display: grid; grid-template-columns: 3rem 5rem; flex-shrink: 0; gap: 8px; margin: 0; }
+  .partners-grid .rs-tile .rs-big { font-size: var(--fs-md); }
   .partners-asc-long { display: none; }
   .partners-asc-short { display: inline; }
   .partners-lineups .osyn-bar { display: none; }

@@ -21,7 +21,9 @@ function setupJumpBar(nav, { anchor = section => section, reveal = () => {} } = 
   // Marks the section nearest the top as the current one.
   function markSection() {
     if (!nav.offsetParent) return;
-    const line = nav.offsetHeight + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--filter-bar-h")) || 0) + 24;
+    // The run page's bar on a phone has the line naming the run above it, stuck with it.
+    const above = nav.previousElementSibling?.matches(".detail-run-line") ? nav.previousElementSibling.offsetHeight : 0;
+    const line = above + nav.offsetHeight + (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--filter-bar-h")) || 0) + 24;
     // Targets that share a row (side-by-side boxes) have the same top: all of their buttons are
     // current together, so the first of a row can be highlighted too.
     let currentTop = null;
