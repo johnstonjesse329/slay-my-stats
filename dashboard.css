@@ -1498,6 +1498,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .seeds-dropdown-item:hover { background: rgba(255,255,255,0.06); color: var(--gold); }
 
 .filter-dropdown-wrap { position: relative; }
+.filter-dropdown-panel.opens-up { top: auto; bottom: calc(100% + 4px); }
 .filter-dropdown-panel {
   position: absolute;
   top: calc(100% + 4px);
@@ -2485,8 +2486,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .party-support-table .chart-tooltip { text-align: left; font-weight: 400; line-height: 1.4; }
 /* Text whose title opens on a tap (js/tooltip.js): marked on touch screens, where nothing hovers. */
 @media (hover: none) {
-  .act-count[title] > span:not(.act-count-who), .ka-vs[title], .seeds-chip-qty-label[title],
-  .run-records-badge[title] strong {
+  .act-count[title] > span:not(.act-count-who), .ka-vs[title], .seeds-chip-qty-label[title] {
     text-decoration: underline dotted; text-underline-offset: 0.2em;
   }
 }
