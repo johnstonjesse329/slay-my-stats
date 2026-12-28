@@ -203,7 +203,8 @@ runs in, the game-build snapshots in `game_builds/` (required) with `tools/game_
 only the files the check reads, through the S3 cache. It waits for the daily test run and for a deploy to end. Its
 log and `last.json` are in the repo folder's `local_data/daily_data_check/`. It shows a popup for a failure that
 `tools/daily_data_check_accepted.json` (rule, version, field, reason) does not cover, for a rule that checked
-nothing, or when it cannot finish; the same set of failures pops up once, and `release.py run` keeps printing a
+nothing, or when it cannot finish. An entry may name one run by `start_time`; the log then says on every check that
+it is still `known`, or `no longer needed` (remove it). The same set of failures pops up once, and `release.py run` keeps printing a
 warning that never blocks. Install the task only once the check passes. A deliberate change to a published field
 updates `tools/answer_key.json` in the same commit. `tools/install_daily_data_check.ps1` registers the
 04:00 task (`-DryRun`, `-Remove`), which runs from the daily tests worktree.

@@ -1,1 +1,6 @@
-{"accepted": []}
+{"accepted": [
+  {"rule": "cards_in_turn", "version": "v0.114.0", "field": "records.cardsInTurn.n", "start_time": 1796857692,
+   "reason": "the run's event log arrived in pieces and the site keeps one; remove when split logs are joined"},
+  {"rule": "energy_in_turn", "version": "v0.114.0", "field": "records.energyInTurn.n", "start_time": 1796857692,
+   "reason": "the run's event log arrived in pieces and the site keeps one; remove when split logs are joined"}
+]}
