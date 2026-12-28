@@ -265,6 +265,16 @@ class Happy(World):
         self.assertEqual(self.go(), 0)
         self.assertEqual(self.fake.calls, HAPPY + AFTER)
 
+    def test_daily_test_warning_is_shown_and_never_blocks(self):
+        folder = self.work / "local_data" / "daily_tests"   # the throwaway repo's, never the real one
+        folder.mkdir(parents=True)
+        (folder / "last.json").write_text(json.dumps({"status": "finished", "verdict": "failed",
+                                                      "failures": ["t::broken"]}), encoding="utf-8")
+        self.approve()
+        self.assertTrue(self.out().startswith("WARNING (daily tests):"), self.out())
+        self.assertIn("t::broken", Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8"))
+        self.assertEqual(self.cont(), 0, self.out())
+
     def test_wrong_sha(self):
         self.approve()
         self.assertEqual(self.go(confirm="deadbee"), 1)

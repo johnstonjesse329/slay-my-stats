@@ -103,6 +103,12 @@ selection and the reason for each file without running anything. `tools/select_t
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
 only inside a command line string. Run `python tools/run_tests.py --all` before shipping, and after a game-data refresh.
 
+**Daily run.** `tools/daily_tests.py` runs every test on the latest `origin/main` once a day, from its own worktree
+(`E:\GitHub repos\smst-daily-tests`, made with `git worktree add --detach`). `tools/install_daily_tests.ps1` registers
+the 03:00 task (`-DryRun`, `-Remove`). A passing run shows nothing; anything else shows one popup, and `release.py run`
+prints a warning (also in the approval file) that never blocks. Logs and `last.json` are in the repo folder's
+`local_data/daily_tests/`.
+
 - **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
   has a cap of 3x its recorded time, at least 240 s and at most 600 s (240 s with no usable time; `--cap N` applies
   to every file), and the whole run has a deadline (`--deadline`, 900 s). Neither is raised without the maintainer's
