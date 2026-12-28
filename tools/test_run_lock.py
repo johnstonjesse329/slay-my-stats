@@ -265,7 +265,7 @@ class Rig:
     def __init__(self, folder, budget=2700.0, states=None, script=()):
         rt._STOP.clear()
         self.folder, self.clock, self.said, self.script = folder, Clock(), [], list(script)
-        self.states = list(states or [("head",)])
+        self.states = list(states or [{"HEAD": "a"}])
         self.held = [get(folder)]
         self.release = Release(folder)
         self.turn = rt.Turn(self.held, folder, INFO, budget, state=self.state, clock=self.clock,
@@ -330,13 +330,14 @@ def test_a_crashed_release_frees_the_paused_run(rig):
     assert r.go() and r.held[0].lane == "main"
 
 
-@pytest.mark.parametrize("states", [[("a",), ("b",)], [("a",), None]])
-def test_a_changed_or_unreadable_worktree_runs_nothing_more(rig, states):
+@pytest.mark.parametrize("states, why", [([{"HEAD": "a"}, {"HEAD": "a", "x.py": 1, "z.py": 1}], "(x.py differs)"),
+                                         ([{"HEAD": "a"}, None], "could not be read")])
+def test_a_changed_or_unreadable_worktree_runs_nothing_more(rig, states, why):
     r = rig(states=states)
     r.script = [r.release.start, r.release.end]
     r.release.arrive()
     assert not r.go() and not r.go()
-    assert "STOPPED: the worktree changed" in r.said[-1] and r.main_is_free()
+    assert r.said[-1].startswith("STOPPED: the worktree ") and why in r.said[-1] and r.main_is_free()
 
 
 def test_an_unreadable_state_at_the_start_never_pauses(rig):
@@ -428,3 +429,53 @@ def test_a_stopped_turn_gives_not_run_never_green(tmp_path):
     turn.why = "stopped"
     out = rt.run_file(tmp_path / "test_x.py", tmp_path, tmp_path, 0, 10, 0.0, turn=turn)
     assert out["status"] == "NOT RUN" and out["status"] not in rt.GOOD_STATUS
+
+
+def test_the_state_sees_ignored_data_and_skips_output(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True, env=outer_env())
+    (tmp_path / ".gitignore").write_text("*.json\ngame_builds/\ntools/power_curve/gamma_raw/\n")
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                    "commit.gpgsign=false", "commit", "-qm", "x", "--allow-empty"], check=True, capture_output=True,
+                   env=outer_env())
+    before = rt.tree_state(tmp_path, 30)
+    assert before["card_data.json"] == ("", None, None)   # missing is a state, not unreadable
+    for name in ("output/shot.png", "local_data/scratch.txt"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x")
+    assert rt.tree_state(tmp_path, 30) == before
+    for name in ("card_data.json", "deck_strength.json", "measured_runs.json", "game_builds/v1.json",
+                 "tools/power_curve/gamma_raw/1/r.gz", "local_data/users/u.gz"):
+        seen = rt.tree_state(tmp_path, 30)
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("new")
+        assert rt.state_difference(seen, rt.tree_state(tmp_path, 30)) == name
+
+
+def test_a_run_that_slept_past_its_budget_does_not_resume(rig):
+    r = rig(budget=1700.0)
+    r.script = [r.release.start, lambda: (r.release.end(), r.clock.advance(1800))]
+    r.release.arrive()
+    assert not r.go() and "ran out of waiting time" in r.said[-1] and r.main_is_free()
+
+
+@pytest.mark.parametrize("broken", ["try_take", "write"])
+def test_an_unusable_resume_lock_does_not_end_the_run(rig, monkeypatch, broken):
+    r = rig()
+    real = getattr(run_lock._Lock, broken)
+
+    def fail(self, *a):
+        if self.path.name == "resume.lock":
+            raise PermissionError("no")
+        return real(self, *a)
+
+    monkeypatch.setattr(run_lock._Lock, broken, fail)
+    r.release.arrive()
+    assert r.go() and r.said == [] and not r.turn.why and not r.main_is_free() and r.clock.t < 5
+
+
+def test_the_look_for_a_release_marks_a_leftover_as_a_probe(rig):
+    r = rig()
+    r.release.arrive()
+    r.release.queue.drop()
+    assert r.go() and r.release.queue.holder().get("probe") is True and "release" not in str(
+        r.release.queue.holder().get("folder"))

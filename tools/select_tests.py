@@ -68,8 +68,8 @@ WEB = ("js/*.js", "site/*", "dashboard.css")
 INTENT_CHECKS = "intent-checks/*.json"
 # Each PowerShell script the selector knows -> the tests of what it registers.
 INSTALLERS = {
-    "tools/install_build_watch.ps1": ("infra/tests/test_build_watch.py",),
-    "tools/install_daily_tests.ps1": ("tools/test_daily_tests.py",),
+    "tools/install_build_watch.ps1": ("infra/tests/test_build_watch.py", "tools/test_select_tests.py"),
+    "tools/install_daily_tests.ps1": ("tools/test_daily_tests.py", "tools/test_select_tests.py"),
 }
 # ALWAYS entries whose result a css, js or site file, or an intent check, cannot change.
 NOT_WEB = {

@@ -102,8 +102,9 @@ Turns: runs in different worktrees take turns (tools/run_lock.py, OS file locks 
 time, and the waiting does not count toward the deadline. A release run (--base or --release) goes ahead of other
 waiting runs. A run that holds the main lane (not a release, calibrating or child run) pauses for it: it starts
 nothing new, lets the files already running finish, hands main over and takes it back afterwards (tools/run_lock.py's
-resume.lock keeps other runs from overtaking it). Its first wait and its pauses together stay within 45 minutes and
---max-wait, and it does not pause with less than RELEASE_SUITE_S of that left. The deadline and wall leave paused
+resume.lock keeps other runs from overtaking it). The first wait is not capped unless --max-wait is
+given; pauses get what is left of 45 minutes (or --max-wait) after it, and there is none with less than
+RELEASE_SUITE_S left. The deadline and wall leave paused
 time out. It runs nothing more, and is not green, if the worktree changed meanwhile or the time runs out ("STOPPED:"
 lines). A run whose files are all timed and add up to 60 s or less
 does not wait for a busy main lane: it runs beside it with at most 2 workers (one such run at a time). --calibrate
@@ -148,7 +149,7 @@ import run_lock  # noqa: E402
 
 SMALL_RUN_S = 60  # a run this short may go beside another one
 SMALL_WORKERS = 2
-PAUSE_CAP_S = 45 * 60  # the first wait for a turn and every pause for a release, together
+PAUSE_CAP_S = 45 * 60  # for pauses: what is left of it after the first wait (which it does not cap)
 RELEASE_SUITE_S = 1600  # a release suite's 1,500 s deadline plus margin: with less waiting time left, do not pause
 RELEASE_POLL_S = 1.0  # how often a run looks for a waiting release; two looks must agree
 STATE_LIMIT_S = 5  # all of tree_state's git calls together: the release is waiting meanwhile
@@ -1006,9 +1007,26 @@ def worktree_state(root: Path) -> list:
     return out
 
 
-def tree_state(root: Path, limit: float = STATE_LIMIT_S) -> tuple | None:
-    """HEAD, every changed and untracked file (one by one) and each one's size and mtime; None when it cannot be read
-    within `limit` seconds. The runner's own folders and __pycache__ are left out."""
+# ignored data the tests read, beside worktree_setup's lists: a data refresh during a pause must show
+STATE_DATA = ("game_builds/*.json", "tools/power_curve/gamma_raw/**/*", "tools/power_curve/telemetry_raw/**/*")
+
+
+def _left_out_of_state(entry: str, name: str) -> bool:
+    """__pycache__, and untracked files under output/ and local_data/ (but test_check_run_data reads
+    local_data/users)."""
+    return "__pycache__/" in name or (entry.startswith("??") and name.startswith(("output/", "local_data/"))
+                                      and not name.startswith("local_data/users/"))
+
+
+def state_difference(before: dict, after: dict) -> str:
+    """The first path (or "HEAD") that differs between two tree_state results, or ""."""
+    return next((k for k in sorted(before.keys() | after.keys()) if before.get(k) != after.get(k)), "")
+
+
+def tree_state(root: Path, limit: float = STATE_LIMIT_S) -> dict | None:
+    """{"HEAD": commit, path: (git status, size, mtime)} for every changed and untracked file (one by one) and the
+    ignored game data; a missing file has no size. None when it cannot be read within `limit` seconds."""
+    import worktree_setup
     env = {k: v for k, v in os.environ.items() if k.upper() not in DROPPED_ENV}
     end = time.monotonic() + limit
     out = []
@@ -1022,19 +1040,24 @@ def tree_state(root: Path, limit: float = STATE_LIMIT_S) -> tuple | None:
             if r.returncode != 0:
                 return None
             out.append(r.stdout.decode("utf-8", "surrogateescape"))
-        files = []
+        names = dict.fromkeys((*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY, "measured_runs.json"), "")
+        for pattern in STATE_DATA:
+            names.update((p.relative_to(root).as_posix(), "") for p in root.glob(pattern) if not p.is_dir())
         for entry in out[1].split("\0"):
-            name = entry[3:]
-            if not name or name.startswith("local_data/run_tests_") or "__pycache__/" in name:
-                continue
+            if entry and not _left_out_of_state(entry, entry[3:]):
+                names[entry[3:]] = entry[:2]
+        state: dict = {"HEAD": out[0].strip()}
+        for name, status in names.items():
+            if time.monotonic() > end:
+                return None
             try:
-                st = os.lstat(root / name)
-                files.append((entry, st.st_size, st.st_mtime_ns))
-            except FileNotFoundError:
-                files.append((entry, None, None))
+                st = os.stat(root / name)
+                state[name] = (status, st.st_size, st.st_mtime_ns)
+            except (FileNotFoundError, NotADirectoryError):
+                state[name] = (status, None, None)
     except (OSError, subprocess.SubprocessError):
         return None
-    return out[0], tuple(files)
+    return state
 
 
 class _Cancelled(Exception):
@@ -1109,12 +1132,15 @@ class Turn:
         lock = run_lock._Lock(self.folder / "release.lock")
         holder = None
         try:
-            if lock.try_take():
-                lock.drop()
-            else:
-                h = lock.holder()  # "release": true outlives the release, so the lock must be busy too
-                pid = h.get("pid")
-                if h.get("release") is True and isinstance(pid, int) and pid != os.getpid() and self.alive(pid):
+            h = lock.holder()  # read first: the lock is only touched when the file names a live release
+            pid = h.get("pid")
+            if h.get("release") is True and isinstance(pid, int) and pid != os.getpid() and self.alive(pid):
+                if lock.try_take():  # "release": true outlives the release; mark the look, so no one names it
+                    try:
+                        lock.write({"probe": True})
+                    finally:
+                        lock.drop()
+                else:
                     holder = (pid, h.get("folder", "?"))
         except OSError:
             pass
@@ -1136,10 +1162,17 @@ class Turn:
         resume = run_lock._Lock(self.folder / "resume.lock")
         start = None
         try:
-            if not resume.try_take():  # another paused run (or a momentary look): keep going, ask again later
+            # nothing is handed over yet: another paused run (or a momentary look) or an unusable lock file means
+            # keep going and ask again later
+            try:
+                taken = resume.try_take()
+                if taken:
+                    resume.write({**self.info, "pid": os.getpid(), "started": time.strftime("%H:%M")})
+            except OSError:
+                taken = False
+            if not taken:
                 self._retry_at = self.clock() + RELEASE_POLL_S * 5
                 return
-            resume.write({**self.info, "pid": os.getpid(), "started": time.strftime("%H:%M")})
             left = self.budget - self.paused
             start = self.clock()
             self.say(f"Paused for the release run in {self._release[1]}")
@@ -1159,7 +1192,9 @@ class Turn:
             now = self.state()
             if now is None or now != self.reference:
                 lease.release()
-                self._stop("the worktree changed (or could not be read) while paused for a release; run it again.")
+                what = ("could not be read after the pause" if now is None else
+                        f"changed while paused for a release ({state_difference(self.reference, now)} differs)")
+                self._stop(f"the worktree {what}; run it again.")
                 return
             self.say(f"Resumed after {self.clock() - start:.0f} s")
         except _Cancelled:

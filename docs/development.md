@@ -60,8 +60,8 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
 Runs in different worktrees take turns, so they do not slow each other past the deadline, and time spent waiting does
 not count toward it. A release run (`--base` or `--release`) goes ahead of other waiting runs, and a run already
 holding the main turn pauses for it: files already running finish, the release goes, then the run carries on with its
-finished results. Paused time is not in the deadline or `wall`. The first wait plus pauses stay within 45 minutes (or
-`--max-wait`), and a run with under 1,600 s of that left does not pause. A paused run prints `STOPPED:` and is not
+finished results. Paused time is not in the deadline or `wall`. The first wait is not capped unless `--max-wait` is
+given; pauses get what is left of 45 minutes (or `--max-wait`) after it, and with under 1,600 s left there is none. A paused run prints `STOPPED:` and is not
 green if the worktree changed meanwhile or the time runs out. A run of timed files
 adding up to 60 seconds or less does not wait: it runs beside the current one with at most 2 workers.
 If whatever starts the run has a time limit, run it in the background, or pass `--max-wait SECONDS` to have it give

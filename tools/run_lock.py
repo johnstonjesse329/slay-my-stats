@@ -238,6 +238,9 @@ def acquire(folder: Path, info: dict, small: bool = False, release: bool = False
             elif small and take(second):
                 got = Lease("small", second)
             waited = clock() - began
+            if got is not None and resume is not None and max_wait is not None and waited > max_wait:
+                got = None  # a paused run came back over its budget (the PC slept): the finally lets go
+                raise GaveUp(f"did not run on, {waited:.0f}s is over the {max_wait:.0f}s left")
             if got is not None:
                 got.waited = waited if said is not None else 0.0
                 if said is not None:

@@ -232,6 +232,11 @@ def test_every_listed_installer_and_its_tests_exist():
     assert [f for f in listed if not (ROOT / f).is_file()] == []
 
 
+def test_a_changed_installer_selects_the_check_that_it_exists(shared):
+    for script in st.INSTALLERS:
+        assert "tools/test_select_tests.py" in shared(script), script
+
+
 def test_a_listed_installer_selects_its_tests(shared):
     for script, tests in st.INSTALLERS.items():
         picked = shared(script)
