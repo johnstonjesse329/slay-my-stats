@@ -450,3 +450,17 @@ def test_the_check_shares_no_page_code():
     import re
     source = open(cp.__file__, encoding="utf-8").read()
     assert not re.search(r"^\s*(from|import)\s+(run|handler|records|build_site)\b", source, re.M)
+
+
+@pytest.mark.parametrize("seed, passes", [("TWO WORDS", True), ("ONEWORD", False)])
+def test_a_missing_run_with_a_seed_the_upload_check_refuses_passes(tmp_path, seed, passes):
+    data = folder(tmp_path)
+    add_copy(data, missing_run(seed=seed))
+    checked, passed, found = cp.check(data, GAME, {"completeness"})
+    assert (not cp.failures(found)) is passes and (passed == checked) is passes
+    assert [f["exception"] for f in found] == [cp.UNSAFE_SEED if passes else None]
+
+
+def test_the_seed_pattern_is_the_upload_checks():
+    handler = (cp.ROOT / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
+    assert f'SAFE_STRING_RE = re.compile(r"{cp.SAFE_SEED.pattern}")' in handler

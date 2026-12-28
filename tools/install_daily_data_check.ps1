@@ -6,7 +6,8 @@
   Daily at 04:00 local time, hidden (pythonw from the repo folder's venv), script and working directory in the
   daily tests worktree (latest origin/main, moved there by that task), "run as soon as possible after a scheduled
   start is missed", one instance at a time, 2 hour limit, low priority. Runs as the current user, only while
-  logged on. Creates no worktree. -Baseline passes a baseline file of already known failures.
+  logged on and with a network. Creates no worktree. Paths must be absolute. Install only once the check
+  passes by hand.
 
     .\tools\install_daily_data_check.ps1 -DryRun     # print and validate the task XML, register nothing
     .\tools\install_daily_data_check.ps1             # register (or replace) the task
@@ -17,8 +18,7 @@ param(
     [switch]$Remove,
     [string]$RepoFolder = 'E:\GitHub repos\slay-my-stats',
     [string]$Worktree = 'E:\GitHub repos\smst-daily-tests',
-    [string]$TaskName = 'SlayMyStats daily data check',
-    [string]$Baseline = ''
+    [string]$TaskName = 'SlayMyStats daily data check'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -35,7 +35,6 @@ $start = (Get-Date).Date.AddHours(4).ToString('yyyy-MM-ddTHH:mm:ss')
 $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
 
 $arguments = "`"$script`""
-if ($Baseline) { $arguments += " --baseline `"$Baseline`"" }
 $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -64,7 +63,7 @@ $xml = @"
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <StartWhenAvailable>true</StartWhenAvailable>
     <AllowHardTerminate>true</AllowHardTerminate>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
     <Hidden>true</Hidden>
@@ -93,7 +92,8 @@ $checks = [ordered]@{
     'one instance at a time'      = $doc.SelectSingleNode('//t:MultipleInstancesPolicy', $ns).InnerText -eq 'IgnoreNew'
     'pythonw exists'              = Test-Path -LiteralPath $pythonw
     'daily worktree exists'       = Test-Path -LiteralPath $script
-    'baseline file exists'        = (-not $Baseline) -or (Test-Path -LiteralPath $Baseline)
+    'needs a network'             = $doc.SelectSingleNode('//t:RunOnlyIfNetworkAvailable', $ns).InnerText -eq 'true'
+    'paths are absolute'          = @($RepoFolder, $Worktree | Where-Object { $_ -notmatch '^([A-Za-z]:\\|\\\\)' }).Count -eq 0
 }
 $bad = @($checks.GetEnumerator() | Where-Object { -not $_.Value })
 foreach ($c in $checks.GetEnumerator()) { Write-Output ("{0,-28} {1}" -f $c.Key, $(if ($c.Value) { 'ok' } else { 'MISSING' })) }

@@ -1,20 +1,22 @@
 """Once a day, check the live published data against the raw uploads. Silent unless something fails.
 
-    python tools/daily_data_check.py [--baseline FILE [--write-baseline]] [--no-popup]
+    python tools/daily_data_check.py [--no-popup]
 
-Read only on AWS (list and get, profile AWS_PROFILE, default sms-claude). users/ and ids/ are fetched
-into a fresh folder each time, then raw/ through tools/s3_cache.py, all under the S3 cache root,
-outside git. Runs uploaded after the start (and in the 15 minutes before it, which may still be
-processing) are set aside. tools/check_published.py runs over the result. This is its own result, not
-part of the test suite.
+Read only on AWS (list and get, profile AWS_PROFILE, default sms-claude). Only what check_published reads
+is fetched (users/<slug>/<month> files, users/_stats.json.gz, ids/, raw/), through tools/s3_cache.py under
+the S3 cache root, outside git, so unchanged files are not fetched again. users/ is listed again after the
+download until nothing changed in between. Runs uploaded after the start (and in the 15 minutes before it,
+which may still be processing) are set aside. site_totals is always judged, and judged again after a wait
+if it fails while a run was set aside. The check waits for the daily test run and for a deploy to end.
+This is its own result, not part of the test suite.
 
-Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14) and
-last.json. warning_line() reads it for release.py run. An alert is shown only when a rule fails for a
-run that neither tools/daily_data_check_accepted.json nor the --baseline file accounts for, or when
-the check could not finish or a rule checked nothing.
+Results go to the repo folder's local_data/daily_data_check/: a log per day (the last 14) and last.json.
+warning_line() reads it for release.py run. An alert is shown when a rule fails for a run that
+tools/daily_data_check_accepted.json does not account for, when a rule checked nothing, or when the check
+could not finish; the same set of failures is shown once. Only the tool's own messages are logged: any
+other exception may name an account, so its type and place only.
 
-The accepted list holds conditions, never runs or players: {"rule", "reason"} and optionally
-"version". The baseline is a local file of the runs failing on one day, written by --write-baseline.
+The accepted list holds conditions, never runs or players: {"rule", "version", "field", "reason"}.
 tools/install_daily_data_check.ps1 registers the task.
 """
 from __future__ import annotations
@@ -22,6 +24,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -29,16 +32,17 @@ import re
 import shutil
 import sys
 import threading
+import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import check_published as cp  # noqa: E402
-import s3_cache  # noqa: E402
-from daily_tests import default_popup, write_json  # noqa: E402
+import run_lock  # noqa: E402
+from daily_tests import default_popup, previous_result, write_json  # noqa: E402
+
+cp = None  # check_published, imported only once the daily tests and any deploy are done with the worktree
 
 BUCKET, REGION = "slay-my-stats-data", "us-west-2"
 ACCEPTED = ROOT / "tools" / "daily_data_check_accepted.json"
@@ -54,6 +58,35 @@ UPLOADED = re.compile(r"(\d{8}T\d{6})Z-")  # the start of a raw file's name
 
 class Failure(Exception):
     """A reason the check could not finish. Its text is logged: it must never hold a key or a path."""
+
+
+ROUNDS = 5  # downloads of a published folder that keeps changing
+TOTALS_RETRIES, TOTALS_WAIT_S = 3, 60
+POLL_S, WAIT_S = 30, 90 * 60  # for the daily tests and a deploy
+DEPLOY_LOCK = "slay-my-stats-deploy.lock"  # deploy.LOCK_NAME
+MONTH_KEY = re.compile(r"users/[^/]+/\d{4}-\d{2}\.json\.gz")
+TITLE = "Slay My Stats data check"
+EXPIRED_TYPES = {"UnauthorizedSSOTokenError", "SSOTokenLoadError", "TokenRetrievalError"}
+EXPIRED_CODES = {"ExpiredToken", "ExpiredTokenException", "RequestExpired"}
+
+
+def error_code(e: BaseException) -> str:
+    response = getattr(e, "response", None)
+    return response.get("Error", {}).get("Code", "") if isinstance(response, dict) else ""
+
+
+def describe(e: BaseException) -> str:
+    """What may be said about an exception. Another tool's message can hold an account id."""
+    if isinstance(e, Failure):
+        return str(e)
+    if type(e).__name__ in EXPIRED_TYPES or error_code(e) in EXPIRED_CODES:
+        return "AWS sign-in expired"
+    tb = e.__traceback__
+    if tb is None:
+        return type(e).__name__
+    while tb.tb_next:
+        tb = tb.tb_next
+    return f"{type(e).__name__} at {Path(tb.tb_frame.f_code.co_filename).name}:{tb.tb_lineno}"
 
 
 def now() -> dt.datetime:
@@ -93,23 +126,6 @@ def connect():
                                                 max_pool_connections=FETCHERS * 2))
 
 
-def fetch_fresh(s3, prefix: str, folder: Path) -> None:
-    """Every object under `prefix` into `folder`, downloaded in parallel."""
-    keys = [o["Key"] for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix)
-            for o in page.get("Contents", [])]
-
-    def fetch(key):
-        parts = key.split("/")
-        if "" in parts or ".." in parts or "\\" in key or ":" in key:
-            raise Failure(f"a key under {prefix} is not a safe file name")
-        path = folder.joinpath(*parts)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(s3.get_object(Bucket=BUCKET, Key=key)["Body"].read())
-
-    with ThreadPoolExecutor(FETCHERS) as pool:
-        list(pool.map(fetch, keys))
-
-
 def link(source: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -130,11 +146,38 @@ def late_runs(path: Path) -> set:
     return out
 
 
+def published(key: str) -> bool:
+    """The users/ files check_published reads."""
+    return key == "users/_stats.json.gz" or bool(MONTH_KEY.fullmatch(key))
+
+
+def etags(s3, prefix: str, want) -> dict:
+    return {o["Key"]: o["ETag"] for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix=prefix)
+            for o in page.get("Contents", []) if want(o["Key"])}
+
+
+def settled(s3, cache, prefix: str, want=lambda key: True) -> dict:
+    """{key: path} of `prefix`, listed again after the download until nothing changed in between."""
+    for _ in range(ROUNDS):
+        try:
+            paths = cache.sync(prefix, want)
+        except Exception as e:  # noqa: BLE001
+            if error_code(e) != "NoSuchKey":  # deleted between the listing and the get
+                raise
+            continue
+        if etags(s3, prefix, want) == cache.last_etags:
+            return paths
+    raise Failure("published data kept changing")
+
+
 def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
     """users/, ids/ and then raw/ into `data`. Returns {(slug, start_time)} of the runs set aside."""
-    for prefix in ("users/", "ids/"):  # before raw/, so the page is never newer than the uploads
-        fetch_fresh(s3, prefix, data)
-    cache = s3_cache.ObjectCache(BUCKET, "prod", root=cache_root, s3=s3, workers=FETCHERS)
+    import s3_cache
+    cache = s3_cache.ObjectCache(BUCKET, "prod", prefixes=("raw/", "users/", "ids/"), root=cache_root, s3=s3,
+                                 workers=FETCHERS)
+    # users/ before raw/, so the page is never newer than the uploads
+    for key, path in {**settled(s3, cache, "users/", published), **cache.sync("ids/")}.items():
+        link(path, data.joinpath(*key.split("/")))
     cutoff = started.astimezone(dt.timezone.utc) - MARGIN
     aside = set()
     for key, path in cache.sync("raw/").items():
@@ -154,13 +197,13 @@ def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
 def load_accepted(path: Path) -> list:
     entries = json.loads(path.read_text(encoding="utf-8"))["accepted"]
     for e in entries:
-        if set(e) - {"rule", "version", "reason"} or e.get("rule") not in cp.BY_NAME or not e.get("reason"):
-            raise Failure("an accepted-list entry needs a known rule and a reason, and may only add a version")
+        if set(e) != {"rule", "version", "field", "reason"} or e["rule"] not in cp.BY_NAME or not all(e.values()):
+            raise Failure("an accepted-list entry needs a known rule, a version, a field and a reason, only")
     return entries
 
 
 def accepted(finding: dict, entries: list) -> bool:
-    return any(e["rule"] == finding["rule"] and e.get("version") in (None, finding["version"]) for e in entries)
+    return any(all(e[k] == finding[k] for k in ("rule", "version", "field")) for e in entries)
 
 
 def item(finding: dict) -> tuple:
@@ -168,34 +211,89 @@ def item(finding: dict) -> tuple:
     return (finding["rule"], finding["run"], finding["ts"] if finding["ts"] is not None else finding["field"])
 
 
-def load_baseline(path: Path) -> set:
-    try:
-        return {tuple(x) for x in json.loads(path.read_text(encoding="utf-8"))["failing"]}
-    except (OSError, ValueError, KeyError, TypeError):
-        raise Failure("the baseline file is missing or unreadable") from None
+# -- Waiting ------------------------------------------------------------------
+
+def held(path: Path) -> bool:
+    """Whether a run_lock file is held, taking it only for the look."""
+    if not path.is_file():
+        return False
+    lock = run_lock._Lock(path)
+    if not lock.try_take():
+        return True
+    lock.drop()
+    return False
 
 
-def outside_git(path: Path, home: Path) -> bool:
-    path = path.resolve()
-    return not any(r.resolve() in path.parents and r.resolve() / "local_data" not in path.parents
-                   for r in (home, ROOT))
+def wait_for_others(home: Path, deploy_lock: Path, say, sleep, clock) -> None:
+    began = clock()
+    said = ""
+    while True:
+        busy = ("the daily test run" if held(home / "local_data" / "daily_tests" / "daily.lock")
+                else "a deploy" if deploy_lock.exists() else "")
+        if not busy:
+            return
+        if clock() - began >= WAIT_S:
+            raise Failure(f"gave up after {WAIT_S // 60} minutes waiting for {busy}")
+        if busy != said:
+            said = busy
+            say(f"waiting for {busy} to finish")
+        sleep(POLL_S)
 
 
 # -- Running ------------------------------------------------------------------
 
-def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: int):
-    """(checked, passed, found, rules that checked nothing)."""
-    counted = Counted(s3)
+class Watched(Counted):
+    """Also notes a deploy lock seen at any request: that deploy may have rewritten what was fetched."""
+
+    def __init__(self, client, deploy_lock: Path):
+        super().__init__(client)
+        self.deploy_lock, self.deploy_seen = deploy_lock, False
+
+    def look(self):
+        self.deploy_seen = self.deploy_seen or self.deploy_lock.exists()
+
+    def get_paginator(self, name):
+        self.look()
+        return super().get_paginator(name)
+
+    def get_object(self, **kw):
+        self.look()
+        return super().get_object(**kw)
+
+
+def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep):
+    """(checked, passed, found, rules that checked nothing). `wait` returns once nothing else is in the way."""
+    def fetch(name):
+        data = work / name
+        aside = download(s3, cache_root, data, started)
+        if not (data / "users" / "_stats.json.gz").is_file():
+            raise Failure("no published data was fetched")
+        return data, aside
+
     try:
-        aside = download(counted, cache_root, work, started)
+        s3.deploy_seen = False
+        data, aside = fetch("first")
+        s3.look()
+        if s3.deploy_seen:
+            say("a deploy started during the download; fetching again")
+            wait()
+            data, aside = fetch("after-deploy")
+        checked, passed, found = cp.check(data, None, set(cp.BY_NAME), None, workers)
+        for n in range(1, TOTALS_RETRIES + 1):
+            if not aside or not any(f["rule"] == "site_totals" for f in cp.failures(found)):
+                break
+            say(f"site_totals failed with runs set aside; judging again in {TOTALS_WAIT_S} s")
+            sleep(TOTALS_WAIT_S)
+            data, more = fetch(f"totals-{n}")
+            aside |= more
+            again = cp.check(data, None, {"site_totals"}, None, workers)
+            checked["site_totals"], passed["site_totals"] = again[0]["site_totals"], again[1]["site_totals"]
+            found = [f for f in found if f["rule"] != "site_totals"] + again[2]
     finally:
-        say(f"fetched {counted.objects} objects, {counted.bytes:,} bytes")
-    if not (work / "users" / "_stats.json.gz").is_file():
-        raise Failure("no published data was fetched")
-    checked, passed, found = cp.check(work, None, set(cp.BY_NAME), None, workers)
+        say(f"fetched {s3.objects} objects, {s3.bytes:,} bytes")
     if aside:
-        found = [f for f in found if (f["run"], f["ts"]) not in aside and f["rule"] != "site_totals"]
-        say(f"set aside {len(aside)} runs uploaded during the check; site_totals not judged")
+        found = [f for f in found if (f["run"], f["ts"]) not in aside]
+        say(f"set aside {len(aside)} runs uploaded during the check")
     return checked, passed, found, [r.name for r in cp.RULES if not checked[r.name]]
 
 
@@ -204,96 +302,113 @@ def prune(folder: Path) -> None:
         old.unlink(missing_ok=True)
 
 
-def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default_popup, workers: int = WORKERS,
-         home: Path | None = None, cache_root: Path | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Check the live published data against the raw uploads")
-    ap.add_argument("--baseline", type=Path, help="local file of the runs already known to fail")
-    ap.add_argument("--write-baseline", action="store_true", help="write today's failing runs to --baseline")
-    ap.add_argument("--no-popup", action="store_true")
-    a = ap.parse_args(argv)
-    if a.write_baseline and not a.baseline:
-        ap.error("--write-baseline needs --baseline FILE")
-    if a.no_popup:
-        popup = lambda title, text: print(text)  # noqa: E731
+def show_once(folder: Path, key: list, text: str, popup) -> None:
+    """One popup per distinct set of failures, as daily_tests does."""
+    seen = folder / "shown.json"
+    digest = hashlib.sha256(json.dumps(key, default=str).encode()).hexdigest()
+    try:
+        if json.loads(seen.read_text(encoding="utf-8"))["key"] == digest:
+            return
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    popup(TITLE, text)
+    write_json(seen, {"key": digest})
 
-    import run_lock
-    import worktree_setup
-    home = home or worktree_setup.main_checkout(root)
-    if a.baseline and not outside_git(a.baseline, home):
-        ap.error("--baseline must be outside git (for example under local_data/)")
-    folder = results_dir(home)
-    folder.mkdir(parents=True, exist_ok=True)
-    lock = run_lock._Lock(folder / "check.lock")
-    if not lock.try_take():
-        print("A daily data check is already running; nothing done.")
+
+def main(argv: list | None = None, root: Path = ROOT, client=None, popup=default_popup, workers: int = WORKERS,
+         home: Path | None = None, cache_root: Path | None = None, sleep=time.sleep, clock=time.monotonic,
+         deploy_lock: Path | None = None) -> int:
+    try:
+        ap = argparse.ArgumentParser(description="Check the live published data against the raw uploads")
+        ap.add_argument("--no-popup", action="store_true")
+        if ap.parse_args(argv).no_popup:
+            popup = lambda title, text: print(text)  # noqa: E731
+        import worktree_setup
+        home = home or worktree_setup.main_checkout(root)
+        folder = results_dir(home)
+        folder.mkdir(parents=True, exist_ok=True)
+        lock = run_lock._Lock(folder / "check.lock")
+        if not lock.try_take():
+            print("A daily data check is already running; nothing done.")
+            return 1
+        try:
+            return run(folder, root, client, popup, workers, home,
+                       Path(cache_root or os.environ.get("SMST_S3_CACHE") or ROOT.parent / "smst-s3-cache"),
+                       sleep, clock, deploy_lock or run_lock.lock_dir(root).parent / DEPLOY_LOCK)
+        finally:
+            lock.drop()
+    except BaseException as e:  # noqa: BLE001 - anything unseen would be silent under pythonw
+        if isinstance(e, SystemExit) and e.code == 0:  # --help
+            raise
+        popup(TITLE, f"Daily data check: error\ncould not finish: {describe(e)}")
         return 1
+
+
+def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, deploy_lock) -> int:
+    global cp
     started = now()
     log_path = folder / f"{started:%Y-%m-%d}.log"
+    last = folder / "last.json"
     result = {"status": "running", "started": started.isoformat(), "log": str(log_path)}
-    cache_root = Path(cache_root or os.environ.get("SMST_S3_CACHE") or s3_cache.DEFAULT_ROOT)
-    scratch = cache_root / "data-check"
-    new, problem = [], ""
     try:
-        write_json(folder / "last.json", result)
-        with open(log_path, "a", encoding="utf-8") as log:
-            def say(line):
-                print(line)
-                log.write(line + "\n")
-                log.flush()
+        unfinished = json.loads(last.read_text(encoding="utf-8"))["status"] == "running"
+    except (OSError, ValueError, KeyError, TypeError):
+        unfinished = False
+    if previous := previous_result(last):
+        result["previous"] = previous
+    if unfinished:  # we hold the lock, so whatever wrote that died
+        popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
+    scratch = cache_root / "data-check"
+    failing, empty, problem, by_rule, note = [], [], "", {}, ""
+    write_json(last, result)
+    with open(log_path, "a", encoding="utf-8") as log:
+        def say(line):
+            print(line)
+            log.write(line + "\n")
+            log.flush()
 
-            say(f"--- daily data check, {started.isoformat(timespec='seconds')}")
-            try:
-                entries = load_accepted(ACCEPTED)
-                baseline = load_baseline(a.baseline) if a.baseline and not a.write_baseline else set()
-                shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
-                checked, passed, found, empty = check(client or connect(), scratch / f"{started:%Y%m%d-%H%M%S}",
-                                                      cache_root, started, say, workers)
-                say(cp.report(set(cp.BY_NAME), checked, passed, found)[0])
-                failing = [f for f in cp.failures(found) if not accepted(f, entries)]
-                empty = [r for r in empty if not any(e["rule"] == r for e in entries)]
-                if a.write_baseline:
-                    if empty:
-                        raise Failure(f"no baseline written, nothing checked by: {', '.join(empty)}")
-                    baseline = {item(f) for f in failing}
-                    write_json(a.baseline, {"written": started.isoformat(),
-                                            "failing": sorted(baseline, key=str)})
-                    say(f"baseline written: {len(baseline)} failures")
-                new = sorted({item(f) for f in failing} - baseline, key=str)
-                remaining = len({item(f) for f in failing} & baseline)
-                if a.baseline:
-                    say(f"{remaining} baseline failures remain")
-                by_rule = dict(Counter(x[0] for x in new))
-                say(f"new failures: {len(new)} {by_rule if new else ''}".rstrip())
-                result.update(new=by_rule, baseline_remaining=remaining)
-                if empty:
-                    problem = f"nothing checked: {', '.join(empty)}"
-                    say(problem)
-            except Exception as e:  # noqa: BLE001 - anything unseen would be silent under pythonw
-                # other exceptions can name a file in a private folder: their type and place only
-                tb = e.__traceback__
-                while tb.tb_next:
-                    tb = tb.tb_next
-                why = str(e) if isinstance(e, (Failure, RuntimeError)) else f"{type(e).__name__} at line {tb.tb_lineno}"
-                problem = f"could not finish: {why}"
+        say(f"--- daily data check, {started.isoformat(timespec='seconds')}")
+        try:
+            def wait():
+                wait_for_others(home, deploy_lock, say, sleep, clock)
+
+            wait()
+            import check_published
+            cp = check_published
+            entries = load_accepted(ACCEPTED)
+            shutil.rmtree(scratch, ignore_errors=True)  # a run that died left its folder
+            checked, passed, found, empty = check(Watched(client or connect(), deploy_lock),
+                                                  scratch / f"{started:%Y%m%d-%H%M%S}", cache_root, started, say,
+                                                  workers, wait, sleep)
+            say(cp.report(set(cp.BY_NAME), checked, passed, found)[0])
+            bad = [f for f in cp.failures(found) if not accepted(f, entries)]
+            note = cp.NO_KEY_PROFILE if any(f["field"] == cp.NO_KEY_PROFILE for f in bad) else ""
+            failing = sorted({item(f) for f in bad}, key=str)
+            by_rule = dict(Counter(x[0] for x in failing))
+            say(f"failures: {len(failing)} {by_rule if failing else ''}".rstrip())
+            if empty:
+                problem = f"nothing checked: {', '.join(empty)}"
                 say(problem)
-            finally:
-                shutil.rmtree(scratch, ignore_errors=True)
-            verdict = "error" if problem else "failed" if new else "passed"
-            say(f"--- {verdict}")
-        write_json(folder / "last.json", {**result, "status": "finished", "finished": now().isoformat(),
-                                          "verdict": verdict, "reason": problem})
-        prune(folder)
-    finally:
-        lock.drop()
+        except BaseException as e:  # noqa: BLE001 - SystemExit too: check_published raises it
+            problem = f"could not finish: {describe(e)}"
+            say(problem)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        verdict = "error" if problem.startswith("could not") else "failed" if failing or empty else "passed"
+        say(f"--- {verdict}")
+    result.pop("previous", None)
+    write_json(last, {**result, "status": "finished", "finished": now().isoformat(), "verdict": verdict,
+                      "reason": problem, "failures_by_rule": by_rule})
+    prune(folder)
     if verdict == "passed":
+        (folder / "shown.json").unlink(missing_ok=True)
         return 0
     body = [f"Daily data check: {verdict}"]
-    if problem:
-        body.append(problem)
-    if new:
-        body.append("New failing runs: " + ", ".join(f"{r} {n}" for r, n in result["new"].items()))
+    body += [x for x in (problem, note) if x]
+    if by_rule:
+        body.append("Failing runs: " + ", ".join(f"{r} {n}" for r, n in by_rule.items()))
     body.append(f"Log: {log_path}")
-    popup("Slay My Stats data check", "\n".join(body))
+    show_once(folder, [verdict, failing, re.sub(r"\d+", "N", problem)], "\n".join(body), popup)
     return 1
 
 
@@ -309,7 +424,10 @@ def warning_line(folder: Path, at: dt.datetime | None = None) -> str:
         if d["status"] == "running":
             if at - dt.datetime.fromisoformat(d["started"]) > RUN_LIMIT:
                 return f"the daily data check started {d['started'][:16]} did not finish ({where})."
-            return ""
+            d = d.get("previous")
+            if not d:
+                return ""
+            where = f"log {d.get('log', 'none')}"
         if d.get("verdict") != "passed":
             return f"the last daily data check did not pass: {d.get('verdict') or 'no verdict'} ({where})."
         if at - dt.datetime.fromisoformat(d["finished"]) > STALE_AFTER:

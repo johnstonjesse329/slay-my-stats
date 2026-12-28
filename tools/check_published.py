@@ -26,8 +26,8 @@ seat numbers as "no seats": neither passes nor fails its turn records.
 Known gaps:
 - Retried fights are removed from a log with derive_telemetry.public_events, the one piece shared
   with the site, so a mistake there is invisible here.
-- A copy the site refuses because a parsed string is unsafe is not recognised, so such a run is
-  reported as missing.
+- A copy the site refuses because a parsed string other than the seed is unsafe is not recognised,
+  so such a run is reported as missing.
 - Site totals not compared: relic, potion and other non-card picks, events, the pick slots other
   than "picked" and "offers" (wins, shop, skip wins, handed over), cardsSince, the per-act picks
   (users/_stats_acts.json.gz) and the player list figures (users/_index.json.gz).
@@ -88,6 +88,12 @@ HANDED_AT_RANDOM = {"RELIC.ARCANE_SCROLL": (("Rare",), 1), "RELIC.SCROLL_BOXES":
 GAME_ID = re.compile(r'"((?:CARD|RELIC|CHARACTER)\.[^"\\]+)"')
 EVENT_ID = re.compile(r'"(EVENT\.[A-Z0-9_]+)"')  # as the site reads them
 
+
+# The upload check refuses a run holding a string outside this (mirrors handler.SAFE_STRING_RE; a
+# custom run's typed seed can have spaces), so such a run is rightly not published.
+SAFE_SEED = re.compile(r"^[A-Za-z0-9_.\-]{0,80}$")
+UNSAFE_SEED = "refused: seed has characters the upload check refuses"
+NO_KEY_PROFILE = "answer key profile not published"
 
 # -- Reading ------------------------------------------------------------------
 
@@ -739,6 +745,10 @@ def check_key(data, since):
     key = json.loads(Path(KEY).read_text(encoding="utf-8"))
     slug, checked, passed, found = key["player"], Counter(), Counter(), []
     pubs = dict(published_runs(data, slug))
+    if not pubs:  # one line, not one for every run of the key
+        return Counter(answer_key=1), passed, [{"rule": "answer_key", "run": slug, "ts": None, "version": "all",
+                                                "field": NO_KEY_PROFILE, "published": "nothing",
+                                                "expected": "published", "exception": None, "unjudged": None}]
     for entry in key["runs"]:
         ts = entry["start_time"]
         if since is not None and ts < since:
@@ -825,7 +835,10 @@ def check_player(data, account, slug, rule_names, since):
             if max(len(nodes_of(d)) for d in docs) < 3:
                 continue  # under 3 floors: never published
             checked["completeness"] += 1
-            whys = [why_unpublishable(d) for d in docs]
+            whys = [why_unpublishable(d) or (UNSAFE_SEED if isinstance(d.get("seed"), str)
+                                             and not SAFE_SEED.match(d["seed"]) else None) for d in docs]
+            if all(whys) and UNSAFE_SEED in whys:
+                passed["completeness"] += 1
             reason = "; ".join(sorted(set(whys))) if all(whys) else None
             note("completeness", ts, docs[-1].get("build_id"), "runs", "not published", "published", reason)
 
