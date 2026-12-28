@@ -1423,6 +1423,8 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 }
 /* popup-sizing:start */
 .seeds-dropdown { max-height: 220px; overflow-y: auto; }
+/* Phones: each search is half a row, so its list may be wider than the box. */
+@media (max-width: 700px) { .seeds-dropdown { width: max-content; min-width: 100%; max-width: calc(100vw - 4rem); } }
 /* popup-sizing:end */
 
 .seeds-dropdown-item {
@@ -4410,6 +4412,26 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   .fav-selects { display: flex; gap: 0.4rem; }
   .fav-selects select { box-sizing: border-box; height: 44px; max-width: 100%; padding: 0 0.3rem; background: var(--inset); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-ctl); font: inherit; font-size: var(--fs-sm); field-sizing: content; }
   .fav-bychar .fav-bychar-bar, .chart-box > #relics-who.relics-who { display: none; }
+
+  /* Events: the search and Expand all share one row (the act chips are in the panel). */
+  .events-filter { flex-wrap: nowrap; gap: 0.4rem; }
+  .events-filter input[type=search] { flex: 1 1 0; padding-inline: 0.3rem; }
+  /* The whole placeholder fits beside the button at 320. */
+  .events-filter input[type=search]::placeholder { font-size: var(--fs-xs); }
+  .events-filter .fold-all { flex: none; white-space: nowrap; padding-inline: 0.4rem; }
+
+  /* Seeds: the two searches side by side, each one's chips across the full width below. You / All players is a
+     select beside the heading and Clear all is in the panel. */
+  .seeds-search-area { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .seeds-search-col { display: contents; }
+  .seeds-typeahead-wrap { grid-row: 1; min-width: 0; }
+  .seeds-chips { grid-column: 1 / -1; }
+  .seeds-chips:empty, .seeds-search-actions { display: none; }
+  .seeds-chips:not(:empty) { margin-top: 0; }
+  .seeds-chip { flex-wrap: wrap; max-width: 100%; }
+  .seeds-search-col + .seeds-search-col .seeds-dropdown { left: auto; }
+  .seeds-dropdown-hint { padding: 0.5rem 0.75rem; font-size: var(--fs-sm); color: var(--text-dim); }
+  #filter-page-slot > #seeds-clear-btn { align-self: flex-start; }
 
   /* The page's own filter rows, moved into the open panel (syncPageFilterRows). */
   .filter-bar-2row.expanded #filter-page-slot { display: flex; flex-direction: column; gap: 0.6rem; }

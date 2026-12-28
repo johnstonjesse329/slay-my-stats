@@ -3164,7 +3164,7 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
 <div id="page-seeds" style="display:none">
 
 <div class="chart-box">
-  <h2 id="seeds-title">Matching seeds</h2>
+  <div class="fav-head"><h2 id="seeds-title">Matching seeds</h2><div class="fav-selects" id="seeds-scope-select"></div></div>
   <div class="seeds-search-area">
     <div class="seeds-search-col">
       <div class="seeds-typeahead-wrap">

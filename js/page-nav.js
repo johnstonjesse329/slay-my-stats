@@ -152,6 +152,7 @@ function activeFilterPills(page = currentPage) {
   // Phones keep these pages' own filter rows inside this bar (syncPageFilterRows), so the bar names them too.
   if (isPhone() && page === "cards") pills.push(...cardsPagePills());
   if (isPhone() && page === "relics") pills.push(...relicsPagePills());
+  if (isPhone() && page === "events") pills.push(...eventsPagePills());
   return pills;
 }
 
@@ -161,6 +162,8 @@ function activeFilterPills(page = currentPage) {
 const PHONE_FILTER_ROWS = {
   cards: ["cards-filter-bar"],
   relics: ["relics-filter-bar"],
+  events: ["events-act-chips"],
+  seeds: ["seeds-clear-btn"],
   detail: ["detail-tag-filter", "detail-partner-filter", "detail-act-filter"],
 };
 const filterRowHomes = new Map();
@@ -317,6 +320,7 @@ function clearFilters() {
     resetCardsPageToggles();
   }
   if (isPhone() && currentPage === "relics") sharedActiveAct = 0;
+  if (isPhone() && currentPage === "events") eventsAct = "all";
   if (currentPage === "overview") {
     applySharedFilterState({ ...liveSharedFilterState(), modes: [...base.modes], builds: [...base.builds],
       allBuilds: base.allBuilds, tsFrom: base.tsFrom, tsTo: base.tsTo });
