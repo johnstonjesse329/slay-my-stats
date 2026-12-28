@@ -1,0 +1,219 @@
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+import work_status as ws
+
+T0 = ws.epoch("2026-12-28T20:00:00Z")
+
+
+def stamp(t):
+    return ws.dt.datetime.fromtimestamp(t, ws.dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def release(ident="R2", state="active", **kw):
+    return {"id": ident, "tip": "a" * 40, "state": state, "members": {"b": "s"}, "built_at": stamp(T0),
+            "checks": {}, **kw}
+
+
+def done(ident, seconds):
+    return release(ident, "deployed", deployed_at=stamp(T0 + seconds))
+
+
+def proc(pid, cmd, ppid=1, created=T0):
+    return {"pid": pid, "ppid": ppid, "cmd": cmd, "created": created}
+
+
+RUN = proc(10, "python tools/release.py run b")
+TESTS = proc(20, r'python "X:\r\tools\run_tests.py" --workers 6')
+
+
+class Repo:
+    def __init__(self, tmp):
+        self.main = tmp / "main"
+        self.common = self.main / ".git"
+        (self.common / "run-tests-locks").mkdir(parents=True)
+        self.procs = []
+        self.state(release())
+
+    def state(self, current, history=(), entries=None):
+        self.write(self.common / "release-queue.json", json.dumps(
+            {"release": current, "history": list(history), "entries": entries or {"b": {"summary": "A fix",
+                                                                                      "state": "ready"}}}))
+
+    def write(self, path, text, mtime=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        if mtime:
+            os.utime(path, (mtime, mtime))
+
+    def run_folder(self, tree, pid, done_at):
+        folder = self.main.parent / tree / "local_data" / f"run_tests_{pid}_{int(T0)}"
+        folder.mkdir(parents=True, exist_ok=True)
+        for n, at in enumerate(done_at):
+            self.write(folder / f"{n}.xml", "", at)
+
+    def lane(self, name, pid):
+        self.write(self.common / "run-tests-locks" / f"{name}.lock", json.dumps({"pid": pid}) + "\n")
+
+    def look(self, now):
+        return ws.collect(self.main, self.common, now, lambda: self.procs)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(tmp_path)
+
+
+def watch(repo, now, ack=None, every=900):
+    clock = iter(range(int(now), int(now) + 100000, 15))
+    return ws.watch(repo.main / "feed.json", repo.look, every, 15, ack, lambda: next(clock), lambda s: None)
+
+
+def ack_of(text):
+    return text.split()[1]
+
+
+def test_verdicts(repo):
+    state = lambda now=T0 + 60: ws.judge(repo.look(now))["state"]
+    assert state() == "Nothing is running"
+    repo.procs = [RUN]
+    assert state() == "On track"
+    repo.state(release(), [done("R1", 600)])
+    assert state(T0 + 800) == "Running longer than usual"
+    assert state(T0 + 1300) == "STUCK?"
+    for verdict, want in (("failed", "FAILED"), ("unchecked", "COULD NOT CHECK")):
+        repo.state(release(checks={"tests": {"verdict": verdict, "tip": "a" * 40}}))
+        assert state() == want
+    repo.state(release(state="invalid"))
+    assert state() == "FAILED"
+    repo.state(release(approval={"tip": "a" * 40, "at": stamp(T0)}))
+    repo.procs = []
+    assert state() == "WAITING FOR APPROVAL"
+    repo.procs = [proc(11, "python tools/release.py run --continue abc")]
+    assert state() == "On track"
+    repo.procs = None
+    assert state() == "COULD NOT CHECK"
+
+
+def test_stopped_needs_two_looks(repo):
+    first, second = repo.look(T0 + 60), repo.look(T0 + 75)
+    ws.confirm(None, first)
+    assert ws.judge(first)["state"] != "FAILED"
+    ws.confirm(first, second)
+    assert ws.judge(second)["problems"][0][2] == "Release R2 stopped before finishing."
+    out = watch(repo, T0 + 60)
+    assert "Work ended unexpectedly: Release R2 stopped" in out
+
+
+def test_quiet_test_run_and_waiting_run(repo):
+    repo.procs = [RUN, TESTS, proc(30, "python tools/run_tests.py")]
+    repo.lane("main", 20)
+    repo.run_folder("main-release", 20, [T0 + 10])
+    s = repo.look(T0 + 100)
+    assert [t["pid"] for t in ws.waiting_runs(s)] == [30] and ws.judge(s)["state"] == "On track"
+    s = repo.look(T0 + 10 + ws.QUIET_TESTS_S)
+    assert [p[1] for p in ws.judge(s)["problems"]] == ["tests:20"]
+    s = repo.look(T0 + ws.LONG_WAIT_S + 60)
+    assert any(p[0] == "LONG WAIT" and "behind a test run for main-release" in p[2] for p in ws.judge(s)["problems"])
+    assert "limited detail (its output is not saved)" in ws.render(repo.look(T0 + 100))
+
+
+def test_progress_totals_leftovers_and_launcher_pairs(repo):
+    log = repo.main / "tests.log"
+    repo.write(log, "Preflight: 128 unit(s), longest 46s, total 9s on 6 worker(s): estimated wall 293s of\n")
+    repo.state(release(checks={"tests": {"verdict": "running", "pid": 19, "log": str(log), "tip": "a" * 40}}))
+    repo.procs = [RUN, {**TESTS, "pid": 19}, {**TESTS, "ppid": 19}, proc(40, "python -m pytest x"),
+                  proc(41, "python tools/run_tests.py", ppid=40), proc(42, "python -c \"print('ship.py x')\"")]
+    repo.run_folder("main-release", 20, [T0 + 5, T0 + 6])
+    repo.run_folder("main-dead", 999, [T0 + 5])
+    s = repo.look(T0 + 60)
+    (t,) = s["tests"]
+    assert (t["pid"], t["done"], t["total"], t["release"]) == (20, 2, 128, True)
+    assert "2 of 128 test groups" in ws.render(s)
+    repo.write(log, "")
+    assert "2 test groups finished, total not recorded" in ws.render(repo.look(T0 + 60))
+
+
+def test_deploy_medians_and_stuck_step(repo):
+    repo.write(repo.common / "slay-my-stats-deploy.lock", json.dumps(
+        {"what": "gamma deploy", "commit": "a" * 40, "since": T0, "pid": 50}))
+    logs = repo.main / "local_data"
+    repo.write(logs / "deploy-logs" / "gamma-aaaaaaa-1.log", "::step site_build start\n", T0 + 1)
+    rows = [{"stage": "gamma", "failed_step": None, "total_s": n * 10,
+             "steps": [{"step": "site build", "status": "ok", "seconds": n}]} for n in (1, 2, 3)]
+    rows.append({"stage": "gamma", "failed_step": "x", "total_s": 999, "steps": []})
+    repo.write(logs / "deploy-timings.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+    repo.procs = [proc(50, "python tools/deploy.py gamma")]
+    first = repo.look(T0 + 5)
+    seen = ws.mark_steps(first, {})
+    assert (first["deploy"]["normal_s"], first["deploy"]["steps"][0]["normal_s"]) == (20, 2)
+    later = repo.look(T0 + 300)
+    ws.mark_steps(later, seen)
+    assert ws.judge(later)["state"] == "STUCK?"
+    repo.write(logs / "deploy-logs" / "gamma-aaaaaaa-1.log", "Deploy failed: x\n", T0 + 1)
+    assert ws.judge(repo.look(T0 + 5))["state"] == "FAILED"
+    repo.procs = []
+    assert repo.look(T0 + 5)["deploy"] is None
+
+
+def test_release_median_and_nothing_running(repo):
+    history = [done(f"H{n}", n * 60) for n in range(1, 13)]
+    repo.state(history[-1], history, {"q": {"summary": "Next thing", "state": "ready", "ready_at": stamp(T0)}})
+    s = repo.look(T0 + 900)
+    assert (s["normal_s"], s["normal_count"]) == (450, 10)
+    text = ws.render(s)
+    assert "Nothing is running" in text and "went live on prod" in text and "Next thing, queued for 15 min" in text
+
+
+def test_events_between_watches_use_recorded_times(repo):
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30)
+    assert "Work started." in first and "Next update by" in first
+    repo.state(release(state="deployed", gamma_deployed_at=stamp(T0 + 120), deployed_at=stamp(T0 + 360),
+                       checks={"tests": {"verdict": "passed", "at": stamp(T0 + 240), "tip": "a" * 40}}))
+    repo.procs = []
+    out = watch(repo, T0 + 600, ack_of(first))
+    lines = out.split("\n")[1:4]
+    assert [w in line for w, line in zip(("gamma", "passed its tests", "live on prod"), lines)] == [True] * 3
+    assert ws.clock(T0 + 120) in lines[0] and "Next update when something starts." in out
+
+
+def test_unacknowledged_message_is_merged_not_blocking(repo):
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30)
+    repo.state(release(gamma_deployed_at=stamp(T0 + 40)))
+    second = watch(repo, T0 + 60)
+    assert ack_of(second) != ack_of(first) and "Work started." in second and "live on gamma" in second
+    third = watch(repo, T0 + 2000, ack_of(second))
+    assert "Still running." in third
+    fourth = watch(repo, T0 + 2100)  # heartbeat not acknowledged: replaced, not repeated
+    assert fourth.count("Still running.") == 1
+
+
+def test_superseded_test_run_is_not_a_failure(repo):
+    repo.state(release("R2", checks={"tests": {"verdict": "running", "pid": 20, "tip": "a" * 40}}))
+    repo.procs = [RUN, TESTS]
+    first = watch(repo, T0 + 30)
+    repo.state(release("R3"), [release("R2", "invalid")])
+    repo.procs = [RUN]
+    out = watch(repo, T0 + 60, ack_of(first))
+    assert "ended, replaced by release R3" in out and "Failed" not in out
+
+
+def test_truncated_queue_is_retried_and_broken_reader_reports(repo, monkeypatch):
+    path = repo.common / "release-queue.json"
+    good = path.read_text(encoding="utf-8")
+    path.write_text(good[:20], encoding="utf-8")
+    assert ws.read_json(path, lambda s: path.write_text(good, encoding="utf-8"))["release"]["id"] == "R2"
+    path.write_text(good[:20], encoding="utf-8")
+    monkeypatch.setattr(ws.time, "sleep", lambda s: None)
+    assert "status reader is broken" in watch(repo, T0)
+
+
+def test_second_watcher_is_refused(tmp_path):
+    first = ws.lock_watch(tmp_path / "f.json")
+    assert first is not None and ws.lock_watch(tmp_path / "f.json") is None
+    os.close(first)

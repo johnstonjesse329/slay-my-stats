@@ -1,0 +1,688 @@
+"""What the release and the test runs are doing right now, from recorded facts only, for reading on a phone.
+
+    python tools/work_status.py                    one look, short markdown
+    python tools/work_status.py --json             the snapshot behind it
+    python tools/work_status.py --watch            block until there is something to report, print it, exit
+        [--every MIN] [--poll S] [--state FILE] [--ack ID]
+
+Read-only towards the release: it takes none of its locks and writes only the watch's own state file.
+Three layers: collect() reads, judge()/events() decide, render() words. Time is passed in.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import statistics
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+QUIET_TESTS_S = 300            # a running test run with no finished group for this long looks stuck
+LONG_WAIT_S = 45 * 60          # a run waiting its turn for longer than this is flagged
+STEP_FACTOR, STEP_EXTRA_S = 3, 120  # a deploy step over max(factor x normal, normal + extra) looks stuck
+LONG_FACTOR, STUCK_FACTOR = 1.3, 2.0   # a release against its normal duration
+RELEASE_SAMPLE, DEPLOY_SAMPLE = 10, 20
+HISTORY_KEPT = 10              # past releases kept in a snapshot, to report what happened between two looks
+TIMINGS_TAIL = 400_000
+READ_TRIES = 5
+BROKEN_AFTER = 3
+CONFIRM_S = 10                 # one look: the pause before a second look agrees that a release stopped
+SUMMARY_CUT = 100
+HEARTBEAT = "Still running."
+
+SCRIPT_RE = re.compile(r'(?:^|[\\/\s"])(release|run_tests|ship|deploy|upload_check|export_check|intent_check|'
+                       r'prod_check)\.py"?(?=\s|$)(.*)', re.S)
+PS = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | ForEach-Object { [pscustomobject]@{"
+      "pid=$_.ProcessId; ppid=$_.ParentProcessId; cmd=$_.CommandLine; "
+      "created=[DateTimeOffset]::new($_.CreationDate).ToUnixTimeSeconds()} } | ConvertTo-Json -Compress")
+
+
+# ---- collection ----
+
+def read_json(path: Path, sleep=time.sleep):
+    """A JSON file that may be replaced while it is read: retry briefly. None when it does not exist."""
+    for attempt in range(READ_TRIES):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (PermissionError, ValueError):
+            if attempt == READ_TRIES - 1:
+                raise
+            sleep(0.2)
+
+
+def read_text(path) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, TypeError):
+        return ""
+
+
+def epoch(stamp) -> float | None:
+    try:
+        return dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def list_processes() -> list[dict] | None:
+    try:
+        p = subprocess.run(["powershell", "-NoProfile", "-Command", PS], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+        rows = json.loads(p.stdout or "[]") if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return [rows] if isinstance(rows, dict) else rows
+
+
+def relevant(rows: list[dict]) -> list[dict]:
+    """The release, test and deploy processes: a venv launcher and its child count once (the inner one, with both
+    pids), and anything a pytest process started is a test of these tools, not work."""
+    by_pid = {r["pid"]: r for r in rows}
+
+    def under_pytest(r):
+        seen = set()
+        while r and r["pid"] not in seen:
+            seen.add(r["pid"])
+            if re.search(r"\s-m\s+pytest\b", r.get("cmd") or ""):
+                return True
+            r = by_pid.get(r.get("ppid"))
+        return False
+
+    found = {}
+    for r in rows:
+        cmd = r.get("cmd") or ""
+        m = SCRIPT_RE.search(cmd)
+        if not m or re.search(r"\s-[cm]\s", cmd[:m.start() + 1]) or under_pytest(r) or r["pid"] == os.getpid():
+            continue
+        kind, rest = m[1], m[2].split()
+        sub = rest[0] if rest else ""
+        if kind == "release" and sub not in ("run", "merge", "ready", "undo"):
+            continue
+        found[r["pid"]] = {"kind": kind, "sub": sub, "pid": r["pid"], "ppid": r.get("ppid"), "cmd": cmd,
+                           "pids": [r["pid"]], "created": r.get("created")}
+    for p in list(found.values()):
+        outer = found.get(p["ppid"])
+        if outer and outer["cmd"] == p["cmd"]:
+            p["pids"] += outer["pids"]
+            p["created"] = min(p["created"], outer["created"])
+            found.pop(outer["pid"])
+    return list(found.values())
+
+
+def branch_of(folder: Path) -> str | None:
+    dot = folder / ".git"
+    if dot.is_file():
+        dot = Path(folder, read_text(dot).partition("gitdir:")[2].strip())
+    return read_text(dot / "HEAD").strip().partition("refs/heads/")[2] or None
+
+
+def run_folder(main: Path, proc: dict) -> Path | None:
+    pattern = f"local_data/run_tests_{proc['pid']}_*"
+    hits = [f for root in (main.parent, main / ".claude" / "worktrees") for f in root.glob("*/" + pattern)]
+    # an older folder with the same pid is a dead run's leftover
+    hits = [f for f in hits if f.name.rsplit("_", 1)[1].isdigit()
+            and int(f.name.rsplit("_", 1)[1]) >= proc["created"] - 5]
+    return max(hits, key=lambda f: int(f.name.rsplit("_", 1)[1]), default=None)
+
+
+def test_runs(main: Path, common: Path, procs: list, release: dict | None) -> list[dict]:
+    holders = {}
+    for lane in ("main", "small"):
+        try:
+            with open(common / "run-tests-locks" / f"{lane}.lock", "rb") as f:
+                holders[json.loads(f.readline(4096))["pid"]] = lane
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    check = ((release or {}).get("checks") or {}).get("tests") or {}
+    runs = []
+    for p in procs:
+        if p["kind"] != "run_tests":
+            continue
+        folder = run_folder(main, p)
+        script = re.search(r'([A-Za-z]:[^"]*?)[\\/]tools[\\/]run_tests\.py', p["cmd"])
+        tree = folder.parent.parent if folder else Path(script[1]) if script else None
+        run = {"pid": p["pid"], "created": p["created"], "lane": holders.get(p["pid"]),
+               "release": check.get("pid") in p["pids"], "folder": tree.name if tree else None,
+               "branch": branch_of(tree) if tree else None, "started": None, "done": None, "last": None,
+               "total": None, "estimate_s": None}
+        if folder:
+            times = []
+            for x in folder.glob("*.xml"):
+                if x.stem.isdigit():
+                    try:
+                        times.append(x.stat().st_mtime)
+                    except OSError:
+                        pass
+            run.update(started=int(folder.name.rsplit("_", 1)[1]), done=len(times), last=max(times, default=None))
+        if run["release"]:
+            m = re.search(r"Preflight: (\d+) unit\(s\).*?estimated wall (\d+)s", read_text(check.get("log")))
+            if m:
+                run.update(total=int(m[1]), estimate_s=int(m[2]))
+        runs.append(run)
+    return runs
+
+
+def timing_normals(path: Path, stage: str) -> dict:
+    """Median total and per-step seconds of the last good deploys of `stage`, from the tail of the timings file."""
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - TIMINGS_TAIL))
+            lines = f.read().decode("utf-8", "replace").splitlines()[1 if size > TIMINGS_TAIL else 0:]
+    except OSError:
+        lines = []
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("stage") == stage and row.get("failed_step") is None:
+            rows.append(row)
+    rows = rows[-DEPLOY_SAMPLE:]
+    steps = {}
+    for row in rows:
+        for s in row.get("steps", []):
+            if s.get("status") != "skipped":
+                steps.setdefault(s["step"].replace(" ", "_"), []).append(s["seconds"])
+    totals = [r["total_s"] for r in rows if r.get("total_s") is not None]
+    return {"total": statistics.median(totals) if totals else None, "count": len(rows),
+            "steps": {k: statistics.median(v) for k, v in steps.items()}}
+
+
+def deploy_of(main: Path, common: Path, procs: list) -> dict | None:
+    lock = read_json(common / "slay-my-stats-deploy.lock")
+    if not lock or not any(lock.get("pid") in p["pids"] for p in procs):
+        return None  # no deploy, or a lock its process left behind
+    stage, sha7 = str(lock.get("what", "")).split(" ")[0], str(lock.get("commit") or "")[:7]
+    since = lock.get("since")
+    logs = main / "local_data" / "deploy-logs"
+    hits = [f for f in logs.glob(f"{stage}-{sha7}-*.log") if f.stat().st_mtime >= (since or 0)]
+    text = read_text(max(hits, key=lambda f: f.name)) if hits else ""
+    open_steps, failed = [], []
+    for line in text.splitlines():
+        m = re.match(r"::step (\S+) (start|end)(?: (\S+))?\s*$", line)
+        if not m:
+            continue
+        if m[2] == "start":
+            open_steps.append(m[1])
+        else:
+            open_steps = [s for s in open_steps if s != m[1]]
+            if m[3] == "failed":
+                failed.append(m[1])
+    alert = logs / "ALERT"
+    fresh_alert = alert.is_file() and alert.stat().st_mtime >= (since or 0)
+    normals = timing_normals(main / "local_data" / "deploy-timings.jsonl", stage)
+    stalled = re.findall(r"^STALLED: step '([^']+)'", text, re.M)
+    return {"stage": stage, "sha7": sha7, "since": since, "normal_s": normals["total"],
+            "steps": [{"name": s, "normal_s": normals["steps"].get(s), "seen_s": None} for s in open_steps],
+            "failed": bool(re.search(r"^(\[\w+\] )?Deploy failed", text, re.M)) or bool(failed),
+            "stalled": stalled[-1] if stalled else ("a step" if fresh_alert else None)}
+
+
+def collect(main: Path, common: Path, now: float, processes=list_processes) -> dict:
+    # processes before records: a release.py that has just exited had already written what it did
+    rows = processes()
+    procs = relevant(rows or [])
+    state = read_json(common / "release-queue.json") or {}
+    entries = state.get("entries") or {}
+    history = state.get("history") or []
+
+    def brief(c):
+        if not c:
+            return None
+        tip = c.get("tip")
+        checks = {n: {"verdict": r.get("verdict"), "at": epoch(r.get("at"))}
+                  for n, r in (c.get("checks") or {}).items() if r.get("tip", tip) == tip
+                  and (c.get("waivers") or {}).get(n, {}).get("tip") != tip}
+        for stage, r in ((c.get("intent") or {}).get("results") or {}).items():
+            if r.get("tip") == tip and not r.get("ok"):
+                checks[f"{stage} page"] = {"verdict": "unchecked" if r.get("inconclusive") else "failed",
+                                           "at": epoch(r.get("at"))}
+        approval = c.get("approval") or {}
+        approved = bool(tip) and approval.get("tip") == tip
+        return {"id": c.get("id"), "tip": tip, "state": c.get("state"), "reason": c.get("invalid_reason") or "",
+                "built": epoch(c.get("built_at")), "gamma": epoch(c.get("gamma_deployed_at")),
+                "prod": epoch(c.get("deployed_at")), "checks": checks, "approval": approved,
+                "approval_at": epoch(approval.get("at")) if approved else None,
+                "summaries": [(entries.get(b) or {}).get("summary") or b for b in c.get("members") or {}]}
+
+    current = state.get("release")
+    durations = [epoch(c.get("deployed_at")) - epoch(c.get("built_at")) for c in history
+                 if c.get("state") == "deployed" and epoch(c.get("deployed_at")) and epoch(c.get("built_at"))]
+    durations = durations[-RELEASE_SAMPLE:]
+    members = (current or {}).get("members") or {} if (current or {}).get("state") == "active" else {}
+    queued = sorted(((b, e) for b, e in entries.items() if e.get("state") == "ready" and b not in members),
+                    key=lambda x: x[1].get("ready_at") or "")
+    return {
+        "now": now, "processes_read": rows is not None, "stopped_confirmed": False,
+        "procs": [{k: p[k] for k in ("kind", "sub", "pid", "created")} |
+                  {"continue": p["kind"] == "release" and "--continue" in p["cmd"]} for p in procs],
+        "release": brief(current), "recent": [brief(c) for c in history[-HISTORY_KEPT:]],
+        "normal_s": statistics.median(durations) if durations else None, "normal_count": len(durations),
+        "queue": [{"summary": e.get("summary") or b, "ready": epoch(e.get("ready_at"))} for b, e in queued],
+        "tests": test_runs(main, common, procs, current),
+        "deploy": deploy_of(main, common, procs),
+    }
+
+
+# ---- judgement ----
+
+def is_running(s: dict) -> bool:
+    return bool(s["procs"])
+
+
+def release_procs(s: dict) -> list[dict]:
+    return [p for p in s["procs"] if p["kind"] == "release" and p["sub"] in ("run", "merge", "undo")]
+
+
+def stopped_candidate(s: dict) -> str | None:
+    """The release that, on this look alone, is open with nothing running it and no approval to wait for."""
+    r = s["release"]
+    if r and r["state"] == "active" and s["processes_read"] and not release_procs(s) and not r["approval"]:
+        return r["id"]
+    return None
+
+
+def confirm(prev: dict | None, cur: dict) -> None:
+    """"Stopped" needs two looks in a row to agree."""
+    cur["stopped_confirmed"] = bool(prev) and stopped_candidate(cur) is not None \
+        and stopped_candidate(prev) == stopped_candidate(cur)
+
+
+def waiting_runs(s: dict) -> list[dict]:
+    """Runs that hold neither lane, show no fresh progress and have another run holding the main one."""
+    now = s["now"]
+    holder = next((t for t in s["tests"] if t["lane"] == "main"), None)
+    return [t for t in s["tests"] if holder and not t["lane"]
+            and (t["started"] is None or now - (t["last"] or t["started"]) > 60)]
+
+
+def wait_line(s: dict, t: dict) -> str:
+    holder = run_name(s, next(x for x in s["tests"] if x["lane"] == "main"))
+    return (f"{run_name(s, t)} has waited {span(s['now'] - (t['last'] or t['created']))} behind "
+            f"{holder[0].lower() + holder[1:]}.")
+
+
+def judge(s: dict) -> dict:
+    now, r = s["now"], s["release"]
+    problems = []  # (kind, key, sentence)
+    approval = long = False
+    release_runs = release_procs(s)
+    if not s["processes_read"]:
+        problems.append(("COULD NOT CHECK", "processes", "The list of running programs could not be read."))
+    if r:
+        if r["state"] in ("active", "deployed"):
+            for name, c in r["checks"].items():
+                if c["verdict"] == "failed":
+                    problems.append(("FAILED", f"{r['id']}:{name}", f"The {name} check failed."))
+                elif c["verdict"] == "unchecked":
+                    problems.append(("COULD NOT CHECK", f"{r['id']}:{name}", f"The {name} check could not reach "
+                                     "a result."))
+        if r["state"] == "invalid" and release_runs:
+            problems.append(("FAILED", f"{r['id']}:invalid", "The release was set aside while it was still running."))
+        if r["state"] == "active":
+            approval = r["approval"] and not any(p["continue"] for p in release_runs)
+            if s["stopped_confirmed"]:
+                problems.append(("FAILED", f"{r['id']}:stopped", f"Release {r['id']} stopped before finishing."))
+            elif not approval and release_runs and r["built"] and s["normal_s"]:
+                ratio = (now - r["built"]) / s["normal_s"]
+                long = ratio >= LONG_FACTOR
+                if ratio > STUCK_FACTOR:
+                    problems.append(("STUCK?", f"{r['id']}:slow", "The release has taken more than twice its usual "
+                                     "time."))
+    waiting = waiting_runs(s)
+    for t in s["tests"]:
+        since = t["last"] or t["started"]
+        if t in waiting:
+            if now - (t["last"] or t["created"]) > LONG_WAIT_S:
+                problems.append(("LONG WAIT", f"wait:{t['pid']}", wait_line(s, t)))
+        elif since and now - since >= QUIET_TESTS_S:
+            problems.append(("STUCK?", f"tests:{t['pid']}", f"{run_name(s, t)} has finished no test group for "
+                             f"{span(now - since)}."))
+    d = s["deploy"]
+    if d:
+        key = f"{d['stage']}:{d['sha7']}:{d['since']}"
+        if d["failed"]:
+            problems.append(("FAILED", key + ":failed", f"The {d['stage']} deploy failed."))
+        if d["stalled"]:
+            problems.append(("STUCK?", key + ":stalled", f"The {d['stage']} deploy raised a stall alert on "
+                             f"{d['stalled'].replace('_', ' ')}."))
+        for step in d["steps"]:
+            n, seen = step["normal_s"], step["seen_s"]
+            if n is not None and seen is not None and seen > max(STEP_FACTOR * n, n + STEP_EXTRA_S):
+                problems.append(("STUCK?", f"{key}:{step['name']}", f"Deploy step {step['name'].replace('_', ' ')} "
+                                 f"has run at least {span(seen)}; it usually takes {span(n)}."))
+    kinds = [p[0] for p in problems]
+    worst = next((k for k in ("FAILED", "COULD NOT CHECK", "STUCK?", "LONG WAIT") if k in kinds), None)
+    state = worst or ("WAITING FOR APPROVAL" if approval else
+                      "Nothing is running" if not is_running(s) else
+                      "Running longer than usual" if long else "On track")
+    return {"state": state, "problems": problems, "approval": approval, "long": long}
+
+
+def mark_steps(s: dict, seen: dict) -> dict:
+    """The deploy log has no step times, so a step's age is how long the watch has seen it open (a lower bound).
+    Returns the new first-seen map."""
+    d, out = s["deploy"], {}
+    for step in d["steps"] if d else []:
+        key = f"{d['stage']}:{d['since']}:{step['name']}"
+        out[key] = seen.get(key, s["now"])
+        step["seen_s"] = s["now"] - out[key]
+    return out
+
+
+def recorded_events(prev: dict, cur: dict) -> list[tuple[float, str]]:
+    """What the release records say happened since the last look, each with its own time, so a whole release
+    between two looks still reads step by step."""
+    since, now, current = prev["now"], cur["now"], cur["release"]
+    known = {c["id"]: c for c in prev["recent"] + [prev["release"]] if c}
+    out = []
+    for c in cur["recent"] + [current]:
+        if not c:
+            continue
+        old = known.get(c["id"])
+
+        def new(value, before):
+            # seen before: only what was missing then; not seen before: only what is dated after the last look
+            return value is not None and (before is None if old else value > since)
+
+        o = old or {"checks": {}}
+        if new(c["gamma"], o.get("gamma")):
+            out.append((c["gamma"], f"Release {c['id']} went live on gamma (the test site) {when(c['gamma'], now)}."))
+        for name, check in c["checks"].items():
+            was = o["checks"].get(name, {}).get("verdict")
+            at, verdict = check["at"], check["verdict"]
+            if at is None or verdict == was or not (old or at > since):
+                continue
+            if name == "tests" and verdict == "passed":
+                out.append((at, f"Release {c['id']} passed its tests {when(at, now)}."))
+            elif verdict == "failed" and not (current and c["id"] == current["id"]):
+                out.append((at, f"Failed: the {name} check of release {c['id']} {when(at, now)}."))
+        if new(c["prod"], o.get("prod")):
+            out.append((c["prod"], f"Release {c['id']} went live on prod {when(c['prod'], now)}."))
+    return sorted(out)
+
+
+def events(prev: dict | None, cur: dict) -> list[str]:
+    """What happened between two snapshots, as sentences."""
+    out = []
+    j, r = judge(cur), cur["release"]
+    pj = judge(prev) if prev else None
+    if is_running(cur) and not (prev and is_running(prev)):
+        out.append("Work started.")
+    if prev:
+        out += [text for _, text in recorded_events(prev, cur)]
+        before = prev["release"]
+        pids = {t["pid"] for t in cur["tests"]}
+        if before and r and (before["id"], before["tip"]) != (r["id"], r["tip"]) \
+                and before["state"] == "active" and any(t["release"] and t["pid"] not in pids for t in prev["tests"]):
+            by = f"release {r['id']}" if r["id"] != before["id"] else f"a newer build of release {r['id']}"
+            out.append(f"The test run for release {before['id']} ended, replaced by {by}.")
+    old_keys = {p[1] for p in pj["problems"]} if pj else set()
+    for kind, key, text in j["problems"]:
+        if key not in old_keys:
+            lead = "Work ended unexpectedly" if key.endswith(":stopped") else \
+                {"FAILED": "Failed", "COULD NOT CHECK": "Could not check", "STUCK?": "Looks stuck",
+                 "LONG WAIT": "Long wait"}[kind]
+            out.append(f"{lead}: {text}")
+    if j["approval"] and not (pj and pj["approval"]):
+        out.append(f"Release {r['id']} is waiting for approval to go to prod (since {clock(r['approval_at'])})."
+                   if r["approval_at"] else f"Release {r['id']} is waiting for approval to go to prod.")
+    if not out and prev and is_running(prev) and not is_running(cur) and not stopped_candidate(cur):
+        out.append("The running work has finished.")
+    return out
+
+
+# ---- wording ----
+
+def clock(t: float) -> str:
+    d = dt.datetime.fromtimestamp(t)
+    return f"{d.hour % 12 or 12}:{d.minute:02d} {'PM' if d.hour >= 12 else 'AM'}"
+
+
+def when(t: float | None, now: float) -> str:
+    if t is None:
+        return "at a time not recorded"
+    d = dt.datetime.fromtimestamp(t)
+    day = "" if d.date() == dt.datetime.fromtimestamp(now).date() else f" on {d:%b} {d.day}"
+    return f"at {clock(t)}{day}"
+
+
+def span(seconds: float) -> str:
+    s = max(0, int(round(seconds)))
+    if s < 90:
+        return f"{s} sec"
+    m = round(s / 60)
+    return f"{m} min" if m < 90 else f"{m // 60} h {m % 60} min"
+
+
+def cut(text: str) -> str:
+    text = " ".join(text.split()).replace("\u2014", ",").replace("\u2192", "to")
+    return text if len(text) <= SUMMARY_CUT else text[:SUMMARY_CUT].rsplit(" ", 1)[0] + "..."
+
+
+def run_name(s: dict, t: dict) -> str:
+    if t["release"] and s["release"]:
+        return f"The test run for release {s['release']['id']}"
+    where = t["branch"] or t["folder"]
+    return f"A test run for {where}" if where else "A test run (folder not recorded)"
+
+
+def ended(c: dict, now: float) -> str:
+    if c["state"] == "deployed":
+        return f"Release {c['id']} went live on prod {when(c['prod'], now)}."
+    reason = re.sub(r"\s*\b[0-9a-f]{7,40}\b", "", c["reason"])
+    return f"Release {c['id']} was set aside: {cut(reason) or 'reason not recorded'}."
+
+
+def render(s: dict) -> str:
+    now, r, d, j = s["now"], s["release"], s["deploy"], judge(s)
+    lines = [f"**{clock(now)}: {j['state']}**", ""]
+    add = lambda label, text: lines.append(f"- **{label}:** {text}")
+    active = bool(r) and (r["state"] == "active" or (r["state"] == "deployed" and any(
+        p["kind"] in ("release", "prod_check", "ship") for p in s["procs"])))
+    waiting = waiting_runs(s)
+    running = [t for t in s["tests"] if t not in waiting]
+    on = []
+    if active:
+        doing = (["running its tests"] if any(t["release"] for t in running) else []) + \
+                ([f"deploying to {d['stage']}"] if d else []) + \
+                [f"running the {p['kind'].split('_')[0]} check" for p in s["procs"] if p["kind"].endswith("_check")]
+        state = "waiting for approval" if j["approval"] else " and ".join(dict.fromkeys(doing)) or (
+            "between steps" if release_procs(s) else "not being run by any program right now")
+        add("Now", f"Release {r['id']} is {state}. {cut('; '.join(r['summaries']))}")
+        if r["gamma"]:
+            on.append(f"Gamma (the test site) has been live since {clock(r['gamma'])}.")
+        if r["checks"].get("tests", {}).get("verdict") == "passed":
+            on.append("Tests passed.")
+    elif is_running(s):
+        names = sorted({"release tool" if p["kind"] == "release" else p["kind"].replace("_", " ") for p in s["procs"]})
+        add("Now", f"No release is in progress. Running: {', '.join(names)}.")
+    else:
+        add("Now", "Nothing is running.")
+    progress = []
+    for t in running:
+        if t["done"] is None:
+            count = "test group count not recorded"
+        elif t["total"]:
+            count = f"{min(t['done'], t['total'])} of {t['total']} test groups finished (the run estimated " \
+                    f"{span(t['estimate_s'])} of testing)"
+        else:
+            count = f"{t['done']} test groups finished, total not recorded"
+        limited = "" if t["release"] else ", limited detail (its output is not saved)"
+        progress.append(f"{run_name(s, t)}: {count}{limited}.")
+    if d:
+        steps = ", ".join(x["name"].replace("_", " ") + (f" (usually {span(x['normal_s'])})"
+                          if x["normal_s"] is not None else "") for x in d["steps"])
+        total = f", usually {span(d['normal_s'])} in all" if d["normal_s"] is not None else ""
+        running_for = span(now - d["since"]) if d["since"] else "a time not recorded"
+        progress.append(f"The {d['stage']} deploy has run {running_for}{total}. "
+                        + (f"Current step: {steps}." if steps else "Current step not recorded."))
+    if progress or on:
+        add("Progress", " ".join(on + progress[:3]) + (f" {len(progress) - 3} more runs." if len(progress) > 3 else ""))
+    if active and r["built"]:
+        usual = (f"a release usually takes {span(s['normal_s'])} (median of the last {s['normal_count']})"
+                 if s["normal_s"] else "the usual time is not recorded")
+        add("Time so far", f"{span((r['prod'] or now) - r['built'])}; {usual}.")
+    if is_running(s):
+        held = [wait_line(s, t) for t in waiting]
+        add("Waiting", " ".join(held[:2]) + (f" {len(held) - 2} more are waiting." if len(held) > 2 else "")
+            if held else "No test run is waiting.")
+    if j["problems"]:
+        add("Looks", " ".join(p[2] for p in j["problems"][:3]))
+    elif j["approval"]:
+        add("Looks", "It needs your approval before it goes to prod.")
+    elif is_running(s):
+        add("Looks", "Taking longer than usual." if j["long"] else "No problem recorded.")
+    if not active:
+        last = r if r and r["state"] != "active" else next((c for c in reversed(s["recent"]) if c), None)
+        add("Last release", ended(last, now) if last else "Not recorded.")
+    if s["queue"]:
+        first = s["queue"][0]
+        since = f", queued for {span(now - first['ready'])}" if first["ready"] else ""
+        more = f" {len(s['queue']) - 1} more behind it." if len(s["queue"]) > 1 else ""
+        add("Next in queue", f"{cut(first['summary']).rstrip('.')}{since}.{more}")
+    else:
+        add("Next in queue", "Nothing.")
+    return "\n".join(lines)
+
+
+# ---- watch ----
+
+def save(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def lock_watch(state: Path):
+    """An OS lock beside the state file, let go when the process ends. None when another watch holds it."""
+    state.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(state) + ".lock", os.O_RDWR | os.O_CREAT)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def post(state: Path, memory: dict, found: list, status: str, now: float, every_s: float, running: bool) -> str:
+    ident = uuid.uuid4().hex[:8]
+    tail = (f"Next update by {clock(now + every_s)} at the latest, sooner if something changes." if running
+            else "Next update when something starts.")
+    text = f"UPDATE {ident}\n" + "\n".join(found) + (f"\n\n{status}" if status else "") + f"\n\n{tail}"
+    memory.update(pending={"id": ident, "events": found, "at": now}, last_post_at=now)
+    save(state, memory)
+    return text
+
+
+def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clock_=time.time,
+          sleep=time.sleep) -> str:
+    """Block until there is something to report and return it. An unacknowledged report is not waited on: a fresh
+    look is taken and one new message carries the old events with any new ones."""
+    try:
+        memory = json.loads(state.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        memory = {}
+    pending = memory.get("pending")
+    unsent = None  # events of a message nobody acknowledged
+    if pending and pending["id"] != ack:
+        unsent = [e for e in pending["events"] if e != HEARTBEAT]
+    elif pending:
+        memory["pending"] = None
+        save(state, memory)
+    failures = 0
+    while True:
+        now = clock_()
+        try:
+            cur = look(now)
+            confirm(memory.get("last"), cur)
+            memory["seen_steps"] = mark_steps(cur, memory.get("seen_steps") or {})
+            found = events(memory.get("last"), cur)
+            if unsent is not None:
+                found = list(dict.fromkeys(unsent + found)) or \
+                    [HEARTBEAT if is_running(cur) else "The running work has finished."]
+            elif not found and is_running(cur) and now - memory.get("last_post_at", 0) >= every_s:
+                found = [HEARTBEAT]
+            memory["last"] = cur
+            if found:
+                return post(state, memory, found, render(cur), now, every_s, is_running(cur))
+            save(state, memory)
+            failures = 0
+        except Exception as e:  # noqa: BLE001 -- a watch must not die silently
+            failures += 1
+            if failures >= BROKEN_AFTER:
+                broken = (f"The status reader is broken: {failures} looks in a row failed with "
+                          f"{type(e).__name__}: {cut(str(e))}")
+                return post(state, memory, (unsent or []) + [broken], "", now, every_s, True)
+        sleep(poll_s)
+
+
+def locate(repo: str | None) -> tuple[Path, Path]:
+    """(main checkout, git common dir), from --repo or the folder this script is in. No git process."""
+    start = Path(repo).resolve() if repo else Path(__file__).resolve().parents[1]
+    dot = start / ".git"
+    if dot.is_file():
+        gitdir = (start / read_text(dot).partition("gitdir:")[2].strip()).resolve()
+        dot = (gitdir / (read_text(gitdir / "commondir").strip() or ".")).resolve()
+    if not dot.is_dir():
+        raise SystemExit(f"not a git checkout: {start}")
+    return dot.parent, dot
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="What the release and test runs are doing right now.")
+    ap.add_argument("--repo")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--watch", action="store_true")
+    ap.add_argument("--every", type=float, default=15, help="minutes between updates while work runs")
+    ap.add_argument("--poll", type=float, default=15, help="seconds between looks")
+    ap.add_argument("--state")
+    ap.add_argument("--ack")
+    a = ap.parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    root, common = locate(a.repo)
+    look = lambda now: collect(root, common, now)
+    if a.watch:
+        state = Path(a.state) if a.state else root / "local_data" / "progress" / "feed.json"
+        lock = lock_watch(state)
+        if lock is None:
+            print("Another watch is already using this state file.", file=sys.stderr)
+            return 3
+        try:
+            print(watch(state, look, a.every * 60, a.poll, a.ack))
+        finally:
+            os.close(lock)
+        return 0
+    now = time.time()
+    try:
+        snapshot = look(now)
+        if stopped_candidate(snapshot):
+            time.sleep(CONFIRM_S)
+            first, snapshot = snapshot, look(time.time())
+            confirm(first, snapshot)
+    except Exception as e:  # noqa: BLE001 -- say that it could not be read, not a traceback on a phone
+        print(f"**{clock(now)}: COULD NOT CHECK**\n\nThe release records could not be read: "
+              f"{type(e).__name__}: {cut(str(e))}")
+        return 0
+    print(json.dumps(snapshot, indent=1) if a.json else render(snapshot))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
