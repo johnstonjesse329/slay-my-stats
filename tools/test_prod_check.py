@@ -785,7 +785,12 @@ class Credentials(unittest.TestCase):
     def test_environment_keys_win(self):
         with offline_aws(AWS_ACCESS_KEY_ID="from-env", AWS_SECRET_ACCESS_KEY="x"):
             self.assertEqual(self.key(), "from-env")
-            self.assertEqual(os.environ["AWS_PROFILE"], "sms-claude")
+            self.assertNotIn("AWS_PROFILE", os.environ)
+
+    def test_environment_keys_need_no_local_profile(self):
+        with offline_aws(AWS_ACCESS_KEY_ID="from-env", AWS_SECRET_ACCESS_KEY="x"):
+            Path(os.environ["AWS_CONFIG_FILE"]).write_text("", encoding="utf-8")
+            self.assertEqual(self.key(), "from-env")
 
     def test_else_the_default_profile(self):
         with offline_aws():

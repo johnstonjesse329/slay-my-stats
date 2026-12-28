@@ -229,8 +229,9 @@ def connect() -> None:
     AWS_PROFILE (default sms-claude)."""
     import boto3
     from botocore.config import Config
+    import ship
     # Not Session(profile_name=...): naming the profile there makes boto3 ignore keys in the environment.
-    os.environ.setdefault("AWS_PROFILE", "sms-claude")
+    ship.default_aws_profile(os.environ)
     session = boto3.Session()
     # "adaptive" also slows a client down once AWS throttles it, say when another run shares the quota.
     config = Config(retries={"mode": "adaptive", "total_max_attempts": MAX_ATTEMPTS}, connect_timeout=10, read_timeout=20,

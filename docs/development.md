@@ -336,7 +336,7 @@ deployed versions against `origin/main` and `origin/gamma`, the site, alarm stat
 (every move to ALARM and every SNS action, sent or failed), the SNS alert topic's counts, Lambda
 errors and throttles, a scan of every log group for failures, upload stall reports, mod and site upload
 counts against the refusal alarms' thresholds, and the hourly build watch's last run. It uses profile
-`sms-claude` (`AWS_PROFILE` overrides) and exits 0 only when nothing failed. Prod problems fail the
+`sms-claude` (`AWS_PROFILE` overrides; credentials in the environment win over the profile) and exits 0 only when nothing failed. Prod problems fail the
 run; gamma's are notes. The summary says how many checks ran of the ten expected, and a dropped check
 fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
 
