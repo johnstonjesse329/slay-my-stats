@@ -58,6 +58,11 @@ def _build_base(t):
     origin, work = t / "origin.git", t / "work"
     sh(t, "git", "init", "-q", "--bare", "-b", "main", str(origin))
     sh(t, "git", "clone", "-q", str(origin), str(work))
+    # no background gc or maintenance after each fetch, push, commit or merge: each is one more process
+    for repo in (origin, work):
+        for key, value in (("gc.auto", "0"), ("maintenance.auto", "false"), ("receive.autogc", "false"),
+                           ("core.fsync", "none")):
+            sh(repo, "git", "config", key, value)
     sh(work, "git", "checkout", "-q", "-b", "main")
     (work / "tools").mkdir()
     (work / "tools" / "ship.py").write_text("")
@@ -103,6 +108,18 @@ class Env(unittest.TestCase):
         shutil.copytree(_template(), t, dirs_exist_ok=True)
         sh(self.work, "git", "remote", "set-url", "origin", str(self.origin))
         self.say = io.StringIO()
+        # a repo's git folder never moves, and asking git for it was 4 in 10 of the processes these tests started
+        found, common_dir = {}, release.common_dir
+
+        def cached(repo):
+            key = str(repo)
+            if key not in found:
+                found[key] = common_dir(repo)
+            return found[key]
+
+        c = mock.patch.object(release, "common_dir", cached)
+        c.start()
+        self.addCleanup(c.stop)
 
     def out(self):
         return self.say.getvalue()
