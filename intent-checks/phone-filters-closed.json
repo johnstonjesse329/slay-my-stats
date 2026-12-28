@@ -1,9 +1,9 @@
 {
   "branch": "phone-filters-closed",
-  "summary": "On phones the Cards, Relics, Runs and OP runs filters live in a closed Filters bar, which names what is filtered and offers Clear",
+  "summary": "On phones the Cards, Relics, Runs and OP runs filters live in a closed Filters bar, which counts or names what is filtered and offers Clear",
   "acceptance": [
     "On a phone, Cards, Relics, Runs and OP runs show no filter rows until Filters is opened; the search box and sort stay on the page",
-    "With a filter picked, the closed bar names it and a Clear button beside it resets it without opening the bar",
+    "With a filter picked, the closed bar counts or names it and a Clear button beside it resets it without opening the bar",
     "Desktop is unchanged"
   ],
   "checks": [
@@ -53,7 +53,7 @@
           "new": true
         },
         {
-          "selector": "#shared-filter-summary .filter-summary-text",
+          "selector": "#shared-filter-bar .filters-text",
           "text": "Attack",
           "new": true
         }
@@ -108,8 +108,8 @@
       "ready_when": "#op-runs .opb-tile",
       "expect": [
         {
-          "selector": "#op-runs .op-filters .filter-summary-text",
-          "text": "Ironclad",
+          "selector": "#op-runs .op-filters .filters-count",
+          "text": "1",
           "new": true
         },
         {

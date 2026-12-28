@@ -686,14 +686,9 @@
       none.hidden = !!html;
       const filtered = !!(selected || input.value) || char !== "any" || party !== "all" || mode !== "standard";
       clear.hidden = !filtered;
-      // Phones: the closed Filters bar names the choices that differ from the defaults.
-      const chosen = [char !== "any" && charName(char.toUpperCase()), party !== "all" && { solo: "Solo", multi: "Multi" }[party],
-        mode !== "standard" && MODE_LABELS[mode]].filter(Boolean);
-      // The phone Clear resets these only, never the search, so it shows for these only.
-      phoneClear.hidden = !chosen.length;
-      summaryText.title = chosen.join(" · ");
-      fitFilterSummary(summaryText, "", chosen.map((c, i) => (i ? " · " : "") + c));
-      filters.classList.toggle("filters-active", chosen.length > 0);
+      // Phones: the Filters button counts the choices that differ from the defaults. Its clear button
+      // resets these only, never the search.
+      setFiltersCount(filtersCtl, [char !== "any", party !== "all", mode !== "standard"].filter(Boolean).length);
       noneClear.hidden = !!html || !filtered;
       charSeg.mark(char);
       partySeg.mark(party);
@@ -736,24 +731,29 @@
     const clear = clearButton(clearFilters);
     const noneClear = clearButton(clearFilters);
     clear.classList.add("op-clear");
-    // Phones keep the character, Solo / Multi and mode controls behind one closed bar (players.css);
-    // on a wider window the wrappers add no box. The search and the sort stay on the page.
-    const summaryText = el("span", { className: "filter-summary-text" });
-    const summary = el("button", { type: "button", className: "filter-summary" }, [
-      el("span", { className: "filter-label", textContent: "Filters" }), summaryText,
-      el("span", { className: "filter-summary-caret", textContent: "▾" })]);
+    // Phones keep the character, Solo / Multi and mode controls behind the shared Filters control
+    // (dashboard.css); on a wider window the wrappers add no box. The search and the sort stay on the page.
+    const summary = el("button", { type: "button", className: "filter-summary filters-btn" }, [
+      el("span", { className: "filter-label", textContent: "Filters" }), " ", el("span", { className: "filters-count" })]);
     summary.setAttribute("aria-expanded", "false");
-    summary.lastElementChild.setAttribute("aria-hidden", "true");
-    const phoneClear = el("button", { type: "button", className: "toggle-btn", id: "op-filters-clear", textContent: "Clear" });
+    const phoneClear = el("button", { type: "button", className: "filters-x", id: "op-filters-clear", textContent: "✕" });
     phoneClear.setAttribute("aria-label", "Clear filters");
     phoneClear.addEventListener("click", () => { clearChoices(); summary.focus({ preventScroll: true }); });
+    const filtersCtl = el("div", { className: "filters-ctl" }, [summary, phoneClear]);
+    // "Search" where the longer placeholder does not fit the box.
+    const measure = document.createElement("canvas").getContext("2d");
+    new ResizeObserver(() => {
+      const css = getComputedStyle(input);
+      measure.font = `${css.fontSize} ${css.fontFamily}`;
+      const room = input.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+      input.placeholder = measure.measureText("Search players").width > room ? "Search" : "Search players";
+    }).observe(input);
     host.textContent = "";
     const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
       ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
     modeHost.addEventListener("change", () => { mode = modeHost.firstElementChild.value; state.page = 0; render(); });
     const panel = el("div", { className: "op-filter-panel" }, [charSeg.group, ...(hasMulti ? [partySeg.group] : []), modeHost]);
-    const filters = el("div", { className: "filter-bar filter-bar-2row op-filters" }, [
-      el("div", { className: "filter-head" }, [summary, phoneClear]), panel]);
+    const filters = el("div", { className: "op-filters" }, [filtersCtl, panel]);
     summary.addEventListener("click", () => summary.setAttribute("aria-expanded", String(filters.classList.toggle("expanded"))));
     host.append(el("div", { className: "roster-controls" }, [input, filters, sortHost, clear]), board, none, noneClear);
     render();

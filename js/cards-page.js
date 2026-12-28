@@ -695,6 +695,14 @@ let favByCharShowAll = false; // which distinct pick to show when both cannot fi
 const favCoopNote = () => favSlots().some(s => s.coop) ? ", and of the cards only multiplayer runs offer (Multi)" : "";
 
 function renderCardFavorites() {
+  drawCardFavorites();
+  const box = document.getElementById("cards-favorites");
+  mirrorFavSelects(document.getElementById("cards-fav-selects"), [
+    ["Favorites", box.querySelectorAll("[data-fav-metric]")],
+    ["Favorites population", box.querySelectorAll("[data-fav-who]")]]);
+}
+
+function drawCardFavorites() {
   loadSiteStatsForFavs();
   const act = activeAct();
   // While an act's totals load, All players is left out rather than shown for every act.

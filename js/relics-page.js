@@ -251,6 +251,8 @@ function renderRelicsPage() {
   bindRelicTips(box, ".fav-item[data-fav-id]", el => el.dataset.favId, true);
   // The switch only exists when there is something to switch to.
   document.getElementById("relics-who").hidden = !all;
+  mirrorFavSelects(document.getElementById("relics-fav-selects"),
+    [["Favorites population", all ? document.querySelectorAll("#relics-who button") : []]]);
   document.getElementById("relics-fav-caption").textContent =
     `Each character's most-picked, best win rate and most-bought relic${all ? ", yours beside all players'" : ""}. Every relic shows its win rate, with the count behind it underneath.`;
   renderRelicsTable();

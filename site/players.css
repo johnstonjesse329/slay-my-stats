@@ -577,23 +577,26 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) { .roster-seg { height: 46px; } }
 .roster-chars .roster-seg-btn img { width: 24px; height: 24px; display: block; object-fit: contain; }
 .roster-none { color: var(--text-dim); margin-top: 0.5rem; }
-/* OP runs filters: on a phone one closed bar like the profile's; wider, its wrappers add no box. */
+/* OP runs filters: on a phone the search, the shared Filters control and the sort share one row, and the
+   filters open as a panel below it; wider, the wrappers add no box. */
 .op-filters, .op-filter-panel { display: contents; }
-.op-filters .filter-summary, #op-filters-clear { display: none; }
+.op-filters .filters-ctl { display: none; }
 @media (max-width: 700px) {
-  /* Closed, the bar shares its row with the sort; open, it takes the full width and the sort drops below. */
-  .roster-controls .finder-input { flex-basis: 100%; max-width: none; }
-  .op-filters { display: flex; flex: 1 1 9rem; min-width: 0; margin: 0; }
-  /* With filters on, the names and Clear need this much; where the sort then does not fit beside them (320px), it wraps. */
-  .op-filters.filters-active { flex-basis: 12.5rem; }
-  .op-filters.expanded { flex-basis: 100%; }
-  .op-filters:not(.expanded) ~ span .roster-sort { height: 46px; }
-  .op-filters:not(.expanded) { padding-block: 0; }
-  .op-filters .filter-summary { display: flex; }
-  #op-filters-clear:not([hidden]) { display: block; flex: none; min-width: 44px; }
+  .roster-controls .finder-input { flex: 1 1 0; min-width: 0; max-width: none; height: 46px; }
+  .roster-controls .finder-input ~ span .roster-sort { width: 104px; height: 46px; }
+  .op-filters .filters-ctl { display: flex; }
+  /* An empty search box keeps no room for its clear button. */
+  .roster-controls .finder-input:placeholder-shown::-webkit-search-cancel-button { display: none; }
   .op-filters .op-filter-panel { display: none; }
-  .op-filters.expanded .op-filter-panel { display: flex; flex-wrap: wrap; gap: 10px; }
+  .op-filters.expanded .op-filter-panel { display: flex; flex-wrap: wrap; gap: 10px; order: 1; flex-basis: 100%; box-sizing: border-box; padding: 0.6rem 0.75rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
   .roster-controls .op-clear { display: none; }
+}
+/* The narrowest phones: tighter, so the row still holds all three. */
+@media (max-width: 374.98px) {
+  .roster-controls:has(.op-filters) { gap: 6px; }
+  .roster-controls:has(.op-filters) .finder-input { padding-inline: 6px; font-size: var(--fs-sm); }
+  .roster-controls .finder-input ~ span .roster-sort { width: 86px; padding-inline: 0.25rem; }
+  .op-filters .filters-ctl .filters-btn.filter-summary { gap: 5px; padding-inline: 8px; font-size: var(--fs-sm); }
 }
 .roster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); gap: 14px; }
 .roster-card {

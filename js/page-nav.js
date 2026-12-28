@@ -189,8 +189,30 @@ function syncPageFilterRows() {
   if (document.activeElement !== focused) document.getElementById("shared-filter-summary").focus({ preventScroll: true });
 }
 
-// A closed bar's summary: the run count (if it has one) and the named filters. On a phone, what two lines can't
-// hold becomes "+N more", fitted again when the box changes width. The OP runs page's bar uses it too (site/boot.js).
+// The phone Filters control (.filters-ctl in dashboard.css): its gold count of filters that differ from the
+// defaults, and the joined clear button, both only while some are on. The OP runs page uses it too (site/boot.js).
+function setFiltersCount(ctl, count) {
+  ctl.classList.toggle("on", count > 0);
+  ctl.querySelector(".filters-count").textContent = count || "";
+  ctl.querySelector(".filters-x").hidden = !count;
+}
+
+// Phones: the Favorites button groups as small selects beside the heading. The buttons stay the state: a
+// select lists them, shows the active one and clicks it. `groups` is [[accessible name, buttons]].
+function mirrorFavSelects(host, groups) {
+  const shown = groups.filter(([, buttons]) => buttons.length);
+  while (host.children.length > shown.length) host.lastChild.remove();
+  shown.forEach(([name, buttons], i) => {
+    const select = host.children[i] || host.appendChild(document.createElement("select"));
+    select.setAttribute("aria-label", name);
+    select.replaceChildren(...[...buttons].map((b, j) => new Option(b.textContent, j)));
+    select.selectedIndex = [...buttons].findIndex(b => b.classList.contains("active"));
+    select.onchange = () => buttons[select.selectedIndex].click();
+  });
+}
+
+// The phone bar's text: the run count and the named filters. What two lines can't hold becomes "+N more",
+// fitted again when the box changes width.
 const summaryFits = new WeakMap();
 const summaryFitter = new ResizeObserver(entries => entries.forEach(({ target, contentRect }) => {
   const fit = summaryFits.get(target), width = Math.round(contentRect.width);
@@ -198,12 +220,12 @@ const summaryFitter = new ResizeObserver(entries => entries.forEach(({ target, c
   fit.width = width;
   fit.draw();
 }));
-function fitFilterSummary(box, count, items) {
+function fitFilterSummary(box, shownRuns, items) {
   const draw = () => {
     let shown = items.length;
     const write = () => {
       const more = shown < items.length ? ` +${items.length - shown} more` : "";
-      box.innerHTML = `<strong>${count}</strong>${escapeHtml(items.slice(0, shown).join("") + more)}`;
+      box.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(items.slice(0, shown).join("") + more)}`;
     };
     write();
     while (isPhone() && shown > 0 && box.scrollHeight > box.clientHeight + 1) { shown--; write(); }
@@ -237,13 +259,18 @@ function updateFilterSummary() {
   // The pick pages' default modes hide runs of their own, so those pages name the modes beside the count.
   const modes = PICK_PAGES.includes(currentPage) ? ` · ${namedModes(sharedActiveModes).join(", ") || "No modes"}` : "";
   const summaryText = document.querySelector("#shared-filter-summary .filter-summary-text");
-  // Phones hide the pills while the bar is closed, so the summary names them.
-  const named = isPhone() ? pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`) : [];
-  summaryText.title = shownRuns + modes + named.join("");
-  // Clear first: it narrows the summary that is about to be fitted.
-  document.getElementById("shared-filter-clear-phone").hidden = !pills.length;
-  const modeNames = modes ? modes.slice(3).split(", ").map((m, i) => (i ? ", " : " · ") + m) : [];
-  fitFilterSummary(summaryText, shownRuns, [...modeNames, ...named]);
+  summaryText.innerHTML = `<strong>${shownRuns}</strong>${escapeHtml(modes)}`;
+  summaryText.title = shownRuns + modes;
+  // The count and clear button first: they narrow the text that is about to be fitted.
+  setFiltersCount(document.querySelector("#shared-filter-bar .filters-ctl"), pills.length);
+  if (isPhone()) {
+    // Phones hide the pills while the bar is closed, so the text beside the button names them.
+    const named = pills.filter(p => !modes.includes(p.label)).map(p => ` · ${p.label}`);
+    const modeNames = modes ? modes.slice(3).split(", ").map((m, i) => (i ? ", " : " · ") + m) : [];
+    const text = document.querySelector("#shared-filter-bar .filters-text");
+    text.title = shownRuns + modes + named.join("");
+    fitFilterSummary(text, shownRuns, [...modeNames, ...named]);
+  }
 
   const row = document.getElementById("shared-filter-pills");
   row.hidden = !pills.length;

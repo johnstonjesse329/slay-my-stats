@@ -86,4 +86,4 @@ It selects a matching preset as controls change, otherwise prompting to choose a
 Named presets are stored in this browser; Save as default remembers the current
 selection for future visits. Copy filter link includes the selections and takes precedence
 over the recipient's saved default; opening a link does not overwrite that default.
-On a phone, the Cards, Relics and Runs filter rows sit inside the closed bar. It names what is filtered, and its Clear button resets those filters but keeps your search. A long summary ends with "+N more". The OP runs page's character, Solo / Multi and mode controls sit behind a closed Filters bar of their own; its search and sort stay on the page.
+On a phone, the closed bar is a Filters button (with a count of the filters on and a button that clears them) beside the run count and the filter names; the Cards, Relics and Runs filter rows sit inside it. Clearing keeps your search, and long names end with "+N more". The OP runs page has the same button between its search and sort, over its character, Solo / Multi and mode controls. The Favorites switches on Cards and Relics become menus beside the heading.
