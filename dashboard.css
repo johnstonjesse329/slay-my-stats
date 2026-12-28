@@ -4259,6 +4259,7 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 .fold-all { display: none; }
 @media (max-width: 700px) {
   .fold-all:not([hidden]) { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
+  #overview-fold-all:not([hidden]) { display: flex; width: fit-content; margin-left: auto; }
   details.event-card > summary { cursor: pointer; list-style: none; min-height: 44px; margin-bottom: 0; }
   details.event-card > summary::-webkit-details-marker { display: none; }
   details.event-card[open] > summary { margin-bottom: 0.7rem; }

@@ -16,7 +16,7 @@ search that finds nobody, a **Clear filters** button puts the search and filters
 
 ![Overview tab of a player profile](../images/site-overview.png)
 
-On phones, Events cards and the Overview's longer sections fold to summaries, with an Expand all button.
+On phones, Events cards fold to summaries, with an Expand all button. The Overview's longer sections start open, and you can fold them.
 
 **Runs:** every run in a list, with its character, ascension, the party's character heads (one head when solo, and on a phone the word Solo or Multi, since four heads don't fit there), result, floor, reading and date; pick one to see its path, fights, its deck and relics floor by floor, and
 its final deck, including any enchantment a card is carrying. The run's floor charts all share the
