@@ -1366,6 +1366,25 @@
     ]);
   }
 
+  // Says the page is still working: on a slow connection it can sit empty for a long while.
+  // It goes under the band and takes no space (dashboard.css, .profile-loading-note).
+  let loadingNoteTimer;
+  function addLoadingNote() {
+    const main = document.getElementById("main-content");
+    if (!main) return;
+    const glyph = el("i", { textContent: "◐" }), text = el("span", { textContent: "Loading runs…" });
+    glyph.setAttribute("aria-hidden", "true");
+    const note = el("p", { id: "profile-loading-note", className: "profile-loading-note" }, [glyph, text]);
+    note.setAttribute("role", "status");
+    main.prepend(note);
+    loadingNoteTimer = setTimeout(() => { if (note.isConnected) text.textContent = "Still loading runs…"; }, 8000);
+  }
+
+  function removeLoadingNote() {
+    clearTimeout(loadingNoteTimer);
+    document.getElementById("profile-loading-note")?.remove();
+  }
+
   // A profile's band takes its final place before any data arrives, the tab row joins the bar once the
   // partners are known, and the Overview's sections stay undrawn until the data is in (html.profile-loading,
   // dashboard.css), so nothing that is on screen moves when the data lands. updateAll() drops the class
@@ -1383,10 +1402,12 @@
     // The upload summary and total tiles belong in the band from the first paint: moved in later they would
     // leave the gap they held in the page, and everything below would jump up.
     joinBandTotals(head);
+    addLoadingNote();
   }
 
   // The profile has nothing to show after all: the band and tab row go back, the frames stop holding space.
   function releaseProfileLayout() {
+    removeLoadingNote();
     document.documentElement.classList.remove("profile-loading", "profile-elsewhere", "tabs-joined");
     const head = document.getElementById("player-head");
     if (head && head.classList.contains("band-profile")) {
@@ -1463,6 +1484,9 @@
   function loadAppScript() {
     const script = document.createElement("script");
     script.src = "/app.js";
+    // The bundle has drawn the first page once it has run. A link to another tab leaves
+    // profile-loading on until the Overview is drawn, so the class alone would keep the note.
+    script.onload = script.onerror = removeLoadingNote;
     document.body.appendChild(script);
   }
 
@@ -1710,8 +1734,7 @@
   // month files has its runs in the summary itself.
   async function loadRuns(slug, userDoc) {
     if (!userDoc.months) return userDoc.runs || [];
-    const months = Object.keys(userDoc.months).sort();
-    const parts = await Promise.all(months.map(async m => {
+    const urls = Object.keys(userDoc.months).sort().map(m => {
       // The URL carries a key built from the month's run list (how many runs and
       // the newest start time), so the browser reuses its copy until a run is
       // added to or removed from that month, instead of revalidating every visit.
@@ -1720,12 +1743,125 @@
       // every month without changing its run list, and without it a returning
       // browser would keep the old month (old ancient offers) for a year.
       const key = `${runsInMonth.length}-${runsInMonth[runsInMonth.length - 1] || 0}-${userDoc.v || 0}-p${userDoc.parser || 0}`;
-      const resp = await fetch(`/users/${slug}/${m}.json.gz?v=${key}`);
-      if (resp.status === 403 || resp.status === 404) return [];
-      if (!resp.ok) throw new Error(`${m}: ${resp.status}`);
-      return (await resp.json()).runs || [];
-    }));
-    return parts.flat();
+      return `/users/${slug}/${m}.json.gz?v=${key}`;
+    });
+    return (await downloadMonths(urls)).flat();
+  }
+
+  // The runs in each month file, in the order of urls. A download can start and
+  // then stop sending. A silent one is left running, since it may be about to
+  // finish, and a backup is raced against it; the first complete file wins.
+  async function downloadMonths(urls) {
+    const TICK_MS = 500;
+    const FIRST_BYTE_MS = 8000;  // silence before backups, while nothing has arrived
+    const QUIET_MS = 4000;       // silence before backups, once something has
+    const GIVE_UP_MS = 30000;    // silence before the error page
+    const TRIES = [
+      {},
+      // "reload" skips a half-written cached copy. Without credentials the browser
+      // opens a separate connection: every request shares one HTTP/2 connection,
+      // and a backup on it could sit behind the same stall.
+      { cache: "reload", credentials: "omit" },
+      // For a server that refuses the request without its sign-in cookie.
+      { cache: "reload" },
+    ];
+    const live = new Set();      // the AbortController of each request in progress
+    const unbacked = new Set();  // asks a month still waiting on its first request to back it up
+    let ticks = 0, heard = false, over = false, giveUp;
+    const silent = new Promise((_, reject) => { giveUp = reject; });
+
+    // One clock for all months: HTTP/2 may send the files one after another on a
+    // slow line, so one file being silent while others move is not a stall. It
+    // counts ticks, not wall time, so a page busy parsing or a sleeping laptop is
+    // not taken for one.
+    const hear = () => { ticks = 0; heard = true; };
+    const clock = setInterval(() => {
+      const quiet = ++ticks * TICK_MS;
+      if (quiet > GIVE_UP_MS) giveUp(new Error("month files: nothing arriving"));
+      else if (quiet > (heard ? QUIET_MS : FIRST_BYTE_MS)) unbacked.forEach(ask => ask());
+    }, TICK_MS);
+
+    // Parsed only when complete, so a dropped request leaves nothing behind.
+    const readJson = async resp => {
+      if (!resp.body) return JSON.parse(await resp.text());
+      const reader = resp.body.getReader(), decoder = new TextDecoder();
+      let text = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return JSON.parse(text + decoder.decode());
+        hear();
+        text += decoder.decode(value, { stream: true });
+      }
+    };
+
+    // The month's runs, or null for a 403/404.
+    const get = async (url, options, signal) => {
+      const resp = await fetch(url, { ...options, signal });
+      hear();
+      if (resp.status === 403 || resp.status === 404) return null;
+      if (!resp.ok) throw new Error(`${url}: ${resp.status}`);
+      return (await readJson(resp)).runs || [];
+    };
+
+    const month = url => new Promise((resolve, reject) => {
+      const mine = [];  // this month's AbortControllers
+      let done = false, asked = false, backedUp = false;
+      let firstFailed = false, lastFailed = false, missing = false;
+
+      const finish = (settle, value) => {
+        done = true;
+        unbacked.delete(ask);
+        mine.forEach(abort => abort.abort());
+        settle(value);
+      };
+      const request = n => {
+        const abort = new AbortController();
+        mine.push(abort);
+        live.add(abort);
+        get(url, TRIES[n], abort.signal).then(runs => {
+          live.delete(abort);
+          if (done || over) return;
+          if (runs) return finish(resolve, runs);
+          // A missing month is empty: the first request decides that. Without
+          // credentials a 403/404 proves nothing (gamma needs its sign-in cookie).
+          if (n === 0) return finish(resolve, []);
+          if (n === 2) missing = true;
+          failed(n, new Error(`${url}: missing`));
+        }, error => {
+          live.delete(abort);
+          if (!done && !over) failed(n, error);
+        });
+      };
+      const backUp = () => {
+        if (done || over || backedUp) return;
+        backedUp = true;
+        unbacked.delete(ask);
+        request(1);
+      };
+      const ask = () => {
+        if (asked) return;
+        asked = true;
+        setTimeout(backUp, 100 + Math.random() * 500);
+      };
+      const failed = (n, error) => {
+        if (n === 0) { firstFailed = true; backUp(); }
+        if (n === 1) request(2);
+        if (n === 2) lastFailed = true;
+        if (firstFailed && lastFailed) finish(missing ? resolve : reject, missing ? [] : error);
+      };
+
+      unbacked.add(ask);
+      request(0);
+    });
+
+    try {
+      return await Promise.race([Promise.all(urls.map(month)), silent]);
+    } finally {
+      // After a failure other requests are still going: stop them too.
+      over = true;
+      clearInterval(clock);
+      live.forEach(abort => abort.abort());
+    }
   }
 
   main();

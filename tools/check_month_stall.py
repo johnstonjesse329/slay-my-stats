@@ -1,0 +1,357 @@
+"""
+Browser check for a player page whose month downloads (/users/<slug>/<YYYY-MM>.json.gz) stall. Local only: it
+starts its own preview server and, in front of it, tools/stall_server.mjs (TLS HTTP/2, as production serves
+them) once per scenario, and never touches a live site (the browser resolves no other host).
+
+    python tools/check_month_stall.py                      # about a minute
+    python tools/check_month_stall.py --only never
+    python tools/check_month_stall.py --dist DIR --report  # measure an older build, no pass/fail
+
+Needs dist/ (python build_site.py), node, and Playwright + cryptography (infra/.venv). The profiles are
+local_data/users ($SMS_LOCAL_USERS), or the main checkout's in a worktree that has none.
+
+Scenarios (the fault hits the profile's largest month):
+  normal            nothing wrong
+  stream-heals      attempt 1's stream stops at ~30% for good; attempt 2 is fine
+  connection-heals  attempt 1's whole connection freezes for good; a new connection is fine
+  self-heal         the connection freezes for 13 s, then resumes
+  never             every attempt stalls for good
+  reset             attempt 1's stream is reset mid-body
+  slow              400 kbit/s and 400 ms latency, nothing stalled
+  revisit           stream-heals, then the page is reloaded in the same context
+
+Fails (without --report): normal and slow must load with one request per month; stream-heals, connection-heals,
+reset and revisit must load every run once; self-heal must never show the error; never must show the error,
+with at most 3 requests per month. Exit 1 on any failure, 2 when it cannot run, 0 when clean.
+"""
+import argparse
+import asyncio
+import base64
+import collections
+import datetime
+import gzip
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from preview_server import ROOT, local_slugs, start_server, stop_server   # noqa: E402
+
+SERVER_JS = Path(__file__).resolve().parent / "stall_server.mjs"
+DEFAULT_PROFILE = "antonii"      # about 750 KB of month files over 8 months
+SIZE_RANGE = (600_000, 900_000)
+ERROR_TEXT = "Something went wrong loading this profile"
+CAP_S, SLOW_CAP_S = 45, 90
+REVISIT_FIRST_S = 25             # the first load's share of the revisit scenario's cap
+SIDE_BY_SIDE = 4
+MAX_NEVER_REQUESTS = 3
+
+SCENARIOS = {
+    "normal": {},
+    "stream-heals": {"fault": "stream", "affected": 1},
+    "connection-heals": {"fault": "connection", "affected": 1},
+    "self-heal": {"fault": "connection", "affected": 1, "healMs": 13000},
+    "never": {"fault": "stream", "affected": "all"},
+    "reset": {"fault": "reset", "affected": 1},
+    "slow": {"kbps": 400, "latencyMs": 400},
+    "revisit": {"fault": "stream", "affected": 1},
+}
+
+# When the page first shows its data, or its error. `seenError` also catches an error shown and then replaced.
+WATCH_JS = """
+window.__done = null; window.__seenError = false;
+setInterval(() => {
+  const main = document.body && document.body.textContent || '';
+  const error = main.includes(%s);
+  if (error) window.__seenError = true;
+  if (window.__done) return;
+  const html = document.documentElement;
+  if (error) window.__done = { kind: 'error', ms: Math.round(performance.now()) };
+  else if (window.DATA && DATA.runsData && DATA.runsData.length && !html.classList.contains('profile-loading'))
+    window.__done = { kind: 'data', ms: Math.round(performance.now()) };
+}, 50);
+""" % json.dumps(ERROR_TEXT)
+
+RUNS_JS = """() => { const r = window.DATA && DATA.runsData || []; const ts = r.map(x => x.ts);
+  return { runs: r.length, duplicates: ts.length - new Set(ts).size, error: window.__seenError }; }"""
+PROTOCOL_JS = """() => [...new Set(performance.getEntriesByType('navigation')
+  .concat(performance.getEntriesByType('resource').filter(e => /\\/\\d{4}-\\d{2}\\.json\\.gz/.test(e.name)))
+  .map(e => e.nextHopProtocol).filter(Boolean))]"""
+
+
+def users_dir():
+    env = os.environ.get("SMS_LOCAL_USERS")
+    if env:
+        return Path(env)
+    own = ROOT / "local_data" / "users"
+    if (own / "_index.json.gz").is_file():
+        return own
+    r = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                       capture_output=True, text=True)
+    return Path(r.stdout.strip()).parent / "local_data" / "users" if r.returncode == 0 and r.stdout.strip() else own
+
+
+def read_profile(users, slug):
+    """{slug, months: {month: (bytes, runs)}, bytes, runs} from the profile's own files."""
+    doc = json.load(gzip.open(users / f"{slug}.json.gz"))
+    months = {}
+    for month in sorted(doc.get("months") or {}):
+        path = users / slug / f"{month}.json.gz"
+        if path.is_file():
+            months[month] = (path.stat().st_size, len(json.load(gzip.open(path)).get("runs") or []))
+    return {"slug": slug, "months": months, "bytes": sum(b for b, _ in months.values()),
+            "runs": sum(n for _, n in months.values())}
+
+
+def choose_profile(users, wanted):
+    if wanted:
+        return read_profile(users, wanted)
+    slugs = local_slugs()
+    for slug in [DEFAULT_PROFILE] + sorted(slugs):
+        if slug not in slugs or not (users / f"{slug}.json.gz").is_file():
+            continue
+        got = read_profile(users, slug)
+        if SIZE_RANGE[0] <= got["bytes"] <= SIZE_RANGE[1] and len(got["months"]) >= 3:
+            return got
+    raise RuntimeError("no local profile of 600-900 KB in several months")
+
+
+def make_certificate(folder):
+    """A throwaway certificate for 127.0.0.1. Returns (cert file, key file, SPKI hash for Chromium)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(hours=1)).not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+            .sign(key, hashes.SHA256()))
+    cert_file, key_file = folder / "cert.pem", folder / "key.pem"
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    spki = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return cert_file, key_file, base64.b64encode(hashlib.sha256(spki).digest()).decode()
+
+
+def start_stall(options):
+    proc = subprocess.Popen(["node", str(SERVER_JS), json.dumps(options)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+    line = proc.stdout.readline()
+    if not line:
+        stop_stall(proc)
+        raise RuntimeError("stall_server.mjs did not start")
+    return proc, json.loads(line)["port"]
+
+
+def stop_stall(proc):
+    """Closing its stdin makes it log what is still open and exit."""
+    try:
+        proc.stdin.close()
+        proc.wait(5)
+    except (OSError, subprocess.TimeoutExpired):
+        proc.kill()
+        proc.wait(5)
+
+
+async def wait_done(page, limit_s):
+    end = time.monotonic() + limit_s
+    while time.monotonic() < end:
+        try:
+            done = await page.evaluate("() => window.__done")
+        except Exception:   # between documents
+            done = None
+        if done:
+            return done
+        await asyncio.sleep(0.1)
+    return {"kind": "stuck", "ms": None}
+
+
+async def run_scenario(browser, name, profile, common, work):
+    fault_month = max(profile["months"], key=lambda m: profile["months"][m][0])
+    log = work / f"{name}.jsonl"
+    log.write_text("")
+    options = {**common, **SCENARIOS[name], "log": str(log), "month": fault_month}
+    proc, port = start_stall(options)
+    result = {"name": name}
+    ctx = None
+    try:
+        ctx = await browser.new_context()
+        await ctx.add_init_script(WATCH_JS)
+        page = await ctx.new_page()
+        asked = []
+        month_re = re.compile(rf"/users/{re.escape(profile['slug'])}/(\d{{4}}-\d{{2}})\.json\.gz")
+        page.on("request", lambda r: (m := month_re.search(r.url)) and asked.append(m.group(1)))
+        cap = SLOW_CAP_S if name == "slow" else CAP_S
+        url = f"https://127.0.0.1:{port}/u/{profile['slug']}"
+        start = time.monotonic()
+        await page.goto(url, wait_until="commit", timeout=cap * 1000)
+        done = await wait_done(page, REVISIT_FIRST_S if name == "revisit" else cap)
+        if name == "revisit":
+            result["first"] = {**done, **await page.evaluate(RUNS_JS), "requests": dict(collections.Counter(asked))}
+            before = len(log.read_text().splitlines())
+            first_asked = len(asked)
+            await page.reload(wait_until="commit", timeout=20000)
+            done = await wait_done(page, max(5, cap - (time.monotonic() - start)))
+            await asyncio.sleep(0.5)
+        result.update(done)
+        result.update(await page.evaluate(RUNS_JS))
+        result["protocol"] = await page.evaluate(PROTOCOL_JS)
+        result["requests"] = dict(sorted(collections.Counter(asked[first_asked:] if name == "revisit" else asked).items()))
+    finally:
+        if ctx:
+            await ctx.close()
+        await asyncio.sleep(0.3)   # the closed connections reach the server's log
+        stop_stall(proc)
+    lines = [json.loads(x) for x in log.read_text().splitlines()]
+    if name == "revisit":
+        result["server_after_reload"] = dict(sorted(collections.Counter(x["month"] for x in lines[before:]).items()))
+    result["server"] = dict(sorted(collections.Counter(x["month"] for x in lines).items()))
+    result["connections"] = len({x["conn"] for x in lines})
+    result["cookie"] = any(x["cookie"] for x in lines)
+    result["fault_month_log"] = [f"#{x['attempt']} conn {x['conn']} @{x['ms']}ms {x['outcome']}"
+                                 + (" (on frozen conn)" if x["onFrozen"] else "")
+                                 for x in sorted(lines, key=lambda x: x["ms"]) if x["month"] == fault_month]
+    return result
+
+
+def judge(result, profile):
+    """The failures of one scenario."""
+    name, fails = result["name"], []
+    months = set(profile["months"])
+    most = {m: max(result["requests"].get(m, 0), result["server"].get(m, 0)) for m in months}
+
+    def all_runs():
+        if result["kind"] != "data":
+            fails.append(f"did not load ({result['kind']})")
+        elif result["runs"] != profile["runs"] or result["duplicates"]:
+            fails.append(f"{result['runs']} runs with {result['duplicates']} duplicates, expected {profile['runs']}")
+
+    if name in ("normal", "slow"):
+        all_runs()
+        wrong = {m: n for m, n in most.items() if n != 1}
+        if wrong:
+            fails.append(f"not one request per month: {wrong}")
+    elif name in ("stream-heals", "connection-heals", "reset", "revisit"):
+        all_runs()
+    elif name == "self-heal":
+        if result["error"]:
+            fails.append("showed the error")
+        all_runs()
+    elif name == "never":
+        if result["kind"] != "error":
+            fails.append(f"no error shown ({result['kind']})")
+        over = {m: n for m, n in most.items() if n > MAX_NEVER_REQUESTS}
+        if over:
+            fails.append(f"more than {MAX_NEVER_REQUESTS} requests: {over}")
+    return fails
+
+
+def counts(per_month, months):
+    values = [per_month.get(m, 0) for m in months]
+    return "/".join(map(str, values)) if values else "-"
+
+
+async def run_all(names, profile, common, work, spki):
+    from playwright.async_api import async_playwright
+    async with async_playwright() as p:
+        # The pinned key makes the certificate count as good, so Chromium caches what it fetches (it does not
+        # over a connection with an ignored certificate error). No host but this machine resolves.
+        browser = await p.chromium.launch(args=[f"--ignore-certificate-errors-spki-list={spki}",
+                                                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"])
+        gate = asyncio.Semaphore(SIDE_BY_SIDE)
+
+        async def one(name):
+            async with gate:
+                return await run_scenario(browser, name, profile, common, work)
+        try:
+            # slow first: the longest one then runs beside the others, not after them
+            order = sorted(names, key=lambda n: n != "slow")
+            done = {r["name"]: r for r in await asyncio.gather(*map(one, order))}
+            return [done[n] for n in names]
+        finally:
+            await browser.close()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Check the player page when month downloads stall (local only).")
+    ap.add_argument("--dist", type=Path, help="serve this build's files instead of dist/")
+    ap.add_argument("--profile", help=f"profile slug (default {DEFAULT_PROFILE}, else another of 600-900 KB)")
+    ap.add_argument("--only", choices=list(SCENARIOS))
+    ap.add_argument("--json", type=Path, help="write the results here")
+    ap.add_argument("--report", action="store_true", help="measure only, no pass/fail")
+    args = ap.parse_args()
+    if args.dist and not (args.dist / "index.html").is_file():
+        print(f"check_month_stall: no build in {args.dist}", file=sys.stderr)
+        return 2
+    if not (ROOT / "dist" / "index.html").is_file():
+        print("check_month_stall: no dist/ here; run python build_site.py first", file=sys.stderr)
+        return 2
+    if not shutil.which("node"):
+        print("check_month_stall: node is not on PATH", file=sys.stderr)
+        return 2
+    try:
+        import cryptography   # noqa: F401
+        import playwright     # noqa: F401
+    except ImportError:
+        print("check_month_stall: Playwright or cryptography is missing (use infra/.venv/Scripts/python)", file=sys.stderr)
+        return 2
+
+    started, proc, work = time.time(), None, Path(tempfile.mkdtemp(prefix="smst-stall-"))
+    try:
+        users = users_dir()
+        os.environ["SMS_LOCAL_USERS"] = str(users)
+        profile = choose_profile(users, args.profile)
+        cert, key, spki = make_certificate(work)
+        proc, base = start_server()
+        common = {"upstream": base, "cert": str(cert), "key": str(key),
+                  "overlay": str(args.dist.resolve()) if args.dist else None}
+        results = asyncio.run(run_all([args.only] if args.only else list(SCENARIOS), profile, common, work, spki))
+    except (Exception, SystemExit) as exc:   # no verdict: not a pass
+        print(f"check_month_stall: could not finish ({type(exc).__name__}): {str(exc)[:400]}", file=sys.stderr)
+        return 2
+    finally:
+        stop_server(proc)
+        shutil.rmtree(work, ignore_errors=True)
+
+    months = sorted(profile["months"])
+    fault_month = max(months, key=lambda m: profile["months"][m][0])
+    print(f"profile {profile['slug']}: {profile['bytes']} bytes, {profile['runs']} runs; month bytes "
+          + ", ".join(f"{m} {profile['months'][m][0]}" for m in months) + f"; fault on {fault_month}")
+    failed = 0
+    for r in results:
+        took = f"{r['ms']} ms" if r["ms"] is not None else "never"
+        print(f"{r['name']:17} {r['kind']:5} {took:>9}  runs {r['runs']}/{profile['runs']} dup {r['duplicates']}  "
+              f"asked {counts(r['requests'], months)}  server {counts(r['server'], months)}  "
+              f"conns {r['connections']}  {','.join(r['protocol'])}")
+        if "first" in r:
+            f = r["first"]
+            print(f"    first load: {f['kind']} {f['ms']} ms, runs {f['runs']}, asked {counts(f['requests'], months)}; "
+                  f"after reload the server was asked for {r['server_after_reload']}")
+        for line in r["fault_month_log"]:
+            print(f"    {fault_month} {line}")
+        if not args.report:
+            for why in judge(r, profile):
+                failed += 1
+                print(f"FAIL {r['name']}: {why}")
+    if args.json:
+        args.json.write_text(json.dumps({"profile": profile, "fault_month": fault_month, "results": results}, indent=1),
+                             encoding="utf-8")
+    print(f"check_month_stall: {'measured' if args.report else f'{failed} failed'} ({time.time() - started:.0f} s)")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
