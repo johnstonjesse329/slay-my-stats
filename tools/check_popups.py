@@ -103,7 +103,7 @@ INVENTORY = {
     "event-art": (".event-art-preview", "helper"),    # the Events page's uncropped illustration
     "pb-pop": (".pb-pop", "helper"),                  # personal-bests tap pop-over (phone widths)
     "filter-dropdown": (".filter-dropdown-panel",
-                        "exception: scrolls by design: the Build list is a capped scrolling list under its toggle; page-nav.js caps it to the room below"),
+                        "exception: scrolls by design: the Build list is a capped scrolling list under its toggle; placeList (js/popup-place.js) opens it below or above, capped to that side"),
     "seeds-dropdown": (".seeds-dropdown",
                        "exception: scrolls by design: the seed search suggestions are a capped scrolling list under their input"),
 }

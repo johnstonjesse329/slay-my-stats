@@ -23,16 +23,37 @@ function clampAxis(raw, size, room, margin = 8) {
   return Math.min(Math.max(raw, margin), Math.max(room - size - margin, margin));
 }
 // How far down the viewport the page's sticky bars (the nav, the filter bar, the run's jump bar) cover
-// what scrolls under them: a box must open below that line, not under them.
-function stickyClearance() {
+// what scrolls under them: a box must open below that line, not under them. A bar holding `inside`
+// (the filter bar, for its own lists) does not count.
+function stickyClearance(inside = null) {
   let bottom = 0;
   for (const el of document.querySelectorAll(".site-nav, #shared-filter-bar, .detail-section-nav")) {
     const css = getComputedStyle(el);
-    if (css.position !== "sticky") continue;
+    if (css.position !== "sticky" || (inside && el.contains(inside))) continue;
     const r = el.getBoundingClientRect();
     if (r.height && r.top <= (parseFloat(css.top) || 0) + 1) bottom = Math.max(bottom, r.bottom);
   }
   return bottom;
+}
+
+// Where a scrolling list under a button goes, from numbers only: below when its whole height fits
+// there, else on the side with more room. `top`/`bottom` are the button's edges, `height` the list's
+// CSS-capped height, `clear` the sticky bars' bottom. maxHeight is null when no cap is needed.
+function listPlacement(top, bottom, height, vh, clear = 0, gap = 4, margin = 8) {
+  const below = vh - margin - (bottom + gap);
+  const above = top - gap - Math.max(margin, clear + 6);
+  const up = height > below && above > below;
+  const room = up ? above : below;
+  return { up, maxHeight: height > room ? Math.max(Math.floor(room), 0) : null };
+}
+// Places an open list (position: absolute in the wrapper that holds its button).
+function placeList(list) {
+  list.classList.remove("opens-up");
+  list.style.maxHeight = "";
+  const r = list.parentElement.getBoundingClientRect();
+  const { up, maxHeight } = listPlacement(r.top, r.bottom, list.offsetHeight, viewportSize().vh, stickyClearance(list));
+  list.classList.toggle("opens-up", up);
+  if (maxHeight != null) list.style.maxHeight = `${maxHeight}px`;
 }
 
 // A rect {left, top, right, bottom} from an element, a DOMRect, a {left, top, right, bottom}

@@ -1472,6 +1472,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 .seeds-dropdown-item:hover { background: rgba(255,255,255,0.06); color: var(--gold); }
 
 .filter-dropdown-wrap { position: relative; }
+.filter-dropdown-panel.opens-up { top: auto; bottom: calc(100% + 4px); }
 .filter-dropdown-panel {
   position: absolute;
   top: calc(100% + 4px);
