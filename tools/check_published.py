@@ -40,6 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(ROOT / "tools" / "power_curve")]
 from cpu_affinity import avoid_cpu0  # noqa: E402
 from derive_telemetry import public_events  # noqa: E402
+from game_builds import build_key  # noqa: E402
+from game_data_resolver import Resolver  # noqa: E402
 
 MONTHS = "????-??.json.gz"
 ASSISTED_MODS = {"spireadvisor", "speedx"}  # auto-play mods: left out of every site-wide figure
@@ -91,7 +93,7 @@ def seat_of(doc, account):
 
 @dataclass
 class Game:
-    """Game data the rules read: card types (card_data.json) and every known content ID."""
+    """Game data the rules read: card types and every known content ID, over all the game-build snapshots."""
     card_types: dict
     known: frozenset
 
@@ -99,13 +101,12 @@ class Game:
     def load(cls, root=ROOT):
         read = lambda p: json.loads(p.read_text(encoding="utf-8"))
         cards, relics = {}, {}
-        for path in sorted((root / "game_builds").glob("*/*.json")):
-            doc = read(path)
-            cat = doc.get("catalog") if isinstance(doc, dict) else None
-            cards.update((cat or {}).get("cardData") or {})
-            relics.update((cat or {}).get("relicData") or {})
-        cards.update(read(root / "card_data.json"))
-        relics.update(read(root / "relic_data.json"))
+        snapshots = Resolver(root)
+        if not snapshots.builds:
+            raise SystemExit("no game-build snapshots in game_builds/: cannot tell known content from unknown")
+        for build in sorted(snapshots.builds, key=build_key):  # the newest build's card type wins
+            cards.update(snapshots.card_data(build))
+            relics.update(snapshots.relic_data(build))
         known = set(cards) | set(relics)
         known |= {f"CHARACTER.{c['pool']}" for c in cards.values() if str(c.get("pool", "")).isupper()}
         known |= {k for k in read(root / "tools" / "retired_ids.json") if not k.startswith("_")}

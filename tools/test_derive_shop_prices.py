@@ -78,6 +78,12 @@ class Earlier(unittest.TestCase):
                          {"CARD.A": [("v0.111.0", "Rare")], "CARD.B": [("v0.111.0", "Uncommon")],
                           "CARD.O": [("v0.111.1", "Uncommon")], "CARD.T": [("v0.111.1", "Uncommon")]})
 
+    def test_purchases_move_a_change_the_notes_state_late(self):
+        notes = [self.note("v0.111.1", 1,
+                           "Changed [b]Taunt[/b] card: Block down. Rarity decreased from Uncommon \u2192 Common.")]
+        got = shop.earlier_rarities(notes, {"CARD.TAUNT": {"title": "Taunt", "rarity": "Common"}})
+        self.assertEqual(got, {"CARD.TAUNT": [{"before": "v0.109.0", "rarity": "Uncommon", "source": "purchases"}]})
+
     def test_an_unread_rarity_note_fails(self):
         with self.assertRaises(ValueError):
             shop.rarity_changes("Changed Taunt card: it is of a lower rarity now")
@@ -107,7 +113,7 @@ class PagePrice(unittest.TestCase):
                 "gameBuilds": {"latest": "v0.115.0", "first": "v0.111.0",
                                "builds": {"v0.111.0": {}, "v0.115.0": {}}, "mappings": {"v0.111.1": "v0.111.0"}},
                 "cardData": {"CARD.TAUNT": {"rarity": "Common"}, "CARD.BLOODLETTING": {"rarity": "Uncommon"}}}
-        versions = ["v0.108.0", "v0.109.0", "v0.111.0", "v0.111.1", "UNKNOWN", None]
+        versions = ["v0.108.0", "v0.109.1", "v0.110.1", "v0.111.0", "v0.114.0", "UNKNOWN", None]
         script = "\n".join([
             "const DATA = %s; let gameDataWanted = null;" % json.dumps(data),
             "const cardInfo = id => DATA.cardData[id] || null;",
@@ -120,7 +126,7 @@ class PagePrice(unittest.TestCase):
         out = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
                                         text=True, check=True).stdout)
         # v0.111.0 has its own data, so nothing overrides it
-        self.assertEqual(out, [[75, 50], [75, 75], [50, 75], [50, 75], [50, 75], [50, 75]])
+        self.assertEqual(out, [[75, 50], [50, 75], [50, 75], [50, 75], [50, 75], [50, 75], [50, 75]])
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_prices_follow_the_runs_card_data(self):

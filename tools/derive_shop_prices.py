@@ -12,7 +12,8 @@ Courier discount it; their percentages come from relic_data.json.
 "earlier" holds the rarity a card had before a version, for runs older than the
 game data kept for them: from the rarity changes in the patch notes
 (tools/patch_notes_card_changes.json), and for the few the notes leave out,
-from what players paid (FROM_PURCHASES). card_data.json gives today's rarity.
+from what players paid (FROM_PURCHASES), which also corrects the version of one
+they state late. card_data.json gives today's rarity.
 
     python tools/derive_shop_prices.py           # fail if the file and the source disagree
     python tools/derive_shop_prices.py --write   # regenerate the file
@@ -41,7 +42,10 @@ PATCH_NOTES = ROOT / "tools" / "patch_notes_card_changes.json"
 # with at least 5 single-card purchases at that price and none against.
 # Well-Laid Plans sold at 75 (21 purchases, v0.98.2 to v0.107.1) and never at
 # 150; the version is that of the rework the notes announce without details.
-FROM_PURCHASES = {"CARD.WELL_LAID_PLANS": ("v0.109.0", "Uncommon")}
+# Taunt sold at 75 up to v0.108.0 and at 50 from v0.109.1. The notes state the
+# drop at v0.111.1, but v0.109.0 lists "Changed Taunt card:" without details
+# among the other rarity changes, so this moves the stated change to v0.109.0.
+FROM_PURCHASES = {"CARD.WELL_LAID_PLANS": ("v0.109.0", "Uncommon"), "CARD.TAUNT": ("v0.109.0", "Uncommon")}
 
 
 # Relics that cut what the shop charges. The percentage is the relic's own
@@ -115,6 +119,10 @@ def rarity_changes(line: str):
     return []
 
 
+def _version(v: str) -> tuple:
+    return tuple(int(n) for n in v.lstrip("v").split("."))
+
+
 def earlier_rarities(notes: list, cards: dict) -> dict:
     """{card: [{"before", "rarity", "source"}, oldest first]}. A change noted in a
     beta and again in the stable release counts from the first. Names no card
@@ -145,8 +153,15 @@ def earlier_rarities(notes: list, cards: dict) -> dict:
         elif change[0] in ids:
             add(ids[change[0]], version, change[1], "patch notes")
     for cid, (version, rarity) in FROM_PURCHASES.items():
-        if cid in now and cid not in out:
+        if cid not in now:
+            continue
+        if cid not in out:
             add(cid, version, rarity, "purchases")
+            continue
+        # the notes state the same change, but at a later version than players paid it from
+        later = [e for e in out[cid] if e["rarity"] == rarity and _version(e["before"]) > _version(version)]
+        if later:
+            later[0].update(before=version, source="purchases")
     return dict(sorted(out.items()))
 
 
