@@ -3568,6 +3568,9 @@ class ScreenListTests(unittest.TestCase):
     def setUp(self):
         roots = [os.environ.get("STS2_PCK_ROOT"), REPO / "pck_recover_full",
                  REPO.parent / "sts2-history-dashboard" / "pck_recover_full"]
+        if os.environ.get("SMS_REPO_FOLDER"):  # the deploy gate runs from an export that has no decompile
+            repo = Path(os.environ["SMS_REPO_FOLDER"])
+            roots += [repo / "pck_recover_full", repo.parent / "sts2-history-dashboard" / "pck_recover_full"]
         self.core = next((Path(r) / "src" / "Core" for r in roots if r and (Path(r) / "src" / "Core").is_dir()), None)
         if self.core is None:
             self.skipTest("no decompiled game (pck_recover_full)")
