@@ -46,7 +46,7 @@ const ascColumns = () => [], ascColumnKey = () => "x", runAsc = r => r.asc, shar
 class BossActs(unittest.TestCase):
     def helpers(self, stubs=STUBS):
         return (stubs + cut("render-helpers.js", "const BOSS_ACT_BY_ID", r"^\);") + "\n"
-                + cut("render-helpers.js", "const bossFightsCache", r";$") + "\n"
+                + cut("render-helpers.js", "const bossFightsCache", r"^const NO_BOSS_FIGHTS.*?;$") + "\n"
                 + function("render-helpers.js", "bossFightsInAct") + "\n"
                 + cut("render-helpers.js", "let bossWinAct", r";.*?$") + "\n"
                 + cut("render-helpers.js", "const A10_STAGE_KEYS", r";$") + "\n"
@@ -110,10 +110,26 @@ console.log(JSON.stringify([fresh, aggregateBossWins(runs), act1["10-1"].reached
         self.assertEqual((got[0]["ALL"]["10-1"], got[0]["ALL"]["10-2"], got[2]),
                          ({"reached": 1, "won": 1}, {"reached": 1, "won": 0}, 0))
 
+    def test_final_figures_for_an_a10_mix_bucketed_and_granular(self):
+        runs = [run("A", [1, 2, 3], asc=10, hp_won=[True, True, False]),       # lost to the first Act 3 boss
+                run("A", [1, 2, 3, 3], asc=10, hp_won=[True, True, True, False]),  # lost to the second
+                run("A", [1, 2, 3, 3], asc=10, won=True),
+                run("A", [1, 2, 3], asc=8, won=True)]
+        b = lambda reached, won: {"reached": reached, "won": won}
+        for granular, columns, expected in (
+                ("false", '[{ key: "A8+", ascs: [8, 9, 10] }]', {"A8+": b(4, 3), "10-1": b(3, 2), "10-2": b(2, 1), "ALL": b(4, 2)}),
+                ("true", '[{ key: 8, ascs: [8] }, { key: 10, ascs: [10] }]',
+                 {"8": b(1, 1), "10": b(3, 1), "10-1": b(3, 2), "10-2": b(2, 1), "ALL": b(4, 2)})):
+            stubs = (STUBS.replace("ascColumns = () => []", f"ascColumns = () => {columns}")
+                     .replace('ascColumnKey = () => "x"', 'ascColumnKey = a => ' + ('a' if granular == "true" else '"A8+"'))
+                     .replace("sharedAscGranular = false", f"sharedAscGranular = {granular}"))
+            got = node(self.helpers(stubs) + f"console.log(JSON.stringify(aggregateBossWins({json.dumps(runs)}).ALL));")
+            self.assertEqual(got, expected, f"granular={granular}")
+
     def test_the_switch_redraws_the_table_and_marks_the_chosen_act(self):
         got = node(STUBS.replace("ascColumns = () => []", 'ascColumns = () => [{ key: "x", ascs: [10] }]')
                    + cut("render-helpers.js", "const BOSS_ACT_BY_ID", r"^\);") + "\n"
-                   + cut("render-helpers.js", "const bossFightsCache", r";$") + "\n"
+                   + cut("render-helpers.js", "const bossFightsCache", r"^const NO_BOSS_FIGHTS.*?;$") + "\n"
                    + function("render-helpers.js", "bossFightsInAct") + "\n"
                    + cut("render-helpers.js", "let bossWinAct", r";.*?$") + "\n"
                    + cut("render-helpers.js", "const A10_STAGE_KEYS", r";$") + "\n"

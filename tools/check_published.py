@@ -577,8 +577,13 @@ def abandoned_in_fight(run, field, published, expected):
 
 def abandoned_death(run, field, published, expected):
     """Abandoned runs are losses, and a quit run's file and page need not agree on whether the boss
-    it was quit at killed it. The bosses it reached must still match."""
-    return bool(field == "boss deaths" and run.doc.get("was_abandoned"))
+    it was quit at killed it. Every earlier boss's death, and the bosses reached, must still match."""
+    if not (field == "boss deaths" and run.doc.get("was_abandoned")
+            and run.nodes and run.nodes[-1].get("map_point_type") == "boss"):
+        return False
+    quit_act = max(a for a, floors in enumerate(run.doc.get("map_point_history") or [], 1) if floors)
+    earlier = lambda acts: acts[:-1] if acts[-1:] == [quit_act] else acts
+    return earlier(published) == earlier(expected)
 
 
 @dataclass(frozen=True)

@@ -926,7 +926,8 @@ html { -webkit-tap-highlight-color: transparent; }
      of scrolling inside .pivot-wrap. */
   min-width: 0;
 }
-.chart-box h2, .chart-box > h3, .boss-win-head > h3 { font-size: var(--fs-lg); color: var(--text); margin-bottom: 1rem; }
+.chart-box h2, .chart-box > h3, .boss-win-head > h3 { font-size: var(--fs-lg); color: var(--text); }
+.chart-box h2, .chart-box > h3 { margin-bottom: 1rem; }
 /* One-line "how to read this" under a heading whose cells aren't self-explanatory. */
 .chart-box h2:has(+ .chart-caption), .chart-box > h3:has(+ .chart-caption), .chart-box .fav-head:has(+ .chart-caption) h2 { margin-bottom: 0.25rem; }
 /* Overview's groups of panels: a quiet name, no box of their own. */
@@ -1117,7 +1118,6 @@ html { -webkit-tap-highlight-color: transparent; }
 .pivot td.cell.all-col { border-left: 2px solid var(--hairline); }
 /* Boss win %: the title and its act switch share a line, wrapping when narrow. */
 .boss-win-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 1rem; margin-bottom: 0.75rem; }
-.boss-win-head > h3 { margin: 0; }
 /* Its table: even 60px rows, the figure leading, a hairline after the character column. */
 #final-boss-win-table td.cell { height: 60px; border: 1px solid var(--panel); }
 #final-boss-win-table td.cell .pct { font-size: var(--fs-lg); }

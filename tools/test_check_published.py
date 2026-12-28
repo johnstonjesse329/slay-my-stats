@@ -414,7 +414,16 @@ def test_an_abandoned_runs_boss_death_is_excepted_but_its_acts_are_not(tmp_path)
     assert [f["expected"] for f in found] == [[2]] and cp.failures(found) == []
     raw["killed_by_encounter"], pub["fights"][1]["won"] = "NONE.NONE", False
     pub["timeline"][3]["act"] = 3
-    assert [f["field"] for f in cp.failures(boss_deaths(folder(tmp_path / "b", pub, raw=raw))[2])] == ["boss reached"]
+    assert [f["field"] for f in cp.failures(boss_deaths(folder(tmp_path / "b", pub, raw=raw))[2])] == [
+        "boss reached", "boss deaths"]
+
+
+def test_an_earlier_acts_wrong_death_fails_on_an_abandoned_run(tmp_path):
+    raw, pub = two_acts()
+    raw.update(was_abandoned=True, killed_by_encounter="NONE.NONE")
+    pub["fights"][0]["won"] = False  # act 1's boss was beaten; act 2's is the one quit at
+    found = cp.failures(boss_deaths(folder(tmp_path, pub, raw=raw))[2])
+    assert [(f["field"], f["published"], f["expected"]) for f in found] == [("boss deaths", [1, 2], [])]
 
 
 def test_the_check_shares_no_page_code():
