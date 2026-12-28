@@ -1,9 +1,12 @@
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+import progress
 import work_status as ws
 
 T0 = ws.epoch("2026-12-28T20:00:00Z")
@@ -324,6 +327,112 @@ def test_a_run_shorter_than_a_minute_is_never_mentioned(repo):
     clock = iter([T0 + 110, T0 + 140, T0 + 200])
     out = ws.watch(memory_path, look, 900, 15, None, lambda: next(clock), lambda s: None)
     assert "test run" not in out.lower().split("\n")[1] and "finished after" not in out
+
+
+@pytest.fixture
+def records(repo, monkeypatch):
+    monkeypatch.setenv("SMS_PROGRESS_DIR", str(repo.main / "progress"))
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    return repo
+
+
+def test_recorded_run_posts_first_failure_and_result(records):
+    job = progress.start("tests", "wt-a", worktree=str(records.main))
+    job.state["branch"] = "b"
+    job.state["started"] -= 120  # old enough to be mentioned
+    job.plan(128, 600)
+    job.count(34)
+    now = ws.time.time() + 120
+    first = watch(records, now)
+    assert "34 of 128 groups done" in first and "A test run for b (A fix)" in first
+    job.count(1, ["t_one", "t_two"])
+    second = watch(records, now + 30, ack_of(first))
+    assert "has its first new failure: t_one. It keeps going." in second.split("\n")[1]
+    assert "2 new failures so far (first: t_one)" in second
+    job.waiting("the release run")
+    job.resumed()
+    job.end("not green")
+    third = watch(records, now + 90, ack_of(second))
+    assert "finished not green" in third and "started waiting on the release run" in third
+    assert "carried on" in third and "result is not recorded" not in third
+
+
+def test_recorded_run_stuck_replaced_and_unreadable(records):
+    job = progress.start("tests", "wt-a", worktree=str(records.main))
+    now = ws.time.time()
+    assert ws.judge(records.look(now + 500))["state"] != "STUCK?"
+    assert ws.judge(records.look(now + 700))["state"] == "STUCK?"
+    job.end("replaced", "a newer release")
+    (records.main / "progress" / "tests-1-1.json").write_text("{", encoding="utf-8")
+    s = records.look(now + 60)
+    assert ws.result_line(s["jobs"][0])[0].endswith("was ended on purpose: a newer release.")
+    assert "could not be read: tests-1-1.json" in ws.render(s)
+
+
+def test_usual_time_from_history(records):
+    rows = [{"kind": "tests", "total": t, "seconds": sec, "waited_s": 10} for t, sec in ((100, 110), (110, 310), (500, 9))]
+    assert ws.history_median(rows, "tests", 100) == 200
+
+
+CHILD = """import sys, time
+sys.path.insert(0, sys.argv[1])
+import progress
+job = progress.start("tests", "wt-k", worktree=sys.argv[2])
+job.plan(5, None)
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+def killed_child(repo):
+    child = subprocess.Popen([sys.executable, "-c", CHILD, str(Path(ws.__file__).parent), str(repo.main)],
+                             stdout=subprocess.PIPE, text=True)
+    assert child.stdout.readline().strip() == "ready"
+    child.terminate()
+    child.wait(10)
+
+
+def test_killed_run_needs_two_looks(records):
+    killed_child(records)
+    now = ws.time.time()
+    first, second = records.look(now), records.look(now + 15)
+    ws.confirm(None, first)
+    assert "stopped without finishing" not in ws.render(first)
+    ws.confirm(first, second)
+    assert "stopped without finishing (closed or crashed) at about" in ws.render(second)
+
+
+def test_watch_command_end_to_end(records):
+    killed_child(records)
+    out = subprocess.run([sys.executable, "-B", ws.__file__, "--repo", str(records.main), "--watch", "--every", "0.01",
+                          "--poll", "0.2", "--state", str(records.main / "e2e.json")],
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0 and out.stdout.startswith("UPDATE ")
+
+
+def test_ready_is_not_the_finished_release(repo):
+    shipped = release(state="deployed", deployed_at=stamp(T0))
+    cmd = 'python tools/release.py ready b --summary "A fix for phones. More detail"'
+    for state, ready_at, want in (("ready", T0 + 90, "Queued: A fix"), ("held", T0 + 90, "did not pass, or were stopped: A fix")):
+        (repo.main / "feed.json").unlink(missing_ok=True)
+        repo.state(shipped, entries={})
+        repo.procs = [proc(80, cmd, created=T0 + 60)]
+        first = watch(repo, T0 + 100)
+        assert "Checking a change before it joins the release queue**" in first and "not being run" not in first
+        assert "A fix for phones. More detail. Running for 40 sec." in first and "Last release:** Release R2" in first
+        repo.state(shipped, entries={"b": {"state": state, "ready_at": stamp(ready_at), "summary": "A fix"}})
+        repo.procs = []
+        out = watch(repo, T0 + 130, ack_of(first))
+        assert want in out and "running work has finished" not in out
+
+
+def test_other_release_commands_are_named(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    for sub, want in (("merge", "Merging the next release"), ("undo b", "Merging the next release"),
+                      ("waive aws", "Running release.py waive")):
+        repo.procs = [proc(81, f"python tools/release.py {sub}")]
+        text = ws.render(repo.look(T0 + 60))
+        assert f"{want}**" in text and "Release R2 is" not in text
 
 
 def test_second_watcher_is_refused(tmp_path):

@@ -118,11 +118,13 @@ TOOL_TESTS = (
     "tools/test_check_pushed_history.py",
     "tools/test_install_shared_hooks.py",
     "tools/test_post_checkout.py",
+    "tools/test_progress.py",
     "tools/test_release.py",
     "tools/test_release_run.py",
     "tools/test_run_lock.py",
     "tools/test_run_tests.py",
     "tools/test_whats_at.py",
+    "tools/test_work_status.py",
     "tools/test_worktree_remove.py",
 )
 # What TOOL_TESTS test. tools/test_select_tests.py fails when one of them reaches a tool that is neither here nor in
@@ -134,13 +136,13 @@ WORKFLOW = (
         "claude_push_guard", "cpu_affinity", "daily_tests", "data_only_snapshot", "deploy", "diff_game_data", "export_check",
         "game_builds", "game_data_resolver", "install_shared_hooks", "intent_check", "pck_root", "prod_check", "progress",
         "rebuild_profiles", "rebuild_scope", "refresh_fight_demand", "refresh_game_data", "release", "release_run",
-        "run_lock", "run_tests", "select_tests", "shared_dir_store", "ship", "ui_checks", "ui_closure", "upload_check", "whats_at", "worktree_remove", "worktree_setup")),
+        "run_lock", "run_tests", "select_tests", "shared_dir_store", "ship", "ui_checks", "ui_closure", "upload_check", "whats_at", "work_status", "worktree_remove", "worktree_setup")),
     *RUNNER_DATA,
     *INSTALLERS,
     "infra/tests/test_auto_queue.py", "infra/tests/test_auto_snapshot.py",   # the second: imported by the first
     "infra/tests/test_ship.py", "tools/test_check_pushed_history.py", "tools/test_install_shared_hooks.py",
     "tools/test_release.py", "tools/test_release_run.py", "tools/test_run_tests.py",
-    "tools/test_worktree_remove.py",
+    "tools/test_worktree_remove.py", "tools/test_progress.py", "tools/test_work_status.py",
 )
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",
            "infra/app.py", "build_site.py")
