@@ -245,7 +245,10 @@ class DeployStamp(unittest.TestCase):
 class ReuseByFile(unittest.TestCase):
     """A job's pass holds while the committed files it depends on do, on a real git history."""
     BASE = ("dashboard.css", "build_site.py", "run.py", "js/partners.js", "js/data.js", "site/feedback.js",
-            "site/pages/about.html", "tools/check_popups.py", "tools/release.py", "tools/power_curve/power_curve.html")
+            "site/pages/about.html", "tools/check_popups.py", "tools/release.py", "tools/power_curve/power_curve.html",
+            "tools/ui_checks.py", "tools/serve_site.py", "infra/lambda/ingest/handler.py", "tools/art_manifest.py")
+    # What these sources load; every other .py file is a comment.
+    CODE = {"tools/ui_checks.py": "S = 'check_popups.py'", "tools/serve_site.py": "import handler\nimport art_manifest"}
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -270,7 +273,8 @@ class ReuseByFile(unittest.TestCase):
         for path in paths:
             f = self.repo / path
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(f"{path} {text}", encoding="utf-8")
+            body = f"{self.CODE.get(path, '')}\n# {text}\n" if path.endswith(".py") else f"{path} {text}"
+            f.write_text(body, encoding="utf-8")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "c")
 
@@ -285,21 +289,37 @@ class ReuseByFile(unittest.TestCase):
 
     def test_two_branches_with_unrelated_files_merged_are_reused(self):
         self.git("checkout", "-q", "-b", "other")
-        self.commit("docs/x.md", "infra/lambda/ingest/handler.py", "README.md")
+        self.commit("docs/x.md", "infra/lambda/ingest/unused.py", "README.md")
         self.git("checkout", "-q", "main")
-        self.commit("tools/test_x.py", "tools/power_curve/power_curve.html")
+        self.commit("tools/test_x.py", "tools/release.py", "tools/power_curve/power_curve.html")
         self.git("merge", "-q", "--no-ff", "-m", "m", "other")
         reused, todo, _ = deploy.reusable_jobs(self.jobs, self.key())
         self.assertEqual((len(reused), todo), (len(self.jobs), []))
 
     def test_files_every_job_depends_on_rerun_all(self):
         for path in ("dashboard.css", "js/data.js", "run.py", "build_site.py", "site/feedback.js",
-                     "site/pages/about.html", "tools/release.py", "tools/brand_new.json", "js/brand-new.js",
+                     "site/pages/about.html", "tools/brand_new.json", "js/brand-new.js",
                      "tools/art_manifest.py"):
             todo, why = self.rerun(path)
             self.assertEqual(todo, self.jobs, path)
             self.assertIn(path, why)
             deploy.record_ui_proofs(self.jobs, self.key())
+
+    def test_a_tool_the_build_and_checks_never_load_is_reused(self):
+        todo, _ = self.rerun("tools/release.py", "tools/brand_new_tool.py")
+        self.assertEqual(todo, [])
+
+    def test_the_lambda_module_the_preview_server_imports_reruns_all(self):
+        todo, why = self.rerun("infra/lambda/ingest/handler.py")
+        self.assertEqual(todo, self.jobs)
+        self.assertIn("infra/lambda/ingest/handler.py", why)
+
+    def test_a_load_that_cannot_be_read_or_parsed_runs_everything(self):
+        for code in ("import importlib\nimportlib.import_module(name)", "def ("):
+            with mock.patch.dict(self.CODE, {"tools/serve_site.py": code}):
+                todo, why = self.rerun("tools/serve_site.py")
+            self.assertEqual(todo, self.jobs, code)
+            self.assertIn("could not tell which committed files count", why)
 
     def test_a_check_script_reruns_its_jobs(self):
         todo, _ = self.rerun("tools/check_popups.py")
@@ -323,7 +343,7 @@ class ReuseByFile(unittest.TestCase):
     def test_an_unlistable_tree_runs_everything(self):
         _, todo, why = deploy.reusable_jobs(self.jobs, {**self.key(), "tree": "0" * 40})
         self.assertEqual(todo, self.jobs)
-        self.assertIn("could not be listed", why)
+        self.assertIn("could not tell which committed files count", why)
 
 
 class UiScheduling(unittest.TestCase):

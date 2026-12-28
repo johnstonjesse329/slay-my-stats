@@ -183,6 +183,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # tools/: ui_checks lives next to this file
 import ui_checks  # noqa: E402
+import ui_closure  # noqa: E402
 
 _HERE = Path(__file__).resolve().parent.parent
 # SRC is where the code being deployed is built from; LOCAL holds the ignored inputs every build
@@ -1934,10 +1935,25 @@ def _tree_files(tree: str) -> dict:
     return {path: what for what, _, path in (e.partition("\t") for e in entries if e)}
 
 
+_LOADED: dict = {}   # the .py entries of a tree -> ui_closure.closure of them
+
+
+def _loaded_scripts(files: dict) -> dict:
+    """The .py files of `files` that building or checking the site can load (tools/ui_closure.py), read from
+    their committed blobs. Raises when that can't be told."""
+    scripts = {p: v for p, v in files.items() if p.endswith(".py")}
+    key = frozenset(scripts.items())
+    if key not in _LOADED:
+        _LOADED[key] = ui_closure.closure(ui_closure.read_blobs(Path(LOCAL), scripts))
+    return _LOADED[key]
+
+
 def _job_files(job, files: dict) -> dict:
-    """The entries of `files` that can change what `job` finds: all but ui_skippable_path paths and those
-    ui_checks.affects places elsewhere."""
-    return {p: v for p, v in files.items() if not ui_skippable_path(p) and ui_checks.affects(job, p)}
+    """The entries of `files` that can change what `job` finds. A .py file counts when it can be loaded at all,
+    wherever it lives; another file unless ui_skippable_path. Either way ui_checks.affects may place it elsewhere."""
+    loaded = _loaded_scripts(files)
+    return {p: v for p, v in files.items()
+            if (p in loaded if p.endswith(".py") else not ui_skippable_path(p)) and ui_checks.affects(job, p)}
 
 
 def _job_digest(job, files: dict) -> str:
@@ -2021,8 +2037,9 @@ def reusable_jobs(jobs, key: dict) -> tuple[list, list, str]:
         return [], list(jobs), f"the record of passes is unreadable ({type(e).__name__}: {e})"
     try:
         files = _tree_files(key["tree"])
+        _loaded_scripts(files)
     except Exception as e:
-        return [], list(jobs), f"the committed files could not be listed ({type(e).__name__}: {e})"
+        return [], list(jobs), f"could not tell which committed files count ({type(e).__name__}: {e})"
     reused, todo, reasons = [], [], []
     oldest = time.time() - UI_PROOF_MAX_AGE_S
     for job in jobs:

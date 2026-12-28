@@ -361,11 +361,13 @@ the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
 Each browser job (a check with its pages and window sizes) that passes on an export is recorded in the git common
 dir (`slay-my-stats-ui-proof.json`, the newest 500). The gamma deploy does not run a job again when the same job
 passed with the same committed files it depends on, ignored inputs (art and game data), local profiles and Python and
-Playwright versions, within the last 7 days. A job depends on every committed file except: `infra/`, `docs/`, `.md` and
-`test_*.py` tool files; the tool pages under `tools/` that `NO_UI` in `tools/ui_checks.py` names (not the `site/`
-entries, which the build reads); and files that the `tools/ui_checks.py` selection places only on other checks or other
-pages. A file the selection ignores or does not know counts for every job, as do the modules the build and preview
-server import. The ignored inputs and profiles are read before the export and again after the
+Playwright versions, within the last 7 days. A `.py` file counts only when building or checking the site can load it:
+`tools/ui_closure.py` follows imports and file or module names from the build, the preview server, the checks and the
+deploy, in the commit's own sources, wherever the file lives (the ingest Lambda included, since the preview server
+serves it). A file there that does not parse, or a load by a name it does not spell out, means everything runs. Other
+files count except `infra/`, `docs/`, `.md` and the tool pages under `tools/` that `NO_UI` in `tools/ui_checks.py`
+names. Either kind is left out of a job when the `tools/ui_checks.py` selection places it only on other checks or other
+pages; a file the selection ignores or does not know counts for every job. The ignored inputs and profiles are read before the export and again after the
 checks; if they differ, nothing is recorded and the gamma UI baseline does not move. Borrowed folders (art
 included) count by each file's path, size and modified time; one that can't be listed, or holds a directory
 symlink, means everything runs. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
