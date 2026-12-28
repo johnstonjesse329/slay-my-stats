@@ -114,6 +114,38 @@ class SinceRuleParity(unittest.TestCase):
         self.assertEqual(out, want)
         self.assertEqual(want, [True, True, True, True, False, False])
 
+    def test_js_shows_all_players_for_the_lambdas_since_version(self):
+        """The All players columns show, with the since-last-change box ticked, for totals the current Lambda
+        writes (handler.SINCE_VERSION) and later ones, not for older ones."""
+        import re
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "infra" / "lambda" / "ingest"))
+        import handler
+        src = (Path(__file__).resolve().parent.parent / "js" / "cards-page.js").read_text(encoding="utf-8")
+        const = re.search(r"^const CARDS_SINCE_MIN_VERSION = (\d+);", src, re.M)
+        self.assertIsNotNone(const)
+        self.assertLessEqual(int(const[1]), handler.SINCE_VERSION)
+        start = src.index("function globalCardTallies")
+        func = src[start:src.index("function renderCardsPage")]
+        versions = [handler.SINCE_VERSION, handler.SINCE_VERSION + 1, None, 1]
+        script = ("""const DATA = {cardLastChange: {}}, sharedActiveChar = "ALL", cardsSinceChange = true;
+const actPending = () => false, activeAct = () => 0;
+const favTalliesAll = () => ({picks: {X: {cards: {"CARD.A": [1, 1, 0, 0, 2, 0]}}}});
+let siteStatsForFavs;
+%s
+%s
+console.log(JSON.stringify(%s.map(v => {
+  siteStatsForFavs = v === null ? {pickSlots: 7} : {pickSlots: 7, sinceVersion: v};
+  return globalCardTallies();
+})));""" % (const[0], func, json.dumps(versions)))
+        out = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+        tallies = {"CARD.A": [1, 1, 0, 0, 2, 0]}
+        self.assertEqual(out, [tallies, tallies, None, None])
+
 
 class Blobs(unittest.TestCase):
     def test_same_bytes_stored_once_different_bytes_apart(self):

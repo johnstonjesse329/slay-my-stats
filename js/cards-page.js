@@ -10,6 +10,8 @@ let cardsNameFilter   = "";
 let cardsSinceChange  = true; // count each card only from the build of its last change
 let cardsSortKey      = "offered";
 let cardsSortDir      = -1; // -1 = descending
+// The oldest handler.py SINCE_VERSION whose cardsSince tallies count runs the way runCountsSince does.
+const CARDS_SINCE_MIN_VERSION = 2;
 
 (function initCardsFilters() {
   // A choice the shared bar names on phones (cardsPagePills): redraw the page, then the bar.
@@ -198,8 +200,8 @@ function globalCardTallies() {
   const all = favTalliesAll(activeAct());
   if (!all) return null;
   // Since each card's last change: its "cardsSince" tally (handler.py), absent when no run of that range
-  // exists; a total counted before those tallies has none, so the columns hide rather than mislead.
-  if (cardsSinceChange && siteStatsForFavs.sinceVersion !== 1) return null;
+  // exists; a total counted before those tallies, or by an older rule, hides the columns rather than mislead.
+  if (cardsSinceChange && !(siteStatsForFavs.sinceVersion >= CARDS_SINCE_MIN_VERSION)) return null;
   const last = DATA.cardLastChange || {};
   const byId = {};
   const chars = sharedActiveChar === "ALL" ? Object.keys(all.picks) : [sharedActiveChar];
