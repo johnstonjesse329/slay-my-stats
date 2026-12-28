@@ -792,3 +792,13 @@ def test_a_copy_with_something_to_publish_does_not_explain_a_missing_figure(tmp_
     data = folder(tmp_path, pub)
     write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
     assert [f["rule"] for f in cp.failures(cp.check(data, GAME, {rule})[2])] == [rule]
+
+
+def test_a_copy_without_action0_has_no_energy_to_publish(tmp_path):
+    short = [e for e in log() if e["k"] != "action0"]
+    pub = page()
+    pub["records"] = {"events": len(short), "cardsInTurn": {"n": 1}}
+    data = folder(tmp_path, pub)
+    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
+    found = cp.check(data, GAME, {"energy_in_turn"})[2]
+    assert found and not cp.failures(found)

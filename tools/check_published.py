@@ -346,7 +346,7 @@ def log_facts(log, seat, solo, flagged=()):
     return {"cards": None if "cards" in why else max(plays.values(), default=0),
             "energy": None if "energy" in why else max(v + gained[t] for t, v in opened.items()),
             "why": why, "unjudged": unjudged, "fights": fights,
-            "events": len(events), "has": {"cards": played, "energy": bool(opened)},
+            "events": len(events), "has": {"cards": played, "energy": attributed and bool(opened)},
             "cut": cut_fight(log, events, flagged)}
 
 
