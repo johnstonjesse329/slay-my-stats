@@ -37,7 +37,8 @@ const PARTNERS_TEXT = {
   noLineups: "No lineups in these runs",
   noRuns: "No runs with exactly this group yet",
   notEnoughRuns: "Not enough runs yet",
-  modCaption: "Mod stats are from runs played with the mod.",
+  ratedCaption: "Hype and OP only count rated runs.",
+  modCaption: "Turn, teammate and debuff records only count runs the mod tracked.",
   inRuns: (k, n) => `in ${fmtInt(k)} of ${fmtInt(n)} runs`,
   elitesLabel: "Elites killed",
   unknownChar: "Unknown",
@@ -53,7 +54,6 @@ const PARTNERS_TEXT = {
   notMatched: "Not matched",
   disagree: "Copies disagree",
   notRecorded: "Not recorded",
-  inOf: (k, n) => `in ${fmtInt(k)} of ${n}`,
   ascension: "Ascension",
   ascShort: "Asc",
   ascTo: (a, b) => `${a} to ${b}`,
@@ -883,13 +883,12 @@ function partnersRowHtml(label, note, cells) {
     `<tr><th scope="row">${lbl}</th>${tds}</tr>`;
 }
 
-// A record cell: the number linking to that player's run, a muted card name, "in k of N" when short.
-function partnersRecordCell(c, of) {
+// A record cell: the number linking to that player's run, and a muted card name.
+function partnersRecordCell(c) {
   if (!c) return null;  // null is "no data"; a recorded 0 is shown as 0
   const big = c.ts != null ? `<a href="${partnersHref(c.slug)}#detail/${c.ts}"><b>${fmtInt(c.n)}</b></a>` : `<b>${fmtInt(c.n)}</b>`;
   const card = c.id ? `<small>${escapeHtml(fmtCardLabel(c.id))}</small>` : "";
-  const part = c.k < of ? `<small>${PARTNERS_TEXT.inOf(c.k, of)}</small>` : "";
-  return { n: c.n, html: big + card + part };
+  return { n: c.n, html: big + card };
 }
 
 function partnersLineupsHtml(lineups, names) {
@@ -955,8 +954,7 @@ async function renderPartnersTeam(box, slugs, token) {
     const rateCells = key => order.map((_, i) => {
       const n = partnersRateCount(reads(i), key);
       if (n === null) return null;
-      const rated = reads(i).filter(r => r).length;  // runs the benchmark could rate
-      return { n, html: partnersBarsHtml(key, n) + (rated < matched.length ? `<small>${PARTNERS_TEXT.inOf(rated, matched.length)}</small>` : "") };
+      return { n, html: partnersBarsHtml(key, n) };
     });
     const th = names.map(n => `<th scope="col">${escapeHtml(n)}</th>`).join("");
     const recs = partnersRecords(matched, size);
@@ -967,12 +965,12 @@ async function renderPartnersTeam(box, slugs, token) {
       if (!partnersShowRow(row, matched.length)) return;
       if (row.mod) modShown = true;
       const label = PARTNERS_TEXT.record[row.key];
-      const html = partnersRowHtml(label, "", row.cells.map(c => partnersRecordCell(c, row.of)));
+      const html = partnersRowHtml(label, "", row.cells.map(c => partnersRecordCell(c)));
       if (row.totals) totals += html; else body += html;
     });
-    const modLine = modShown ? `<p class="chart-caption">${PARTNERS_TEXT.modCaption}</p>` : "";
+    const caption = `<p class="chart-caption">${PARTNERS_TEXT.ratedCaption}${modShown ? ` ${PARTNERS_TEXT.modCaption}` : ""}</p>`;
     const records = partnersPanel(PARTNERS_TEXT.playerRecords, `<div class="partners-wrap pivot-wrap"><table class="pivot partners-table partners-records partners-${size}"><thead><tr><td class="partners-corner"></td>${th}</tr></thead><tbody>${body}` +
-      `<tr class="partners-group"><th scope="rowgroup" colspan="${size + 1}">${PARTNERS_TEXT.totals}</th></tr>${totals}</tbody></table></div>${modLine}`, true);
+      `<tr class="partners-group"><th scope="rowgroup" colspan="${size + 1}">${PARTNERS_TEXT.totals}</th></tr>${totals}</tbody></table></div>${caption}`, true);
 
     // Lineups
     const lineups = partnersLineups(matched);
