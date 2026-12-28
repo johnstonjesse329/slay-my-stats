@@ -106,32 +106,5 @@ const escapeHtml = v => v, COLORS = {};
         self.assertIn(">1</span>", got)
 
 
-@unittest.skipUnless(NODE, "node is not installed")
-class Favorites(unittest.TestCase):
-    def test_a_handed_over_relic_is_not_your_pick(self):
-        runs = [{"char": "A", "won": True, "relicsOffered": {
-            "RELIC.GIVEN": [{"floor": 1, "picked": True, "granted": True}],
-            "RELIC.TAKEN": [{"floor": 1, "picked": True}]}}]
-        got = node(f"const filterRuns = () => {json.dumps(runs)};\n" + function("cards-page.js", "favTalliesYou")
-                   + "console.log(JSON.stringify(Object.keys(favTalliesYou().picks.A.relics)));")
-        self.assertEqual(got, ["RELIC.TAKEN"])
-
-    def test_the_site_totals_leave_handed_over_picks_out_of_the_count(self):
-        # [picks, wins, buys, buyWins, offers, skipWins, handed over]; a row without the last slot counts as is.
-        tallies = {"runs": {"A": 10}, "picks": {"A": {"relics": {
-            "GIVEN": [9, 6, 0, 0, 2, 0, 8], "OLD": [4, 2, 0, 0]}}}}
-        got = node("const FAV_MIN_SHARE = 0.1, favBuyCounts = () => true;\n" + function("cards-page.js", "favPicksFor")
-                   + f"const f = favPicksFor({json.dumps(tallies)}, {{ kind: 'relics', test: () => true }}, ['A']);"
-                   + "console.log(JSON.stringify([f.picked.id, f.picked.picks, f.picked.winOf]));")
-        self.assertEqual(got, ["OLD", 4, 4])
-
-    def test_the_relics_table_leaves_handed_over_out_of_picked(self):
-        src = (REPO / "js" / "relics-page.js").read_text(encoding="utf-8")
-        row = re.search(r"^      picked: .*?$", src, re.M)[0] + "\n" + re.search(r"^      gPicked: .*?$", src, re.M)[0]
-        got = node("const b = { picked: 9, granted: 8 }, g = [9, 6, 0, 0, 2, 0, 8];\n"
-                   + f"console.log(JSON.stringify(Object.values({{\n{row}\n}})));")
-        self.assertEqual(got, [1, 1])
-
-
 if __name__ == "__main__":
     unittest.main()

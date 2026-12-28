@@ -481,8 +481,7 @@ function favTalliesYou(act = 0) {
     const byKind = picks[run.char] || (picks[run.char] = { cards: {}, relics: {} });
     [["cards", run.cardsOffered], ["relics", run.relicsOffered]].forEach(([kind, offered]) => {
       Object.entries(offered || {}).forEach(([id, locs]) => locs.forEach(loc => {
-        // Handed over with no choice (loc.granted) is not a pick, as on the Relics page.
-        if (!loc.picked || loc.granted || (act && offerAct(run, loc.floor) !== act)) return;
+        if (!loc.picked || (act && offerAct(run, loc.floor) !== act)) return;
         const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0]);
         q[0]++; q[1] += run.won ? 1 : 0;
         if (loc.type === "shop") { q[2]++; q[3] += run.won ? 1 : 0; }
@@ -542,7 +541,7 @@ function favTalliesAll(act = 0) {
 // the share of its picks of that kind made in the act: the same bar, relative
 // to how much picking the act sees.
 function favActScale(actTallies, allTallies) {
-  const sum = (t, char, kind) => Object.values(((t.picks[char] || {})[kind]) || {}).reduce((n, q) => n + q[0] - (q[6] || 0), 0);
+  const sum = (t, char, kind) => Object.values(((t.picks[char] || {})[kind]) || {}).reduce((n, q) => n + q[0], 0);
   actTallies.share = {};
   Object.keys(actTallies.runs).forEach(char => {
     actTallies.share[char] = {};
@@ -564,19 +563,17 @@ function favPicksFor(tallies, slot, chars) {
     const runs = (tallies.runs[char] || 0) * (((tallies.share || {})[char] || {})[slot.kind] ?? 1);
     Object.entries(((tallies.picks[char] || {})[slot.kind]) || {}).forEach(([id, q]) => {
       if (!slot.test(id)) return;
-      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0, 0]);
-      // The site totals count what was handed over (slot 6) among their picks: it is not a
-      // pick. Their wins (slot 1) still include it, so a win rate stays over every one (b[5]).
-      b[0] += q[0] - (q[6] || 0); b[1] += q[1]; b[4] += runs; b[5] += q[0];
+      const b = byId[id] || (byId[id] = [0, 0, 0, 0, 0]);
+      b[0] += q[0]; b[1] += q[1]; b[4] += runs;
       if (slot.kind === "relics" || favBuyCounts(id, char)) { b[2] += q[2]; b[3] += q[3]; }
     });
   });
   // The site totals also count offers, so an item offered but never taken is
   // in there with no picks: it can't be anyone's favorite.
-  const items = Object.entries(byId).map(([id, q]) => ({ id, picks: q[0], wins: q[1], buys: q[2], buyWins: q[3], runs: q[4], winOf: q[5], winPct: q[1] / q[5] * 100 }))
+  const items = Object.entries(byId).map(([id, q]) => ({ id, picks: q[0], wins: q[1], buys: q[2], buyWins: q[3], runs: q[4] }))
     .filter(it => it.picks > 0);
   const top = (list, key) => list.reduce((best, it) => !best || it[key] > best[key] ? it : best, null);
-  const rated = items.filter(it => it.picks >= Math.max(1, Math.ceil(it.runs * FAV_MIN_SHARE)));
+  const rated = items.filter(it => it.picks >= Math.max(1, Math.ceil(it.runs * FAV_MIN_SHARE))).map(it => ({ ...it, winPct: it.wins / it.picks * 100 }));
   return {
     picked: top(items, "picks"),
     win: top(rated, "winPct"),
@@ -626,8 +623,8 @@ function favPanelHtml(title, tallies, chars) {
     const f = favPicksFor(tallies, slot, chars);
     const p = f.picked, w = f.win, b = f.bought;
     return `<tr><th>${slot.label}</th>
-      ${favCellHtml(slot.kind, p, p && p.winPct, p && picks(p.picks))}
-      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${fmtInt(w.wins)} of ${fmtInt(w.winOf)}`)}
+      ${favCellHtml(slot.kind, p, p && p.wins / p.picks * 100, p && picks(p.picks))}
+      ${favCellHtml(slot.kind, w, w && w.winPct, w && `${fmtInt(w.wins)} of ${fmtInt(w.picks)}`)}
       ${favCellHtml(slot.kind, b, b && b.buyWins / b.buys * 100, b && `${fmtInt(b.buys)} bought`)}
     </tr>`;
   }).join("");
@@ -656,9 +653,9 @@ const FAV_METRICS = [
 function favMetricFigures(metric, it) {
   if (!it) return [null, null];
   const picks = n => `${fmtInt(n)} pick${n !== 1 ? "s" : ""}`;
-  if (metric === "win")    return [it.winPct, `${fmtInt(it.wins)} of ${fmtInt(it.winOf)}`];
+  if (metric === "win")    return [it.winPct, `${fmtInt(it.wins)} of ${fmtInt(it.picks)}`];
   if (metric === "bought") return [it.buyWins / it.buys * 100, `${fmtInt(it.buys)} bought`];
-  return [it.winPct, picks(it.picks)];
+  return [it.wins / it.picks * 100, picks(it.picks)];
 }
 
 // One character's row of the favorites grid (Cards and Relics): the character, then per column a
