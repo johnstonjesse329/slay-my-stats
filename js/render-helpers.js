@@ -39,7 +39,7 @@ function renderPersonalBests() {
   const chars = DATA.characters;
   const allRuns = [...filterRuns()].sort((a, b) => a.ts - b.ts);
 
-  const fresh = () => ({ gamesPlayed: 0, finalBossDeaths: 0, eliteDeaths: 0, currentStreak: 0, longestStreak: 0, _streak: 0, fastestWin: null, fewestElites: null, mostElitesWin: null, mostCards: null, fewestCards: null, mostRelics: null, fewestRelics: null, mostMaxHp: null, fewestMaxHp: null, mostFinalBossTurns: null, fewestFinalBossTurns: null, tiers: {},
+  const fresh = () => ({ gamesPlayed: 0, finalBossDeaths: 0, act1BossDeaths: 0, act2BossDeaths: 0, eliteDeaths: 0, currentStreak: 0, longestStreak: 0, _streak: 0, fastestWin: null, fewestElites: null, mostElitesWin: null, mostCards: null, fewestCards: null, mostRelics: null, fewestRelics: null, mostMaxHp: null, fewestMaxHp: null, mostFinalBossTurns: null, fewestFinalBossTurns: null, tiers: {},
     // Every winning run's figure, for the medians the table shows before its ranges.
     won: { elites: [], cards: [], relics: [], maxHp: [], bossTurns: [] } });
   const bests = {};
@@ -61,10 +61,12 @@ function renderPersonalBests() {
     tallyTier(b, "all", run);
     // Dread has its own tier and stays out of A8+.
     tallyTier(b, run.mode === "dread" ? "dread" : ascColumnKey(run.asc), run);
-    const finalBoss = act3BossFights(run).at(-1) || null;
-    if (finalBoss && !finalBoss.won) {
-      b.finalBossDeaths = (b.finalBossDeaths || 0) + 1;
-    }
+    // An act's boss death: its last boss fight there was lost.
+    ["act1BossDeaths", "act2BossDeaths", "finalBossDeaths"].forEach((key, i) => {
+      const last = bossFightsInAct(run, i + 1).at(-1);
+      if (last && !last.won) b[key]++;
+    });
+    const finalBoss = bossFightsInAct(run, 3).at(-1) || null;
     // The last fight in the list is the one the run ended on, so its type and
     // won flag are what the player actually died to.
     const lastFight = (run.fights || []).slice(-1)[0];
@@ -175,6 +177,8 @@ function renderPersonalBests() {
       .map(col => [col.label, (b, c) => tierBar(b.tiers[col.key], c), "pb-tier"]),
     ...(total.tiers.dread ? [[ascHtml(DREAD_ASC, "detail-run-dread", true), (b, c) => tierBar(b.tiers.dread, c), "pb-tier pb-tier-dread"]] : []),
     ["Runs",              b => b.gamesPlayed, "pb-start"],
+    ["Act 1 boss deaths", b => pct(b.act1BossDeaths, b.gamesPlayed)],
+    ["Act 2 boss deaths", b => pct(b.act2BossDeaths, b.gamesPlayed)],
     ["Final boss deaths", b => pct(b.finalBossDeaths, b.gamesPlayed)],
     ["Elite deaths",      b => pct(b.eliteDeaths, b.gamesPlayed)],
     ["Current win streak", b => b.currentStreak, "pb-start"],
@@ -542,11 +546,12 @@ function winPctStyle(pct, tiers = [50, 30, 15]) {
   return { bg, color };
 }
 
-// A run's "final boss" is its last Act 3 boss fight (act3BossFights): on
-// Ascension 10, Act 3 has two boss nodes and the second one ends the run.
-// Runs that never reached an Act 3 boss are excluded from both numerator and
-// denominator (not "not won", just not applicable).
-function finalBossWinCell(bucket, isAll) {
+// One cell of the boss win % table: a run counts by its last boss fight in the
+// chosen act (bossFightsInAct). For Act 3 that is the "final boss": on Ascension
+// 10, Act 3 has two boss nodes and the second one ends the run. Runs that never
+// reached the act's boss are excluded from both numerator and denominator (not
+// "not won", just not applicable).
+function bossWinCell(bucket, isAll) {
   const cls = "cell" + (isAll ? " all-col" : "");
   if (!bucket || !bucket.reached) return `<td class="${cls} empty">—</td>`;
 
@@ -566,31 +571,38 @@ function finalBossWinCell(bucket, isAll) {
 // true final boss and matches what the granular "10" column reports).
 const A10_STAGE_KEYS = ["10-1", "10-2"];
 
-// Act 3 boss encounter IDs, for a record whose timeline does not give the act.
-const ACT3_BOSS_IDS = new Set(
+// Boss encounter IDs by act, for a record whose timeline does not give the act.
+const BOSS_ACT_BY_ID = new Map(
   (DATA.encGroups || [])
-    .filter(g => g.label.startsWith("Act 3") && g.label.includes("Boss"))
-    .flatMap(g => g.ids)
+    .filter(g => /^Act \d/.test(g.label) && g.label.includes("Boss"))
+    .flatMap(g => g.ids.map(id => [id, +g.label[4]]))
 );
 
-// A run's Act 3 boss fights, in order. The act comes from the run's own
+// A run's boss fights in one act, in order. The act comes from the run's own
 // timeline, whose boss nodes match its boss fights one for one, so a boss the
 // name list does not know yet still counts. Worked out once per run object: every
-// filter change asks several times per run. The caller must not change the list.
-const act3BossCache = new WeakMap();
-function act3BossFights(run) {
-  let found = act3BossCache.get(run);
-  if (found) return found;
-  found = (run.fights || []).filter(f => f.type === "boss");
-  if (found.length) {
-    const nodes = (run.timeline || []).filter(n => n.type === "boss");
-    found = found.filter((f, i) => nodes[i]?.act != null ? nodes[i].act === 3 : ACT3_BOSS_IDS.has(f.enc));
+// filter change asks several times per run. The caller must not change the lists.
+const bossFightsCache = new WeakMap();
+const NO_BOSS_FIGHTS = { 1: [], 2: [], 3: [] };
+function bossFightsInAct(run, act) {
+  let byAct = bossFightsCache.get(run);
+  if (!byAct) {
+    byAct = NO_BOSS_FIGHTS;
+    const fights = (run.fights || []).filter(f => f.type === "boss");
+    if (fights.length) {
+      byAct = { 1: [], 2: [], 3: [] };
+      const nodes = (run.timeline || []).filter(n => n.type === "boss");
+      fights.forEach((f, i) => byAct[nodes[i]?.act ?? BOSS_ACT_BY_ID.get(f.enc)]?.push(f));
+    }
+    bossFightsCache.set(run, byAct);
   }
-  act3BossCache.set(run, found);
-  return found;
+  return byAct[act];
 }
 
-function aggregateFinalBossWins(filteredRuns) {
+// The act the boss win % table shows; 3 is the final boss. Kept across filter changes.
+let bossWinAct = 3;
+
+function aggregateBossWins(filteredRuns) {
   const chars = DATA.characters;
   const ascs  = ascColumns().map(col => col.key);
 
@@ -602,17 +614,17 @@ function aggregateFinalBossWins(filteredRuns) {
   });
 
   filteredRuns.forEach(run => {
-    const bossFights = act3BossFights(run);
-    if (!bossFights.length) return;  // never reached an Act 3 boss
+    const bossFights = bossFightsInAct(run, bossWinAct);
+    if (!bossFights.length) return;  // never reached that act's boss
 
     const finalBoss = bossFights[bossFights.length - 1];
     const won = finalBoss.won;
 
-    const act3Bosses = run.asc === 10 ? bossFights : [];
+    const a10Bosses = bossWinAct === 3 && run.asc === 10 ? bossFights : [];
     const mark = (bucket) => { bucket.reached += 1; if (won) bucket.won += 1; };
     // Bucketed, A10's first Act 3 boss stands in its tier's column, as A8 and
     // A9's one Act 3 boss does; its second has a column of its own (10-2).
-    const tierWon = !sharedAscGranular && act3Bosses.length ? act3Bosses[0].won : won;
+    const tierWon = !sharedAscGranular && a10Bosses.length ? a10Bosses[0].won : won;
     const markTier = (bucket) => { bucket.reached += 1; if (tierWon) bucket.won += 1; };
     const asc  = ascColumnKey(runAsc(run));
     if (byCA[run.char]?.[asc])     markTier(byCA[run.char][asc]);
@@ -620,15 +632,13 @@ function aggregateFinalBossWins(filteredRuns) {
     if (byCA["ALL"]?.[asc])        markTier(byCA["ALL"][asc]);
     mark(byCA["ALL"]["ALL"]);
 
-    if (run.asc === 10) {
-      if (act3Bosses.length >= 1) {
-        const firstBoss = act3Bosses[0];
-        const markFirst = (bucket) => { bucket.reached += 1; if (firstBoss.won) bucket.won += 1; };
-        markFirst(byCA[run.char]["10-1"]);
-        markFirst(byCA["ALL"]["10-1"]);
-      }
-      if (act3Bosses.length >= 2) {
-        const secondBoss = act3Bosses[1];
+    if (a10Bosses.length) {
+      const firstBoss = a10Bosses[0];
+      const markFirst = (bucket) => { bucket.reached += 1; if (firstBoss.won) bucket.won += 1; };
+      markFirst(byCA[run.char]["10-1"]);
+      markFirst(byCA["ALL"]["10-1"]);
+      if (a10Bosses.length >= 2) {
+        const secondBoss = a10Bosses[1];
         const markSecond = (bucket) => { bucket.reached += 1; if (secondBoss.won) bucket.won += 1; };
         markSecond(byCA[run.char]["10-2"]);
         markSecond(byCA["ALL"]["10-2"]);
@@ -639,20 +649,20 @@ function aggregateFinalBossWins(filteredRuns) {
   return byCA;
 }
 
-function renderFinalBossWinPivot(filteredRuns) {
+function renderBossWinPivot(filteredRuns) {
   const chars = DATA.characters;
-  const pivotData = aggregateFinalBossWins(filteredRuns);
+  const pivotData = aggregateBossWins(filteredRuns);
 
   // Ascension 10 has two Act 3 bosses. Granular, its column splits into
   // "1st Boss" / "2nd Boss"; bucketed, the first counts in its tier's column
-  // (see aggregateFinalBossWins) and the second follows it in its own.
+  // (see aggregateBossWins) and the second follows it in its own.
   const cols = [];
   ascColumns().forEach(col => {
-    if (col.ascs.length === 1 && col.ascs[0] === 10) {
+    if (bossWinAct === 3 && col.ascs.length === 1 && col.ascs[0] === 10) {
       cols.push({ key: "10-1", label: "A10<br>1st Boss" }, { key: "10-2", label: "A10<br>2nd Boss" });
     } else {
       cols.push(col);
-      if (!sharedAscGranular && col.ascs.includes(10)) cols.push({ key: "10-2", label: "A10<br>2nd Boss" });
+      if (bossWinAct === 3 && !sharedAscGranular && col.ascs.includes(10)) cols.push({ key: "10-2", label: "A10<br>2nd Boss" });
     }
   });
 
@@ -664,21 +674,31 @@ function renderFinalBossWinPivot(filteredRuns) {
 
   chars.forEach(char => {
     html += `<tr>${charNameCell(char)}`;
-    cols.forEach(c => { html += finalBossWinCell(pivotData[char]?.[c.key], false); });
-    html += finalBossWinCell(pivotData[char]?.["ALL"], true);
+    cols.forEach(c => { html += bossWinCell(pivotData[char]?.[c.key], false); });
+    html += bossWinCell(pivotData[char]?.["ALL"], true);
     html += `</tr>`;
   });
 
   html += `<tr class="total-row">
     <td class="char-name" style="color:${COLORS.gold}">All characters</td>`;
-  cols.forEach(c => { html += finalBossWinCell(pivotData["ALL"]?.[c.key], false); });
-  html += finalBossWinCell(pivotData["ALL"]?.["ALL"], true);
+  cols.forEach(c => { html += bossWinCell(pivotData["ALL"]?.[c.key], false); });
+  html += bossWinCell(pivotData["ALL"]?.["ALL"], true);
   html += `</tr></tbody>`;
 
   document.getElementById("final-boss-win-table").innerHTML = html;
   // The caption's A10 sentence only while A10's second boss has a column.
   document.getElementById("final-boss-a10-note").hidden = !cols.some(c => c.key === "10-2");
+  document.querySelectorAll("#boss-win-act button").forEach(b => {
+    b.setAttribute("aria-pressed", String(+b.dataset.act === bossWinAct));
+  });
 }
+
+document.getElementById("boss-win-act")?.addEventListener("click", e => {
+  const button = e.target.closest("button[data-act]");
+  if (!button) return;
+  bossWinAct = +button.dataset.act;
+  renderBossWinPivot(overviewRuns());
+});
 
 function valCell(bucket, valueKey, color, isAll) {
   const cls = "cell" + (isAll ? " all-col" : "");

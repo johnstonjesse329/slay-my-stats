@@ -2985,8 +2985,8 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
     <div class="multiples multiples-asc" id="ascWinGrid"></div>
   </div>
   <div class="chart-box" id="overview-final-boss">
-    <h3>Final boss win %</h3>
-    <p class="chart-caption">Of the runs that reached the final boss, the share that beat it.<span id="final-boss-a10-note"> Ascension 10's two Act 3 bosses are shown separately.</span></p>
+    <div class="boss-win-head"><h3>Boss win %</h3><div class="roster-seg" id="boss-win-act" role="group" aria-label="Boss"><button type="button" class="roster-seg-btn" data-act="1">Act 1</button><button type="button" class="roster-seg-btn" data-act="2">Act 2</button><button type="button" class="roster-seg-btn" data-act="3">Final</button></div></div>
+    <p class="chart-caption">Of the runs that reached this boss, the share that beat it.<span id="final-boss-a10-note"> Ascension 10's two Act 3 bosses are shown separately.</span></p>
     <div class="pivot-wrap"><table class="pivot" id="final-boss-win-table"></table></div>
   </div>
 </div>

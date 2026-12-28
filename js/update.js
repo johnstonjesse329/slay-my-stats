@@ -24,7 +24,7 @@ function updateAllSections() {
   renderTimeLanes(pivot);
   renderRunEndLanes(pivot);
   renderFightTables();
-  renderFinalBossWinPivot(filteredRuns);
+  renderBossWinPivot(filteredRuns);
   updateRestActCharts(filteredRuns);
   updateEliteActCharts(filteredRuns);
   updateMonthlyWinChart(filteredRuns);

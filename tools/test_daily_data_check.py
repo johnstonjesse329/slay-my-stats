@@ -1,0 +1,395 @@
+"""daily_data_check.py on made-up data and a made-up S3 client."""
+import datetime as dt
+import gzip
+import hashlib
+import io
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+import check_published as cp
+import daily_data_check as ddc
+import run_lock
+import test_check_published as made
+from test_check_published import made_up_key  # noqa: F401  (autouse)
+
+RAW = f"raw/{made.ACCOUNT}/20200101T000000Z-a.ndjson.gz"
+
+
+class FakeS3:
+    """Lists and gets only: any other call is an AttributeError."""
+
+    def __init__(self, objects):
+        self.objects, self.listed, self.got, self.on_get = objects, [], [], None
+
+    def get_paginator(self, name):
+        assert name == "list_objects_v2"
+        fake = self
+
+        class Pages:
+            def paginate(self, Bucket, Prefix):
+                fake.listed.append(Prefix)
+                return [{"Contents": [{"Key": k, "ETag": hashlib.md5(v).hexdigest(), "Size": len(v)}
+                                      for k, v in fake.objects.items() if k.startswith(Prefix)]}]
+        return Pages()
+
+    def get_object(self, Bucket, Key):
+        self.got.append(Key)
+        body = self.objects[Key]
+        if self.on_get:
+            self.on_get(Key)
+        return {"Body": io.BytesIO(body)}
+
+
+def packed(doc):
+    return gzip.compress(json.dumps(doc).encode())
+
+
+def bucket(pub=None):
+    return {RAW: packed({**made.run_file(), "telemetry": {"log": made.log()}}),
+            f"ids/{made.ACCOUNT}.json.gz": packed({"slug": made.SLUG}),
+            f"users/{made.SLUG}/2026-09.json.gz": packed({"runs": [pub or made.page()]}),
+            "users/_stats.json.gz": packed(made.totals())}
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch, tmp_path):
+    monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: made.GAME))
+    monkeypatch.setattr(cp, "_GAME", None)
+    rules = [r for r in cp.RULES if r.name != "choice_gain"]  # the made-up run has no such screen
+    monkeypatch.setattr(cp, "RULES", rules)
+    monkeypatch.setattr(cp, "BY_NAME", {r.name: r for r in rules})
+    accepted = tmp_path / "accepted.json"
+    accepted.write_text('{"accepted": []}', encoding="utf-8")
+    monkeypatch.setattr(ddc, "ACCEPTED", accepted)
+    return accepted
+
+
+class Clock:
+    def __init__(self, on_sleep=None):
+        self.t, self.slept, self.on_sleep = 0, [], on_sleep
+
+    def sleep(self, seconds):
+        self.t += seconds
+        self.slept.append(seconds)
+        if self.on_sleep:
+            self.on_sleep()
+
+    def __call__(self):
+        return self.t
+
+
+def run(tmp_path, objects, clock=None, s3=None):
+    shown, clock = [], clock or Clock()
+    s3 = s3 or FakeS3(objects)
+    rc = ddc.main([], client=s3, popup=lambda *a: shown.append(a[1]), workers=0, home=tmp_path / "home",
+                  cache_root=tmp_path / "cache", sleep=clock.sleep, clock=clock, deploy_lock=tmp_path / "deploy.lock")
+    folder = tmp_path / "home" / "local_data" / "daily_data_check"
+    last = folder / "last.json"
+    return rc, shown, json.loads(last.read_text(encoding="utf-8")) if last.is_file() else {}, s3
+
+
+def wrong_page():
+    pub = made.page()
+    pub["timeline"][2]["hpBefore"] = 61
+    return pub
+
+
+def test_a_clean_check_passes_silently_and_fetches_only_what_is_read_once(tmp_path, capsys):
+    objects = bucket()
+    objects["users/_index.json.gz"] = packed({})
+    rc, shown, last, s3 = run(tmp_path, objects)
+    assert (rc, shown, last["verdict"]) == (0, [], "passed")
+    assert len(s3.got) == 4 and "users/_index.json.gz" not in s3.got
+    assert not (tmp_path / "cache" / "data-check").exists()
+    out = capsys.readouterr().out
+    assert "fetched 4 objects" in out and made.ACCOUNT not in out
+    assert run(tmp_path, objects)[3].got == []
+
+
+def test_a_failure_pops_up_once_until_it_changes(tmp_path):
+    rc, shown, last, _ = run(tmp_path, bucket(wrong_page()))
+    assert (rc, last["verdict"], last["failures_by_rule"]) == (1, "failed", {"hp_entering": 1})
+    assert len(shown) == 1 and "hp_entering 1" in shown[0]
+    rc, shown, _, _ = run(tmp_path, bucket(wrong_page()))
+    assert (rc, shown) == (1, [])
+    assert "did not pass" in ddc.warning_line(tmp_path / "home" / "local_data" / "daily_data_check")
+    assert run(tmp_path, bucket())[0] == 0
+    assert len(run(tmp_path, bucket(wrong_page()))[1]) == 1
+
+
+def test_the_accepted_list_matches_rule_version_and_field(tmp_path, quiet):
+    entry = {"rule": "hp_entering", "version": "v1", "field": "timeline[2].hpBefore", "reason": "known"}
+    for change, rc in (({"version": "v2"}, 1), ({"field": "other"}, 1), ({}, 0)):
+        quiet.write_text(json.dumps({"accepted": [{**entry, **change}]}), encoding="utf-8")
+        assert run(tmp_path, bucket(wrong_page()))[0] == rc
+    quiet.write_text(json.dumps({"accepted": [{"rule": "minutes", "reason": "x"}]}), encoding="utf-8")
+    assert run(tmp_path, bucket())[2]["verdict"] == "error"
+
+
+def test_the_committed_accepted_list_is_empty():
+    path = Path(ddc.__file__).with_name("daily_data_check_accepted.json")
+    assert json.loads(path.read_text(encoding="utf-8")) == {"accepted": []}
+
+
+def test_a_rule_that_checked_nothing_is_never_excused(tmp_path, monkeypatch, quiet):
+    monkeypatch.undo()
+    monkeypatch.setattr(cp.Game, "load", classmethod(lambda cls, root=None: made.GAME))
+    monkeypatch.setattr(cp, "_GAME", None)
+    monkeypatch.setattr(ddc, "ACCEPTED", quiet)
+    monkeypatch.setattr(cp, "KEY", tmp_path / "key.json")
+    (tmp_path / "key.json").write_text(json.dumps(made.key()), encoding="utf-8")
+    quiet.write_text(json.dumps({"accepted": [
+        {"rule": "choice_gain", "version": "v1", "field": "x", "reason": "known"}]}), encoding="utf-8")
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert (rc, last["verdict"], last["reason"]) == (1, "failed", "nothing checked: choice_gain")
+    assert len(shown) == 1
+
+
+def test_a_change_during_the_download_is_fetched_again(tmp_path):
+    s3 = FakeS3(bucket(wrong_page()))
+    month = f"users/{made.SLUG}/2026-09.json.gz"
+
+    def publish(key):
+        if key == month:
+            s3.on_get = None
+            s3.objects[month] = packed({"runs": [made.page()]})
+
+    s3.on_get = publish
+    rc, _, last, _ = run(tmp_path, None, s3=s3)
+    assert (rc, last["verdict"]) == (0, "passed")
+    assert s3.got.count(month) == 2 and s3.got.count("users/_stats.json.gz") == 1
+
+
+def test_data_that_keeps_changing_fails(tmp_path):
+    s3 = FakeS3(bucket())
+    s3.on_get = lambda key: s3.objects.__setitem__("users/_stats.json.gz",
+                                                   packed({**made.totals(), "n": len(s3.got)}))
+    rc, _, last, _ = run(tmp_path, None, s3=s3)
+    assert (rc, last["reason"]) == (1, "could not finish: published data kept changing")
+    assert s3.got.count("users/_stats.json.gz") == ddc.ROUNDS
+
+
+def late(objects):
+    stamp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)).strftime("%Y%m%dT%H%M%SZ")
+    objects[f"raw/{made.ACCOUNT}/{stamp}-b.ndjson.gz"] = packed({**made.run_file(), "start_time": made.TS + 1})
+    return objects
+
+
+@pytest.mark.parametrize("settles", [True, False])
+def test_site_totals_are_judged_again_while_a_run_is_set_aside(tmp_path, settles):
+    objects = late(bucket())
+    objects["users/_stats.json.gz"] = packed({**made.totals(), "allRuns": 2})
+    s3 = FakeS3(objects)
+
+    def catch_up():
+        if settles and clock.slept[-1] == ddc.TOTALS_WAIT_S:
+            s3.objects["users/_stats.json.gz"] = packed(made.totals())
+
+    clock = Clock(catch_up)
+    rc, _, last, _ = run(tmp_path, None, clock, s3)
+    assert clock.slept == [ddc.START_DELAY_S] + [60] * (1 if settles else 3)
+    assert (rc, last["failures_by_rule"]) == ((0, {}) if settles else (1, {"site_totals": 1}))
+
+
+@pytest.mark.parametrize("which", ["daily", "deploy"])
+def test_it_waits_for_the_daily_tests_and_a_deploy_then_gives_up(tmp_path, which):
+    daily = tmp_path / "home" / "local_data" / "daily_tests" / "daily.lock"
+    daily.parent.mkdir(parents=True)
+    other = run_lock._Lock(daily)
+
+    def take():
+        if which == "daily":
+            assert other.try_take()
+        else:
+            (tmp_path / "deploy.lock").write_text("{}", encoding="utf-8")
+
+    def end():
+        other.drop()
+        (tmp_path / "deploy.lock").unlink(missing_ok=True)
+
+    take()
+    clock = Clock(lambda: len(clock.slept) > 1 and end())
+    assert run(tmp_path, bucket(), clock)[0] == 0 and clock.slept == [ddc.START_DELAY_S, ddc.POLL_S]
+    take()
+    clock = Clock()
+    rc, _, last, s3 = run(tmp_path, bucket(), clock)
+    end()
+    assert rc == 1 and "gave up after 90 minutes" in last["reason"] and clock.t == ddc.START_DELAY_S + ddc.WAIT_S and not s3.got
+
+
+def test_a_deploy_during_the_download_starts_it_over_once(tmp_path, capsys):
+    s3 = FakeS3(bucket())
+    s3.on_get = lambda key: (tmp_path / "deploy.lock").write_text("{}", encoding="utf-8")
+
+    def end():
+        s3.on_get = None
+        (tmp_path / "deploy.lock").unlink()
+
+    clock = Clock(lambda: len(clock.slept) > 1 and end())
+    assert run(tmp_path, None, clock, s3)[0] == 0
+    assert capsys.readouterr().out.count("fetching again") == 1
+
+
+def test_the_deploy_lock_name_is_deploys():
+    text = Path(ddc.__file__).with_name("deploy.py").read_text(encoding="utf-8")
+    assert f'LOCK_NAME = "{ddc.DEPLOY_LOCK}"' in text
+
+
+def test_system_exit_is_reported_and_other_messages_are_not_repeated(tmp_path, monkeypatch, capsys):
+    def boom(*a):
+        raise SystemExit(f"account {made.ACCOUNT}")
+
+    monkeypatch.setattr(cp, "check", boom)
+    rc, shown, last, _ = run(tmp_path, bucket())
+    assert rc == 1 and re.fullmatch(r"could not finish: SystemExit at test_daily_data_check.py:\d+", last["reason"])
+    assert made.ACCOUNT not in shown[0] + capsys.readouterr().out
+
+
+def test_an_expired_sign_in_says_so(tmp_path):
+    class TokenRetrievalError(Exception):
+        pass
+
+    def expired(key):
+        raise TokenRetrievalError("detail")
+
+    s3 = FakeS3(bucket())
+    s3.on_get = expired
+    assert run(tmp_path, None, s3=s3)[2]["reason"] == "could not finish: AWS sign-in expired"
+
+
+def test_a_result_that_cannot_be_written_still_pops_up(tmp_path, monkeypatch):
+    def refuse(*a):
+        raise PermissionError(f"raw/{made.ACCOUNT}")
+
+    monkeypatch.setattr(ddc, "write_json", refuse)
+    rc, shown, _, _ = run(tmp_path, bucket())
+    assert rc == 1 and len(shown) == 1 and "PermissionError" in shown[0] and made.ACCOUNT not in shown[0]
+
+
+def test_a_check_that_died_is_reported_and_its_previous_verdict_kept(tmp_path, monkeypatch):
+    folder = tmp_path / "home" / "local_data" / "daily_data_check"
+    folder.mkdir(parents=True)
+    (folder / "last.json").write_text(json.dumps({"status": "running", "started": "2026-01-01T00:00:00+00:00"}),
+                                      encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(cp, "check", lambda *a: seen.append(
+        json.loads((folder / "last.json").read_text(encoding="utf-8"))) or 1 / 0)
+    shown = run(tmp_path, bucket())[1]
+    assert "did not finish" in shown[0]
+    assert seen[0]["previous"]["verdict"] == "did not finish"
+
+
+def test_an_unpublished_answer_key_profile_is_one_failure(tmp_path):
+    objects = bucket()
+    del objects[f"users/{made.SLUG}/2026-09.json.gz"]
+    rc, shown, last, _ = run(tmp_path, objects)
+    assert last["failures_by_rule"]["answer_key"] == 1 and cp.NO_KEY_PROFILE in shown[0]
+
+
+def test_no_published_data_is_not_a_pass(tmp_path):
+    rc, _, last, _ = run(tmp_path, {})
+    assert (rc, last["verdict"]) == (1, "error") and "no published data" in last["reason"]
+
+
+def test_a_run_uploaded_after_the_start_is_set_aside(tmp_path, capsys):
+    objects = bucket()
+    later = {**made.run_file(), "start_time": made.TS + 1}
+    stamp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1)).strftime("%Y%m%dT%H%M%SZ")
+    objects[f"raw/{made.ACCOUNT}/{stamp}-b.ndjson.gz"] = packed(later)
+    rc, shown, last, _ = run(tmp_path, objects)
+    assert (rc, shown) == (0, []) and "set aside 1 runs" in capsys.readouterr().out
+
+
+def test_only_the_last_14_days_of_logs_are_kept(tmp_path):
+    folder = tmp_path / "home" / "local_data" / "daily_data_check"
+    folder.mkdir(parents=True)
+    for day in range(1, 21):
+        (folder / f"2020-01-{day:02}.log").write_text("x", encoding="utf-8")
+    run(tmp_path, bucket())
+    assert len(list(folder.glob("*.log"))) == ddc.KEEP_LOGS
+
+
+@pytest.mark.parametrize("last, says", [
+    (None, "no daily data check result yet"),
+    ({"status": "finished", "verdict": "failed"}, "did not pass: failed"),
+    ({"status": "finished", "verdict": "passed", "finished": "2026-01-01T00:00:00+00:00"}, "over 2 days old"),
+    ({"status": "finished", "verdict": "passed", "finished": "2026-01-03T12:00:00+00:00"}, ""),
+    ({"status": "running", "started": "2026-01-01T00:00:00+00:00"}, "did not finish"),
+])
+def test_the_warning_line(tmp_path, last, says):
+    if last:
+        (tmp_path / "last.json").write_text(json.dumps(last), encoding="utf-8")
+    line = ddc.warning_line(tmp_path, dt.datetime.fromisoformat("2026-01-04T00:00:00+00:00"))
+    assert says in line if says else line == ""
+
+
+def test_a_failed_player_check_keeps_its_text_and_line_numbers_count(tmp_path, monkeypatch):
+    for line in (1, 2):
+        def fail(*a, line=line):
+            raise cp.PlayerCheckFailed(f"a player's check failed: KeyError at line {line}")
+
+        monkeypatch.setattr(cp, "check", fail)
+        rc, shown, last, _ = run(tmp_path, bucket())
+        assert last["reason"] == f"could not finish: a player's check failed: KeyError at line {line}"
+        assert rc == 1 and len(shown) == 1
+
+
+@pytest.mark.parametrize("fetch", ["first", "totals-1"])
+@pytest.mark.parametrize("deploys, rc", [(3, 0), (4, 1)])
+def test_every_fetch_is_repeated_after_a_deploy_a_few_times(tmp_path, monkeypatch, fetch, deploys, rc):
+    objects = late(bucket())
+    objects["users/_stats.json.gz"] = packed({**made.totals(), "allRuns": 2})
+    s3, lock, fetched, real = FakeS3(objects), tmp_path / "deploy.lock", [], ddc.download
+
+    def download(client, cache_root, data, started):
+        aside = real(client, cache_root, data, started)
+        if data.name.startswith(fetch):
+            fetched.append(data.name)
+            if len(fetched) <= deploys:
+                lock.write_text("{}", encoding="utf-8")
+        if data.name.startswith("totals-"):
+            s3.objects["users/_stats.json.gz"] = packed(made.totals())
+        return aside
+
+    monkeypatch.setattr(ddc, "download", download)
+    if fetch == "first":
+        s3.objects["users/_stats.json.gz"] = packed(made.totals())
+    got, _, last, _ = run(tmp_path, None, Clock(lambda: lock.unlink(missing_ok=True)), s3)
+    assert got == rc and len(fetched) == 4
+    if rc:
+        assert last["reason"] == "could not finish: deploys kept interrupting the download"
+
+
+def test_it_lets_the_daily_tests_take_their_lock_first(tmp_path):
+    daily = tmp_path / "home" / "local_data" / "daily_tests" / "daily.lock"
+    daily.parent.mkdir(parents=True)
+    other = run_lock._Lock(daily)
+
+    def step():
+        if len(clock.slept) == 1:
+            assert other.try_take()
+        else:
+            other.drop()
+
+    clock = Clock(step)
+    assert run(tmp_path, bucket(), clock)[0] == 0
+    assert clock.slept == [120, ddc.POLL_S]
+
+
+@pytest.mark.parametrize("prefix", ["ids/", "raw/"])
+def test_a_key_deleted_during_the_ids_or_raw_download_is_retried(tmp_path, prefix):
+    class Gone(Exception):
+        response = {"Error": {"Code": "NoSuchKey"}}
+
+    def gone(key):
+        if key.startswith(prefix):
+            s3.on_get = None
+            raise Gone()
+
+    s3 = FakeS3(bucket())
+    s3.on_get = gone
+    assert run(tmp_path, None, s3=s3)[0] == 0
+    assert len([k for k in s3.got if k.startswith(prefix)]) == 2
