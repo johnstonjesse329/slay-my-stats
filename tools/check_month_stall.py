@@ -384,6 +384,7 @@ def main():
         print("check_month_stall: Playwright or cryptography is missing (use infra/.venv/Scripts/python)", file=sys.stderr)
         return 2
 
+    skipped = 0
     started, proc, work = time.time(), None, Path(tempfile.mkdtemp(prefix="smst-stall-"))
     try:
         users = users_dir()
@@ -395,6 +396,7 @@ def main():
         if len(profile["months"]) < 2:
             print(f"check_month_stall: {' and '.join(TWO_MONTHS)} need a profile with at least two months; "
                   f"{profile['slug']} has {len(profile['months'])}, so they are not run", file=sys.stderr)
+            skipped = sum(n in TWO_MONTHS for n in names)
             names = [n for n in names if n not in TWO_MONTHS]
             if not names:
                 return 2
@@ -437,7 +439,8 @@ def main():
     if args.json:
         args.json.write_text(json.dumps({"profile": profile, "fault_month": fault_month, "results": results}, indent=1),
                              encoding="utf-8")
-    print(f"check_month_stall: {'measured' if args.report else f'{failed} failed'} ({time.time() - started:.0f} s)")
+    print(f"check_month_stall: {'measured' if args.report else f'{failed} failed'}"
+          f"{f', {skipped} scenarios skipped' if skipped else ''} ({time.time() - started:.0f} s)")
     return 1 if failed else 0
 
 
