@@ -208,17 +208,13 @@ html { -webkit-tap-highlight-color: transparent; }
 .pb-table thead th { width: auto; height: 52px; font-weight: 700; font-size: var(--fs-md); text-align: center; white-space: nowrap; border-bottom: 0; }
 /* The character row stays in view while the long table scrolls past (most of all on a phone).
    The panel's own colour, so rows slide under it; a shadow stands in for the border, which a
-   sticky cell's collapsed border doesn't carry. */
-.pb-table thead th { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; background: var(--panel); box-shadow: inset 0 3px 0 var(--c, transparent), inset 0 -1px 0 var(--hairline); }
-/* On a phone the filter bar's rounded lower corners and a 1px gap leave a sliver above the stuck
-   header; a panel-coloured strip reaching up under the bar keeps scrolling text from showing there. */
-@media (max-width: 700px) {
-  .pb-table thead th::before, .fav-card-table thead th::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 12px; background: var(--panel); pointer-events: none; }
-}
+   stuck head's collapsed border doesn't carry. */
+.pb-table thead { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; }
+.pb-table thead th { background: var(--panel); box-shadow: inset 0 3px 0 var(--c, transparent), inset 0 -1px 0 var(--hairline); }
 .pb-table thead th:first-child { width: 11rem; box-shadow: inset 0 -1px 0 var(--hairline); }
 .pb-table tbody th { text-align: left; color: var(--text-dim); font-weight: 500; font-size: var(--fs-md); }
 .pb-table td { text-align: center; color: var(--text); font-weight: 600; font-size: var(--fs-md); }
-.pb-table thead th.pb-total { background: var(--inset); box-shadow: inset 0 -1px 0 var(--hairline); color: var(--text); }
+.pb-table thead th.pb-total { background: var(--inset); box-shadow: inset 1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); color: var(--text); }
 .pb-char-icon { width: 22px; height: 22px; vertical-align: middle; margin-right: 0.4rem; }
 .pb-table tr.pb-tier th { padding-left: 1.25rem; font-size: var(--fs-md); }
 .pb-table tr.pb-tier td { font-size: var(--fs-sm); color: var(--text-dim); padding-block: 0.65rem; }
@@ -480,9 +476,10 @@ html { -webkit-tap-highlight-color: transparent; }
 .fav-bychar-bar .fav-who { margin: 0; }
 .pivot.fav-card-table { min-width: 0; }
 /* The slot headers follow the table down the page: the wrap must not clip or
-   scroll, or the sticky cells would stick to it instead of the viewport. */
+   scroll, or the sticky head would stick to it instead of the viewport. */
 .pivot-wrap.fav-bychar-wrap { overflow: visible; contain: none; }
-.fav-card-table thead th { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; background: var(--panel); box-shadow: inset 0 -2px 0 var(--hairline); }
+.fav-card-table thead { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; }
+.fav-card-table thead th { background: var(--panel); box-shadow: inset 0 -2px 0 var(--hairline); }
 /* One shared full-width grid of equal columns. Each cell holds You above All players (dimmed a
    little), a hairline between, and a hairline divides one character from the next. */
 .fav-card-table { --fav-card-w: var(--card-l); --fav-h: calc(var(--fav-card-w) * 454 / 332 + 13px); table-layout: fixed; width: 100%; }
@@ -572,12 +569,34 @@ html { -webkit-tap-highlight-color: transparent; }
   .seeds-preview .seed-detail-panel { padding-top: 0; }
 }
 /* Cards, Relics and Seeds: the column headings stay put while the rows scroll.
-   box-shadow, not a border: a collapsed border stays behind when the cell sticks. */
+   box-shadow, not a border: a collapsed border stays behind when the head sticks. */
 #cards-table-main thead, #seeds-table thead, #relics-table thead { position: sticky; top: 0; z-index: 2; }
-/* Where the filter bar always sticks, the Cards and Relics lists flow with the page (clip, not
-   scroll, so the headings stick to the viewport) and their headings sit just under the bar. */
+/* Every stuck table head is opaque, with an underlay behind its cells: rows show through the
+   translucent collapsed borders between them, where a head's own background does not paint, and a
+   sub-pixel gap can open above the first row. The underlay sits on the cells, not the thead: WebKit
+   does not make a thead the containing block of an absolute child, so there it would cover the whole
+   table. The head's z-index keeps it inside the head's stacking context. */
+.pb-table thead, .fav-card-table thead, #cards-table-main thead, #seeds-table thead, #relics-table thead { background: var(--panel); }
+.pb-table thead th, .fav-card-table thead th, #cards-table-main thead th, #seeds-table thead th, #relics-table thead th { position: relative; }
+.pb-table thead th::before, .fav-card-table thead th::before, #cards-table-main thead th::before, #seeds-table thead th::before, #relics-table thead th::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 -1px; background: var(--panel); pointer-events: none; }
+/* The frozen Relics column is its own stacking context, so its underlay paints over the cell's own
+   hairlines and hover wash: it repeats them. */
+#relics-table thead tr:last-child th:first-child::before { box-shadow: inherit; background-image: inherit; }
+/* The underlay covers a column divider drawn as a collapsed border, so these header cells draw it. */
+#cards-table-main thead th.cards-all-start, #relics-table thead th.cards-all-start, #cards-table-main thead th.cards-group-all, #relics-table thead th.cards-group-all { box-shadow: inset 1px 0 0 var(--hairline), inset 0 -1px 0 var(--hairline); }
+/* Only the first row reaches up: a lower row's underlay must not cover the line above it. */
+.pb-table thead tr:first-child th::before, .fav-card-table thead tr:first-child th::before, #cards-table-main thead tr:first-child th::before, #seeds-table thead tr:first-child th::before, #relics-table thead tr:first-child th::before { top: -4px; }
+.detail-run-header-row::before { content: ""; position: absolute; z-index: -1; inset: -4px 0 0; background: inherit; pointer-events: none; }
+/* On a phone the filter bar and a 1px gap leave a sliver above these two stuck heads; an underlay
+   reaching further up under the bar keeps scrolling text from showing there. */
+@media (max-width: 700px) {
+  .pb-table thead tr:first-child th::before, .fav-card-table thead tr:first-child th::before { top: -12px; }
+}
+/* Where the filter bar always sticks, the Cards and Relics lists flow with the page and their
+   headings sit just under the bar. The list must not clip or scroll: WebKit sticks a head to a
+   clipping box too, which would push it down over the rows. */
 @media (min-width: 1000px) and (min-height: 600px) {
-  .relics-list, .cards-list { max-height: none; overflow: clip; contain: none; }
+  .pivot-wrap.relics-list, .pivot-wrap.cards-list { max-height: none; overflow: visible; contain: none; }
   #cards-table-main thead, #relics-table thead { top: var(--filter-bar-h, 0px); }
 }
 #cards-table-main thead th, #seeds-table thead th, #relics-table thead th { background: var(--panel); border-bottom: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
@@ -4178,7 +4197,7 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
 }
 /* The Overview's Jump to bar sits above the run statistics table, whose header sticks below it. */
 #page-overview { --detail-nav-h: 58px; }
-#page-overview .pb-table thead th { top: calc(var(--filter-bar-h, 0px) + var(--detail-nav-h) - 2px); }
+#page-overview .pb-table thead { top: calc(var(--filter-bar-h, 0px) + var(--detail-nav-h) - 2px); }
 @media (max-width: 760px) { #page-overview { --detail-nav-h: 60px; } }
 .detail-summary-table { width: 100%; border-collapse: collapse; margin: 0.5rem 0; font-size: var(--fs-sm); }
 .detail-summary-table caption { text-align: left; color: var(--text-dim); margin-bottom: 0.3rem; }
@@ -4439,7 +4458,7 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   /* A profile's closed bar is that control and plain text (two lines at most), with no box of its own. */
   .filter-head { display: flex; align-items: center; gap: 0.6rem; }
   .filters-text { display: -webkit-box; flex: 1; min-width: 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: var(--fs-sm); line-height: 1.35; color: var(--text); }
-  #shared-filter-bar { padding: 6px 0; gap: 0.6rem; border: 0; box-shadow: none; background: rgba(11, 10, 23, 0.92); }
+  #shared-filter-bar { padding: 6px 0; gap: 0.6rem; border: 0; border-radius: 0; box-shadow: 0 -4px 0 var(--bg-deep); background: var(--bg-deep); }
   /* Open, the panel's box starts below that row. */
   #shared-filter-bar.expanded { position: relative; padding-bottom: 0.75rem; }
   #shared-filter-bar.expanded::before { content: ""; position: absolute; z-index: -1; inset: 58px 0 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-panel); }
