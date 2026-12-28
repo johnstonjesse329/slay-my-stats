@@ -272,13 +272,14 @@ def log_facts(log, seat, solo):
     """Most cards played by hand in one turn and most energy in one turn (the energy the turn
     opened with plus what was gained after that), for one seat. None where the log cannot say,
     with the reason in "why". "unjudged" names why the log cannot prove either count. "fights"
-    counts the log's fights by encounter."""
+    counts the log's fights by encounter, "events" its public events."""
     plays, opened, gained, spent, left = Counter(), {}, Counter(), Counter(), {}
     indexed = False  # only logs with playIndex tell a replayed card from a second play
     attributed = False  # logs from before action0 did not record gained energy
     auto, seats = set(), False
     fights = Counter()
-    for e in public_events(log):
+    events = public_events(log)
+    for e in events:
         a, k = e.get("a") or {}, e.get("k")
         if k == "fight0":
             fights[a.get("enc")] += 1
@@ -315,7 +316,8 @@ def log_facts(log, seat, solo):
         why["energy"] = "the log is from before gained energy was recorded"
     return {"cards": None if "cards" in why else max(plays.values(), default=0),
             "energy": None if "energy" in why else max(v + gained[t] for t, v in opened.items()),
-            "why": why, "unjudged": unjudged, "fights": fights}
+            "why": why, "unjudged": unjudged, "fights": fights,
+            "events": len(events)}
 
 
 # -- One run ------------------------------------------------------------------
@@ -656,10 +658,12 @@ def rule_energy_turn(run):
 
 
 def _lacks_fight(run, facts):
-    """Whether the run file holds a fight the log does not."""
-    held = Counter(room.get("model_id") for n in run.nodes for room in n.get("rooms") or []
+    """Whether the run file holds a fight the log does not. A fight room with no model_id is taken
+    as any log fight the named ones leave over."""
+    held = Counter(room.get("model_id") or None for n in run.nodes for room in n.get("rooms") or []
                    if room.get("room_type") in FIGHT_ROOMS)
-    return bool(held - facts["fights"])
+    unnamed = held.pop(None, 0)
+    return bool(held - facts["fights"]) or unnamed > sum((facts["fights"] - held).values())
 
 
 def _page_partial(run):
@@ -686,15 +690,23 @@ def rule_log_coverage(run):
     return 1, _coverage(run, run.log)
 
 
+def _records_copies(run):
+    """The facts of the other copies the records were read from: records.events is the number of
+    public events of that log, here fewer than the kept log's."""
+    read = (run.pub.get("records") or {}).get("events")
+    return [f for f in run.other_facts if f["events"] == read and f["events"] < run.log["events"]]
+
+
 def shorter_copy_turn(fact):
-    """The published figure is what another publishable copy's log of the run gives."""
+    """The published figure is what the shorter copy the records were read from gives."""
     def test(run, field, published, expected):
-        return any(f[fact] is not None and published in (f[fact], f[fact] or None) for f in run.other_facts)
+        return any(not f[fact] or f["unjudged"] if published is None else published == f[fact]
+                   for f in _records_copies(run))
     return (("published from a shorter copy of the log", test),)
 
 
 def shorter_copy_coverage(run, field, published, expected):
-    return any(not _coverage(run, f) for f in run.other_facts)
+    return any(not _coverage(run, f) for f in _records_copies(run))
 
 
 def abandoned_in_fight(run, field, published, expected):

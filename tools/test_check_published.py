@@ -670,6 +670,7 @@ def test_a_figure_from_a_shorter_copy_is_excepted_and_one_from_no_copy_fails(tmp
     longer = longer_log()
     longer[3]["a"]["n"], longer[-1]["a"]["energy"] = 2, 3
     pub = page()
+    pub["records"]["events"] = len(log())
     data = folder(tmp_path, pub)
     add_copy(data, {**run_file(), "telemetry": {"log": longer}})
     found = cp.check(data, GAME, {rule})[2]
@@ -682,9 +683,37 @@ def test_a_figure_from_a_shorter_copy_is_excepted_and_one_from_no_copy_fails(tmp
 
 def test_a_coverage_note_from_a_shorter_copy_is_excepted(tmp_path):
     raw, pub = covered(measured=())
+    pub["records"]["events"] = len(log()) - 1
     data = folder(tmp_path, pub, raw=raw)
     assert coverage_failures(coverage(data)[2]) == [("partial", "whole")]
     # a shorter copy without the boss fight explains the page's partial
     write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**raw, "telemetry": {"log": log()[1:]}})
     found = coverage(data)[2]
     assert [f["exception"] for f in found] == ["published from a shorter copy of the log"]
+
+
+@pytest.mark.parametrize("shown, events, excepted", [
+    (None, 4, True),  # the short copy records no turn: nothing shown is what it gives
+    (None, 3, False),  # no copy has that many events
+    (9, 4, False),  # the event count matches, the figure does not
+])
+def test_the_shorter_copy_is_the_one_the_records_were_read_from(tmp_path, shown, events, excepted):
+    short = [e for e in log() if e["k"] not in ("turn0", "play1")]
+    pub = page()
+    pub["records"] = {"events": events, **({} if shown is None else {"cardsInTurn": {"n": shown}})}
+    data = folder(tmp_path, pub)
+    write(data / "raw" / ACCOUNT / "0.jsonl.gz", {**run_file(), "telemetry": {"log": short}})
+    found = cp.check(data, GAME, {"cards_in_turn"})[2]
+    assert bool(found) and bool(cp.failures(found)) is not excepted
+
+
+@pytest.mark.parametrize("model", ["", None])
+@pytest.mark.parametrize("extra, lacks", [(0, True), (1, False)])
+def test_an_unnamed_fight_is_recorded_when_the_log_has_one_over(tmp_path, model, extra, lacks):
+    raw, pub = covered()
+    raw["map_point_history"][0][1]["rooms"] = [{"room_type": "monster", "model_id": model}]
+    other = [{"q": -2, "f": 0, "t": 1, "k": "fight0", "a": {"enc": "ENCOUNTER.OTHER"}},
+             {"q": -1, "f": 0, "t": 1, "k": "fight1", "a": {}}]
+    events = other * extra + log()
+    found = coverage(folder(tmp_path, pub, events=events, raw=raw))[2]
+    assert coverage_failures(found) == ([("whole", "partial")] if lacks else [])

@@ -205,8 +205,8 @@ log and `last.json` are in the repo folder's `local_data/daily_data_check/`. It 
 `tools/daily_data_check_accepted.json` (rule, version, field, reason) does not cover, for a rule that checked
 nothing, or when it cannot finish. An entry may name one run by `start_time`; the log then says on every check that
 it is still `known`, or `no longer needed` (remove it). Event counts are compared with the log the site keeps (the
-publishable copy with the most events, the later on a tie), and a figure that another copy's log gives is listed as
-published from a shorter copy, not failed. `log_coverage` fails when a run with records has a fight its log lacks and
+publishable copy with the most events, the later on a tie). A figure that differs is listed as published from a
+shorter copy, not failed, when a copy with `records.events` public events, fewer than the kept log's, gives it. `log_coverage` fails when a run with records has a fight its log lacks and
 the page does not treat the run as partial, or the reverse; the report counts such runs by mod version. The same set of failures pops up once, and `release.py run` keeps printing a
 warning that never blocks. Install the task only once the check passes. A deliberate change to a published field
 updates `tools/answer_key.json` in the same commit. `tools/install_daily_data_check.ps1` registers the
