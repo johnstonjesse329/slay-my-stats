@@ -15,7 +15,7 @@ branch's own build and on the `origin/main` baseline; `ship.py` runs it again on
   "acceptance": ["plain-language criterion", "..."],
   "player": "slug",                      optional; a profile that has the data the check needs
   "rederive": true,                      optional boolean, local runs only; see "Re-derived data" below
-  "reparse": {"uploads": ["<file>"]},    optional, needs "rederive": true; see "Re-parsed uploads" below
+  "reparse": {"uploads": ["<stamp>"]},    optional, needs "rederive": true; see "Re-parsed uploads" below
   "checks": [
     {
       "name": "...",
@@ -82,15 +82,16 @@ puts on a run) still shows the old values locally. Such a spec also names the ra
 
 ```json
 "rederive": true,
-"reparse": {"uploads": ["20260101T000000Z-AAAAAAAAAAAAAAAA.mod.ndjson.gz"]}
+"reparse": {"uploads": ["20260101T000000Z"]}
 ```
 
-Each name is a file under the main checkout's `local_data/raw/<the player's Steam id>/` (bare names, so the id stays
-out of the repo). Before re-deriving, each build sends those uploads through its own ingest
-(`handler.process_upload`) into its scratch copy: the runs in them are replaced by that worktree's parse and every
-other stored run stays. The newest upload holding the run is normally the one to list. A listed upload that is missing
-refuses the run and says where to copy it from; one that gives the player no run refuses too. Gamma and prod runs
-ignore the key.
+Each entry is only the timestamp at the start of an upload's file name. Never write the whole name: its random suffix
+is a lookup token on the public site and this repo is public, so a value with the suffix is refused. The stamp must
+match exactly one file under the main checkout's `local_data/raw/<the player's Steam id>/`. Before re-deriving, each
+build sends that upload through its own ingest (`handler.process_upload`) into its scratch copy: the runs in it are
+replaced by that worktree's parse and every other stored run stays. The newest upload holding the run is normally the
+one to list. No matching file, or more than one, refuses the run; so does an upload that gives the player no run or
+has any run held or rejected (the refusal gives the counts). Gamma and prod runs ignore the key.
 
 ## Patched runs
 

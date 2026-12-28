@@ -329,8 +329,8 @@ browser's copy of the data (see "Patched runs" in `intent-checks/README.md`).
 A change whose visible effect comes from how a run is derived at ingest (numbers read from a stored event log) shows
 nothing in a local run, because both builds serve the same stored profile. Such a spec sets `"rederive": true`: the
 local runs (branch and baseline) then each re-derive a scratch copy of the player's profile with their own worktree's
-code (under `D:\smst-intent-scratch`, removed afterwards) and serve that. A parser change also lists the raw uploads to
-re-parse (`"reparse"`), so each side shows its own parse of those runs. Both keys change nothing on gamma and prod, and
+code (under `D:\smst-intent-scratch`, removed afterwards) and serve that. A parser change also lists the timestamps of the
+raw uploads to re-parse (`"reparse"`), so each side shows its own parse of those runs. Both keys change nothing on gamma and prod, and
 a spec without them runs exactly as before; see "Re-derived data" and "Re-parsed uploads" in `intent-checks/README.md`. The gate code that runs
 is the `tools/` of the checkout `release.py` is started from.
 

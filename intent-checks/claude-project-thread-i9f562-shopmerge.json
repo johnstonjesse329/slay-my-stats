@@ -7,7 +7,7 @@
   ],
   "player": "splitswigs",
   "rederive": true,
-  "reparse": {"uploads": ["20261215T010812Z-5y4l8_JWHWpzsdaG.mod.ndjson.gz"]},
+  "reparse": {"uploads": ["20261215T010812Z"]},
   "checks": [
     {
       "name": "One shop visit is one screen",

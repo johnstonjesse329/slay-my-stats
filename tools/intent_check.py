@@ -94,7 +94,7 @@ def spec_path(branch: str) -> str:
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "reparse", "checks"}
 CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch"}
-UPLOAD_NAME_RX = re.compile(r"^\d{8}T\d{6}Z-[A-Za-z0-9_-]{16}(?:\.mod)?\.ndjson\.gz$")
+UPLOAD_STAMP_RX = re.compile(r"\d{8}T\d{6}Z")  # never the whole name: its random suffix is a lookup token
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
@@ -176,19 +176,19 @@ def _validate_expect(where: str, e) -> list[str]:
 def _validate_reparse(obj: dict) -> list[str]:
     v = obj["reparse"]
     if not isinstance(v, dict):
-        return ["spec: reparse must be {\"uploads\": [\"<upload file name>\"]}"]
+        return ["spec: reparse must be {\"uploads\": [\"<upload timestamp>\"]}"]
     out = _unknown("spec reparse", v, {"uploads"})
     ups = v.get("uploads")
-    if not (isinstance(ups, list) and ups and all(isinstance(u, str) and UPLOAD_NAME_RX.match(u) for u in ups)):
-        out.append("spec: reparse.uploads must be a non-empty list of raw upload file names, without a folder "
-                   "(the folder is the player's own, so no Steam id goes in the spec)")
+    if not (isinstance(ups, list) and ups and all(isinstance(u, str) and UPLOAD_STAMP_RX.fullmatch(u) for u in ups)):
+        out.append("spec: reparse.uploads must be a non-empty list of upload timestamps like 20260101T000000Z "
+                   "(not the file name: its suffix is a lookup token, and no Steam id goes in the spec)")
     if obj.get("rederive") is not True:
         out.append("spec: reparse needs \"rederive\": true")
     return out
 
 
 def reparse_uploads(spec: dict) -> list[str]:
-    """The raw upload file names a validated spec asks the local runs to re-parse (empty without "reparse")."""
+    """The raw upload timestamps a validated spec asks the local runs to re-parse (empty without "reparse")."""
     return list((spec.get("reparse") or {}).get("uploads", ()))
 
 
@@ -367,7 +367,7 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 
 
 SCRATCH_ROOT = Path(os.environ.get("SMS_INTENT_SCRATCH") or r"D:\smst-intent-scratch")
-# Runs in the worktree. With upload names (a spec's "reparse") each of those raw uploads first goes through the
+# Runs in the worktree. With upload files (a spec's "reparse") each of those raw uploads first goes through the
 # worktree's own ingest (handler.process_upload), which replaces just the runs it holds in the scratch profile.
 # The parser needs the game data a fresh worktree lacks, so it is borrowed first, as the build does; Steam is
 # never asked.
@@ -384,8 +384,12 @@ REDERIVE = ("import sys, json\n"
             "handler.steam_branches = lambda: {}\n"
             "for name in sorted(uploads):\n"
             "    got = handler.process_upload('raw/%s/%s' % (sid, name), store, lookup_name=lambda _: None) or {}\n"
+            "    stamp = name.split('-')[0]\n"
+            "    if got.get('held') or got.get('rejected'):\n"
+            "        sys.exit('re-parsing upload %s left runs out: %d held, %d rejected'\n"
+            "                 % (stamp, got.get('held', 0), got.get('rejected', 0)))\n"
             "    if got.get('status') != 'done' or got.get('slug') != slug or not got.get('added', 0) + got.get('duplicates', 0):\n"
-            "        sys.exit('re-parsing %s gave no run of this profile: %s' % (name, got))\n"
+            "        sys.exit('re-parsing upload %s gave no run of this profile: %s' % (stamp, got))\n"
             "print(json.dumps(rp.rederive_measured(store, sid, slug, redo=True)))\n")
 
 
@@ -406,8 +410,8 @@ def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=N
     """A scratch copy of `player`'s stored profile and event logs, re-derived with `worktree`'s OWN code (a subprocess
     in the worktree: the baseline's reading for the baseline, the branch's for the branch), yielded as a users folder
     for SMS_LOCAL_USERS. Lives at <scratch>/<slug>/<label>, created fresh and removed afterwards; the main checkout's
-    local_data is only read. `reparse` names raw uploads under local_data/raw/<the player's id>/ to re-parse into the copy
-    first. Anything that stops either step raises IntentError: never a pass."""
+    local_data is only read. `reparse` gives the timestamps of raw uploads under local_data/raw/<the player's id>/ to
+    re-parse into the copy first; each must match exactly one file. Anything that stops either step raises IntentError: never a pass."""
     wt = Path(worktree).resolve()
     main = main_checkout(wt)
     root = Path(scratch_root) if scratch_root else SCRATCH_ROOT
@@ -423,11 +427,17 @@ def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=N
         if not (src_users / f"{player}.json.gz").is_file() or not logs.is_dir():
             raise IntentError(f"rederive: {player} has no stored profile or no stored event logs under {main / 'local_data'}")
         raw = main / "local_data" / "raw" / sid
-        for name in reparse:
-            if not (raw / name).is_file():
-                raise IntentError(f"reparse: the raw upload {name} is missing. Copy it from raw/<{player}'s Steam id>/{name} "
-                                  f"in the data bucket (or a pinned copy of it) to {main / 'local_data' / 'raw'}"
-                                  f"{os.sep}<that id>{os.sep}{name}")
+        uploads = []
+        for stamp in reparse:
+            found = sorted(f.name for f in raw.glob(f"{stamp}-*.ndjson.gz"))
+            if not found:
+                raise IntentError(f"reparse: no raw upload {stamp} for {player}. Copy the file starting {stamp}- from "
+                                  f"raw/<{player}'s Steam id>/ in the data bucket (or a pinned copy of it) to "
+                                  f"{main / 'local_data' / 'raw'}{os.sep}<that id>{os.sep}")
+            if len(found) > 1:
+                raise IntentError(f"reparse: {len(found)} raw uploads of {player} start {stamp}; exactly one must. "
+                                  f"Move the others out of the raw folder")
+            uploads += found
         (dest / "users").mkdir(parents=True)
         for f in src_users.iterdir():
             if f.is_file() and (f.name.startswith("_") or f.name.startswith(player + ".")):
@@ -439,12 +449,12 @@ def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=N
             (dest / "ids").mkdir()
             for f in (main / "local_data" / "ids").glob(f"{sid}.*"):  # how ingest finds the profile
                 shutil.copy2(f, dest / "ids" / f.name)
-            for name in reparse:
+            for name in uploads:
                 shutil.copy2(raw / name, dest / "raw" / sid / name)
             for extra in ("coop", "builds"):  # what ingest reads besides the profile: partner games, game versions
                 if (main / "local_data" / extra).is_dir():
                     shutil.copytree(main / "local_data" / extra, dest / extra)
-        p = subprocess.run([_python(main), "-c", REDERIVE, str(wt), str(dest), sid, player, str(main), *reparse], cwd=wt,
+        p = subprocess.run([_python(main), "-c", REDERIVE, str(wt), str(dest), sid, player, str(main), *uploads], cwd=wt,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
         try:
             got = json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else None
@@ -452,6 +462,8 @@ def rederived_users(worktree, player: str, slug: str, label: str, scratch_root=N
             got = None
         if not isinstance(got, dict):
             tail = "\n".join(((p.stderr or "") + (p.stdout or "")).replace(sid, "<id>").strip().splitlines()[-6:])
+            for name in uploads:  # this can end up in a shared report: the suffix stays on this machine
+                tail = tail.replace(name.split(".")[0], name.split("-")[0])
             raise IntentError(f"rederive: re-deriving {player} with {wt}'s own code failed (exit {p.returncode}):\n{tail}")
         if got.get("errors") or got.get("exhausted") or not got.get("runs"):
             raise IntentError(f"rederive: re-deriving {player} with {wt}'s own code did not read every log: {got}")
