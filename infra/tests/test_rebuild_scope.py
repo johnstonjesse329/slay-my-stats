@@ -293,5 +293,13 @@ class CatalogTests(ScopedBase):
         self.assertIn("3 profile(s) rebuilt", out.getvalue())
 
 
+class ShopScope(unittest.TestCase):
+    def test_step_29_matches_a_compact_shop_entry_and_not_a_maps_shop_key(self):
+        needle = rebuild_scope.PARSER_SCOPES[29]["line_contains"]
+        compact = lambda help: json.dumps({"slay_my_stats_mod": {"help": help}}, separators=(",", ":"))
+        self.assertIn(needle, compact([{"kind": "shop", "floor": 3}]))
+        self.assertNotIn(needle, compact([{"kind": "map", "shop": [1, 2]}]))
+
+
 if __name__ == "__main__":
     unittest.main()

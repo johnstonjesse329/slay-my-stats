@@ -220,6 +220,13 @@ class RunHelpRender(unittest.TestCase):
         dropped = dict(sel, options=["CARD.A"], apart=True)  # a one-option call is not drawn; its mark carries on
         self.assertEqual(count([sel, dropped, sel]), "2")
 
+    def test_an_unjudged_shop_lists_every_purchase_and_shows_no_verdict(self):
+        entry = {k: v for k, v in self.SHOP.items() if k not in ("call", "bot", "followedCall")}
+        html = render({}, 3, [dict(entry, callRaw={"src": "bot", "pick": 1})])["floor"]
+        self.assertIn("Card Removal Service", html)
+        self.assertNotIn("Followed", html)
+        self.assertNotIn("Went another way", html)
+
     def test_shop_lists_every_purchase_and_names_the_advised_card(self):
         html = render({}, 3, [self.SHOP])["floor"]
         self.assertIn("Went another way · suggested B</span>", html)

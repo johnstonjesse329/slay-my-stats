@@ -96,9 +96,10 @@ PARSER_SCOPES = {
          "handler_unchanged": True},
     # 29: the shop entries of one visit are merged across other help entries, the call judged is that of the first one
     # asked on, and entries that must not read as repeats get "apart"; only mod uploads with a shop help entry can parse
-    # differently ("shop" also matches a map entry's "shop" key, which only widens the set). handler.py is untouched and
+    # differently (the raw line is stored as the mod wrote it, compact JSON, so the needle is its "kind":"shop"; a map
+    # entry's "shop" key does not match). handler.py is untouched and
     # reads no run "help": the month files, tallies and held logic rebuild_profile derives do not count help screens.
-    29: {"label": "mod uploads with a shop", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"shop\"",
+    29: {"label": "mod uploads with a shop", "raw_suffix": ".mod.ndjson.gz", "line_contains": "\"kind\":\"shop\"",
          "handler_unchanged": True},
 }
 

@@ -676,7 +676,7 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
                            self.split_shop(["CARD.B", "CARD.D"]), self.split_shop(["CARD.B"]), self.split_shop(["CARD.A"])])
         self.assertEqual([[o["id"] for o in e["options"]] for e in got],
                          [["CARD.A", "CARD.B"], ["CARD.B", "CARD.D"], ["CARD.A"]])
-        self.assertEqual([len(e.get("repeats", [])) for e in got], [1, 1, 0])  # CARD.A left the first group's stock
+        self.assertEqual([len(e.get("repeats", [])) for e in got], [1, 1, 0])
         self.assertEqual([e.get("apart", False) for e in got], [False, True, True])
         self.assertEqual(handler.run.help_violations(got), [])
 
@@ -691,13 +691,54 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(entry["ours"], {"pick": 1, "model_pick": 2, "take": [None, 0.4, 0.6], "barred": [[2, "x"]]})
         self.assertIs(entry["followedCall"], True)  # CARD.C was bought at this visit
 
-    def test_help_shop_call_is_the_first_entrys_when_nobody_asked_or_the_pick_cannot_move(self):
+    def test_help_shop_call_is_the_first_entrys_when_nobody_asked(self):
         entry, = self.helped([self.split_shop(["CARD.A", "CARD.B"], asked=False, pick=0),
                               self.split_shop(["CARD.B"], asked=False, pick=0, taken=["CARD.A"])])
         self.assertEqual((entry["call"]["pick"], entry["asked"], entry["followedCall"]), (0, False, True))
         entry, = self.helped([self.split_shop(["CARD.A", "CARD.B"], asked=False, pick=0),
-                              self.split_shop(["CARD.B"], pick=5)])
+                              self.split_shop(["CARD.B"], asked=False, pick=5)])
         self.assertEqual(entry["call"]["pick"], 0)
+
+    def test_help_shop_entry_never_joins_an_earlier_group(self):
+        got = self.helped([self.split_shop(["CARD.A", "CARD.B", "CARD.C"]), self.split_shop(["CARD.B", "CARD.C", "CARD.D"]),
+                           self.split_shop(["CARD.A", "CARD.C"])])
+        self.assertEqual(len(got), 3)
+        self.assertEqual(handler.run.help_violations(got), [])
+
+    def test_help_shop_asked_part_without_a_usable_call_is_unjudged(self):
+        for extra in ({}, {"call": {"src": "bot", "pick": 5}}):
+            with self.subTest(extra=extra):
+                first = self.split_shop(["CARD.A", "CARD.B"], asked=False, pick=0)
+                first["options"] = [{"id": "CARD.A", "mark": "green"}, "CARD.B"]
+                entry, = self.helped([first, self.split_shop(["CARD.B"], taken=["CARD.A", "RELIC.X"], error="NoDeck", **extra)])
+                self.assertEqual((entry["callRaw"], entry["error"]), ({"src": "bot", "pick": 0}, "NoDeck"))
+                for k in ("call", "bot", "followed", "followedCall"):
+                    self.assertNotIn(k, entry)
+                self.assertEqual(entry["modTaken"], ["CARD.A", "RELIC.X"])
+
+    def test_help_shop_later_call_is_judged_on_purchases_from_its_part_on(self):
+        first = self.split_shop(["CARD.A", "CARD.B", "CARD.C"], asked=False, pick=0, taken=["CARD.A"])
+        leave = self.split_shop(["CARD.B", "CARD.C"], pick=-1)
+        entry, = self.helped([first, leave])
+        self.assertEqual((entry["taken"], entry["followedCall"]), (["CARD.A"], True))
+        entry, = self.helped([first, dict(leave, taken=["CARD.B"])])
+        self.assertIs(entry["followedCall"], False)
+        entry, = self.helped([first, self.split_shop(["CARD.B"], pick=0)])
+        self.assertNotIn("followedCall", entry)
+
+    def test_help_shop_without_any_taken_list_has_none(self):
+        parts = [self.split_shop(["CARD.A", "CARD.B"], pick=-1), self.split_shop(["CARD.B"])]
+        for p in parts:
+            del p["taken"]
+        entry, = self.helped(parts)
+        for k in ("taken", "modTaken", "followedCall"):
+            self.assertNotIn(k, entry)
+
+    def test_help_violations_ignore_ids_that_cleaning_drops(self):
+        with self.assertNoLogs("run", "ERROR"):
+            got = self.helped([self.split_shop(["CARD.A", "CARD.B"]), self.split_shop(["CARD.A", "CARD.MOD-X"]),
+                               self.split_shop(["CARD.MOD-Y"])])
+        self.assertEqual(handler.run.help_violations(got), [])
 
     def test_help_violations_fire_on_a_split_shop_repeat(self):
         shop = lambda ids: {"kind": "shop", "floor": 3, "options": [{"id": i} for i in ids], "taken": []}
