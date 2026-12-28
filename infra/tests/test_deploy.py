@@ -1786,8 +1786,7 @@ class IngestTestGate(unittest.TestCase):
 
     def test_the_change_list_watches_run_py_lambda_and_tests(self):
         self.assertEqual(set(deploy.TEST_FILES), {"run.py", "infra/lambda", "infra/tests",
-                                                  "tools/power_curve/derive_telemetry.py",
-                                                  "tools/power_curve/fight_hp.py", "tools/deploy.py"})
+                                                  "tools/power_curve/derive_telemetry.py", "tools/deploy.py"})
 
     def test_the_measured_suite_with_the_derivation_guard_is_in_the_gate(self):
         self.assertIn("infra.tests.test_measured", deploy.TEST_MODULES)

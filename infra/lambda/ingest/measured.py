@@ -248,17 +248,14 @@ def party_numbers(events, costs, junk=frozenset()):
     in_turn = {}  # (from, to, turn) -> {"damage": n, "block": n}
     given, cards_given = set(), [0] * size
     enemies = set()
-    cause, is_ally = dt.fight_hp.read(events)
     for event in events:
         a = event.get("a") or {}
         if event.get("k") == "snap":
             creatures = a.get("creatures")
             if isinstance(creatures, list):
                 enemies.update(c["combatId"] for c in creatures
-                               if isinstance(c, dict) and "move" in c and type(c.get("combatId")) is int
-                               and not is_ally(c["combatId"], c.get("c")))
-        elif (event.get("k") == "hit" and a.get("enemy") is True and type(a.get("targetId")) is int
-              and not is_ally(a["targetId"], a.get("t"))):
+                               if isinstance(c, dict) and "move" in c and type(c.get("combatId")) is int)
+        elif event.get("k") == "hit" and a.get("enemy") is True and type(a.get("targetId")) is int:
             enemies.add(a["targetId"])
     enemy_attacks, debilitate, reduced_hits, redirected_hits = [], {}, set(), set()
     plot_grants, hand_draws = {}, {}
@@ -401,7 +398,7 @@ def party_numbers(events, costs, junk=frozenset()):
                 resolved[a["damageId"]] = (contributor(previous), dealer, max(0, hp - base_hp))
         elif kind == "hit" and a.get("enemy") is True:
             credit = resolved.pop(count(a.get("damageId")), None)
-            if credit and cause.get(dt.fight_hp.ref(event)) in dt.COUNTED:
+            if credit:
                 helper, dealer, hp = credit
                 add(helper, dealer, "damage", hp)
         previous_kind, previous = kind, a

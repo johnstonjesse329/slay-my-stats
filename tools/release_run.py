@@ -53,8 +53,7 @@ LAMBDA_INPUTS = (
     "tools/game_builds.py", "tools/game_builds_policy.json", "tools/game_data_resolver.py",
     "tools/build_measured_cards.py", "tools/build_known_ids.py", "tools/retired_ids.json",
     "tools/synergy_precision.py", "tools/pick_model/cards.py", "tools/pick_model/solves.json",
-    "tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py",
-    "tools/power_curve/fight_demand.py",
+    "tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_demand.py",
     "tools/power_curve/archetypes.py", "tools/power_curve/power_curve.py", "tools/power_curve/approaches.py",
     "tools/power_curve/gamma_curves.py",
 )

@@ -267,80 +267,6 @@ class PartyDamage(unittest.TestCase):
         self.assertNotIn("damageBySlot", rows[1])
 
 
-class OnlyLivingEnemiesCount(unittest.TestCase):
-    """Teammate damage, records and turn peaks read the same causes as the floor numbers (fight_hp.py)."""
-
-    @staticmethod
-    def log(*items):
-        items = [("fight0", {"enc": "ENCOUNTER.TOAD", "damageSlots": 2, "support": 1}), *items, ("fight1", {})]
-        return [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]
-
-    @staticmethod
-    def snapshot(players=1):
-        you = [{"c": "P", "you": True, "slot": i} for i in range(players)]
-        return ("snap", {"why": "turn0", "creatures": [
-            *you, {"c": "toad", "combatId": 4, "you": False, "hp": 8, "max": 8, "move": "BITE_MOVE"}]})
-
-    @staticmethod
-    def blow(unb, ovk=0, **extra):
-        return ("hit", {"by": "P", "t": "toad", "targetId": 4, "enemy": True, "total": unb, "unb": unb,
-                        "ovk": ovk, "card": "CARD.BASH", **extra})
-
-    def body(self):
-        """A kill, the body set to a billion HP, then a much larger hit on it."""
-        return [("hp", {"c": "toad", "targetId": 4, "d": -8, "hp": 0}), self.blow(8, 3, sourceSlot=0),
-                ("hp", {"c": "toad", "targetId": 4, "d": 999999999, "hp": 999999999}),
-                ("hp", {"c": "toad", "targetId": 4, "d": -500, "hp": 999999499}),
-                self.blow(500, 90, sourceSlot=0)]
-
-    def test_records_and_turn_peaks_ignore_hits_on_a_dead_body(self):
-        import records
-        import showcase
-        log = {"v": 3, "log": self.log(("turn0", {"targetSlot": 0}), *self.body())}
-        got = records.records(log, 0)
-        self.assertEqual((got["damageInTurn"]["n"], got["largestHit"]["n"], got["mostOverkill"]["n"],
-                          got["overkillTotal"]), (11, 11, 3, 3))
-        self.assertEqual(showcase.turn_peaks(log)["hit"], 11)
-
-    def test_teammate_damage_counts_living_enemies_only_and_an_ally_is_no_enemy(self):
-        def boosted(n, target, name):
-            hit = {"action": 2, "sourceSlot": 1, "targetId": target, "card": "CARD.BASH"}
-            return [("damageCalc", {**hit, "before": 8, "after": 12, "modifiers": [{"sourceSlot": 0}]}),
-                    ("damageResolved", {**hit, "originalTargetId": target, "damageId": n, "blocked": 0,
-                                        "intendedHpLoss": 12, "hpLost": 12}),
-                    ("hit", {**hit, "t": name, "damageId": n, "enemy": name == "toad", "unb": 8})]
-        pet = {"c": "toad", "combatId": 4, "you": False, "move": "BITE_MOVE"}
-        friend = {"c": "Osty", "combatId": 7, "you": False, "move": "UNSET_MOVE"}
-        weaken = {"sourceSlot": 0, "d": 1, "n": 1, "p": "POWER.WEAK_POWER"}
-        events = self.log(("snap", {"creatures": [pet, friend]}),
-                          ("pow", {**weaken, "c": "Osty", "targetId": 7}),
-                          ("hp", {"c": "toad", "targetId": 4, "d": -8, "hp": 0}), *boosted(1, 4, "toad"),
-                          ("hp", {"c": "toad", "targetId": 4, "d": 999999999, "hp": 999999999}),
-                          *boosted(2, 4, "toad"))
-        numbers = measured.party_numbers(events, {})
-        self.assertEqual(numbers["supportBySlot"], [{"from": 0, "to": 1, "damage": 4}])
-        self.assertEqual(numbers["debuffsBySlot"], [0, 0])
-
-    def test_a_party_log_with_no_seats_gives_no_seat_turn_records(self):
-        import records
-        log = {"v": 3, "log": self.log(self.snapshot(players=2), ("turn0", {"energy": 3}),
-                                       ("play1", {"auto": False, "card": "CARD.BASH"}),
-                                       ("blk", {"c": "P", "n": 5}), self.blow(8, 3))}
-        for seat in (0, 1):
-            got = records.records(log, seat)
-            self.assertEqual({k: got[k] for k in ("cardsInTurn", "damageInTurn", "blockInTurn", "blockTotal",
-                                                  "largestHit", "mostOverkill", "overkillTotal", "energyInTurn")},
-                             dict.fromkeys(("cardsInTurn", "damageInTurn", "blockInTurn", "blockTotal",
-                                            "largestHit", "mostOverkill", "overkillTotal", "energyInTurn")))
-
-    def test_a_solo_log_with_no_seats_keeps_its_records(self):
-        import records
-        log = {"v": 3, "log": self.log(self.snapshot(), ("play1", {"auto": False, "card": "CARD.BASH"}),
-                                       ("blk", {"c": "P", "n": 5}), self.blow(8, 3))}
-        got = records.records(log, 0)
-        self.assertEqual((got["cardsInTurn"]["n"], got["damageInTurn"]["n"], got["blockTotal"]), (1, 11, 5))
-
-
 class Overkill(unittest.TestCase):
     """Overkill is a fun number: carried on the floor row, never added to any damage figure."""
 
@@ -872,9 +798,9 @@ class DerivationVersionGuard(unittest.TestCase):
     reading wrote (an abandoned attempt's numbers, for one). That is the version in handler.py,
     and this fails loudly the moment the reading's text moves without it."""
 
-    FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "infra/lambda/ingest/measured.py",
+    FILES = ("tools/power_curve/derive_telemetry.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (5, "d286e28bfdd949873f6bb52086288370f891fae097f869049918fc0cef9df202")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (4, "5e4d92cac5386e93a5c69985e5bcc47176397842fdaa58eb77d8a67e7d223190")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib
@@ -886,7 +812,7 @@ class DerivationVersionGuard(unittest.TestCase):
     def test_the_reading_and_its_version_move_together(self):
         self.assertEqual(
             (handler.DERIVATION_VERSION, self.digest()), self.PINNED_AT,
-            "The text of derive_telemetry.py, fight_hp.py, measured.py or records.py changed. If what a run publishes "
+            "The text of derive_telemetry.py, measured.py or records.py changed. If what a run publishes "
             "can differ, bump DERIVATION_VERSION in handler.py (the deploy then re-derives every run's "
             "numbers and records from its stored log); either way put the new pair in PINNED_AT.")
 

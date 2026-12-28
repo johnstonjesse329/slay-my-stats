@@ -385,7 +385,7 @@ The check is a lookup of each ID in the run against that list, so it adds next t
 The upload's result counts the held runs and names the top IDs; the page tells the player, and they're
 reported for trends. `tools/find_unknown_ids.py --bucket slay-my-stats-data` lists every one in `raw/`, with
 the players and builds. After a patch, refresh the game data and deploy. If the parser version, the stats layout (`PICK_SLOTS` and its siblings in the ingest handler), the log reading
-(`DERIVATION_VERSION`, bumped when `derive_telemetry.py`, `fight_hp.py`, `measured.py` or `records.py` change what a run publishes; a test
+(`DERIVATION_VERSION`, bumped when `derive_telemetry.py`, `measured.py` or `records.py` change what a run publishes; a test
 pins their text) or the accepted ID
 list changed, the deploy runs `tools/rebuild_profiles.py --all` and `tools/rebuild_stats.py`; a changed log reading also
 runs `tools/rebuild_profiles.py --measured --all` first, which lists each player's stored logs once, re-reads those logs and replaces (or removes) each
@@ -470,12 +470,6 @@ with `--bucket slay-my-stats-data` (needs AWS credentials). Each has `--dry-run`
   `--scoped` is what the deploy runs: it rebuilds only the profiles the change can affect (a profile's build stamp,
   `PARSER_SCOPES` and the known-ID diff in `tools/rebuild_scope.py`), advances the rest without re-parsing, and rebuilds
   whatever it cannot vouch for. Declare a scope there whenever you bump `PARSER_VERSION`; no entry rebuilds everyone.
-- Damage in `measured` and `records` is only what the players dealt to living enemies. `tools/power_curve/fight_hp.py` gives
-  every enemy HP loss and hit a cause and every reader uses it: allies, hits on a dead body whose HP the game set to a
-  billion, minions leaving with their leader, a bomb blowing itself up and Fur Coat setting HP to 1 are left out. A loss
-  nothing explains still counts. A multiplayer log with no player seats on its events gets no turn records.
-  A turn a mod let the player take back counts once and gives no turn records, and only creatures with the Minion
-  power (or Fabricator bots) count as leaving with their leader.
 - `tools/rebuild_profiles.py --measured` writes `measured` (per-floor energy and cards, for the Keeping Up chart)
   onto runs uploaded before the Lambda worked it out, from their stored event logs, without re-parsing the runs. It
   is the one way to re-derive them after the reading changes (it also re-reads each run's `records`, and removes
