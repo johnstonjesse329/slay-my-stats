@@ -60,6 +60,8 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
 Runs in different worktrees take turns, so they do not slow each other past the deadline, and time spent waiting does
 not count toward it. A release run (`--base` or `--release`) goes ahead of other waiting runs. A run of timed files
 adding up to 60 seconds or less does not wait: it runs beside the current one with at most 2 workers.
+If whatever starts the run has a time limit, run it in the background, or pass `--max-wait SECONDS` to have it give
+up with exit code 2.
 
 A plain run leaves two groups out unless what differs from `--base COMMIT` (default `origin/main`, uncommitted files
 included) selects them:

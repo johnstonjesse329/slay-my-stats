@@ -15,7 +15,6 @@ from __future__ import annotations
 import errno
 import json
 import os
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -32,17 +31,67 @@ HELD_VAR = "RUN_TESTS_LOCK_HELD"  # set for a run's children: a runner started b
 BUSY = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK, getattr(errno, "EDEADLOCK", errno.EDEADLK)}
 
 
-def lock_dir(repo: Path) -> Path:
-    """The folder all worktrees of `repo` share; the system temp folder outside a git repo."""
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-    try:
-        r = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=repo, env=env,
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
-        if r.returncode == 0 and r.stdout.strip():
-            return Path(r.stdout.strip()) / "run-tests-locks"
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return Path(tempfile.gettempdir()) / "smst-run-tests-locks"
+def lock_dir(repo: Path, say=print) -> Path:
+    """The folder all worktrees of `repo` share, read from .git itself (no git process to time out under load, which
+    would send two runs to different folders). The system temp folder only when no folder up from `repo` has .git."""
+    repo = Path(repo).resolve()
+    for folder in (repo, *repo.parents):
+        dot = folder / ".git"
+        if dot.is_dir():
+            return dot / "run-tests-locks"
+        if dot.is_file():  # a linked worktree: "gitdir: <path>", whose commondir file names the shared folder
+            gitdir = (folder / dot.read_text(encoding="utf-8").partition("gitdir:")[2].strip()).resolve()
+            common = gitdir / "commondir"
+            if common.is_file():
+                gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
+            return gitdir / "run-tests-locks"
+    fallback = Path(tempfile.gettempdir()) / "smst-run-tests-locks"
+    say(f"No .git found from {repo}; the test run lock is in {fallback}.")
+    return fallback
+
+
+_JOB = None  # the job handle; never closed by us, so it closes when this process ends however it ends
+
+
+def kill_children_on_exit(say=print) -> None:
+    """Windows: put this process in a job that kills everything in it when the process ends, so a killed runner
+    does not free its lock and leave its test processes running. Command-line runs only: never a test's process."""
+    global _JOB
+    if os.name != "nt" or _JOB is not None:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_uint64 * 6),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = k32.CreateJobObjectW(None, None)
+    limits = Extended()
+    limits.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (job and k32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+            and k32.AssignProcessToJobObject(job, k32.GetCurrentProcess())):
+        _JOB = job
+        return
+    say(f"WARNING: no job object (Windows error {ctypes.get_last_error()}); if this run is killed, "
+        "its test processes keep running.")
+    if job:
+        k32.CloseHandle(job)
 
 
 class _Lock:
@@ -95,23 +144,46 @@ class _Lock:
 class Lease:
     """What a run holds: lane "main", "small" or None (no lock), and how long it waited for it."""
 
-    def __init__(self, lane: str | None = None, lock: _Lock | None = None, waited: float = 0.0):
-        self.lane, self._lock, self.waited = lane, lock, waited
+    def __init__(self, lane: str | None = None, *locks: _Lock, waited: float = 0.0):
+        self.lane, self._locks, self.waited = lane, locks, waited
 
     def release(self) -> None:
-        if self._lock is not None:
-            self._lock.drop()
+        for lock in self._locks:
+            lock.drop()
 
 
-def _waiting_line(holder: dict, waited: float) -> str:
-    return (f"Waiting for the test run in {holder.get('folder', 'another folder')} "
-            f"(started {holder.get('started', '?')}, {holder.get('files', '?')} files) to finish; "
-            f"waited {waited:.0f}s. This does not count toward the deadline.")
+class GaveUp(Exception):
+    """--max-wait ran out. The message names what the run was still waiting for."""
 
 
-def acquire(folder: Path, info: dict, small: bool = False, release: bool = False, say=None,
-            sleep=time.sleep, clock=time.monotonic) -> Lease:
-    """Wait for a turn. `small` may use the second lane; `release` goes ahead of other waiting runs.
+def _blocking(blocker: _Lock, queue: _Lock, main: _Lock) -> tuple[str, str]:
+    """(what is in the way, the verb for it). Never names a holder that has gone."""
+    if blocker is queue:
+        h = queue.holder()
+        if h.get("release") and h.get("folder"):
+            return (f"the release run in {h['folder']}, which is next in line (queued {h.get('started', '?')}, "
+                    f"{h.get('files', '?')} files),", "start and finish")
+        blocker = main  # only another run's momentary look at the release lock
+    h = {}
+    if blocker.fd is None:
+        if blocker.try_take():  # free: what the file says is left over from an earlier run
+            blocker.drop()
+        else:
+            h = blocker.holder()
+    if not h.get("folder"):
+        return "another test run", "finish"
+    return (f"the test run in {h['folder']} (started {h.get('started', '?')}, {h.get('files', '?')} files)", "finish")
+
+
+def _waiting_line(what: str, verb: str, waited: float) -> str:
+    return (f"Waiting for {what} to {verb}; waited {waited:.0f}s. This does not count toward the deadline. "
+            "If your caller has a time limit, run this in the background.")
+
+
+def acquire(folder: Path, info: dict, small: bool = False, release: bool = False, alone: bool = False,
+            max_wait: float | None = None, on_wait=None, say=None, sleep=time.sleep, clock=time.monotonic) -> Lease:
+    """Wait for a turn. `small` may use the second lane; `release` goes ahead of other waiting runs; `alone` takes
+    both lanes. `on_wait` is called once if there is any wait. GaveUp after `max_wait` seconds.
     A lock that cannot be used at all (folder not writable) warns and lets the run go without one."""
     say = say or (lambda text: print(text, flush=True))
     info = {"pid": os.getpid(), "release": release, **info}
@@ -133,32 +205,46 @@ def acquire(folder: Path, info: dict, small: bool = False, release: bool = False
             if release:
                 if queue.fd is None:
                     take(queue)
-                if take(main):
-                    got = Lease("main", main)
-            else:
-                if queue.try_take():  # only a probe: no release run is waiting
-                    queue.drop()
-                    if take(main):
-                        got = Lease("main", main)
+                if main.fd is None:
+                    take(main)
+            elif main.fd is None:
+                if queue.try_take():  # no release run is waiting; hold it so none slips in before main is taken
+                    try:
+                        queue.write({"probe": True})  # so no one reads an old release run out of this file
+                        take(main)
+                    finally:
+                        queue.drop()
                 else:
                     blocker = queue
-                if got is None and small and take(second):
-                    got = Lease("small", second)
+            if main.fd is not None:
+                if not alone:
+                    got = Lease("main", main)
+                elif take(second):
+                    got = Lease("main", main, second)
+                else:
+                    blocker = second
+            elif small and take(second):
+                got = Lease("small", second)
             waited = clock() - began
             if got is not None:
                 got.waited = waited if said is not None else 0.0
                 if said is not None:
                     say(f"Waited {waited:.0f}s for other test runs.")
                 return got
+            if max_wait is not None and waited >= max_wait:
+                what = _blocking(blocker, queue, main)[0].rstrip(",")
+                raise GaveUp(f"did not run, still waiting for {what} after {waited:.0f}s")
+            if said is None and on_wait:
+                on_wait()
             if said is None or clock() - said >= REPORT_S:
                 said = clock()
-                say(_waiting_line(blocker.holder(), waited))
-            sleep(POLL_S)
+                say(_waiting_line(*_blocking(blocker, queue, main), waited))
+            sleep(POLL_S if max_wait is None else min(POLL_S, max_wait - waited))
     except OSError as e:
         say(f"WARNING: the test run lock in {folder} cannot be used ({e}); running without it.")
         return Lease()
     finally:
         queue.drop()
-        if got is None:  # an error or Ctrl-C: hold nothing
+        if got is None:  # an error, giving up or Ctrl-C: hold nothing
             main.drop()
             second.drop()

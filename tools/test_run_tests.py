@@ -156,6 +156,45 @@ def test_kill_tree_kills_the_grandchild(tmp_path):
     assert not rt.pid_alive(pid)
 
 
+def test_the_timeout_handler_kills_a_live_grandchild(tree, tmp_path, monkeypatch):
+    """run_file's own handler: the cap "expires" only once the grandchild is known to be running."""
+    pidfile = tmp_path / "pid.txt"
+    path = add(tree, "test_t.py",
+               "import os, subprocess, sys, time\n"
+               "def test_hang():\n"
+               "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+               f"    open({str(pidfile) + '.tmp'!r}, 'w').write(str(p.pid))\n"
+               f"    os.replace({str(pidfile) + '.tmp'!r}, {str(pidfile)!r})\n"
+               "    time.sleep(120)\n")
+    real_spawn = rt.spawn
+
+    def spawn(cmd, **kw):
+        proc = real_spawn(cmd, **kw)
+        real_wait = proc.wait
+
+        def wait(timeout=None):
+            if timeout is None:
+                return real_wait()
+            end = time.monotonic() + 45
+            while not pidfile.exists() and time.monotonic() < end and proc.poll() is None:
+                time.sleep(0.05)
+            proc.wait = real_wait
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        proc.wait = wait
+        return proc
+
+    monkeypatch.setattr(rt, "spawn", spawn)
+    rt._STOP.clear()
+    out = rt.run_file(path, tree, tmp_path, 0, 100, time.monotonic() + 100)
+    assert out["status"] == "TIMEOUT" and pidfile.exists(), out
+    pid = int(pidfile.read_text())
+    end = time.monotonic() + 10
+    while rt.pid_alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not rt.pid_alive(pid)
+
+
 def test_a_file_over_its_cap_is_a_timeout(tree):
     add(tree, "test_t.py", "import time\ndef test_hang():\n    time.sleep(120)\n")
     rc, out = run(tree, "--cap", "1")

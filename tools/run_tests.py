@@ -96,7 +96,10 @@ work on the full set.
 Turns: runs in different worktrees take turns (tools/run_lock.py, OS file locks in the common git dir), one at a
 time, and the waiting does not count toward the deadline. A release run (--base or --release) goes ahead of other
 waiting runs; it does not stop one that has started. A run whose files are all timed and add up to 60 s or less
-does not wait for a busy main lane: it runs beside it with at most 2 workers (one such run at a time). Children get
+does not wait for a busy main lane: it runs beside it with at most 2 workers (one such run at a time). --calibrate
+takes both lanes. --max-wait SECONDS gives up with exit 2; a caller with a time limit should run this in the
+background. If the worktree changes while a diff-picked run waits, it exits 2. On Windows a command-line run that
+is killed takes its test processes with it. Children get
 RUN_TESTS_LOCK_HELD, so a runner started by a test does not wait for its parent. A --root other than this repo
 takes no lock. A lock that cannot be used only warns.
 
@@ -933,33 +936,70 @@ def calibrate(files: list[Path], root: Path, a) -> int:
     return 0
 
 
-def take_turn(a, root: Path, files: list[Path], held: list) -> None:
-    """Wait for this run's turn (tools/run_lock.py); the lease goes into `held`. A small run gets fewer workers."""
+def worktree_state(root: Path) -> list:
+    """HEAD and `git status --porcelain` of `root` (None where git cannot say)."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in DROPPED_ENV}
+    out = []
+    for args in (("rev-parse", "HEAD"), ("status", "--porcelain")):
+        try:
+            r = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, text=True, errors="replace",
+                               stdin=subprocess.DEVNULL, timeout=60)
+            out.append(r.stdout if r.returncode == 0 else None)
+        except (OSError, subprocess.SubprocessError):
+            out.append(None)
+    return out
+
+
+def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_diff: bool = False) -> int:
+    """Wait for this run's turn (tools/run_lock.py); the lease goes into `held`. A small run gets fewer workers.
+    `from_diff`: the files were picked from the diff, so the worktree must not change while waiting.
+    Returns 0 to go on, or the exit code of a run that must not start."""
     if not files or os.environ.get(run_lock.HELD_VAR) or (a.lock_dir is None and root != REPO):
-        return
+        return 0
     release = a.release or a.base is not None
     small = False
     if not release and not a.calibrate:  # calibrating measures a file alone
         timings = load_timings(Path(a.timings))
-        secs = [timings.get(f.relative_to(root).as_posix(), {}).get("seconds") for f in files]
-        small = None not in secs and sum(secs) <= SMALL_RUN_S
-    folder = Path(a.lock_dir) if a.lock_dir else run_lock.lock_dir(REPO)
-    lease = run_lock.acquire(folder, {"folder": root.name, "files": len(files)}, small=small, release=release)
+        entries = [timings.get(f.relative_to(root).as_posix(), {}) for f in files]
+        # a capped figure is only a lower bound, and 0 or a missing one says nothing
+        known = all(isinstance(e.get("seconds"), (int, float)) and e["seconds"] > 0 and not e.get("capped")
+                    for e in entries)
+        small = known and sum(e["seconds"] for e in entries) <= SMALL_RUN_S
+    before: list = []
+    try:
+        folder = Path(a.lock_dir) if a.lock_dir else run_lock.lock_dir(REPO)
+        lease = run_lock.acquire(folder, {"folder": root.name, "files": len(files)}, small=small, release=release,
+                                 alone=bool(a.calibrate), max_wait=a.max_wait,
+                                 on_wait=(lambda: before.append(worktree_state(root))) if from_diff else None)
+    except run_lock.GaveUp as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"WARNING: the test run lock cannot be found ({e}); running without it.", file=sys.stderr)
+        lease = run_lock.Lease()
     held.append(lease)
+    if on_turn:
+        on_turn()
+    if before and worktree_state(root) != before[0]:
+        print("ERROR: did not run, the worktree changed while waiting, so the picked test files may be wrong; "
+              "run it again.", file=sys.stderr)
+        return 2
     if lease.lane == "small":
         a.workers = min(a.workers, SMALL_WORKERS)
+    return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, on_turn=None) -> int:
+    """`on_turn` runs once the run has its turn; only the command-line entry passes one."""
     held: list = []
     try:
-        return _main(argv, held)
+        return _main(argv, held, on_turn)
     finally:  # every exit, Ctrl-C included
         for lease in held:
             lease.release()
 
 
-def _main(argv: list[str] | None, held: list) -> int:
+def _main(argv: list[str] | None, held: list, on_turn) -> int:
     ap = argparse.ArgumentParser(description="Parallel per-file pytest runner")
     ap.add_argument("--files", nargs="+", help="run only these files")
     ap.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
@@ -971,6 +1011,8 @@ def _main(argv: list[str] | None, held: list) -> int:
                     help="what a plain run diffs against to leave tool and study tests out (default origin/main)")
     ap.add_argument("--release", action="store_true",
                     help="a release run: goes ahead of other runs waiting their turn (--base does the same)")
+    ap.add_argument("--max-wait", type=float, metavar="SECONDS",
+                    help="give up (exit 2) if other test runs still hold the turn after this long (default: no limit)")
     ap.add_argument("--lock-dir", help=argparse.SUPPRESS)
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
     ap.add_argument("--cap", type=float, default=240, help="per-file seconds")
@@ -1043,8 +1085,7 @@ def _main(argv: list[str] | None, held: list) -> int:
             print("ERROR: not test files the runner discovers: "
                   + ", ".join(str(m) for m in sorted(want - {p.resolve() for p in cal})), file=sys.stderr)
             return 2
-        take_turn(a, root, cal, held)
-        return calibrate(cal, root, a)
+        return take_turn(a, root, cal, held, on_turn) or calibrate(cal, root, a)
     if a.files:
         want = {Path(f).resolve() for f in a.files}
         files = [p for p in discovered if p.resolve() in want]
@@ -1095,7 +1136,9 @@ def _main(argv: list[str] | None, held: list) -> int:
         print(f"WARNING: the baseline was generated with {baseline_state}; this run has {data_state}. "
               f'Entries for the {baseline_state} state are "not checked".', file=sys.stderr)
 
-    take_turn(a, root, files, held)  # before anything is timed: waiting is not part of the deadline
+    # before anything is timed: waiting is not part of the deadline
+    if rc := take_turn(a, root, files, held, on_turn, from_diff=bool(base) or a.changed is not None):
+        return rc
     scratch_parent = root / "local_data"
     scratch_parent.mkdir(exist_ok=True)
     swept = sweep_dead_runs(scratch_parent)
@@ -1330,4 +1373,4 @@ def _main(argv: list[str] | None, held: list) -> int:
 if __name__ == "__main__":
     import cpu_affinity
     cpu_affinity.avoid_cpu0()   # every process this run starts inherits it
-    sys.exit(main())
+    sys.exit(main(on_turn=run_lock.kill_children_on_exit))

@@ -102,6 +102,26 @@ def test_killing_the_holder_frees_the_lock(tmp_path):
     get(tmp_path, sleep=brief).release()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="job objects are Windows only")
+def test_killing_the_holder_kills_its_children(tmp_path):
+    code = ("import subprocess, sys\nsys.path.insert(0, sys.argv[1])\nimport run_lock\n"
+            "run_lock.acquire(sys.argv[2], {'folder': 'x', 'files': 1})\nrun_lock.kill_children_on_exit()\n"
+            "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            "stdout=subprocess.DEVNULL)\nprint(p.pid, flush=True)\nsys.stdin.read()\n")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(TOOLS), str(tmp_path)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+    try:
+        pid = int(proc.stdout.readline())
+        assert rt.pid_alive(pid)
+    finally:
+        proc.kill()
+        proc.communicate()
+    end = time.monotonic() + 30
+    while rt.pid_alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not rt.pid_alive(pid)
+
+
 def test_a_small_run_does_not_wait_for_a_busy_main_lane(tmp_path):
     main = get(tmp_path)
     small = get(tmp_path, small=True)
