@@ -1085,8 +1085,10 @@ def ancient_handed_over(relics_offered: dict, char: str | None) -> dict:
 
 
 # Mirrors SAFE_STRING_RE in the ingest (infra/lambda/ingest/handler.py), which
-# refuses a whole run over one string that does not match it.
+# refuses a whole run over one string that does not match it. _MAX_PROP_INT
+# likewise mirrors its MAX_ABS_INT. Props that are lists or dicts are dropped.
 _SAFE_PROP_RE = re.compile(r"^[A-Za-z0-9_.\-]{0,80}$")
+_MAX_PROP_INT = 2 ** 53
 
 
 def _card_props(card: dict) -> dict:
@@ -1102,6 +1104,7 @@ def _card_props(card: dict) -> dict:
 
     Some mods also save free-text blobs here. A prop whose name or value the
     ingest would refuse is left out, so the rest of the run is still stored.
+    Lists and dicts are dropped too.
     """
     out = {}
     props = card.get("props")
@@ -1116,7 +1119,8 @@ def _card_props(card: dict) -> dict:
             name, value = item["name"], item.get("value")
             if not (isinstance(name, str) and _SAFE_PROP_RE.match(name)):
                 continue
-            if (value is None or isinstance(value, int)  # bool is an int
+            if (value is None
+                    or isinstance(value, int) and abs(value) <= _MAX_PROP_INT  # bool is an int
                     or isinstance(value, float) and math.isfinite(value)
                     or isinstance(value, str) and _SAFE_PROP_RE.match(value)):
                 out[name] = value
