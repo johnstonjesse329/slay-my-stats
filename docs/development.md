@@ -384,7 +384,7 @@ gamma with the full test suite running alongside it,
 upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), then it writes
 `output/releases/<release id>.md` (members,
 checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages
-changed) and stops. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
+changed) and stops. Under the suite's line the file names the test files the suite left out, and without a `cdk diff` it says none was needed. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
 removed afterwards.
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
