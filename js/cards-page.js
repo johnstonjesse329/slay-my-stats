@@ -73,9 +73,14 @@ function cardsPageFiltered() {
 
 function clearCardsPageFilters() {
   cardsNameFilter = "";
+  document.getElementById("cards-name-filter").value = "";
+  clearCardsPageChoices();
+}
+
+// The same without the name search.
+function clearCardsPageChoices() {
   cardsActiveType = cardsActiveRarity = "all";
   sharedActiveAct = 0;
-  document.getElementById("cards-name-filter").value = "";
   ["type", "rarity"].forEach(kind => document.querySelectorAll(`[id^="cards-${kind}-"]`).forEach(b =>
     b.classList.toggle("active", b.id === `cards-${kind}-all`)));
 }

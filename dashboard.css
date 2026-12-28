@@ -4384,6 +4384,10 @@ html:not(:has(body[data-page]:not([data-page="overview"]))) { scroll-padding-top
   #shared-filter-clear-phone:not([hidden]) { display: block; flex: none; min-width: 44px; }
   .filter-bar-2row:not(.expanded) .filter-pills { display: none; }
   #shared-filters-clear { display: none; }
+  /* A long player name wraps inside the screen, in the summary, its pill and its "Played with" chip. */
+  .filter-bar-2row .filter-summary-text { overflow-wrap: anywhere; }
+  #shared-filter-bar .filter-pills .pill, #filter-page-slot .run-tag-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  #filter-page-slot .tag-filter-tags { min-width: 0; max-width: 100%; }
 
   /* The page's own filter rows, moved into the open panel (syncPageFilterRows). */
   .filter-bar-2row.expanded #filter-page-slot { display: flex; flex-direction: column; gap: 0.6rem; }

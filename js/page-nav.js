@@ -167,9 +167,12 @@ const filterRowHomes = new Map();
 function syncPageFilterRows() {
   const slot = document.getElementById("filter-page-slot");
   const wanted = isPhone() ? PHONE_FILTER_ROWS[currentPage] || [] : [];
+  const focused = document.activeElement;
+  let movedFocus = false;
   Object.values(PHONE_FILTER_ROWS).flat().forEach(id => {
     const node = document.getElementById(id), moved = node.parentNode === slot;
     if (wanted.includes(id) === moved) return;
+    movedFocus ||= node.contains(focused);
     if (moved) filterRowHomes.get(node).replaceWith(node);
     else {
       const home = document.createComment(id);
@@ -180,29 +183,38 @@ function syncPageFilterRows() {
     const heading = node.querySelector(".tag-filter-summary");
     if (heading) heading.tabIndex = moved ? 0 : -1;
   });
+  // Moving a node drops its focus: give it back, or to the summary where the control is now out of sight.
+  if (!movedFocus) return;
+  focused.focus({ preventScroll: true });
+  if (document.activeElement !== focused) document.getElementById("shared-filter-summary").focus({ preventScroll: true });
 }
 
-// The summary's run count and named filters. On a phone, what two lines can't hold becomes "+N more".
-let summaryParts = null;
-function fitFilterSummary() {
-  if (!summaryParts) return;
-  const box = document.querySelector("#shared-filter-summary .filter-summary-text");
-  const { count, items } = summaryParts;
-  let shown = items.length;
+// A closed bar's summary: the run count (if it has one) and the named filters. On a phone, what two lines can't
+// hold becomes "+N more", fitted again when the box changes width. The OP runs page's bar uses it too (site/boot.js).
+const summaryFits = new WeakMap();
+const summaryFitter = new ResizeObserver(entries => entries.forEach(({ target, contentRect }) => {
+  const fit = summaryFits.get(target), width = Math.round(contentRect.width);
+  if (width === fit.width) return;
+  fit.width = width;
+  fit.draw();
+}));
+function fitFilterSummary(box, count, items) {
   const draw = () => {
-    const more = shown < items.length ? ` +${items.length - shown} more` : "";
-    box.innerHTML = `<strong>${count}</strong>${escapeHtml(items.slice(0, shown).join("") + more)}`;
+    let shown = items.length;
+    const write = () => {
+      const more = shown < items.length ? ` +${items.length - shown} more` : "";
+      box.innerHTML = `<strong>${count}</strong>${escapeHtml(items.slice(0, shown).join("") + more)}`;
+    };
+    write();
+    while (isPhone() && shown > 0 && box.scrollHeight > box.clientHeight + 1) { shown--; write(); }
   };
+  if (!summaryFits.has(box)) {
+    summaryFits.set(box, { width: 0 });
+    summaryFitter.observe(box);
+  }
+  summaryFits.get(box).draw = draw;
   draw();
-  while (isPhone() && shown > 0 && box.scrollHeight > box.clientHeight + 1) { shown--; draw(); }
 }
-let summaryWidth = 0;
-new ResizeObserver(([entry]) => {
-  const width = Math.round(entry.contentRect.width);
-  if (width === summaryWidth) return;
-  summaryWidth = width;
-  fitFilterSummary();
-}).observe(document.querySelector("#shared-filter-summary .filter-summary-text"));
 
 function updateFilterSummary() {
   syncPageFilterRows();
@@ -231,8 +243,7 @@ function updateFilterSummary() {
   // Clear first: it narrows the summary that is about to be fitted.
   document.getElementById("shared-filter-clear-phone").hidden = !pills.length;
   const modeNames = modes ? modes.slice(3).split(", ").map((m, i) => (i ? ", " : " · ") + m) : [];
-  summaryParts = { count: shownRuns, items: [...modeNames, ...named] };
-  fitFilterSummary();
+  fitFilterSummary(summaryText, shownRuns, [...modeNames, ...named]);
 
   const row = document.getElementById("shared-filter-pills");
   row.hidden = !pills.length;
@@ -272,11 +283,13 @@ function clearFilters() {
   const url = new URL(location.href);
   url.searchParams.delete("filters");
   history.replaceState(null, "", url);
-  // On phones the page's own rows are part of this bar, so they clear with it.
-  if (isPhone()) {
-    PAGE_OWN_FILTERS[currentPage]?.()[1]();
-    if (currentPage === "cards") resetCardsPageToggles();
+  // On phones the Cards and Relics rows are part of this bar, so their choices clear with it. The search
+  // box stays on the page and keeps its text.
+  if (isPhone() && currentPage === "cards") {
+    clearCardsPageChoices();
+    resetCardsPageToggles();
   }
+  if (isPhone() && currentPage === "relics") sharedActiveAct = 0;
   if (currentPage === "overview") {
     applySharedFilterState({ ...liveSharedFilterState(), modes: [...base.modes], builds: [...base.builds],
       allBuilds: base.allBuilds, tsFrom: base.tsFrom, tsTo: base.tsTo });
@@ -653,8 +666,8 @@ document.addEventListener("keydown", e => {
 // reached): Escape folds the one holding focus and puts focus back on its button.
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
-  const box = document.activeElement?.closest("#shared-filter-bar.expanded, #detail-side .expanded");
-  const trigger = box?.querySelector("#shared-filter-summary, .tag-filter-summary");
+  const box = document.activeElement?.closest("#shared-filter-bar.expanded, #detail-side .expanded, .op-filters.expanded");
+  const trigger = box?.querySelector(".filter-summary, .tag-filter-summary");
   if (!trigger) return;
   box.classList.remove("expanded");
   trigger.setAttribute("aria-expanded", "false");

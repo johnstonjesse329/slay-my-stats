@@ -685,11 +685,14 @@
       board.hidden = !html;
       none.hidden = !!html;
       const filtered = !!(selected || input.value) || char !== "any" || party !== "all" || mode !== "standard";
-      clear.hidden = phoneClear.hidden = !filtered;
+      clear.hidden = !filtered;
       // Phones: the closed Filters bar names the choices that differ from the defaults.
       const chosen = [char !== "any" && charName(char.toUpperCase()), party !== "all" && { solo: "Solo", multi: "Multi" }[party],
         mode !== "standard" && MODE_LABELS[mode]].filter(Boolean);
-      summaryText.textContent = chosen.join(" · ");
+      // The phone Clear resets these only, never the search, so it shows for these only.
+      phoneClear.hidden = !chosen.length;
+      summaryText.title = chosen.join(" · ");
+      fitFilterSummary(summaryText, "", chosen.map((c, i) => (i ? " · " : "") + c));
       filters.classList.toggle("filters-active", chosen.length > 0);
       noneClear.hidden = !!html || !filtered;
       charSeg.mark(char);
@@ -717,15 +720,18 @@
     });
     openOpTilesInNewTab(board);
     // Back to every filter's default; the sort is not a filter and stays.
-    const clearFilters = () => {
-      input.value = "";
-      selected = "";
+    const clearChoices = () => {
       char = "any";
       party = "all";
       mode = "standard";
       if (modeHost.firstElementChild) modeHost.firstElementChild.value = mode;
       state.page = 0;
       render();
+    };
+    const clearFilters = () => {
+      input.value = "";
+      selected = "";
+      clearChoices();
     };
     const clear = clearButton(clearFilters);
     const noneClear = clearButton(clearFilters);
@@ -740,7 +746,7 @@
     summary.lastElementChild.setAttribute("aria-hidden", "true");
     const phoneClear = el("button", { type: "button", className: "toggle-btn", id: "op-filters-clear", textContent: "Clear" });
     phoneClear.setAttribute("aria-label", "Clear filters");
-    phoneClear.addEventListener("click", () => { clearFilters(); summary.focus({ preventScroll: true }); });
+    phoneClear.addEventListener("click", () => { clearChoices(); summary.focus({ preventScroll: true }); });
     host.textContent = "";
     const modeHost = el("span", { innerHTML: otherModes.length ? `<select class="roster-sort" aria-label="Mode">${
       ["standard", ...otherModes].map(m => `<option value="${m}"${m === mode ? " selected" : ""}>${MODE_LABELS[m]}</option>`).join("")}</select>` : "" });
