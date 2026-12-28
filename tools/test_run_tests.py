@@ -835,6 +835,8 @@ def test_a_plain_run_says_what_it_left_out_and_all_runs_it(tree, monkeypatch, ca
     rt.main(args)
     out = capsys.readouterr().out
     assert "LEFT OUT: 1 " in out and f"Discovered {n - 1} files" in out
+    gone = rt.discover(tree)[0].relative_to(tree).as_posix()
+    assert f"--files.\n  {gone}\n" in out
     for extra in (["--all"], ["--files", str(rt.discover(tree)[0])]):
         rt.main(args + extra)
         assert "LEFT OUT" not in capsys.readouterr().out

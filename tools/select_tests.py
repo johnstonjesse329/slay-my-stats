@@ -1,6 +1,13 @@
 """Which test files a change needs (tools/run_tests.py --changed). Stdlib only.
 
-Anything the selector cannot classify selects the whole suite. What it can classify:
+Anything the selector cannot classify selects the whole suite, TOOL_TESTS included.
+
+TOOL_TESTS test our own workflow tools. When no changed file is in WORKFLOW they are dropped from the selection, even
+if something else (docs, web files, the Lambda handler, a run.py change that is otherwise the full suite) picked them;
+a test file that itself changed always runs. They are never dropped when the diff can't be read, a file matches FULL
+or can't be classified, a source doesn't parse or a conftest is involved.
+
+What it can classify:
 
 - A .py file in tools/, infra/lambda/, infra/slay_my_stats/, infra/app.py or build_site.py: every test that
   reaches it through imports or through a string naming it (load by path, subprocess, import_module),
@@ -88,6 +95,36 @@ RUNNER_DATA = ("tools/test_timings.json", "tools/test_baseline_failures.json")
 RUNNER_TEST = "tools/test_run_tests.py"
 RUNNER = ("tools/run_tests.py", "tools/run_lock.py", "tools/select_tests.py")
 RUNNER_TESTS = (RUNNER_TEST, "tools/test_run_lock.py", "tools/test_select_tests.py")
+# Tests of our own workflow tools. Not here, so selected like any other test: test_feedback_batch (production feedback
+# data), test_intent_check (session cookie handling).
+TOOL_TESTS = (
+    "infra/tests/test_auto_queue.py",
+    "infra/tests/test_ship.py",
+    "tools/test_check_pushed_history.py",
+    "tools/test_install_shared_hooks.py",
+    "tools/test_post_checkout.py",
+    "tools/test_release.py",
+    "tools/test_release_run.py",
+    "tools/test_run_lock.py",
+    "tools/test_run_tests.py",
+    "tools/test_whats_at.py",
+    "tools/test_worktree_remove.py",
+)
+# What TOOL_TESTS test. tools/test_select_tests.py fails when one of them reaches a tool that is neither here nor in
+# its list of exceptions.
+WORKFLOW = (
+    *("tools/%s.py" % n for n in (
+        "auto_queue", "auto_snapshot", "build_watch", "check_owner_quotes", "check_pushed_history",
+        "claude_push_guard", "cpu_affinity", "daily_tests", "data_only_snapshot", "deploy", "diff_game_data", "export_check",
+        "install_shared_hooks", "intent_check", "pck_root", "prod_check", "rebuild_scope", "refresh_fight_demand",
+        "refresh_game_data", "release", "release_run", "run_lock", "run_tests", "select_tests", "ship", "ui_checks",
+        "ui_closure", "upload_check", "whats_at", "worktree_remove", "worktree_setup")),
+    *RUNNER_DATA,
+    "infra/tests/test_auto_queue.py", "infra/tests/test_auto_snapshot.py",   # the second: imported by the first
+    "infra/tests/test_ship.py", "tools/test_check_pushed_history.py", "tools/test_install_shared_hooks.py",
+    "tools/test_release.py", "tools/test_release_run.py", "tools/test_run_tests.py",
+    "tools/test_worktree_remove.py",
+)
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",
            "infra/app.py", "build_site.py")
 ASSETS = ("js/*.js", "site/*", "dashboard.css", "docs/*", "images/*", "intent-checks/*", "README.md")
@@ -325,12 +362,34 @@ def _through(root: Path, changed: set) -> set:
     return found - {"main"}
 
 
+def _reach(graph: "Graph", path: str) -> tuple[set, set]:
+    """(files whose tests `path` picks, files to search for a conftest)."""
+    if not _match(path, ASSETS):
+        reached = graph.dependents({path})
+        return reached, reached
+    name = Path(path).name
+    words = {name, *Path(path).parts[:-1]}
+    seeds = {f for f, ss in graph.strings.items()
+             if any(s in words or name in s or words & set(s.split("/")) for s in ss)}
+    reached = seeds.union(*(graph.users.get(Path(f).stem, ()) for f in seeds))   # one hop
+    return reached, graph.dependents(seeds)      # a conftest still counts however far it is
+
+
+def _conftest(files) -> str | None:
+    return next((f for f in sorted(files) if Path(f).name == "conftest.py"), None)
+
+
 def select(root: Path, changed, tests: list[str], base: str | None = None) -> tuple[dict, str]:
     """(test file -> why, "") for a partial run, or (every test -> why, reason) for the full suite.
     `changed` None means the diff could not be read. `base` is the commit `changed` was taken against; without it
     a run.py change is the full suite."""
     def full(reason):
         return {t: "full suite" for t in tests}, reason
+
+    def without_tools(picked):
+        if any(p in WORKFLOW for p in changed):
+            return picked
+        return {t: why for t, why in picked.items() if t not in TOOL_TESTS or t in changed}
 
     if changed is None:
         return full("the diff against the base could not be read")
@@ -347,7 +406,12 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
     if "run.py" in changed:
         edited = page_edit(root, graph, base)
         if edited is None:
-            return full("run.py changed beyond its page functions, or that could not be checked")
+            for path in changed:    # a conftest further down the list still counts
+                conftest = _conftest(_reach(graph, path)[1])
+                if conftest:
+                    return full(f"{path} is used by {conftest}")
+            picked, reason = full("run.py changed beyond its page functions, or that could not be checked")
+            return without_tools(picked), reason
     others = [p for p in changed if p != "run.py" or edited is None]
     web_only = bool(changed) and all(_match(p, WEB) for p in others)
     by_sight = web_only and not any(p.startswith("site/pages/") for p in changed)
@@ -385,7 +449,7 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
             continue
         if path in RUNNER:
             stem = Path(path).stem
-            conftest = next((f for f in sorted(graph.dependents({path})) if Path(f).name == "conftest.py"), None)
+            conftest = _conftest(graph.dependents({path}))
             if conftest:
                 return full(f"{path} is used by {conftest}")
             for t in tests:
@@ -400,18 +464,11 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
                 if t not in picked or picked[t].startswith("always"):
                     picked[t] = why
             continue
-        if _match(path, ASSETS):
-            words = {name, *Path(path).parts[:-1]}
-            seeds = {f for f, ss in graph.strings.items()
-                     if any(s in words or name in s or words & set(s.split("/")) for s in ss)}
-            reached = seeds.union(*(graph.users.get(Path(f).stem, ()) for f in seeds))   # one hop
-            through = graph.dependents(seeds)      # a conftest still counts however far it is
-        else:
-            stem = Path(path).stem
-            if stem == "__init__":
-                return full(f"{path} is a package file")
-            reached = through = graph.dependents({path})
-        conftest = next((f for f in sorted(through) if _match(f, ("conftest.py", "*/conftest.py"))), None)
+        words = {name, *Path(path).parts[:-1]}
+        if Path(path).stem == "__init__" and not _match(path, ASSETS):
+            return full(f"{path} is a package file")
+        reached, through = _reach(graph, path)
+        conftest = _conftest(through)
         if conftest:
             return full(f"{path} is used by {conftest}")
         for t in tests:
@@ -435,4 +492,4 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
                 continue
             if t not in picked or picked[t].startswith("always"):
                 picked[t] = why
-    return picked, ""
+    return without_tools(picked), ""

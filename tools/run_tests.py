@@ -91,11 +91,11 @@ A failed or timed-out collect check, or a count mismatch, also exits non-zero.
 Ctrl-C stops queued files and kills running ones.
 Child runs drop PYTEST_ADDOPTS, GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
 
-LEFT OUT: tests of our own workflow tools (TOOL_TESTS) and finished-study tests (tools/power_curve/ except
-STUDY_KEPT) run only when the difference from --base (default origin/main), uncommitted files included,
-selects them (tools/select_tests.py); if it cannot be read or classified, or the base does not resolve,
-everything runs. A release passes the commit prod was on before, since main has moved by then. The summary
-counts what was left out and names the base; --all runs it too, and --files, --calibrate and --update-* always
+LEFT OUT: finished-study tests (tools/power_curve/ except STUDY_KEPT) run only when the difference from --base
+(default origin/main), uncommitted files included, selects them (tools/select_tests.py). Tests of our own workflow
+tools (TOOL_TESTS) run only when it selects them and it changes a workflow tool (select_tests.WORKFLOW) or the test
+itself. If the difference cannot be read or classified, or the base does not resolve, everything runs. A release passes the commit prod was on before, since main has moved by then. The summary
+counts what was left out and names the base, and the next line names the files; --all runs it too, and --files, --calibrate and --update-* always
 work on the full set.
 
 Turns: runs in different worktrees take turns (tools/run_lock.py, OS file locks in the common git dir), one at a
@@ -132,6 +132,9 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from select_tests import TOOL_TESTS  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -188,18 +191,6 @@ def discover(root: Path) -> list[Path]:
     return sorted(found)
 
 
-# Tests of our own workflow tools. Not here, so always run: test_feedback_batch (production feedback data),
-# test_worktree_remove (guards the main checkout's local data), test_intent_check (session cookie handling).
-TOOL_TESTS = (
-    "infra/tests/test_ship.py",
-    "tools/test_check_pushed_history.py",
-    "tools/test_install_shared_hooks.py",
-    "tools/test_post_checkout.py",
-    "tools/test_release.py",
-    "tools/test_run_lock.py",
-    "tools/test_run_tests.py",
-    "tools/test_whats_at.py",
-)
 # power_curve tests that always run; the others there belong to finished studies.
 STUDY_KEPT = ("test_data_coverage.py", "test_derive_telemetry.py", "test_fight_demand.py", "test_real_runs.py")
 
@@ -1428,6 +1419,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
     if omitted:
         print(f"LEFT OUT: {len(omitted)} tool and study test file(s) the diff against {base} does not "
               "select; run them with --all, or name them with --files.")
+        print("  " + ", ".join(f.relative_to(root).as_posix() for f in omitted))
     if warning:
         print(warning)
     code = 1 if (new or bad_status or unclean or not_run) else 0

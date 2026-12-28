@@ -66,14 +66,14 @@ up with exit code 2.
 A plain run leaves two groups out unless what differs from `--base COMMIT` (default `origin/main`, uncommitted files
 included) selects them:
 
-- tests of the workflow tools (`TOOL_TESTS` in `tools/run_tests.py`: ship, release, the runner and its lock, the git hooks,
-  `whats_at`);
+- tests of the workflow tools (`TOOL_TESTS` in `tools/select_tests.py`: ship, release and the release run, the data
+  refresh queue, the runner and its lock, the git hooks, worktree removal, `whats_at`);
 - finished-study tests in `tools/power_curve/` (all but `STUDY_KEPT`: `derive_telemetry`, `fight_demand`,
   `real_runs`, `data_coverage`).
 
 They are selected as under `--changed`, so a diff that cannot be read, or a file that cannot be classified, runs
 everything, and so does a base that does not resolve (the run says so). The summary says how many files were left out
-and names the base. `--all` runs them too; `--files`, `--calibrate` and `--update-*` always work on the full set.
+and names the base, with the file names on the next line. `--all` runs them too; `--files`, `--calibrate` and `--update-*` always work on the full set.
 
 Once prod has moved `main` to the release commit, the diff against `origin/main` is empty, so pass the commit prod was
 on before: `tools/run_tests.py --base <sha>`. A run whose HEAD is the base with nothing uncommitted warns that nothing
@@ -96,6 +96,8 @@ selection and the reason for each file without running anything. `tools/select_t
 - An edit to `run.py` that only changes the bodies of page-building functions selects the tests that use page building
   or read `run.py` as text. Any other `run.py` edit runs the full suite. An edit to the runner, its lock or the
   selector selects their tests and the tests that import or name them.
+- Workflow tool tests are dropped from all of the above, including a full run caused by `run.py`, when no changed
+  file is a workflow tool (`WORKFLOW` in `tools/select_tests.py`); a changed test file still runs.
 - `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
   `conftest.py` imports (directly or not) and any file not
   listed above (other data files included) run the full suite.
