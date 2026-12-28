@@ -37,6 +37,8 @@ function setupJumpBar(nav, { anchor = section => section, reveal = () => {} } = 
       tops.set(b, top);
       if (top <= line) currentTop = top;
     }
+    // Scrolled to the end, a short last section never reaches the top: it is the current one.
+    if (window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2 && tops.size) currentTop = Math.max(...tops.values());
     const currentSet = [...tops].filter(([, top]) => currentTop !== null && Math.abs(top - currentTop) <= 2).map(([b]) => b);
     const current = currentSet[0] || null;
     const moved = current && !current.classList.contains("active");
