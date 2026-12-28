@@ -8,6 +8,7 @@ same numbers, field by field. They need the logs and runs under tools/power_curv
 of the repo) and the game's card data, and are skipped without them.
 """
 import gzip
+import inspect
 import json
 import sys
 import unittest
@@ -25,11 +26,25 @@ TEST_BUILD = "v0.114.0"   # a build with a snapshot: most tests here are not abo
 _measured = measured.measured
 
 
-def _measured_on_a_known_build(log, timeline, *, run=None, build=None):
-    return _measured(log, timeline, run=run, build=build or (run or {}).get("build") or TEST_BUILD)
+def _measured_on_a_known_build(log, timeline, *, run=None, build=None, **kw):
+    return _measured(log, timeline, run=run, build=build or (run or {}).get("build") or TEST_BUILD, **kw)
 
 
 measured.measured = _measured_on_a_known_build
+
+
+class WrapperKeepsUp(unittest.TestCase):
+    """handler swallows the TypeError a missing keyword raises, so a wrapper that falls behind
+    the real function only shows up as runs with no numbers."""
+
+    def test_the_wrapper_accepts_every_parameter_of_the_real_function(self):
+        args, kwargs = [], {}
+        for name, p in inspect.signature(_measured).parameters.items():
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD):
+                args.append(None)
+            elif p.kind == p.KEYWORD_ONLY:
+                kwargs[name] = None
+        inspect.signature(_measured_on_a_known_build).bind(*args, **kwargs)
 
 
 class FixtureBuildHasData(unittest.TestCase):
