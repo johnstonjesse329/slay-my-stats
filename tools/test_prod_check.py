@@ -10,6 +10,8 @@ import io
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -510,6 +512,37 @@ def report_of(*entries, dropped=False):
     return {"now": pc.iso(SINCE), "dropped": dropped, "checks": list(entries)}
 
 
+class SideBySide(unittest.TestCase):
+    def test_shared_reads_once_and_at_most_six_processes(self):
+        lock, running, peak = threading.Lock(), [0], [0]
+
+        class Slow(Fake):
+            def __call__(self, region, *args):
+                with lock:
+                    running[0] += 1
+                    peak[0] = max(peak[0], running[0])
+                time.sleep(0.01)
+                with lock:
+                    running[0] -= 1
+                return super().__call__(region, *args)
+        fake = Slow()
+        report = pc.run_checks(make_ctx(fake))
+        self.assertEqual([r["n"] for r in report["checks"]], list(range(1, 11)))
+        self.assertTrue(report["ok"], report["checks"])
+        self.assertEqual(len(fake.calls), len(set(fake.calls)), "a value was fetched twice")
+        self.assertTrue(1 < peak[0] <= pc.MAX_PROCESSES, peak[0])
+
+    def test_one_throttled_call_is_a_crash_not_a_quiet_log(self):
+        class Throttled(Fake):
+            def __call__(self, region, *args):
+                if args[:2] == ("logs", "filter-log-events") and GROUPS[3] in args:
+                    raise RuntimeError("aws logs filter-log-events failed: ThrottlingException")
+                return super().__call__(region, *args)
+        seven = pc.run_checks(make_ctx(Throttled()))["checks"][6]
+        self.assertEqual((seven["status"], seven["crashed"]), ("FAIL", True))
+        self.assertIn("ThrottlingException", seven["evidence"])
+
+
 class Items(unittest.TestCase):
     def test_items_and_kinds_in_report_but_not_in_human_output(self):
         report = pc.run_checks(make_ctx(Fake(metrics={("Errors", PROD_FN): 3})))
@@ -537,21 +570,31 @@ class Compare(unittest.TestCase):
         before = report_of(entry("alarms now", "FAIL", ["A"]))
         out = pc.compare(before, report_of(entry("alarms now", "FAIL", ["A", "B"])))
         self.assertEqual(out["new"], ["alarms now: B"])
+        self.assertEqual(out["new_state"], ["alarms now: B"])
         self.assertEqual(out["still"], ["alarms now: A: still failing (was failing before)"])
 
     def test_event_is_new_even_if_it_failed_before(self):
         before = report_of(entry("log error scan", "FAIL", ["A"]))
         out = pc.compare(before, report_of(entry("log error scan", "FAIL", ["A"])))
-        self.assertEqual(out, {"new": ["log error scan: A (also failed before)"], "unchecked": [], "still": []})
+        self.assertEqual(out, {"new": ["log error scan: A (also failed before)"], "unchecked": [], "still": [],
+                               "new_state": []})
 
     def test_skip_or_crash_after_a_verdict_is_unchecked(self):
         before = report_of(entry("versions"), entry("SNS", "FAIL"))
         out = pc.compare(before, report_of(entry("versions", "SKIP"), entry("SNS", "FAIL", crashed=True)))
         self.assertEqual((out["new"], len(out["unchecked"])), ([], 2))
 
-    def test_skip_both_times_is_printed_not_counted(self):
-        out = pc.compare(report_of(entry("versions", "SKIP")), report_of(entry("versions", "SKIP")))
-        self.assertEqual((out["new"], out["unchecked"], len(out["still"])), ([], [], 1))
+    def test_skip_or_crash_now_is_unchecked_even_if_not_checked_before(self):
+        before = report_of(entry("versions", "SKIP"), entry("SNS", "FAIL", crashed=True))
+        out = pc.compare(before, report_of(entry("versions", "SKIP"), entry("SNS", "FAIL", crashed=True),
+                                           entry("site", "SKIP")))
+        self.assertEqual((out["new"], out["still"], len(out["unchecked"])), ([], [], 3))
+        self.assertTrue(all(x.endswith("(not checked before either)") for x in out["unchecked"]))
+
+    def test_new_state_holds_only_state_checks(self):
+        out = pc.compare(report_of(entry("versions"), entry("SNS")),
+                         report_of(entry("versions", "FAIL"), entry("SNS", "FAIL")))
+        self.assertEqual((out["new"], out["new_state"]), (["versions", "SNS"], ["versions"]))
 
     def test_unusable_before_is_unchecked(self):
         after = report_of(entry("SNS", "FAIL"))
