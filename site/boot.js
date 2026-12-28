@@ -694,8 +694,8 @@
   // users/_hall.json.gz, built nightly by infra/lambda/ingest/hall.py. The headings, selects and
   // table heads are drawn with or without it, in one go once it has answered, so nothing moves.
   const HOF_GROUPS = [
-    ["All-time", [["deck_big", "Biggest winning deck"], ["deck_small", "Smallest winning deck"], ["fastest", "Fastest win"]]],
-    ["Since the mod started logging fights", [["damage", "Most damage in a turn"], ["hit", "Biggest card hit"],
+    ["Run records", [["deck_big", "Biggest winning deck"], ["deck_small", "Smallest winning deck"], ["fastest", "Fastest win"]]],
+    ["Fight records", [["damage", "Most damage in a turn"], ["hit", "Biggest card hit"],
       ["block", "Most Block in a turn"], ["cards", "Most cards played in a turn"], ["energy", "Most energy in a turn"]]],
   ];
   const HOF_PAGE = 10;  // flawless rows per view
