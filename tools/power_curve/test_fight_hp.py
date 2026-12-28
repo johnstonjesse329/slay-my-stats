@@ -1,5 +1,6 @@
 """What each enemy HP loss is put down to: one small scripted fight per cause."""
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -89,7 +90,7 @@ class Causes(unittest.TestCase):
         self.assertEqual((f["enemy_lost"], f["killed"], f["enemy_uncounted"]), (30, ["Boss"], 30))
 
     def test_a_minion_hit_right_after_its_leader_died_counts(self):
-        log = log_of(snapshot(creature("Boss", 1), creature("minion", 2)),
+        log = log_of(snapshot(creature("Boss", 1), creature("minion", 2, pow=["POWER.MINION_POWER"])),
                      lose("Boss", 1, 30, 0), hit("Boss", 1, 30), die("Boss"),
                      lose("minion", 2, 30, 0), hit("minion", 2, 30), die("minion"))
         causes, f = read(log)
@@ -179,6 +180,57 @@ class Undone(unittest.TestCase):
                      lose("Boss", 1, 30, 0), hit("Boss", 1, 30), die("Boss"),
                      lose("B", 2, 30, 0), lose("bot1", 3, 30, 0))
         self.assertEqual(read(log)[0], ["hit", "unknown", "left"])
+
+
+class Robust(unittest.TestCase):
+    N = 20_000
+
+    def quick(self, *items):
+        log = log_of(*items)
+        start = time.perf_counter()
+        got = fight_hp.read(log)
+        self.assertLess(time.perf_counter() - start, 5)
+        return got
+
+    def test_many_losses_and_unmatched_hits_stay_linear(self):
+        self.quick(*[lose("A", 1, 1, 10)] * self.N, *[hit("A", 1, 2)] * self.N)
+
+    def test_same_named_enemies_alternating_stay_linear(self):
+        def by_name(d, hp):
+            return ("hp", {"c": "A", "d": d, "hp": hp})
+
+        self.quick(*[x for i in range(self.N) for x in (by_name(-1, 10_000 + i), by_name(-1, 500_000 + i))])
+
+    def test_many_player_losses_then_an_undo_stay_linear(self):
+        n = self.N
+        got = self.quick(seen(hp=n + 1), *[mine(-1, n - i) for i in range(n)], *[on_me(2)[0]] * n,
+                         seen(hp=n + 1))
+        self.assertEqual(len(got.undone), n)
+
+    def test_a_bad_turn_number_builds_no_huge_range(self):
+        log = log_of(snapshot(creature("A", 1)), lose("A", 1, 10, 20), seen(creature("A", 1)))
+        log[-2]["t"] = 1_798_000_000
+        start = time.perf_counter()
+        self.assertEqual(fight_hp.read(log).touched, {1, 1_798_000_000})  # the two turns the events name
+        self.assertLess(time.perf_counter() - start, 1)
+
+    def test_wrong_types_read_as_absent(self):
+        odd = creature("A", 1)
+        fight_hp.read(log_of(
+            ("snap", {"creatures": [5, {**odd, "hp": "x", "max": "y", "pow": 7, "move": [], "combatId": [1],
+                                        "c": {}}]}), ("snap", {"creatures": 5}), ("hp", "text"),
+            ("hp", {"c": "A", "targetId": [1], "d": "x", "hp": [2]}), ("hp", {"c": [], "d": -1, "hp": 1}),
+            ("hp", {"c": "P", "targetSlot": [0], "d": "x", "hp": 1}),
+            ("hit", {"by": "P", "t": "A", "targetId": {}, "unb": "x"}), ("hit", {"t": "P", "unb": "x"}),
+            lose("A", 1, 30, 0), ("doom", {"c": 5}), ("die", {"c": []})))
+
+    def test_a_snapshot_two_hits_ahead_is_no_undo(self):
+        log = log_of(snapshot(creature("A", 1, 40, 40)), lose("A", 1, 20, 20), seen(creature("A", 1, 0, 40)),
+                     lose("A", 1, 10, 10), lose("A", 1, 10, 0))
+        self.assertEqual(fight_hp.read(log).touched, set())
+        log = log_of(snapshot(creature("A", 1, 40, 40)), lose("A", 1, 20, 20), seen(creature("A", 1, 40, 40)),
+                     seen(creature("A", 1, 20, 40)), lose("A", 1, 10, 10))
+        self.assertEqual(read(log)[0], ["undone", "unknown"])
 
 
 if __name__ == "__main__":

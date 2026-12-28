@@ -373,6 +373,12 @@ class TurnRecordsCountEachPlayOnce(unittest.TestCase):
         self.assertEqual(self.records_of(first, extra, first)["cardsInTurn"]["n"], 2)
         self.assertEqual(self.records_of(("play1", play), ("play1", play))["cardsInTurn"]["n"], 1)
 
+    def test_two_plays_with_no_q_count_twice(self):
+        import records
+        play = {"q": 0, "f": 0, "t": 1, "k": "play1", "a": {"auto": False, "playIndex": 0}}
+        log = {"v": 3, "log": [{"q": 0, "f": 0, "t": 1, "k": "fight0", "a": {}}, play, dict(play)]}
+        self.assertEqual(records.records(log, 0)["cardsInTurn"]["n"], 2)
+
     def test_energy_gained_before_the_turn_opens_is_already_in_it(self):
         got = self.records_of(("action0", {}), ("energy+", {"n": 2}), ("turn0", {"energy": 5}),
                               ("energy+", {"n": 1}))["energyInTurn"]
@@ -912,7 +918,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (5, "75d771afbe7e5f562d859330feb76bfded198f5a3e3e06c4ae291284789bc4b0")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "a864dfb73ba53a0b87747ffc6f4b69151707d230e1883be3776dea06b1d78546")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

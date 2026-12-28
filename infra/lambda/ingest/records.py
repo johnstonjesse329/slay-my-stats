@@ -75,9 +75,10 @@ def records(log, slot):
             # `playIndex` 0 is the play made by hand, so one card played twice counts twice.
             # Older logs have no index: each card instance counts once.
             if "playIndex" not in a:
-                plays[key].add(a.get("instance") if a.get("instance") is not None else ("q", e["q"]))
+                plays[key].add(a.get("instance") if a.get("instance") is not None
+                          else ("q", dt.fight_hp.ref(e)))
             elif a["playIndex"] == 0:
-                plays[key].add(("q", e["q"]))
+                plays[key].add(("q", dt.fight_hp.ref(e)))
         elif k == "hit" and a.get("by") == "P" and a.get("t") != "P" \
                 and cause.get(dt.fight_hp.ref(e), "hit") in dt.COUNTED and _slot(a) == slot:
             n = a.get("total") or 0
