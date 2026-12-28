@@ -524,6 +524,26 @@ def rule_fight_result(run):
     return len(run.fight_nodes), bad, unjudged
 
 
+def rule_boss_deaths(run):
+    """The bosses a run reached, by act, and the act whose boss ended it. The page's side pairs the
+    boss fights in order with the timeline's boss nodes and takes the act from the node; the run
+    file's side reads the acts of the map and killed_by_encounter, never a player's HP."""
+    nodes = [n for n in run.timeline if n.get("type") == "boss"]
+    fights = [f for f in run.pub.get("fights") or [] if f.get("type") == "boss"]
+    acts = [n.get("act") for n in nodes[:len(fights)]]
+    history = run.doc.get("map_point_history") or []
+    reached = [a for a, floors in enumerate(history, 1) for n in floors or [] if n.get("map_point_type") == "boss"]
+    died = []
+    if run.nodes and not (run.doc.get("win") and not run.doc.get("was_abandoned")):
+        last = run.nodes[-1]
+        if (last.get("map_point_type") == "boss"
+                and run.doc.get("killed_by_encounter") in ids(last.get("rooms"), "model_id")):
+            died = [max(a for a, floors in enumerate(history, 1) if floors)]
+    return 1, (differs("boss fights (count)", len(fights), len(nodes))
+               + differs("boss reached", acts, reached)
+               + differs("boss deaths", [a for a, f in zip(acts, fights) if not f.get("won")], died))
+
+
 def _turn_record(run, key, fact):
     if run.log is None:
         return 0, []  # no log to compare with
@@ -555,6 +575,17 @@ def abandoned_in_fight(run, field, published, expected):
                 and run.fight_nodes[int(m.group(1))] == len(run.nodes) - 1)
 
 
+def abandoned_death(run, field, published, expected):
+    """Abandoned runs are losses, and a quit run's file and page need not agree on whether the boss
+    it was quit at killed it. Every earlier boss's death, and the bosses reached, must still match."""
+    if not (field == "boss deaths" and run.doc.get("was_abandoned")
+            and run.nodes and run.nodes[-1].get("map_point_type") == "boss"):
+        return False
+    quit_act = max(a for a, floors in enumerate(run.doc.get("map_point_history") or [], 1) if floors)
+    earlier = lambda acts: acts[:-1] if acts[-1:] == [quit_act] else acts
+    return earlier(published) == earlier(expected)
+
+
 @dataclass(frozen=True)
 class Rule:
     name: str
@@ -578,6 +609,8 @@ RULES = [
     Rule("relics_held", "fights[].relics", "players[].relics, relic_choices, relics_removed", rule_fight_relics),
     Rule("fight_result", "fights[].won", "win, was_abandoned, current_hp on the last node", rule_fight_result,
          (("abandoned run, the fight it was quit in", abandoned_in_fight),)),
+    Rule("boss_deaths", "fights[] and timeline[] boss rooms", "killed_by_encounter and the act the map ends in",
+         rule_boss_deaths, (("abandoned run, boss death", abandoned_death),)),
     Rule("cards_in_turn", "records.cardsInTurn", "log play1 events", rule_cards_turn),
     Rule("energy_in_turn", "records.energyInTurn", "log turn0 and energy+ events", rule_energy_turn),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
