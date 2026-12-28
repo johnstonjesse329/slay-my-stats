@@ -1073,18 +1073,5 @@ class Timeout(unittest.TestCase):
         self.assertEqual(rc, release_run.TIMED_OUT)
 
 
-class Inputs(unittest.TestCase):
-    def test_every_file_the_stack_bundles_is_listed(self):
-        src = (Path(__file__).resolve().parents[1] / "infra" / "slay_my_stats" / "slay_my_stats_stack.py").read_text(
-            encoding="utf-8")
-        named = set(re.findall(r'(?:/ |with_name\()"([\w/]+\.(?:py|json))"', src))
-        named |= set(re.findall(r'"((?:tools/)?\w+\.(?:py|json))"', src.split("SYNERGY_SOURCES = [")[1].split("]")[0]))
-        ignored = {"card_data.json", "relic_data.json", "power_data.json", "data_provenance.json", "MANIFEST.json",
-                   "measured_cards.json", "known_ids.json", "game_version.json", "showcase_synergy.json",
-                   "mod_synergy.json", "pick_cards.json", "synergy_in.json"}
-        listed = {Path(p).name for p in release_run.LAMBDA_INPUTS}
-        self.assertEqual({Path(n).name for n in named} - ignored - listed, set())
-
-
 if __name__ == "__main__":
     unittest.main()

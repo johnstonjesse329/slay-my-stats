@@ -339,6 +339,7 @@ _DEPLOY = "a step only a real deploy runs; the tests stub it"
 _BROWSER = "a browser check; the tests stub the run"
 _REFRESH = "a step of refresh_game_data.py, which the tests stub"
 _PATHS = "release_run.py and intent_check.py name it; the tests never run it"
+_FIXTURE = "imported, and only run on fixtures; its own tests cover it"
 UNTESTED = {
     **{f"tools/{n}.py": _DEPLOY for n in ("art_manifest", "build_known_ids", "rebuild_profiles", "rebuild_stats",
                                           "smoke_site")},
@@ -350,7 +351,8 @@ UNTESTED = {
         "bake_card_chrome", "bake_char_icons", "bake_thumbs", "downscale_art", "downscale_portraits",
         "export_game_data", "extract_card_data", "import_game_data")},
     **{f"tools/{n}.py": _PATHS for n in (
-        "build_measured_cards", "game_builds", "game_data_resolver", "preview", "serve_site", "synergy_precision")},
+        "build_measured_cards", "preview", "serve_site", "synergy_precision")},
+    **{f"tools/{n}.py": _FIXTURE for n in ("game_builds", "game_data_resolver")},
     "tools/build_card_versions.py": "auto_queue.py runs it; its test stubs the run",
 }
 
@@ -399,3 +401,10 @@ def test_every_tool_a_workflow_test_reaches_is_listed():
 @pytest.mark.parametrize("gone", ["tools/release.py", "tools/worktree_setup.py", "tools/cpu_affinity.py"])
 def test_the_guard_sees_a_missing_entry(gone):
     assert any(x.startswith(gone) for x in unlisted(set(st.WORKFLOW) - {gone}, UNTESTED))
+
+
+@pytest.mark.parametrize("changed", ["infra/slay_my_stats/slay_my_stats_stack.py", "infra/lambda/ingest/handler.py",
+                                     "tools/rebuild_profiles.py"])
+def test_a_change_to_a_release_input_picks_its_checks(real, changed):
+    picked, _ = st.select(ROOT, [changed], real[0])
+    assert "tools/test_release_inputs.py" in picked

@@ -97,6 +97,8 @@ RUNNER = ("tools/run_tests.py", "tools/run_lock.py", "tools/select_tests.py")
 RUNNER_TESTS = (RUNNER_TEST, "tools/test_run_lock.py", "tools/test_select_tests.py")
 # Tests of our own workflow tools. Not here, so selected like any other test: test_feedback_batch (production feedback
 # data), test_intent_check (session cookie handling).
+# A check of a repo file that is not in WORKFLOW (the CDK stack, run.py, the handler) goes in a test outside this list,
+# such as tools/test_release_inputs.py, or a change to that file alone would not run it.
 TOOL_TESTS = (
     "infra/tests/test_auto_queue.py",
     "infra/tests/test_ship.py",
