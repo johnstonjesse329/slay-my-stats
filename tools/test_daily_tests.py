@@ -115,10 +115,36 @@ class Daily(unittest.TestCase):
         (self.main / "game_builds").mkdir()
         (self.main / "game_builds" / "v1.json").write_text("{}")
         (self.wt / "card_data.json").write_text("old")
+        raw = Path(daily_tests.RAW_DIRS[1]) / "1" / "r.json"
+        (self.main / raw).parent.mkdir(parents=True)
+        (self.main / raw).write_text("{}")
         self.go()
+        self.assertTrue((self.wt / raw).is_file())
         self.assertEqual((self.wt / "card_data.json").read_text(), "new")
         self.assertTrue((self.wt / "game_builds" / "v1.json").is_file())
         self.assertEqual((self.main / "card_data.json").read_text(), "new")
+
+    def test_previous_result_stands_while_the_next_runs_and_only_one_runs(self):
+        self.output, self.rc = "NEW FAILURE t::old: boom\nRESULT: not green\n", 1
+        self.go()
+        seen = {}
+
+        def during(cmd, cwd, log, timeout):
+            if cmd[1].endswith("run_tests.py"):
+                before, popups = self.last(), len(self.popups)
+                seen.update(warning=self.warning(), second=self.go(), same=self.last() == before,
+                            quiet=len(self.popups) == popups, later=self.warning(dt.timedelta(hours=1)))
+                log.write("TOTAL collected=5 passed=4 failed=0 skipped=1 errors=0  wall=1s\nRESULT: green\n")
+            return 0
+
+        self.assertEqual(daily_tests.main([], root=self.wt, runner=during, popup=self.popups.append), 0)
+        self.assertIn("t::old", seen["warning"])
+        self.assertIn("t::old", seen["later"])
+        self.assertEqual((seen["second"], seen["same"], seen["quiet"]), (1, True, True))
+        last = self.last()
+        self.assertEqual((last["collected"], last["passed"], last["skipped"]), (5, 4, 1))
+        self.assertTrue(Path(last["log"]).read_text().endswith("passed collected=5 passed=4 skipped=1\n"))
+        self.assertEqual(self.warning(), "")
 
     def test_old_logs_pruned(self):
         folder = daily_tests.results_dir(self.main)

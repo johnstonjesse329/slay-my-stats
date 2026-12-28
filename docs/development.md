@@ -108,7 +108,8 @@ only inside a command line string. Run `python tools/run_tests.py --all` before 
 **Daily run.** `tools/daily_tests.py` runs every test on the latest `origin/main` once a day, from its own worktree
 (`E:\GitHub repos\smst-daily-tests`, made with `git worktree add --detach`). `tools/install_daily_tests.ps1` registers
 the 03:00 task (`-DryRun`, `-Remove`). A passing run shows nothing; anything else shows one popup, and `release.py run`
-prints a warning (also in the approval file) that never blocks. Logs and `last.json` are in the repo folder's
+prints a warning (also in the approval file) that never blocks. A release already waiting for its turn goes before the
+daily run; one that starts during it waits for it to finish. Logs and `last.json` are in the repo folder's
 `local_data/daily_tests/`.
 
 - **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file

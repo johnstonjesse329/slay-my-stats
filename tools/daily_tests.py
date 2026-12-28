@@ -5,11 +5,12 @@
 Runs in its own worktree, smst-daily-tests, because it moves HEAD: it refuses the repo folder, any other folder, a
 worktree with uncommitted tracked changes and a checked-out branch. It fetches, checks out origin/main detached,
 brings in the ignored data (copies only, never writing into the repo folder), then runs
-tools/run_tests.py --all --workers 6 as a normal run, so releases go first. tools/install_daily_tests.ps1 registers
-the task.
+tools/run_tests.py --all --workers 6 as a normal run: a release already waiting for its turn goes first, but one that
+starts during a daily run waits for it to finish. tools/install_daily_tests.ps1 registers the task.
 
 Results go to the repo folder's local_data/daily_tests/: a log per run (the last 14) and last.json, which says
-"running" until the run ends. warning_line() reads it for release.py run.
+"running", with the previous result, until the run ends. warning_line() reads it for release.py run. daily.lock there
+keeps a second run out.
 """
 from __future__ import annotations
 
@@ -38,6 +39,9 @@ TASK_LIMIT_S = 7200                     # the scheduled task's execution limit
 STALE_AFTER = dt.timedelta(days=2)
 POPUP_NAMES = 8
 WARNING_NAMES = 5
+RAW_DIRS = ("tools/power_curve/telemetry_raw", "tools/power_curve/gamma_raw")  # synced event logs some tests read
+RAW_LIMIT = 300 * 1024 * 1024
+RESULT_KEYS = ("verdict", "failures", "commit", "log", "finished")
 INSTALL_HINT = "install it with tools/install_daily_tests.ps1"
 
 
@@ -132,12 +136,19 @@ def refresh_data(root: Path, main: Path) -> None:
         raise Failure("error", f"{builds} is a link; it has to be a plain folder")
     names = [*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY, "measured_runs.json"]
     snapshots = {p.name for p in (main / "game_builds").glob("*.json")}
-    for name in names + [f"game_builds/{n}" for n in sorted(snapshots)]:
+    raw = [p for d in RAW_DIRS for p in sorted((main / d).rglob("*")) if p.is_file()]
+    if sum(p.stat().st_size for p in raw) > RAW_LIMIT:
+        raise Failure("error", f"the synced event logs are over {RAW_LIMIT >> 20} MB; not copying them")
+    raw_names = [p.relative_to(main).as_posix() for p in raw]
+    for name in names + [f"game_builds/{n}" for n in sorted(snapshots)] + raw_names:
         src, dst = main / name, root / name
         if not src.is_file():
             continue
         if dst.is_file() and (os.path.samefile(src, dst) or filecmp.cmp(src, dst, shallow=False)):
             continue
+        for parent in Path(name).parents:
+            if os.path.lexists(root / parent) and parent.name and worktree_setup._is_link(root / parent):
+                raise Failure("error", f"{root / parent} is a link; it has to be a plain folder")
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + ".daily-tmp")
         shutil.copy2(src, tmp)
@@ -168,6 +179,24 @@ def judge(rc: int | None, output: str) -> None:
     nodata = next((x for x in lines if x.startswith("NO DATA:")), "")
     if nodata:
         raise Failure("failed", nodata[:300], names)
+
+
+def counts(output: str) -> dict:
+    """collected, passed and skipped from run_tests' TOTAL line."""
+    total = next((x for x in output.splitlines() if x.startswith("TOTAL ")), "")
+    found = dict(re.findall(r"(\w+)=(\d+)\b", total))
+    return {k: int(found[k]) for k in ("collected", "passed", "skipped") if k in found}
+
+
+def previous_result(path: Path) -> dict | None:
+    """What last.json said before this run. A "running" record is a run that died (the caller holds the lock)."""
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+        if d["status"] == "running":
+            d = {**d, "verdict": "did not finish", "finished": d["started"]}
+        return {k: d[k] for k in RESULT_KEYS if k in d}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def default_popup(title: str, text: str) -> None:
@@ -208,17 +237,25 @@ def main(argv: list | None = None, root: Path = ROOT, runner=run_program, popup=
     a = ap.parse_args(argv)
     if a.no_popup:
         popup = lambda title, text: print(text)  # noqa: E731
-    folder, commit, log_path, state = None, "", None, {}
+    folder, commit, log_path, state, total, lock = None, "", None, {}, {}, None
     try:
+        import run_lock
         import worktree_setup
         home = worktree_setup.main_checkout(root)
         if why := wrong_place(root, home):
             # last.json is left alone: it is the real job's record
             alert(None, popup, "", Failure("error", f"did not run: {why}"), "")
             return 1
+        results_dir(home).mkdir(parents=True, exist_ok=True)
+        lock = run_lock._Lock(results_dir(home) / "daily.lock")
+        if not lock.try_take():
+            print("A daily test run is already running; nothing done.")
+            return 1
         folder = results_dir(home)
         log_path = folder / f"{now():%Y%m%d-%H%M%S}.log"
         state = {"status": "running", "started": now().isoformat(), "commit": "", "log": str(log_path)}
+        if previous := previous_result(folder / "last.json"):
+            state["previous"] = previous
         write_json(folder / "last.json", state)
         with open(log_path, "w", encoding="utf-8") as log:
             commit = checkout_main(root)
@@ -235,7 +272,9 @@ def main(argv: list | None = None, root: Path = ROOT, runner=run_program, popup=
                          "--max-wait", str(MAX_WAIT_S)], root, log, RUN_TIMEOUT_S)
         with open(log_path, encoding="utf-8", errors="replace") as f:
             f.seek(start)
-            judge(rc, f.read())
+            output = f.read()
+        total = counts(output)
+        judge(rc, output)
         result = None
     except BaseException as e:  # noqa: BLE001 - anything unseen would be silent under pythonw
         result = e if isinstance(e, Failure) else Failure("error", f"{type(e).__name__}: {str(e)[:300]}")
@@ -243,17 +282,24 @@ def main(argv: list | None = None, root: Path = ROOT, runner=run_program, popup=
         if folder:
             if result and log_path:
                 with open(log_path, "a", encoding="utf-8") as log:
-                    log.write(f"--- daily_tests: {result.verdict}: {result.reason}\n")
+                    log.write(f"--- daily_tests: {result.reason}\n")
+            if log_path:
+                with open(log_path, "a", encoding="utf-8") as log:
+                    log.write(f"--- daily_tests: {result.verdict if result else 'passed'} "
+                              + " ".join(f"{k}={v}" for k, v in total.items()) + "\n")
+            state.pop("previous", None)
             write_json(folder / "last.json",
                        {**state, "status": "finished", "finished": now().isoformat(), "commit": commit,
                         "verdict": result.verdict if result else "passed",
-                        "failures": result.failures if result else []})
+                        "failures": result.failures if result else [], **total})
             prune(folder)
             if not result:
                 (folder / "shown.json").unlink(missing_ok=True)
     except OSError as e:
         result = result or Failure("error", f"the result could not be saved: {e}")
         folder = None
+    if lock:
+        lock.drop()
     if result:
         alert(folder, popup, commit, result, str(log_path or ""))
         return 1
@@ -268,18 +314,22 @@ def warning_line(folder: Path, at: dt.datetime | None = None) -> str:
         if not path.is_file():
             return f"no daily test result yet; {INSTALL_HINT}."
         d = json.loads(path.read_text(encoding="utf-8"))
-        where = f"commit {str(d.get('commit', ''))[:7] or 'unknown'}, log {d.get('log', 'none')}"
+        def where(r):
+            return f"commit {str(r.get('commit', ''))[:7] or 'unknown'}, log {r.get('log', 'none')}"
+
         if d["status"] == "running":
-            if at - dt.datetime.fromisoformat(d["started"]) <= dt.timedelta(seconds=TASK_LIMIT_S):
+            if at - dt.datetime.fromisoformat(d["started"]) > dt.timedelta(seconds=TASK_LIMIT_S):
+                return f"the daily test run started {d['started'][:16]} did not finish ({where(d)})."
+            d = d.get("previous")
+            if not d:
                 return ""
-            return f"the daily test run started {d['started'][:16]} did not finish ({where})."
         verdict = d.get("verdict")
         if verdict != "passed":
             names = names_text(d.get("failures") or [], WARNING_NAMES)
             return (f"the last daily test run did not pass: {verdict or 'no verdict'}"
-                    + (f": {names}" if names else "") + f" ({where}).")
+                    + (f": {names}" if names else "") + f" ({where(d)}).")
         if at - dt.datetime.fromisoformat(d["finished"]) > STALE_AFTER:
-            return f"the last finished daily test run is from {d['finished'][:16]}, over 2 days old ({where})."
+            return f"the last finished daily test run is from {d['finished'][:16]}, over 2 days old ({where(d)})."
         return ""
     except Exception as e:  # noqa: BLE001 - a warning must never break its caller
         return f"the daily test result could not be read ({type(e).__name__})."
