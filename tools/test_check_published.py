@@ -41,13 +41,13 @@ def log():
 
 def page():
     floors = [{"type": "ancient", "hpBefore": 80, "cardsRewarded": ["CARD.ZAP"], "cardsSkipped": ["CARD.BONK"]},
-              {"type": "monster", "hpBefore": 70}, {"type": "boss", "hpBefore": 60}]
+              {"type": "monster", "hpBefore": 70}, {"type": "boss", "act": 1, "hpBefore": 60}]
     return {
         "ts": TS, "won": True, "asc": 3, "char": "TESTER", "seed": "SEED", "build": "v1", "mode": "standard",
         "mp": False, "floor": 3, "mins": 10.0, "goldGained": 30, "timeline": floors,
         "finalDeck": [{"id": "CARD.BONK", "upgrade": 0}, {"id": "CARD.ZAP", "upgrade": 1}],
         "finalRelics": [{"id": "RELIC.ROCK"}, {"id": "RELIC.HEFTY_TABLET"}],
-        "fights": [{"enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
+        "fights": [{"type": "boss", "enc": "ENCOUNTER.MADE_UP_BOSS", "won": True, "hp": 60, "potions": 1, "relics": 2}],
         "records": {"cardsInTurn": {"n": 1}, "energyInTurn": {"n": 4}},
     }
 
@@ -105,6 +105,7 @@ CORRUPTIONS = {
     "potions_held": corrupt(["fights", 0, "potions"], 0),
     "relics_held": corrupt(["fights", 0, "relics"], 1),
     "fight_result": corrupt(["fights", 0, "won"], False),
+    "boss_deaths": corrupt(["timeline", 2, "act"], 2),
     "cards_in_turn": corrupt(["records", "cardsInTurn", "n"], 2),
     "energy_in_turn": corrupt(["records", "energyInTurn", "n"], 3),
 }
@@ -372,6 +373,48 @@ def test_diff_lists_each_changed_value(tmp_path):
     pub["timeline"][1]["hpBefore"] = 71
     folder(new, pub)
     assert cp.diff(old, new) == [{"run": f"{SLUG} {TS}", "field": "timeline[1].hpBefore", "old": 70, "new": 71}]
+
+
+def two_acts():
+    """A run that beat Act 1's boss and died to Act 2's."""
+    raw, pub = run_file(), page()
+    raw["map_point_history"].append([node("boss", 0)])
+    raw.update(win=False, killed_by_encounter="ENCOUNTER.MADE_UP_BOSS")
+    pub.update(won=False, floor=4)
+    pub["timeline"].append({"type": "boss", "act": 2, "hpBefore": 50})
+    pub["fights"].append({"type": "boss", "enc": "ENCOUNTER.MADE_UP_BOSS", "won": False})
+    return raw, pub
+
+
+def boss_deaths(data):
+    return cp.check(data, GAME, {"boss_deaths"})
+
+
+def test_a_death_at_the_second_acts_boss_passes(tmp_path):
+    raw, pub = two_acts()
+    checked, passed, found = boss_deaths(folder(tmp_path, pub, raw=raw))
+    assert checked["boss_deaths"] == passed["boss_deaths"] == 1 and found == []
+
+
+def test_a_death_filed_under_the_wrong_act_fails(tmp_path):
+    raw, pub = two_acts()
+    pub["fights"][0]["won"], pub["fights"][1]["won"] = False, True
+    found = cp.failures(boss_deaths(folder(tmp_path, pub, raw=raw))[2])
+    assert [(f["field"], f["published"], f["expected"]) for f in found] == [("boss deaths", [1], [2])]
+
+
+def test_an_abandoned_runs_boss_death_is_excepted_but_its_acts_are_not(tmp_path):
+    raw, pub = two_acts()
+    raw.update(was_abandoned=True, killed_by_encounter="NONE.NONE")
+    found = boss_deaths(folder(tmp_path / "a", pub, raw=raw))[2]
+    assert [f["field"] for f in found] == ["boss deaths"] and cp.failures(found) == []
+    # the other way round: the file names the boss as the killer and the page stores it as won
+    raw["killed_by_encounter"], pub["fights"][1]["won"] = "ENCOUNTER.MADE_UP_BOSS", True
+    found = boss_deaths(folder(tmp_path / "c", pub, raw=raw))[2]
+    assert [f["expected"] for f in found] == [[2]] and cp.failures(found) == []
+    raw["killed_by_encounter"], pub["fights"][1]["won"] = "NONE.NONE", False
+    pub["timeline"][3]["act"] = 3
+    assert [f["field"] for f in cp.failures(boss_deaths(folder(tmp_path / "b", pub, raw=raw))[2])] == ["boss reached"]
 
 
 def test_the_check_shares_no_page_code():
