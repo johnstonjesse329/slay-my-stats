@@ -274,9 +274,11 @@ Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browse
 5-minute session cookie for a dedicated test Steam ID, uploads one fresh run the way the Upload page does, waits for
 the result, finds the run on the profile, replays it (expecting 0 added, 1+ duplicates) and checks that a request
 with no cookie (401) and one with another Origin (403) are refused with the exact answers. It runs only against
-gamma, first checks that `/build.json` names the expected commit, and exits 0 (proven), 1 (the site answered
-wrongly) or 2 (not proven: rate limited, timed out, config or version marker missing). Treat 2 as "not checked",
-never as a pass. It needs `gammaUploadCheckSteamId` in the ignored `infra/cdk.context.json`, and that ID must also
+gamma, first checks that `/build.json` names the expected commit and that the test player is there, and exits 0
+(proven), 1 (the site answered wrongly), 2 (not proven: rate limited, timed out, config or version marker missing) or 3
+(not proven: the test player is missing on gamma, so nothing was uploaded; run `--seed`). Treat 2 and 3 as "not
+checked", never as a pass. It needs `gammaUploadCheckSteamId` in the ignored `infra/cdk.context.json`, and that ID must
+also
 be in `gammaAllowedSteamIds`. Gamma's upload function gets the ID as `UPLOAD_CHECK_STEAM_ID` and does not hold it to
 the 5 uploads an hour per address limit (it neither reads nor adds to that count). The 60 second cooldown per account
 still applies, and prod never gets the setting. The synth fails if the ID is malformed, is a real account number or is
@@ -288,7 +290,9 @@ with the handler's own helpers, leaves anything already there alone, and does no
 default run stays HTTP-only and needs no AWS credentials. A check leaves a raw object, result files, month files, the
 profile and a players-index entry for the test player on gamma. `--cleanup` lists them (dry run);
 `--cleanup --yes` deletes them, and only objects holding the test ID, the test slug or an upload id found under the
-test raw prefix; it also drops the test entry from the index. Site-wide stats the run added are not reverted. Prod is not covered: its sign-in secret is not available to agents. A minted cookie skips
+test raw prefix; it also drops the test entry from the index, then puts the empty test player back as `--seed` does.
+`--cleanup --remove-player --yes` removes the player for good. Site-wide stats the run added are not reverted. Prod is
+not covered: its sign-in secret is not available to agents. A minted cookie skips
 Steam's login and the step that issues the cookie, so neither is tested.
 Every step is timed. When a deploy ends, passed or failed, it prints a table (step, status of ok, failed,
 warned or skipped, time, note; then the total) and appends one JSON line to `local_data/deploy-timings.jsonl`
@@ -336,7 +340,7 @@ deployed versions against `origin/main` and `origin/gamma`, the site, alarm stat
 (every move to ALARM and every SNS action, sent or failed), the SNS alert topic's counts, Lambda
 errors and throttles, a scan of every log group for failures, upload stall reports, mod and site upload
 counts against the refusal alarms' thresholds, and the hourly build watch's last run. It uses profile
-`sms-claude` (`AWS_PROFILE` overrides) and exits 0 only when nothing failed. Prod problems fail the
+`sms-claude` (`AWS_PROFILE` overrides; credentials in the environment win over the profile) and exits 0 only when nothing failed. Prod problems fail the
 run; gamma's are notes. The summary says how many checks ran of the ten expected, and a dropped check
 fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
 
@@ -365,13 +369,16 @@ subset is a new release. The queue lives in the git common dir (`release-queue.j
 
 `python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
 gamma with the full test suite running alongside it,
-upload check (only when the upload path changed), then it writes `output/releases/<release id>.md` (members,
+upload check (only when the upload path changed; a change to `infra/tests/` alone does not count), then it writes
+`output/releases/<release id>.md` (members,
 checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages
 changed) and stops. That `cdk diff` (ended after 10 minutes, unchecked) runs in a clean export of the tip under `local_data/deploy-build-approval/`,
 removed afterwards.
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
+When the upload check could not run, the stop leaves the test suite running and the next `run` uses its result; a
+missing test player is not retried, and the stop names the `--seed` command.
 
 A stage counts as live only when its deploy passed every step: `deploy.py` then writes `slay-my-stats-gamma-ok` or
 `slay-my-stats-prod-ok` in the git common dir, and removes it when the next live deploy of that stage starts. A branch
@@ -379,16 +386,16 @@ readied again with new commits is merged into a new release. If prod's health ca
 that crashes or SKIPs counts), nothing
 ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
 
-The full suite runs once per release, on the final merged commit, after any test run already going (it passes
-`--base` with the `origin/main` commit, and `--all` too when game data changed), with its
-output in `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files
-when it starts, and one that gained any while it ran leaves the result unchecked. If `run` is killed while the suite
-runs on, the next `run` waits for it and reads the verdict from the log's last line (`RESULT: green`); a suite still
-running for an older tip is ended. Branches run only what they need. A failed or unchecked run
-stops before approval, cannot be waived, and runs again on the next `run`. A release already on prod is never
-deployed again: every `run` of a release that was approved checks prod still serves it with a recorded pass, and stops
-if not, naming the undo command (or, when prod serves the tip without a pass, the `ship.py prod --redeploy` command
-first).
+The full suite runs once per release, on the final merged commit, after any test run already going (it passes `--base`
+with the `origin/main` commit, and `--all` too when game data changed), with its output in
+`output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files when it starts, and one that gained any while
+it ran leaves the result unchecked. If `run` is killed, or stops on the upload check, while the suite runs on, the next
+`run` waits for it, or takes it as it is if it has finished, and reads the verdict from the log's last line
+(`RESULT: green` or `RESULT: not green`); a suite that died without that line is started again; a suite still running for an
+older tip is ended. Branches run only what they need. A failed or unchecked run stops before approval, cannot be
+waived, and runs again on the next `run`. A release already on prod is never deployed again: every `run` of a release
+that was approved checks prod still serves it with a recorded pass, and stops if not, naming the undo command (or, when
+prod serves the tip without a pass, the `ship.py prod --redeploy` command first).
 
 `ship.py prod` is refused without the approval file, a passing full suite and,
 when the upload path changed, a passing upload check for

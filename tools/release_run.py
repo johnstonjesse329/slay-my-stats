@@ -29,6 +29,7 @@ import export_check
 import local_game_data
 import release
 import ship
+import upload_check
 import worktree_setup
 
 DONE, FAILED, UNCHECKED, APPROVAL = 0, 1, 2, 3
@@ -38,6 +39,8 @@ RETRY_AFTER_S = 65   # the upload check's account has a 60 s cooldown, which the
 CHECKS = ("upload", "aws", "prod")
 PROD_OK_FILE = "slay-my-stats-prod-ok"   # written by deploy.py after a prod deploy's last step
 CDK_TIMEOUT_S = 600
+PROD_CHECK_TIMEOUT_S = 300
+END_WAIT_S = 30
 TIMED_OUT = 124
 APPROVAL_EXPORTS = Path("local_data") / "deploy-build-approval"
 
@@ -56,6 +59,11 @@ LAMBDA_INPUTS = (
 )
 UPLOAD_DIRS = ("infra/",)
 UPLOAD_FILES = (*LAMBDA_INPUTS, "site/upload.js", "site/pages/upload.html", "site/boot.js")
+
+
+def infra_change(name: str) -> bool:
+    """Whether a changed file is part of what infra deploys; its tests are not."""
+    return name.startswith(UPLOAD_DIRS) and not name.startswith("infra/tests/")
 
 
 class Stop(Exception):
@@ -135,7 +143,8 @@ def proc_start(pid: int) -> str | None:
         k32.CloseHandle(h)
         return f"{t[0].dwHighDateTime}.{t[0].dwLowDateTime}" if ok else None
     try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else fields[19]   # a zombie has ended
     except OSError:
         p = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True)
         return p.stdout.strip() or None
@@ -155,8 +164,49 @@ def end_tree(pid: int) -> None:
             os.killpg(pid, signal.SIGKILL)
 
 
+def end_suites(repo, keep_tip: str | None = None, say=print) -> None:
+    """End every suite recorded as running (but not one for `keep_tip`) and drop its "running" record. Refused when
+    one does not end, so the caller leaves the release worktree as it is."""
+    def recorded(data):
+        for c in (data.get("release"), *data.get("history", [])):
+            r = ((c or {}).get("checks") or {}).get("tests") or {}
+            if r.get("verdict") == "running" and r.get("tip") != keep_tip:
+                yield c, r
+
+    found = list(recorded(release.read_state(repo)))
+    for _, r in found:
+        if not alive(r):
+            continue
+        say(f"run: ending the test suite still running for {r['tip'][:7]}.")
+        end_tree(r["pid"])
+        end = time.monotonic() + END_WAIT_S
+        while alive(r):
+            if time.monotonic() > end:
+                raise release.Refused(f"the test suite still running for {r['tip'][:7]} (pid {r['pid']}) did not "
+                                      "end, so the release worktree was not changed.")
+            time.sleep(0.5)
+    if found:
+        with release.queue(repo) as data:
+            for c, _ in list(recorded(data)):
+                del c["checks"]["tests"]
+
+
+def same_base(r: dict, base: str, tip: str) -> bool:
+    """Whether a suite record's --base still holds. Once prod's branch is the tip, the base it had is gone for good."""
+    return bool(r.get("base")) and (r["base"] == base or base == tip)
+
+
+def log_result(r: dict) -> int | None:
+    """What the last line of a suite's log says: 0 green, 1 not green, None when the suite wrote no result."""
+    try:
+        lines = Path(r["log"]).read_text(encoding="utf-8", errors="replace").rstrip().splitlines()
+    except (KeyError, OSError):
+        return None
+    return {"RESULT: green": 0, "RESULT: not green": 1}.get(lines[-1] if lines else "")
+
+
 class Adopted:
-    """A suite an interrupted run left going. Its exit code is gone, so the log's last line is the verdict."""
+    """A suite an earlier run left going. Its exit code is gone, so the log's last line is the verdict."""
 
     def __init__(self, r: dict, sleep):
         self.r, self.pid, self.sleep = r, r["pid"], sleep
@@ -165,11 +215,7 @@ class Adopted:
         """0 green, 1 not green, None when the log cannot tell."""
         while alive(self.r):
             self.sleep(5)
-        try:
-            lines = Path(self.r["log"]).read_text(encoding="utf-8", errors="replace").rstrip().splitlines()
-        except OSError:
-            return None
-        return {"RESULT: green": 0, "RESULT: not green": 1}.get(lines[-1] if lines else "")
+        return log_result(self.r)
 
     def kill(self) -> None:
         if alive(self.r):
@@ -187,15 +233,15 @@ def _env() -> dict:
 def upload_needed(repo, c: dict) -> bool:
     main = release.rev(repo, f"origin/{release.settings(repo)['BASE']}")
     names = release.glines(repo, "diff", "--name-only", "--no-renames", f"{main}..{c['tip']}")
-    return any(n in UPLOAD_FILES or n.startswith(UPLOAD_DIRS) for n in names)
+    return any(n in UPLOAD_FILES or infra_change(n) for n in names)
 
 
-def settled(c: dict, name: str) -> bool:
+def settled(c: dict, name: str, base: str | None = None) -> bool:
     """A "passed" result for this tip, or a waiver for this tip of one that could not run (or of a prod failure that
-    is only one-off events)."""
+    is only one-off events. With `base` (for "tests"), a pass against another base does not count."""
     r = (c.get("checks") or {}).get(name) or {}
     r = r if r.get("tip") == c["tip"] else {}
-    if r.get("verdict") == "passed":
+    if r.get("verdict") == "passed" and (base is None or same_base(r, base, c["tip"])):
         return True
     w = (c.get("waivers") or {}).get(name) or {}
     return w.get("tip") == c["tip"] and waivable(name, r)
@@ -248,7 +294,7 @@ def approval_written(c: dict) -> bool:
 def prod_refusal(repo, c: dict) -> str:
     """check_ship's prod gate: why this release may not go to prod, or ""."""
     fix = f"Run: {CMD}"
-    if not settled(c, "tests"):
+    if not settled(c, "tests", release.rev(repo, f"origin/{release.settings(repo)['BASE']}")):
         return f"release {c['id']} has no passing full test suite run for tip {c['tip'][:7]}. {fix}"
     if upload_needed(repo, c) and not settled(c, "upload"):
         return f"release {c['id']} touches the upload path and has no passing upload check for tip {c['tip'][:7]}. {fix}"
@@ -364,6 +410,7 @@ class Run:
         self.cfg = release.settings(repo)
         self.main_dir = release.common_dir(repo).parent
         self.py = ship.venv_python()
+        self.watching, self.moved, self.suite_base = False, "", ""   # the suite this run waits for
 
     # evidence
 
@@ -399,38 +446,46 @@ class Run:
 
     # programs
 
+    def worktree_path(self, c: dict) -> Path:
+        return Path(c.get("worktree") or self.main_dir.parent / f"{self.main_dir.name}-release")
+
+    def head_moved(self, c: dict) -> str:
+        """Why the release worktree is not on the tip, or "". Checks nothing out."""
+        wt = self.worktree_path(c)
+        if not wt.exists():
+            return "the release worktree is gone"
+        head = release.rev(wt, "HEAD")
+        return "" if head == c["tip"] else f"the release worktree's HEAD was {head[:7]}, not the tip {c['tip'][:7]}"
+
     def worktree(self, c: dict) -> Path:
         """The release worktree, on the release's tip."""
-        wt = Path(c.get("worktree") or self.main_dir.parent / f"{self.main_dir.name}-release")
-        if not wt.exists() or release.rev(wt, "HEAD") != c["tip"]:
+        wt = self.worktree_path(c)
+        moved = self.head_moved(c)
+        if moved:
+            if self.watching:
+                self.moved = moved   # finish_tests must not take this suite's result
+            else:
+                end_suites(self.repo, say=self.say)
             release.prepare_worktree(self.repo, wt, c["tip"])
         return wt
 
-    def tool(self, c: dict, name: str, *args, capture: bool = False) -> tuple[int, str]:
+    def tool(self, c: dict, name: str, *args, capture: bool = False, timeout: float | None = None) -> tuple[int, str]:
         wt = self.worktree(c)
         self.say(f"run: tools/{name} {' '.join(args)}")
-        return self.runner.run([self.py, str(wt / "tools" / name), *args], wt, _env(), capture)
+        return self.runner.run([self.py, str(wt / "tools" / name), *args], wt, _env(), capture, timeout=timeout)
 
     def dirty(self, wt: Path) -> list[str]:
         """Uncommitted tracked or untracked files in `wt` (ignored ones are fine)."""
         return release.glines(wt, "status", "--porcelain", "--untracked-files=all")
 
-    def end_other_suites(self, keep_tip: str | None = None) -> None:
-        """End any suite an interrupted run left going for a tip other than `keep_tip`."""
-        data = release.read_state(self.repo)
-        for c in (data.get("release"), *data.get("history", [])):
-            r = ((c or {}).get("checks") or {}).get("tests") or {}
-            if r.get("verdict") == "running" and r.get("tip") != keep_tip and alive(r):
-                self.say(f"run: ending the test suite still running for {r['tip'][:7]}.")
-                end_tree(r["pid"])
-
     def stop_tests(self, started: tuple | None) -> None:
-        """This run is giving up: end the suite and drop its "running" record."""
+        """This run is giving up: end the suite and drop its "running" record, unless it already has its result."""
         if not started or not started[0]:
             return
         started[0].kill()
         c = self.rel()
-        if (((c or {}).get("checks") or {}).get("tests") or {}).get("verdict") == "running":
+        r = ((c or {}).get("checks") or {}).get("tests") or {}
+        if r.get("verdict") == "running" and log_result(r) is None:
             with contextlib.suppress(release.Refused):
                 update(self.repo, c, lambda cur: cur["checks"].pop("tests", None))
 
@@ -438,16 +493,27 @@ class Run:
 
     def start_tests(self) -> tuple | None:
         """(handle, log) of the full suite for this tip, None when it already passed. A handle of None could not
-        start. A suite an interrupted run left going for this tip is waited for, not started again."""
+        start. A suite an earlier run left going for this tip is waited for, or its result read if it has finished,
+        not started again."""
         c = self.rel()
-        if settled(c, "tests"):
+        base = self.origin("BASE")
+        if settled(c, "tests", base):
             self.say("run: full test suite: done.")
             return None
-        self.end_other_suites(c["tip"])
+        end_suites(self.repo, c["tip"], self.say)
         r = (c.get("checks") or {}).get("tests") or {}
-        if r.get("verdict") == "running" and r.get("tip") == c["tip"] and alive(r):
-            self.say(f"run: the full test suite from an interrupted run is still going (output in {r['log']}).")
-            return Adopted(r, self.sleep), Path(r["log"])
+        if r.get("verdict") == "running" and r.get("tip") == c["tip"]:
+            running = alive(r)
+            if running or log_result(r) is not None:
+                why = self.head_moved(c) or ("" if same_base(r, base, c["tip"]) else "it ran against another base")
+                if why:
+                    self.say(f"run: not using the test suite from an earlier run: {why}.")
+                    end_suites(self.repo, say=self.say)
+                else:
+                    self.say(f"run: the full test suite from an earlier run {'is still going' if running else 'has finished'} "
+                             f"(output in {r['log']}).")
+                    self.watching, self.suite_base = True, r["base"]
+                    return Adopted(r, self.sleep), Path(r["log"])
         wt = self.worktree(c)
         dirty = self.dirty(wt)
         if dirty:
@@ -457,7 +523,7 @@ class Run:
         log.parent.mkdir(parents=True, exist_ok=True)
         files = release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{self.origin('BASE')}..{c['tip']}")
         # --base: prod's commit before this release, so the tool tests its changes need are picked
-        args = ["--workers", "6", "--deadline", "1500", "--base", self.origin("BASE"),
+        args = ["--workers", "6", "--deadline", "1500", "--base", base,
                 *(["--all"] if game_data_changed(files) else [])]
         try:
             log.unlink(missing_ok=True)   # an earlier run's summary must never be read as this one's
@@ -466,7 +532,8 @@ class Run:
                      f"it may wait its turn behind other test runs; output in {log})")
             handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt, _env(), log)
             record(self.repo, c, "tests", "running", f"run_tests.py running, log {log}", pid=handle.pid,
-                   started=proc_start(handle.pid), log=str(log))
+                   started=proc_start(handle.pid), log=str(log), base=base)
+            self.watching, self.suite_base = True, base
         except OSError as e:
             self.say(f"run: the full test suite could not start: {e}")
             handle = None
@@ -484,11 +551,15 @@ class Run:
         text = log.read_text(encoding="utf-8", errors="replace") if handle and log.is_file() else ""
         verdict = "unchecked" if rc is None else tests_verdict(rc, text)
         detail = f"run_tests.py exit {'unknown' if rc is None else rc}, log {log}"
-        dirty = self.dirty(self.worktree(c)) if handle else []
-        if dirty:
+        moved = (self.moved or self.head_moved(c)) if handle else ""
+        dirty = self.dirty(self.worktree_path(c)) if handle and not moved else []
+        if moved:
+            verdict, detail = "unchecked", f"{moved}, log {log}"
+            self.say(f"run: {detail}")
+        elif dirty:
             verdict, detail = "unchecked", f"the release worktree was changed ({'; '.join(dirty[:10])}), log {log}"
             self.say(f"run: {detail}")
-        record(self.repo, c, "tests", verdict, detail)
+        record(self.repo, c, "tests", verdict, detail, base=self.suite_base)
         if verdict == "passed":
             self.say("run: full test suite: passed.")
             return
@@ -517,7 +588,6 @@ class Run:
             self.say("run: merge: done.")
             return
         wt = self.main_dir.parent / f"{self.main_dir.name}-release"
-        self.end_other_suites()
         if release.cmd_merge(self.repo, wt, say=self.say, branches=names, also=also):
             raise Stop(FAILED, "the merge did not produce a usable release (see above).", f"{CMD} {' '.join(names)}")
 
@@ -582,6 +652,9 @@ class Run:
             rc, _ = self.tool(c, *args)
         verdict = {0: "passed", 1: "failed"}.get(rc, "unchecked")
         record(self.repo, c, "upload", verdict, f"upload_check.py exit {rc}")
+        if rc == upload_check.PLAYER_MISSING:   # waiting cannot bring the player back
+            raise Stop(UNCHECKED, "the upload check could not run: the test player is missing on gamma.",
+                       f"python tools/upload_check.py --seed (needs AWS credentials), then {CMD}")
         if verdict == "failed":
             raise Stop(FAILED, "the upload check FAILED on gamma.")
         if verdict == "unchecked":
@@ -602,7 +675,7 @@ class Run:
         The raw output can hold secrets: it is never saved, and only masked error lines of a failure are printed."""
         pages = release.glines(self.repo, "diff", "--name-only", "--no-renames", "--diff-filter=AD",
                                f"{self.origin('BASE')}..{c['tip']}", "--", "site/pages/*.html")
-        if not pages and not any(n in LAMBDA_INPUTS or n.startswith(UPLOAD_DIRS) for n in files):
+        if not pages and not any(n in LAMBDA_INPUTS or infra_change(n) for n in files):
             return None
         env = _env()
         venv = self.main_dir / "infra" / ".venv" / ("Scripts" if os.name == "nt" else "bin")
@@ -679,7 +752,7 @@ class Run:
     # prod
 
     def report(self, c: dict, *args) -> dict:
-        rc, out = self.tool(c, "prod_check.py", *args, "--json", capture=True)
+        rc, out = self.tool(c, "prod_check.py", *args, "--json", capture=True, timeout=PROD_CHECK_TIMEOUT_S)
         try:
             doc = json.loads(out[out.index("{"):])
             assert isinstance(doc["checks"], list)
@@ -811,7 +884,17 @@ class Run:
         tests = self.start_tests()
         try:
             self.deploy("gamma")
+        except BaseException:
+            self.stop_tests(tests)
+            raise
+        try:
             self.upload_proof()
+        except Stop as e:
+            if e.code == UNCHECKED and tests and tests[0]:   # says nothing about the suite: leave it and its record
+                raise Stop(e.code, f"{e.why} The test suite is left to finish and the next run uses its result.",
+                           e.nxt) from e
+            self.stop_tests(tests)
+            raise
         except BaseException:
             self.stop_tests(tests)
             raise
@@ -849,7 +932,7 @@ class Run:
         line("intent local", deployed or release.intent_state(c, "local", c["tip"]) != "missing")
         for stage, key in (("gamma", "GAMMA"), ("prod", "BASE")):
             if stage == "prod":
-                line("full test suite", deployed or settled(c, "tests"))
+                line("full test suite", deployed or settled(c, "tests", self.origin("BASE")))
                 line("upload check", deployed or not upload_needed(self.repo, c) or settled(c, "upload"))
                 line("approval file", approval_written(c))
                 self.say("  approval: " + ("given" if deployed or c.get("approved") == c["tip"] else "waiting"))

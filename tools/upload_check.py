@@ -11,6 +11,7 @@ that the refusals answer exactly as written (no cookie, wrong Origin).
 
 Steps, in order (the positive path first, so a refusal never hides a broken upload):
   version    /build.json names the commit gamma serves; it must match --expect-commit.
+  player     /users/uploadchecktest.json.gz -> 200: the test player exists. Nothing is uploaded when it does not.
   authorize  POST /auth/upload -> 200 with uploadId, url, fields; the url must be gamma's data bucket.
   send       POST to S3 (no site cookie goes there).
   result     poll /users/_uploads/<id>.json.gz: status done, added 1, a slug.
@@ -24,6 +25,7 @@ Exit codes:
   1  failed: the site answered, and the answer was wrong.
   2  NOT PROVEN: it could not be judged (rate limited, timeout, network, version marker missing or
      different, config missing, host refused). Never read this as a pass.
+  3  NOT PROVEN: the test player is missing on gamma (run --seed). Nothing was uploaded. Never a pass.
 
 Config (infra/cdk.context.json, ignored, never edited by this tool; in a worktree the repo folder's copy is used):
   gammaSessionSecret        signs the cookie (already there for the gamma deploy).
@@ -37,13 +39,15 @@ NEW player's name, which fails for it, so the player must exist first:
   --seed             (needs AWS credentials, profile sms-claude) create the test player on gamma as ingest would
                      for a returning player with no runs. Idempotent. Writes only ids/<id>.json.gz and
                      users/<slug>.json.gz; the public players index is not touched.
-  --cleanup          list what would be deleted (dry run); --cleanup --yes deletes it. Only objects that belong
-                     to the test ID, the test slug or an upload id found under the test raw prefix.
+  --cleanup          list what would be deleted (dry run); --cleanup --yes deletes it, then puts the empty test
+                     player back (as --seed does) so the next check finds it. Only objects that belong to the test
+                     ID, the test slug or an upload id found under the test raw prefix are deleted.
+  --remove-player    only with --cleanup: do not put the test player back.
 
 The default run is HTTP only and needs no AWS credentials. What a check leaves on gamma: one raw object under
 raw/ for the test ID, result files, month files and the profile, and an entry in the players index (ingest adds
-it); --cleanup removes all of that, and refuses if the stored ids/<id> record names another slug or cannot be
-read. It leaves limits/steam/<id> in place. Stats the run added to the site totals are not reverted.
+it); --cleanup --remove-player --yes removes all of that, and --cleanup refuses if the stored ids/<id> record
+names another slug or cannot be read. It leaves limits/steam/<id> in place. Stats the run added to the site totals are not reverted.
 
 Not covered: prod (its sign-in secret is not available to agents; this tool refuses any other host), Steam's
 own login, and the cookie-issuing step (/auth/callback). A minted cookie skips both.
@@ -84,7 +88,7 @@ SYNTHETIC_MSG = ("the upload check needs a synthetic Steam ID (below the real ac
                  "change gammaUploadCheckSteamId")
 COOKIE_SHAPE = re.compile(r"\d{17}\.\d{10}\.[a-f0-9]{64}")
 
-OK, FAILED, NOT_PROVEN = 0, 1, 2
+OK, FAILED, NOT_PROVEN, PLAYER_MISSING = 0, 1, 2, 3
 
 TEST_NAME = "Upload check (test)"
 TEST_SLUG = "uploadchecktest"  # handler.slugify(TEST_NAME): slugs are a-z0-9 only (dashes are the "-2" suffix)
@@ -96,6 +100,10 @@ class Failed(Exception):
 
 class NotProven(Exception):
     """The check could not be judged (exit 2)."""
+
+
+class PlayerMissing(Exception):
+    """The test player is not on gamma (exit 3)."""
 
 
 # ---- redaction ---------------------------------------------------------------
@@ -332,7 +340,7 @@ def cleanup_plan(store, steam: str, h=None) -> dict:
     return {"keys": keys, "uploadIds": ids, "index": any(p.get("slug") == TEST_SLUG for p in players)}
 
 
-def cleanup(store, steam: str, yes: bool, out=print, h=None) -> dict:
+def cleanup(store, steam: str, yes: bool, out=print, h=None, remove_player: bool = False) -> dict:
     h = h or load_handler()
     plan = cleanup_plan(store, steam, h)
     for k in plan["keys"]:
@@ -340,9 +348,13 @@ def cleanup(store, steam: str, yes: bool, out=print, h=None) -> dict:
     if plan["index"]:
         out(f"{'REMOVE' if yes else 'WOULD REMOVE'} the {TEST_SLUG!r} entry from {h.INDEX_KEY}")
     if not plan["keys"] and not plan["index"]:
-        out("OK    nothing of the test player is on gamma")
+        then = "" if remove_player else ("; the empty test player is created" if yes
+                                         else "; --yes would create the empty test player")
+        out(f"OK    nothing of the test player is on gamma{then}")
     if not yes:
-        out("INFO  dry run; --cleanup --yes deletes the above")
+        after = ("and leaves no test player (--remove-player)" if remove_player
+                 else "then puts the empty test player back")
+        out(f"INFO  dry run; --cleanup --yes deletes the above, {after}")
         return plan
     for k in plan["keys"]:
         if not in_scope(h, k, steam, TEST_SLUG, plan["uploadIds"]):  # again, at the point of deleting
@@ -359,6 +371,8 @@ def cleanup(store, steam: str, yes: bool, out=print, h=None) -> dict:
             continue
     else:
         raise Refused("the player list kept changing; run --cleanup --yes again")
+    if not remove_player:
+        seed(store, steam, out, h)
     return plan
 
 
@@ -405,6 +419,17 @@ class Check:
         if len(want) < 7 or not (commit.startswith(want) or want.startswith(commit)):
             raise NotProven(f"version: gamma serves {commit[:7] or 'no commit'}, expected {want[:7]}")
         self.say("PASS", "version", f"gamma serves {commit[:7]}")
+
+    def player(self):
+        status, _, _ = self.c.site("GET", f"/users/{TEST_SLUG}.json.gz?cb={secrets.token_hex(4)}",
+                                   self._cookie_header())
+        if status in (403, 404):
+            raise PlayerMissing()
+        if status == 429:
+            raise NotProven("player: rate limited (429)")
+        if status != 200:
+            raise Failed(f"player: the profile answered {status}")
+        self.say("PASS", "player", "the test player is on gamma")
 
     def authorize(self, step):
         status, _, body = self._post_upload({**self._cookie_header(), "Origin": ORIGIN})
@@ -491,6 +516,7 @@ class Check:
         run = make_run(ts)
         line = json.dumps(run)
         self.version()
+        self.player()
 
         auth = self.authorize("authorize")
         self.upload_id = auth["uploadId"]
@@ -546,6 +572,9 @@ def admin(args, out, store=None) -> int:
     if args.yes and not args.cleanup:
         out("STOP  --yes only goes with --cleanup")
         return NOT_PROVEN
+    if args.remove_player and not args.cleanup:
+        out("STOP  --remove-player only goes with --cleanup")
+        return NOT_PROVEN
     try:
         if args.host != HOST:
             raise Refused(f"refused: only {HOST} is accepted, not {args.host!r}")
@@ -554,7 +583,7 @@ def admin(args, out, store=None) -> int:
         if args.seed:
             seed(store, steam, out)
         else:
-            cleanup(store, steam, args.yes, out)
+            cleanup(store, steam, args.yes, out, remove_player=args.remove_player)
     except (Refused, NotProven) as e:
         out(f"STOP  {e}")
         return NOT_PROVEN
@@ -572,8 +601,9 @@ def main(argv=None, transport=urllib_transport, out=print, sleep=time.sleep, clo
     ap.add_argument("--seed", action="store_true", help="create the test player on gamma (AWS credentials needed)")
     ap.add_argument("--cleanup", action="store_true", help="list the test player's objects on gamma (dry run)")
     ap.add_argument("--yes", action="store_true", help="with --cleanup: delete them")
+    ap.add_argument("--remove-player", action="store_true", help="with --cleanup: do not put the test player back")
     args = ap.parse_args(argv)
-    if args.seed or args.cleanup or args.yes:
+    if args.seed or args.cleanup or args.yes or args.remove_player:
         return admin(args, out, store)
     if not args.expect_commit:
         ap.error("--expect-commit is required")
@@ -591,6 +621,10 @@ def main(argv=None, transport=urllib_transport, out=print, sleep=time.sleep, clo
                 out(redact(f"INFO  uploadId {check.upload_id}, test profile slug {check.slug}; "
                            "the raw object and test profile stay on gamma"))
         summary, code = "PROVEN: the signed-in upload path works on gamma", OK
+    except PlayerMissing:
+        summary = ("NOT PROVEN: the test player is missing on gamma; run tools/upload_check.py --seed "
+                   "(needs AWS credentials)")
+        code = PLAYER_MISSING
     except Failed as e:
         out(redact(f"FAIL  {e}"))
         summary, code = "FAILED: the site answered wrongly", FAILED

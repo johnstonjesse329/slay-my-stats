@@ -773,6 +773,12 @@ def _run():
     return release_run
 
 
+def end_suites(repo, cfg, say=print) -> None:
+    """Before the release worktree changes: end the suite `run` left going there. Only the site repo has `run`."""
+    if cfg.get("PROOF"):
+        _run().end_suites(repo, say=say)
+
+
 # ---- status ----
 
 def cmd_status(repo, say=print) -> int:
@@ -1264,6 +1270,7 @@ def _merge(repo, cfg, worktree, say, names: list, also=()) -> int:
     check_named(repo, cfg, snapshot, names)
     entries = copy.deepcopy(snapshot["entries"])
     cid = next_release_id(snapshot)
+    end_suites(repo, cfg, say)
     prepare_worktree(repo, wt, base)
     tip = base
     members: dict[str, str] = {}
@@ -1588,6 +1595,7 @@ def _undo(repo, cfg, branches: list, keep: list, data_ok: str, worktree, also, s
     if also:   # a bad --also refuses before the worktree is touched
         take_also(repo, also, release_leftovers(repo, snapshot, record, base, main))
     wt = Path(worktree) if worktree else repo.parent / f"{repo.name}-release"
+    end_suites(repo, cfg, say)
     prepare_worktree(repo, wt, base)
     try:
         order = glines(repo, "log", "--first-parent", "--format=%H", base, "--")

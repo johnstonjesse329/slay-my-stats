@@ -8,6 +8,7 @@ import contextlib
 import datetime as dt
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -37,7 +38,7 @@ LAMBDA_ALARM = WEST_NAMES[WEST.index("LambdaErrors")]
 
 
 class Fake:
-    """A canned aws CLI: `data` overrides pieces of the all-quiet default."""
+    """A canned AWS seam (pc.aws_call's shape): `data` overrides pieces of the all-quiet default."""
 
     def __init__(self, **over):
         self.alarm_state = over.get("alarm_state", "OK")
@@ -47,39 +48,43 @@ class Fake:
         self.retention = over.get("retention", {})  # group -> retentionInDays (absent = never expires)
         self.calls = []
 
-    def __call__(self, region, *args):
-        self.calls.append((region, args))
-        a = list(args)
-        if a[:2] == ["cloudwatch", "describe-alarms"]:
-            names = a[a.index("--alarm-names") + 1:] if "--alarm-names" in a else WEST_NAMES + [G + "GammaOnlyAlarm0123ABCD-q"]
+    def __call__(self, region, service, op, **kw):
+        self.calls.append((region, service, op, kw))
+        if op == "describe_alarms":
+            names = kw.get("AlarmNames") or WEST_NAMES + [G + "GammaOnlyAlarm0123ABCD-q"]
             return {"MetricAlarms": [{"AlarmName": n, "StateValue": self.alarm_state, "ActionsEnabled": True}
                                      for n in names]}
-        if a[:2] == ["cloudwatch", "describe-alarm-history"]:
-            kind = a[a.index("--history-item-type") + 1]
-            return {"AlarmHistoryItems": [i for i in self.history if i["HistoryItemType"] == kind and region == pc.REGION]}
-
-        if a[:2] == ["sns", "list-topics"]:
+        if op == "describe_alarm_history":
+            return {"AlarmHistoryItems": [i for i in self.history
+                                          if i["HistoryItemType"] == kw["HistoryItemType"] and region == pc.REGION]}
+        if op == "list_topics":
             return {"Topics": [{"TopicArn": "arn:aws:sns:us-west-2:1:" + PROD_TOPIC},
                                {"TopicArn": "arn:aws:sns:us-west-2:1:" + G + "AlertTopic2720D535-y"}]}
-        if a[:2] == ["cloudwatch", "get-metric-statistics"]:
-            metric = a[a.index("--metric-name") + 1]
-            dim = a[a.index("--dimensions") + 1].split("Value=")[1] if "--dimensions" in a else ""
-            self.periods = getattr(self, "periods", []) + [int(a[a.index("--period") + 1])]
-            total = self.metrics.get((metric, dim), 0)
-            return {"Datapoints": [{"Sum": total}] if total else []}
-        if a[:2] == ["lambda", "list-functions"]:
+        if op == "get_metric_data":
+            results = []
+            for q in kw["MetricDataQueries"]:
+                metric = q["MetricStat"]["Metric"]
+                dim = metric["Dimensions"][0]["Value"] if metric["Dimensions"] else ""
+                total = self.metrics.get((metric["MetricName"], dim), 0)
+                results.append({"Id": q["Id"], "Values": [total] if total else [], "StatusCode": "Complete"})
+            return {"MetricDataResults": results, "Messages": []}
+        if op == "list_functions":
             return {"Functions": [{"FunctionName": n} for n in (PROD_FN, GAMMA_FN, "unrelated-fn")]}
-        if a[:2] == ["logs", "describe-log-groups"]:
+        if op == "describe_log_groups":
             return {"logGroups": [{"logGroupName": g, **({"retentionInDays": self.retention[g]} if g in self.retention else {})}
                                   for g in GROUPS]}
-        if a[:2] == ["logs", "filter-log-events"]:
-            group, pattern = a[a.index("--log-group-name") + 1], a[a.index("--filter-pattern") + 1]
+        if op == "filter_log_events":
             out = []
-            for i, m in enumerate(self.events.get((group, pattern), [])):
-                ts, msg = m if isinstance(m, tuple) else (1_000_000 + i, m)
-                out.append({"timestamp": ts, "message": msg})
+            for i, m in enumerate(self.events.get((kw["logGroupName"], kw["filterPattern"]), [])):
+                ts, msg = m if isinstance(m, tuple) else (None, m)
+                # A message without a time sits i ms before the window's end.
+                at = pc.ms(NOW) - i if ts is None else ts
+                if ts is not None and ts < pc.ms(SINCE):
+                    at = pc.ms(SINCE) + ts
+                if kw["startTime"] <= at <= kw["endTime"]:
+                    out.append({"eventId": f"e{i}", "timestamp": at, "message": msg})
             return {"events": out}
-        raise AssertionError(f"unexpected aws call {args}")
+        raise AssertionError(f"unexpected aws call {service} {op}")
 
 
 def history_item(kind, summary, name=LAMBDA_ALARM, new_state=None):
@@ -157,10 +162,10 @@ class OneFailPerCheck(unittest.TestCase):
 
     def test_3_missing_edge_alarm(self):
         class NoEdge(Fake):
-            def __call__(self, region, *args):
-                if region == pc.EDGE_REGION and args[1] == "describe-alarms":
+            def __call__(self, region, service, op, **kw):
+                if region == pc.EDGE_REGION and op == "describe_alarms":
                     return {"MetricAlarms": []}
-                return super().__call__(region, *args)
+                return super().__call__(region, service, op, **kw)
         s, ev = run_one(3, make_ctx(NoEdge()))
         self.assertEqual(s, "FAIL")
         self.assertIn("MISSING", ev)
@@ -308,9 +313,9 @@ class RetentionTests(unittest.TestCase):
         s, ev = self.judge(7, ctx)
         self.assertEqual(s, "PASS", ev)
         self.assertIn("LogRetention helper scanned for its last 1 day only", ev)
-        starts = [int(c[1][c[1].index("--start-time") + 1]) for c in ctx.aws.calls
-                  if "filter-log-events" in c[1] and c[1][c[1].index("--log-group-name") + 1] == HELPER]
-        self.assertEqual(starts, [pc.ms(NOW - dt.timedelta(days=1))])
+        starts = [c[3]["startTime"] for c in ctx.aws.calls
+                  if c[2] == "filter_log_events" and c[3]["logGroupName"] == HELPER]
+        self.assertEqual(min(starts), pc.ms(NOW - dt.timedelta(days=1)))
 
     def test_error_in_helper_readable_day_still_fails(self):
         ret = {g: 7 for g in GROUPS}
@@ -340,9 +345,9 @@ class RevisionTests(unittest.TestCase):
 
     def test_3_missing_expected_alarm_fails(self):
         class Lacking(Fake):
-            def __call__(self, region, *args):
-                out = super().__call__(region, *args)
-                if args[:2] == ("cloudwatch", "describe-alarms") and region == pc.REGION:
+            def __call__(self, region, service, op, **kw):
+                out = super().__call__(region, service, op, **kw)
+                if op == "describe_alarms" and region == pc.REGION:
                     out["MetricAlarms"] = [a for a in out["MetricAlarms"] if "ModRequests" not in a["AlarmName"]]
                 return out
         s, ev = run_one(3, make_ctx(Lacking()))
@@ -351,9 +356,9 @@ class RevisionTests(unittest.TestCase):
 
     def test_3_actions_disabled_fails(self):
         class Disabled(Fake):
-            def __call__(self, region, *args):
-                out = super().__call__(region, *args)
-                if args[:2] == ("cloudwatch", "describe-alarms"):
+            def __call__(self, region, service, op, **kw):
+                out = super().__call__(region, service, op, **kw)
+                if op == "describe_alarms":
                     for a in out["MetricAlarms"]:
                         a["ActionsEnabled"] = False
                 return out
@@ -369,10 +374,10 @@ class RevisionTests(unittest.TestCase):
 
     def test_truncation_fails_not_silent(self):
         class Big(Fake):
-            def __call__(self, region, *args):
-                if args[:2] == ("logs", "filter-log-events"):
-                    return {"events": [{"timestamp": 1, "message": "x"}] * pc.MAX_EVENTS}
-                return super().__call__(region, *args)
+            def __call__(self, region, service, op, **kw):
+                if op == "filter_log_events":
+                    return {"events": [{"eventId": "e", "timestamp": 1, "message": "x"}] * pc.MAX_EVENTS}
+                return super().__call__(region, service, op, **kw)
         for n in (7, 8, 9):
             with self.assertRaises(RuntimeError) as cm:
                 run_one(n, make_ctx(Big()))
@@ -381,14 +386,17 @@ class RevisionTests(unittest.TestCase):
         self.assertIn("truncated at", report["checks"][6]["evidence"])
         self.assertEqual(report["checks"][6]["status"], "FAIL")
 
-    def test_next_token_is_truncation(self):
-        class Paged(Fake):
-            def __call__(self, region, *args):
-                if args[:2] == ("logs", "filter-log-events"):
-                    return {"events": [], "NextToken": "t"}
-                return super().__call__(region, *args)
-        with self.assertRaises(RuntimeError):
-            run_one(8, make_ctx(Paged()))
+    def test_truncation_counts_the_total_across_pages(self):
+        class Spread(Fake):
+            def __call__(self, region, service, op, **kw):
+                if op == "filter_log_events":
+                    page = int(kw.get("nextToken", 0))
+                    n = pc.MAX_EVENTS // 2 + 1
+                    return {"events": [{"eventId": f"{page}-{i}", "timestamp": 1, "message": "x"} for i in range(n)],
+                            **({} if page else {"nextToken": "1"})}
+                return super().__call__(region, service, op, **kw)
+        with self.assertRaisesRegex(RuntimeError, "truncated at"):
+            run_one(8, make_ctx(Spread()))
 
     def test_metric_period_valid(self):
         for hours in (1, 24, 24 * 14, 24 * 20, 24 * 80):
@@ -399,10 +407,13 @@ class RevisionTests(unittest.TestCase):
             if hours >= 24 * 15:
                 self.assertEqual(period % 3600, 0)
 
-    def test_period_reaches_the_cli(self):
+    def test_period_reaches_the_api(self):
         fake = Fake()
         run_one(6, make_ctx(fake))
-        self.assertTrue(all(p % 60 == 0 and 86400 / p <= 1440 for p in fake.periods))
+        periods = [q["MetricStat"]["Period"] for c in fake.calls if c[2] == "get_metric_data"
+                   for q in c[3]["MetricDataQueries"]]
+        self.assertTrue(periods)
+        self.assertTrue(all(p % 60 == 0 and 86400 / p <= 1440 for p in periods))
 
     def test_5_no_datapoints_is_explicit(self):
         s, ev = run_one(5, make_ctx(Fake()))
@@ -513,34 +524,294 @@ def report_of(*entries, dropped=False):
 
 
 class SideBySide(unittest.TestCase):
-    def test_shared_reads_once_and_at_most_six_processes(self):
+    def test_shared_reads_once_and_log_requests_are_capped(self):
         lock, running, peak = threading.Lock(), [0], [0]
 
         class Slow(Fake):
-            def __call__(self, region, *args):
+            def __call__(self, region, service, op, **kw):
+                logs = op == "filter_log_events"
                 with lock:
-                    running[0] += 1
+                    running[0] += logs
                     peak[0] = max(peak[0], running[0])
-                time.sleep(0.01)
+                time.sleep(0.005)
                 with lock:
-                    running[0] -= 1
-                return super().__call__(region, *args)
+                    running[0] -= logs
+                return super().__call__(region, service, op, **kw)
         fake = Slow()
         report = pc.run_checks(make_ctx(fake))
         self.assertEqual([r["n"] for r in report["checks"]], list(range(1, 11)))
         self.assertTrue(report["ok"], report["checks"])
-        self.assertEqual(len(fake.calls), len(set(fake.calls)), "a value was fetched twice")
-        self.assertTrue(1 < peak[0] <= pc.MAX_PROCESSES, peak[0])
+        calls = [repr(c) for c in fake.calls]
+        self.assertEqual(len(calls), len(set(calls)), "a value was fetched twice")
+        self.assertTrue(1 < peak[0] <= pc.LOG_REQUESTS, peak[0])
 
-    def test_one_throttled_call_is_a_crash_not_a_quiet_log(self):
-        class Throttled(Fake):
-            def __call__(self, region, *args):
-                if args[:2] == ("logs", "filter-log-events") and GROUPS[3] in args:
-                    raise RuntimeError("aws logs filter-log-events failed: ThrottlingException")
-                return super().__call__(region, *args)
-        seven = pc.run_checks(make_ctx(Throttled()))["checks"][6]
-        self.assertEqual((seven["status"], seven["crashed"]), ("FAIL", True))
-        self.assertIn("ThrottlingException", seven["evidence"])
+
+class Failing(Fake):
+    """Raises `error` from every call of `op`."""
+
+    def __init__(self, op, error, **over):
+        super().__init__(**over)
+        self.op, self.error = op, error
+
+    def __call__(self, region, service, op, **kw):
+        if op == self.op:
+            raise self.error
+        return super().__call__(region, service, op, **kw)
+
+
+class FailedReads(unittest.TestCase):
+    """A read that fails is a crashed check, never a quiet one."""
+
+    USERS = {"describe_alarms": (3, 4, 5), "describe_alarm_history": (4, 5), "list_topics": (5,),
+             "get_metric_data": (5, 6), "list_functions": (6,), "describe_log_groups": (7, 8, 9),
+             "filter_log_events": (7, 8, 9)}
+
+    def test_throttle_denial_and_timeout(self):
+        from botocore.exceptions import ClientError, ReadTimeoutError
+        errors = [ClientError({"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}}, "Op"),
+                  ClientError({"Error": {"Code": "AccessDeniedException", "Message": "no"}}, "Op"),
+                  ReadTimeoutError(endpoint_url="https://x")]
+        for op, numbers in self.USERS.items():
+            for error in errors:
+                checks = pc.run_checks(make_ctx(Failing(op, error)))["checks"]
+                for n in numbers:
+                    r = checks[n - 1]
+                    self.assertEqual((r["status"], r["crashed"]), ("FAIL", True), (op, n, r["evidence"]))
+                    self.assertIn(type(error).__name__, r["evidence"])
+
+
+class MissingKey(unittest.TestCase):
+    def test_an_answer_without_its_list_is_a_crash_not_empty(self):
+        for op, numbers in FailedReads.USERS.items():
+            class Html(Fake):
+                def __call__(self, region, service, called, **kw):
+                    if called == op:
+                        return {"ResponseMetadata": {"HTTPStatusCode": 200}}
+                    return super().__call__(region, service, called, **kw)
+            checks = pc.run_checks(make_ctx(Html()))["checks"]
+            for n in numbers:
+                r = checks[n - 1]
+                self.assertEqual((r["status"], r["crashed"]), ("FAIL", True), (op, n, r["evidence"]))
+                self.assertIn("answered without", r["evidence"])
+
+
+class PastWindow(unittest.TestCase):
+    """--until: what CloudWatch still holds depends on today, not on the window's end."""
+
+    def test_retention_and_period_count_from_today(self):
+        ctx = make_ctx(Fake(retention={g: 7 for g in GROUPS}), today=NOW + dt.timedelta(days=20))
+        with self.assertRaisesRegex(RuntimeError, "retention of 7 days"):
+            ctx.filter_events(GROUPS[0], "p")
+        ctx.metrics(pc.REGION, [("n", "m", None)])
+        self.assertEqual(ctx.aws.calls[-1][3]["MetricDataQueries"][0]["MetricStat"]["Period"], 3600)
+
+
+class TwoPages(Fake):
+    """Splits `op`'s answer in two pages; the first is empty and only carries the token."""
+
+    TOKENS = {"list_functions": ("Marker", "NextMarker"), "describe_log_groups": ("nextToken", "nextToken"),
+              "filter_log_events": ("nextToken", "nextToken")}
+
+    def __init__(self, op, **over):
+        super().__init__(**over)
+        self.op, self.second = op, 0
+
+    def __call__(self, region, service, op, **kw):
+        if op != self.op:
+            return super().__call__(region, service, op, **kw)
+        token, out_token = self.TOKENS.get(op, ("NextToken", "NextToken"))
+        sent = kw.pop(token, None)
+        answer = super().__call__(region, service, op, **kw)
+        if sent is None:
+            empty = {k: [] for k in answer}
+            if op == "get_metric_data":
+                empty["MetricDataResults"] = [{"Id": r["Id"], "Values": r["Values"], "StatusCode": "PartialData"}
+                                              for r in answer["MetricDataResults"]]
+            return {**empty, out_token: "page2"}
+        assert sent == "page2", sent
+        self.second += 1
+        return answer
+
+
+class Paging(unittest.TestCase):
+    def both(self, op, number, **over):
+        fake = TwoPages(op, **over)
+        status, evidence = run_one(number, make_ctx(fake))
+        self.assertTrue(fake.second, f"{op}: the second page was not read")
+        return status, evidence
+
+    def test_alarms_both_regions(self):
+        self.assertEqual(self.both("describe_alarms", 3)[0], "PASS")
+
+    def test_history_both_regions(self):
+        fake = TwoPages("describe_alarm_history",
+                        history=[history_item("StateUpdate", "x", new_state="ALARM")])
+        self.assertEqual(run_one(4, make_ctx(fake))[0], "FAIL")
+        self.assertEqual(fake.second, 4)
+
+    def test_topics_functions_groups(self):
+        self.assertEqual(self.both("list_topics", 5)[0], "PASS")
+        self.assertEqual(self.both("list_functions", 6, metrics={("Errors", PROD_FN): 1})[0], "FAIL")
+        self.assertEqual(self.both("describe_log_groups", 7)[0], "PASS")
+
+    def test_events(self):
+        s, ev = self.both("filter_log_events", 7, events={(GROUPS[0], pc.ERROR_PATTERN): ["boom"]})
+        self.assertEqual(s, "FAIL", ev)
+
+    def test_metrics_pages_accumulate(self):
+        fake = TwoPages("get_metric_data", metrics={("ProdLambdaErrors", ""): 2})
+        self.assertEqual(make_ctx(fake).metrics(pc.REGION, [("n", "ProdLambdaErrors", None)]), [(4, 2)])
+        self.assertTrue(fake.second)
+
+
+class MetricAnswers(unittest.TestCase):
+    Q = [("AWS/Lambda", "Errors", ("FunctionName", PROD_FN)), ("AWS/Lambda", "Throttles", ("FunctionName", PROD_FN))]
+
+    def ask(self, change):
+        def aws(region, service, op, **kw):
+            return change(Fake(metrics={("Errors", PROD_FN): 3})(region, service, op, **kw))
+        return make_ctx(aws).metrics(pc.REGION, self.Q)
+
+    def test_sum_and_count(self):
+        self.assertEqual(self.ask(lambda a: a), [(3, 1), (0, 0)])
+
+    def test_partial_missing_and_messages_raise(self):
+        def partial(a):
+            a["MetricDataResults"][1]["StatusCode"] = "PartialData"
+            return a
+
+        def missing(a):
+            del a["MetricDataResults"][1]
+            return a
+
+        def message(a):
+            a["Messages"] = [{"Code": "x", "Value": "too many"}]
+            return a
+
+        def inner(a):
+            a["MetricDataResults"][0]["Messages"] = [{"Code": "Forbidden"}]
+            return a
+        for change, text in ((partial, "not Complete"), (missing, "no answer"), (message, "too many"),
+                             (inner, "Forbidden")):
+            with self.assertRaisesRegex(RuntimeError, text):
+                self.ask(change)
+
+    def test_batches_of_500(self):
+        fake = Fake()
+        out = make_ctx(fake).metrics(pc.REGION, [("n", "m", None)] * 1001)
+        self.assertEqual(len(out), 1001)
+        self.assertEqual([len(c[3]["MetricDataQueries"]) for c in fake.calls], [500, 500, 1])
+
+
+class EventReads(unittest.TestCase):
+    def test_one_request_chain_covers_the_whole_window(self):
+        fake = Fake(events={(GROUPS[0], "p"): [(pc.ms(NOW), "last")]})
+        self.assertEqual([e["message"] for e in make_ctx(fake).filter_events(GROUPS[0], "p")], ["last"])
+        self.assertEqual([(c[3]["startTime"], c[3]["endTime"]) for c in fake.calls if c[2] == "filter_log_events"],
+                         [(pc.ms(SINCE), pc.ms(NOW))])
+
+    def test_an_event_read_twice_is_an_error(self):
+        def aws(region, service, op, **kw):
+            if op == "filter_log_events":
+                return {"events": [{"eventId": "same", "timestamp": 1, "message": "x"}] * 2}
+            return Fake()(region, service, op, **kw)
+        with self.assertRaisesRegex(RuntimeError, "twice"):
+            make_ctx(aws).filter_events(GROUPS[0], "p")
+
+
+class LogRate(unittest.TestCase):
+    def test_limiter_spaces_calls_without_bursts(self):
+        now, slept, late = [100.0], [], [0.0]
+
+        def sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds + late[0]
+        limiter = pc.RateLimiter(5, clock=lambda: now[0], sleep=sleep)
+        for _ in range(3):
+            limiter.wait()
+        self.assertEqual([round(x, 3) for x in slept], [0.2, 0.2])
+        now[0] += 10   # an idle stretch saves up nothing
+        del slept[:]
+        limiter.wait()
+        limiter.wait()
+        self.assertEqual([round(x, 3) for x in slept], [0.2])
+        del slept[:]
+        late[0] = 1.0   # an overslept caller: the next one is spaced from when it really went
+        limiter.wait()
+        late[0] = 0.0
+        limiter.wait()
+        self.assertEqual([round(x, 3) for x in slept], [0.2, 0.2])
+        self.assertLess(pc.LOG_RATE, 10)
+
+    def test_every_attempt_of_a_log_request_waits_and_throttles_are_retried(self):
+        from botocore.awsrequest import AWSResponse
+        with offline_aws(AWS_ACCESS_KEY_ID="x", AWS_SECRET_ACCESS_KEY="x"):
+            pc.connect()
+            client = pc._CLIENTS["logs", pc.REGION]
+            self.assertEqual(client.meta.config.retries["mode"], "adaptive")
+            self.assertEqual(client.meta.config.retries["total_max_attempts"], pc.MAX_ATTEMPTS)
+            answers = [(400, b'{"__type": "ThrottlingException", "message": "Rate exceeded"}'), (200, b'{"events": []}')]
+
+            def send(request, **_):
+                status, body = answers.pop(0)
+                response = AWSResponse(request.url, status, {}, None)
+                response._content = body
+                return response
+            client.meta.events.register_last("before-send.cloudwatch-logs.FilterLogEvents", send)
+            with mock.patch.object(pc.LOG_LIMITER, "wait") as wait, mock.patch("time.sleep"):
+                self.assertEqual(client.filter_log_events(logGroupName="g")["events"], [])
+        self.assertEqual((wait.call_count, answers), (2, []))
+
+
+@contextlib.contextmanager
+def offline_aws(**env):
+    """An environment whose only AWS config is a made-up sms-claude profile, with `env` on top and no clients."""
+    with tempfile.TemporaryDirectory() as tmp:
+        config = Path(tmp) / "config"
+        config.write_text("[profile sms-claude]\naws_access_key_id = from-profile\naws_secret_access_key = y\n",
+                          encoding="utf-8")
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")}
+        clean.update(AWS_CONFIG_FILE=str(config), AWS_SHARED_CREDENTIALS_FILE=str(Path(tmp) / "none"), **env)
+        with mock.patch.dict(os.environ, clean, clear=True), mock.patch.dict(pc._CLIENTS, clear=True), \
+                mock.patch("boto3.DEFAULT_SESSION", None):
+            yield
+
+
+class Credentials(unittest.TestCase):
+    def key(self):
+        pc.connect()
+        return pc._CLIENTS["logs", pc.REGION]._request_signer._credentials.access_key
+
+    def test_environment_keys_win(self):
+        with offline_aws(AWS_ACCESS_KEY_ID="from-env", AWS_SECRET_ACCESS_KEY="x"):
+            self.assertEqual(self.key(), "from-env")
+            self.assertNotIn("AWS_PROFILE", os.environ)
+
+    def test_environment_keys_need_no_local_profile(self):
+        with offline_aws(AWS_ACCESS_KEY_ID="from-env", AWS_SECRET_ACCESS_KEY="x"):
+            Path(os.environ["AWS_CONFIG_FILE"]).write_text("", encoding="utf-8")
+            self.assertEqual(self.key(), "from-env")
+
+    def test_else_the_default_profile(self):
+        with offline_aws():
+            self.assertEqual(self.key(), "from-profile")
+
+    def test_a_missing_profile_is_one_line_and_exit_2(self):
+        err = io.StringIO()
+        with offline_aws(AWS_PROFILE="no-such-profile"), contextlib.redirect_stderr(err):
+            self.assertEqual(pc.main(["--json"]), 2)
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertIn("ProfileNotFound", err.getvalue())
+
+
+class NoBoto(unittest.TestCase):
+    def test_exit_2_and_one_line(self):
+        err = io.StringIO()
+        with mock.patch.dict(sys.modules, {"boto3": None}), contextlib.redirect_stderr(err):
+            code = pc.main(["--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+        self.assertIn(".venv", err.getvalue())
 
 
 class Items(unittest.TestCase):
@@ -643,7 +914,8 @@ class AgainstCli(unittest.TestCase):
             if before is not None:
                 path.write_text(json.dumps(before), encoding="utf-8")
             out = io.StringIO()
-            with mock.patch.object(pc, "run_checks", fake_run), contextlib.redirect_stdout(out):
+            with mock.patch.object(pc, "run_checks", fake_run), mock.patch.object(pc, "connect", lambda: None), \
+                    contextlib.redirect_stdout(out):
                 code = pc.main(["--against", str(path)])
         return code, out.getvalue(), seen[0]
 

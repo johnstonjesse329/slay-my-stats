@@ -90,6 +90,7 @@ class Fake:
     def __init__(self, t):
         self.t, self.calls, self.fail, self.crash = t, [], {}, set()
         self.upload_rcs, self.problems, self.broke_by_deploy, self.cdk_out = [], [], [], CDK
+        self.prod_check_timeouts = []
         self.tests_rc, self.tests_out, self.tests_cmds = 0, "TOTAL collected=1 passed=1 failed=0\n", []
 
     def start(self, cmd, cwd, env, log):
@@ -135,6 +136,7 @@ class Fake:
         else:
             label = "compare" if "--against" in args else "before"
             self.calls.append(label)
+            self.prod_check_timeouts.append(timeout)
             return self.prod_check(label, args)
         self.point(label)
         return rc, ""
@@ -419,6 +421,14 @@ class Recovery(World):
         self.assertIn("health could not be read", self.out())
         self.assertNotIn("ship prod", self.fake.calls)
 
+    def test_a_hung_prod_check_is_ended_and_unchecked(self):
+        self.approve()
+        self.fake.fail["before"] = release_run.TIMED_OUT
+        self.assertEqual(self.cont(), 2, self.out())
+        self.assertIn("did not produce a report", self.out())
+        self.assertEqual(self.fake.prod_check_timeouts, [300])
+        self.assertNotIn("ship prod", self.fake.calls)
+
     def compare_with(self, new_state):
         self.approve()
         real = self.fake.prod_check
@@ -578,7 +588,8 @@ class Killed(World):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(log_text, encoding="utf-8")
         release_run.record(self.work, self.rel(), "tests", "running", "d", pid=proc.pid,
-                           started=release_run.proc_start(proc.pid), log=str(log))
+                           started=release_run.proc_start(proc.pid), log=str(log),
+                           base=sh(self.work, "git", "rev-parse", "origin/main"))
         return proc
 
     def adopt(self, log_text, code):
@@ -605,10 +616,42 @@ class Killed(World):
         self.assertEqual(self.go(), 3, self.out())
         self.assertIn("tests start", self.fake.calls)
 
-    def test_dead_one_starts_again(self):
-        proc = self.left_running("TOTAL collected=1\nRESULT: green\n")
+    def finished(self, log_text):
+        proc = self.left_running(log_text)
         proc.kill()
         proc.wait()
+
+    def test_a_finished_green_one_is_used(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("full test suite: to do", self.out())
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "passed")
+
+    def test_a_finished_red_one_fails_without_a_rerun(self):
+        self.finished("TOTAL collected=1\nRESULT: not green\n")
+        self.assertEqual(self.go(), 1, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "failed")
+
+    def test_a_finished_one_survives_a_failed_deploy(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go(), 1, self.out())
+        del self.fake.fail["ship gamma"]
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertNotIn("tests start", self.fake.calls)
+
+    def test_a_dead_one_without_a_result_starts_again(self):
+        self.finished("TOTAL collected=1\n")
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_a_finished_one_for_another_tip_is_not_used(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        with release.queue(self.work) as data:
+            data["release"]["checks"]["tests"]["tip"] = "0" * 40
         self.assertEqual(self.go(), 3, self.out())
         self.assertIn("tests start", self.fake.calls)
 
@@ -619,6 +662,83 @@ class Killed(World):
         self.assertEqual(self.go("a", "b"), 3, self.out())
         self.assertIsNotNone(proc.wait(timeout=30))
         self.assertIn("tests start", self.fake.calls)
+
+
+    def left_running_on_gamma(self):
+        """As left_running, with the tip pushed to gamma, so there is something to undo."""
+        proc = self.left_running("")
+        sh(self.work, "git", "push", "-q", "origin", f"{self.rel()['tip']}:refs/heads/gamma")
+        return proc
+
+    def refused_then_runs_again(self, proc, refused, broken):
+        with mock.patch.object(release, "entry_check", broken):
+            refused()
+        self.assertIsNotNone(proc.wait(timeout=30))
+        self.assertNotIn("tests", self.rel().get("checks", {}))
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_a_refused_undo_ends_the_suite(self):
+        def undo():
+            with self.assertRaisesRegex(release.Refused, "entry check"):
+                release.cmd_undo(self.work, ["a"], say=self.sayfn)
+
+        self.refused_then_runs_again(self.left_running_on_gamma(), undo, lambda *a: (False, "broken"))
+
+    def test_a_refused_merge_ends_the_suite(self):
+        def broken(*a):
+            raise release.Refused("broken")
+
+        def merge():
+            self.branch("b", {"b.txt": "b"})
+            self.ready("b")
+            with self.assertRaisesRegex(release.Refused, "broken"):
+                release.cmd_merge(self.work, say=self.sayfn, branches=["a", "b"])
+
+        self.refused_then_runs_again(self.left_running(""), merge, broken)
+
+    def test_a_suite_that_does_not_end_refuses(self):
+        proc = self.left_running_on_gamma()
+        wt = self.work.parent / f"{self.work.name}-release"
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        with mock.patch.object(release_run, "end_tree", lambda pid: None), \
+                mock.patch.object(release_run, "END_WAIT_S", 0), \
+                self.assertRaisesRegex(release.Refused, "did not end"):
+            release.cmd_undo(self.work, ["a"], say=self.sayfn)
+        self.assertEqual(sh(wt, "git", "rev-parse", "HEAD"), head)
+        self.assertIsNone(proc.poll())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
+
+    def test_one_left_on_a_moved_head_is_not_used(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        sh(self.work.parent / f"{self.work.name}-release", "git", "checkout", "-q", "--detach", "origin/main")
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_one_against_another_base_is_ended(self):
+        for base in ("0" * 40, None):
+            with self.subTest(base=base):
+                if base:
+                    proc = self.left_running("")
+                with release.queue(self.work) as data:
+                    data["release"]["checks"]["tests"]["base"] = base
+                self.assertEqual(self.go(), 3, self.out())
+                self.assertIsNotNone(proc.wait(timeout=30))
+                self.assertEqual(self.fake.calls.count("tests start"), 1)
+                del self.fake.calls[:]
+                with release.queue(self.work) as data:
+                    data["release"]["checks"]["tests"] = {
+                        "tip": data["release"]["tip"], "verdict": "running", "pid": proc.pid, "log": "none"}
+
+    def test_a_pass_against_another_base_runs_again(self):
+        self.approve()
+        self.assertEqual(self.rel()["checks"]["tests"]["base"], sh(self.work, "git", "rev-parse", "origin/main"))
+        with release.queue(self.work) as data:
+            data["release"]["checks"]["tests"]["base"] = "0" * 40
+        tip = self.rel()["tip"]
+        self.assertFalse(release.check_ship(self.work, "prod", tip, tip[:7])[0])
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.calls.count("tests start"), 2)
 
 
 class Clean(World):
@@ -644,6 +764,22 @@ class Clean(World):
         self.assertEqual(self.go("a"), 2, self.out())
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
         self.assertIn("stray.txt", self.out())
+
+
+    def test_a_moved_head_while_it_ran_is_unchecked(self):
+        self.add()
+        ship = self.fake.ship
+
+        def moving(args):
+            got = ship(args)
+            sh(self.work.parent / f"{self.work.name}-release", "git", "checkout", "-q", "--detach", "origin/main")
+            return got
+
+        self.fake.ship = moving
+        self.fake.tests_out = "TOTAL collected=1\nRESULT: green\n"
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+        self.assertIn("HEAD was", self.out())
 
 
 class Rehearsal(World):
@@ -755,6 +891,47 @@ class Aws(World):
 
 
 class Upload(World):
+    def test_missing_player_is_not_waited_on_and_leaves_the_suite_running(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [3]
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.slept, [])
+        self.assertEqual(self.fake.calls.count("upload"), 1)
+        self.assertEqual(self.rel()["checks"]["upload"]["verdict"], "unchecked")
+        self.assertIn("upload_check.py --seed (needs AWS credentials), then python tools/release.py run",
+                      self.out().splitlines()[-1])
+        self.assertNotIn("tests kill", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
+        self.assertIn("The test suite is left to finish and the next run uses its result.", self.out())
+
+    def test_unchecked_leaves_the_suite_running(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [2, 2]
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertNotIn("tests kill", self.fake.calls)
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
+        self.assertIn("left to finish", self.out())
+
+    def test_failed_stops_the_suite(self):
+        self.add({"run.py": "x = 1\n"})
+        self.fake.upload_rcs = [1]
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertEqual(self.fake.calls[-2:], ["upload", "tests kill"])
+        self.assertNotIn("tests", self.rel()["checks"])
+        self.assertNotIn("left to finish", self.out())
+
+    def test_infra_tests_alone_need_no_check(self):
+        self.add({"infra/tests/test_x.py": "x = 1\n", "tools/x.py": "x = 1\n"})
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertNotIn("upload", self.fake.calls)
+        self.assertNotIn("cdk", self.fake.calls)
+
+    def test_infra_tests_beside_the_lambda_still_need_it(self):
+        self.add({"infra/tests/test_x.py": "x = 1\n", "infra/lambda/x.py": "x = 1\n"})
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertIn("upload", self.fake.calls)
+        self.assertIn("cdk", self.fake.calls)
+
     def test_needed_and_passed_with_one_retry(self):
         self.add({"run.py": "x = 1\n"})
         self.fake.upload_rcs = [2, 0]
