@@ -700,6 +700,9 @@
     ["Fights", [["damage", "Most damage in a turn"], ["hit", "Biggest card hit"],
       ["block", "Most Block in a turn"], ["cards", "Most cards played in a turn"], ["energy", "Most energy in a turn"]]],
   ];
+  // What a record table's number column is called.
+  const HOF_UNITS = { deck_big: "Cards", deck_small: "Cards", fastest: "Time", damage: "Damage", hit: "Damage",
+    block: "Block", cards: "Cards", energy: "Energy" };
   const HOF_PAGE = 10;  // flawless rows per view
 
   async function placeHallOfFame(host) {
@@ -741,7 +744,7 @@
           ...(r.card ? [small(catalog.cardData?.[r.card]?.title || fmtCard(r.card))] : [])]),
         cell("recent-meta", [whenLabel(r.ts, true)]),
       ])));
-      return item("hof-feat", label, [table(["Player", "Character", "Ascension", "Figure", "When"], body)]);
+      return item("hof-feat", label, [table(["Player", "Character", "Ascension", HOF_UNITS[key], "When"], body)]);
     };
 
     const flawless = doc?.flawless || [];
