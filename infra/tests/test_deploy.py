@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import io
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -46,13 +47,47 @@ def serve(status):
     return f"http://127.0.0.1:{srv.server_port}/", stop
 
 
+_PATCHES, _BEFORE, _REAL = [], {}, []
+
+
+def real_passes():
+    return {f.name: f.read_bytes() for p in ("*-ok", "*-ui-base", "*-validated")
+            for f in _REAL[0].glob("slay-my-stats-" + p) if f.is_file()}
+
+
+def guarded(fn, path):
+    def run(*a, **kw):
+        if path().resolve().parent == _REAL[0]:
+            raise AssertionError(f"{fn.__name__} would write to the real git folder")
+        return fn(*a, **kw)
+    return run
+
+
 def setUpModule():
     """No test may touch the real git directory: its pass files gate real deploys."""
+    _REAL.append(deploy._git_common().resolve())
+    _BEFORE.update(real_passes())
     tmp = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(tmp.cleanup)
-    p = mock.patch.object(deploy, "_git_common", lambda: Path(tmp.name))
-    p.start()
-    unittest.addModuleCleanup(p.stop)
+    _PATCHES.append(mock.patch.object(deploy, "_git_common", lambda: Path(tmp.name)))
+    for name, path in (("record_stage_ok", "_gamma_ok_file"), ("clear_stage_ok", "_gamma_ok_file"),
+                       ("record_validated", "_validated_file"), ("record_ui_baseline", "_ui_baseline_file")):
+        _PATCHES.append(mock.patch.object(
+            deploy, name, guarded(getattr(deploy, name), lambda p=path: getattr(deploy, p)())))
+    for p in _PATCHES:
+        p.start()
+
+
+def tearDownModule():
+    while _PATCHES:
+        _PATCHES.pop().stop()
+    for name, data in real_passes().items():
+        if data == _BEFORE.get(name):
+            continue
+        for sha in re.findall(rb"\b[0-9a-f]{40}\b", data):   # another session only writes real commits
+            if subprocess.run(["git", "cat-file", "-e", sha.decode() + "^{commit}"], cwd=_REAL[0],
+                              capture_output=True).returncode:
+                raise AssertionError(f"a test wrote a made-up commit to the real {name}")
 
 
 class SmokeTest(unittest.TestCase):

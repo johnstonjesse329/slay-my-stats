@@ -360,8 +360,11 @@ subset is a new release. The queue lives in the git common dir (`release-queue.j
 #### The release command
 
 `python tools/release.py run <branch>...` does a whole release with one stop: merge, intent check locally, ship
-gamma, upload check (only when the upload path changed), then it writes `output/releases/<release id>.md` (members,
-checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages\nchanged) and stops. That `cdk diff` runs in a clean export of the tip under `local_data/deploy-build-approval/`,\nremoved afterwards.
+gamma with the full test suite running alongside it,
+upload check (only when the upload path changed), then it writes `output/releases/<release id>.md` (members,
+checks, the full diff, and the resource lines of `cdk diff` when the stack, a Lambda input or the set of site pages
+changed) and stops. That `cdk diff` runs in a clean export of the tip under `local_data/deploy-build-approval/`,
+removed afterwards.
 `run --continue <sha7>` is the approval: it runs the prod check, ships prod, and compares the prod check with the one
 from before. After an interruption, plain `run` carries on from what is already done (an `undo` release too), and
 `run --dry-run` lists the steps. Exit codes: 0 done, 1 failed, 2 could not check, 3 waiting for approval.
@@ -371,7 +374,13 @@ A stage counts as live only when its deploy passed every step: `deploy.py` then 
 readied again with new commits is merged into a new release. If prod's health cannot be read before shipping, nothing
 ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
 
-`ship.py prod` is refused without the approval file and, when the upload path changed, a passing upload check for
+The full suite runs once per release, on the final merged commit (`--all` too when game data changed), with its
+output in `output/releases/<release id>.tests.log`. Branches run only what they need. A failed or unchecked run
+stops before approval, cannot be waived, and runs again on the next `run`. A release already on prod is never
+deployed again: if prod no longer serves it, `run` stops and names the undo command.
+
+`ship.py prod` is refused without the approval file, a passing full suite and,
+when the upload path changed, a passing upload check for
 that tip. `release.py waive <upload|aws|prod> --reason "..."` accepts a check that could not run. The one failure it
 accepts is a prod comparison whose new problems are all one-off events. It is for a person, not an agent. Nothing rolls prod back by itself: a new prod problem prints the two ways back.
 

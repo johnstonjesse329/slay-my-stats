@@ -7,12 +7,14 @@
     release.py waive <check> --reason "..."     accept a check that COULD NOT run (never one that failed)
 
 Every step is "done" only from evidence read at the time (git, what the stage serves, the gamma pass file, results
-recorded for this exact tip), so a run can be interrupted anywhere and started again.
+recorded for this exact tip), so a run can be interrupted anywhere and started again. The full test suite runs once
+per release tip, alongside the gamma deploy, and prod needs it passed (it cannot be waived).
 
 Exit codes: 0 done, 1 a step failed, 2 a step could not be checked, 3 waiting for approval. The last line says which
 and gives the next command. This module never rolls prod back by itself.
 """
 import contextlib
+import filecmp
 import json
 import os
 import re
@@ -23,6 +25,7 @@ import time
 from pathlib import Path
 
 import export_check
+import local_game_data
 import release
 import ship
 
@@ -72,6 +75,28 @@ class Runner:
             return 127, ""
         return p.returncode, p.stdout or ""
 
+    def start(self, cmd: list, cwd, env, log) -> "Background":
+        """Start `cmd` in the background with all its output in `log`. OSError when it cannot start."""
+        exe = shutil.which(cmd[0]) or cmd[0]
+        with open(log, "wb") as out:
+            return Background(subprocess.Popen([exe, *cmd[1:]], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                               stdout=out, stderr=subprocess.STDOUT,
+                                               start_new_session=os.name != "nt"))
+
+
+class Background:
+    def __init__(self, proc):
+        self.proc = proc
+
+    def wait(self) -> int:
+        return self.proc.wait()
+
+    def kill(self) -> None:
+        """End this process and everything it started, nothing else."""
+        if self.proc.poll() is None:
+            from run_tests import kill_tree
+            kill_tree(self.proc)
+
 
 def _env() -> dict:
     env = dict(os.environ)
@@ -99,7 +124,37 @@ def settled(c: dict, name: str) -> bool:
 
 
 def waivable(name: str, r: dict) -> bool:
+    if name == "tests":
+        return False
     return r.get("verdict") != "failed" or (name == "prod" and r.get("events_only") is True)
+
+
+# ---- the full test suite ----
+
+FAILING = re.compile(r"^(NEW FAILURE |!! |\s+(NOT RUN|TIMEOUT): )")
+
+
+def game_data_changed(files: list) -> bool:
+    return any(n == "tools/game_builds_policy.json" or ("/" not in n and n.endswith(".json")) for n in files)
+
+
+def copy_game_data(src: Path, wt: Path) -> None:
+    """The ignored inputs the tests read, as plain copies; a release worktree has none of its own."""
+    for pattern in (local_game_data.SNAPSHOTS, local_game_data.POWER_DATA):
+        for f in src.glob(pattern):
+            to = wt / f.relative_to(src)
+            if not to.is_file() or not filecmp.cmp(f, to, shallow=False):
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(f, to)
+
+
+def tests_verdict(rc: int, text: str) -> str:
+    lines = text.splitlines()
+    if not any(x.startswith("TOTAL collected=") for x in lines):
+        return "unchecked"
+    if rc != 0:
+        return "failed"
+    return "unchecked" if any(x.startswith("NO DATA:") for x in lines) else "passed"
 
 
 def approval_written(c: dict) -> bool:
@@ -110,6 +165,8 @@ def approval_written(c: dict) -> bool:
 def prod_refusal(repo, c: dict) -> str:
     """check_ship's prod gate: why this release may not go to prod, or ""."""
     fix = f"Run: {CMD}"
+    if not settled(c, "tests"):
+        return f"release {c['id']} has no passing full test suite run for tip {c['tip'][:7]}. {fix}"
     if upload_needed(repo, c) and not settled(c, "upload"):
         return f"release {c['id']} touches the upload path and has no passing upload check for tip {c['tip'][:7]}. {fix}"
     if not approval_written(c):
@@ -272,6 +329,60 @@ class Run:
 
     # steps
 
+    def start_tests(self) -> tuple | None:
+        """(handle, log) of the full suite for this tip, None when it already passed. A handle of None could not
+        start."""
+        c = self.rel()
+        if settled(c, "tests"):
+            self.say("run: full test suite: done.")
+            return None
+        wt = self.worktree(c)
+        log = self.main_dir / "output" / "releases" / f"{c['id']}.tests.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        files = release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{self.origin('BASE')}..{c['tip']}")
+        args = ["--workers", "6", "--deadline", "1500", *(["--all"] if game_data_changed(files) else [])]
+        try:
+            log.unlink(missing_ok=True)   # an earlier run's summary must never be read as this one's
+            copy_game_data(self.main_dir, wt)
+            self.say(f"run: tools/run_tests.py {' '.join(args)} (in the background, output in {log})")
+            handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt, _env(), log)
+        except OSError as e:
+            self.say(f"run: the full test suite could not start: {e}")
+            handle = None
+        return handle, log
+
+    def finish_tests(self, started: tuple | None) -> None:
+        if not started:
+            return
+        handle, log = started
+        c = self.rel()
+        rc = 127
+        if handle:
+            self.say("run: waiting for the full test suite...")
+            rc = handle.wait()
+        text = log.read_text(encoding="utf-8", errors="replace") if handle and log.is_file() else ""
+        verdict = tests_verdict(rc, text)
+        record(self.repo, c, "tests", verdict, f"run_tests.py exit {rc}, log {log}")
+        if verdict == "passed":
+            self.say("run: full test suite: passed.")
+            return
+        for line in [x for x in text.splitlines() if FAILING.match(x) or x.startswith("NO DATA:")][:30]:
+            self.say(f"  {line}")
+        if verdict == "failed":
+            raise Stop(FAILED, f"the full test suite FAILED (log: {log}).")
+        raise Stop(UNCHECKED, f"the full test suite reached no verdict (exit {rc}, log: {log}).")
+
+    def still_live(self, c: dict) -> None:
+        """A deployed release is never deployed again: prod serving something else means someone changed it."""
+        tip = c["tip"]
+        seen = self.served("prod")
+        if seen == tip and self.passed("prod", tip):
+            return
+        what = (f"prod serves {seen[:7]}, not the release tip {tip[:7]}" if seen != tip
+                else f"prod serves {tip[:7]} without a recorded deploy pass")
+        undo = f"python tools/release.py undo {' '.join(c['members']) or '<branch>...'}"
+        raise Stop(FAILED, f"{what}: prod was rolled back or redeployed by hand. Nothing was deployed.", undo)
+
     def merge(self, names: list, also: list) -> None:
         if self.merged(names):
             self.say("run: merge: done.")
@@ -301,7 +412,11 @@ class Run:
         branch = "GAMMA" if stage == "gamma" else "BASE"
         extra = ["--confirm-prod", tip[:7]] if confirm else []
         pushed = self.origin(branch) == tip
-        live = pushed and self.served(stage) == tip and self.passed(stage, tip)
+        if stage == "prod" and c["state"] == "deployed":
+            self.still_live(c)
+            live = True
+        else:
+            live = pushed and self.served(stage) == tip and self.passed(stage, tip)
         if not live:
             args = [stage, *(["--redeploy", tip] if pushed else []), *extra]
             rc, _ = self.tool(c, "ship.py", *args)
@@ -403,6 +518,8 @@ class Run:
             for stage in ("local", "gamma"):
                 text.append(f"- intent {stage}: {release.intent_state(c, stage, c['tip'])}")
             up = (c.get("checks") or {}).get("upload") or {}
+            suite = (c.get("checks") or {}).get("tests") or {}
+            text.append(f"- full test suite: {suite.get('verdict', 'not run')}")
             text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
             if waived:
                 text += ["", f"AWS changes: NOT CHECKED, waived: {waived['reason']}"]
@@ -450,6 +567,8 @@ class Run:
     def prod(self) -> None:
         c = self.rel()
         tip = c["tip"]
+        if c["state"] == "deployed":
+            self.still_live(c)
         saved = self.main_dir / "output" / "releases" / f"{c['id']}.before.json"
         pushed = self.origin("BASE") == tip
         kept = self.saved_before(saved, tip) if pushed else None
@@ -555,8 +674,20 @@ class Run:
                        "python tools/release.py undo <branch>..." if c.get("kind") == "undo"
                        else f"{CMD} {' '.join(c['members'])}")
         self.intent("local")
-        self.deploy("gamma")
-        self.upload_proof()
+        tests = self.start_tests()
+        try:
+            self.deploy("gamma")
+            self.upload_proof()
+        except BaseException:
+            if tests and tests[0]:
+                tests[0].kill()
+            raise
+        try:
+            self.finish_tests(tests)
+        except KeyboardInterrupt:
+            if tests[0]:
+                tests[0].kill()
+            raise
         if confirm is None:
             self.approval()
         self.prod()
@@ -586,6 +717,7 @@ class Run:
         line("intent local", deployed or release.intent_state(c, "local", c["tip"]) != "missing")
         for stage, key in (("gamma", "GAMMA"), ("prod", "BASE")):
             if stage == "prod":
+                line("full test suite", deployed or settled(c, "tests"))
                 line("upload check", deployed or not upload_needed(self.repo, c) or settled(c, "upload"))
                 line("approval file", approval_written(c))
                 self.say("  approval: " + ("given" if deployed or c.get("approved") == c["tip"] else "waiting"))

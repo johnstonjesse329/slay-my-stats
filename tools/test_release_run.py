@@ -7,6 +7,7 @@ Nothing real is started: ship.py, the upload check, the prod check and cdk are p
 import contextlib
 import json
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -35,6 +36,43 @@ Number of stacks with differences: 1
 """
 
 
+ROOT = Path(__file__).resolve().parents[1]
+REAL_GIT = release.common_dir(ROOT).resolve()
+_PATCHES, _BEFORE = [], {}
+
+
+def real_passes():
+    return {f.name: f.read_bytes() for p in ("*-ok", "*-ui-base", "*-validated")
+            for f in REAL_GIT.glob("slay-my-stats-" + p) if f.is_file()}
+
+
+def setUpModule():
+    """No test may reach the real git folder: its pass files gate real deploys."""
+    _BEFORE.update(real_passes())
+    common = release.common_dir
+
+    def guarded(repo):
+        d = common(repo)
+        if d.resolve() == REAL_GIT:
+            raise AssertionError("a test reached the real git folder")
+        return d
+
+    _PATCHES.append(mock.patch.object(release, "common_dir", guarded))
+    _PATCHES[-1].start()
+
+
+def tearDownModule():
+    while _PATCHES:
+        _PATCHES.pop().stop()
+    for name, data in real_passes().items():
+        if data == _BEFORE.get(name):
+            continue
+        for sha in re.findall(rb"\b[0-9a-f]{40}\b", data):   # another session only writes real commits
+            if subprocess.run(["git", "cat-file", "-e", sha.decode() + "^{commit}"], cwd=ROOT,
+                              capture_output=True).returncode:
+                raise AssertionError(f"a test wrote a made-up commit to the real {name}")
+
+
 class Crash(BaseException):
     pass
 
@@ -45,6 +83,23 @@ class Fake:
     def __init__(self, t):
         self.t, self.calls, self.fail, self.crash = t, [], {}, set()
         self.upload_rcs, self.problems, self.broke_by_deploy, self.cdk_out = [], [], [], CDK
+        self.tests_rc, self.tests_out, self.tests_cmds = 0, "TOTAL collected=1 passed=1 failed=0\n", []
+
+    def start(self, cmd, cwd, env, log):
+        fake = self
+        self.calls.append("tests start")
+        self.tests_cmds.append(cmd)
+
+        class Handle:
+            def wait(self):
+                fake.calls.append("tests wait")
+                Path(log).write_text(fake.tests_out, encoding="utf-8")
+                return fake.tests_rc
+
+            def kill(self):
+                fake.calls.append("tests kill")
+
+        return Handle()
 
     def point(self, name):
         if name in self.crash:
@@ -177,7 +232,7 @@ class World(Env):
         self.assertEqual(self.go("a"), 3, self.out())
 
 
-HAPPY = ["merge", "intent local", "ship gamma"]
+HAPPY = ["merge", "intent local", "tests start", "ship gamma", "tests wait"]
 AFTER = ["before", "ship prod", "compare"]
 
 
@@ -233,7 +288,7 @@ class Failures(World):
         if at_prod:
             got = self.cont()
         self.assertEqual(got, code, self.out())
-        last = self.fake.calls[-1]
+        last = [x for x in self.fake.calls if not x.startswith("tests ")][-1]
         self.assertEqual(last, label, self.fake.calls)
 
     def test_intent_local_fails(self):
@@ -369,6 +424,115 @@ class Recovery(World):
                     release_run.cmd_waive(self.work, "prod", "r")
             self.doCleanups()
             self.setUp()
+
+
+class Suite(World):
+    def test_runs_alongside_gamma_and_is_listed(self):
+        self.add({"run.py": "x = 1\n"})
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertEqual(self.fake.calls[2:6], ["tests start", "ship gamma", "upload", "tests wait"])
+        cmd = self.fake.tests_cmds[0]
+        self.assertEqual(cmd[2:], ["--workers", "6", "--deadline", "1500"])
+        self.assertTrue(Path(cmd[1]).parent.parent.name.endswith("-release"))
+        text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("- full test suite: passed", text)
+        self.assertEqual(self.go(dry_run=True), 0)
+        self.assertIn("full test suite: done", self.out())
+
+    def test_game_data_runs_all_and_is_copied(self):
+        self.add({"card_versions.json": "{}"})
+        self.write("power_data.json", "new")
+        self.write("game_builds/v1.json", "{}")
+        self.assertEqual(self.go("a"), 3, self.out())
+        cmd = self.fake.tests_cmds[0]
+        self.assertEqual(cmd[-1], "--all")
+        wt = Path(cmd[1]).parent.parent
+        self.assertEqual((wt / "power_data.json").read_text(), "new")
+        self.assertTrue((wt / "game_builds" / "v1.json").is_file())
+
+    def test_failed_stops_before_approval_and_runs_again(self):
+        self.add()
+        self.fake.tests_rc = 1
+        self.fake.tests_out = "NEW FAILURE t.py::x: boom\nTOTAL collected=1 passed=0 failed=1\n"
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertIn("NEW FAILURE t.py::x: boom", self.out())
+        self.assertIn(".tests.log", self.out())
+        self.assertNotIn("approval", self.rel())
+        with self.assertRaises(release.Refused):
+            release_run.cmd_waive(self.work, "tests", "r")
+        self.fake.tests_rc, self.fake.tests_out = 0, "TOTAL collected=1\n"
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.calls.count("tests start"), 2)
+
+    def test_no_data_and_no_summary_are_unchecked(self):
+        self.add()
+        for out in ("TOTAL collected=1\nNO DATA: 2 file(s) not run\n", "ERROR: no summary\n"):
+            self.fake.tests_out = out
+            self.assertEqual(self.go("a"), 2, self.out())
+            self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+            self.assertNotIn("approval", self.rel())
+
+    def test_cannot_start_is_unchecked(self):
+        self.add()
+
+        def refuse(*a):
+            raise OSError("nope")
+
+        self.fake.start = refuse
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+
+    def test_failed_gamma_deploy_kills_it(self):
+        self.add()
+        self.fake.fail["ship gamma"] = 1
+        self.assertEqual(self.go("a"), 1, self.out())
+        self.assertEqual(self.fake.calls[-3:], ["tests start", "ship gamma", "tests kill"])
+        self.assertNotIn("tests", self.rel().get("checks", {}))
+
+    def test_resume_does_not_rerun_a_passed_one(self):
+        self.approve()
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.cont(), 0, self.out())
+        self.assertEqual(self.fake.calls.count("tests start"), 1)
+
+    def test_check_ship_refuses_prod_without_it(self):
+        self.approve()
+        tip = self.rel()["tip"]
+        self.assertTrue(release.check_ship(self.work, "prod", tip, tip[:7])[0])
+        with release.queue(self.work) as data:
+            del data["release"]["checks"]["tests"]
+        ok, why = release.check_ship(self.work, "prod", tip, tip[:7])
+        self.assertFalse(ok)
+        self.assertRegex(why, "full test suite.*release.py run")
+
+
+class RolledBack(World):
+    def deployed_unsettled(self):
+        self.approve()
+        self.fake.fail["compare"] = 2
+        self.assertEqual(self.cont(), 2, self.out())
+        self.assertEqual(self.rel()["state"], "deployed")
+        del self.fake.calls[:]
+
+    def refused(self, why):
+        self.assertEqual(self.go(), 1, self.out())
+        self.assertIn(why, self.out())
+        self.assertIn("rolled back or redeployed by hand", self.out())
+        self.assertTrue(self.out().rstrip().endswith("python tools/release.py undo a"), self.out())
+        self.assertEqual(self.fake.calls, [])
+
+    def test_prod_serving_something_else_is_never_redeployed(self):
+        self.deployed_unsettled()
+        self.live["prod"] = sh(self.work, "git", "rev-parse", f"{self.rel()['tip']}~1")
+        self.refused("not the release tip")
+        with self.assertRaisesRegex(release_run.Stop, "rolled back"):
+            release_run.Run(self.work, self.sayfn, self.fake).deploy("prod", confirm=self.rel()["tip"][:7])
+        self.assertEqual(self.fake.calls, [])
+
+    def test_tip_without_a_pass_is_never_redeployed(self):
+        self.deployed_unsettled()
+        (release.common_dir(self.work) / release_run.PROD_OK_FILE).unlink()
+        self.refused("without a recorded deploy pass")
 
 
 class Aws(World):
