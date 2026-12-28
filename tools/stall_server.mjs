@@ -19,7 +19,10 @@
 //                 "connection"  after ~30% of the body the whole TCP connection freezes
 //                 "reset"       the stream is reset mid-body
 //                 "no-headers"  never answered
+//                 A request with If-None-Match that a fault catches gets no headers at all, whatever the fault.
 //   affected      how many attempts at that month get the fault: a number, or "all"
+//   faultAt       the first attempt at that month to get the fault (default 1)
+//   changeFrom    from this attempt on, that month's file has other contents (each run's seed is "MONTH_B")
 //   healMs        a stalled stream or frozen connection resumes after this long; null = never
 //   freezeAll     with "connection": every connection freezes, new ones too (else a new one is healthy)
 //   kbps          server -> client bandwidth, one token bucket for all connections (kilobits per second)
@@ -36,6 +39,7 @@ const opt = JSON.parse(process.argv[2]);
 const upstream = new URL(opt.upstream);
 const started = Date.now();
 const affected = opt.affected === 'all' ? Infinity : (opt.affected ?? 1);
+const faultAt = opt.faultAt ?? 1;
 const halfLatency = (opt.latencyMs || 0) / 2;
 const MONTH_RE = /^\/users\/[a-z0-9-]+\/(\d{4}-\d{2})\.json\.gz$/;
 const PART = 0.3;
@@ -171,15 +175,17 @@ async function answer(stream, headers) {
     attempt = (attempts.get(pathname) || 0) + 1;
     attempts.set(pathname, attempt);
     entry = { url, month, attempt, conn: conn?.id ?? null, ms: Date.now() - started, cookie: !!headers.cookie,
-      range: !!headers.range, onFrozen: !!conn?.frozen, outcome: 'sent', t0: Date.now() };
+      range: !!headers.range, conditional: !!headers['if-none-match'], onFrozen: !!conn?.frozen, outcome: 'sent', t0: Date.now() };
     open.add(entry);
     stream.on('close', () => {
       if (stream.rstCode && !entry.outcome.startsWith('reset')) entry.outcome += ', client aborted';
       logLine(entry);
     });
   }
-  const fault = month && (opt.month === 'all' || month === opt.month) && attempt <= affected ? opt.fault : null;
+  const fault = month && (opt.month === 'all' || month === opt.month) &&
+    attempt >= faultAt && attempt < faultAt + affected ? opt.fault : null;
   if (fault === 'no-headers') { entry.outcome = 'no-headers'; return; }
+  if (fault && headers['if-none-match']) { entry.outcome = 'no-headers (conditional)'; return; }
 
   const got = fromOverlay(pathname) || await fetchUpstream(headers[':method'], url);
   if (stream.destroyed) return;
@@ -189,6 +195,11 @@ async function answer(stream, headers) {
     if (got.headers[name]) send[name] = got.headers[name];
   }
   if (month && got.status === 200) {
+    if (opt.changeFrom && month === opt.month && attempt >= opt.changeFrom) {
+      const doc = JSON.parse(zlib.gunzipSync(body));
+      for (const run of doc.runs) run.seed = 'MONTH_B';
+      body = zlib.gzipSync(JSON.stringify(doc));
+    }
     send['cache-control'] = 'public, max-age=31536000';
     send.etag = `"${crypto.createHash('md5').update(body).digest('hex')}"`;
     if (!fault && headers['if-none-match'] === send.etag) {

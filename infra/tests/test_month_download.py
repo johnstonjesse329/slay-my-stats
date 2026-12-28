@@ -15,7 +15,7 @@ SRC = (Path(__file__).resolve().parents[2] / "site" / "boot.js").read_text(encod
 #   at: ms of each body piece, stall: the body never ends, error: it breaks off,
 #   noBody: a browser without resp.body.
 HARNESS = r"""
-const { plans, src, seed } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const { plans, src, seed, listed } = JSON.parse(require("fs").readFileSync(0, "utf8"));
 let now = 0, nextId = 0;
 const timers = new Map();
 const add = (fn, ms, every) => { timers.set(++nextId, { fn, at: now + ms, every }); return nextId; };
@@ -33,7 +33,14 @@ Math.random = seed === undefined ? () => 0.5 : () => {
 let unhandled = 0;
 process.on("unhandledRejection", () => unhandled++);
 const calls = [], signals = [];
+// The fresh summary asked for when a month is missing: `listed` is the months it names (null: unreadable).
+const summaries = [];
 function fakeFetch(url, opts) {
+  if (url === "/users/a.json.gz") {
+    summaries.push(opts);
+    const months = listed && Object.fromEntries(listed.map(m => [m, [1]]));
+    return Promise.resolve({ ok: !!listed, status: listed ? 200 : 500, json: async () => ({ months }) });
+  }
   const month = url.match(/(\d{4}-\d\d)\.json/)[1];
   const nth = calls.filter(c => c.month === month).length;
   const { signal, ...options } = opts;
@@ -87,19 +94,22 @@ load("a", { months }).then(runs => { out = { runs: runs.map(r => r.id) }; }, e =
   await new Promise(done => setImmediate(() => setImmediate(done)));
   const intervals = [...timers.values()].filter(t => t.every).length;
   calls.forEach((c, i) => { c.aborted = signals[i].aborted; });
-  console.log(JSON.stringify({ ...out, calls, intervals, unhandled, end: now }));
+  console.log(JSON.stringify({ ...out, calls, summaries, intervals, unhandled, end: now }));
 })();
 """
 
 STALL = {"at": [100], "stall": True}
 SILENT = {"silent": True}
+ASK = {"cache": "no-cache"}
 OMIT = {"cache": "reload", "credentials": "omit"}
 RELOAD = {"cache": "reload"}
 
 
-def load(plans, seed=None):
+def load(plans, seed=None, listed=()):
+    """listed: the months a re-fetched summary names; None when it can't be read."""
     src = re.search(r"  async function loadRuns\(.*?(?=^  main\(\);)", SRC, re.S | re.M)[0]
-    out = subprocess.run([NODE, "-e", HARNESS], input=json.dumps({"plans": plans, "src": src, "seed": seed}),
+    out = subprocess.run([NODE, "-e", HARNESS], input=json.dumps({"plans": plans, "src": src, "seed": seed,
+                                          "listed": None if listed is None else list(listed)}),
                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=30)
     return json.loads(out.stdout)
 
@@ -110,20 +120,20 @@ def run(month):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class MonthDownload(unittest.TestCase):
-    def finished(self, plans, requests):
-        out = load(plans)
+    def finished(self, plans, requests, listed=()):
+        out = load(plans, listed=listed)
         self.assertNotEqual(out.get("error"), "never ended", out)
         self.assertEqual({m: sum(c["month"] == m for c in out["calls"]) for m in plans}, requests, out)
         self.assertEqual((out["intervals"], out["unhandled"]), (0, 0), out)
         return out
 
-    def check(self, plans, months, requests):
-        out = self.finished(plans, requests)
+    def check(self, plans, months, requests, listed=()):
+        out = self.finished(plans, requests, listed)
         self.assertEqual(out.get("runs"), [run(m) for m in months], out)
         return out
 
-    def fails(self, plans, requests):
-        out = self.finished(plans, requests)
+    def fails(self, plans, requests, listed=()):
+        out = self.finished(plans, requests, listed)
         self.assertIn("error", out)
         return out
 
@@ -131,7 +141,8 @@ class MonthDownload(unittest.TestCase):
         # The later month arrives first, in pieces that split the multi-byte characters.
         out = self.check({"2026-02": [{"at": [0]}], "2026-01": [{"at": list(range(100, 3100, 100))}]},
                          ["2026-01", "2026-02"], {"2026-01": 1, "2026-02": 1})
-        self.assertEqual([c["options"] for c in out["calls"]], [{}, {}])
+        self.assertEqual([c["options"] for c in out["calls"]], [ASK, ASK])
+        self.assertEqual(out["summaries"], [])
 
     def test_the_backup_of_a_stalled_month_wins(self):
         out = self.check({"2026-01": [{}], "2026-02": [STALL, {}]},
@@ -163,16 +174,24 @@ class MonthDownload(unittest.TestCase):
     def test_a_refusal_without_credentials_gets_one_more_with_them(self):
         for status in (403, 404):
             out = self.check({"2026-01": [STALL, {"status": status}, {}]}, ["2026-01"], {"2026-01": 3})
-            self.assertEqual([c["options"] for c in out["calls"]], [{}, OMIT, RELOAD])
+            self.assertEqual([c["options"] for c in out["calls"]], [ASK, OMIT, RELOAD])
 
     def test_a_backup_never_empties_a_month_the_first_request_still_owes(self):
         self.check({"2026-01": [{"at": [100, 13000]}, {"status": 404}, {"status": 404}]},
                    ["2026-01"], {"2026-01": 3})
 
-    def test_a_missing_month_is_empty_with_one_request(self):
+    def test_a_month_deleted_meanwhile_is_empty_with_one_request(self):
         for status in (403, 404):
-            self.check({"2026-01": [{"status": status}], "2026-02": [{}]},
-                       ["2026-02"], {"2026-01": 1, "2026-02": 1})
+            out = self.check({"2026-01": [{"status": status}], "2026-02": [{}]},
+                             ["2026-02"], {"2026-01": 1, "2026-02": 1}, listed=["2026-02"])
+            self.assertEqual(out["summaries"], [ASK])
+
+    def test_a_missing_month_the_summary_still_lists_is_an_error(self):
+        for status in (403, 404):
+            for listed in (["2026-01", "2026-02"], None):
+                out = self.fails({"2026-01": [{"status": status}], "2026-02": [{}]},
+                                 {"2026-01": 1, "2026-02": 1}, listed=listed)
+                self.assertEqual(out["summaries"], [ASK])
 
     def test_a_failed_first_request_is_backed_up_at_once(self):
         out = self.check({"2026-01": [{"at": [1000], "error": True}, {}]}, ["2026-01"], {"2026-01": 2})
@@ -181,7 +200,9 @@ class MonthDownload(unittest.TestCase):
                    ["2026-01"], {"2026-01": 3})
 
     def test_after_a_failed_first_request_only_credentials_can_say_missing(self):
-        self.check({"2026-01": [{"status": 500}, {"status": 404}, {"status": 404}]}, [], {"2026-01": 3})
+        plans = {"2026-01": [{"status": 500}, {"status": 404}, {"status": 404}]}
+        self.check(plans, [], {"2026-01": 3})
+        self.fails(plans, {"2026-01": 3}, listed=["2026-01"])
         self.fails({"2026-01": [{"status": 500}, {"status": 404}, {"status": 500}]}, {"2026-01": 3})
 
     def test_three_failures_are_an_error_and_stop_the_other_months(self):

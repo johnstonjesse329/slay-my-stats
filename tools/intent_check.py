@@ -862,7 +862,7 @@ def _drop_held(held: list) -> None:
 #
 # `patch_runs` adds {"id": mod, "version": "1.0"} to the `mods` list of ONE run in the browser's in-flight copy of a
 # profile's month file. Nothing is written to disk or S3. The site reads /users/<slug>.json.gz (the summary, whose
-# "months" keys name the month files) and then /users/<slug>/<YYYY-MM>.json.gz?v=... with fetch(...).json(), which
+# "months" keys name the month files) and then /users/<slug>/<YYYY-MM>.json.gz with fetch(...).json(), which
 # decodes gzip transparently, so the route serves the patched copy as plain JSON.
 
 class PatchError(Exception):

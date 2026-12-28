@@ -1,4 +1,4 @@
-"""The readers of another player's month file see a rewrite that left its run list alone."""
+"""The readers of month files see a rewrite that left the run list alone."""
 import gzip
 import hashlib
 import json
@@ -11,29 +11,34 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-JS = Path(__file__).resolve().parents[2] / "js"
+REPO = Path(__file__).resolve().parents[2]
 TS = 1767225600  # 2026-01-01
 MONTH = "/users/pal/2026-01.json.gz"
 
 
 def cut(name, start, end):
-    """The source of js/<name> from the line starting `start` up to and including `end`."""
-    src = (JS / name).read_text(encoding="utf-8")
+    """The source of <name> from the line starting `start` up to and including `end`."""
+    src = (REPO / name).read_text(encoding="utf-8")
     return re.search(rf"^{re.escape(start)}.*?{end}", src, re.S | re.M)[0]
 
+
+LOAD_RUNS = cut("site/boot.js", "  async function loadRuns(", r"(?=^  main\(\);)")
 
 # Each reader as (its code, a call that resolves to the seed of the run it read).
 READERS = {
     "loadPartnerCopy": (
-        cut("run-detail.js", "const partnerDocs", r"^  return partnerCopies\.get\(key\);\n}"),
+        cut("js/run-detail.js", "const partnerDocs", r"^  return partnerCopies\.get\(key\);\n}"),
         f"loadPartnerCopy('pal', {TS}).then(run => run.seed)"),
     "partnersMonth": (
         "const PARTNERS_MAX_FETCHES = 4;\n"
-        + cut("partners.js", "const partnersCache", r"(?=^// The team's matched runs)"),
+        + cut("js/partners.js", "const partnersCache", r"(?=^// The team's matched runs)"),
         f"partnersCopies('pal', [{TS}]).then(copies => copies.get({TS}).seed)"),
     "loadOtherRunDeck": (
-        cut("seeds.js", "const seedMonthDocs", r"^function loadOtherRunDeck.*?^}"),
+        cut("js/seeds.js", "const seedMonthDocs", r"^function loadOtherRunDeck.*?^}"),
         f"(run => loadOtherRunDeck(run).then(() => run.finalDeck[0]))({{ slug: 'pal', ts: {TS} }})"),
+    "loadRuns": (
+        LOAD_RUNS,
+        f"loadRuns('pal', {{ months: {{ '2026-01': [{TS}] }} }}).then(runs => runs[0].seed)"),
 }
 
 
@@ -51,6 +56,7 @@ class Site(BaseHTTPRequestHandler):
             return self.answer(200, b"<!doctype html>", {"Content-Type": "text/html"})
         path = self.path.partition("?")[0]
         if path not in self.server.files:
+            self.server.log.append((self.path, 404))
             return self.answer(404, b"", {})
         body = gzip.compress(json.dumps(self.server.files[path]).encode(), mtime=0)
         headers = {"Content-Type": "application/json", "Content-Encoding": "gzip",
@@ -117,5 +123,44 @@ def test_a_rewritten_month_is_seen_and_an_unchanged_one_is_a_304(browser, server
         assert visit("OLD") == ("OLD", [(MONTH, 200)])
         assert visit("NEW") == ("NEW", [(MONTH, 200)])
         assert visit("NEW") == ("NEW", [(MONTH, 304)])
+    finally:
+        context.close()
+
+
+SUMMARY = "/users/pal.json.gz"
+
+
+@pytest.mark.parametrize("listed, expected", [
+    (["2026-01", "2026-02"], "error"),  # still listed: the month is lost
+    (None, "error"),                    # the summary can't be read
+    (["2026-01"], ["OLD"]),             # deleted meanwhile: empty
+])
+def test_a_missing_month_is_an_error_only_while_the_summary_lists_it(browser, server, listed, expected):
+    server.files = {MONTH: month_file("OLD")}
+    if listed:
+        server.files[SUMMARY] = {"v": 2, "months": {month: [TS] for month in listed}}
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(f"http://127.0.0.1:{server.server_port}/")
+        page.add_script_tag(content=LOAD_RUNS)
+        got = page.evaluate(
+            "loadRuns('pal', { months: { '2026-01': [1], '2026-02': [1] } })"
+            ".then(runs => runs.map(r => r.seed), () => 'error')")
+        assert got == expected
+        assert [path for path, _ in server.log].count(SUMMARY) == 1
+    finally:
+        context.close()
+
+
+def test_the_summary_is_not_fetched_again_when_every_month_arrives(browser, server):
+    server.files[MONTH] = month_file("OLD")
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(f"http://127.0.0.1:{server.server_port}/")
+        page.add_script_tag(content=LOAD_RUNS)
+        page.evaluate(f"loadRuns('pal', {{ months: {{ '2026-01': [{TS}] }} }})")
+        assert [entry for entry in server.log if entry[0] != "/favicon.ico"] == [(MONTH, 200)]
     finally:
         context.close()

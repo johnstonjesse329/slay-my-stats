@@ -21,11 +21,18 @@ Scenarios (the fault hits the profile's largest month):
   reset             attempt 1's stream is reset mid-body
   slow              400 kbit/s and 400 ms latency, nothing stalled
   revisit           stream-heals, then the page is reloaded in the same context
+  changed-stall     three loads in one context: the month is kept, then it changes behind the same address and the
+                    request asking whether it changed gets no answer (the backup must show the new contents),
+                    then a third load
+  same-stall        the same with the month unchanged
+  warm              a first load and a reload at 400 ms latency, timed (--only; no verdict beyond loading)
   slow-2g           150 kbit/s and 400 ms latency, nothing stalled (--slow or --only; about 2 min)
 
 Fails (without --report): normal and slow must load with one request per month; stream-heals, connection-heals,
 reset, all-months and revisit must load every run once; stream-heals, connection-heals, all-months, self-heal and
-revisit's first load must take at most 10 s; all-months must have frozen every month; revisit's reload must ask the server for nothing; self-heal and slow-2g must never show
+every load of revisit, changed-stall and same-stall must take at most 10 s; all-months must have frozen every month;
+revisit's reload must ask once per month and get a 304 for each; changed-stall and same-stall must show the right
+contents on all three loads and get 304s on the third; self-heal and slow-2g must never show
 the error; slow-2g must load every run once; never must show the error after the faulted month was asked for
 twice (the request and its backup), both stalled. Exit 1 on any failure, 2 when it cannot run, 0 when clean.
 """
@@ -58,7 +65,7 @@ CAP_S = 45
 CAPS_S = {"slow": 90, "slow-2g": 240}
 HEAL_MAX_MS = 10_000
 SLOW_ONLY = ("slow-2g",)         # too long for a normal run
-REVISIT_FIRST_S = 25             # the first load's share of the revisit scenario's cap
+ONLY = ("warm",)                 # a measurement, run by name
 SIDE_BY_SIDE = 4
 
 SCENARIOS = {
@@ -70,7 +77,10 @@ SCENARIOS = {
     "never": {"fault": "stream", "affected": "all"},
     "reset": {"fault": "reset", "affected": 1},
     "slow": {"kbps": 400, "latencyMs": 400},
-    "revisit": {"fault": "stream", "affected": 1},
+    "revisit": {"fault": "stream", "affected": 1, "visits": 2},
+    "changed-stall": {"fault": "stream", "affected": 1, "faultAt": 2, "changeFrom": 2, "visits": 3},
+    "same-stall": {"fault": "stream", "affected": 1, "faultAt": 2, "visits": 3},
+    "warm": {"latencyMs": 400, "visits": 2},
     "slow-2g": {"kbps": 150, "latencyMs": 400},
 }
 
@@ -90,7 +100,8 @@ setInterval(() => {
 """ % json.dumps(ERROR_TEXT)
 
 RUNS_JS = """() => { const r = window.DATA && DATA.runsData || []; const ts = r.map(x => x.ts);
-  return { runs: r.length, duplicates: ts.length - new Set(ts).size, error: window.__seenError }; }"""
+  return { runs: r.length, duplicates: ts.length - new Set(ts).size, error: window.__seenError,
+    changed: r.filter(x => x.seed === 'MONTH_B').length }; }"""
 PROTOCOL_JS = """() => [...new Set(performance.getEntriesByType('navigation')
   .concat(performance.getEntriesByType('resource').filter(e => /\\/\\d{4}-\\d{2}\\.json\\.gz/.test(e.name)))
   .map(e => e.nextHopProtocol).filter(Boolean))]"""
@@ -208,20 +219,28 @@ async def run_scenario(browser, name, profile, common, work):
         page.on("response", lambda r: month_re.search(r.url) and answered.append(time.monotonic()))
         url = f"https://127.0.0.1:{port}/u/{profile['slug']}"
         start = time.monotonic()
-        await page.goto(url, wait_until="commit", timeout=cap * 1000)
-        done = await wait_done(page, REVISIT_FIRST_S if name == "revisit" else cap)
-        if name == "revisit":
-            result["first"] = {**done, **await page.evaluate(RUNS_JS), "requests": dict(collections.Counter(asked))}
-            before = len(log.read_text().splitlines())
-            first_asked = len(asked)
-            await page.reload(wait_until="commit", timeout=20000)
-            done = await wait_done(page, max(5, cap - (time.monotonic() - start)))
-            await asyncio.sleep(0.5)
-        result.update(done)
+        visits, logged = [], 0
+        for n in range(SCENARIOS[name].get("visits", 1)):
+            before = len(asked)
+            if n:
+                await page.reload(wait_until="commit", timeout=cap * 1000)
+            else:
+                await page.goto(url, wait_until="commit", timeout=cap * 1000)
+            done = await wait_done(page, cap)
+            visit = {**done, **await page.evaluate(RUNS_JS),
+                     "requests": dict(sorted(collections.Counter(asked[before:]).items()))}
+            await asyncio.sleep(0.5)   # answered and aborted requests reach the server's log
+            lines = [json.loads(x) for x in log.read_text().splitlines()]
+            visit["answers"] = {}
+            for x in sorted(lines[logged:], key=lambda x: x["ms"]):
+                visit["answers"].setdefault(x["month"], []).append(x["outcome"])
+            logged = len(lines)
+            visits.append(visit)
+        result.update(visits[-1])
+        result["visits"] = visits
         result["first_month_byte_ms"] = round((answered[0] - start) * 1000) if answered else None
-        result.update(await page.evaluate(RUNS_JS))
         result["protocol"] = await page.evaluate(PROTOCOL_JS)
-        result["requests"] = dict(sorted(collections.Counter(asked[first_asked:] if name == "revisit" else asked).items()))
+        result["requests"] = dict(sorted(collections.Counter(asked).items()))
     finally:
         try:
             if ctx:
@@ -230,8 +249,6 @@ async def run_scenario(browser, name, profile, common, work):
         finally:
             stop_stall(proc)
     lines = [json.loads(x) for x in log.read_text().splitlines()]
-    if name == "revisit":
-        result["server_after_reload"] = dict(sorted(collections.Counter(x["month"] for x in lines[before:]).items()))
     result["server"] = dict(sorted(collections.Counter(x["month"] for x in lines).items()))
     result["frozen"] = sorted({x["month"] for x in lines if x["outcome"].startswith("connection frozen")})
     result["connections"] = len({x["conn"] for x in lines})
@@ -240,6 +257,29 @@ async def run_scenario(browser, name, profile, common, work):
                                  + (" (on frozen conn)" if x["onFrozen"] else "")
                                  for x in sorted(lines, key=lambda x: x["ms"]) if x["month"] == fault_month]
     return result
+
+
+def judge_visits(result, profile):
+    """The failures of a scenario with more than one load in one context."""
+    name, visits, fails = result["name"], result["visits"], []
+    fault = max(profile["months"], key=lambda m: profile["months"][m][0])
+    for n, v in enumerate(visits, 1):
+        if v["kind"] != "data" or v["error"] or v["runs"] != profile["runs"] or v["duplicates"]:
+            fails.append(f"load {n}: {v['kind']}, {v['runs']} runs with {v['duplicates']} duplicates")
+        if v["ms"] is None or v["ms"] > HEAL_MAX_MS:
+            fails.append(f"load {n} took {v['ms']} ms, limit {HEAL_MAX_MS}")
+        want = profile["months"][fault][1] if name == "changed-stall" and n > 1 else 0
+        if v["changed"] != want:
+            fails.append(f"load {n}: {v['changed']} runs from the changed month, expected {want}")
+    if name in ("changed-stall", "same-stall"):
+        if "no-headers (conditional), client aborted" not in visits[1]["answers"].get(fault, []):
+            fails.append(f"load 2's conditional request did not stall: {visits[1]['answers'].get(fault)}")
+    last = visits[-1]
+    wrong = {m: last["answers"].get(m) for m in profile["months"]
+             if last["requests"].get(m) != 1 or last["answers"].get(m) != ["304"]}
+    if wrong:
+        fails.append(f"load {len(visits)} should get one 304 per month: {wrong}")
+    return fails
 
 
 def judge(result, profile):
@@ -262,20 +302,17 @@ def judge(result, profile):
         in_time(result)
     if name == "all-months" and set(result["frozen"]) != months:
         fails.append(f"the freeze caught only {result['frozen']}")
-    if name == "revisit":
-        first = result["first"]
-        in_time(first)
-        if first["kind"] != "data" or first["runs"] != profile["runs"] or first["duplicates"]:
-            fails.append(f"first load: {first['kind']}, {first['runs']} runs with {first['duplicates']} duplicates")
-        if result["server_after_reload"]:
-            fails.append(f"the reload asked the server for {result['server_after_reload']}")
-
+    if "visits" in SCENARIOS[name]:
+        if name != "warm":
+            fails += judge_visits(result, profile)
+        else:
+            all_runs()
     if name in ("normal", "slow"):
         all_runs()
         wrong = {m: n for m, n in most.items() if n != 1}
         if wrong:
             fails.append(f"not one request per month: {wrong}")
-    elif name in ("stream-heals", "connection-heals", "all-months", "reset", "revisit"):
+    elif name in ("stream-heals", "connection-heals", "all-months", "reset"):
         all_runs()
     elif name in ("self-heal", "slow-2g"):
         if result["error"]:
@@ -355,7 +392,8 @@ def main():
         proc, base = start_server()
         common = {"upstream": base, "cert": str(cert), "key": str(key),
                   "overlay": str(args.dist.resolve()) if args.dist else None}
-        names = [args.only] if args.only else [n for n in SCENARIOS if args.slow or n not in SLOW_ONLY]
+        names = [args.only] if args.only else [n for n in SCENARIOS
+                                              if n not in ONLY and (args.slow or n not in SLOW_ONLY)]
         results = asyncio.run(run_all(names, profile, common, work, spki))
     except (Exception, SystemExit) as exc:   # no verdict: not a pass
         print(f"check_month_stall: could not finish ({type(exc).__name__}): {str(exc)[:400]}", file=sys.stderr)
@@ -374,10 +412,13 @@ def main():
         print(f"{r['name']:17} {r['kind']:5} {took:>9}  runs {r['runs']}/{profile['runs']} dup {r['duplicates']}  "
               f"asked {counts(r['requests'], months)}  server {counts(r['server'], months)}  "
               f"conns {r['connections']}  {','.join(r['protocol'])}")
-        if "first" in r:
-            f = r["first"]
-            print(f"    first load: {f['kind']} {f['ms']} ms, runs {f['runs']}, asked {counts(f['requests'], months)}; "
-                  f"after reload the server was asked for {r['server_after_reload']}")
+        for n, v in enumerate(r["visits"] if len(r["visits"]) > 1 else [], 1):
+            took = f"{v['ms']} ms" if v["ms"] is not None else "never"
+            answers = collections.Counter(o for found in v["answers"].values() for o in found)
+            print(f"    load {n}: {v['kind']} {took}, runs {v['runs']}, changed {v['changed']}, "
+                  f"asked {counts(v['requests'], months)}; answers "
+                  + (", ".join(f"{k} x{c}" for k, c in sorted(answers.items())) or "none")
+                  + f"; {fault_month}: {v['answers'].get(fault_month, [])}")
         if r["name"] in SLOW_ONLY:
             print(f"    {sum(r['server'].values())} month requests; first month byte at {r['first_month_byte_ms']} ms")
         for line in r["fault_month_log"]:

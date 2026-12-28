@@ -693,7 +693,7 @@ class PatchedRuns(unittest.TestCase):
 PROFILE_HTML = """<!doctype html><html><body><div id="r" hidden></div><script>
 fetch('/users/zed.json.gz').then(r=>r.json()).then(async s=>{
   const ms=Object.keys(s.months).sort(); let n=0;
-  for (const m of ms){const d=await (await fetch('/users/zed/'+m+'.json.gz?v=1')).json();
+  for (const m of ms){const d=await (await fetch('/users/zed/'+m+'.json.gz')).json();
     n+=d.runs.filter(r=>(r.mods||[]).some(x=>x.id==='SpeedX')).length;}
   document.getElementById('r').textContent=String(n); document.getElementById('r').hidden=false;});
 </script></body></html>"""

@@ -23,8 +23,9 @@ from its edge locations worldwide. No server builds pages: visiting `/u/<name>` 
 **Uploads appear on the next page load.** The browser sends new runs straight to S3, and a Lambda parses them with
 `run.py` and writes them into the player's month files; there's no build step. The profile summary is never cached by
 CloudFront, and the browser checks for a newer copy on every visit, so a new upload shows up right away. If nothing changed, that check returns a few
-hundred bytes. Month files are fetched at a URL that carries the month's run count and newest run (`?v=`), so the
-browser keeps them for a year and only a month that changed is downloaded again. The built files (`app`, `catalog`, `boot`,
+hundred bytes. Month files keep their address: the browser keeps its copy and checks it with the server on each visit,
+so only a month that changed is downloaded again. Anything reading a month file must use `no-cache`, because the files
+carry a one-year max-age. To undo this, keep `no-cache` in the readers, or the old kept copies come back. The built files (`app`, `catalog`, `boot`,
 the CSS and the other scripts) carry a hash of their content in the name (`app.5d4c14bd6b.js`) and are cached for a year too;
 `index.html`, which names them, is checked on every visit, so a deploy reaches everyone at once.
 
@@ -124,6 +125,7 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 A month download can start and then stop sending, so the page races a backup request for a month that has gone
 silent, and the first complete file wins. The silence allowed before a backup is 15 s while nothing has arrived and
 4 s once something has. The page shows its error after 60 s of silence if nothing has arrived, else after 30 s.
+It also shows the error when a month the summary lists is missing, unless a freshly fetched summary no longer lists it.
 
 ### Stored data
 
