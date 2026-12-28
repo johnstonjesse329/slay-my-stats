@@ -15,7 +15,7 @@ const fs = require("fs"), vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const stubs = { charIconHtml: c => `[${c}]`, escapeHtml: s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), opBoardCardHtml: () => "<card/>", cardPopAttrs: () => "", cardInfo: () => null, fmtCardLabel: id => id,
-  DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}` };
+  DREAD_ASC: 11, runAsc: r => r.mode === "dread" ? 11 : r.asc, ascHtml: a => a === 11 ? "<dread/>" : `A${a}`, encLabel: l => `L:${l.enc}`, fmtInt: n => Number(n).toLocaleString("en-US") };
 const box = { ...stubs, DATA: { profile: input.profile || null, runsData: input.runsData || [], cardCoop: input.coop || [] }, document: { getElementById: () => null } };
 vm.createContext(box);
 vm.runInContext(src + "\n;globalThis.api = { partnersTeamSlugs, partnersTeamKey, partnersTeamLinks, partnersTeamMatch, partnersExact, partnersSummary, partnersFastest, partnersEnabled, partnersRecords, partnersLineups, partnersFavoriteCards, partnersFavMinRuns, partnersSynergies, partnersGroupSets, partnersLinked, partnersRateCount, partnersElites, partnersUnmatched, partnersExactLink, partnersPct, partnersRowHtml, partnersRecordCell, partnersCardsHtml, partnersLineupsHtml, partnersShowRow, partnersDisagree, partnersBosses, partnersLethal, partnersAscRange, partnersAscHtml, partnersCombat };", box);

@@ -304,6 +304,23 @@ whose gamma base moved (merge again); for prod the owner approves that exact sha
 subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
 `python tools/release.py --help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
 
+#### Checks on a clean export
+
+A deploy builds a clean export of the commit, which lacks things a feature folder has (local data, the decompiled
+game source). So `release.py ready` (site repo) runs the deploy's own checks on such an export of the pushed sha
+first, and refuses it when they fail or give no verdict:
+
+- the test gate (`check_tests`), when a `TEST_FILES` path changed since the merge base with `origin/gamma`;
+- the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build.
+
+Both run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
+`local_data/ready-builds/<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).
+By hand: `python tools/release.py export-check [<ref>] [--base <ref>]`, exit 0 pass, 1 fail, 2 could not run.
+A failed fetch or rating cutoffs
+(`fight_demand.json`) too old to build with count as could not run. `RELEASE_SKIP_EXPORT_CHECKS=1` skips the step and
+is for the owner only. It checks the branch alone, not the merged release, and leaves out
+the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
+
 #### Intent checks
 
 Regression checks and Q&A can all pass while the thing a branch was agreed to change never shipped, so every branch that

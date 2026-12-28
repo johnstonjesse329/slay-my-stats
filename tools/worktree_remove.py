@@ -162,7 +162,8 @@ def protected_conflict(p: Path, main: Path, roots: tuple[str, ...]) -> str | Non
     return None
 
 
-EXCLUDED = ("local_data/deploy-build", "local_data/worktrees", "local_data/feedback/worktrees")
+EXCLUDED = ("local_data/deploy-build", "local_data/worktrees", "local_data/feedback/worktrees",
+            "local_data/ready-builds")   # tools/export_check.py makes and removes these
 
 
 def inventory(root: Path, skip: tuple[str, ...] = ()) -> dict[str, tuple]:

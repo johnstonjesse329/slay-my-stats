@@ -1,0 +1,275 @@
+"""tools/export_check.py with a fake deploy and a fake runner: no network, no browser, no real export.
+
+    python -m unittest tools.test_export_check
+"""
+import datetime
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import deploy  # noqa: E402
+import export_check as ec  # noqa: E402
+import release  # noqa: E402
+
+SHA = "a" * 40
+BASE = "b" * 40
+
+
+def sh(cwd, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                           "core.autocrlf=false", *args], cwd=cwd, check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout.strip()
+
+
+def commit(repo, name, text="x"):
+    f = Path(repo) / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    sh(repo, "add", "-A")
+    sh(repo, "commit", "-m", name)
+    return sh(repo, "rev-parse", "HEAD")
+
+
+def cutoffs(folder, age_days=0):
+    stamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=age_days)
+    (Path(folder) / "fight_demand.json").write_text(
+        json.dumps({"fetched": {"s3_last_modified": stamp.isoformat()}}), encoding="utf-8")
+DEAD, LIVE = 111, 222
+
+
+class Parent(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.local = Path(tmp.name)
+        (self.local / "local_data" / "ready-builds").mkdir(parents=True)
+        venv = self.local / "venv"
+        venv.mkdir()
+        (venv / ("python.exe" if os.name == "nt" else "python")).write_text("")
+        self.said, self.exports, self.cmds = [], [], []
+        self.changed = ["run.py"]
+
+        def export_commit(sha):
+            out = self.local / self.fake.EXPORT_DIR
+            out.mkdir(parents=True, exist_ok=True)
+            self.exports.append(out)
+
+        def remove_export(out):   # the real one, reading the fake's EXPORT_DIR
+            with mock.patch.object(deploy, "EXPORT_DIR", self.fake.EXPORT_DIR):
+                deploy.remove_export(out)
+
+        self.fake = types.SimpleNamespace(
+            EXPORT_DIR=deploy.EXPORT_DIR, main_checkout=lambda: self.local, _venv_bin=lambda: venv,
+            export_commit=export_commit, remove_export=remove_export,
+            ui_checks=types.SimpleNamespace(kill_tree=lambda p: None))
+        for name, value in (("_git", lambda cwd, *a: BASE if a[0] == "merge-base" else SHA), ("changed_files", lambda *a: self.changed)):
+            p = mock.patch.object(ec, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {"DEPLOY_SKIP_OVERFLOW": "1"})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop(ec.SKIP_VAR, None)
+
+    def run_with(self, code):
+        def runner(cmd, env, timeout, say, kill):
+            self.cmds.append((cmd, env))
+            self.assertTrue(self.exports[-1].is_dir())
+            return code
+        return ec.run(self.local, SHA, "origin/gamma", self.said.append, deploy=self.fake, runner=runner,
+                      alive=lambda pid: pid != DEAD)
+
+    def test_verdicts_and_export_removed(self):
+        for code, want in ((0, ec.PASS), (1, ec.FAIL), (2, ec.CANNOT), (None, ec.CANNOT), (5, ec.CANNOT)):
+            self.assertEqual(self.run_with(code)[0], want, code)
+            self.assertFalse(self.exports[-1].exists())
+        self.assertEqual(self.exports[0], self.local / "local_data" / "ready-builds" / f"{SHA[:7]}-{os.getpid()}")
+        self.assertEqual(self.cmds[0][0][-2:], [BASE, SHA])   # the merge base as a sha, not the name given
+        self.assertNotIn("DEPLOY_SKIP_OVERFLOW", self.cmds[0][1])
+        self.assertEqual(self.fake.EXPORT_DIR, deploy.EXPORT_DIR)
+
+    def test_export_failure_could_not_run(self):
+        def boom(sha):
+            raise deploy.DeployError("the export lacks ignored inputs")
+        self.fake.export_commit = boom
+        code, why = self.run_with(0)
+        self.assertEqual(code, ec.CANNOT)
+        self.assertIn("lacks ignored inputs", why)
+
+    def test_no_venv_could_not_run(self):
+        self.fake._venv_bin = lambda: self.local / "nowhere"
+        self.assertEqual(self.run_with(0)[0], ec.CANNOT)
+        self.assertEqual(self.exports, [])
+
+    def test_no_change_needs_no_export(self):
+        self.changed = []
+        self.assertEqual(self.run_with(1)[0], ec.PASS)
+        self.assertEqual(self.exports, [])
+
+    def test_skip_variable_is_loud(self):
+        with mock.patch.dict(os.environ, {ec.SKIP_VAR: "1"}):
+            self.assertEqual(self.run_with(1)[0], ec.PASS)
+        self.assertIn("SKIPPED", self.said[0])
+        self.assertEqual(self.exports, [])
+
+    def test_sweep_removes_only_dead_runs_and_never_through_a_link(self):
+        art = self.local / "card_final"
+        art.mkdir()
+        (art / "a.png").write_text("art")
+        parent = self.local / "local_data" / "ready-builds"
+        dead, live, other = parent / f"{SHA[:7]}-{DEAD}", parent / f"{SHA[:7]}-{LIVE}", parent / "notes"
+        for d in (dead, live, other):
+            d.mkdir()
+        deploy._link_dir(art, dead / "card_final")
+        self.run_with(0)
+        self.assertEqual((dead.exists(), live.exists(), other.exists()), (False, True, True))
+        self.assertEqual((art / "a.png").read_text(), "art")
+
+
+class Git(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name)
+        sh(self.repo, "init", "-q")
+
+    def test_changed_files_keeps_odd_names(self):
+        base = commit(self.repo, "a.txt")
+        sha = commit(self.repo, "js/\u00e9 b.js")
+        self.assertEqual(ec.changed_files(self.repo, base, sha), ["js/\u00e9 b.js"])
+
+    def test_gate_is_decided_by_the_commit_not_the_folder(self):
+        without = commit(self.repo, "a.txt")
+        with_it = commit(self.repo, "tools/deploy.py")
+        (self.repo / "tools" / "deploy.py").unlink()
+        with mock.patch.object(ec, "run", return_value=(ec.FAIL, "x")) as run:
+            release.export_ready(self.repo, without, "origin/gamma")
+            run.assert_not_called()
+            with self.assertRaisesRegex(release.Refused, "checks fail"):
+                release.export_ready(self.repo, with_it, "origin/gamma")
+
+    def test_child_imports_nothing_from_the_folder_it_was_started_in(self):
+        mine, export = self.repo / "wt" / "tools", self.repo / "export" / "tools"
+        mine.mkdir(parents=True)
+        export.mkdir(parents=True)
+        (mine / "export_check.py").write_bytes((TOOLS / "export_check.py").read_bytes())
+        (mine / "only_here.py").write_text("")
+        (export / "deploy.py").write_text("import only_here\n")
+        p = subprocess.run([sys.executable, str(mine / "export_check.py"), "--child", str(export.parent),
+                            str(self.repo), SHA, SHA], capture_output=True, text=True,
+                           env={**os.environ, "PYTHONPATH": ""})
+        self.assertEqual(p.returncode, ec.CANNOT, p.stdout + p.stderr)
+        self.assertIn("No module named 'only_here'", p.stdout)
+
+    def test_export_check_with_a_failed_fetch_could_not_run(self):
+        failed = subprocess.CompletedProcess([], 128, "", "no network")
+        with mock.patch.object(release, "toplevel", lambda: self.repo), \
+                mock.patch.object(release, "settings", lambda repo: release.SITE), \
+                mock.patch.object(release, "git", lambda *a, **k: failed), \
+                mock.patch.object(ec, "run") as run, mock.patch("builtins.print"):
+            self.assertEqual(release.main(["export-check"]), ec.CANNOT)
+        run.assert_not_called()
+
+
+class RunChild(unittest.TestCase):
+    def test_drops_passing_test_lines_and_times_out(self):
+        said = []
+        code = ec.run_child([sys.executable, "-c", "print('[tests] test_a (m.C) ... ok'); "
+                             "print('[tests] test_b (m.C) ... FAIL'); raise SystemExit(1)"],
+                            dict(os.environ), 60, said.append, lambda p: p.kill())
+        self.assertEqual((code, said), (1, ["[tests] test_b (m.C) ... FAIL"]))
+        code = ec.run_child([sys.executable, "-c", "import time; time.sleep(60)"], dict(os.environ), 0.2,
+                            said.append, lambda p: p.kill())
+        self.assertIsNone(code)
+
+
+class Child(unittest.TestCase):
+    """check(): the export's check_tests and check_ui, with deploy.run_lanes for real."""
+
+    def deploy_with(self, tests=None, ui=True, jobs=("job",), ui_note=""):
+        calls = self.calls = []
+
+        def check_tests(commit, st=None):
+            calls.append(("tests", commit))
+            if tests:
+                raise tests
+
+        def check_ui(stage, commit, st):
+            calls.append(("ui", stage, fake.popup_files_changed(commit)))
+            if isinstance(ui, BaseException):
+                raise ui
+            if ui_note:
+                st.skip(ui_note)
+            return ui
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.main = Path(tmp.name)
+        cutoffs(self.main)
+        fake = types.SimpleNamespace(
+            LOCAL=self.main, SRC=Path("x"), TEST_FILES=("run.py",), DeployError=deploy.DeployError,
+            run_lanes=deploy.run_lanes, run=lambda *a, **k: calls.append(("build",)), check_tests=check_tests,
+            check_ui=check_ui, popup_files_changed=None,
+            ui_checks=types.SimpleNamespace(select=lambda c: c, plan_jobs=lambda s: list(jobs)))
+        return fake
+
+    def check(self, fake, test_files=("run.py",)):
+        said = []
+        with mock.patch.object(ec, "changed_files", lambda cwd, base, sha, paths=():
+                               list(test_files) if paths else ["run.py", "js/a.js"]):
+            return ec.check(fake, "origin/gamma", SHA, said.append), "\n".join(said)
+
+    def test_pass_runs_both_without_a_stamp(self):
+        code, out = self.check(self.deploy_with())
+        self.assertEqual(code, ec.PASS)
+        self.assertIn(("tests", None), self.calls)   # no commit: check_tests writes no tests-ok stamp
+        self.assertIn(("ui", "gamma", ["run.py", "js/a.js"]), self.calls)
+        self.assertRegex(out, r"tests step \d+s: pass")
+
+    def test_failures(self):
+        self.assertEqual(self.check(self.deploy_with(tests=deploy.DeployError("skipped test")))[0], ec.FAIL)
+        self.assertEqual(self.check(self.deploy_with(ui=deploy.DeployError("overflow")))[0], ec.FAIL)
+
+    def test_no_verdict(self):
+        code, out = self.check(self.deploy_with(ui=False, ui_note="no local profiles"))
+        self.assertEqual(code, ec.CANNOT)
+        self.assertIn("no local profiles", out)
+        self.assertEqual(self.check(self.deploy_with(ui=OSError("no browser")))[0], ec.CANNOT)
+
+    def test_old_cutoffs_could_not_run(self):
+        fake = self.deploy_with()
+        cutoffs(self.main, age_days=4)
+        with mock.patch.dict(os.environ, {"SMS_ALLOW_STALE_CUTOFFS": ""}):
+            code, out = self.check(fake)
+        self.assertEqual(code, ec.CANNOT)
+        self.assertIn("python tools/refresh_fight_demand.py", out)
+        self.assertNotIn(("build",), self.calls)
+
+    def test_nothing_selected(self):
+        self.assertEqual(self.check(self.deploy_with(jobs=()), test_files=())[0], ec.PASS)
+        self.assertEqual(self.calls, [])
+
+
+class Ready(unittest.TestCase):
+    def test_refuses_fail_and_could_not_run(self):
+        with mock.patch.object(ec, "run") as run, mock.patch.object(release, "gout", lambda *a: "tools/deploy.py"):
+            run.return_value = (ec.PASS, "")
+            release.export_ready(".", SHA, "origin/gamma")
+            run.return_value = (ec.FAIL, "x")
+            with self.assertRaisesRegex(release.Refused, "checks fail"):
+                release.export_ready(".", SHA, "origin/gamma")
+            run.return_value = (ec.CANNOT, "no venv")
+            with self.assertRaisesRegex(release.Refused, "could not run.*no venv.*for the owner only"):
+                release.export_ready(".", SHA, "origin/gamma")
+
+
+if __name__ == "__main__":
+    unittest.main()
