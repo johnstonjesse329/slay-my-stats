@@ -96,13 +96,23 @@ class Parent(unittest.TestCase):
             self.assertEqual(self.run_with(code)[0], want, code)
             self.assertFalse(self.exports[-1].exists())
         self.assertEqual(self.exports[0], self.local / "local_data" / "ready-builds" / f"{SHA[:7]}-{os.getpid()}")
-        self.assertEqual(self.cmds[0][0][-2:], [BASE, SHA])   # the merge base as a sha, not the name given
+        self.assertEqual(self.cmds[0][0][-3:-1], [BASE, SHA])   # the merge base as a sha, not the name given
+        self.assertEqual(self.cmds[0][0][-1], str(self.exports[0]) + "-tree")
         self.assertNotIn("DEPLOY_SKIP_OVERFLOW", self.cmds[0][1])
         self.assertEqual(self.fake.EXPORT_DIR, deploy.EXPORT_DIR)
 
     def test_the_inputs_are_keyed_before_the_export(self):
         self.run_with(0)
         self.assertEqual(json.loads(self.cmds[0][1][ec.INPUTS_VAR]), [{"borrowed": "as exported"}, ""])
+
+    def test_the_refusal_names_the_tree_tests(self):
+        def runner(cmd, env, timeout, say, kill):
+            say("[tree] export-check: tree step 9s: FAILED (tools/a.py::T::test_x)")
+            return 1
+        code, why = ec.run(self.local, SHA, "origin/gamma", self.said.append, deploy=self.fake, runner=runner,
+                           alive=lambda pid: True)
+        self.assertEqual(code, ec.FAIL)
+        self.assertIn("tools/a.py::T::test_x", why)
 
     def test_export_failure_could_not_run(self):
         def boom(sha):
@@ -172,7 +182,7 @@ class Git(unittest.TestCase):
         (mine / "only_here.py").write_text("")
         (export / "deploy.py").write_text("import only_here\n")
         p = subprocess.run([sys.executable, str(mine / "export_check.py"), "--child", str(export.parent),
-                            str(self.repo), SHA, SHA], capture_output=True, text=True,
+                            str(self.repo), SHA, SHA, str(self.repo / "tree")], capture_output=True, text=True,
                            env={**os.environ, "PYTHONPATH": ""})
         self.assertEqual(p.returncode, ec.CANNOT, p.stdout + p.stderr)
         self.assertIn("No module named 'only_here'", p.stdout)
@@ -269,9 +279,72 @@ class Child(unittest.TestCase):
         self.assertIn("python tools/refresh_fight_demand.py", out)
         self.assertNotIn(("build",), self.calls)
 
+    def test_tree_tests_are_a_third_lane_and_their_failure_fails(self):
+        for verdict, want in (((ec.PASS, ""), ec.PASS), ((ec.FAIL, "t::x"), ec.FAIL)):
+            said, fake = [], self.deploy_with(jobs=())
+            with mock.patch.object(ec, "changed_files", lambda *a: []), \
+                    mock.patch.object(ec, "tree_tests", lambda *a: verdict):
+                self.assertEqual(ec.check(fake, BASE, SHA, said.append, tree=Path("t")), want)
+            self.assertRegex("\n".join(said), r"tree step \d+s: " + ("pass" if want == ec.PASS else r"FAILED \(t::x\)"))
+
     def test_nothing_selected(self):
         self.assertEqual(self.check(self.deploy_with(jobs=()), test_files=())[0], ec.PASS)
         self.assertEqual(self.calls, [])
+
+
+RUNNER = """import os, sys
+print("tools/a.py  3  2  0  1  0  0.5  OK")
+print("tools/b.py  0  0  0  0  0  0.0  NO DATA")
+assert os.environ["RUN_TESTS_LOCK_HELD"] == "1"   # no turn waited for or held
+assert sys.argv[sys.argv.index("--workers") + 1] == "2"
+if open("bad.txt").read() == "bad":
+    print("NEW FAILURE tools/a.py::T::test_x: boom")
+    sys.exit(1)
+"""
+
+
+class Tree(unittest.TestCase):
+    """tree_tests() with a real detached worktree and a stand-in runner and selector."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "init", "-q")
+        commit(self.repo, "tools/select_tests.py", "ALWAYS = ('tools/a.py', 'tools/gone.py')")
+        commit(self.repo, "tools/run_tests.py", RUNNER)
+        commit(self.repo, "tools/a.py")
+        commit(self.repo, "tools/worktree_setup.py", "REQUIRED = COPY_ONLY = ()")
+        self.good = commit(self.repo, "bad.txt", "good")
+        self.bad = commit(self.repo, "bad.txt", "bad")
+        self.wt = Path(tmp.name) / "tree"
+        self.said, self.removed = [], []
+        # tools/worktree_remove.py needs a whole site checkout; the stand-in records what it was asked to remove.
+        def remove(wt, local, say=print):
+            self.removed.append(wt)
+            sh(self.repo, "worktree", "remove", "--force", str(wt))
+        p = mock.patch.object(ec, "remove_tree", remove)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_commit_is_tested_not_the_folder(self):
+        (self.repo / "bad.txt").write_text("bad", encoding="utf-8")   # the caller's own file does not count
+        self.assertEqual(ec.tree_tests(self.repo, self.good, self.wt, self.said.append), (ec.PASS, ""))
+        out = "\n".join(self.said)
+        self.assertIn("tools/gone.py is listed in ALWAYS but not in", out)
+        self.assertIn("2 passed; NOT checked: tools/a.py: 1 skipped; tools/b.py: NO DATA.", out)
+        (self.repo / "bad.txt").write_text("good", encoding="utf-8")
+        self.assertEqual(ec.tree_tests(self.repo, self.bad, self.wt, self.said.append),
+                         (ec.FAIL, "tools/a.py::T::test_x"))
+        self.assertEqual(self.removed, [self.wt, self.wt])
+        self.assertFalse(self.wt.exists())
+
+    def test_no_verdict(self):
+        self.assertEqual(ec.tree_verdict(2, "ERROR: local game data is incomplete", self.said.append)[0], ec.CANNOT)
+        code, why = ec.tree_verdict(1, "tools/a.py 1 1 0 0 0 0.1 OK\n!! TIMEOUT: tools/b.py", self.said.append)
+        self.assertEqual((code, why), (ec.CANNOT, "TIMEOUT: tools/b.py"))
+        self.assertEqual(ec.tree_verdict(0, "", self.said.append)[0], ec.CANNOT)   # nothing passed is no pass
 
 
 class Ready(unittest.TestCase):

@@ -439,9 +439,13 @@ game source). So `release.py ready` (site repo) runs the deploy's own checks on 
 first, and refuses it when they fail or give no verdict:
 
 - the test gate (`check_tests`), when a `TEST_FILES` path changed since the merge base with `origin/gamma`;
-- the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build.
+- the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build;
+- always, the tests that scan the whole tree (`ALWAYS` in the commit's `tools/select_tests.py`), since any new file
+  can break one. They need a git repository, which an export is not, so they run in a disposable detached worktree of
+  the sha (`local_data/ready-builds/<sha7>-<pid>-tree`, game data copied from the repo folder), with 2 workers and no
+  test-run turn. A failing test is named in the refusal; skipped and NO DATA tests are listed as not checked.
 
-Both run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
+They run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
 `local_data/ready-builds/<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).
 By hand: `python tools/release.py export-check [<ref>] [--base <ref>]`, exit 0 pass, 1 fail, 2 could not run.
 A failed fetch or rating cutoffs

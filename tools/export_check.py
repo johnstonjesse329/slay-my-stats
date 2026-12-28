@@ -7,6 +7,10 @@ of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from t
 
   check_tests   when its TEST_FILES changed since the merge base with <base> (origin/gamma)
   check_ui      the browser checks tools/ui_checks.py selects for the files changed since then, on the export's build
+  tree tests    always: the tests that scan the whole tree (the commit's select_tests.ALWAYS), so any file can break
+                them. The export has no git repository (git ls-files there lists nothing and they would pass on
+                nothing), so they run in a disposable detached worktree of the commit, local_data/ready-builds/
+                <sha7>-<pid>-tree, with the main checkout's game data copied in. 2 workers, no test-run turn.
 
 No deploy lock is taken and no deploy stamp is written (check_tests gets no commit). check_ui records each browser
 job that passed (deploy.record_ui_proofs), so a deploy of identical content does not run it again.
@@ -17,6 +21,8 @@ import contextlib
 import json
 import os
 import re
+import runpy
+import shutil
 import subprocess
 import sys
 import threading
@@ -28,6 +34,12 @@ SKIP_VAR = "RELEASE_SKIP_EXPORT_CHECKS"
 INPUTS_VAR = "SMS_EXPORT_CHECK_INPUTS"   # deploy.ui_inputs_key from before the export, for the child
 PARENT = Path("local_data") / "ready-builds"   # tools/worktree_remove.py leaves this out of its loss check
 FOLDER_RE = re.compile(r"[0-9a-f]{7}-(\d+)")
+TREE_RE = re.compile(r"[0-9a-f]{7}-(\d+)-tree")
+TREE_DEADLINE_S = 420   # under TIMEOUT_S, so a hung test is named before the whole child is killed
+TREE_WORKERS = 2        # beside the browser checks
+# A row of run_tests.py's table: file, collected, passed, failed, skipped, errors, seconds, status.
+ROW_RE = re.compile(r"^(\S+\.py)\s+\d+\s+(\d+)\s+\d+\s+(\d+)\s+\d+\s+[\d.]+\s+(.+)$")
+TREE_WHY_RE = re.compile(r"export-check: tree step \d+s: (?:FAILED|COULD NOT RUN) \((.*)\)$")
 TIMEOUT_S = 480      # the whole child (tests, build, browser checks); a step over it is "could not run"
 # A passing test is one line or two; the failures, skips and summaries are what the caller needs.
 NOISE = re.compile(r"(\.\.\. ok$)|(^\[tests\] test\w+ \([\w.]+\)$)")
@@ -47,6 +59,74 @@ def changed_files(cwd, base: str, sha: str, paths: tuple = ()) -> list[str]:
     return [x for x in out.split("\0") if x]
 
 
+# ---- the disposable worktree of the tree tests ----
+
+def remove_tree(wt: Path, local: Path, say=print) -> None:
+    """Remove it with tools/worktree_remove.py, the only safe way. A failure warns and hides no verdict."""
+    if not wt.exists():
+        return
+    tool = Path(__file__).resolve().parent / "worktree_remove.py"
+    p = subprocess.run([sys.executable, str(tool), str(wt), "--unmerged", "--force-dirty"], cwd=local,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode:
+        say(f"export-check: WARNING: could not remove the worktree {wt} (exit {p.returncode}); remove it with "
+            f"python tools/worktree_remove.py \"{wt}\" --unmerged --force-dirty. "
+            f"{(p.stdout + p.stderr).strip()[-300:]}")
+
+
+def tree_tests(local: Path, sha: str, wt: Path, say=print) -> tuple[int, str]:
+    """Run `sha`'s own tree-scanning tests, with its own runner, in a detached worktree of it at `wt`."""
+    local = Path(local)
+    try:
+        _git(local, "worktree", "add", "-q", "--detach", str(wt), sha)
+        # The ignored game data, as the commit's worktree_setup names it. None present: its tests show NO DATA.
+        setup = runpy.run_path(str(wt / "tools" / "worktree_setup.py"))
+        for name in (*setup["REQUIRED"], *setup["COPY_ONLY"]):
+            if (local / name).is_file():
+                shutil.copy2(local / name, wt / name)
+        if (local / "game_builds").is_dir():
+            shutil.copytree(local / "game_builds", wt / "game_builds", dirs_exist_ok=True)
+        always = runpy.run_path(str(wt / "tools" / "select_tests.py"))["ALWAYS"]
+        files = [f for f in always if (wt / f).is_file()]
+        for f in always:
+            if f not in files:
+                say(f"export-check: {f} is listed in ALWAYS but not in {sha[:7]}; NOT run.")
+        if not files:
+            return CANNOT, f"{sha[:7]} has none of the tests its select_tests.ALWAYS lists"
+        # The variable: this run neither waits for a turn of tools/run_lock.py nor holds one.
+        env = {**os.environ, "RUN_TESTS_LOCK_HELD": "1"}
+        cmd = [sys.executable, str(wt / "tools" / "run_tests.py"), "--files", *(str(wt / f) for f in files),
+               "--workers", str(TREE_WORKERS), "--deadline", str(TREE_DEADLINE_S)]
+        p = subprocess.run(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        return tree_verdict(p.returncode, p.stdout, say)
+    finally:
+        remove_tree(wt, local, say)
+
+
+def tree_verdict(code: int, output: str, say=print) -> tuple[int, str]:
+    """(PASS | FAIL | CANNOT, the failing tests) from run_tests.py's exit code and output."""
+    passed, not_run, failed, unfinished = 0, [], [], []
+    for line in output.splitlines():
+        say(line)
+        if m := ROW_RE.match(line):
+            passed += int(m[2])
+            if int(m[3]):
+                not_run.append(f"{m[1]}: {m[3]} skipped")
+            if m[4].startswith("NO DATA"):
+                not_run.append(f"{m[1]}: NO DATA")
+        elif line.startswith("NEW FAILURE "):
+            failed.append(line[len("NEW FAILURE "):].split(": ", 1)[0])
+        elif line.startswith("!! "):
+            unfinished.append(line[3:])
+    say(f"export-check: tree tests: {passed} passed; NOT checked: {'; '.join(not_run) or 'nothing'}.")
+    if failed:
+        return FAIL, ", ".join(failed)
+    if code == 0 and passed:
+        return PASS, ""
+    return CANNOT, "; ".join(unfinished) or f"the test runner exited {code} with {passed} passed (lines above)"
+
+
 # ---- the parent: export, run the child, remove the export ----
 
 def sweep(deploy, local: Path, alive, say=print, parent: Path = PARENT) -> None:
@@ -55,6 +135,8 @@ def sweep(deploy, local: Path, alive, say=print, parent: Path = PARENT) -> None:
         m = FOLDER_RE.fullmatch(d.name)
         if m and not alive(int(m[1])):
             remove(deploy, d, say, parent)
+        elif (t := TREE_RE.fullmatch(d.name)) and not alive(int(t[1])):
+            remove_tree(d, local, say)
 
 
 def remove(deploy, out: Path, say=print, parent: Path = PARENT) -> None:
@@ -146,15 +228,26 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
                 del env[k]
             env[INPUTS_VAR] = json.dumps(inputs)
             env.pop("PYTHONPATH", None)   # nothing of this checkout may stand in for a file the commit lacks
-            cmd = [str(python), str(Path(__file__).resolve()), "--child", str(out), str(local), since, sha]
-            code = runner(cmd, env, TIMEOUT_S, say, deploy.ui_checks.kill_tree)
+            tree = out.with_name(out.name + "-tree")
+            cmd = [str(python), str(Path(__file__).resolve()), "--child", str(out), str(local), since, sha, str(tree)]
+            named: list = []   # what the tree tests named, for the refusal
+
+            def heard(line):
+                if m := TREE_WHY_RE.search(line):
+                    named.append(m[1])
+                say(line)
+
+            try:
+                code = runner(cmd, env, TIMEOUT_S, heard, deploy.ui_checks.kill_tree)
+            finally:
+                remove_tree(tree, local, say)   # the child removes it itself unless it was killed
             if code is None:
                 return CANNOT, f"the checks were still running after {TIMEOUT_S}s and were killed"
             if code == PASS:
                 return PASS, ""
             if code == FAIL:
-                return FAIL, "a check failed (lines above)"
-            return CANNOT, "see the 'could not run' lines above"
+                return FAIL, "; ".join(["a check failed (lines above)", *named])
+            return CANNOT, "; ".join(["see the 'could not run' lines above", *named])
     except Exception as e:  # noqa: BLE001 -- anything unexpected means no verdict, never a pass
         return CANNOT, f"{type(e).__name__}: {e}"
     finally:
@@ -177,8 +270,9 @@ class _Note:
         pass
 
 
-def check(deploy, base: str, sha: str, say=print) -> int:
-    """Both checks of `deploy` (the export's module, SRC and LOCAL already set), side by side."""
+def check(deploy, base: str, sha: str, say=print, tree: Path | None = None) -> int:
+    """Both checks of `deploy` (the export's module, SRC and LOCAL already set) and, given the folder for their
+    worktree, the tree tests, side by side."""
     test_files = changed_files(deploy.LOCAL, base, sha, deploy.TEST_FILES)
     changed = changed_files(deploy.LOCAL, base, sha)
     jobs = deploy.ui_checks.plan_jobs(deploy.ui_checks.select(changed))
@@ -227,6 +321,8 @@ def check(deploy, base: str, sha: str, say=print) -> int:
         lanes["browser"] = step("browser", browser)
     else:
         say("export-check: browser step skipped: no covered file changed.")
+    if tree:
+        lanes["tree"] = step("tree", lambda: tree_tests(deploy.LOCAL, sha, tree, say))
     if lanes:
         deploy.run_lanes(lanes)
     codes = [code for code, _ in results.values()]
@@ -236,7 +332,7 @@ def check(deploy, base: str, sha: str, say=print) -> int:
 
 
 def child(argv) -> int:
-    export, local, base, sha = argv
+    export, local, base, sha, tree = argv
     try:
         # Python put this script's folder first: a helper the commit leaves out must not be found there.
         here = Path(__file__).resolve().parent
@@ -246,7 +342,7 @@ def child(argv) -> int:
         if Path(deploy.__file__).resolve().parent != (Path(export) / "tools").resolve():
             raise RuntimeError(f"loaded {deploy.__file__}, not the export's deploy.py")
         deploy.SRC, deploy.LOCAL = Path(export), Path(local)
-        return check(deploy, base, sha)
+        return check(deploy, base, sha, tree=Path(tree))
     except BaseException as e:  # noqa: BLE001
         print(f"export-check: could not run: {type(e).__name__}: {e}", flush=True)
         return CANNOT
