@@ -59,6 +59,17 @@ class FarSlide(unittest.TestCase):
         res = self.place([])
         self.assertEqual((res["side"], round(res["top"])), ("right", 230))
 
+    def test_same_place_either_side_of_the_tabs_middle(self):
+        def top(y):
+            return place(window=[1000, 800], sticky=0, box=[550, 300], anchor=rect(400, 100, 406, 700), opts={
+                "sides": ["right"], "center": {"y": y}, "keepOut": [rect(900, 380, 1000, 420)]})["top"]
+        self.assertEqual(top(399), top(401))
+
+    def test_a_side_that_fits_normally_beats_an_earlier_one_needing_a_long_slide(self):
+        res = place(window=[1600, 800], sticky=0, box=[550, 300], anchor=rect(800, 100, 806, 700), opts={
+            "sides": ["right", "left"], "center": {"y": 400}, "keepOut": [rect(1300, 380, 1600, 420)]})
+        self.assertEqual((res["side"], round(res["top"])), ("left", 250))
+
 
 if __name__ == "__main__":
     unittest.main()
