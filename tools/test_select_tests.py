@@ -89,7 +89,7 @@ def test_a_deleted_module_still_selects_its_importers(tree):
 
 
 @pytest.mark.parametrize("path", ["run.py", "tools/run_tests.py", "tools/conftest.py", "infra/requirements.txt",
-                                  "card_data.json", "tools/test_timings.json", "githooks/pre-commit",
+                                  "some_data.json", "tools/test_timings.json", "githooks/pre-commit",
                                   "infra/tests/fixtures/x.gz", "new_thing.py"])
 def test_full_suite(tree, path):
     picked, reason = st.select(tree[0], ["tools/helper.py", path], tree[1])
