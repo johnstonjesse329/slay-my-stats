@@ -7,6 +7,7 @@
     python tools/release.py check-ship <gamma|prod> <sha> [--confirm <sha7>]
     python tools/release.py mark-shipped <gamma|prod> <sha>    # ship.py calls this after a good deploy
     python tools/release.py intent run <local|gamma|prod> [--wait MIN] [--shots] [--worktree PATH]   # site only
+    python tools/release.py export-check [<ref>] [--base <ref>]     # site only: exit 0 pass, 1 fail, 2 could not run
 
 Workflow
 1. Feature session: finish on a branch cut from origin/main, get the maintainer's OK, then run `ready`.
@@ -29,6 +30,9 @@ Workflow
    to FAIL there (an inconclusive baseline is a refusal). A non-UI branch's spec is optional, validated if
    present. Two queued branches with the same slug are refused. The result is kept on the entry
    (intent: spec_blob, local_ok_sha, baseline_sha, checks); a new push invalidates it like the pinned sha.
+   Site only (tools/export_check.py): `ready` then runs the gamma deploy's test gate and the browser checks the change
+   needs on a clean export of the pinned sha, and refuses a failure or a run that gave no verdict.
+   RELEASE_SKIP_EXPORT_CHECKS=1 skips it. `export-check` runs the same step by hand.
 2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge` makes ONE release.
    In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges every ready entry (several at once,
    in ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
@@ -408,6 +412,20 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
     return summary, with_
 
 
+def export_ready(repo, sha: str, base: str, say=print) -> None:
+    """Refuse a sha whose checks fail, or give no verdict, on a clean export (tools/export_check.py). A repo
+    without tools/deploy.py has no deploy gate to run."""
+    if not (Path(repo) / "tools" / "deploy.py").exists():
+        return
+    ec = _export_check()
+    code, why = ec.run(repo, sha, base, say)
+    if code == ec.FAIL:
+        raise Refused(f"the checks fail on a clean export of {sha[:7]}: {why}. Fix, push and run ready again.")
+    if code != ec.PASS:
+        raise Refused(f"the checks could not run on a clean export of {sha[:7]}: {why}. "
+                      f"{ec.SKIP_VAR}=1 skips them.")
+
+
 def cmd_ready(repo, branch, summary, with_, session=None, say=print, requeue=False) -> int:
     cfg = settings(repo)
     sha = fetch_branch(repo, branch)
@@ -416,6 +434,7 @@ def cmd_ready(repo, branch, summary, with_, session=None, say=print, requeue=Fal
     if cfg.get("INTENT"):   # the slow part (builds and browser runs) happens outside the queue lock
         _ready_checks(repo, cfg, read_state(repo), branch, sha, summary, with_, requeue)
         intent = intent_ready(repo, cfg, branch, sha, say)
+        export_ready(repo, sha, f"origin/{cfg['GAMMA']}", say)
     with queue(repo) as data:
         e = data["entries"].get(branch)
         summary, with_ = _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue)
@@ -453,6 +472,14 @@ SPEC_EXAMPLE = ('{"branch": "<branch>", "summary": "one line: what changes for t
                 '"checks": [{"name": "...", "path": "/u/{player}", "ready_when": "<selector visible once the page has loaded>", '
                 '"expect": [{"selector": "<the new element>", "min": 1, "new": true}]}]}')
 INTENT_STAGES = ("local", "gamma", "prod")
+
+
+def _export_check():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import export_check
+    return export_check
 
 
 def _ic():
@@ -1157,6 +1184,9 @@ def main(argv=None) -> int:
     p.add_argument("--wait", type=float, default=10.0, metavar="MINUTES")
     p.add_argument("--shots", action="store_true")
     p.add_argument("--worktree")
+    p = sub.add_parser("export-check")
+    p.add_argument("ref", nargs="?", default="HEAD")
+    p.add_argument("--base")
     a = ap.parse_args(argv)
     try:
         repo = toplevel()
@@ -1178,6 +1208,14 @@ def main(argv=None) -> int:
             return 0 if ok else 1
         if a.cmd == "mark-shipped":
             return mark_shipped(repo, a.stage, a.sha)
+        if a.cmd == "export-check":
+            cfg = settings(repo)
+            if not cfg.get("INTENT"):
+                raise Refused("export-check is for the site repo.")
+            git(repo, "fetch", "--no-tags", "origin", check=False)
+            code, why = _export_check().run(repo, a.ref, a.base or f"origin/{cfg['GAMMA']}")
+            print(f"release: export-check " + {0: "passed", 1: "FAILED", 2: "COULD NOT RUN"}[code] + (f": {why}" if why else ""))
+            return code
         if a.cmd == "intent":
             return cmd_intent_run(repo, a.stage, a.wait, a.shots, a.worktree)
     except Refused as e:
