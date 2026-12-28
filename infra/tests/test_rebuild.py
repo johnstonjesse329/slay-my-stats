@@ -404,6 +404,15 @@ class MeasuredGuardTests(Uploads, unittest.TestCase):
         self.assertEqual((done["kept"], done["restored"]), (0, 0))
         self.assertEqual(self.floors(), [1])
 
+    def test_a_replay_cut_short_without_attempt_numbers_keeps_its_floor(self):
+        self.drop_raw()
+        self.stale(measured=self.published[:2])
+        replay = [self.kind.t.attempt(q, 1, enc="ENCOUNTER.B", finish=False) for q in (101, 201)]
+        self.store_log(self.first + replay[0] + replay[1])
+        done = self.redo()
+        self.assertEqual(done["keptRuns"], {self.ts: [2]})
+        self.assertEqual(self.floors(), [1, 2])
+
     def stripped(self):
         """A log with its abandoned attempts and restarts cut out: fight A finished, then B as attempt 2."""
         return self.first + self.kind.t.attempt(201, 1, enc="ENCOUNTER.B", number=2) + self.third

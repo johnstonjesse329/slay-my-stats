@@ -263,8 +263,9 @@ def _missing_floors(cleaned: dict, r: dict, rows: list) -> tuple[list, list]:
             seen[-1].add(kind)
     last, misread = [], set()
     for i, (f, after) in enumerate(zip(fights, fights[1:] + [None])):
-        # One fight per visit to a floor: an abandoned attempt that was replayed is not the last there.
-        if f["abandoned"] and after and after["enc"] == f["enc"] and after["attempt"] == f["attempt"] + 1:
+        # One fight per visit to a floor: an abandoned fight followed directly by the same encounter is an
+        # earlier attempt. No attempt numbers needed: older logs have none.
+        if f["abandoned"] and after and after["enc"] == f["enc"]:
             continue
         if after and after["enc"] != f["enc"] and i < len(seen) and seen[i] == {"fight1"}:
             misread.add(id(f))
