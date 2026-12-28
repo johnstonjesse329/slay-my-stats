@@ -277,6 +277,8 @@ html { -webkit-tap-highlight-color: transparent; }
   .pb-win-tap[aria-expanded=true] { background: rgba(255,255,255,0.07); border-radius: 4px; }
   .pb-sep { margin: 0; }
   .pb-table td { white-space: nowrap; }
+  /* "2h 14m" is wider than a phone column: it wraps between the hours and the minutes. */
+  .pb-table tr.pb-time td { white-space: normal; }
   .pb-table .pb-rng { display: none; }
   .pb-phone-only { display: inline; }
   .pb-med { all: unset; display: inline; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }

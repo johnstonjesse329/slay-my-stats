@@ -180,7 +180,7 @@ function renderPersonalBests() {
     ["Elite deaths",      b => pct(b.eliteDeaths, b.gamesPlayed)],
     ["Current win streak", b => b.currentStreak, "pb-start"],
     ["Best win streak",   b => b.longestStreak],
-    ["Fastest win",       b => link(b.fastestWin, fmtHrsMin)],
+    ["Fastest win",       b => link(b.fastestWin, fmtHrsMin), "pb-time"],
     ["Most max HP",       b => link(b.mostMaxHp)],
     ["Least max HP",      b => link(b.fewestMaxHp)],
     ["Most relics",       b => link(b.mostRelics)],
