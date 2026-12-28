@@ -581,7 +581,13 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .op-filters, .op-filter-panel { display: contents; }
 .op-filters .filter-summary, #op-filters-clear { display: none; }
 @media (max-width: 700px) {
-  .op-filters { display: flex; flex: 1 1 100%; min-width: 0; margin: 0; }
+  /* Closed, the bar shares its row with the sort; open, it takes the full width and the sort drops below. */
+  .roster-controls .finder-input { flex-basis: 100%; max-width: none; }
+  .op-filters { display: flex; flex: 1 1 9rem; min-width: 0; margin: 0; }
+  /* With filters on, the names and Clear need this much; where the sort then does not fit beside them (320px), it wraps. */
+  .op-filters.filters-active { flex-basis: 12.5rem; }
+  .op-filters.expanded { flex-basis: 100%; }
+  .op-filters:not(.expanded) ~ span .roster-sort { height: 46px; }
   .op-filters:not(.expanded) { padding-block: 0; }
   .op-filters .filter-summary { display: flex; }
   #op-filters-clear:not([hidden]) { display: block; flex: none; min-width: 44px; }
