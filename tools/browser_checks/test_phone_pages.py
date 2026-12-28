@@ -27,7 +27,7 @@ AGREES = """() => {
   const asc = cell('asc');   // empty for Dread, which is its gem
   // A row for one of several same-day attempts shows only the start time; the line has the date before it.
   const date = cell('date'), tail = line.split(' · ').pop();
-  const dated = date.includes('/') ? tail === date : /^\\d+\/\\d+\/\\d\\d /.test(tail) && tail.endsWith(' ' + date);
+  const dated = date.includes('/') ? tail === date : /^\\d+\\/\\d+\\/\\d\\d /.test(tail) && tail.endsWith(' ' + date);
   return line.startsWith(who + ' ' + asc) && line.includes(word + ' · ' + cell('floor') + ' · ') && dated;
 }"""
 # The open row is the run asked for and the line matches it (the line waits for the run's build data).
