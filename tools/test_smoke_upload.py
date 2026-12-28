@@ -74,8 +74,7 @@ class UploadCheckTests(unittest.TestCase):
         self.assertEqual((path, cookie, origin), ("/auth/upload", "__Host-gamma=secret-cookie-value", f"http://{self.host}"))
 
     def test_broken_answers_fail_and_name_status_and_code(self):
-        cases = [(429, {"error": "cooldown"}, "429 cooldown"),
-                 (403, {"error": "forbidden"}, "403 forbidden"), (401, {"error": "signed_out"}, "401 signed_out"),
+        cases = [(403, {"error": "forbidden"}, "403 forbidden"), (401, {"error": "signed_out"}, "401 signed_out"),
                  (500, {"error": "internal"}, "500 internal"), (500, b"oops", "HTTP 500")]
         for status, body, text in cases:
             problems = self.run_check(status, body)
@@ -83,13 +82,43 @@ class UploadCheckTests(unittest.TestCase):
             self.assertIn(text, problems[0])
             self.assertNotIn("secret-cookie-value", problems[0])
 
-    def test_rate_limited_is_inconclusive_not_a_failure(self):
+    def test_rate_limited_could_not_check(self):
+        problems = self.run_check(429, {"error": "rate_limited"})
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("COULD NOT CHECK: /auth/upload"))
+        self.assertIn("viewer-address check did NOT run", problems[0])
+        self.assertIn("ORIGIN_VERIFY_SHA256", problems[0])
+
+    def test_cooldown_is_retried_once(self):
+        Stub.answer = (429, {"error": "cooldown"})
+        waits = []
+        problems = smoke_site.check_upload(self.host, scheme="http", sleep=waits.append)
+        self.assertEqual((waits, len(Stub.seen)), ([smoke_site.COOLDOWN_WAIT], 2))
+        self.assertTrue(problems[0].startswith("COULD NOT CHECK:"))
+        Stub.seen.clear()
+        ok = lambda _s: setattr(Stub, "answer", (200, GOOD))
+        Stub.answer = (429, {"error": "cooldown"})
+        self.assertEqual(smoke_site.check_upload(self.host, scheme="http", sleep=ok), [])
+
+    def test_bucket_set_without_boto3_could_not_check(self):
+        os.environ["SMS_SMOKE_BUCKET"] = "bucket"
+        with patch.dict(sys.modules, {"boto3": None}):
+            problems = self.run_check(200, GOOD)
+        self.assertTrue(problems[0].startswith("COULD NOT CHECK:"))
+        self.assertIn("boto3", problems[0])
+
+    def test_no_bucket_is_only_a_note(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(self.run_check(429, {"error": "rate_limited"}), [])
-        self.assertTrue(out.getvalue().startswith("WARNING:"))
-        self.assertIn("viewer-address check did NOT run", out.getvalue())
-        self.assertIn("ORIGIN_VERIFY_SHA256", out.getvalue())
+            self.assertEqual(self.run_check(200, GOOD), [])
+        self.assertTrue(out.getvalue().startswith("Note:"))
+
+    def test_only_unchecked_fails_at_once_and_other_problems_retry(self):
+        def run(results):
+            with patch.object(smoke_site, "run_once", side_effect=results) as once,                     patch.object(smoke_site.time, "sleep"), patch.object(sys, "argv", ["smoke_site.py"]),                     contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                return smoke_site.main(), once.call_count
+        self.assertEqual(run([["COULD NOT CHECK: x"]]), (1, 1))
+        self.assertEqual(run([["COULD NOT CHECK: x", "/: HTTP 500"], []]), (0, 2))
 
     def test_200_without_presigned_post_fails(self):
         for missing in ("url", "fields", "uploadId", "maxBytes"):

@@ -750,7 +750,7 @@ class ReleaseGate(Base):
         git(r.work, "push", "origin", "feat")
         release.cmd_ready(r.work, "feat", "a feature", [], say=lambda m: None)
         wt = root / "release-wt"
-        assert release.cmd_merge(r.work, wt, say=lambda m: None) == 0
+        assert release.cmd_merge(r.work, wt, say=lambda m: None, branches=["feat"]) == 0
         return wt
 
     def release_built(self, r):

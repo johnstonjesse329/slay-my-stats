@@ -10,7 +10,7 @@ What it does, in order:
 1. Fetches origin, then pins full commit IDs: the gamma tip, the main tip and the target.
    gamma ships the current HEAD; if HEAD does not contain origin/gamma (it was built on an older gamma),
    the push would drop what is only on origin/gamma, so it refuses and lists those commits, unless
-   `--allow-rewrite` says dropping them is intended (a release from `release.py merge` never needs it: it
+   `--allow-rewrite` says dropping them is intended (a release from `release.py merge <branch>...` never needs it: it
    is a fast-forward of gamma). prod ships origin/gamma, and only when origin/main is an ancestor of
    it (a fast-forward); if main has commits gamma lacks it refuses. It prints the commit and the merges
    riding along. For prod it checks the gamma-pass marker covers the pinned commit.
@@ -41,7 +41,7 @@ What it does, in order:
 Exit codes: 0 shipped, the push's own code when it fails, 1 refused to plan, 2 needs `--confirm-prod`.
 Release gate (tools/release.py): before pushing, gamma must be shipping the active release's tip and
 prod that same release with --confirm-prod equal to its sha7; otherwise it refuses, naming `release.py ready`
-and `release.py merge`. gamma also needs `release.py intent run local` to have passed for the tip, prod the gamma run.
+and `release.py merge <branch>...`. gamma also needs `release.py intent run local` to have passed for the tip, prod the gamma run.
 After a deploy that printed `Deployed <sha7>.` it calls `release.py mark-shipped`
 (a failed deploy marks nothing; prod records "deployed", not proof it is live) and then `release.py intent run <stage>`:
 the release's specs, run against the stage once it serves the tip. A failure exits non-zero with an INTENT CHECK FAILED
@@ -463,7 +463,7 @@ def release_gate(stage: str, plan: Plan, confirm, repo: Path, env, out, log: Pat
     if not ok:
         print(f"ship: refused. Not the active release: {why} Nothing was pushed. "
               "Feature sessions run `python tools/release.py ready <branch> --summary ...`; the shipper runs "
-              "`python tools/release.py merge`, then ships from the release worktree.", file=out)
+              "`python tools/release.py merge <branch>...`, then ships from the release worktree.", file=out)
         return "refused"
     return "ok"
 

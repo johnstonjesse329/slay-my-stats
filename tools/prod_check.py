@@ -1,10 +1,19 @@
 """One command that checks prod's health with a fixed list of numbered checks.
 
     python tools/prod_check.py [--since 24h|90m|2d|<ISO time>] [--json]
+    python tools/prod_check.py --against <before.json> [--json]
+
+--against takes an earlier run's --json output (say, from before a release) and reports only what changed; the
+window starts at that report's "now". A "state" check's failing item is NEW when it was not failing before; an
+"event" check's is NEW whenever it happens in the new window (an item it marks as state, like a missing
+alert topic, counts as a state check's). A check that SKIPs or crashes in the new run,
+or an unusable before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 COULD NOT
+CHECK and nothing NEW. compare(before, after) does the same in-process.
 
 Read-only: AWS reads through the aws CLI (profile AWS_PROFILE, default sms-claude; region us-west-2, and
 us-east-1 for the two CloudFront edge alarms), plain GETs of the public site, git fetches, and the local
-Task Scheduler. Nothing is written. Check 1 reads gamma's session key to mint a cookie for the gate probe; it is never printed.
+Task Scheduler. Checks and their per-log-group and per-function calls run side by side, at most MAX_PROCESSES
+processes at once. Nothing is written. Check 1 reads gamma's session key to mint a cookie for the gate probe; it is never printed.
 
 Why it exists: ad-hoc checks missed the CloudWatch alarm history and the SNS sends, so a LambdaErrors alarm
 fired and was only found later. The list below is fixed and numbered (CHECKS); every run prints one
@@ -30,6 +39,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -58,6 +69,7 @@ INVARIANT_PATTERN = '"run.help invariant"'
 STALL_PATTERN = "{ $.upload_stall = * }"
 REQUEST_PATTERN = "{ $.status = * }"
 MAX_EVENTS = 20000   # more events than this in one group fails the check; nothing is cut off silently
+MAX_PROCESSES = 6    # aws / git / PowerShell processes at once; AWS throttles filter-log-events
 STACK_FILE = ROOT / "infra" / "slay_my_stats" / "slay_my_stats_stack.py"
 EDGE_FILE = ROOT / "infra" / "slay_my_stats" / "edge_alarms_stack.py"
 
@@ -156,6 +168,15 @@ def parse_ts(value) -> dt.datetime:
     return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(dt.timezone.utc)
 
 
+def side_by_side(fn, items) -> list:
+    """[fn(item)] run on threads, results in item order; the first failing item (in that order) raises."""
+    items = list(items)
+    if not items:
+        return []
+    with ThreadPoolExecutor(len(items)) as pool:
+        return list(pool.map(fn, items))
+
+
 # ---------------------------------------------------------------------------
 # What the checks read. Tests swap these for fakes; nothing else touches the outside world.
 
@@ -224,26 +245,39 @@ class Ctx:
     task_info: Callable = task_info
     cache: dict = field(default_factory=dict)
     notes: set = field(default_factory=set)
+    slots: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(MAX_PROCESSES))
+    locks: dict = field(default_factory=dict)
 
     def once(self, key, fn):
-        if key not in self.cache:
-            self.cache[key] = fn()
-        return self.cache[key]
+        """fn()'s value, fetched once however many threads ask; a failed fetch is not cached."""
+        with self.locks.setdefault(key, threading.Lock()):   # setdefault is atomic
+            if key not in self.cache:
+                self.cache[key] = fn()
+            return self.cache[key]
+
+    def process(self, fn, *args):
+        """One outside read that starts a process, holding one of the MAX_PROCESSES slots while it runs."""
+        with self.slots:
+            return fn(*args)
+
+    def read(self, region: str, *args: str):
+        return self.process(self.aws, region, *args)
 
     # shared reads -----------------------------------------------------------
     def alarms(self) -> list[dict]:
         """One entry per expected prod alarm: the real alarm (plus _region) or a MISSING stand-in."""
         def read():
             inv = expected_alarms()
-            west = self.aws(REGION, "cloudwatch", "describe-alarms").get("MetricAlarms", [])
+            west_answer, edge_answer = side_by_side(lambda a: self.read(a[0], "cloudwatch", "describe-alarms", *a[1:]),
+                                                    [(REGION,), (EDGE_REGION, "--alarm-names", *inv["edge"])])
+            west = west_answer.get("MetricAlarms", [])
             out = []
             for name in inv["west"]:
                 hits = [a for a in west if west_alarm_regex(name).match(a["AlarmName"])]
                 out.append({**hits[0], "_region": REGION, "_expected": name} if len(hits) == 1 else
                            {"AlarmName": name, "StateValue": "MISSING" if not hits else f"DUPLICATE x{len(hits)}",
                             "_region": REGION, "_expected": name})
-            edge = {a["AlarmName"]: a for a in
-                    self.aws(EDGE_REGION, "cloudwatch", "describe-alarms", "--alarm-names", *inv["edge"]).get("MetricAlarms", [])}
+            edge = {a["AlarmName"]: a for a in edge_answer.get("MetricAlarms", [])}
             for name in inv["edge"]:
                 out.append({**edge[name], "_region": EDGE_REGION, "_expected": name} if name in edge else
                            {"AlarmName": name, "StateValue": "MISSING", "_region": EDGE_REGION, "_expected": name})
@@ -251,7 +285,7 @@ class Ctx:
         return self.once("alarms", read)
 
     def log_group_records(self) -> list[dict]:
-        return self.once("group_records", lambda: self.aws(REGION, "logs", "describe-log-groups").get("logGroups", []))
+        return self.once("group_records", lambda: self.read(REGION, "logs", "describe-log-groups").get("logGroups", []))
 
     def log_groups(self) -> list[str]:
         return self.once("groups", lambda: sorted(g["logGroupName"] for g in self.log_group_records()))
@@ -285,7 +319,7 @@ class Ctx:
             else:
                     raise RuntimeError(f"window starts {iso(self.since)}, before {group} retention of {days} days; "
                                    f"events older than that are gone, so the log cannot be judged")
-        out = self.aws(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
+        out = self.read(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
                        str(ms(start)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern)
         events = out.get("events", [])
         if len(events) >= MAX_EVENTS or out.get("NextToken"):
@@ -296,7 +330,7 @@ class Ctx:
         """(sum, datapoint count) over the window. A count of 0 means CloudWatch returned nothing, which callers
         must say out loud rather than treat as a quiet zero where datapoints are expected."""
         dims = ["--dimensions", f"Name={dimension[0]},Value={dimension[1]}"] if dimension else []
-        out = self.aws(region, "cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name",
+        out = self.read(region, "cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name",
                        metric, *dims, "--start-time", iso(self.since), "--end-time", iso(self.now), "--period",
                        str(metric_period(self.since, self.now)), "--statistics", "Sum")
         points = out.get("Datapoints", [])
@@ -309,23 +343,27 @@ class Ctx:
         """StateUpdate and Action items for the expected prod alarms only, in both regions."""
         def read():
             mine = {(a["_region"], a["AlarmName"]) for a in self.alarms() if a["StateValue"] != "MISSING" and not a["StateValue"].startswith("DUPLICATE")}
-            items = []
-            for region in (REGION, EDGE_REGION):
-                for kind in ("StateUpdate", "Action"):
-                    out = self.aws(region, "cloudwatch", "describe-alarm-history", "--history-item-type", kind,
-                                   "--start-date", iso(self.since), "--end-date", iso(self.now))
-                    items += [{**i, "_region": region} for i in out.get("AlarmHistoryItems", [])
-                              if (region, i["AlarmName"]) in mine]
-            return items
+            def one(query):
+                region, kind = query
+                out = self.read(region, "cloudwatch", "describe-alarm-history", "--history-item-type", kind,
+                                "--start-date", iso(self.since), "--end-date", iso(self.now))
+                return [{**i, "_region": region} for i in out.get("AlarmHistoryItems", [])
+                        if (region, i["AlarmName"]) in mine]
+            queries = [(region, kind) for region in (REGION, EDGE_REGION) for kind in ("StateUpdate", "Action")]
+            return [item for items in side_by_side(one, queries) for item in items]
         return self.once("history", read)
 
 
 # ---------------------------------------------------------------------------
-# The checks. Each returns (status, one evidence line).
+# The checks. Each returns (status, one evidence line[, failing items: stable keys, no counts or times]).
+
+class State(str):
+    """A failing item of an "event" check that says how things are now, not that something happened."""
+
 
 def check_versions(ctx: Ctx):
     """Prod must serve origin/main's tip. Gamma drifting from origin/gamma is a note, not a prod failure."""
-    main, gamma = ctx.git_tip("main"), ctx.git_tip("gamma")
+    main, gamma = ctx.process(ctx.git_tip, "main"), ctx.process(ctx.git_tip, "gamma")
     notes, prod_bad, drift, unreadable = [], [], [], []
     for stage, tip, branch in (("prod", main, "origin/main"), ("gamma", gamma, "origin/gamma")):
         try:
@@ -340,7 +378,7 @@ def check_versions(ctx: Ctx):
             notes.append(f"{stage} serves {served[:7]} but {branch} is {tip[:7]}")
             (prod_bad if stage == "prod" else drift).append(notes[-1])
     if prod_bad:
-        return FAIL, "; ".join(notes)
+        return FAIL, "; ".join(notes), ["prod"]
     if unreadable:
         return SKIP, "; ".join(notes) + " (gamma's build.json needs the gamma session cookie from the main checkout)"
     if drift:
@@ -349,34 +387,41 @@ def check_versions(ctx: Ctx):
 
 
 def check_site(ctx: Ctx):
-    problems = []
+    problems, bad_paths = [], []
     for path in ("/", "/u/smoke"):
-        problems += [f"{path}: {p}" for p in ctx.site_problems(SITE, path)]
-    problems += ctx.site_problems(SITE, None)
+        found = ctx.site_problems(SITE, path)
+        problems += [f"{path}: {p}" for p in found]
+        bad_paths += [path] if found else []
+    data = ctx.site_problems(SITE, None)
+    problems += data
+    bad_paths += ["catalog"] if data else []
     try:
         gate = ctx.gate_problems(GAMMA_HOST)
         gamma = "gamma sign-in gate holds" if not gate else f"gamma note: {gate[0][:80]}"
     except Exception as e:  # noqa: BLE001
         gamma = f"gamma note: unreachable ({str(e)[:60]})"
     if problems:
-        return FAIL, f"{len(problems)} problem(s): {problems[0][:160]}"
+        return FAIL, f"{len(problems)} problem(s): {problems[0][:160]}", bad_paths
     return PASS, f"home, /u/ page and catalog.json answer 200 on slay-my-stats.com; {gamma}"
 
 
 def check_alarms_now(ctx: Ctx):
     """Every alarm in the stack's inventory (8 west + 2 edge) exists, has actions enabled and is OK."""
     alarms = ctx.alarms()
-    bad = []
+    bad, keys = [], []
     for a in alarms:
         if a["StateValue"] in ("MISSING",) or a["StateValue"].startswith("DUPLICATE"):
             bad.append(f"{a['_expected']}={a['StateValue']}")
+            keys.append(a["_expected"])
         else:
             if a["StateValue"] != "OK":
                 bad.append(f"{a['AlarmName']}={a['StateValue']}")
+                keys.append(a["_expected"])
             if a.get("ActionsEnabled") is False:
                 bad.append(f"{a['AlarmName']} actions DISABLED")
+                keys.append(f"{a['_expected']} actions disabled")
     if bad:
-        return FAIL, f"{len(bad)} problem(s) in {len(alarms)} expected alarms: " + ", ".join(bad)
+        return FAIL, f"{len(bad)} problem(s) in {len(alarms)} expected alarms: " + ", ".join(bad), keys
     return PASS, f"all {len(alarms)} expected alarms present, actions enabled, OK ({len(alarms) - 2} us-west-2 + 2 edge in us-east-1)"
 
 
@@ -407,12 +452,15 @@ def check_alarm_history(ctx: Ctx):
     to_alarm, sent, failed = history_findings(ctx)
     if to_alarm or failed:
         bits = [f"{n} {t} {s[:70]}" for n, t, s in to_alarm + failed]
-        return FAIL, f"{len(to_alarm)} ALARM transition(s), {len(sent)} sns action(s) ok, {len(failed)} failed: " + " | ".join(bits[:5])
+        names = {a["AlarmName"]: a["_expected"] for a in ctx.alarms()}
+        keys = [names.get(n, n) for n, _, _ in to_alarm] + [f"{names.get(n, n)} action failed" for n, _, _ in failed]
+        return (FAIL, f"{len(to_alarm)} ALARM transition(s), {len(sent)} sns action(s) ok, {len(failed)} failed: "
+                + " | ".join(bits[:5]), keys)
     return PASS, f"no ALARM transitions and no failed actions since {iso(ctx.since)} ({len(ctx.history())} history items read)"
 
 
 def alert_topics(ctx: Ctx) -> list[tuple[str, str]]:
-    out = ctx.aws(REGION, "sns", "list-topics").get("Topics", [])
+    out = ctx.read(REGION, "sns", "list-topics").get("Topics", [])
     names = [t["TopicArn"].rsplit(":", 1)[-1] for t in out]
     rx = re.compile(rf"^{re.escape(PROD_PREFIX)}AlertTopic[0-9A-F]{{8}}-[A-Za-z0-9]+$")
     return [(REGION, n) for n in names if rx.match(n)]
@@ -421,25 +469,26 @@ def alert_topics(ctx: Ctx) -> list[tuple[str, str]]:
 def check_sns(ctx: Ctx):
     topics = alert_topics(ctx)
     if len(topics) != 1:
-        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}"
+        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}", [State("AlertTopic missing or duplicated")]
     region, name = topics[0]
-    published, p_points = ctx.metric(region, "AWS/SNS", "NumberOfMessagesPublished", ("TopicName", name))
-    failed_n, f_points = ctx.metric(region, "AWS/SNS", "NumberOfNotificationsFailed", ("TopicName", name))
+    (published, p_points), (failed_n, f_points) = side_by_side(
+        lambda m: ctx.metric(region, "AWS/SNS", m, ("TopicName", name)),
+        ["NumberOfMessagesPublished", "NumberOfNotificationsFailed"])
     to_alarm, sent, _ = history_findings(ctx)
     line = (f"published {int(published)}{'' if p_points else ' (no datapoints)'}, failed {int(failed_n)}"
             f"{'' if f_points else ' (no datapoints)'}; expected-alarm history: {len(to_alarm)} ALARM, {len(sent)} sns sends")
     if failed_n:
-        return FAIL, line
+        return FAIL, line, ["notifications failed"]
     if published and not to_alarm and not sent:
-        return FAIL, line + " (messages published with no matching alarm history)"
+        return FAIL, line + " (messages published with no matching alarm history)", ["published without alarm history"]
     if (to_alarm or sent) and not published:
-        return FAIL, line + " (alarm history shows sends but the topic published none)"
+        return FAIL, line + " (alarm history shows sends but the topic published none)", ["sends not published"]
     return PASS, line
 
 
 def lambda_names(ctx: Ctx) -> list[str]:
     return ctx.once("fns", lambda: sorted(
-        f["FunctionName"] for f in ctx.aws(REGION, "lambda", "list-functions").get("Functions", [])))
+        f["FunctionName"] for f in ctx.read(REGION, "lambda", "list-functions").get("Functions", [])))
 
 
 def check_lambda(ctx: Ctx):
@@ -448,40 +497,40 @@ def check_lambda(ctx: Ctx):
     the (prod-scoped) LambdaErrors alarm."""
     prod = silent = 0
     gamma_errors = 0
-    problems = []
-    for fn in lambda_names(ctx):
+    problems, keys = [], []
+    fns = [fn for fn in lambda_names(ctx) if stage_of(fn) != "other"]
+    queries = [("AWS/Lambda", what, ("FunctionName", fn)) for fn in fns for what in ("Errors", "Throttles")]
+    queries.append((METRIC_NAMESPACE, PROD_ERRORS_METRIC, None))
+    answers = side_by_side(lambda q: ctx.metric(REGION, *q), queries)
+    for i, fn in enumerate(fns):
         stage = stage_of(fn)
-        if stage == "other":
-            continue
-        errs, e_pts = ctx.metric(REGION, "AWS/Lambda", "Errors", ("FunctionName", fn))
-        thr, t_pts = ctx.metric(REGION, "AWS/Lambda", "Throttles", ("FunctionName", fn))
+        (errs, e_pts), (thr, t_pts) = answers[2 * i], answers[2 * i + 1]
         if stage == "prod":
             prod += 1
             silent += (not e_pts) + (not t_pts)
             if errs or thr:
                 problems.append(f"{fn.removeprefix(PROD_PREFIX)[:40]} errors={int(errs)} throttles={int(thr)}")
+                keys += [f"{fn.removeprefix(PROD_PREFIX)} {what}" for what, n in (("errors", errs), ("throttles", thr)) if n]
         else:
             gamma_errors += int(errs + thr)
-    metric, m_pts = ctx.metric(REGION, METRIC_NAMESPACE, PROD_ERRORS_METRIC, None)
+    metric, m_pts = answers[-1]
     metric_text = f"{PROD_ERRORS_METRIC} {int(metric)}" + ("" if m_pts else " (no datapoints: none logged, or the metric is not deployed yet)")
     note = f"gamma errors: {gamma_errors}; {metric_text}"
     if not prod:
-        return FAIL, "no prod Lambda functions found"
+        return FAIL, "no prod Lambda functions found", [State("no prod functions")]
     if problems or metric:
-        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}"
+        keys += [PROD_ERRORS_METRIC] if metric else []
+        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}", keys
     return PASS, (f"0 errors and 0 throttles across {prod} prod functions (no datapoints = zero for these metrics: "
                   f"{silent} empty answers); {note}")
 
 
 def check_log_scan(ctx: Ctx):
-    prod_counts, gamma_counts, scanned = {}, 0, 0
-    for g in ctx.log_groups():
-        stage = stage_of(g)
-        if stage == "other":
-            continue
-        scanned += 1
-        n = len(ctx.filter_events(g, ERROR_PATTERN))
-        if stage == "prod":
+    prod_counts, gamma_counts = {}, 0
+    groups = [g for g in ctx.log_groups() if stage_of(g) != "other"]
+    scanned = len(groups)
+    for g, n in zip(groups, side_by_side(lambda g: len(ctx.filter_events(g, ERROR_PATTERN)), groups)):
+        if stage_of(g) == "prod":
             if n:
                 prod_counts[g] = n
         else:
@@ -489,10 +538,11 @@ def check_log_scan(ctx: Ctx):
     invariants = len(ctx.filter_events(ctx.prod_group("ProcessLogGroup"), INVARIANT_PATTERN))
     info = f"INFO run.help invariant lines (prod Process): {invariants}; gamma matches: {gamma_counts}"
     if not scanned:
-        return FAIL, "no log groups found"
+        return FAIL, "no log groups found", [State("no log groups")]
     if prod_counts:
         top = ", ".join(f"{g.split('-')[1][:28]}={n}" for g, n in prod_counts.items())
-        return FAIL, f"{sum(prod_counts.values())} failure line(s) in prod groups: {top}; {info}"
+        keys = [re.sub(r"[0-9A-F]{8}$", "", g.split("-")[1]) for g in prod_counts]
+        return FAIL, f"{sum(prod_counts.values())} failure line(s) in prod groups: {top}; {info}", keys
     note = "".join(f"; {n}" for n in sorted(ctx.notes))
     return PASS, f"none of {len(FAILURE_TERMS)} failure terms in {scanned} groups; {info}{note}"
 
@@ -548,11 +598,12 @@ def worst_window(times_ms: list[int], minutes: int) -> int:
 
 def check_uploads(ctx: Ctx):
     thresholds = stack_alarm_thresholds()
-    parts, bad = [], []
-    for via, group_part in (("mod", "ModIngestLogGroup"), ("site", "IngestLogGroup")):
-        group = ctx.prod_group(group_part)
+    parts, bad, keys = [], [], []
+    vias = (("mod", "ModIngestLogGroup"), ("site", "IngestLogGroup"))
+    logs = side_by_side(lambda v: ctx.filter_events(ctx.prod_group(v[1]), REQUEST_PATTERN), vias)
+    for (via, _), events in zip(vias, logs):
         tally, refusal_times = collections.Counter(), []
-        for e in ctx.filter_events(group, REQUEST_PATTERN):
+        for e in events:
             try:
                 line = json.loads(e["message"])
             except ValueError:
@@ -570,14 +621,16 @@ def check_uploads(ctx: Ctx):
                      f" ({tally['cooldown']} cooldown/conflict), worst {worst} per {minutes}m")
         if worst >= limit:
             bad.append(f"{via} refusals hit the alarm threshold ({worst} >= {limit} per {minutes}m)")
+            keys.append(f"{via} refusals")
         if tally["failed"]:
             bad.append(f"{via}: {tally['failed']} server-side (5xx) answers")
-    return (FAIL if bad else PASS), "; ".join(parts + bad)
+            keys.append(f"{via} server errors")
+    return (FAIL if bad else PASS), "; ".join(parts + bad), keys
 
 
 def check_build_watch(ctx: Ctx):
     try:
-        info = ctx.task_info()
+        info = ctx.process(ctx.task_info)
     except LookupError as e:
         return SKIP, f"build watch task '{TASK_NAME}' not found on this machine ({e})"
     last = parse_ts(info["last"])
@@ -585,9 +638,9 @@ def check_build_watch(ctx: Ctx):
     result = info["result"]
     ev = f"last run {last.strftime('%Y-%m-%d %H:%M:%SZ')} ({int(age // 60)} min ago), task result {result}"
     if result not in (0, 2):  # build_watch.py: 0 nothing to do, 2 action needed, 1 a check failed
-        return FAIL, ev + " (build_watch exits 0 or 2 when its checks ran)"
+        return FAIL, ev + " (build_watch exits 0 or 2 when its checks ran)", ["task result"]
     if age > WATCH_MAX_AGE_S:
-        return FAIL, ev + " (older than 2h)"
+        return FAIL, ev + " (older than 2h)", ["stale"]
     return PASS, ev + (" (exit 2: a game build needs action, see local_data/build_watch/alerts.log)" if result == 2 else "")
 
 
@@ -604,19 +657,28 @@ CHECKS = [
     (10, "hourly build watch", check_build_watch),
 ]
 EXPECTED_CHECKS = 10
+# "state": how things are now. "event": what happened inside the window.
+STATE_CHECKS = {"versions", "site", "alarms now", "hourly build watch"}
 
 
 def run_checks(ctx: Ctx, checks=None, expected: int = EXPECTED_CHECKS) -> dict:
     checks = CHECKS if checks is None else checks
-    results = []
-    for number, name, fn in checks:
+    def one(check):
+        number, name, fn = check
+        items, crashed = [], False
         try:
-            status, evidence = fn(ctx)
+            status, evidence, *extra = fn(ctx)
             if status not in (PASS, FAIL, SKIP):
-                status, evidence = FAIL, f"check returned status {status!r}"
+                status, evidence, crashed = FAIL, f"check returned status {status!r}", True
+            elif status == FAIL:
+                items = sorted(set(extra[0])) if extra else []
         except Exception as e:  # noqa: BLE001 - one check's crash is that check's FAIL, never the run's end
-            status, evidence = FAIL, f"check raised {type(e).__name__}: {str(e)[:200]}"
-        results.append({"n": number, "name": name, "status": status, "evidence": evidence})
+            status, evidence, crashed = FAIL, f"check raised {type(e).__name__}: {str(e)[:200]}", True
+        return {"n": number, "name": name, "status": status, "evidence": evidence,
+                "kind": "state" if name in STATE_CHECKS else "event",
+                "items": (items or [name]) if status == FAIL else [], "crashed": crashed,
+                "state_items": [i for i in items if isinstance(i, State)]}
+    results = side_by_side(one, checks)
     counts = collections.Counter(r["status"] for r in results)
     ok = counts[FAIL] == 0
     dropped = len(results) != expected or [r["n"] for r in results] != list(range(1, expected + 1))
@@ -639,15 +701,92 @@ def render(report: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Comparing with an earlier run.
+
+def load_report(path) -> dict | None:
+    """An earlier --json report, or None when it is missing or unreadable."""
+    try:
+        raw = Path(path).read_bytes()
+        # Windows PowerShell's ">" writes UTF-16.
+        return json.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _usable(report) -> bool:
+    try:
+        parse_ts(report["now"])
+        return report["dropped"] is False and bool(report["checks"]) and all(
+            {"name", "status", "items", "crashed"} <= set(r) for r in report["checks"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def compare(before: dict | None, after: dict) -> dict:
+    """{"new": [...], "unchecked": [...], "still": [...], "new_state": [...]} between two run_checks reports;
+    "new_state" is the part of "new" that is state (a state check's item, or one an event check marked State)."""
+    out = {"new": [], "unchecked": [], "still": [], "new_state": []}
+    if not _usable(before):
+        out["unchecked"].append("whole comparison: the before report is missing, unreadable or had dropped checks")
+        return out
+    if after["dropped"]:
+        out["unchecked"].append("check list: this run dropped or renumbered a check")
+    old = {r["name"]: r for r in before["checks"]}
+    now = {r["name"]: r for r in after["checks"]}
+    for name, was in old.items():
+        if name not in now:
+            out["unchecked"].append(f"{name}: did not run this time")
+    for name, r in now.items():
+        was = old.get(name)
+        had_verdict = bool(was) and was["status"] != SKIP and not was["crashed"]
+        if r["status"] == SKIP or r["crashed"]:
+            line = f"{name}: {r['evidence']}"
+            out["unchecked"].append(line if had_verdict else f"{line} (not checked before either)")
+            continue
+        failed_before = set(was["items"]) if had_verdict else set()
+        for item in r["items"]:
+            line = name if item == name else f"{name}: {item}"
+            state = r["kind"] == "state" or item in r.get("state_items", ())
+            if item not in failed_before:
+                out["new"].append(line)
+                if state:
+                    out["new_state"].append(line)
+            elif not state:
+                out["new"].append(f"{line} (also failed before)")
+            else:
+                out["still"].append(f"{line}: still failing (was failing before)")
+    return out
+
+
+def render_comparison(result: dict) -> str:
+    lines = [f"NEW: {x}" for x in result["new"]]
+    lines += [f"COULD NOT CHECK: {x}" for x in result["unchecked"]]
+    lines += result["still"]
+    lines.append(f"against the earlier run: {len(result['new'])} new, {len(result['unchecked'])} could not check")
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--since", default="24h", help="Nh, Nm, Nd or an ISO time (default 24h)")
+    window = ap.add_mutually_exclusive_group()
+    window.add_argument("--since", default="24h", help="Nh, Nm, Nd or an ISO time (default 24h)")
+    window.add_argument("--against", metavar="BEFORE_JSON", help="report only what is new since that --json report")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
     now = dt.datetime.now(dt.timezone.utc)
-    report = run_checks(Ctx(since=parse_since(args.since, now), now=now))
-    print(json.dumps(report, indent=2) if args.json else render(report))
-    return 0 if report["ok"] else 1
+    before = load_report(args.against) if args.against else None
+    since = parse_ts(before["now"]) if _usable(before) else parse_since(args.since, now)
+    report = run_checks(Ctx(since=since, now=now))
+    if not args.against:
+        print(json.dumps(report, indent=2) if args.json else render(report))
+        return 0 if report["ok"] else 1
+    result = compare(before, report)
+    if args.json:
+        print(json.dumps({**report, "comparison": result}, indent=2))
+    else:
+        print(render(report) + "\n" + render_comparison(result))
+    return 1 if result["new"] else 2 if result["unchecked"] else 0
 
 
 if __name__ == "__main__":

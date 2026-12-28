@@ -76,7 +76,8 @@ warns and leaves the previous marker in place so the next deploy retries.
 Production only deploys a commit that gamma has already deployed and passed that check on. A
 successful gamma deploy of a commit writes it to `slay-my-stats-gamma-ok` inside the git directory
 (shared by worktrees); a prod deploy of any other commit stops. `DEPLOY_SKIP_GAMMA=1` overrides it for
-a hotfix.
+a hotfix. A prod deploy writes `slay-my-stats-prod-ok` the same way, after its last step (`release.py run`
+needs it before it counts prod as live). A live deploy removes its stage's file when it starts.
 
 A push deploys the pushed commit, not whatever the checkout holds: the commit is exported with
 `git archive` to the main checkout's `local_data/deploy-build/` and built there, borrowing the main
@@ -616,6 +617,39 @@ def use_stage(argv) -> str:
     return stage
 
 
+_SECRET_KEY = re.compile(r"key|secret|token|password", re.I)
+SECRET_MIN_LEN = 16
+
+
+def context_secrets(*files: Path) -> list[str]:
+    """The secret-looking values of cdk.context.json: strings of 16+ characters under a key naming a key, secret,
+    token or password. Longest first. A `cdk diff` can print them (the gamma gate's inline code holds one)."""
+    found: set[str] = set()
+
+    def walk(value, secret: bool):
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, secret or bool(_SECRET_KEY.search(str(k))))
+        elif isinstance(value, list):
+            for v in value:
+                walk(v, secret)
+        elif secret and isinstance(value, str) and len(value) >= SECRET_MIN_LEN:
+            found.add(value)
+
+    for f in files:
+        try:
+            walk(json.loads(f.read_text(encoding="utf-8-sig")), False)
+        except (OSError, ValueError):
+            continue
+    return sorted(found, key=len, reverse=True)
+
+
+def redact(text: str, secrets: list[str]) -> str:
+    for value in secrets:
+        text = text.replace(value, "***")
+    return text
+
+
 def run(args, *, cwd=None, env=None, capture=False, stream=False) -> subprocess.CompletedProcess:
     """
     Run a command with stdin detached (in pre-push, stdin is git's ref list).
@@ -634,6 +668,9 @@ def run(args, *, cwd=None, env=None, capture=False, stream=False) -> subprocess.
     if exe is None:
         raise DeployError(f"'{args[0]}' is not on PATH")
     print("$", " ".join(args), flush=True)
+    # cdk output is redacted before it is printed, returned or saved.
+    secrets = (context_secrets(SRC / "infra" / "cdk.context.json", LOCAL / "infra" / "cdk.context.json")
+               if args[0] == "cdk" else [])
     if stream or in_lane:
         if CANCEL.is_set():
             raise DeployError("cancelled")
@@ -650,6 +687,7 @@ def run(args, *, cwd=None, env=None, capture=False, stream=False) -> subprocess.
                 ui_checks.kill_tree(proc)
             lines = []
             for line in proc.stdout:
+                line = redact(line, secrets)
                 if stream:
                     print(line, end="", flush=True)
                 lines.append(line)
@@ -664,7 +702,7 @@ def run(args, *, cwd=None, env=None, capture=False, stream=False) -> subprocess.
         )
     if result.returncode != 0:
         if capture:
-            print(result.stdout + result.stderr)
+            print(redact(result.stdout + result.stderr, secrets))
         raise DeployError(f"{args[0]} exited with {result.returncode}")
     return result
 
@@ -1176,6 +1214,7 @@ def deploy_infra(apply: bool = True) -> None:
         TIMINGS.skipped("cdk diff", f"reused validation diff ({why})")
         output, assembly = reused["diff"], reused["assembly"]
         no_changes = not reused["changed"]
+        output = redact(output, context_secrets(SRC / "infra" / "cdk.context.json", LOCAL / "infra" / "cdk.context.json"))
         if reused["changed"]:
             print(output)
     else:
@@ -1660,23 +1699,40 @@ def _gamma_ok_file() -> Path:
     return _git_common() / "slay-my-stats-gamma-ok"
 
 
+def _stage_ok_file(stage: str) -> Path:
+    return _gamma_ok_file().with_name(f"slay-my-stats-{stage}-ok")
+
+
 def _ui_diff_base_file() -> Path:
     return _gamma_ok_file().with_name("slay-my-stats-gamma-ui-base")
 
 
-def record_gamma_ok(commit: str | None) -> None:
-    """Remember the commit gamma just deployed and passed the check on. A dirty tree isn't a commit, so it records nothing.
-    The browser checks pick their files from a second stamp (popup_files_changed), which a rollback leaves
-    where it was: it ran no browser checks."""
+def record_stage_ok(stage: str, commit: str | None) -> None:
+    """Remember the commit `stage` just deployed, after its last step passed. A dirty tree isn't a commit, so it
+    records nothing. For gamma, the browser checks pick their files from a second stamp (popup_files_changed),
+    which a rollback leaves where it was: it ran no browser checks."""
     if not commit:
         return
-    base = _ui_diff_base_file()
-    if "--rollback" not in sys.argv:
-        base.write_text(commit, encoding="utf-8")
-    elif not base.exists():   # keep the pass from before this rollback; empty means unknown, so all run
-        f = _gamma_ok_file()
-        base.write_text(f.read_text(encoding="utf-8") if f.exists() else "", encoding="utf-8")
-    _gamma_ok_file().write_text(commit, encoding="utf-8")
+    if stage == "gamma":
+        base = _ui_diff_base_file()
+        if "--rollback" not in sys.argv:
+            base.write_text(commit, encoding="utf-8")
+        elif not base.exists():   # keep the pass from before this rollback; empty means unknown, so all run
+            f = _gamma_ok_file()
+            base.write_text(f.read_text(encoding="utf-8") if f.exists() else "", encoding="utf-8")
+    _stage_ok_file(stage).write_text(commit, encoding="utf-8")
+
+
+def record_gamma_ok(commit: str | None) -> None:
+    record_stage_ok("gamma", commit)
+
+
+def clear_stage_ok(stage: str) -> None:
+    """A live deploy of `stage` is starting: its old pass must not cover a half-finished deploy."""
+    f = _stage_ok_file(stage)
+    if stage == "gamma" and f.exists() and not _ui_diff_base_file().exists():
+        _ui_diff_base_file().write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+    f.unlink(missing_ok=True)
 
 
 def require_gamma_ok(commit: str | None) -> None:
@@ -2524,7 +2580,9 @@ def smoke_test_site() -> None:
         import hashlib
         import time
         config = json.loads((LOCAL / "infra" / "cdk.context.json").read_text())
-        payload = config["gammaAllowedSteamIds"][0] + "." + str(int(time.time()) + 600)
+        # The upload check's account, when set up, is not held to the per-address hourly limit.
+        steam_id = config.get("gammaUploadCheckSteamId") or config["gammaAllowedSteamIds"][0]
+        payload = steam_id + "." + str(int(time.time()) + 600)
         signature = hmac.new(config["gammaSessionSecret"].encode(), payload.encode(), hashlib.sha256).hexdigest()
         smoke_env["SMS_SMOKE_COOKIE"] = payload + "." + signature
         # Lets the upload check read the private analytics note it just caused (viewer address).
@@ -2666,6 +2724,7 @@ def main() -> int:
                     require_feedback_table(commit)
                     if stage == "prod":
                         require_gamma_ok(commit)
+                    clear_stage_ok(stage)   # after the gates that write nothing: a refusal keeps the old pass
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):
                         smoke_test_ingest(ingest_function_url())
@@ -2676,6 +2735,8 @@ def main() -> int:
                     rebuild_held_runs(stage)
                     if stage == "gamma":
                         record_gamma_ok(commit)
+                    else:
+                        record_stage_ok(stage, commit)
             finally:
                 mark.stop()
                 if not pre_push:

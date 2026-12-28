@@ -4,11 +4,17 @@
 
 No network, no AWS, no git fetch, no Task Scheduler: every outside read is a function on Ctx, replaced here.
 """
+import contextlib
 import datetime as dt
+import io
 import json
 import sys
+import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -98,7 +104,7 @@ def make_ctx(fake=None, **kw):
 
 def run_one(number, ctx):
     fn = next(f for n, _, f in pc.CHECKS if n == number)
-    return fn(ctx)
+    return fn(ctx)[:2]
 
 
 class AllPass(unittest.TestCase):
@@ -494,6 +500,163 @@ class Harness(unittest.TestCase):
         self.assertEqual(pc.stack_alarm_thresholds(), {"mod": (10, 15), "site": (2, 60)})
         edge = pc.module_constants(pc.EDGE_FILE, "EDGE_ALARM_PREFIX", "EDGE_ALARMS")
         self.assertEqual(edge["EDGE_ALARMS"], ("Prod5xx", "ProdRequestSpike"))
+
+
+def entry(name, status="PASS", items=None, crashed=False):
+    return {"n": 1, "name": name, "status": status, "evidence": "ev", "crashed": crashed,
+            "kind": "state" if name in pc.STATE_CHECKS else "event",
+            "items": items if items is not None else ([name] if status == "FAIL" else [])}
+
+
+def report_of(*entries, dropped=False):
+    return {"now": pc.iso(SINCE), "dropped": dropped, "checks": list(entries)}
+
+
+class SideBySide(unittest.TestCase):
+    def test_shared_reads_once_and_at_most_six_processes(self):
+        lock, running, peak = threading.Lock(), [0], [0]
+
+        class Slow(Fake):
+            def __call__(self, region, *args):
+                with lock:
+                    running[0] += 1
+                    peak[0] = max(peak[0], running[0])
+                time.sleep(0.01)
+                with lock:
+                    running[0] -= 1
+                return super().__call__(region, *args)
+        fake = Slow()
+        report = pc.run_checks(make_ctx(fake))
+        self.assertEqual([r["n"] for r in report["checks"]], list(range(1, 11)))
+        self.assertTrue(report["ok"], report["checks"])
+        self.assertEqual(len(fake.calls), len(set(fake.calls)), "a value was fetched twice")
+        self.assertTrue(1 < peak[0] <= pc.MAX_PROCESSES, peak[0])
+
+    def test_one_throttled_call_is_a_crash_not_a_quiet_log(self):
+        class Throttled(Fake):
+            def __call__(self, region, *args):
+                if args[:2] == ("logs", "filter-log-events") and GROUPS[3] in args:
+                    raise RuntimeError("aws logs filter-log-events failed: ThrottlingException")
+                return super().__call__(region, *args)
+        seven = pc.run_checks(make_ctx(Throttled()))["checks"][6]
+        self.assertEqual((seven["status"], seven["crashed"]), ("FAIL", True))
+        self.assertIn("ThrottlingException", seven["evidence"])
+
+
+class Items(unittest.TestCase):
+    def test_items_and_kinds_in_report_but_not_in_human_output(self):
+        report = pc.run_checks(make_ctx(Fake(metrics={("Errors", PROD_FN): 3})))
+        six = report["checks"][5]
+        self.assertEqual((six["kind"], six["items"]), ("event", [PROD_FN.removeprefix(P) + " errors"]))
+        self.assertEqual({r["name"] for r in report["checks"] if r["kind"] == "state"}, pc.STATE_CHECKS)
+        bare = {**report, "checks": [{k: r[k] for k in ("n", "name", "status", "evidence")} for r in report["checks"]]}
+        self.assertEqual(pc.render(report), pc.render(bare))
+
+    def test_alarm_and_page_keys_are_stable(self):
+        report = pc.run_checks(make_ctx(Fake(alarm_state="ALARM"),
+                                        site_problems=lambda b, p: ["HTTP 500"] if p == "/u/smoke" else []))
+        self.assertEqual(report["checks"][1]["items"], ["/u/smoke"])
+        self.assertIn("LambdaErrors", report["checks"][2]["items"])
+
+    def test_fail_without_items_is_the_check_name_and_a_crash_is_marked(self):
+        def boom(ctx):
+            raise ValueError("x")
+        r = pc.run_checks(make_ctx(), checks=[(1, "a", lambda c: ("FAIL", "no")), (2, "b", boom)], expected=2)
+        self.assertEqual([(c["items"], c["crashed"]) for c in r["checks"]], [(["a"], False), (["b"], True)])
+
+
+class Compare(unittest.TestCase):
+    def test_state_new_only_when_not_failing_before(self):
+        before = report_of(entry("alarms now", "FAIL", ["A"]))
+        out = pc.compare(before, report_of(entry("alarms now", "FAIL", ["A", "B"])))
+        self.assertEqual(out["new"], ["alarms now: B"])
+        self.assertEqual(out["new_state"], ["alarms now: B"])
+        self.assertEqual(out["still"], ["alarms now: A: still failing (was failing before)"])
+
+    def test_event_is_new_even_if_it_failed_before(self):
+        before = report_of(entry("log error scan", "FAIL", ["A"]))
+        out = pc.compare(before, report_of(entry("log error scan", "FAIL", ["A"])))
+        self.assertEqual(out, {"new": ["log error scan: A (also failed before)"], "unchecked": [], "still": [],
+                               "new_state": []})
+
+    def test_skip_or_crash_after_a_verdict_is_unchecked(self):
+        before = report_of(entry("versions"), entry("SNS", "FAIL"))
+        out = pc.compare(before, report_of(entry("versions", "SKIP"), entry("SNS", "FAIL", crashed=True)))
+        self.assertEqual((out["new"], len(out["unchecked"])), ([], 2))
+
+    def test_skip_or_crash_now_is_unchecked_even_if_not_checked_before(self):
+        before = report_of(entry("versions", "SKIP"), entry("SNS", "FAIL", crashed=True))
+        out = pc.compare(before, report_of(entry("versions", "SKIP"), entry("SNS", "FAIL", crashed=True),
+                                           entry("site", "SKIP")))
+        self.assertEqual((out["new"], out["still"], len(out["unchecked"])), ([], [], 3))
+        self.assertTrue(all(x.endswith("(not checked before either)") for x in out["unchecked"]))
+
+    def test_new_state_holds_only_state_checks(self):
+        out = pc.compare(report_of(entry("versions"), entry("SNS")),
+                         report_of(entry("versions", "FAIL"), entry("SNS", "FAIL")))
+        self.assertEqual((out["new"], out["new_state"]), (["versions", "SNS"], ["versions"]))
+
+    def test_unusable_before_is_unchecked(self):
+        after = report_of(entry("SNS", "FAIL"))
+        for before in (None, {}, [], report_of(entry("SNS"), dropped=True)):
+            out = pc.compare(before, after)
+            self.assertEqual((out["new"], len(out["unchecked"])), ([], 1), before)
+
+    def test_missing_file_and_utf16_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "b.json"
+            self.assertIsNone(pc.load_report(path))
+            path.write_text("not json", encoding="utf-8")
+            self.assertIsNone(pc.load_report(path))
+            path.write_text(json.dumps(report_of(entry("SNS"))), encoding="utf-16")
+            self.assertTrue(pc._usable(pc.load_report(path)))
+
+
+class StateItems(unittest.TestCase):
+    """An event check's state item is compared like a state check's."""
+
+    def report(self):
+        def sns(ctx):
+            return pc.FAIL, "none", [pc.State("AlertTopic missing or duplicated")]
+        return json.loads(json.dumps(pc.run_checks(make_ctx(), checks=[(1, "SNS", sns)], expected=1))), pc.run_checks(
+            make_ctx(), checks=[(1, "SNS", sns)], expected=1)
+
+    def test_new_is_state_and_unchanged_is_still_failing(self):
+        old, after = self.report()
+        out = pc.compare(report_of(entry("SNS")), after)
+        self.assertEqual(out["new_state"], ["SNS: AlertTopic missing or duplicated"])
+        out = pc.compare(old, after)
+        self.assertEqual(out["new"], [])
+        self.assertEqual(len(out["still"]), 1)
+
+
+class AgainstCli(unittest.TestCase):
+    def run_main(self, before, after_entries):
+        seen = []
+
+        def fake_run(ctx):
+            seen.append(ctx.since)
+            return {**report_of(*after_entries), "since": pc.iso(ctx.since), "ran": len(after_entries),
+                    "expected": len(after_entries), "counts": {}, "ok": False}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "before.json"
+            if before is not None:
+                path.write_text(json.dumps(before), encoding="utf-8")
+            out = io.StringIO()
+            with mock.patch.object(pc, "run_checks", fake_run), contextlib.redirect_stdout(out):
+                code = pc.main(["--against", str(path)])
+        return code, out.getvalue(), seen[0]
+
+    def test_exit_codes_and_window(self):
+        before = report_of(entry("versions"), entry("site", "FAIL"))
+        code, out, since = self.run_main(before, [entry("versions"), entry("site", "FAIL")])
+        self.assertEqual((code, since), (0, SINCE))
+        self.assertIn("still failing", out)
+        code, out, _ = self.run_main(before, [entry("versions", "FAIL"), entry("site", "SKIP")])
+        self.assertEqual(code, 1)
+        self.assertIn("NEW: versions", out)
+        self.assertEqual(self.run_main(before, [entry("versions", "SKIP"), entry("site")])[0], 2)
+        self.assertEqual(self.run_main(None, [entry("versions")])[0], 2)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,14 @@
 
     python tools/release.py ready <branch> --summary "..." [--with <branch> ...] [--session <id>]
     python tools/release.py status | drop <branch> | hold <branch> | requeue <branch>
-    python tools/release.py merge [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]   # the shipper only
+    python tools/release.py run [<branch>...] [--also <sha>] [--continue <sha7>] [--dry-run]   # site only: the whole
+                                  release with one approval stop; exit 0 done, 1 failed, 2 unchecked, 3 approval
+                                  (tools/release_run.py)
+    python tools/release.py waive <upload|aws|prod> --reason "..."   # a person only, never an agent on its own
+    python tools/release.py merge <branch>... [--also <sha>] [--worktree <path>] [--wait-quiet <min> [--wait-max <min>]]
+                                                       # the shipper only
+    python tools/release.py undo <branch>... [--merge <sha7>]... [--all] [--keep <branch>] [--also <sha>] [--data-ok "<reason>"]
+                                  [--worktree <path>]
     python tools/release.py check-ship <gamma|prod> <sha> [--confirm <sha7>]
     python tools/release.py mark-shipped <gamma|prod> <sha>    # ship.py calls this after a good deploy
     python tools/release.py intent run <local|gamma|prod> [--wait MIN] [--shots] [--worktree PATH]   # site only
@@ -33,17 +40,29 @@ Workflow
    Site only (tools/export_check.py): `ready` then runs the gamma deploy's test gate and the browser checks the change
    needs on a clean export of the pinned sha, and refuses a failure or a run that gave no verdict.
    RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner only) skips it. `export-check` runs the same step by hand.
-2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge` makes ONE release.
-   In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges every ready entry (several at once,
-   in ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
+2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge <branch>...` makes
+   ONE release of the named branches and nothing else. With no names it refuses, lists the ready entries and prints
+   the command that ships them all. A named branch that is not queued or not "ready", one already on origin/<BASE>,
+   or one whose --with group is not named whole is a refusal before anything is built. One already on gamma but not
+   on <BASE> stays a valid member (it is waiting on gamma). Ready entries not named are listed under "Left out" and
+   stay ready. In its own worktree on a detached HEAD starting at origin/<GAMMA>, it merges the named entries (in
+   ready order, --no-ff, "Merge <branch> (<sha7>) into gamma"). The result is a fast-forward descendant of
    origin/<GAMMA>: gamma is never rewritten. A conflict, or a failing ENTRY_CHECK, bounces that entry (its merge is
-   thrown away; the reason is printed). Held and stale entries are skipped with a reason. A new `merge`, `drop`,
+   thrown away; the reason is printed). Stale entries are skipped with a reason. If ANY named branch did not get in,
+   the release is written invalid and the exit is 1: what ships equals what was named. A new `merge`, `drop`,
    `hold` or a changed sha of a member invalidates the active release. A member whose spec differs in the merged
    tree from the one pinned at `ready` is bounced ("spec changed in merge"); the release records each member's
    spec blob. `merge` does not ship: it prints the
    command (from the release's worktree). A second `merge` while one runs is refused (single-shipper lock).
+   Leftover check (site only, settings key LEFTOVERS): every commit in origin/<BASE>..tip must be reachable from a
+   member's sha, or prod would get something nobody named. Merges count only when hand-edited (a non-empty
+   --remerge-diff). A leftover leaves the release invalid; name its branch, accept the commit with --also <sha>
+   (repeatable; stored on the release as "also"), or undo it. `check-ship` runs the same check again for both
+   stages against the current origin/<BASE>, and a git failure inside it is a refusal. The mod repo skips it: its
+   main is published by hand (Workshop) and lags gamma while test builds are tried, so most of main..gamma there
+   is expected.
    Opt-in `--wait-quiet <min>`: first waits until no entry was marked ready/changed (newest `ready_at`) for that
-   many minutes, polling the queue every ~15 s with a plain read (no lock held), printing a line per change at
+   many minutes (named branches only), polling the queue every ~15 s with a plain read (no lock held), printing a line per change at
    most once a minute; `--wait-max <min>` (default 20) caps the wait, after which it merges anyway and says so.
    The queue lock is held only to snapshot the entries and to write the release, so a slow ENTRY_CHECK never
    blocks `ready`/`drop`/`hold`; one that lands mid-merge makes the new release invalid (with that reason).
@@ -64,12 +83,39 @@ Workflow
    Deployed is not verified: a deploy sets intent.pending; only a passing `intent run <stage>` clears it. If prod's
    run fails or is interrupted the deploy stands, `status` prints a loud line (roll back or fix forward) and
    `intent run prod` can be re-run without redeploying; the release is verified only once it passes.
+5. Undo (site only): `undo <branch>...` takes a shipped or on-gamma change back out as a NEW release that goes the
+   normal way, gamma then prod. Under the shipper lock, from origin/<GAMMA>, it looks for every first-parent merge
+   whose second parent is any sha the branch was ever released at (all releases), minus the ones already reverted,
+   and reverts (-m 1) them newest first, as "Undo <branch> (<sha7>)". One such merge: it is undone. Several, none on
+   <BASE>: all are undone. Several with at least one on <BASE>: refused, because a branch name can be reused for
+   unrelated work; pick with --merge <sha7> (repeatable) or take --all. Merges not picked are printed as staying (one
+   still only on gamma is a leftover unless kept). A merge reverted on gamma whose revert is not on <BASE> yet is
+   pending: without --merge or --all only the pending ones are shipped again, --all takes pending and live, and
+   --merge takes exactly the picked ones (an unpicked pending revert is a leftover). Branches readied together with --with are undone together. It
+   refuses a branch with no such merge, a revert that conflicts (undo the later change first, or fix forward), one
+   already undone with nothing left to ship, and a change that touches infra/lambda/, run.py or tools/rebuild_scope.py
+   unless --data-ok says why: undoing code does not restore stored player data. --keep names other unshipped changes
+   on gamma that go to prod with it (they are the release's members, with their whole --with group unless it is on
+   <BASE> or being undone); otherwise they are leftovers and it refuses. A change and its revert that both never
+   reached <BASE> are net zero and explained for every later release. The revert of a change that IS on <BASE> has to
+   ship: run `undo` for it again (no new revert is made) or name it with --also. When nothing is left to push to
+   gamma, the printed next step is `intent run gamma` and `ship.py prod`. The branch's queue entry becomes "undone"
+   only when the revert is on gamma (mark-shipped), and only if it still holds an undone sha, so an undo that is
+   built and abandoned changes nothing. `intent run` runs the spec of each undone branch (from its newest undone sha
+   that has one) in baseline mode, where its "new" expectations must FAIL (no verdict keeps the gate closed until a
+   person has looked).
+6. Bringing an undone change back: git counts its commits as merged, so `ready` and `merge` refuse, once the revert is
+   on gamma, any branch that holds one of those commits but neither the undone merge nor the revert (it was built
+   from the feature branch, not from <BASE>), whatever its name. Ship the undo to prod first, then
+   `git switch -c <branch>-again origin/<BASE>`, `git revert <revert sha>`, fix, `ready` the new branch.
 Humans only: SHIP_ALLOW_ADHOC=1 lets ship.py skip this check (loud warning, logged).
 
 State: <git common dir>/release-queue.json, shared by every worktree, never committed (an older file whose
 "candidate" key predates the rename is read as "release"). Every change is a read-modify-write under an OS file
-lock and written through a temp file. Entry states: ready, held (maintainer said hold; only `requeue` returns it),
-bounced (a merge rejected it), dropped.
+lock and written through a temp file. A release record holds its members, "also" (--also commits) and, for an undo,
+"kind": "undo", "undoes" {branch: [{sha, merge, revert}, ...]} and "data_ok"; history keeps them all. Entry states: ready, held (maintainer said hold; only `requeue` returns it),
+bounced (a merge rejected it), dropped, undone (an undo
+reverted it).
 
 ENTRY_CHECK (run after each tentative merge), per repo below. Site: byte-compile every .py file
 the merge changed (about a second; when infra/ python or json changed it also runs `cdk synth` for the gamma
@@ -102,7 +148,7 @@ if os.name == "nt":
 else:
     import fcntl
 
-SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py", "INTENT": True,
+SITE = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": ["infra/"], "ENTRY_CHECK": "compile-changed-py", "INTENT": True, "LEFTOVERS": True, "UNDO": True, "PROOF": True,
         "NEXT": "cd {worktree}; infra\\.venv\\Scripts\\python.exe tools/ship.py gamma"}
 MOD = {"BASE": "main", "GAMMA": "gamma", "INFRA_PATHS": [],
        "ENTRY_CHECK": ["dotnet", "build", "-c", "Release", "-nologo", "-v", "q"],
@@ -112,6 +158,7 @@ LOCK_FILE = "release-queue.lock"
 SHIPPER_LOCK = "release-shipper.lock"
 SHIPPER_HOLDER = "release-shipper.holder"
 LOCK_WAIT_S = 60.0
+GAMMA_OK_FILE = "slay-my-stats-gamma-ok"   # written by deploy.py, read by ship.py prod
 LOCK_OFFSET = 1 << 20   # the byte the OS lock covers; the file stays empty and never needs to be that long
 
 
@@ -400,8 +447,14 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
         raise Refused(f"{branch} was held by the maintainer. Only `release.py requeue {branch}` brings it back.")
     elif e and e["state"] == "bounced" and e["sha"] == sha:
         raise Refused(f"{branch} was bounced ({e['reason']}) and has not changed. Push a fix, then run ready again.")
+    elif e and e["state"] == "undone" and e["sha"] == sha:
+        raise Refused(f"{branch} is {e['reason']} and has not changed. "
+                      + (undone_refusal(repo, cfg, data, branch, sha) or "Run release.py drop first to queue it anyway."))
     elif not summary:
         raise Refused("--summary is required.")
+    why = undone_refusal(repo, cfg, data, branch, sha)
+    if why:
+        raise Refused(why)
     check_clean(repo, cfg, data, branch, sha, set(with_))
     if cfg.get("INTENT"):
         slug = _ic().branch_slug(branch)
@@ -567,7 +620,7 @@ def intent_ready(repo, cfg, branch: str, sha: str, say=print) -> dict | None:
 def intent_state(c: dict | None, stage: str, tip: str) -> str:
     """"na" (no member has a spec), "ok" (a recorded passing run of this stage for this tip) or "missing"."""
     it = (c or {}).get("intent") or {}
-    if not it.get("members"):
+    if not it.get("members") and not it.get("undone"):
         return "na"
     r = (it.get("results") or {}).get(stage)
     return "ok" if r and r.get("ok") and r.get("tip") == tip else "missing"
@@ -592,7 +645,20 @@ def _release_specs(repo, c: dict) -> list[tuple[str, dict]]:
         if not blob:
             continue
         if pinned and pinned.get(b) not in (None, blob):
-            raise Refused(f"{b}'s spec changed since the release was merged; run release.py merge again.")
+            raise Refused(f"{b}'s spec changed since the release was merged; run release.py merge <branch>... again.")
+        obj, problems = ic.load_spec(git(repo, "show", f"{sha}:{ic.spec_path(b)}").stdout, b)
+        if problems:
+            raise Refused(f"{ic.spec_path(b)} is not valid: " + "; ".join(problems))
+        out.append((b, obj))
+    return out
+
+
+def _undone_specs(repo, c: dict) -> list[tuple[str, dict]]:
+    """The specs of the changes an undo release takes out, read from their pinned shas."""
+    ic = _ic()
+    out = []
+    for b in (c.get("intent") or {}).get("undone", {}):
+        sha = next(u["sha"] for u in c["undoes"][b] if spec_blob(repo, u["sha"], b))
         obj, problems = ic.load_spec(git(repo, "show", f"{sha}:{ic.spec_path(b)}").stdout, b)
         if problems:
             raise Refused(f"{ic.spec_path(b)} is not valid: " + "; ".join(problems))
@@ -610,19 +676,32 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
     data = read_state(repo)
     c = data.get("release")
     if not c:
-        raise Refused("no release exists. Build one: release.py ready <branch>, then release.py merge.")
+        raise Refused("no release exists. Build one: release.py ready <branch>, then release.py merge <branch>.")
     if c["state"] == "invalid" or (c["state"] == "deployed" and stage != "prod"):
         raise Refused(f"release {c['id']} is {c['state']}"
                       + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "") + ".")
     cid, tip = c["id"], c["tip"]
     specs = _release_specs(repo, c)
+    gone = _undone_specs(repo, c)
+    # (spec, baseline): what an undo takes out is run in baseline mode, where its "new" expectations must FAIL.
+    wanted = [(o, False) for _, o in specs] + [(o, True) for _, o in gone]
     failures: list[str] = []
-    checks, inconclusive = 0, False
+    checks, inconclusive, unsure_undo = 0, False, False
     shots_dir = ic.main_checkout(repo) / "output" / "intent" / cid
-    if not specs:
+    if not wanted:
         say(f"intent: {stage}: no member has a spec: n/a (pass).")
     else:
         try:
+            res = ic.Result()
+
+            def run(pairs, url, **kw):
+                nonlocal res, unsure_undo
+                for baseline in (False, True):
+                    batch = [o for o, b in pairs if b is baseline]
+                    if batch:
+                        got = ic.run_spec(batch, url, shots_dir=shots_dir, keep_shots=shots, baseline=baseline, **kw)
+                        unsure_undo = unsure_undo or (baseline and got.inconclusive)
+                        res = ic.merge_results(res, got)
             if stage == "local":
                 wt = Path(worktree) if worktree else toplevel()
                 head = rev(wt, "HEAD")
@@ -631,19 +710,18 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
                                   "(or pass --worktree).")
                 if gout(wt, "status", "--porcelain", "--untracked-files=no"):
                     raise Refused(f"{wt} has uncommitted changes: the check would not be of the release tip.")
-                plain = [o for _, o in specs if o.get("rederive") is not True]
-                again = [o for _, o in specs if o.get("rederive") is True]
-                res = ic.Result()
+                plain = [(o, b) for o, b in wanted if o.get("rederive") is not True]
                 if plain:
-                    players = sorted({o.get("player") or ic.DEFAULT_PLAYER for o in plain})
+                    players = sorted({o.get("player") or ic.DEFAULT_PLAYER for o, _ in plain})
                     with ic.serve_local(wt, players) as url:
-                        res = ic.run_spec(plain, url, shots_dir=shots_dir, keep_shots=shots)
+                        run(plain, url)
                 # A spec that asks for re-derived data is served apart, so the others see the data they always did.
-                for o in again:
-                    with ic.serve_local(wt, [o.get("player") or ic.DEFAULT_PLAYER], rederive=True,
-                                        slug=ic.branch_slug(o["branch"]), label="release",
-                                        reparse=ic.reparse_uploads(o)) as url:
-                        res = ic.merge_results(res, ic.run_spec([o], url, shots_dir=shots_dir, keep_shots=shots))
+                for o, b in wanted:
+                    if o.get("rederive") is True:
+                        with ic.serve_local(wt, [o.get("player") or ic.DEFAULT_PLAYER], rederive=True,
+                                            slug=ic.branch_slug(o["branch"]), label="release",
+                                            reparse=ic.reparse_uploads(o)) as url:
+                            run([(o, b)], url)
             else:
                 reached, seen = ic.wait_for_sha(lambda: served_sha(repo, stage), tip, wait, say, sleep)
                 if not reached:
@@ -652,12 +730,14 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
                                 "nothing was asserted"]
                     inconclusive = True
                 else:
-                    res = ic.run_spec([o for _, o in specs], ic.STAGE_URLS[stage], shots_dir=shots_dir, keep_shots=shots,
-                                      cookie=ic.gamma_cookie(repo) if stage == "gamma" else None)
+                    run(wanted, ic.STAGE_URLS[stage], cookie=ic.gamma_cookie(repo) if stage == "gamma" else None)
             if res:
                 failures, checks, inconclusive = res.failures, res.checks, res.inconclusive
         except ic.IntentError as e:
-            failures, inconclusive = [f"inconclusive: {e}"], True
+            failures, inconclusive, unsure_undo = [f"inconclusive: {e}"], True, bool(gone)
+        if unsure_undo:
+            failures.append("an undone change's check reached no verdict, so the gate stays closed: a person has to "
+                            "look at the page and the screenshots")
     ok = not failures
     with queue(repo) as d2:
         cur = d2.get("release")
@@ -665,7 +745,7 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
             raise Refused(f"the release changed while the check ran (now {cur['id'] if cur else 'none'}); nothing was recorded.")
         it = cur.setdefault("intent", {"members": {}, "results": {}})
         it.setdefault("results", {})[stage] = {"tip": tip, "ok": ok, "at": now(), "failures": failures, "checks": checks,
-                                                "na": not specs, "inconclusive": inconclusive}
+                                                "na": not wanted, "inconclusive": inconclusive}
         if ok and it.get("pending") == stage:
             it.pop("pending")
         if stage == "prod":
@@ -675,12 +755,22 @@ def cmd_intent_run(repo, stage: str, wait: float = 10.0, shots: bool = False, wo
                 it["prod_failed"] = True
     for line in failures:
         say("FAIL " + line)
-    say(f"intent: {stage}: " + ("n/a" if not specs else f"{checks} check(s) {'passed' if ok else 'FAILED'}"
+    say(f"intent: {stage}: " + ("n/a" if not wanted else f"{checks} check(s) {'passed' if ok else 'FAILED'}"
         + (" (INCONCLUSIVE)" if inconclusive else "")) + f" for release {cid} tip {tip[:7]}; screenshots: {shots_dir}")
     if stage == "prod" and not ok:
         say("intent: PROD IS DEPLOYED BUT NOT VERIFIED. Roll back or fix forward; re-run `release.py intent run prod` "
             "(it never redeploys) until it passes.")
     return 0 if ok else 1
+
+
+def _run():
+    """tools/release_run.py, which imports this module by name (also when this file is the script)."""
+    sys.modules.setdefault("release", sys.modules[__name__])
+    tools = str(Path(__file__).resolve().parent)
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import release_run
+    return release_run
 
 
 # ---- status ----
@@ -717,15 +807,19 @@ def cmd_status(repo, say=print) -> int:
     say("Release: " + ("none" if not c else
         f"{c['id']} tip {c['tip'][:7]} base {c['base'][:7]} state {c['state']}"
         + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "")
-        + f", approved {c['approved'][:7] if c.get('approved') else 'no'}"))
+        + f", approved {c['approved'][:7] if c.get('approved') else 'no'}"
+        + (f", undoes {', '.join(c['undoes'])}" if c.get("undoes") else "")))
     if c:
         for b, s in c["members"].items():
             say(f"  member {b} {s[:7]}")
         for b, why in c.get("bounced", {}).items():
             say(f"  bounced {b}: {why}")
         it = c.get("intent")
-        if it and it.get("members"):
-            say("  intent specs: " + ", ".join(sorted(it["members"])))
+        if it and (it.get("members") or it.get("undone")):
+            if it.get("members"):
+                say("  intent specs: " + ", ".join(sorted(it["members"])))
+            if it.get("undone"):
+                say("  intent specs that must no longer pass: " + ", ".join(sorted(it["undone"])))
             for st in INTENT_STAGES:
                 r = (it.get("results") or {}).get(st)
                 say(f"  intent {st}: " + ("not run" if not r else
@@ -736,6 +830,8 @@ def cmd_status(repo, say=print) -> int:
                 "`release.py intent run prod` until it passes.")
         elif it and it.get("pending"):
             say(f"  intent: {it['pending']} is deployed but not yet verified: run `release.py intent run {it['pending']}`.")
+    for line in (_run().status_lines(c) if c and cfg.get("PROOF") else []):
+        say(line)
     stage = None
     if c and c["state"] == "deployed":
         stage = "prod"
@@ -772,6 +868,137 @@ def live_line(repo, stage: str, tip: str) -> str:
         return f"live: unknown ({e})"
     ok = served == tip or git(repo, "merge-base", "--is-ancestor", tip, served, check=False).returncode == 0
     return f"live: yes (serves {served[:7]})" if ok else f"live: NO, serves {served[:7]}"
+
+
+# ---- leftovers: nothing reaches prod that nobody named ----
+
+def contained(repo, a: str, b: str) -> bool:
+    """is_ancestor for the leftover rules: git failing to answer is a refusal, never a "no"."""
+    p = git(repo, "merge-base", "--is-ancestor", a, b, check=False)
+    if p.returncode not in (0, 1):
+        raise Refused(f"git merge-base --is-ancestor {a} {b} failed: {(p.stderr or p.stdout).strip()[:300]}")
+    return p.returncode == 0
+
+
+LOG_MARK = "\x01\x01"
+
+
+def _unnamed(repo, tip: str, main: str, explained_shas, explained_commits) -> list[tuple[str, str]]:
+    """leftovers() with full shas."""
+    span = [tip, f"^{main}", *(f"^{s}" for s in sorted(set(explained_shas))), "--"]
+    found = [line.partition(" ")[::2] for line in glines(repo, "log", "--no-merges", "--format=%H %s", *span)]
+    # A merge counts only when someone edited it by hand: --remerge-diff is empty for a merge git can redo itself.
+    log = git(repo, "log", "--merges", "--remerge-diff", "--no-ext-diff", "--no-textconv",
+              f"--format={LOG_MARK}%H %s", *span).stdout
+    for chunk in log.split(LOG_MARK)[1:]:
+        head, _, diff = chunk.partition("\n")
+        if diff.strip():
+            found.append(head.partition(" ")[::2])
+    return [(sha, subject) for sha, subject in found if sha not in explained_commits]
+
+
+def leftovers(repo, tip: str, main: str, explained_shas, explained_commits) -> list[tuple[str, str]]:
+    """(sha7, subject) of every commit in main..tip that nobody named: not reachable from a member's sha
+    (explained_shas) and not listed in explained_commits. Merges count only when hand-edited."""
+    return [(sha[:7], subject) for sha, subject in _unnamed(repo, tip, main, explained_shas, explained_commits)]
+
+
+def release_leftovers(repo, data: dict, c: dict, tip: str, main: str) -> list[tuple[str, str]]:
+    """The leftovers (full shas) of release record `c` against `main`. An undo release also explains what it
+    reverts: the commits each undone merge brought in, and the reverts."""
+    explained = set(c.get("also", {})) | net_zero(repo, data, tip, main)
+    for us in c.get("undoes", {}).values():
+        for u in us:
+            explained.update(introduced(repo, u["merge"]))
+            explained.add(u["revert"])
+    return _unnamed(repo, tip, main, c["members"].values(), explained)
+
+
+# ---- undo records ----
+
+def all_releases(data: dict) -> list[dict]:
+    """Oldest first; the current release last."""
+    return data["history"] + ([data["release"]] if data.get("release") else [])
+
+
+def undo_records(data: dict) -> list[tuple[str, dict]]:
+    """(branch, {"sha", "merge", "revert"}) of every recorded undo, oldest release first."""
+    return [(b, u) for c in all_releases(data) for b, us in c.get("undoes", {}).items() for u in us]
+
+
+def have(repo, sha: str) -> bool:
+    return git(repo, "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+
+
+def introduced(repo, merge: str) -> list[str]:
+    """The merge and every commit it brought in (what reverting it takes out)."""
+    return glines(repo, "rev-list", merge, f"^{merge}^1")
+
+
+def revert_of(repo, commit: str, tip: str) -> str:
+    """The revert of `commit` on `tip` that has not itself been reverted (by git revert's own message), or ""."""
+    hits = glines(repo, "log", "--format=%H", "--fixed-strings", f"--grep=This reverts commit {commit}", tip, "--")
+    return next((h for h in hits if not reverted_on(repo, h, tip)), "")
+
+
+def reverted_on(repo, commit: str, tip: str) -> bool:
+    return bool(revert_of(repo, commit, tip))
+
+
+def never_on_main(repo, u: dict, main: str) -> bool:
+    """Neither the undone change (any commit of it) nor its revert has reached main."""
+    fresh = glines(repo, "rev-list", u["merge"], f"^{u['merge']}^1", f"^{main}")
+    return len(fresh) == len(introduced(repo, u["merge"])) and not contained(repo, u["revert"], main)
+
+
+def net_zero(repo, data: dict, tip: str, main: str) -> set[str]:
+    """Commits of earlier undos on `tip` where the change and its revert both never reached main: together they
+    change nothing on prod, so nobody has to name them."""
+    records = [u for _, u in undo_records(data)]
+    if not records:
+        return set()
+    # One call drops every record whose revert is already on main (or is not in this clone).
+    pending = set(glines(repo, "rev-list", "--ignore-missing", *sorted({u["revert"] for u in records}), f"^{main}"))
+    out: set[str] = set()
+    for u in records:
+        if u["revert"] in pending and contained(repo, u["revert"], tip) and never_on_main(repo, u, main):
+            out.update(introduced(repo, u["merge"]))
+            out.add(u["revert"])
+    return out
+
+
+def reland_steps(cfg, branch: str, reverts: list) -> str:
+    """`reverts` newest merge first, as recorded; they are reverted back in the opposite order."""
+    return (f"To bring {branch} back: ship the undo to prod first; `git switch -c {branch}-again origin/{cfg['BASE']}`; "
+            f"`git revert {' '.join(reversed(reverts))}`; fix; then push and run `release.py ready {branch}-again`.")
+
+
+def undone_refusal(repo, cfg, data: dict, branch: str, sha: str) -> str:
+    """Why `branch` at `sha` may not be released again after an undo, or "". Git counts the undone commits as
+    already merged, so their content would silently not ship. That holds for a branch carrying any of them that
+    contains neither the undone merge nor its revert: it was built from the feature branch, not from main."""
+    gamma = rev(repo, f"origin/{cfg['GAMMA']}")
+    name, reverts = "", []
+    for b, u in reversed(undo_records(data)):
+        merge, revert = u["merge"], u["revert"]
+        if (name and b != name) or revert in reverts or not have(repo, revert) or not contained(repo, revert, gamma) \
+                or contained(repo, merge, sha) or contained(repo, revert, sha):
+            continue
+        brought = ["rev-list", "--no-merges", f"{merge}^1..{merge}^2"]
+        if len(glines(repo, *brought, f"^{sha}")) < len(glines(repo, *brought)):
+            name = b
+            reverts.append(revert)
+    if not name:
+        return ""
+    return (f"{branch} carries {name}, which was undone on {cfg['GAMMA']} ({reverts[0][:7]}): its changes would "
+            "silently not ship. " + reland_steps(cfg, name, reverts))
+
+
+def leftover_text(cfg, left: list) -> str:
+    return (f"{len(left)} commit(s) would reach prod that nobody named (in origin/{cfg['BASE']}..the release tip):\n"
+            + "".join(f"  {sha[:7]} {subject}\n" for sha, subject in left)
+            + "Ways out: name its branch in `release.py merge <branch>...`, accept one commit with `--also <sha>`, "
+              "or take the change out with `release.py undo <branch>`.")
 
 
 # ---- merge ----
@@ -909,14 +1136,15 @@ def _epoch(stamp: str) -> float:
     return datetime.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
 
 
-def wait_quiet(repo, quiet: float, cap: float, say=print, sleep=time.sleep, clock=time.time) -> str:
-    """Block until the newest entry `ready_at` is `quiet` minutes old, or `cap` minutes have passed (then go on
+def wait_quiet(repo, quiet: float, cap: float, say=print, sleep=time.sleep, clock=time.time, names=None) -> str:
+    """Block until the newest `ready_at` among `names` (None: every entry) is `quiet` minutes old, or `cap` minutes have passed (then go on
     anyway and say so). Polls the queue by a plain read (no lock held between polls); one line per state change,
     at most one a minute. Returns "quiet", "cap" or "empty"."""
     start = clock()
     last_said, said_for = None, None
     while True:
-        stamps = [(e["ready_at"], b) for b, e in read_state(repo)["entries"].items() if e.get("ready_at")]
+        stamps = [(e["ready_at"], b) for b, e in read_state(repo)["entries"].items()
+                  if e.get("ready_at") and (names is None or b in names)]
         if not stamps:
             return "empty"
         newest, branch = max(stamps)
@@ -933,12 +1161,55 @@ def wait_quiet(repo, quiet: float, cap: float, say=print, sleep=time.sleep, cloc
         sleep(POLL_SECONDS)
 
 
-def cmd_merge(repo, worktree=None, say=print, quiet=None, wait_max=20.0, sleep=time.sleep, clock=time.time) -> int:
-    cfg = settings(repo)
-    repo = Path(repo)
-    if quiet:
-        wait_quiet(repo, quiet, wait_max, say, sleep, clock)
+def unnamed_refusal(data: dict) -> Refused:
+    ready = sorted((b for b, e in data["entries"].items() if e["state"] == "ready"),
+                   key=lambda b: data["entries"][b]["ready_at"])
+    if not ready:
+        return Refused("no ready entries: nothing to build. (see: release.py status)")
+    lines = "".join(f"  {b} {data['entries'][b]['sha'][:7]}  {data['entries'][b]['summary']}\n" for b in ready)
+    return Refused("merge ships only the branches you name. Ready:\n" + lines
+                   + f"To ship all of them: python tools/release.py merge {' '.join(ready)}")
+
+
+def check_named(repo, cfg, data: dict, names: list) -> None:
+    """Refuse, before anything is built, a named branch that could not go in as named."""
+    if not names:
+        raise unnamed_refusal(data)
+    entries = data["entries"]
+    main = rev(repo, f"origin/{cfg['BASE']}")
+    for b in names:
+        e = entries.get(b)
+        if not e:
+            raise Refused(f"{b} is not queued. (see: release.py status)")
+        why = undone_refusal(repo, cfg, data, b, e["sha"])
+        if why:
+            raise Refused(why)
+        if e["state"] != "ready":
+            raise Refused(f"{b} is {e['state']}, not ready" + (f" ({e['reason']})" if e.get("reason") else "") + ".")
+        if contained(repo, e["sha"], main):
+            raise Refused(f"{b} is already on origin/{cfg['BASE']}: it would ship nothing. "
+                          f"Clear it with `release.py drop {b}`.")
+    for unit in groups(entries):
+        hit = [b for b in unit if b in names]
+        if not hit:
+            continue
+        others = [f"{b} ({entries[b]['state']})" for b in unit if b not in names]
+        others += sorted({f"{w} (not queued)" for b in unit for w in entries[b].get("with", []) if w not in entries})
+        if others:
+            raise Refused(f"{', '.join(hit)} goes in together with its --with group; not named: {', '.join(others)}. "
+                          "Name every member, or run ready again with the right --with set.")
+
+
+_SHIPPING: set = set()
+
+
+@contextlib.contextmanager
+def shipper_lock(repo):
+    """One session builds releases at a time. Re-entrant within a process (`run` holds it across `merge`)."""
     cd = common_dir(repo)
+    if cd in _SHIPPING:
+        yield
+        return
     with contextlib.ExitStack() as stack:
         try:
             stack.enter_context(FileLock(cd / SHIPPER_LOCK, wait=0, what="the release merge"))
@@ -946,20 +1217,53 @@ def cmd_merge(repo, worktree=None, say=print, quiet=None, wait_max=20.0, sleep=t
             holder = (cd / SHIPPER_HOLDER).read_text(encoding="utf-8").strip() if (cd / SHIPPER_HOLDER).exists() else "unknown"
             raise Refused(f"another release merge is running (holder: {holder}). Only one session ships; wait for it.")
         (cd / SHIPPER_HOLDER).write_text(f"pid {os.getpid()} since {now()}", encoding="utf-8")
-        return _merge(repo, cfg, worktree, say)
+        _SHIPPING.add(cd)
+        try:
+            yield
+        finally:
+            _SHIPPING.discard(cd)
 
 
-def _merge(repo, cfg, worktree, say) -> int:
-    """The queue lock is held only to snapshot the entries and, at the end, to write the release: the build in
-    between (ENTRY_CHECK can take minutes) never blocks ready/drop/hold. The shipper lock covers the whole run."""
+def supersede(data: dict, cid: str, say=print) -> dict | None:
+    """Move the current release to history, ahead of writing release `cid`. Returns it."""
+    prev = data.get("release")
+    if prev:
+        if prev["state"] == "active":
+            prev["state"], prev["invalid_reason"] = "invalid", f"superseded by {cid}"
+            say(f"release: release {prev['id']} is now invalid (superseded by {cid}).")
+        data["history"].append(prev)
+    return prev
+
+
+def infra_note(cfg, wt: Path, base: str, tip: str, say=print) -> None:
+    if cfg["INFRA_PATHS"] and any(n.startswith(tuple(cfg["INFRA_PATHS"]))
+                                  for n in glines(wt, "diff", "--name-only", f"{base}..{tip}")):
+        say("infra changed: show the maintainer every [-] line of the cdk diff before shipping")
+
+
+def cmd_merge(repo, worktree=None, say=print, quiet=None, wait_max=20.0, sleep=time.sleep, clock=time.time,
+              branches=(), also=()) -> int:
+    cfg = settings(repo)
+    repo = Path(repo)
+    names = list(dict.fromkeys(branches))
+    if not names:
+        raise unnamed_refusal(read_state(repo))
+    if quiet:
+        wait_quiet(repo, quiet, wait_max, say, sleep, clock, set(names))
+    with shipper_lock(repo):
+        return _merge(repo, cfg, worktree, say, names, also)
+
+
+def _merge(repo, cfg, worktree, say, names: list, also=()) -> int:
+    """The queue lock is held only to write the release: the build before it (ENTRY_CHECK can take minutes) never
+    blocks ready/drop/hold. The shipper lock covers the whole run."""
     fetch_all(repo)
     base = rev(repo, f"origin/{cfg['GAMMA']}")
     wt = Path(worktree) if worktree else repo.parent / f"{repo.name}-release"
-    with queue(repo) as data:
-        entries = copy.deepcopy(data["entries"])
-        if not any(e["state"] == "ready" for e in entries.values()):
-            raise Refused("no ready entries: nothing to build. (see: release.py status)")
-        cid = next_release_id(data)
+    snapshot = read_state(repo)
+    check_named(repo, cfg, snapshot, names)
+    entries = copy.deepcopy(snapshot["entries"])
+    cid = next_release_id(snapshot)
     prepare_worktree(repo, wt, base)
     tip = base
     members: dict[str, str] = {}
@@ -967,15 +1271,7 @@ def _merge(repo, cfg, worktree, say) -> int:
     bounced: dict[str, str] = {}
     skipped: dict[str, str] = {}
     for unit in groups(entries):
-        bad = [b for b in unit if entries[b]["state"] != "ready"]
-        missing = sorted({w for b in unit for w in entries[b].get("with", []) if w not in entries})
-        if bad or missing:
-            why = "; ".join([f"{b} is {entries[b]['state']}" for b in bad] + [f"{w} is not queued" for w in missing])
-            for b in unit:
-                if entries[b]["state"] == "ready":
-                    skipped[b] = f"its group is incomplete ({why})"
-                elif entries[b]["state"] in ("held", "bounced"):
-                    skipped[b] = entries[b]["state"]
+        if not set(unit) & set(names):   # check_named made sure a unit is named whole or not at all
             continue
         stale = []
         for b in unit:
@@ -1020,6 +1316,15 @@ def _merge(repo, cfg, worktree, say) -> int:
             members[b] = entries[b]["sha"]
             if cfg.get("INTENT") and spec_blob(wt, entries[b]["sha"], b):
                 intent_members[b] = spec_blob(wt, entries[b]["sha"], b)
+    absent = [b for b in names if b not in members]
+    named_also: dict[str, str] = {}
+    left: list = []
+    if cfg.get("LEFTOVERS"):
+        record = {"members": members}
+        left = release_leftovers(repo, snapshot, record, tip, rev(repo, f"origin/{cfg['BASE']}"))
+        named_also, left = take_also(repo, also, left)
+    elif also:
+        raise Refused("--also: this repo has no leftover check.")
     # Short write section: apply the outcome to the queue as it is NOW, not as it was at the snapshot.
     changed: dict[str, str] = {}
     with queue(repo) as data:
@@ -1038,18 +1343,19 @@ def _merge(repo, cfg, worktree, say) -> int:
             e = live.get(b)
             if e and e["state"] == "ready" and e["sha"] == entries[b]["sha"]:
                 e["state"], e["reason"] = "bounced", why
-        prev = data.get("release")
-        if prev:
-            if prev["state"] == "active":
-                prev["state"], prev["invalid_reason"] = "invalid", f"superseded by {cid}"
-                say(f"release: release {prev['id']} is now invalid (superseded by {cid}).")
-            data["history"].append(prev)
-        reason = "" if members else "no entry could be merged"
-        if changed and members:
-            reason = "; ".join(changed.values())
+        prev = supersede(data, cid, say)
+        if prev and prev.get("kind") == "undo" and not contained(repo, prev["tip"], base):
+            say(f"release: the undo in release {prev['id']} never reached {cfg['GAMMA']} and is not part of this one; "
+                "run release.py undo again if it is still wanted.")
+        problems = list(changed.values()) if members else ["no entry could be merged"]
+        if absent and members:
+            problems.append(f"named but did not get in: {', '.join(absent)}")
+        if left:
+            problems.append(leftover_text(cfg, left))
+        reason = "; ".join(problems)
         data["release"] = {"id": cid, "base": base, "tip": tip, "members": members, "bounced": bounced,
-                             "state": "active" if members and not changed else "invalid",
-                             "invalid_reason": reason, "approved": None, "built_at": now()}
+                             "state": "invalid" if reason else "active",
+                             "invalid_reason": reason, "approved": None, "built_at": now(), "also": named_also}
         if cfg.get("INTENT"):
             data["release"]["intent"] = {"members": intent_members, "results": {}}
     say(f"Release {cid}: tip {tip[:7]} on origin/{cfg['GAMMA']} {base[:7]}, worktree {wt}")
@@ -1062,18 +1368,302 @@ def _merge(repo, cfg, worktree, say) -> int:
     say("Skipped:" + ("" if skipped else " none"))
     for b, why in skipped.items():
         say(f"  {b}: {why}")
+    left_out = {b: e for b, e in entries.items() if e["state"] == "ready" and b not in names}
+    say("Left out:" + ("" if left_out else " none"))
+    for b, e in left_out.items():
+        say(f"  {b} {e['sha'][:7]}  {e['summary']}")
+    for full, subject in named_also.items():
+        say(f"Also shipping (named with --also): {full[:7]} {subject}")
     say(gout(wt, "diff", "--stat", f"{base}..{tip}") or "(no changes)")
-    if cfg["INFRA_PATHS"] and any(n.startswith(tuple(cfg["INFRA_PATHS"]))
-                                  for n in glines(wt, "diff", "--name-only", f"{base}..{tip}")):
-        say("infra changed: show the maintainer every [-] line of the cdk diff before shipping")
+    infra_note(cfg, wt, base, tip, say)
     if not members:
         say("release: nothing to ship (no member merged).")
         return 1
-    if changed:
-        say(f"release: release {cid} is INVALID: {reason}. Run release.py merge again.")
+    if reason:
+        say(f"release: release {cid} is INVALID: {reason}\nFix that and run release.py merge <branch>... again.")
         return 1
-    say("Next: " + cfg["NEXT"].format(worktree=wt))
+    say("Next: " + next_step(repo, cfg, wt, base, tip))
     return 0
+
+
+def take_also(repo, also, left: list) -> tuple[dict, list]:
+    """Split the --also commits out of the leftovers; each must be one of them."""
+    named: dict[str, str] = {}
+    found = dict(left)
+    for a in also:
+        full = rev(repo, a)
+        if full not in found:
+            raise Refused(f"--also {a}: not a leftover of this release, so there is nothing to accept.")
+        named[full] = found[full]
+    return named, [(s, t) for s, t in left if s not in named]
+
+
+# ---- undo ----
+
+STORED_DATA_FILES = ("run.py", "tools/rebuild_scope.py")   # PARSER_VERSION and PARSER_SCOPES
+STORED_DATA_DIRS = ("infra/lambda/",)
+
+
+def undo_group(data: dict, c: dict, branch: str) -> list[str]:
+    """`branch` and every member of release `c` joined to it by --with, in either direction."""
+    entries = {**data["entries"], **c.get("entries", {})}
+    linked = [u for u in groups({b: {"with": entries.get(b, {}).get("with", []), "ready_at": ""}
+                                 for b in c["members"]}) if branch in u]
+    return linked[0]
+
+
+def merges_for(repo, data: dict, c: dict, branch: str, by_parent: dict) -> list[str]:
+    """The first-parent merges on gamma that brought in `branch` as released in `c`."""
+    sha = c["members"][branch]
+    if sha in by_parent:
+        return by_parent[sha]
+    if not have(repo, sha):
+        return []
+    # it went in inside a group member's merge
+    return [m for o in undo_group(data, c, branch) for m in by_parent.get(c["members"][o], [])
+            if sha in introduced(repo, m)]
+
+
+def undo_targets(repo, cfg, data: dict, branches: list, gamma: str, main: str, picked=(), every=False,
+                 say=print) -> tuple[dict, list]:
+    """({branch: [{"sha", "merge", "revert"}], newest merge first}, [(branch, merge) that stays]) for the named
+    branches and their groups. The merges are found in git: every first-parent merge on gamma whose second parent
+    is a sha the branch was released at. "revert" is "" for a merge still to be reverted."""
+    rows = [line.split() for line in glines(repo, "log", "--first-parent", "--merges", "--format=%H %P", gamma, "--")]
+    order = [h for h, *_ in rows]   # newest first
+    by_parent: dict[str, list[str]] = {}
+    for h, *parents in rows:
+        by_parent.setdefault(parents[1], []).append(h)
+
+    def revert_state(merge: str) -> tuple[str, str]:
+        """("live", ""), ("pending", revert) while the revert still has to reach main, or ("done", revert)."""
+        r = revert_of(repo, merge, gamma)
+        if not r:
+            return "live", ""
+        if contained(repo, r, main) or never_on_main(repo, {"merge": merge, "revert": r}, main):
+            return "done", r
+        return "pending", r
+
+    out: dict[str, dict] = {}   # branch -> {merge: record}
+    stays: list = []
+    used: set[str] = set()
+    for branch in branches:
+        recorded = [c for c in reversed(all_releases(data)) if branch in c["members"]]
+        if not recorded:
+            raise Refused(f"{branch} is not a member of any recorded release; nothing to undo.")
+        found: dict[str, dict] = {}   # merge -> the newest release it came from
+        for c in recorded:
+            for m in merges_for(repo, data, c, branch, by_parent):
+                found.setdefault(m, c)
+        no_merge = ("has no first-parent merge on origin/gamma: it never reached gamma, or it went in without its "
+                    "own merge. Nothing to revert.")
+        if not found:
+            raise Refused(f"{branch} ({recorded[0]['members'][branch][:7]}) {no_merge}")
+        states = {m: revert_state(m) for m in sorted(found, key=order.index)}
+        live = [m for m, (st, _) in states.items() if st == "live"]
+        pending = [m for m, (st, _) in states.items() if st == "pending"]
+        if not live and not pending:
+            raise Refused(f"{branch} is already undone ({next(iter(states.values()))[1][:7]}).")
+        open_ = [m for m in states if m in live or m in pending]
+        mine = {x for x in picked if any(m.startswith(x) for m in open_)}
+        used |= mine
+        if mine:   # exactly these: a pending revert that is not picked shows up as a leftover
+            chosen = [m for m in open_ if any(m.startswith(x) for x in mine)]
+        elif every:
+            chosen = open_
+        elif pending:   # finish what was started; the live ones stay
+            chosen = pending
+        else:
+            if len(live) > 1 and any(contained(repo, m, main) for m in live):
+                cmd = f"python tools/release.py undo {branch}"
+                lines = [f"  {m[:7]}  {gout(repo, 'log', '-1', '--format=%cs', m)}  "
+                         f"{'on prod' if contained(repo, m, main) else 'only on gamma'}  "
+                         f"{gout(repo, 'log', '-1', '--format=%s', found[m]['members'][branch])}\n"
+                         f"      {cmd} --merge {m[:7]}" for m in live]
+                raise Refused(f"{branch} has {len(live)} merges on origin/{cfg['GAMMA']}, at least one of them on prod, "
+                              "and a branch name can be reused for unrelated work. Say which to undo (--merge is "
+                              "repeatable):\n" + "\n".join(lines) + f"\nOr all of them: {cmd} --all")
+            chosen = live
+        stays += [(branch, m) for m in live if m not in chosen]
+        for m in chosen:
+            c = found[m]
+            group = undo_group(data, c, branch)
+            if len(group) > 1 and not set(group) <= set(out):
+                say(f"release: {', '.join(group)} were readied together (--with): undoing all of them.")
+            for b in group:
+                theirs = [m] if b == branch else merges_for(repo, data, c, b, by_parent)
+                if not theirs:
+                    raise Refused(f"{b} ({c['members'][b][:7]}) {no_merge}")
+                for t in theirs:
+                    st, r = revert_state(t)
+                    if st != "done":
+                        out.setdefault(b, {}).setdefault(t, {"sha": c["members"][b], "merge": t, "revert": r})
+    unknown = [x for x in picked if x not in used]
+    if unknown:
+        raise Refused(f"--merge {', '.join(unknown)}: not a merge of the named branch(es) that is still live on gamma.")
+    targets = {b: sorted(us.values(), key=lambda u: order.index(u["merge"])) for b, us in out.items()}
+    targets = dict(sorted(targets.items(), key=lambda kv: order.index(kv[1][0]["merge"])))
+    return targets, [(b, m) for b, m in stays if m not in out.get(b, {})]
+
+
+def keep_members(repo, data: dict, keep: list, undoes: dict, gamma: str, main: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    entries = data["entries"]
+    for b in keep:
+        e = entries.get(b)
+        if e and e["state"] != "ready":
+            raise Refused(f"--keep {b}: it is {e['state']}, not ready.")
+        shas = [e["sha"]] if e else []
+        shas += [c["members"][b] for c in reversed(all_releases(data)) if b in c["members"]]
+        sha = next((x for x in shas if have(repo, x) and contained(repo, x, gamma)), None)
+        if not sha:
+            raise Refused(f"--keep {b}: it is not on origin/gamma, so there is nothing to keep.")
+        if sha in {u["sha"] for u in undoes.get(b, [])}:
+            raise Refused(f"--keep {b}: that is being undone.")
+        if contained(repo, sha, main):
+            raise Refused(f"--keep {b}: it is already on main; leave it out.")
+        out[b] = sha
+    for b, sha in out.items():   # the --with group goes to prod whole
+        c = next((c for c in reversed(all_releases(data)) if c["members"].get(b) == sha), None)
+        group = set(undo_group(data, c, b)) if c else set()
+        for unit in groups(entries):
+            if b in unit:
+                group.update(unit, *(entries[x].get("with", []) for x in unit))
+        for p in sorted(group - {b}):
+            if p in out or p in undoes:
+                continue
+            psha = (c or {}).get("members", {}).get(p) or entries.get(p, {}).get("sha")
+            if psha and have(repo, psha) and contained(repo, psha, main):
+                continue
+            raise Refused(f"--keep {b}: it was readied together with {p} (--with), which is not on main: "
+                          f"add --keep {p}, or undo it too.")
+    return out
+
+
+def stored_data_files(repo, merge: str) -> list[str]:
+    names = glines(repo, "diff", "--name-only", "--no-renames", f"{merge}^1", merge)
+    return [n for n in names if n in STORED_DATA_FILES or n.startswith(STORED_DATA_DIRS)]
+
+
+def cmd_undo(repo, branches, keep=(), data_ok="", worktree=None, also=(), say=print, merges=(), every=False) -> int:
+    cfg = settings(repo)
+    if not cfg.get("UNDO"):
+        raise Refused("undo is for the site repo. For the mod, revert the merge on a new branch and release that.")
+    repo = Path(repo)
+    with shipper_lock(repo):
+        return _undo(repo, cfg, list(dict.fromkeys(branches)), list(dict.fromkeys(keep)), data_ok.strip(),
+                     worktree, also, say, list(dict.fromkeys(merges)), every)
+
+
+def next_step(repo, cfg, wt: Path, base: str, tip: str) -> str:
+    """What to run after `merge` or `undo` built a release."""
+    if tip != base or not cfg.get("INTENT"):
+        return cfg["NEXT"].format(worktree=wt)
+    # Nothing to push: the release is on gamma already, and `ship.py gamma` would refuse.
+    py = "infra\\.venv\\Scripts\\python.exe"
+    steps = [f"cd {wt}"]
+    ok = common_dir(repo) / GAMMA_OK_FILE
+    if not ok.is_file() or ok.read_text(encoding="utf-8").strip() != tip:   # ship.py prod needs gamma's pass
+        steps.append(f"{py} tools/ship.py gamma --redeploy {tip[:7]}")
+    steps += [f"{py} tools/release.py intent run gamma", f"{py} tools/ship.py prod --confirm-prod {tip[:7]}"]
+    return "; ".join(steps)
+
+
+def _undo(repo, cfg, branches: list, keep: list, data_ok: str, worktree, also, say, picked=(), every=False) -> int:
+    fetch_all(repo)
+    base = rev(repo, f"origin/{cfg['GAMMA']}")
+    main = rev(repo, f"origin/{cfg['BASE']}")
+    snapshot = read_state(repo)
+    undoes, stays = undo_targets(repo, cfg, snapshot, branches, base, main, picked, every, say)
+    keeps = keep_members(repo, snapshot, keep, undoes, base, main)
+    records = [u for us in undoes.values() for u in us]
+    touched = sorted({f for u in records for f in stored_data_files(repo, u["merge"])})
+    if touched and not data_ok:
+        raise Refused(f"the undone change touches {', '.join(touched[:5])}. Undoing code does not restore stored player "
+                      "data. Check what was already written, then pass --data-ok \"<reason>\".")
+    cid = next_release_id(snapshot)
+    record = {"id": cid, "base": base, "tip": base, "members": keeps, "bounced": {}, "state": "active",
+              "invalid_reason": "", "approved": None, "built_at": now(), "kind": "undo", "undoes": undoes,
+              "also": {}, "data_ok": data_ok}
+    if also:   # a bad --also refuses before the worktree is touched
+        take_also(repo, also, release_leftovers(repo, snapshot, record, base, main))
+    wt = Path(worktree) if worktree else repo.parent / f"{repo.name}-release"
+    prepare_worktree(repo, wt, base)
+    try:
+        order = glines(repo, "log", "--first-parent", "--format=%H", base, "--")
+        reverts: dict[str, str] = {}
+        for b, u in sorted(((b, u) for b, us in undoes.items() for u in us), key=lambda x: order.index(x[1]["merge"])):
+            merge = u["merge"]   # newest merge first
+            if not u["revert"]:
+                if merge not in reverts:
+                    reverts[merge] = revert_merge(wt, b, u["sha"], merge)
+                u["revert"] = reverts[merge]
+        tip = record["tip"] = gout(wt, "rev-parse", "HEAD")
+        if tip != base:
+            ok, tail = entry_check(cfg, wt, base)
+            if not ok:
+                raise Refused("the undone tree fails the entry check: " + tail.replace("\n", " | "))
+        record["also"], left = take_also(repo, also, release_leftovers(repo, snapshot, record, tip, main))
+        if left:
+            raise Refused(leftover_text(cfg, left) + "\nFor this undo, name a change that should go to prod with it "
+                          "with --keep <branch>.")
+        if cfg.get("INTENT"):
+            intent = {"members": {}, "undone": {}, "results": {}}
+            for b, sha in keeps.items():
+                blob = spec_blob(wt, sha, b)
+                if blob and spec_blob(wt, "HEAD", b) != blob:
+                    raise Refused(f"--keep {b}: the undo changes its intent spec.")
+                if blob:
+                    intent["members"][b] = blob
+            for b, us in undoes.items():
+                blob = next(filter(None, (spec_blob(wt, u["sha"], b) for u in us)), None)
+                if blob:
+                    intent["undone"][b] = blob
+            record["intent"] = intent
+        with queue(repo) as data:
+            changed = [f"{b} changed while the undo was built" for b in keeps
+                       if data["entries"].get(b) != snapshot["entries"].get(b)]
+            if changed:
+                record["state"], record["invalid_reason"] = "invalid", "; ".join(changed)
+            supersede(data, cid, say)
+            data["release"] = record
+    except BaseException:
+        git(wt, "revert", "--abort", check=False)
+        git(wt, "reset", "-q", "--hard", base, check=False)
+        raise
+    say(f"Release {cid}: tip {tip[:7]} on origin/{cfg['GAMMA']} {base[:7]}, worktree {wt}")
+    for b, us in undoes.items():
+        for u in us:
+            say(f"Undoes: {b} {u['sha'][:7]} (revert {u['revert'][:7]})")
+    for b, m in stays:
+        say(f"Stays: {b} merge {m[:7]} is not undone.")
+    for b, sha in keeps.items():
+        say(f"Keeps: {b} {sha[:7]}")
+    for full, subject in record["also"].items():
+        say(f"Also shipping (named with --also): {full[:7]} {subject}")
+    say(gout(wt, "diff", "--stat", f"{base}..{tip}") or "(no changes)")
+    infra_note(cfg, wt, base, tip, say)
+    for b, us in undoes.items():
+        say(reland_steps(cfg, b, [u["revert"] for u in us]))
+    if record["state"] != "active":
+        say(f"release: release {cid} is INVALID: {record['invalid_reason']}. Run release.py undo again.")
+        return 1
+    say("Next: " + next_step(repo, cfg, wt, base, tip))
+    return 0
+
+
+def revert_merge(wt: Path, branch: str, sha: str, merge: str) -> str:
+    parent = rev(wt, f"{merge}^1")
+    p = git(wt, "revert", "-m", "1", "--no-edit", merge, check=False)
+    if p.returncode != 0:
+        files = glines(wt, "diff", "--name-only", "--diff-filter=U")
+        if files:
+            raise Refused(f"reverting {branch} conflicts in {', '.join(files[:6])}: a later change builds on this one: "
+                          "undo that first or fix forward.")
+        raise Refused(f"could not revert {branch}: {(p.stderr or p.stdout).strip()[:300]}")
+    git(wt, "commit", "-q", "--amend", "-m", f"Undo {branch} ({sha[:7]})",
+        "-m", f"This reverts commit {merge}, reversing changes made to {parent}.")
+    return rev(wt, "HEAD")
 
 
 # ---- check-ship / mark-shipped ----
@@ -1085,30 +1675,48 @@ def check_ship(repo, stage: str, sha: str, confirm: str | None = None, fetch: bo
     try:
         if fetch:
             fetch_all(repo)
+        checked = None   # (release id, leftovers): git work done outside the queue lock
+        if cfg.get("LEFTOVERS"):
+            pre = read_state(repo)
+            c = pre.get("release")
+            if c and c["state"] == "active" and c["tip"] == sha:
+                checked = c["id"], release_leftovers(repo, pre, c, sha, rev(repo, f"origin/{cfg['BASE']}"))
         with (queue(repo) if record else contextlib.nullcontext(read_state(repo))) as data:
             c = data.get("release")
             if not c:
-                return False, "no release exists. Build one: release.py ready <branch>, then release.py merge."
+                return False, "no release exists. Build one: release.py ready <branch>, then release.py merge <branch>..."
             if c["state"] != "active":
                 return False, (f"release {c['id']} is {c['state']}"
                                + (f" ({c['invalid_reason']})" if c.get("invalid_reason") else "")
-                               + ". Build a new one: release.py merge.")
+                               + ". Build a new one: release.py merge <branch>...")
             if c["tip"] != sha:
                 return False, (f"{sha[:7]} is not the active release's tip ({c['id']} is at {c['tip'][:7]}). "
-                               "Feature work goes through release.py ready; the shipper runs release.py merge.")
+                               "Feature work goes through release.py ready; the shipper runs release.py merge <branch>...")
             gamma_now = rev(repo, f"origin/{cfg['GAMMA']}")
+            unnamed = ""
+            if cfg.get("LEFTOVERS"):
+                if not checked or checked[0] != c["id"]:
+                    return False, "the release changed while it was checked; run it again."
+                unnamed = leftover_text(cfg, checked[1]) if checked[1] else ""
             if stage == "gamma":
                 if gamma_now != c["base"]:
                     return False, (f"{cfg['GAMMA']} moved since the release was merged ({c['base'][:7]} -> {gamma_now[:7]}): "
-                                   "run release.py merge again.")
+                                   "run release.py merge <branch>... again.")
+                if unnamed:
+                    return False, unnamed
                 why = intent_refusal(c, "gamma") if cfg.get("INTENT") else ""
                 if why:
                     return False, why
                 return True, f"release {c['id']} tip {sha[:7]}"
             if gamma_now != sha:
                 return False, (f"origin/{cfg['GAMMA']} is {gamma_now[:7]}, not the release tip {sha[:7]}: gamma moved "
-                               "since the release was verified there. Run release.py merge, then ship it to gamma again.")
+                               "since the release was verified there. Run release.py merge <branch>..., then ship it to gamma again.")
+            if unnamed:
+                return False, unnamed
             why = intent_refusal(c, "prod") if cfg.get("INTENT") else ""
+            if why:
+                return False, why
+            why = _run().prod_refusal(repo, c) if cfg.get("PROOF") else ""
             if why:
                 return False, why
             if not confirm:
@@ -1141,13 +1749,18 @@ def mark_shipped(repo, stage: str, sha: str, say=print) -> int:
         if settings(repo).get("INTENT"):   # deployed is not verified: only a passing `intent run <stage>` clears this
             c.setdefault("intent", {"members": {}, "results": {}})["pending"] = stage
             (c["intent"].get("results") or {}).pop(stage, None)
+        for b, us in c.get("undoes", {}).items():   # the reverts are on gamma now
+            e = data["entries"].get(b)
+            if e and e["state"] != "dropped" and e["sha"] in {u["sha"] for u in us}:
+                e["state"], e["reason"] = "undone", f"undone by release {c['id']}"
         if stage == "gamma":
             c["gamma_deployed_at"] = now()
             say(f"release: release {c['id']} deployed to gamma.")
             return 0
         c["state"] = "deployed"
         c["deployed_at"] = now()
-        c["entries"] = {b: data["entries"].pop(b) for b in list(c["members"]) if b in data["entries"]}
+        c["entries"] = {b: data["entries"].pop(b) for b, s in c["members"].items()
+                        if data["entries"].get(b, {}).get("sha") == s}
         say(f"release: release {c['id']} deployed to prod (ship succeeded; confirm live with tools/whats_at.py); "
             f"{len(c['entries'])} entr(ies) cleared from the queue.")
     return 0
@@ -1167,10 +1780,28 @@ def main(argv=None) -> int:
     sub.add_parser("status")
     for n in ("drop", "hold", "requeue"):
         sub.add_parser(n).add_argument("branch")
+    p = sub.add_parser("run")
+    p.add_argument("branches", nargs="*")
+    p.add_argument("--also", action="append", default=[], metavar="SHA")
+    p.add_argument("--continue", dest="confirm", metavar="SHA7")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("waive")
+    p.add_argument("check")
+    p.add_argument("--reason", required=True)
     p = sub.add_parser("merge")
+    p.add_argument("branches", nargs="*")
+    p.add_argument("--also", action="append", default=[], metavar="SHA")
     p.add_argument("--worktree")
     p.add_argument("--wait-quiet", type=float, metavar="MINUTES")
     p.add_argument("--wait-max", type=float, default=20.0, metavar="MINUTES")
+    p = sub.add_parser("undo")
+    p.add_argument("branches", nargs="+")
+    p.add_argument("--merge", action="append", default=[], metavar="SHA")
+    p.add_argument("--all", action="store_true", dest="every")
+    p.add_argument("--keep", action="append", default=[], metavar="BRANCH")
+    p.add_argument("--also", action="append", default=[], metavar="SHA")
+    p.add_argument("--data-ok", default="", metavar="REASON")
+    p.add_argument("--worktree")
     p = sub.add_parser("check-ship")
     p.add_argument("stage", choices=["gamma", "prod"])
     p.add_argument("sha")
@@ -1200,8 +1831,14 @@ def main(argv=None) -> int:
             return cmd_set_state(repo, a.branch, "held", "held by the maintainer")
         if a.cmd == "status":
             return cmd_status(repo)
+        if a.cmd == "run":
+            return _run().cmd_run(repo, a.branches, a.also, a.confirm, a.dry_run)
+        if a.cmd == "waive":
+            return _run().cmd_waive(repo, a.check, a.reason)
         if a.cmd == "merge":
-            return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max)
+            return cmd_merge(repo, a.worktree, quiet=a.wait_quiet, wait_max=a.wait_max, branches=a.branches, also=a.also)
+        if a.cmd == "undo":
+            return cmd_undo(repo, a.branches, a.keep, a.data_ok, a.worktree, a.also, merges=a.merge, every=a.every)
         if a.cmd == "check-ship":
             ok, msg = check_ship(repo, a.stage, a.sha, a.confirm)
             print(("release: ok, " if ok else "release: refused, ") + msg)

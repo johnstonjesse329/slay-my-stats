@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import io
 import json
+import re
 import sys
 import tempfile
 import threading
@@ -46,6 +47,55 @@ def serve(status):
     return f"http://127.0.0.1:{srv.server_port}/", stop
 
 
+_PATCHES, _BEFORE, _REAL = [], {}, []
+
+
+def real_passes():
+    found = {}
+    for p in ("*-ok", "*-ui-base", "*-validated"):
+        for f in _REAL[0].glob("slay-my-stats-" + p):
+            try:
+                found[f.name] = f.read_bytes()
+            except FileNotFoundError:
+                pass   # another session's deploy removed it just now
+    return found
+
+
+def guarded(fn, path):
+    def run(*a, **kw):
+        if path().resolve().parent == _REAL[0]:
+            raise AssertionError(f"{fn.__name__} would write to the real git folder")
+        return fn(*a, **kw)
+    return run
+
+
+def setUpModule():
+    """No test may touch the real git directory: its pass files gate real deploys."""
+    _REAL.append(deploy._git_common().resolve())
+    _BEFORE.update(real_passes())
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    _PATCHES.append(mock.patch.object(deploy, "_git_common", lambda: Path(tmp.name)))
+    for name, path in (("record_stage_ok", "_gamma_ok_file"), ("clear_stage_ok", "_gamma_ok_file"),
+                       ("record_validated", "_validated_file"), ("record_ui_baseline", "_ui_baseline_file")):
+        _PATCHES.append(mock.patch.object(
+            deploy, name, guarded(getattr(deploy, name), lambda p=path: getattr(deploy, p)())))
+    for p in _PATCHES:
+        p.start()
+
+
+def tearDownModule():
+    while _PATCHES:
+        _PATCHES.pop().stop()
+    for name, data in real_passes().items():
+        if data == _BEFORE.get(name):
+            continue
+        for sha in re.findall(rb"\b[0-9a-f]{40}\b", data):   # another session only writes real commits
+            if subprocess.run(["git", "cat-file", "-e", sha.decode() + "^{commit}"], cwd=_REAL[0],
+                              capture_output=True).returncode:
+                raise AssertionError(f"a test wrote a made-up commit to the real {name}")
+
+
 class SmokeTest(unittest.TestCase):
     def check(self, status):
         url, stop = serve(status)
@@ -72,6 +122,27 @@ class SmokeTest(unittest.TestCase):
                                lambda req, timeout: real(req, timeout=2)), \
                 self.assertRaises(deploy.DeployError):
             deploy.smoke_test_ingest(url)
+
+
+class SmokeSession(unittest.TestCase):
+    """The gamma smoke test signs in as the upload check's account when one is configured."""
+
+    def signed_in_as(self, **extra):
+        config = {"gammaAllowedSteamIds": ["first-id", "check-id"], "gammaSessionSecret": "k", **extra}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "infra").mkdir()
+            (Path(tmp) / "infra" / "cdk.context.json").write_text(json.dumps(config))
+            done = mock.Mock(returncode=0, stdout="")
+            with mock.patch.object(deploy, "LOCAL", Path(tmp)), \
+                    mock.patch.object(deploy, "STACK_NAME", deploy.STAGES["gamma"][2]), \
+                    mock.patch.object(deploy.subprocess, "run", return_value=done) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                deploy.smoke_test_site()
+        return run.call_args.kwargs["env"]["SMS_SMOKE_COOKIE"].split(".")[0]
+
+    def test_upload_check_account_when_configured_else_the_first(self):
+        self.assertEqual(self.signed_in_as(gammaUploadCheckSteamId="check-id"), "check-id")
+        self.assertEqual(self.signed_in_as(), "first-id")
 
 
 class GammaGate(unittest.TestCase):
@@ -154,6 +225,65 @@ class GammaGate(unittest.TestCase):
         self.head("a" * 40)
         with mock.patch.dict(os.environ, {"DEPLOY_SKIP_GAMMA": "1"}):
             deploy.require_gamma_ok(None)
+
+
+class StageOk(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        p = mock.patch.object(deploy, "_git_common", lambda: self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_prod_records_and_a_new_deploy_removes_it(self):
+        deploy.record_stage_ok("prod", "a" * 40)
+        f = self.dir / "slay-my-stats-prod-ok"
+        self.assertEqual(f.read_text(encoding="utf-8"), "a" * 40)
+        deploy.record_stage_ok("gamma", "b" * 40)
+        deploy.clear_stage_ok("prod")
+        self.assertFalse(f.exists())
+        self.assertTrue((self.dir / "slay-my-stats-gamma-ok").exists())
+
+    def test_a_file_vanishing_under_real_passes_is_tolerated(self):
+        (self.dir / "slay-my-stats-gamma-ok").write_text("a" * 40, encoding="utf-8")
+        with mock.patch.dict(globals(), _REAL=[self.dir]), \
+                mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
+            self.assertEqual(real_passes(), {})
+
+    def test_clearing_gamma_keeps_the_browser_check_base(self):
+        (self.dir / "slay-my-stats-gamma-ok").write_text("a" * 40, encoding="utf-8")
+        deploy.clear_stage_ok("gamma")
+        self.assertFalse((self.dir / "slay-my-stats-gamma-ok").exists())
+        self.assertEqual((self.dir / "slay-my-stats-gamma-ui-base").read_text(encoding="utf-8"), "a" * 40)
+
+
+class CdkRedaction(unittest.TestCase):
+    SECRET = "made-up-session-value-0123456789"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "infra").mkdir()
+        (self.dir / "infra" / "cdk.context.json").write_text(json.dumps(
+            {"gammaSessionSecret": self.SECRET, "shortKey": "abc", "name": "not-a-secret-long-value"}), encoding="utf-8")
+
+    def test_only_long_values_of_secret_looking_keys(self):
+        self.assertEqual(deploy.context_secrets(self.dir / "infra" / "cdk.context.json"), [self.SECRET])
+
+    def test_streamed_cdk_output_is_redacted_before_printing_and_returning(self):
+        line = f"print('{self.SECRET}')\n"
+        proc = mock.Mock(stdout=iter([line]), args=["cdk"])
+        proc.wait.return_value = 0
+        out = io.StringIO()
+        with mock.patch.object(deploy, "SRC", self.dir), mock.patch.object(deploy, "LOCAL", self.dir), \
+                mock.patch.object(deploy.shutil, "which", return_value="cdk"), \
+                mock.patch.object(deploy.subprocess, "Popen", return_value=proc), mock.patch("sys.stdout", out):
+            result = deploy.run(["cdk", "diff", "S"], cwd=self.dir, stream=True)
+        self.assertEqual(result.stdout, "print('***')\n")
+        self.assertIn("***", out.getvalue())
+        self.assertNotIn(self.SECRET, out.getvalue())
 
 
 class UiCheckGate(unittest.TestCase):
@@ -1101,7 +1231,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         stamped = mock.Mock()
         patches = [mock.patch.object(deploy, name) for name in (
             "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
-            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings", "clear_stage_ok")]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -1114,7 +1244,7 @@ class ProfileRebuildGuard(unittest.TestCase):
         stamped = mock.Mock()
         patches = [mock.patch.object(deploy, name) for name in (
             "check_site_pages", "check_tests", "require_feedback_table", "deploy_infra", "smoke_test_ingest",
-            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings")]
+            "ingest_function_url", "deploy_site", "smoke_test_site", "report_timings", "clear_stage_ok")]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -1181,7 +1311,8 @@ class PushThenDeploy(unittest.TestCase):
     SHA = "a" * 40
     LINE = f"refs/heads/gamma {SHA} refs/heads/gamma {'0' * 40}\n"
     WRITERS = ("smoke_test_ingest", "upload_changed_dist", "upload_art_object", "invalidate", "smoke_test_site",
-               "rebuild_held_runs", "record_gamma_ok", "save_art_manifest")
+               "rebuild_held_runs", "record_gamma_ok", "save_art_manifest",
+               "clear_stage_ok", "record_stage_ok")
 
     real_record = staticmethod(deploy.record_validated)
     real_is_validated = staticmethod(deploy.is_validated)

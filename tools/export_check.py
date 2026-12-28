@@ -13,6 +13,7 @@ job that passed (deploy.record_ui_proofs), so a deploy of identical content does
 Exit codes: 0 pass, 1 a check failed, 2 the checks could not run. RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner
 only) skips.
 """
+import contextlib
 import json
 import os
 import re
@@ -48,24 +49,42 @@ def changed_files(cwd, base: str, sha: str, paths: tuple = ()) -> list[str]:
 
 # ---- the parent: export, run the child, remove the export ----
 
-def sweep(deploy, local: Path, alive, say=print) -> None:
+def sweep(deploy, local: Path, alive, say=print, parent: Path = PARENT) -> None:
     """Remove the exports of runs that died. deploy.remove_export unlinks the borrowed folders first."""
-    for d in sorted((local / PARENT).glob("*")):
+    for d in sorted((local / parent).glob("*")):
         m = FOLDER_RE.fullmatch(d.name)
         if m and not alive(int(m[1])):
-            remove(deploy, d, say)
+            remove(deploy, d, say, parent)
 
 
-def remove(deploy, out: Path, say=print) -> None:
+def remove(deploy, out: Path, say=print, parent: Path = PARENT) -> None:
     """deploy.remove_export for one of our folders (it checks the folder against deploy.EXPORT_DIR)."""
     was = deploy.EXPORT_DIR
-    deploy.EXPORT_DIR = PARENT / out.name
+    deploy.EXPORT_DIR = parent / out.name
     try:
         deploy.remove_export(out)
     except (OSError, AssertionError) as e:
         say(f"export-check: WARNING: could not remove {out} ({e}); the next run tries again.")
     finally:
         deploy.EXPORT_DIR = was
+
+
+@contextlib.contextmanager
+def exported(deploy, local: Path, sha: str, alive, say=print, parent: Path = PARENT):
+    """A clean export of `sha` in local/parent/<sha7>-<pid>, made the way the deploy makes its own, and always
+    removed. Exports of dead runs are swept first. deploy.LOCAL must already be `local`."""
+    sweep(deploy, local, alive, say, parent)
+    out = local / parent / f"{sha[:7]}-{os.getpid()}"
+    try:
+        was = deploy.EXPORT_DIR
+        deploy.EXPORT_DIR = parent / out.name
+        try:
+            deploy.export_commit(sha)
+        finally:
+            deploy.EXPORT_DIR = was
+        yield out
+    finally:
+        remove(deploy, out, say, parent)
 
 
 def run_child(cmd: list, env: dict, timeout: float, say, kill) -> int | None:
@@ -100,7 +119,6 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
             "the gamma deploy may still refuse this commit.")
         return PASS, "skipped"
     started = time.monotonic()
-    out = None
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import cpu_affinity
@@ -116,39 +134,30 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
             say(f"export-check: {sha[:7]} changes nothing since {base}; nothing to check.")
             return PASS, ""
         deploy.LOCAL = local = deploy.main_checkout()
-        sweep(deploy, local, alive, say)
         python = deploy._venv_bin() / ("python.exe" if os.name == "nt" else "python")
         if not python.is_file():
             return CANNOT, f"no infra venv python at {python}"
-        out = local / PARENT / f"{sha[:7]}-{os.getpid()}"
         inputs = deploy.ui_inputs_key(sha)   # before the export: see deploy.ui_inputs_key
-        was = deploy.EXPORT_DIR
-        deploy.EXPORT_DIR = PARENT / out.name
-        try:
-            deploy.export_commit(sha)
-        finally:
-            deploy.EXPORT_DIR = was
-        say(f"export-check: export took {time.monotonic() - started:.0f}s.")
-        env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
-        # ready must run every selected check: the deploy's own skip switches are not honoured here.
-        for k in [k for k in env if k.startswith("DEPLOY_SKIP_")]:
-            del env[k]
-        env[INPUTS_VAR] = json.dumps(inputs)
-        env.pop("PYTHONPATH", None)   # nothing of this checkout may stand in for a file the commit lacks
-        cmd = [str(python), str(Path(__file__).resolve()), "--child", str(out), str(local), since, sha]
-        code = runner(cmd, env, TIMEOUT_S, say, deploy.ui_checks.kill_tree)
-        if code is None:
-            return CANNOT, f"the checks were still running after {TIMEOUT_S}s and were killed"
-        if code == PASS:
-            return PASS, ""
-        if code == FAIL:
-            return FAIL, "a check failed (lines above)"
-        return CANNOT, "see the 'could not run' lines above"
+        with exported(deploy, local, sha, alive, say) as out:
+            say(f"export-check: export took {time.monotonic() - started:.0f}s.")
+            env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"}
+            # ready must run every selected check: the deploy's own skip switches are not honoured here.
+            for k in [k for k in env if k.startswith("DEPLOY_SKIP_")]:
+                del env[k]
+            env[INPUTS_VAR] = json.dumps(inputs)
+            env.pop("PYTHONPATH", None)   # nothing of this checkout may stand in for a file the commit lacks
+            cmd = [str(python), str(Path(__file__).resolve()), "--child", str(out), str(local), since, sha]
+            code = runner(cmd, env, TIMEOUT_S, say, deploy.ui_checks.kill_tree)
+            if code is None:
+                return CANNOT, f"the checks were still running after {TIMEOUT_S}s and were killed"
+            if code == PASS:
+                return PASS, ""
+            if code == FAIL:
+                return FAIL, "a check failed (lines above)"
+            return CANNOT, "see the 'could not run' lines above"
     except Exception as e:  # noqa: BLE001 -- anything unexpected means no verdict, never a pass
         return CANNOT, f"{type(e).__name__}: {e}"
     finally:
-        if out is not None:
-            remove(deploy, out, say)
         say(f"export-check: total {time.monotonic() - started:.0f}s.")
 
 
