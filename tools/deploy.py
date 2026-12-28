@@ -1903,7 +1903,7 @@ def ui_skip_decision(stage: str, commit: str | None, fingerprint: str | None, re
 
 UI_PROOF_MAX = 500   # passes kept, oldest dropped (a full run is a few dozen jobs)
 UI_PROOF_MAX_AGE_S = 7 * 24 * 3600   # an older pass is not reused
-_PROOF_PARTS = (("tree", "the committed files"), ("borrowed", "the borrowed inputs (art, game data)"),
+_PROOF_PARTS = (("files", "the files this check depends on"), ("borrowed", "the borrowed inputs (art, game data)"),
                 ("users", "the local profiles"), ("env", "Python or Playwright"))
 
 
@@ -1925,11 +1925,44 @@ def _folder_digest(folder: Path) -> str:
     return h.hexdigest()
 
 
+def _tree_files(tree: str) -> dict:
+    """{path: "mode type blob"} of every committed file under `tree`, from one git call. Raises when unreadable."""
+    r = _git_out(Path(LOCAL), "ls-tree", "-r", "-z", "--full-tree", tree)
+    if r.returncode or not r.stdout:
+        raise OSError(f"git ls-tree {tree[:7]} failed")
+    entries = r.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    return {path: what for what, _, path in (e.partition("\t") for e in entries if e)}
+
+
+def _job_files(job, files: dict) -> dict:
+    """The entries of `files` that can change what `job` finds: all but ui_skippable_path paths and those
+    ui_checks.affects places elsewhere."""
+    return {p: v for p, v in files.items() if not ui_skippable_path(p) and ui_checks.affects(job, p)}
+
+
+def _job_digest(job, files: dict) -> str:
+    h = hashlib.sha256()
+    for path, what in sorted(_job_files(job, files).items()):
+        h.update(f"{what}\t{path}\0".encode("utf-8", errors="surrogateescape"))
+    return h.hexdigest()
+
+
+def _changed_names(job, old_tree, files: dict) -> str:
+    """" (up to 3 files of `job` that differ from `old_tree`)", or "" when that can't be told."""
+    try:
+        was, now = _job_files(job, _tree_files(old_tree)), _job_files(job, files)
+        names = sorted(p for p in was.keys() | now.keys() if was.get(p) != now.get(p))
+    except Exception:   # only the wording depends on it
+        return ""
+    more = f" +{len(names) - 3} more" if len(names) > 3 else ""
+    return f" ({', '.join(names[:3])}{more})" if names else ""
+
+
 def ui_inputs_key(commit: str | None) -> tuple[dict | None, str]:
     """(the files a browser job's pass depends on, "") or (None, why it can't be told). Taken BEFORE the
     export is made and handed to check_ui, which takes it again: an input that changed in between, or while
-    the checks ran, would otherwise be recorded as checked. The committed tree and the local profiles count
-    by content. Borrowed files do too, but borrowed folders (art included, since export-check does not run
+    the checks ran, would otherwise be recorded as checked. The committed tree (cut down per job when a pass
+    is recorded or looked up: _job_digest) and the local profiles count by content. Borrowed files do too, but borrowed folders (art included, since export-check does not run
     check_art and so can't trust art_manifest.json) count by each file's path, size and modified time."""
     try:
         if not commit:
@@ -1980,26 +2013,40 @@ def read_ui_proofs() -> list:
 
 
 def reusable_jobs(jobs, key: dict) -> tuple[list, list, str]:
-    """(jobs that passed on this very key, jobs to run, why those run)."""
+    """(jobs that passed on this very key, jobs to run, why those run). The key's tree counts, per job, only as
+    the files that can change what it finds."""
     try:
         passes = read_ui_proofs()
     except Exception as e:
         return [], list(jobs), f"the record of passes is unreadable ({type(e).__name__}: {e})"
+    try:
+        files = _tree_files(key["tree"])
+    except Exception as e:
+        return [], list(jobs), f"the committed files could not be listed ({type(e).__name__}: {e})"
     reused, todo, reasons = [], [], []
     oldest = time.time() - UI_PROOF_MAX_AGE_S
     for job in jobs:
         same = [x for x in passes if x.get("job") == _job_id(job)]
         fresh = [x for x in same if isinstance(x.get("recorded_at"), (int, float)) and x["recorded_at"] >= oldest]
-        if any(all(x.get(k) == v for k, v in key.items()) for x in fresh):
+        want = _proof_of(job, key, files)
+        if any(all(x.get(k) == want[k] for k, _ in _PROOF_PARTS) for x in fresh):
             reused.append(job)
             continue
         todo.append(job)
-        differs = ([words for k, words in _PROOF_PARTS if same[-1].get(k) != key[k]] if same else [])
+        differs = []
+        for k, words in (_PROOF_PARTS if same else ()):
+            if same[-1].get(k) != want[k]:
+                differs.append(words + (_changed_names(job, same[-1].get("tree"), files) if k == "files" else ""))
         reason = (f"{', '.join(differs)} differ from its last pass" if differs
                   else f"its last pass is older than {UI_PROOF_MAX_AGE_S // 86400} days" if same
                   else "no pass recorded for it")
         reasons.append(f"{job.label}: {reason}")
     return reused, todo, "; ".join(reasons)
+
+
+def _proof_of(job, key: dict, files: dict) -> dict:
+    """What a pass of `job` on `key` is matched by: its own files' digest in place of the whole tree."""
+    return {**{k: v for k, v in key.items() if k != "tree"}, "files": _job_digest(job, files)}
 
 
 def record_ui_proofs(jobs, key: dict) -> None:
@@ -2013,10 +2060,12 @@ def record_ui_proofs(jobs, key: dict) -> None:
             passes = read_ui_proofs()
         except (ValueError, KeyError, TypeError):
             passes = []   # a damaged store is replaced
-        new = [{"job": _job_id(j), **key} for j in jobs]
-        passes = [x for x in passes if {k: v for k, v in x.items() if k != "recorded_at"} not in new]
+        files = _tree_files(key["tree"])
+        new = [{"job": _job_id(j), **_proof_of(j, key, files)} for j in jobs]
+        passes = [x for x in passes if {k: v for k, v in x.items() if k not in ("recorded_at", "tree")} not in new]
         now = time.time()
-        passes += [{**x, "recorded_at": now} for x in new]
+        # "tree" is not matched on: it only lets a later run name the files that differ.
+        passes += [{**x, "tree": key["tree"], "recorded_at": now} for x in new]
         f = _proof_file()
         fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f.name + ".", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -2037,7 +2086,7 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None,
     no list names runs every check, and says so. A check that can't run (no local profiles, no Playwright, a
     browser that won't start, a timeout) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1,
     DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
-    A job that already passed on the same committed tree, borrowed inputs, local profiles and Python and
+    A job that already passed on the same committed files it depends on, borrowed inputs, local profiles and Python and
     Playwright versions (ui_proof_key; release.py export-check records them) is not run again, for up to
     UI_PROOF_MAX_AGE_S. `inputs` is ui_inputs_key(commit) from before the export; without it nothing is reused
     or recorded, and if it no longer holds, nothing is recorded and the result is False.

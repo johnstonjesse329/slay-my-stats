@@ -456,6 +456,7 @@ class UiProofReuse(unittest.TestCase):
         for target, new in (("LOCAL", self.root), ("SRC", self.root),
                             ("_proof_file", lambda: self.store),
                             ("ui_inputs_key", lambda commit: (dict(self.key), "")),
+                            ("_tree_files", lambda tree: {"dashboard.css": tree}),
                             ("ui_proof_key", self.proof_key)):
             p = mock.patch.object(deploy, target, new)
             p.start()
@@ -503,7 +504,7 @@ class UiProofReuse(unittest.TestCase):
             self.store.unlink()
             self.key = dict(self.KEY)
             self.check()
-            self.key[part] = "other"
+            self.key["tree" if part == "files" else part] = "other"
             _, ran, out = self.check()
             self.assertEqual(ran, first, part)
             self.assertIn(words, out)

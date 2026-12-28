@@ -353,13 +353,17 @@ the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
 
 Each browser job (a check with its pages and window sizes) that passes on an export is recorded in the git common
 dir (`slay-my-stats-ui-proof.json`, the newest 500). The gamma deploy does not run a job again when the same job
-passed with the same committed tree, ignored inputs (art and game data), local profiles and Python and Playwright
-versions, within the last 7 days. The ignored inputs and profiles are read before the export and again after the
+passed with the same committed files it depends on, ignored inputs (art and game data), local profiles and Python and
+Playwright versions, within the last 7 days. A job depends on every committed file except: `infra/`, `docs/`, `.md` and
+`test_*.py` tool files; the tool pages under `tools/` that `NO_UI` in `tools/ui_checks.py` names (not the `site/`
+entries, which the build reads); and files that the `tools/ui_checks.py` selection places only on other checks or other
+pages. A file the selection ignores or does not know counts for every job, as do the modules the build and preview
+server import. The ignored inputs and profiles are read before the export and again after the
 checks; if they differ, nothing is recorded and the gamma UI baseline does not move. Borrowed folders (art
 included) count by each file's path, size and modified time; one that can't be listed, or holds a directory
 symlink, means everything runs. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
-could-not-run jobs are never recorded, nor is any run with a `DEPLOY_SKIP_*` check switch set. A merge that changes
-the tree runs everything it selects.
+could-not-run jobs are never recorded, nor is any run with a `DEPLOY_SKIP_*` check switch set. So a merge of branches
+that only changed files a job does not depend on reuses that job's pass.
 
 #### Intent checks
 

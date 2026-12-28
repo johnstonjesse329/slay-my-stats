@@ -3,6 +3,7 @@ browser-check scheduling that rides with the same change."""
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -239,6 +240,90 @@ class DeployStamp(unittest.TestCase):
             with mock.patch.object(time, "time_ns", return_value=1):
                 deploy.note_deploy_finished()
             self.assertGreater(int(deploy._last_deploy_file().read_text()), a)
+
+
+class ReuseByFile(unittest.TestCase):
+    """A job's pass holds while the committed files it depends on do, on a real git history."""
+    BASE = ("dashboard.css", "build_site.py", "run.py", "js/partners.js", "js/data.js", "site/feedback.js",
+            "site/pages/about.html", "tools/check_popups.py", "tools/release.py", "tools/power_curve/power_curve.html")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.commit(*self.BASE)
+        for target, new in (("LOCAL", self.repo), ("_proof_file", lambda: Path(tmp.name) / "proof.json")):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.jobs = ui_checks.plan_jobs(ui_checks.select(None))
+        deploy.record_ui_proofs(self.jobs, self.key())
+
+    def git(self, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false",
+                               "-c", "core.hooksPath=none", *args], cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self, *paths, text="1"):
+        for path in paths:
+            f = self.repo / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(f"{path} {text}", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+
+    def key(self):
+        return {"tree": self.git("rev-parse", "HEAD^{tree}"), "borrowed": "b", "users": "u", "env": "e"}
+
+    def rerun(self, *paths):
+        """(the jobs that run after changing `paths`, why)."""
+        self.commit(*paths, text="2")
+        _, todo, why = deploy.reusable_jobs(self.jobs, self.key())
+        return todo, why
+
+    def test_two_branches_with_unrelated_files_merged_are_reused(self):
+        self.git("checkout", "-q", "-b", "other")
+        self.commit("docs/x.md", "infra/lambda/ingest/handler.py", "README.md")
+        self.git("checkout", "-q", "main")
+        self.commit("tools/test_x.py", "tools/power_curve/power_curve.html")
+        self.git("merge", "-q", "--no-ff", "-m", "m", "other")
+        reused, todo, _ = deploy.reusable_jobs(self.jobs, self.key())
+        self.assertEqual((len(reused), todo), (len(self.jobs), []))
+
+    def test_files_every_job_depends_on_rerun_all(self):
+        for path in ("dashboard.css", "js/data.js", "run.py", "build_site.py", "site/feedback.js",
+                     "site/pages/about.html", "tools/release.py", "tools/brand_new.json", "js/brand-new.js",
+                     "tools/art_manifest.py"):
+            todo, why = self.rerun(path)
+            self.assertEqual(todo, self.jobs, path)
+            self.assertIn(path, why)
+            deploy.record_ui_proofs(self.jobs, self.key())
+
+    def test_a_check_script_reruns_its_jobs(self):
+        todo, _ = self.rerun("tools/check_popups.py")
+        self.assertEqual({j.check.name for j in todo}, {"popups"})
+
+    def test_a_page_file_reruns_only_the_jobs_on_its_pages(self):
+        todo, why = self.rerun("js/partners.js")
+        want = [j for j in self.jobs
+                if j.check.name == "bundle_smoke" or "partners" in ui_checks.job_pages(j)]
+        self.assertEqual(todo, want)
+        self.assertLess(len(todo), len(self.jobs))
+        self.assertIn("js/partners.js", why)
+
+    def test_a_record_of_the_old_shape_does_not_match(self):
+        old = [{"job": deploy._job_id(j), **self.key(), "recorded_at": time.time()} for j in self.jobs]
+        deploy._proof_file().write_text(json.dumps({"passes": old}), encoding="utf-8")
+        _, todo, why = deploy.reusable_jobs(self.jobs, self.key())
+        self.assertEqual(todo, self.jobs)
+        self.assertIn("files this check depends on", why)
+
+    def test_an_unlistable_tree_runs_everything(self):
+        _, todo, why = deploy.reusable_jobs(self.jobs, {**self.key(), "tree": "0" * 40})
+        self.assertEqual(todo, self.jobs)
+        self.assertIn("could not be listed", why)
 
 
 class UiScheduling(unittest.TestCase):
