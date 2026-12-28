@@ -515,9 +515,47 @@ def test_a_missing_run_with_a_seed_the_upload_check_refuses_passes(tmp_path, see
     assert [f["exception"] for f in found] == [cp.UNSAFE_SEED if passes else None]
 
 
+def carded(*props, teammate=False, **changes):
+    doc = missing_run(**changes)
+    card = {"id": "CARD.ZAP", "props": {"strings": list(props)}}
+    if teammate:
+        doc["players"].append({"id": "2002", "character": "CHARACTER.TESTER", "deck": [card]})
+    else:
+        doc["players"][0]["deck"].append(card)
+    return doc
+
+
+FREE_TEXT = {"name": "Note", "value": "some free text"}
+
+
+@pytest.mark.parametrize("doc, passes", [
+    (carded(FREE_TEXT), True),
+    (carded({"name": "A Note", "value": 1}), True),
+    (carded({"name": "Count", "value": 2 ** 53 + 1}), True),
+    (carded({"name": "Notes", "value": ["fine", "not fine"]}), True),
+    (carded(FREE_TEXT, teammate=True), False),
+    (carded({"name": "Note", "value": "ONEWORD"}, {"name": "Count", "value": 2 ** 53}), False),
+], ids=["text", "name", "int", "list", "teammate", "safe"])
+def test_a_missing_run_passes_only_when_its_own_card_text_is_refused(tmp_path, doc, passes):
+    data = folder(tmp_path)
+    add_copy(data, doc)
+    checked, passed, found = cp.check(data, GAME, {"completeness"})
+    assert (not cp.failures(found)) is passes and (passed == checked) is passes
+    assert [f["exception"] for f in found] == [cp.UNSAFE_CARD if passes else None]
+
+
+def test_a_refused_copy_beside_a_clean_copy_of_a_missing_run_fails(tmp_path):
+    data = folder(tmp_path)
+    add_copy(data, carded(FREE_TEXT), "b")
+    add_copy(data, missing_run(), "c")
+    assert failed(data) == {"completeness"}
+
+
 def test_the_seed_pattern_is_the_upload_checks():
     handler = (cp.ROOT / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
     assert f'SAFE_STRING_RE = re.compile(r"{cp.SAFE_SEED.pattern}")' in handler
+    assert f"MAX_ABS_INT = 2 ** {cp.MAX_ABS_INT.bit_length() - 1}\n" in handler
+    assert "MAX_DEPTH = 12\n" in handler
 
 
 def test_a_failed_player_check_raises_a_safe_error_that_crosses_processes(monkeypatch):
