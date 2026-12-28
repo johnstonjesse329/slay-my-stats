@@ -48,7 +48,10 @@ NULL stays where a log cannot say: tel_runs p_* / clean_turns. Checked against t
 most columns 95-100 % equal; the differences are in the build's own rules (restart handling, matching, alignment).
 `--telemetry` (an old telemetry.duckdb) is optional now and only seeds runs without a log.
 
-Guard: an incremental build runs in one transaction and, before it commits, compares with the table
+Every build, full or incremental, loads in one transaction: a failed build commits no rows. A new database
+is left with its empty tables, and a full rebuild has already removed the old file.
+
+Guard: before it commits, an incremental build compares with the table
 list and row counts it started from. A table gone, or any table with fewer rows (file-derived tables
 excepted when a file was removed or changed; meta and tel_card_play_rate are rebuilt), raises
 RuntimeError naming it and rolls everything back. `--full` accepts a loss on purpose.
@@ -869,6 +872,16 @@ DATA_VIEWS = ("card_last_change", "deck_jobs_at_fight", "card_choices_v", "final
               "cards_lost_v", "relics_v", "relic_choices_v", "data_coverage", "data_missing_ids")
 
 
+def insert_rows(con, table, rows, chunk=500):
+    """executemany in multi-row INSERTs of up to `chunk` rows, much faster in DuckDB. No rows, no statement."""
+    if not rows:
+        return
+    one = "(" + ", ".join("?" * len(rows[0])) + ")"
+    for i in range(0, len(rows), chunk):
+        part = rows[i:i + chunk]
+        con.execute(f"INSERT INTO {table} VALUES " + ", ".join([one] * len(part)), [v for r in part for v in r])
+
+
 def load_defs(con, rs):
     """card_defs / relic_defs / potion_defs: one row per (build, id) for every game-build snapshot, with the
     payload hash `version` (tools/game_data_resolver.py). The `cards` table is the CURRENT top-level data
@@ -898,7 +911,7 @@ def load_defs(con, rs):
                     out.append((b, i, v, names.get(i), p["rarity"], _j(p["vars"])))
     for t, rows in (("card_defs", cards), ("relic_defs", relics), ("potion_defs", potions)):
         if rows:
-            con.executemany(f"INSERT INTO {t} VALUES ({', '.join('?' * len(rows[0]))})", rows)
+            insert_rows(con, t, rows)
 
 
 def refresh_data_build(con, rs):
@@ -1091,7 +1104,7 @@ def load_shop(con, args, only=None):
             for item, r in con.execute(f"SELECT {kind}, rarity FROM {table} WHERE build = ?", [rb]).fetchall():
                 rows.append((b, kind, item, r, shop_base(kind, r, item), roll))
     if rows:
-        con.executemany("INSERT INTO _base VALUES (?, ?, ?, ?, ?, ?)", rows)
+        insert_rows(con, "_base", rows)
     con.execute("""CREATE TEMP TABLE _shop AS
         SELECT t.run_id, t.floor, t.act, t.gold AS gold_after, r.ascension, t.entry_gold, coalesce(t.gold_gained, 0) AS gg
         FROM (SELECT *, lag(gold) OVER (PARTITION BY run_id ORDER BY idx) AS entry_gold FROM timeline WHERE run_id IN (SELECT run_id FROM _only)) t
@@ -2002,7 +2015,8 @@ def save_telemetry(db, out):
 
 
 def build(args):
-    """Builds or updates the database; on any failure an incremental update is rolled back whole."""
+    """Builds or updates the database in one transaction; on any failure, full or incremental, it is rolled back
+    and no rows are written."""
     holder = {}
     try:
         return _build(args, holder)
@@ -2116,11 +2130,12 @@ def _build(args, holder):
     con.execute("CREATE TABLE IF NOT EXISTS build_state (key VARCHAR PRIMARY KEY, value VARCHAR)")
     have = set(table_counts(con))
     tel = Path(args.telemetry) if args.telemetry and args.telemetry.lower() != "none" else None
-    if before is not None:
-        con.begin()
+    # One transaction for the whole build, full or incremental: a failed build writes no rows, and DuckDB
+    # does not commit every INSERT to disk on its own. build() rolls it back.
+    con.begin()
     cols = {k: [r[0] for r in con.execute(f"DESCRIBE {k}").fetchall() if r[0] not in DERIVED_COLUMNS]
             for k in list(SCHEMA) + ["run_files"]}
-    # Changed or vanished files: drop every row their runs left behind, in its own transaction.
+    # Changed or vanished files: drop every row their runs left behind.
     gone = changed + removed
     if gone:
         ph = ", ".join("?" * len(gone))
@@ -2319,7 +2334,7 @@ def _build(args, holder):
     if before is not None:
         file_tables = set(SCHEMA) | {"run_files", "files"} if (changed or removed) else set()
         check_not_smaller(before, table_counts(con), file_tables)
-        con.commit()
+    con.commit()
     con.close()
     print(f"run_db: {mode}: files unchanged {unchanged}, added {len(added)}, changed {len(changed)}, "
           f"removed {len(removed)}; {time.time() - t0:.1f} s")
