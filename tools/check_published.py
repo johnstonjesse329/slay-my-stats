@@ -5,6 +5,7 @@
 
 DIR is read only and holds raw/<account>/*.gz (uploaded run files, one JSON per line),
 ids/<account>.json.gz ({"slug": ...}) and users/ (the published month files and _stats.json.gz).
+The answer_key rule also compares the published folder with tools/answer_key.json.
 The account folder names are private: nothing here prints them or writes them to the output.
 
 Each rule below works a figure out from the source on its own and compares it with the published
@@ -55,6 +56,7 @@ from game_builds import build_key  # noqa: E402
 from game_data_resolver import Resolver  # noqa: E402
 
 MONTHS = "????-??.json.gz"
+KEY = ROOT / "tools" / "answer_key.json"  # runs of one public profile, read by hand from their run files
 ASSISTED_MODS = {"spireadvisor", "speedx"}  # auto-play mods: left out of every site-wide figure
 UNCOUNTED_MODES = ("daily", "blitz", "custom")  # site totals count these in allRuns only
 # Relics and events whose own screen offers cards (game source: Models/Relics/LeadPaperweight.cs,
@@ -489,21 +491,40 @@ def rule_potions(run):
     return len(run.fight_nodes), bad
 
 
+def _held_picks(run):
+    """For each floor, the picked relics this player really held: each is in the final relic list or
+    among relics_removed from that floor on. A pick in neither went to someone else (a co-op chest
+    hands it to a teammate). The latest picks are matched first."""
+    removed = [Counter(s.get("relics_removed") or []) for s in run.stats]
+    final = Counter(ids(run.player.get("relics")))
+    held = [[] for _ in run.stats]
+    for n in reversed(range(len(run.stats))):
+        for relic in ids(_picked(run.stats[n], "relic_choices"), "choice"):
+            gone = next((r for r in removed[n:] if r[relic] > 0), None)
+            source = final if gone is None else gone
+            if source[relic] > 0:
+                source[relic] -= 1
+                held[n].append(relic)
+    return held
+
+
 def rule_fight_relics(run):
     """Relics held going into an elite or boss. A relic with no recorded pick counts from the floor
     written on the relic itself, or from the start when it has none."""
-    picked = lambda s: len([x for x in _picked(s, "relic_choices") if x.get("choice")])
-    removed = lambda s: len(s.get("relics_removed") or [])
-    start = len(ids(run.player.get("relics"))) + sum(removed(s) - picked(s) for s in run.stats)
+    picks = _held_picks(run)
+    removed = [len(s.get("relics_removed") or []) for s in run.stats]
+    start = len(ids(run.player.get("relics"))) + sum(removed) - sum(map(len, picks))
     unrecorded = Counter(ids(run.player.get("relics")))
-    unrecorded -= Counter(c for s in run.stats for c in ids(_picked(s, "relic_choices"), "choice"))
+    unrecorded -= Counter(c for floor in picks for c in floor)
     late = []  # floors (from 1) of the unrecorded relics
     for relic in run.player.get("relics") or []:
         if unrecorded[relic.get("id")] > 0 and (number(relic.get("floor_added_to_deck")) or 0) > 1:
             unrecorded[relic.get("id")] -= 1
             late.append(relic["floor_added_to_deck"])
-    before = [held + sum(floor <= n for floor in late)
-              for n, held in enumerate(_held_before(run, picked, removed, start - len(late)))]
+    before, held = [], start - len(late)
+    for n, (got, gone) in enumerate(zip(picks, removed)):
+        before.append(held + sum(floor <= n for floor in late))
+        held += len(got) - gone
     bad = fight_count(run)
     for n, k, fight in run.fights():
         bad += differs(f"fights[{k}].relics", fight.get("relics"), before[n])
@@ -581,6 +602,7 @@ RULES = [
     Rule("cards_in_turn", "records.cardsInTurn", "log play1 events", rule_cards_turn),
     Rule("energy_in_turn", "records.energyInTurn", "log turn0 and energy+ events", rule_energy_turn),
     Rule("site_totals", "users/_stats.json.gz", "a count of the published runs"),
+    Rule("answer_key", "the published run", "tools/answer_key.json, read by hand"),
 ]
 BY_NAME = {r.name: r for r in RULES}
 
@@ -661,6 +683,75 @@ def fastest_wins(stats, candidates):
         got = tuple(rec.get(k) for k in ("mins", "slug", "char", "ts")) if rec else None
         tied = [c for c in mine if c[0] == best]
         yield f"{mode}.records.fastestWin", got, got if got in tied else (tied[0] if tied else None)
+
+
+# -- Answer key ---------------------------------------------------------------
+
+def card_name(card):
+    """A card as the key names it: no CARD. prefix and no upgrade mark."""
+    return str(card).replace("CARD.", "").split("+")[0]
+
+
+def key_differences(pub, expected):
+    """(field, published, key) wherever a published run differs from the hand-read one. A null in the
+    key is not compared."""
+    fights, want = pub.get("fights") or [], expected["fights"]
+    pairs = [("won", pub.get("won"), expected["won"]),
+             ("asc", pub.get("asc"), expected["ascension"]),
+             ("floor", pub.get("floor"), expected["floors"]),
+             ("finalDeck (count)", len(pub.get("finalDeck") or []), expected["final_deck_size"]),
+             ("finalRelics (count)", len(pub.get("finalRelics") or []), expected["final_relic_count"]),
+             ("goldGained", pub.get("goldGained"), expected["gold_gained_total"]),
+             ("fights (count)", len(fights), len(want))]
+    for k, (fight, key) in enumerate(zip(fights, want)):
+        potions, relics = key["potions_held"], key["relics_held"]
+        pairs += [(f"fights[{k}].won", fight.get("won"), key["result"] == "won"),
+                  (f"fights[{k}].hp", fight.get("hp"), key["hp_entering"])]
+        if potions is not None:
+            pairs.append((f"fights[{k}].potions", fight.get("potions"), len(potions)))
+        if relics is not None:
+            pairs.append((f"fights[{k}].relics", fight.get("relics"), len(relics)))
+    bad = [x for pair in pairs if pair[2] is not None for x in differs(*pair)]
+    timeline = pub.get("timeline") or []
+    for pick in expected.get("choose_a_card_picks") or []:
+        if pick["screen"] == "SEA_GLASS":
+            continue  # the file lists no turned-down cards, and no list on the page holds these picks
+        n = pick["floor"] - 1  # the key counts floors from 1
+        picked = Counter(map(card_name, pick["picked"]))
+        if pick.get("turned_down"):
+            shown = Counter(map(card_name, (timeline[n].get("cardsRewarded") or []) if n < len(timeline) else []))
+            if picked - shown:  # one finding per pick screen
+                bad.append((f"timeline[{n}].cardsRewarded", "missing", sorted((picked - shown).elements())))
+            continue
+
+        def on_floor(field):
+            return Counter(card_name(card) for card, at in (pub.get(field) or {}).items()
+                           for o in at if o.get("floor") == n)
+
+        gained, offered = on_floor("eventCardsGained"), on_floor("cardsOffered")
+        bad += [(f"floor {n} eventCardsGained", "missing", card) for card in sorted(picked - gained)]
+        bad += [(f"floor {n} cardsOffered", card, "not an offer") for card in sorted(picked) if offered[card]]
+    return bad
+
+
+def check_key(data, since):
+    """(checked, passed, found) of the answer_key rule. A key run that is not published fails."""
+    key = json.loads(Path(KEY).read_text(encoding="utf-8"))
+    slug, checked, passed, found = key["player"], Counter(), Counter(), []
+    pubs = dict(published_runs(data, slug))
+    for entry in key["runs"]:
+        ts = entry["start_time"]
+        if since is not None and ts < since:
+            continue
+        pub = pubs.get(ts)
+        bad = [("runs", "not published", "published")] if pub is None else key_differences(pub, entry["expected"])
+        checked["answer_key"] += 1
+        if not bad:
+            passed["answer_key"] += 1
+        found += [{"rule": "answer_key", "run": slug, "ts": ts, "version": entry.get("version") or "?",
+                   "field": name, "published": published, "expected": expected, "exception": None,
+                   "unjudged": None} for name, published, expected in bad]
+    return checked, passed, found
 
 
 # -- Running ------------------------------------------------------------------
@@ -828,6 +919,11 @@ def check(data, game=None, rule_names=None, since=None, workers=0):
         passed += p
         found += f
         totals.update(t)
+    if "answer_key" in names:
+        c, p, f = check_key(data, since)
+        checked += c
+        passed += p
+        found += f
     if "site_totals" in names and since is None:  # totals are all-time: not checkable for part of it
         stats = read_gz(data / "users" / "_stats.json.gz")
         candidates = [k for k in totals if isinstance(k, tuple)]
@@ -933,7 +1029,8 @@ def main(argv=None):
     what.add_argument("--data", type=Path, help="pinned data folder (raw/, ids/, users/), read only")
     what.add_argument("--diff", nargs=2, metavar=("OLD", "NEW"), help="list what changed between two published folders")
     ap.add_argument("--rule", action="append", choices=sorted(BY_NAME), help="run only this rule (repeatable)")
-    ap.add_argument("--since", help="only runs started on or after this date (YYYY-MM-DD, UTC); skips site_totals")
+    ap.add_argument("--since", help="only runs started on or after this date (YYYY-MM-DD, UTC); skips site_totals "
+                                    "and answer_key")
     ap.add_argument("--out", type=Path, default=ROOT / "local_data" / "check_published.json")
     args = ap.parse_args(argv)
     out = args.out.resolve()
@@ -953,7 +1050,7 @@ def main(argv=None):
         since = datetime.datetime.fromisoformat(args.since).replace(tzinfo=datetime.timezone.utc).timestamp()
     names = set(args.rule or BY_NAME)
     if since is not None and not args.rule:
-        names.discard("site_totals")
+        names -= {"site_totals", "answer_key"}
     avoid_cpu0()
     checked, passed, found = check(args.data, None, names, since, max(1, min((os.cpu_count() or 2) - 1, 11)))
     out.write_text(json.dumps([{**f, "run": f["run"] if f["ts"] is None else f"{f['run']} {f['ts']}"}
