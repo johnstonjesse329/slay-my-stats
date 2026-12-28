@@ -3385,6 +3385,101 @@ class LambdaHandlerTests(unittest.TestCase):
         self.assertIn(key, alerts[0])
         self.assertIn("Task timed out", alerts[0])
 
+class ParserFloorTests(unittest.TestCase):
+    """HP, potions and relics held entering a floor, and picks on choose-a-card screens."""
+
+    @staticmethod
+    def stat(hp=70, **extra):
+        return {"current_hp": hp, "max_hp": 80, **extra}
+
+    def parse(self, *nodes, **extra):
+        history = [[{"map_point_type": kind, "rooms": [{"model_id": room}], "player_stats": [ps]}
+                    for kind, room, ps in nodes]]
+        return handler.run.parse_run_data(minimal_run(1700000001, map_point_history=history, **extra))
+
+    def entering(self, run_doc):
+        return ([f["hp"] for f in run_doc["fights"]], [n["hpBefore"] for n in run_doc["timeline"]])
+
+    def test_hp_entering_an_abandoned_or_fatal_floor_is_the_previous_floors(self):
+        for name, last in (("abandoned", {"current_hp": 0, "max_hp": 80}),
+                           ("death", {"current_hp": 0, "max_hp": 80, "damage_taken": 90, "hp_healed": 6})):
+            with self.subTest(name):
+                got = self.parse(("monster", "E.A", self.stat(55)), ("elite", "E.B", last))
+                self.assertEqual(self.entering(got), ([55], [55, 55]))
+
+    def test_hp_on_the_first_floor_and_after_a_blank_record_uses_the_floors_own_stats(self):
+        own = self.stat(60, damage_taken=15, hp_healed=5)
+        self.assertEqual(self.entering(self.parse(("elite", "E.A", own))), ([70], [70]))
+        got = self.parse(("monster", "E.A", {"current_hp": 0, "max_hp": 0}), ("elite", "E.B", own))
+        self.assertEqual(self.entering(got), ([70], [0, 70]))
+
+    def screen_node(self, source, taken, skipped, handed=()):
+        ps = self.stat(cards_gained=[{"id": c} for c in (*taken, *handed)],
+                       card_choices=[{"card": {"id": c}, "was_picked": False} for c in skipped])
+        kind, _, name = source.partition(".")
+        if kind == "RELIC":
+            ps["relic_choices"] = [{"choice": source, "was_picked": True}]
+            return ("ancient", "EVENT.NEOW", ps)
+        option = handler.run.SCREEN_EVENTS[source][0]
+        ps["event_choices"] = [{"title": {"key": f"{name}.pages.INITIAL.options.{option}.title"}}]
+        return ("unknown", source, ps)
+
+    def test_each_choose_a_card_screen_counts_its_taken_cards(self):
+        sources = {"RELIC.LEAD_PAPERWEIGHT": (1, ()), "RELIC.HEFTY_TABLET": (1, ("CARD.INJURY",)),
+                   "RELIC.MASSIVE_SCROLL": (1, ()), "EVENT.BRAIN_LEECH": (1, ()),
+                   "EVENT.ROOM_FULL_OF_CHEESE": (2, ())}
+        for source, (count, handed) in sources.items():
+            for took in (True, False):
+                with self.subTest(source, taken=took):
+                    taken = [f"CARD.T{i}" for i in range(count)] if took else []
+                    got = self.parse(self.screen_node(source, taken, ["CARD.NO"], handed))
+                    node = got["timeline"][0]
+                    self.assertEqual(node["cardsRewarded"], taken)
+                    self.assertEqual(node["cardPicked"], taken[0] if taken else None)
+                    self.assertEqual(node["cardsSkipped"], ["CARD.NO"])
+                    self.assertEqual({c: [o["picked"] for o in v] for c, v in got["cardsOffered"].items()},
+                                     {"CARD.NO": [False], **{c: [True] for c in taken}})
+                    self.assertNotIn("eventCardsGained", got)
+
+    def test_a_handed_over_card_beside_a_screen_is_not_a_pick(self):
+        kind, room, ps = self.screen_node("RELIC.LEAD_PAPERWEIGHT", ["CARD.T0"], ["CARD.NO"])
+        ps["relic_choices"].insert(0, {"choice": "RELIC.SCROLL_BOXES", "was_picked": True})
+        ps["cards_gained"] = [{"id": c} for c in
+                              ("CARD.B1", "CARD.B2", "CARD.B3", "CARD.T0", "CARD.NEOWS_FURY", "CARD.DEBT")]
+        got = self.parse((kind, room, ps))
+        self.assertEqual(got["timeline"][0]["cardsRewarded"], ["CARD.T0"])
+        # No screen on the node: a gained card beside an unpicked reward stays unpicked.
+        plain = self.stat(cards_gained=[{"id": "CARD.X"}],
+                          card_choices=[{"card": {"id": "CARD.NO"}, "was_picked": False}])
+        self.assertEqual(self.parse(("unknown", "EVENT.X", plain))["timeline"][0]["cardsRewarded"], [])
+
+    def test_blitz_draft_counts_its_taken_cards(self):
+        ps = self.stat(cards_gained=[{"id": c} for c in ("CARD.A", "CARD.B", "CARD.C")],
+                       card_choices=[{"card": {"id": "CARD.NO"}, "was_picked": False}])
+        got = self.parse(("ancient", "EVENT.NEOW", ps), game_mode="blitz")
+        self.assertEqual(got["timeline"][0]["cardsRewarded"], ["CARD.A", "CARD.B", "CARD.C"])
+
+    def test_potions_and_relics_held_entering_a_fight(self):
+        got_two = self.stat(potion_choices=[{"choice": "POTION.A", "was_picked": True},
+                                            {"choice": "POTION.B", "was_picked": True}])
+        player = {"character": "CHARACTER.IRONCLAD", "deck": [],
+                  "relics": [{"id": "RELIC.A", "floor_added_to_deck": 2},
+                             {"id": "RELIC.B", "floor_added_to_deck": 3}]}
+        got = self.parse(("monster", "E.A", got_two),
+                         ("monster", "E.B", self.stat(potion_discarded=["POTION.A"])),
+                         ("elite", "E.C", self.stat()), players=[player])
+        # RELIC.A came from the floor just before the fight, RELIC.B from the fight itself.
+        self.assertEqual((got["fights"][0]["potions"], got["fights"][0]["relics"]), (1, 1))
+
+    def test_the_hand_written_curse_list_matches_the_game(self):
+        path = Path(__file__).resolve().parents[2] / "card_data.json"
+        if not path.exists():
+            self.skipTest("no card_data.json (built from the game)")
+        cards = json.loads(path.read_text(encoding="utf-8"))
+        curses = {cid for cid, meta in cards.items() if meta.get("type") == "Curse"}
+        self.assertEqual(curses - handler.run.CURSE_CARDS, set())
+
+
 class ValidatorTests(unittest.TestCase):
     """The parser validator must reject a parse that picked the wrong player.
 
