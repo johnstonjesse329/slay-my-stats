@@ -74,8 +74,10 @@ const POPUP_MAX_SLIDE = 80;
 //                    `clipped` class; any other box is never given a scrollbar or a height smaller than its
 //                    content: it is clamped into the window and may overlap `avoid`.
 // The first side where the whole box fits without covering the anchor or `avoid` wins; else the first where it
-// fits whole covering only `avoid` (never the anchor); else, for a scrollable box taller than the window, the roomiest side with a
-// max-height; else the box is clamped into the window. Always inside the window on both axes.
+// fits whole covering only `avoid` (never the anchor); else the first where it fits whole once slid past a keepOut
+// rect by however far that takes (the two passes before slide at most POPUP_MAX_SLIDE); else, for a scrollable box
+// taller than the window, the roomiest side with a max-height; else the box is clamped into the window. Always
+// inside the window on both axes.
 function placePopup(box, anchor, opts = {}) {
   const { sides = ["below", "above", "right", "left"], margin = 8, align = "center", stickyAware = true,
     scrollable = false, container = null } = opts;
@@ -103,7 +105,7 @@ function placePopup(box, anchor, opts = {}) {
   const yStart = () => clampY(align === "start" ? a.top : cy - h / 2);
 
   // Where the box would sit on a side: left/top, the cross axis held inside the free area, the main axis not.
-  const cand = (side, raw = false) => {
+  const cand = (side, raw = false, maxSlide) => {
     let left, top;
     if (side === "below" || side === "above") {
       left = xStart();
@@ -136,18 +138,18 @@ function placePopup(box, anchor, opts = {}) {
     // clear-* past the edge of opts.within is no side at all (kept in the raw form, which only sizes a fallback).
     if (!raw && within && (side === "clear-left" || side === "clear-right") &&
         (c.left < within.left - 0.5 || c.right > within.right + 0.5)) return null;
-    return raw ? c : slide(c);
+    return raw ? c : slide(c, maxSlide);
   };
-  // A candidate over a keepOut rect, moved the shortest way (along either axis, at most POPUP_MAX_SLIDE) that
+  // A candidate over a keepOut rect, moved the shortest way (along either axis, at most `max`) that
   // leaves it clear of them, the anchor and the window's edge; null when no move does.
-  const slide = c => {
+  const slide = (c, max = POPUP_MAX_SLIDE) => {
     const hit = keep.find(r => popupOverlap(c, r));
     if (!hit) return c;
     const moves = [[hit.left - margin - c.right, 0], [hit.right + margin - c.left, 0],
       [0, hit.top - margin - c.bottom], [0, hit.bottom + margin - c.top]]
       .sort((m, n) => Math.abs(m[0] + m[1]) - Math.abs(n[0] + n[1]));
     for (const [dx, dy] of moves) {
-      if (Math.abs(dx + dy) > POPUP_MAX_SLIDE) break;   // a nudge, not a different position
+      if (Math.abs(dx + dy) > max) break;   // a nudge, not a different position
       const m = { left: c.left + dx, right: c.right + dx, top: c.top + dy, bottom: c.bottom + dy };
       if (inside(m) && !popupOverlap(m, a) && !keep.some(r => popupOverlap(m, r))) return m;
     }
@@ -162,6 +164,11 @@ function placePopup(box, anchor, opts = {}) {
   }
   if (!pick) for (const side of sides) {
     const c = cand(side);
+    if (c && inside(c) && !popupOverlap(c, a)) { pick = { side, c, fits: true }; break; }
+  }
+  // No side within a nudge: a long slide past keepOut still beats clamping the box over its anchor.
+  if (!pick) for (const side of sides) {
+    const c = cand(side, false, Infinity);
     if (c && inside(c) && !popupOverlap(c, a)) { pick = { side, c, fits: true }; break; }
   }
   let clipped = false;
