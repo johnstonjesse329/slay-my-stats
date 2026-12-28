@@ -94,7 +94,8 @@ selection and the reason for each file without running anything. `tools/select_t
   line.
 - Docs, images and `intent-checks/` select the code naming the file or its folder, the tests that import or load that
   code directly, and tests whose source names the file.
-- The installer scripts (`tools/install_build_watch.ps1`, `tools/install_daily_tests.ps1`) are workflow tools and
+- The installer scripts (`tools/install_build_watch.ps1`, `tools/install_daily_tests.ps1`,
+  `tools/install_daily_data_check.ps1`) are workflow tools and
   select the tests listed for them (`INSTALLERS`). Any other `.ps1` runs the full suite.
 - The runner's recorded timings and known failures (`test_timings.json`, `test_baseline_failures.json`) select the
   runner's own tests.
@@ -188,6 +189,14 @@ two published copies. The `answer_key` rule compares 22 runs of one public profi
 (`tools/answer_key.json`), with what is published for them. A rule that checked nothing also exits 1. For game data it reads, from the checkout it
 runs in, the game-build snapshots in `game_builds/` (required) with `tools/game_builds_policy.json`,
 `tools/retired_ids.json` and `event_catalog.json`.
+
+**Daily data check.** `tools/daily_data_check.py` runs the check above on the live data once a day: read-only AWS,
+`raw/` through the S3 cache, `users/` and `ids/` fetched fresh under the cache root. Its log and `last.json` are in
+the repo folder's `local_data/daily_data_check/`. It shows a popup only for a failure that neither
+`tools/daily_data_check_accepted.json` (rule, optional version, reason) nor the `--baseline FILE` covers, or when
+it cannot finish or a rule checked nothing; `release.py run` prints a warning that never blocks.
+`--baseline FILE --write-baseline` records today's failing runs. `tools/install_daily_data_check.ps1` registers the
+04:00 task (`-DryRun`, `-Remove`, `-Baseline FILE`), which runs from the daily tests worktree.
 
 ### Reading raw uploads and telemetry from S3
 
