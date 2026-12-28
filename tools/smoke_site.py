@@ -31,8 +31,10 @@ With that cookie it also asks POST /auth/upload for one upload slot and requires
 When SMS_SMOKE_BUCKET names the data bucket (deploy sets it for gamma), the note's viewer address must
 be a real address, not empty and not one of CloudFront's own: that is how a broken origin check shows
 (every visitor then looks like one edge server and the per-address limit refuses them all).
-A 429 rate_limited answer (the per-address hourly cap, IP_UPLOADS_PER_HOUR, used up by earlier deploys or tests)
-is inconclusive: the upload checks are skipped with a note, not failed. Any other non-200 still fails.
+A check that could not run is a problem too, starting "COULD NOT CHECK:": a 429 rate_limited answer (the
+per-address hourly cap, IP_UPLOADS_PER_HOUR), a 429 cooldown that is still there after one retry, or
+SMS_SMOKE_BUCKET set without boto3. When those are the only problems, it fails at once instead of retrying
+for --wait. Any other non-200 fails as usual.
 No Steam logins.
 """
 from __future__ import annotations
@@ -221,6 +223,12 @@ def check_gamma_gate(host: str) -> list[str]:
 
 
 UPLOAD_NOTE_RETRIES = 5
+COULD_NOT_CHECK = "COULD NOT CHECK:"
+COOLDOWN_WAIT = 61  # past the per-account upload cooldown (handler.COOLDOWN_SECONDS)
+
+
+def only_unchecked(problems: list[str]) -> bool:
+    return all(p.startswith(COULD_NOT_CHECK) for p in problems)
 CLOUDFRONT_SERVICES = ("CLOUDFRONT", "CLOUDFRONT_ORIGIN_FACING")
 
 
@@ -274,7 +282,7 @@ def check_viewer_address(note: dict | None, networks: list) -> list[str]:
     return []
 
 
-def check_upload(host: str, scheme: str = "https") -> list[str]:
+def check_upload(host: str, scheme: str = "https", sleep=time.sleep, retry_cooldown: bool = True) -> list[str]:
     """POST /auth/upload as the smoke session: expect a presigned POST (not used), then check the viewer address."""
     url = f"{scheme}://{host}/auth/upload"
     req = urllib.request.Request(url, data=b"", method="POST", headers={
@@ -294,23 +302,27 @@ def check_upload(host: str, scheme: str = "https") -> list[str]:
     if not isinstance(data, dict):
         return [f"/auth/upload: HTTP {status}, not JSON"]
     if status == 429 and data.get("error") == "rate_limited":
-        print("WARNING: /auth/upload hit the per-address hourly limit, so the viewer-address check did NOT run this time "
-              "(the signed-in upload checks were skipped too). If this repeats on consecutive deploys, the cause may be "
-              "a broken origin-verify setting (every visitor sharing one CloudFront address): check ORIGIN_VERIFY_SHA256.")
-        return []
+        return [f"{COULD_NOT_CHECK} /auth/upload hit the per-address hourly limit, so the viewer-address check did NOT run "
+                "(nor did the other signed-in upload checks). The cause may be a broken origin-verify setting (every "
+                "visitor sharing one CloudFront address): check ORIGIN_VERIFY_SHA256."]
+    if status == 429 and data.get("error") == "cooldown":
+        if retry_cooldown:  # an earlier run or attempt used the same account under a minute ago
+            sleep(COOLDOWN_WAIT)
+            return check_upload(host, scheme, sleep, retry_cooldown=False)
+        return [f"{COULD_NOT_CHECK} /auth/upload answered 429 cooldown twice, so the upload checks did NOT run"]
     if status != 200:
         return [f"/auth/upload: HTTP {status} {data.get('error', '?')}"]
     missing = [k for k in ("uploadId", "maxBytes", "url", "fields") if not data.get(k)]
     if missing:
         return [f"/auth/upload: HTTP 200 without {', '.join(missing)}"]
     bucket = os.environ.get("SMS_SMOKE_BUCKET", "")
+    if not bucket:
+        print("Note: SMS_SMOKE_BUCKET is not set, so the upload's viewer-address check was skipped.")
+        return []
     try:
         import boto3  # noqa: F401
     except ImportError:
-        bucket = ""
-    if not bucket:
-        print("Note: SMS_SMOKE_BUCKET is not set (or boto3 is missing), so the upload's viewer-address check was skipped.")
-        return []
+        return [f"{COULD_NOT_CHECK} /auth/upload viewer address: SMS_SMOKE_BUCKET is set but boto3 is missing"]
     try:
         note = read_upload_note(bucket, data["uploadId"])
         networks = cloudfront_networks()
@@ -326,7 +338,7 @@ def run_once(host: str, player: str | None, browser: bool = False) -> list[str]:
     problems += check_data(base, player)
     if SESSION_COOKIE:
         problems += check_upload(host)
-    return problems if problems else check_browser(host, player, browser)
+    return problems + check_browser(host, player, browser) if only_unchecked(problems) else problems
 
 
 def main() -> int:
@@ -345,7 +357,7 @@ def main() -> int:
         if not problems:
             print(f"Smoke test passed: {args.host}")
             return 0
-        if time.time() >= deadline:
+        if only_unchecked(problems) or time.time() >= deadline:  # an hourly cap won't clear in --wait
             print(f"Smoke test FAILED: {args.host}", file=sys.stderr)
             for p in problems:
                 print(f"  - {p}", file=sys.stderr)

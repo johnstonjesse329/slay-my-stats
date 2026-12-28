@@ -1,6 +1,13 @@
 """One command that checks prod's health with a fixed list of numbered checks.
 
     python tools/prod_check.py [--since 24h|90m|2d|<ISO time>] [--json]
+    python tools/prod_check.py --against <before.json> [--json]
+
+--against takes an earlier run's --json output (say, from before a release) and reports only what changed; the
+window starts at that report's "now". A "state" check's failing item is NEW when it was not failing before; an
+"event" check's is NEW whenever it happens in the new window. A check that gave a verdict before and now SKIPs
+or crashes, or an unusable before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 COULD NOT
+CHECK and nothing NEW. compare(before, after) does the same in-process.
 
 Read-only: AWS reads through the aws CLI (profile AWS_PROFILE, default sms-claude; region us-west-2, and
 us-east-1 for the two CloudFront edge alarms), plain GETs of the public site, git fetches, and the local
@@ -321,7 +328,7 @@ class Ctx:
 
 
 # ---------------------------------------------------------------------------
-# The checks. Each returns (status, one evidence line).
+# The checks. Each returns (status, one evidence line[, failing items: stable keys, no counts or times]).
 
 def check_versions(ctx: Ctx):
     """Prod must serve origin/main's tip. Gamma drifting from origin/gamma is a note, not a prod failure."""
@@ -340,7 +347,7 @@ def check_versions(ctx: Ctx):
             notes.append(f"{stage} serves {served[:7]} but {branch} is {tip[:7]}")
             (prod_bad if stage == "prod" else drift).append(notes[-1])
     if prod_bad:
-        return FAIL, "; ".join(notes)
+        return FAIL, "; ".join(notes), ["prod"]
     if unreadable:
         return SKIP, "; ".join(notes) + " (gamma's build.json needs the gamma session cookie from the main checkout)"
     if drift:
@@ -349,34 +356,41 @@ def check_versions(ctx: Ctx):
 
 
 def check_site(ctx: Ctx):
-    problems = []
+    problems, bad_paths = [], []
     for path in ("/", "/u/smoke"):
-        problems += [f"{path}: {p}" for p in ctx.site_problems(SITE, path)]
-    problems += ctx.site_problems(SITE, None)
+        found = ctx.site_problems(SITE, path)
+        problems += [f"{path}: {p}" for p in found]
+        bad_paths += [path] if found else []
+    data = ctx.site_problems(SITE, None)
+    problems += data
+    bad_paths += ["catalog"] if data else []
     try:
         gate = ctx.gate_problems(GAMMA_HOST)
         gamma = "gamma sign-in gate holds" if not gate else f"gamma note: {gate[0][:80]}"
     except Exception as e:  # noqa: BLE001
         gamma = f"gamma note: unreachable ({str(e)[:60]})"
     if problems:
-        return FAIL, f"{len(problems)} problem(s): {problems[0][:160]}"
+        return FAIL, f"{len(problems)} problem(s): {problems[0][:160]}", bad_paths
     return PASS, f"home, /u/ page and catalog.json answer 200 on slay-my-stats.com; {gamma}"
 
 
 def check_alarms_now(ctx: Ctx):
     """Every alarm in the stack's inventory (8 west + 2 edge) exists, has actions enabled and is OK."""
     alarms = ctx.alarms()
-    bad = []
+    bad, keys = [], []
     for a in alarms:
         if a["StateValue"] in ("MISSING",) or a["StateValue"].startswith("DUPLICATE"):
             bad.append(f"{a['_expected']}={a['StateValue']}")
+            keys.append(a["_expected"])
         else:
             if a["StateValue"] != "OK":
                 bad.append(f"{a['AlarmName']}={a['StateValue']}")
+                keys.append(a["_expected"])
             if a.get("ActionsEnabled") is False:
                 bad.append(f"{a['AlarmName']} actions DISABLED")
+                keys.append(f"{a['_expected']} actions disabled")
     if bad:
-        return FAIL, f"{len(bad)} problem(s) in {len(alarms)} expected alarms: " + ", ".join(bad)
+        return FAIL, f"{len(bad)} problem(s) in {len(alarms)} expected alarms: " + ", ".join(bad), keys
     return PASS, f"all {len(alarms)} expected alarms present, actions enabled, OK ({len(alarms) - 2} us-west-2 + 2 edge in us-east-1)"
 
 
@@ -407,7 +421,10 @@ def check_alarm_history(ctx: Ctx):
     to_alarm, sent, failed = history_findings(ctx)
     if to_alarm or failed:
         bits = [f"{n} {t} {s[:70]}" for n, t, s in to_alarm + failed]
-        return FAIL, f"{len(to_alarm)} ALARM transition(s), {len(sent)} sns action(s) ok, {len(failed)} failed: " + " | ".join(bits[:5])
+        names = {a["AlarmName"]: a["_expected"] for a in ctx.alarms()}
+        keys = [names.get(n, n) for n, _, _ in to_alarm] + [f"{names.get(n, n)} action failed" for n, _, _ in failed]
+        return (FAIL, f"{len(to_alarm)} ALARM transition(s), {len(sent)} sns action(s) ok, {len(failed)} failed: "
+                + " | ".join(bits[:5]), keys)
     return PASS, f"no ALARM transitions and no failed actions since {iso(ctx.since)} ({len(ctx.history())} history items read)"
 
 
@@ -421,7 +438,7 @@ def alert_topics(ctx: Ctx) -> list[tuple[str, str]]:
 def check_sns(ctx: Ctx):
     topics = alert_topics(ctx)
     if len(topics) != 1:
-        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}"
+        return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}", ["AlertTopic missing or duplicated"]
     region, name = topics[0]
     published, p_points = ctx.metric(region, "AWS/SNS", "NumberOfMessagesPublished", ("TopicName", name))
     failed_n, f_points = ctx.metric(region, "AWS/SNS", "NumberOfNotificationsFailed", ("TopicName", name))
@@ -429,11 +446,11 @@ def check_sns(ctx: Ctx):
     line = (f"published {int(published)}{'' if p_points else ' (no datapoints)'}, failed {int(failed_n)}"
             f"{'' if f_points else ' (no datapoints)'}; expected-alarm history: {len(to_alarm)} ALARM, {len(sent)} sns sends")
     if failed_n:
-        return FAIL, line
+        return FAIL, line, ["notifications failed"]
     if published and not to_alarm and not sent:
-        return FAIL, line + " (messages published with no matching alarm history)"
+        return FAIL, line + " (messages published with no matching alarm history)", ["published without alarm history"]
     if (to_alarm or sent) and not published:
-        return FAIL, line + " (alarm history shows sends but the topic published none)"
+        return FAIL, line + " (alarm history shows sends but the topic published none)", ["sends not published"]
     return PASS, line
 
 
@@ -448,7 +465,7 @@ def check_lambda(ctx: Ctx):
     the (prod-scoped) LambdaErrors alarm."""
     prod = silent = 0
     gamma_errors = 0
-    problems = []
+    problems, keys = [], []
     for fn in lambda_names(ctx):
         stage = stage_of(fn)
         if stage == "other":
@@ -460,15 +477,17 @@ def check_lambda(ctx: Ctx):
             silent += (not e_pts) + (not t_pts)
             if errs or thr:
                 problems.append(f"{fn.removeprefix(PROD_PREFIX)[:40]} errors={int(errs)} throttles={int(thr)}")
+                keys += [f"{fn.removeprefix(PROD_PREFIX)} {what}" for what, n in (("errors", errs), ("throttles", thr)) if n]
         else:
             gamma_errors += int(errs + thr)
     metric, m_pts = ctx.metric(REGION, METRIC_NAMESPACE, PROD_ERRORS_METRIC, None)
     metric_text = f"{PROD_ERRORS_METRIC} {int(metric)}" + ("" if m_pts else " (no datapoints: none logged, or the metric is not deployed yet)")
     note = f"gamma errors: {gamma_errors}; {metric_text}"
     if not prod:
-        return FAIL, "no prod Lambda functions found"
+        return FAIL, "no prod Lambda functions found", ["no prod functions"]
     if problems or metric:
-        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}"
+        keys += [PROD_ERRORS_METRIC] if metric else []
+        return FAIL, f"{len(problems)} of {prod} prod functions: " + "; ".join(problems[:5]) + f"; {note}", keys
     return PASS, (f"0 errors and 0 throttles across {prod} prod functions (no datapoints = zero for these metrics: "
                   f"{silent} empty answers); {note}")
 
@@ -489,10 +508,11 @@ def check_log_scan(ctx: Ctx):
     invariants = len(ctx.filter_events(ctx.prod_group("ProcessLogGroup"), INVARIANT_PATTERN))
     info = f"INFO run.help invariant lines (prod Process): {invariants}; gamma matches: {gamma_counts}"
     if not scanned:
-        return FAIL, "no log groups found"
+        return FAIL, "no log groups found", ["no log groups"]
     if prod_counts:
         top = ", ".join(f"{g.split('-')[1][:28]}={n}" for g, n in prod_counts.items())
-        return FAIL, f"{sum(prod_counts.values())} failure line(s) in prod groups: {top}; {info}"
+        keys = [re.sub(r"[0-9A-F]{8}$", "", g.split("-")[1]) for g in prod_counts]
+        return FAIL, f"{sum(prod_counts.values())} failure line(s) in prod groups: {top}; {info}", keys
     note = "".join(f"; {n}" for n in sorted(ctx.notes))
     return PASS, f"none of {len(FAILURE_TERMS)} failure terms in {scanned} groups; {info}{note}"
 
@@ -548,7 +568,7 @@ def worst_window(times_ms: list[int], minutes: int) -> int:
 
 def check_uploads(ctx: Ctx):
     thresholds = stack_alarm_thresholds()
-    parts, bad = [], []
+    parts, bad, keys = [], [], []
     for via, group_part in (("mod", "ModIngestLogGroup"), ("site", "IngestLogGroup")):
         group = ctx.prod_group(group_part)
         tally, refusal_times = collections.Counter(), []
@@ -570,9 +590,11 @@ def check_uploads(ctx: Ctx):
                      f" ({tally['cooldown']} cooldown/conflict), worst {worst} per {minutes}m")
         if worst >= limit:
             bad.append(f"{via} refusals hit the alarm threshold ({worst} >= {limit} per {minutes}m)")
+            keys.append(f"{via} refusals")
         if tally["failed"]:
             bad.append(f"{via}: {tally['failed']} server-side (5xx) answers")
-    return (FAIL if bad else PASS), "; ".join(parts + bad)
+            keys.append(f"{via} server errors")
+    return (FAIL if bad else PASS), "; ".join(parts + bad), keys
 
 
 def check_build_watch(ctx: Ctx):
@@ -585,9 +607,9 @@ def check_build_watch(ctx: Ctx):
     result = info["result"]
     ev = f"last run {last.strftime('%Y-%m-%d %H:%M:%SZ')} ({int(age // 60)} min ago), task result {result}"
     if result not in (0, 2):  # build_watch.py: 0 nothing to do, 2 action needed, 1 a check failed
-        return FAIL, ev + " (build_watch exits 0 or 2 when its checks ran)"
+        return FAIL, ev + " (build_watch exits 0 or 2 when its checks ran)", ["task result"]
     if age > WATCH_MAX_AGE_S:
-        return FAIL, ev + " (older than 2h)"
+        return FAIL, ev + " (older than 2h)", ["stale"]
     return PASS, ev + (" (exit 2: a game build needs action, see local_data/build_watch/alerts.log)" if result == 2 else "")
 
 
@@ -604,19 +626,26 @@ CHECKS = [
     (10, "hourly build watch", check_build_watch),
 ]
 EXPECTED_CHECKS = 10
+# "state": how things are now. "event": what happened inside the window.
+STATE_CHECKS = {"versions", "site", "alarms now", "hourly build watch"}
 
 
 def run_checks(ctx: Ctx, checks=None, expected: int = EXPECTED_CHECKS) -> dict:
     checks = CHECKS if checks is None else checks
     results = []
     for number, name, fn in checks:
+        items, crashed = [], False
         try:
-            status, evidence = fn(ctx)
+            status, evidence, *extra = fn(ctx)
             if status not in (PASS, FAIL, SKIP):
-                status, evidence = FAIL, f"check returned status {status!r}"
+                status, evidence, crashed = FAIL, f"check returned status {status!r}", True
+            elif status == FAIL:
+                items = sorted(set(extra[0])) if extra else []
         except Exception as e:  # noqa: BLE001 - one check's crash is that check's FAIL, never the run's end
-            status, evidence = FAIL, f"check raised {type(e).__name__}: {str(e)[:200]}"
-        results.append({"n": number, "name": name, "status": status, "evidence": evidence})
+            status, evidence, crashed = FAIL, f"check raised {type(e).__name__}: {str(e)[:200]}", True
+        results.append({"n": number, "name": name, "status": status, "evidence": evidence,
+                        "kind": "state" if name in STATE_CHECKS else "event",
+                        "items": (items or [name]) if status == FAIL else [], "crashed": crashed})
     counts = collections.Counter(r["status"] for r in results)
     ok = counts[FAIL] == 0
     dropped = len(results) != expected or [r["n"] for r in results] != list(range(1, expected + 1))
@@ -639,15 +668,91 @@ def render(report: dict) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# Comparing with an earlier run.
+
+def load_report(path) -> dict | None:
+    """An earlier --json report, or None when it is missing or unreadable."""
+    try:
+        raw = Path(path).read_bytes()
+        # Windows PowerShell's ">" writes UTF-16.
+        return json.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _usable(report) -> bool:
+    try:
+        parse_ts(report["now"])
+        return report["dropped"] is False and bool(report["checks"]) and all(
+            {"name", "status", "items", "crashed"} <= set(r) for r in report["checks"])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def compare(before: dict | None, after: dict) -> dict:
+    """{"new": [...], "unchecked": [...], "still": [...]} between two run_checks reports."""
+    out = {"new": [], "unchecked": [], "still": []}
+    if not _usable(before):
+        out["unchecked"].append("whole comparison: the before report is missing, unreadable or had dropped checks")
+        return out
+    if after["dropped"]:
+        out["unchecked"].append("check list: this run dropped or renumbered a check")
+    old = {r["name"]: r for r in before["checks"]}
+    now = {r["name"]: r for r in after["checks"]}
+    for name, was in old.items():
+        if name not in now:
+            out["unchecked"].append(f"{name}: did not run this time")
+    for name, r in now.items():
+        was = old.get(name)
+        had_verdict = bool(was) and was["status"] != SKIP and not was["crashed"]
+        if r["status"] == SKIP or r["crashed"]:
+            line = f"{name}: {r['evidence']}"
+            if had_verdict:
+                out["unchecked"].append(line)
+            else:
+                out["still"].append(f"{line} (not checked before either)")
+            continue
+        failed_before = set(was["items"]) if had_verdict else set()
+        for item in r["items"]:
+            line = name if item == name else f"{name}: {item}"
+            if item not in failed_before:
+                out["new"].append(line)
+            elif r["kind"] == "event":
+                out["new"].append(f"{line} (also failed before)")
+            else:
+                out["still"].append(f"{line}: still failing (was failing before)")
+    return out
+
+
+def render_comparison(result: dict) -> str:
+    lines = [f"NEW: {x}" for x in result["new"]]
+    lines += [f"COULD NOT CHECK: {x}" for x in result["unchecked"]]
+    lines += result["still"]
+    lines.append(f"against the earlier run: {len(result['new'])} new, {len(result['unchecked'])} could not check")
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--since", default="24h", help="Nh, Nm, Nd or an ISO time (default 24h)")
+    window = ap.add_mutually_exclusive_group()
+    window.add_argument("--since", default="24h", help="Nh, Nm, Nd or an ISO time (default 24h)")
+    window.add_argument("--against", metavar="BEFORE_JSON", help="report only what is new since that --json report")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     args = ap.parse_args(argv)
     now = dt.datetime.now(dt.timezone.utc)
-    report = run_checks(Ctx(since=parse_since(args.since, now), now=now))
-    print(json.dumps(report, indent=2) if args.json else render(report))
-    return 0 if report["ok"] else 1
+    before = load_report(args.against) if args.against else None
+    since = parse_ts(before["now"]) if _usable(before) else parse_since(args.since, now)
+    report = run_checks(Ctx(since=since, now=now))
+    if not args.against:
+        print(json.dumps(report, indent=2) if args.json else render(report))
+        return 0 if report["ok"] else 1
+    result = compare(before, report)
+    if args.json:
+        print(json.dumps({**report, "comparison": result}, indent=2))
+    else:
+        print(render(report) + "\n" + render_comparison(result))
+    return 1 if result["new"] else 2 if result["unchecked"] else 0
 
 
 if __name__ == "__main__":

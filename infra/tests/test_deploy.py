@@ -74,6 +74,27 @@ class SmokeTest(unittest.TestCase):
             deploy.smoke_test_ingest(url)
 
 
+class SmokeSession(unittest.TestCase):
+    """The gamma smoke test signs in as the upload check's account when one is configured."""
+
+    def signed_in_as(self, **extra):
+        config = {"gammaAllowedSteamIds": ["first-id", "check-id"], "gammaSessionSecret": "k", **extra}
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "infra").mkdir()
+            (Path(tmp) / "infra" / "cdk.context.json").write_text(json.dumps(config))
+            done = mock.Mock(returncode=0, stdout="")
+            with mock.patch.object(deploy, "LOCAL", Path(tmp)), \
+                    mock.patch.object(deploy, "STACK_NAME", deploy.STAGES["gamma"][2]), \
+                    mock.patch.object(deploy.subprocess, "run", return_value=done) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                deploy.smoke_test_site()
+        return run.call_args.kwargs["env"]["SMS_SMOKE_COOKIE"].split(".")[0]
+
+    def test_upload_check_account_when_configured_else_the_first(self):
+        self.assertEqual(self.signed_in_as(gammaUploadCheckSteamId="check-id"), "check-id")
+        self.assertEqual(self.signed_in_as(), "first-id")
+
+
 class GammaGate(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

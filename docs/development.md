@@ -263,7 +263,7 @@ slow CDN script looked like when Chart.js still came from jsdelivr. Without Play
 a note. On gamma, where the deploy mints a session, it also asks `POST /auth/upload` for one upload slot and
 requires a presigned POST back (never used, so no run data is stored); with `SMS_SMOKE_BUCKET` set (the deploy sets
 it) it reads that upload's private analytics note and fails if the viewer address is empty or one of CloudFront's own.
-If the upload answers 429 `rate_limited` (the per-address hourly cap, used up by earlier deploys or tests) the check is inconclusive: it is skipped with a printed `WARNING:` (the viewer-address check did not run), not failed. If the warning repeats on consecutive deploys, check `ORIGIN_VERIFY_SHA256`: a broken origin-verify setting makes every visitor share one CloudFront address.
+A check that could not run fails the smoke test (and the gamma deploy) as a `COULD NOT CHECK:` line: 429 `rate_limited` (the per-address hourly cap), 429 `cooldown` still there after one retry, or `SMS_SMOKE_BUCKET` set without boto3. When those are the only problems it stops at once instead of retrying. The deploy signs in as `gammaUploadCheckSteamId` when configured (not held to the per-address cap), else the first of `gammaAllowedSteamIds`. A `rate_limited` answer for an account that is held to the cap can also mean a broken origin-verify setting (every visitor sharing one CloudFront address): check `ORIGIN_VERIFY_SHA256`.
 Run it by hand with `python tools/smoke_site.py [host] [--player slug] [--browser]`.
 
 `tools/upload_check.py --expect-commit <sha>` is the fuller gamma check of the signed-in upload: it mints a
@@ -325,6 +325,7 @@ Set up once, outside CDK:
 ### Checking prod's health
 
     infra\.venv\Scripts\python.exe tools/prod_check.py [--since 24h] [--json]
+    infra\.venv\Scripts\python.exe tools/prod_check.py --against before.json [--json]
 
 One read-only command, ten fixed numbered checks, each with PASS / FAIL / SKIP and one line of evidence:
 deployed versions against `origin/main` and `origin/gamma`, the site, alarm states, alarm history
@@ -334,6 +335,12 @@ counts against the refusal alarms' thresholds, and the hourly build watch's last
 `sms-claude` (`AWS_PROFILE` overrides) and exits 0 only when nothing failed. Prod problems fail the
 run; gamma's are notes. The summary says how many checks ran of the ten expected, and a dropped check
 fails the run. A check that crashes is that check's FAIL. Tests: `tools/test_prod_check.py`.
+
+`--against` compares with an earlier `--json` report (save one before a release); the window starts at that
+report's time. State checks (versions, site, alarms now, build watch) report NEW only for items that were not
+failing before, and print the rest as still failing. Event checks (the others) report anything that happens in
+the new window as NEW. A check that had a verdict before and now SKIPs or crashes, or a missing or unusable
+before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 could not check and nothing NEW.
 
 ### Releases
 
@@ -554,8 +561,8 @@ python.
 1. Pick the last good commit `<good>` (the previous prod tip, see `git log origin/main`).
 2. Gamma first: `python tools/ship_live.py gamma --redeploy <good> --rollback` (no push). Check the deploy
    ends with `Smoke test passed` (the signed-in upload check is part of it). The upload check's test account is
-   not held to the per-address cap of 5 uploads an hour, but the deploy's smoke check still is. If the smoke test
-   says HTTP 429 `rate_limited`, wait for the cap to free and re-run it rather than skipping it.
+   not held to the per-address cap of 5 uploads an hour, and neither is the deploy's smoke check when it signs in as
+   that account. If the smoke test says `COULD NOT CHECK`, clear the cause and re-run it rather than skipping it.
 3. Then prod: `python tools/ship_live.py prod --redeploy <good> --rollback --confirm-prod <good7>`
    (`<good7>` is the first 7 characters of `<good>`). Prod refuses unless gamma last passed that commit, so
    step 2 must come first.

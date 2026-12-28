@@ -2524,7 +2524,9 @@ def smoke_test_site() -> None:
         import hashlib
         import time
         config = json.loads((LOCAL / "infra" / "cdk.context.json").read_text())
-        payload = config["gammaAllowedSteamIds"][0] + "." + str(int(time.time()) + 600)
+        # The upload check's account, when set up, is not held to the per-address hourly limit.
+        steam_id = config.get("gammaUploadCheckSteamId") or config["gammaAllowedSteamIds"][0]
+        payload = steam_id + "." + str(int(time.time()) + 600)
         signature = hmac.new(config["gammaSessionSecret"].encode(), payload.encode(), hashlib.sha256).hexdigest()
         smoke_env["SMS_SMOKE_COOKIE"] = payload + "." + signature
         # Lets the upload check read the private analytics note it just caused (viewer address).
