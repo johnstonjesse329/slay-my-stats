@@ -770,13 +770,15 @@
   //
   // users/_hall.json.gz, built nightly by infra/lambda/ingest/hall.py. The headings and table heads
   // are drawn with or without it, in one go once it has answered, so nothing moves.
-  // "flawless" and "a10" are not record tables; placeHallOfFame draws them itself.
+  // "flawless" is not a record table; placeHallOfFame draws it itself, and the A10 list after the groups.
   const HOF_GROUPS = [
     ["Decks", [["deck_big", "Biggest winning deck"], ["deck_small", "Smallest winning deck"]]],
-    ["Wins", [["fastest", "Fastest win"], ["flawless", "Flawless final boss"], ["a10", "A10 on every character"]]],
+    ["Wins", [["fastest", "Fastest win"], ["flawless", "Flawless final boss"]]],
     ["Fights", [["damage", "Most damage in a turn"], ["hit", "Biggest card hit"],
       ["block", "Most Block in a turn"], ["cards", "Most cards played in a turn"], ["energy", "Most energy in a turn"]]],
   ];
+  // The last section: a list of players, not a ranked record.
+  const HOF_A10 = "A10 on every character";
   // What a record table's number column is called.
   const HOF_UNITS = { deck_big: "Cards", deck_small: "Cards", fastest: "Time", damage: "Damage", hit: "Damage",
     block: "Block", cards: "Cards", energy: "Energy" };
@@ -862,12 +864,26 @@
         table(["Player", "Character", "Ascension", "When"], body),
         pager,
       ]),
-      a10: label => item("hof-a10", label, [el("div", { className: "hof-chips" }, chips)]),
     };
-    host.replaceChildren(...HOF_GROUPS.map(([title, items]) => el("section", { className: "site-list showcase hof-top" }, [
-      el("h2", { textContent: title }),
-      el("div", { className: "hof-feats" }, items.map(([key, label]) => (own[key] ? own[key](label) : feat(key, label)))),
-    ])));
+    // The Jump to bar (setupJumpBar, js/jump-setup.js): a button per section below, in page order.
+    const links = [];
+    const section = (id, title, body) => {
+      links.push(el("button", { type: "button", className: "toggle-btn", textContent: title }));
+      links[links.length - 1].dataset.section = id;
+      return el("section", { id, tabIndex: -1, className: "site-list showcase hof-top" }, [el("h2", { textContent: title }), body]);
+    };
+    const sections = [
+      ...HOF_GROUPS.map(([title, items]) => section(`hof-${title.toLowerCase()}`, title,
+        el("div", { className: "hof-feats" }, items.map(([key, label]) => (own[key] ? own[key](label) : feat(key, label)))))),
+      section("hof-a10", HOF_A10, el("div", { className: "hof-chips" }, chips)),
+    ];
+    const nav = el("nav", { className: "detail-section-nav" }, [
+      el("span", { className: "detail-section-nav-label", textContent: "Jump to" }), ...links]);
+    nav.setAttribute("aria-label", "Hall of Fame sections");
+    host.replaceChildren(nav, ...sections);
+    const { markSection, markEdges } = setupJumpBar(nav);
+    markSection();
+    markEdges();
   }
 
   // ---- Tips (/tips) -----------------------------------------------------------
