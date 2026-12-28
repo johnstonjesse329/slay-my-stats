@@ -262,7 +262,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .site-more { display: block; position: relative; }
   .site-more-btn {
     display: inline-flex; align-items: center; gap: 0.4rem; font: inherit; font-size: var(--fs-sm); font-weight: 600;
-    color: var(--text-dim); background: none; border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 0.4rem 0.75rem; cursor: pointer;
+    color: var(--text-dim); background: none; border: 1px solid rgba(140, 125, 200, 0.55); border-radius: var(--r-ctl); padding: 0.4rem 0.75rem; cursor: pointer;
     white-space: nowrap;
   }
   .site-more-btn:hover { color: #fff; }
@@ -280,6 +280,10 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
     flex-direction: column; align-items: stretch; gap: 0; min-width: 11rem; padding: 0.3rem;
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-inset);
     box-shadow: 0 12px 32px rgba(0,0,0,0.5);
+    /* A sideways phone is shorter than the menu, so it scrolls inside itself. 4.5rem is the bar above the
+       menu's top edge plus a margin below. */
+    box-sizing: border-box; max-height: calc(100vh - 4.5rem); max-height: calc(100dvh - 4.5rem);
+    overflow-y: auto; overscroll-behavior: contain;
   }
   .site-more.open .site-more-menu { display: flex; }
   .site-more-menu .site-link { padding: 0.55rem 0.8rem; }
