@@ -2074,7 +2074,7 @@ const CARD_RARITY_ORDER = ["Basic", "Common", "Uncommon", "Rare", "Event", "Anci
 const RELIC_RARITY_ORDER = ["Starter", "Common", "Uncommon", "Rare", "Boss", "Shop", "Event", "Ancient"];
 function rarityTitle(rarities, order) {
   const counts = {};
-  rarities.forEach(r => { const key = r || "Unknown"; counts[key] = (counts[key] || 0) + 1; });
+  rarities.forEach(r => { const key = !r || r === "None" ? "Unknown" : r; counts[key] = (counts[key] || 0) + 1; });
   return [...order.filter(r => counts[r]), ...Object.keys(counts).filter(r => !order.includes(r))]
     .map(r => `${counts[r]} ${r === "Basic" ? "Starter" : r}`).join(", ");
 }

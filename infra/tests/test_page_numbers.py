@@ -91,9 +91,9 @@ class RunPage(unittest.TestCase):
         got = node(cut("run-detail.js", "const CARD_RARITY_ORDER", r"^}") + """
 console.log(JSON.stringify([
   rarityTitle(["Curse", "Brand new", "Basic", "Status", "Rare", undefined], CARD_RARITY_ORDER),
-  rarityTitle(["Shop", "Starter", "None"], RELIC_RARITY_ORDER)]));""")
+  rarityTitle(["Shop", "Starter", "None", undefined], RELIC_RARITY_ORDER)]));""")
         self.assertEqual(got, ["1 Starter, 1 Rare, 1 Curse, 1 Status, 1 Brand new, 1 Unknown",
-                               "1 Starter, 1 Shop, 1 None"])
+                               "1 Starter, 1 Shop, 2 Unknown"])
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -115,6 +115,22 @@ class Favorites(unittest.TestCase):
         got = node(f"const filterRuns = () => {json.dumps(runs)};\n" + function("cards-page.js", "favTalliesYou")
                    + "console.log(JSON.stringify(Object.keys(favTalliesYou().picks.A.relics)));")
         self.assertEqual(got, ["RELIC.TAKEN"])
+
+    def test_the_site_totals_leave_handed_over_picks_out_of_the_count(self):
+        # [picks, wins, buys, buyWins, offers, skipWins, handed over]; a row without the last slot counts as is.
+        tallies = {"runs": {"A": 10}, "picks": {"A": {"relics": {
+            "GIVEN": [9, 6, 0, 0, 2, 0, 8], "OLD": [4, 2, 0, 0]}}}}
+        got = node("const FAV_MIN_SHARE = 0.1, favBuyCounts = () => true;\n" + function("cards-page.js", "favPicksFor")
+                   + f"const f = favPicksFor({json.dumps(tallies)}, {{ kind: 'relics', test: () => true }}, ['A']);"
+                   + "console.log(JSON.stringify([f.picked.id, f.picked.picks, f.picked.winOf]));")
+        self.assertEqual(got, ["OLD", 4, 4])
+
+    def test_the_relics_table_leaves_handed_over_out_of_picked(self):
+        src = (REPO / "js" / "relics-page.js").read_text(encoding="utf-8")
+        row = re.search(r"^      picked: .*?$", src, re.M)[0] + "\n" + re.search(r"^      gPicked: .*?$", src, re.M)[0]
+        got = node("const b = { picked: 9, granted: 8 }, g = [9, 6, 0, 0, 2, 0, 8];\n"
+                   + f"console.log(JSON.stringify(Object.values({{\n{row}\n}})));")
+        self.assertEqual(got, [1, 1])
 
 
 if __name__ == "__main__":

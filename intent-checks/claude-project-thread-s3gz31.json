@@ -1,0 +1,62 @@
+{
+  "branch": "claude/project-thread-s3gz31",
+  "summary": "Final boss numbers count only Act 3 bosses, and run, record and seed figures read correctly",
+  "acceptance": [
+    "Final boss win % and Final boss deaths leave out Act 1 and Act 2 bosses",
+    "A run's Events count leaves out ? rooms that held no event",
+    "The Cards hover on a run lists every rarity",
+    "Floor badges on Seeds count from 1",
+    "A record of 1,000 or more shows a number, not NaN"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Final boss table and deaths count Act 3 only",
+      "path": "/u/{player}",
+      "ready_when": "#final-boss-win-table tr.total-row",
+      "expect": [
+        {"selector": "#final-boss-win-table tbody tr:has-text(\"Ironclad\") td:nth-child(2):has-text(\"144W / 166 runs\")", "count": 1, "new": true},
+        {"selector": ".pb-table td[data-col=\"Fool\"] [data-tip^=\"2 of \"]", "count": 1, "new": true}
+      ]
+    },
+    {
+      "name": "Events leaves out empty ? rooms",
+      "path": "/u/{player}#detail/1797398067",
+      "ready_when": ".run-headline-stat",
+      "expect": [
+        {"selector": ".run-headline-stat:has(.run-headline-label:text-is(\"Events\")) .run-headline-value:text-is(\"6\")", "min": 1, "new": true}
+      ]
+    },
+    {
+      "name": "Card rarity hover lists every card",
+      "path": "/u/{player}#detail/1797476336",
+      "ready_when": ".run-headline-stat",
+      "expect": [
+        {"selector": ".run-headline-stat[data-tip=\"10 Starter, 13 Common, 3 Uncommon, 1 Rare, 1 Event, 2 Curse\"]", "min": 1, "new": true}
+      ]
+    },
+    {
+      "name": "Seed floor badges count from 1",
+      "path": "/u/{player}#seeds",
+      "ready_when": "#seeds-relic-input",
+      "steps": [
+        {"fill": ["#seeds-relic-input", "Lead Paperweight"]},
+        {"click": "#seeds-relic-dropdown [data-id='RELIC.LEAD_PAPERWEIGHT']"},
+        {"wait_for": ".seed-loc-badge"}
+      ],
+      "expect": [
+        {"selector": ".seed-loc-badge", "min": 1},
+        {"selector": ".seed-loc-badge > span:text-is(\"0\")", "count": 0, "new": true}
+      ]
+    },
+    {
+      "name": "A record over 999 shows a number",
+      "path": "/u/mirostalle",
+      "ready_when": ".pb-table",
+      "expect": [
+        {"selector": ".pb-table .pb-win-line", "min": 1},
+        {"selector": ".pb-table .pb-win-line:has-text(\"NaN\")", "count": 0, "new": true}
+      ]
+    }
+  ]
+}
