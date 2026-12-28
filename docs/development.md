@@ -106,7 +106,7 @@ only inside a command line string. Run `python tools/run_tests.py --all` before 
 - **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
   has a cap of 3x its recorded time, at least 240 s and at most 600 s (240 s with no usable time; `--cap N` applies
   to every file), and the whole run has a deadline (`--deadline`, 900 s). Neither is raised without the maintainer's
-  approval. A file over 2x its recorded time and at least 20 s over it prints `!! SLOW`, as a warning only. When a limit hits, the process
+  approval. A file well over its recorded time for the run's load (over 2x and 20 s, after scaling by how slow the whole run was) prints `!! SLOW`, as a warning only. When a limit hits, the process
   tree is killed and the file shows TIMEOUT, or NOT RUN if it never started. Every file or shard that did
   not run is listed by name and the exit code is non-zero, so a run that hit the deadline is never green.
   A preflight line prints the estimated wall time (the longer of the longest shard and total/workers) and
@@ -144,8 +144,7 @@ only inside a command line string. Run `python tools/run_tests.py --all` before 
   `--shard-over` (30 s) is collected, grouped by class (module-level functions are one group) and packed by
   test count into shards of about `--shard-target` (45 s); a class over the target is split by test count (each
   shard runs the class's own `setUpClass`). Results merge under the file ("(N shards)"). A file with no entry
-  runs whole and prints a warning; an entry whose actual time is over three times the recorded one prints a
-  stale-timing warning. The longest units start first.
+  runs whole and prints a warning; a file marked `!! SLOW` run after run has a stale entry. The longest units start first.
 - **Expected empty.** `EXPECTED_EMPTY` in the runner lists browser scripts named `test_*.py` that define no
   pytest tests; they show "EMPTY (expected)" and do not fail the run. Add a file only after checking it has
   no `def test_`, `class Test` or unittest.

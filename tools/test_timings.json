@@ -45,8 +45,9 @@
     "basis": "estimated"
   },
   "infra/tests/test_deploy_reuse.py": {
-    "seconds": 2,
-    "basis": "estimated"
+    "seconds": 35,
+    "basis": "alone",
+    "calibrated": "2026-12-28T08:44:18-0600"
   },
   "infra/tests/test_deploy_timings.py": {
     "seconds": 7,

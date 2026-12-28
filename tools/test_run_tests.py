@@ -488,10 +488,8 @@ def test_timing_warnings_and_preflight(tree):
     add(tree, "test_c.py", PASS)
     t = tree / "t.json"
     t.write_text(json.dumps({"infra/tests/test_a.py": 100, "infra/tests/test_b.py": 1}))
-    rc, out = run(tree, "--timings", str(t), "--deadline", "150", "--shard-over", "1000",
-                  "--stale-floor", "0")
+    rc, out = run(tree, "--timings", str(t), "--deadline", "150", "--shard-over", "1000")
     assert rc == 0, out
-    assert "stale timing for infra/tests/test_b.py" in out
     assert "estimated wall 100s" in out and "over 60%" in out
     assert "no timing entry for 1 file(s)" in out and "test_c.py" in out
 
@@ -888,18 +886,31 @@ def test_file_cap(entry, explicit, want):
     assert rt.file_cap(entry, explicit) == want
 
 
-@pytest.mark.parametrize("actual, entry, slow", [
-    (61, {"seconds": 30}, True),
-    (60, {"seconds": 30}, False),                            # not over 2x
-    (22, {"seconds": 5}, False),                             # over 2x, under 20 s more
-    (25, {"seconds": 5}, True),
-    (500, None, False),
-    (500, {"seconds": 30, "capped": True}, False),
+# Seconds from a loaded full run against recorded ones. That run's median load was only 1.09 (many entries were
+# themselves recorded under load), so files recorded alone can still warn at it; at 1.5 they do not.
+@pytest.mark.parametrize("actual, usual, load, slow", [
+    (39.1, 2, 1.09, True),                                   # test_deploy_reuse with its old entry
+    (39.1, 35, 1.09, False),                                 # and with its calibrated one
+    (41.7, 20, 1.09, False),                                 # test_ingest
+    (52.5, 19, 1.09, True),                                  # test_feedback
+    (59.1, 24, 1.09, True),                                  # test_intent_check
+    (52.5, 19, 1.5, False),
+    (59.1, 24, 1.5, False),
+    (100, 20, 1.5, True),                                    # 5x over
+    (500, None, 1.0, False),
 ])
-def test_slow_line(actual, entry, slow):
-    line = rt.slow_line("a.py", actual, entry)
+def test_slow_line_allows_for_the_runs_load(actual, usual, load, slow):
+    line = rt.slow_line("a.py", actual, usual, load)
     assert bool(line) == slow
-    assert not slow or line == f"!! SLOW: a.py took {actual} s, usually {entry['seconds']} s"
+    assert not slow or f"usually {usual} s (this run's load {load:.1f}x)" in line
+
+
+def test_run_load_needs_enough_long_files_and_never_drops_below_one():
+    long, short = {"seconds": 10}, {"seconds": 2}
+    assert rt.run_load([(30, long)] * 4 + [(30, short)] * 9) == 1
+    assert rt.run_load([(30, long)] * 5) == 3
+    assert rt.run_load([(1, long)] * 5) == 1
+    assert rt.run_load([(30, {"seconds": 10, "capped": True})] * 5) == 1
 
 
 def test_a_slow_file_warns_and_still_passes(tree, monkeypatch, capsys):
