@@ -1,23 +1,17 @@
 {
   "branch": "claude/project-thread-cx5wsg",
-  "summary": "A Hall of Fame page at /hall-of-fame, linked in the site bar",
+  "summary": "Hall of Fame headings say Run records and Fight records",
   "acceptance": [
-    "The site bar has a Hall of Fame link after OP runs",
-    "The page has eight record tables in two groups, each group with its record menu",
-    "It has a Flawless final boss table with All runs, Solo and Multiplayer"
+    "The Hall of Fame's record groups are headed Run records and Fight records"
   ],
   "checks": [
     {
-      "name": "Hall of Fame page",
+      "name": "Hall of Fame headings",
       "path": "/hall-of-fame",
-      "ready_when": "#hall-of-fame .hof-feat, body > h1",
+      "ready_when": "#hall-of-fame .hof-feat",
       "expect": [
-        {"selector": ".site-browse a[href='/hall-of-fame']", "count": 1, "new": true},
-        {"selector": "#hall-of-fame .hof-feat", "count": 8, "new": true},
-        {"selector": "#hall-of-fame .hof-feat thead th", "count": 40, "new": true},
-        {"selector": "#hall-of-fame .hof-select", "count": 2, "new": true},
-        {"selector": "#hall-of-fame .hof-flawless thead th", "count": 4, "new": true},
-        {"selector": "#hall-of-fame .hof-flawless .roster-seg-btn", "count": 3, "new": true}
+        {"selector": "#hall-of-fame .hof-top:nth-of-type(1) h2", "text": "Run records", "new": true},
+        {"selector": "#hall-of-fame .hof-top:nth-of-type(2) h2", "text": "Fight records", "new": true}
       ]
     }
   ]
