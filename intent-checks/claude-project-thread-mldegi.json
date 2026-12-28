@@ -1,0 +1,37 @@
+{
+  "branch": "claude/project-thread-mldegi",
+  "summary": "Damage per turn counts only damage dealt to living enemies, and the turn records count every card played by hand and no energy twice",
+  "acceptance": [
+    "A solo run whose Act 2 had a fight counted too high shows the corrected damage per turn (run 1796536348: 34.1, not 35.8); its other acts keep their figures",
+    "The turn records count energy gained before the turn opened once (run 1797185918: 13, not 21) and a card played twice as two plays (16, not 15)",
+    "A record that was right stays as it was (run 1796536348: 42 energy)"
+  ],
+  "player": "splitswigs",
+  "rederive": true,
+  "checks": [
+    {
+      "name": "Damage per turn leaves out what was not damage",
+      "path": "/u/{player}#detail/1796536348",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"wait_for": "#detail-keep-acts .ka-flow"}],
+      "expect": [
+        {"selector": "#detail-keep-acts .keep-act:nth-of-type(1) .ka-flow", "text": "22.7"},
+        {"selector": "#detail-keep-acts .ka-flow:has-text(\"34.1\")", "min": 1, "new": true},
+        {"selector": "#detail-keep-acts .ka-flow:has-text(\"35.8\")", "absent": true, "new": true},
+        {"selector": ".run-records-table tr:has-text(\"Highest energy in a single turn\") b", "text": "42"}
+      ]
+    },
+    {
+      "name": "Turn records count each play and each energy once",
+      "path": "/u/{player}#detail/1797185918",
+      "viewport": [1920, 1080],
+      "ready_when": "#detail-keep-share-chart",
+      "steps": [{"wait_for": ".run-records-table"}],
+      "expect": [
+        {"selector": ".run-records-table tr:has-text(\"Highest energy in a single turn\") b", "text": "13", "new": true},
+        {"selector": ".run-records-table tr:has-text(\"Most cards played in a turn\") b", "text": "16", "new": true}
+      ]
+    }
+  ]
+}
