@@ -44,7 +44,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -67,6 +67,21 @@ EVENTS_OUTSIDE_CATALOG = ("EVENT.DARV", "EVENT.NEOW", "EVENT.NONUPEIPE", "EVENT.
                           "EVENT.TANX", "EVENT.TEZCATARA", "EVENT.THE_ARCHITECT", "EVENT.VAKUU",
                           "EVENT.FAKE_MERCHANT")
 NOT_CHOSEN_TYPES = ("Curse", "Status", "Quest")  # handed over, never picked from a screen
+# Relics that put a fixed card in the deck as they are obtained, with no choice (game source:
+# AfterObtained in Models/Relics/NeowsTorment.cs, JewelryBox.cs, Storybook.cs, SereTalon.cs,
+# TanxsWhistle.cs, DowsingRod.cs, PaelsHorn.cs, DistinguishedCape.cs, LargeCapsule.cs).
+HANDED_BY_RELIC = {
+    "RELIC.NEOWS_TORMENT": ("CARD.NEOWS_FURY",), "RELIC.JEWELRY_BOX": ("CARD.APOTHEOSIS",),
+    "RELIC.STORYBOOK": ("CARD.BRIGHTEST_FLAME",), "RELIC.SERE_TALON": ("CARD.WISH",),
+    "RELIC.TANXS_WHISTLE": ("CARD.WHISTLE",), "RELIC.DOWSING_ROD": ("CARD.DOWSING",),
+    "RELIC.PAELS_HORN": ("CARD.RELAX",), "RELIC.DISTINGUISHED_CAPE": ("CARD.APPARITION",),
+    "RELIC.LARGE_CAPSULE": ("CARD.STRIKE_", "CARD.DEFEND_"),  # the character's basic Strike and Defend
+}
+# Relics that hand over cards the character's pool draws at random: (rarities, how many).
+# ArcaneScroll.cs gives one Rare; ScrollBoxes.cs a bundle of three Commons and Uncommons, chosen
+# against a bundle the save does not list. DustyTome.cs gives one Ancient card.
+HANDED_AT_RANDOM = {"RELIC.ARCANE_SCROLL": (("Rare",), 1), "RELIC.SCROLL_BOXES": (("Common", "Uncommon"), 3),
+                    "RELIC.DUSTY_TOME": (("Ancient",), 1)}
 # Any text after the dot: mod content uses hyphens and other characters the game's own IDs do not.
 GAME_ID = re.compile(r'"((?:CARD|RELIC|CHARACTER)\.[^"\\]+)"')
 EVENT_ID = re.compile(r'"(EVENT\.[A-Z0-9_]+)"')  # as the site reads them
@@ -124,6 +139,7 @@ class Game:
     card_types: dict
     known: frozenset
     builds: frozenset = frozenset()  # versions with a snapshot or an approved mapping to one
+    card_info: dict = field(default_factory=dict)  # card: (rarity, pool)
 
     @classmethod
     def load(cls, root=ROOT):
@@ -143,7 +159,8 @@ class Game:
             known |= set(read(events)) | set(EVENTS_OUTSIDE_CATALOG)
         builds = set(snapshots.builds)
         builds |= {b for b, target in snapshots.policy["mappings"].items() if target in snapshots.builds}
-        return cls({k: v.get("type") for k, v in cards.items()}, frozenset(known), frozenset(builds))
+        return cls({k: v.get("type") for k, v in cards.items()}, frozenset(known), frozenset(builds),
+                   {k: (v.get("rarity"), v.get("pool")) for k, v in cards.items()})
 
     def unknown_in(self, doc):
         """Content IDs of a run that the game data does not have."""
@@ -358,25 +375,75 @@ def _screens(run):
         yield n, s, room if room in CHOICE_EVENTS else " + ".join(sorted(relics)), taken, proven
 
 
+def _copies_per_card(run, floor):
+    """Deck entries each added card makes: the Hoarder modifier adds two more copies
+    (Models/Modifiers/Hoarder.cs), Bing Bong one more (Models/Relics/BingBong.cs)."""
+    hoarder = any(m.get("id") == "MODIFIER.HOARDER" for m in run.doc.get("modifiers") or [] if isinstance(m, dict))
+    bing = any(r.get("id") == "RELIC.BING_BONG" and (number(r.get("floor_added_to_deck")) or 0) <= floor + 1
+               for r in run.player.get("relics") or [])
+    return 1 + 2 * hoarder + bing
+
+
+def _picks_from(run, stats, rest):
+    """Of the cards gained and not flagged as picked, take out those a relic obtained on this floor
+    hands over. Returns (rest, [(cards, picks among them)]) where a random hand-out leaves it
+    unknown which of several cards was picked."""
+    relics = set(ids(_picked(stats, "relic_choices"), "choice"))
+    fixed = [c for relic in relics for c in HANDED_BY_RELIC.get(relic, ())]
+    rest = Counter({c: n for c, n in rest.items()
+                    if not any(c.startswith(f) if f.endswith("_") else c == f for f in fixed)})
+    groups = []
+    pool = str(run.player.get("character")).replace("CHARACTER.", "")
+    for relic, (rarities, count) in HANDED_AT_RANDOM.items():
+        if relic not in relics:
+            continue
+        cards = [c for c in rest
+                 if run.game.card_info.get(c, (None, None))[0] in rarities
+                 and run.game.card_info[c][1] == pool]
+        total = sum(rest[c] for c in cards)
+        if total <= count:
+            for c in cards:
+                del rest[c]
+        elif len(cards) == 1:
+            rest[cards[0]] -= count
+        else:
+            groups.append((cards, total - count))
+    return rest, groups
+
+
 def rule_choice_pick(run):
-    """A card taken from a choose-a-card screen that lists what was turned down shows as taken."""
+    """At a choose-a-card screen the picks are the cards flagged as picked, plus the cards gained
+    that nothing handed over: each shows as taken, and nothing else does."""
     checked, bad, unjudged = 0, [], []
     for n, s, source, taken, proven in _screens(run):
         if proven:
             continue  # choice_gain's
         flagged = Counter((c.get("card") or {}).get("id") for c in _picked(s, "card_choices"))
-        if len(_picked(s, "card_choices")) == len(s.get("card_choices") or []):
-            # no turned-down card listed: the file records no screen, the card may be a hand-out
-            unjudged += [f"gained card, no turned-down card listed and no option proving a screen, {source}"] \
-                * sum((taken - flagged).values())
-            continue
+        per = _copies_per_card(run, n)
+        originals = Counter({c: -(-count // per) for c, count in taken.items()})
+        rest, groups = _picks_from(run, s, originals - flagged)
         floor = run.timeline[n]
         shown = Counter((floor.get("cardsRewarded") or []) + (floor.get("cardsBought") or []))
-        for card, count in (taken - flagged).items():
+        offered = Counter({card: sum(o.get("floor") == n and bool(o.get("picked")) for o in offers)
+                           for card, offers in (run.pub.get("cardsOffered") or {}).items()})
+        for card in sorted(set(originals) | set(shown) | set(+offered)):
             checked += 1
-            if shown[card] < count + flagged[card]:
+            if max(shown[card], offered[card]) > flagged[card] + rest[card]:
+                bad.append((f"timeline[{n}].cardsRewarded", "not a pick in the run file", card))
+        if len(_picked(s, "card_choices")) == len(s.get("card_choices") or []):
+            # no turned-down card listed: the file records no screen, a missing card may be a hand-out
+            unjudged += [f"gained card, no turned-down card listed and no option proving a screen, {source}"] \
+                * sum(rest.values())
+            continue
+        grouped = {c for cards, _ in groups for c in cards}
+        for card, count in rest.items():
+            if card not in grouped and count and shown[card] < count + flagged[card]:
                 where = "skipped" if card in (floor.get("cardsSkipped") or []) else "missing"
                 bad.append((f"timeline[{n}].cardsRewarded", where, card))
+        for cards, picks in groups:
+            got = sum(max(0, shown[c] - flagged[c]) for c in cards)
+            if got != picks:
+                bad.append((f"timeline[{n}].cardsRewarded", f"{got} of these", f"{picks} of {sorted(cards)}"))
     return checked, bad, unjudged
 
 
@@ -407,8 +474,15 @@ def _held_before(run, gained, lost, start):
 
 def rule_potions(run):
     """Potions held going into an elite or boss: picked up, less used and thrown away."""
-    before = _held_before(run, lambda s: len(_picked(s, "potion_choices")),
-                          lambda s: len(s.get("potion_used") or []) + len(s.get("potion_discarded") or []), 0)
+    gained = lambda s: [c.get("choice") for c in _picked(s, "potion_choices")]
+    lost = lambda s: (s.get("potion_used") or []) + (s.get("potion_discarded") or [])
+    held = Counter()
+    for s in run.stats:
+        held.update(gained(s))
+        held.subtract(lost(s))
+        if run.fight_nodes and any(n < 0 for n in held.values()):
+            raise NotJudged("a potion was used or thrown away with no recorded gain")
+    before = _held_before(run, lambda s: len(gained(s)), lambda s: len(lost(s)), 0)
     bad = fight_count(run)
     for n, k, fight in run.fights():
         bad += differs(f"fights[{k}].potions", fight.get("potions"), before[n])
@@ -416,11 +490,20 @@ def rule_potions(run):
 
 
 def rule_fight_relics(run):
-    """Relics held going into an elite or boss. Relics with no recorded pick count from the start."""
+    """Relics held going into an elite or boss. A relic with no recorded pick counts from the floor
+    written on the relic itself, or from the start when it has none."""
     picked = lambda s: len([x for x in _picked(s, "relic_choices") if x.get("choice")])
     removed = lambda s: len(s.get("relics_removed") or [])
     start = len(ids(run.player.get("relics"))) + sum(removed(s) - picked(s) for s in run.stats)
-    before = _held_before(run, picked, removed, start)
+    unrecorded = Counter(ids(run.player.get("relics")))
+    unrecorded -= Counter(c for s in run.stats for c in ids(_picked(s, "relic_choices"), "choice"))
+    late = []  # floors (from 1) of the unrecorded relics
+    for relic in run.player.get("relics") or []:
+        if unrecorded[relic.get("id")] > 0 and (number(relic.get("floor_added_to_deck")) or 0) > 1:
+            unrecorded[relic.get("id")] -= 1
+            late.append(relic["floor_added_to_deck"])
+    before = [held + sum(floor <= n for floor in late)
+              for n, held in enumerate(_held_before(run, picked, removed, start - len(late)))]
     bad = fight_count(run)
     for n, k, fight in run.fights():
         bad += differs(f"fights[{k}].relics", fight.get("relics"), before[n])
@@ -429,13 +512,16 @@ def rule_fight_relics(run):
 
 def rule_fight_result(run):
     """An elite or boss is lost only where an unwon run ended with this player at 0 HP."""
-    bad = fight_count(run)
+    bad, unjudged = fight_count(run), []
     won = bool(run.doc.get("win")) and not run.doc.get("was_abandoned")
     for n, k, fight in run.fights():
+        if not (number(run.stats[n].get("max_hp")) or 0) > 0:
+            unjudged.append("the fight's node has a blank record for this player")
+            continue
         ended_here = n == len(run.nodes) - 1 and not won
         hp = number(run.stats[n].get("current_hp"))
         bad += differs(f"fights[{k}].won", fight.get("won"), not (ended_here and not (hp or 0) > 0))
-    return len(run.fight_nodes), bad
+    return len(run.fight_nodes), bad, unjudged
 
 
 def _turn_record(run, key, fact):

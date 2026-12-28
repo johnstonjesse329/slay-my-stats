@@ -298,6 +298,60 @@ def test_an_abandoned_run_takes_its_outcome_from_the_run_file(tmp_path):
     assert "fight_result" in failed(folder(tmp_path, pub, raw=raw))
 
 
+def tablet(extra_gained=(), relics=(), modifiers=()):
+    """A Hefty Tablet floor: CARD.ZAP picked, CARD.BONK turned down, plus what else was added."""
+    raw = run_file()
+    stats = raw["map_point_history"][0][0]["player_stats"][0]
+    stats["relic_choices"] += [{"choice": r, "was_picked": True} for r in relics]
+    stats["cards_gained"] += [{"id": c} for c in extra_gained]
+    raw["modifiers"] = [{"id": m} for m in modifiers]
+    return raw
+
+
+@pytest.mark.parametrize("extra, relics, modifiers", [
+    (["CARD.NEOWS_FURY"], ["RELIC.NEOWS_TORMENT"], []),
+    (["CARD.STRIKE_TESTER", "CARD.DEFEND_TESTER"], ["RELIC.LARGE_CAPSULE"], []),
+    (["CARD.BIG"], ["RELIC.ARCANE_SCROLL"], []),
+    (["CARD.ZAP", "CARD.ZAP"], [], ["MODIFIER.HOARDER"]),
+])
+def test_a_handed_over_card_is_not_expected_and_fails_as_a_pick(tmp_path, extra, relics, modifiers):
+    game = cp.Game(GAME.card_types, GAME.known, card_info={"CARD.BIG": ("Rare", "TESTER")})
+    raw = tablet(extra, relics, modifiers)
+    assert not cp.failures(cp.check(folder(tmp_path / "a", raw=raw), game, {"choice_pick"})[2])
+    pub = page()
+    pub["timeline"][0]["cardsRewarded"].append(extra[0])
+    assert cp.failures(cp.check(folder(tmp_path / "b", pub, raw=raw), game, {"choice_pick"})[2])
+
+
+@pytest.mark.parametrize("floor, relics, fails", [(1, 1, False), (3, 0, False), (3, 1, True)])
+def test_an_unrecorded_relic_counts_from_the_floor_on_it(tmp_path, floor, relics, fails):
+    raw, pub = run_file(), page()
+    raw["map_point_history"][0][0]["player_stats"][0]["relic_choices"] = []
+    # one relic, no recorded pick; the fight is on floor 3, so a relic added there was not held going in
+    raw["players"][0]["relics"] = [{"id": "RELIC.ROCK", "floor_added_to_deck": floor}]
+    pub["fights"][0]["relics"] = relics
+    assert bool(cp.failures(cp.check(folder(tmp_path, pub, raw=raw), GAME, {"relics_held"})[2])) is fails
+
+
+@pytest.mark.parametrize("potion, judged", [("POTION.X", True), ("POTION.NEVER_GAINED", False)])
+def test_a_potion_used_with_no_recorded_gain_is_not_judged(tmp_path, potion, judged):
+    raw, pub = run_file(), page()
+    raw["map_point_history"][0][2]["player_stats"][0]["potion_used"] = [potion]
+    checked, passed, found = cp.check(folder(tmp_path, pub, raw=raw), GAME, {"potions_held"})
+    assert bool(passed) is judged
+    assert [f["unjudged"] for f in found] == ([] if judged else ["a potion was used or thrown away with no recorded gain"])
+
+
+@pytest.mark.parametrize("max_hp, judged", [(80, True), (0, False)])
+def test_a_fight_with_a_blank_record_has_no_judged_result(tmp_path, max_hp, judged):
+    raw, pub = run_file(), page()
+    raw["map_point_history"][0][2]["player_stats"][0].update(max_hp=max_hp, current_hp=50 if max_hp else 0)
+    pub["fights"][0]["won"] = False
+    found = cp.check(folder(tmp_path, pub, raw=raw), GAME, {"fight_result"})[2]
+    assert bool(cp.failures(found)) is judged
+    assert bool([f for f in found if f["unjudged"]]) is not judged
+
+
 def test_a_log_whose_energy_does_not_add_up_is_unproven(tmp_path):
     events = log()
     events[-1]["a"]["energy"] = 0
