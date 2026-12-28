@@ -44,16 +44,23 @@ function syncFilterBarOffset() {
 })();
 
 // Sticky rows under a "Jump to" bar dock at its height, which differs by page, width and font: measure it
-// into --detail-nav-h. While the bar is hidden the stylesheet's value stands.
+// into --detail-nav-h. While the bar is hidden the stylesheet's value stands. On a phone the run page's
+// bar carries a line naming the open run on top of it: that counts towards the height, and its own height
+// goes into --detail-run-line-h, where the bar sticks (dashboard.css).
 (function watchSectionNavOffset() {
   if (typeof ResizeObserver !== "function") return;
   for (const nav of document.querySelectorAll(".detail-section-nav")) {
     const page = nav.closest("#detail-content, #page-overview");
     if (!page) continue;
-    new ResizeObserver(() => {
+    const line = page.querySelector(".detail-run-line");
+    const ro = new ResizeObserver(() => {
+      const lineHeight = line ? line.getBoundingClientRect().height : 0;
       const height = nav.getBoundingClientRect().height;
-      if (height) page.style.setProperty("--detail-nav-h", `${height}px`);
+      if (height) page.style.setProperty("--detail-nav-h", `${height + lineHeight}px`);
       else page.style.removeProperty("--detail-nav-h");
-    }).observe(nav, { box: "border-box" });
+      if (line) document.documentElement.style.setProperty("--detail-run-line-h", `${lineHeight}px`);
+    });
+    ro.observe(nav, { box: "border-box" });
+    if (line) ro.observe(line, { box: "border-box" });
   }
 })();

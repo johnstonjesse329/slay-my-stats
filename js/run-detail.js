@@ -519,6 +519,18 @@ function detailListPills() {
   ].filter(([set]) => set.size).map(([set, labels, plural]) => ({ label: pillNames(labels, plural), remove: () => set.clear() }));
 }
 
+// The run list's short date; the phone's run line uses it too.
+const fmtListDate = ts => { const d = new Date(ts * 1000); return `${d.getMonth()+1}/${d.getDate()}/${String(d.getFullYear()).slice(-2)}`; };
+
+// The line over the Jump to bar naming the open run (phones only, by CSS), built from what its row in
+// the list shows so the two agree.
+function renderDetailRunLine(run) {
+  document.getElementById("detail-run-line").innerHTML =
+    `<b>${escapeHtml(fmtCharName(run.char))} ${ascHtml(runAsc(run), "detail-run-dread", true)}</b> ` +
+    `<span style="color:${run.won ? COLORS.win : COLORS.lossText}">${run.won ? "Win" : "Loss"}</span>` +
+    ` · ${run.floor != null ? `F${escapeHtml(String(run.floor))}` : "—"} · ${runDateCellHtml(run, fmtListDate)}`;
+}
+
 // True while the list is empty, so a run still loading (its build data) is not drawn over an empty list.
 let detailListEmpty = false;
 
@@ -552,8 +564,6 @@ function renderDetailRunList(pageStep = 0) {
   detailRunsNext.disabled = page === pageCount - 1;
   detailRunsPage.textContent = `${firstIndex + 1}–${Math.min(firstIndex + DETAIL_RUNS_PER_PAGE, runs.length)} of ${runs.length}`;
 
-  const fmtDate = ts => { const d = new Date(ts * 1000); return `${d.getMonth()+1}/${d.getDate()}/${String(d.getFullYear()).slice(-2)}`; };
-
   // A first click sorts A-Z for characters and high-to-low (wins first,
   // newest first) for the rest; a second click flips it.
   const sortHead = (col, label, tip) => {
@@ -584,7 +594,7 @@ function renderDetailRunList(pageStep = 0) {
       <span class="detail-run-won" style="color:${won ? COLORS.win : COLORS.lossText}">${won ? "W" : "L"}</span>
       <span class="detail-run-floor" style="color:var(--text-dim)">${run.floor != null ? `F${run.floor}` : "—"}</span>
       <span class="detail-run-read">${runReadingHtml(run, { short: true })}</span>
-      <span class="detail-run-date" style="color:var(--text-dim)">${runDateCellHtml(run, fmtDate)}</span>
+      <span class="detail-run-date" style="color:var(--text-dim)">${runDateCellHtml(run, fmtListDate)}</span>
     </div>`;
   }).join("") + `</div>`;
 
@@ -656,6 +666,7 @@ const { markSection: markDetailSection, markEdges: markDetailNavEdges } = setupJ
 let detailRenderToken = 0;
 function renderDetailRun(run) {
   if (detailListEmpty) return;
+  renderDetailRunLine(run);
   // The run's build data first (js/game-builds.js); by the time it loads, another run may be the selected one.
   if (!withRunGameData(run, () => { if (run.ts === detailSelectedTs) renderDetailRun(run); })) return;
   document.getElementById("detail-placeholder").style.display = "none";
