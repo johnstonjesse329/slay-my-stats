@@ -65,7 +65,8 @@ selection and the reason for each file without running anything. `tools/select_t
 - Web files (`js/`, `site/`, `dashboard.css`), docs, images and `intent-checks/` select the tests that reach code naming
   the file or its folder. Web changes usually select most of the suite.
 - Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing).
-- `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures and any file not
+- `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
+  `conftest.py` imports (directly or not) and any file not
   listed above (data files included) run the full suite.
 
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
@@ -338,7 +339,10 @@ the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
 Each browser job (a check with its pages and window sizes) that passes on an export is recorded in the git common
 dir (`slay-my-stats-ui-proof.json`, the newest 500). The gamma deploy does not run a job again when the same job
 passed with the same committed tree, ignored inputs (art and game data), local profiles and Python and Playwright
-versions. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
+versions, within the last 7 days. The ignored inputs and profiles are read before the export and again after the
+checks; if they differ, nothing is recorded and the gamma UI baseline does not move. Borrowed folders (art
+included) count by each file's path, size and modified time; one that can't be listed, or holds a directory
+symlink, means everything runs. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
 could-not-run jobs are never recorded, nor is any run with a `DEPLOY_SKIP_*` check switch set. A merge that changes
 the tree runs everything it selects.
 

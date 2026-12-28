@@ -1191,6 +1191,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ~ {k}: added new reason (kept the existing ones): {v}")
         return 0
 
+    if a.changed is not None and len(files) + len(nodata_results) < len(discovered):
+        print(f"PARTIAL RUN: only the test files the changes since {a.changed} need "
+              f"({len(files) + len(nodata_results)} of {len(discovered)}), not the full suite.")
     return 1 if (new or bad_status or unclean or not_run) else 0
 
 

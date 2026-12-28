@@ -7,6 +7,7 @@ Anything the selector cannot classify selects the whole suite. What it can class
   transitively, plus any test whose source names the file.
 - A web, doc or image file (see ASSETS): the same, starting from the .py files with a string naming the file
   or one of its folders (build_site.py globbing js/ reaches every test that loads it).
+- A file a conftest.py reaches the same way: the whole suite.
 - ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection.
 
 Comments and docstrings are not dependencies. Ignored local files (game data) never show in the diff.
@@ -148,6 +149,9 @@ def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
             if stem == "__init__":
                 return full(f"{path} is a package file")
             reached = graph.dependents({path})
+        conftest = next((f for f in sorted(reached) if _match(f, ("conftest.py", "*/conftest.py"))), None)
+        if conftest:
+            return full(f"{path} is used by {conftest}")
         for t in tests:
             if t == path:
                 why = "changed"

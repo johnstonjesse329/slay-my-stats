@@ -21,18 +21,22 @@ def scans_the_tree(source: str) -> bool:
     def names(n):
         return {x.id for x in ast.walk(n) if isinstance(x, ast.Name)}
 
+    def rooted(n):   # reaches the repo: a path from __file__, or the folder the runner starts tests in
+        return bool(names(n) & taint) or any(
+            isinstance(x, ast.Call) and ast.unparse(x.func) in ("Path.cwd", "os.getcwd") for x in ast.walk(n))
+
     taint = {"__file__"}
     for _ in range(5):
         for n in ast.walk(tree):
-            if isinstance(n, ast.Assign) and names(n.value) & taint:
+            if isinstance(n, ast.Assign) and rooted(n.value):
                 taint.update(*(names(t) for t in n.targets))
-            if isinstance(n, (ast.For, ast.comprehension)) and names(n.iter) & taint:
+            if isinstance(n, (ast.For, ast.comprehension)) and rooted(n.iter):
                 taint.update(names(n.target))
     for n in ast.walk(tree):
         if isinstance(n, ast.Constant) and n.value in ("ls-files", "ls-tree"):
             return True
         if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in SCANS
-                and names(n) & taint and ast.unparse(n.func) != "ast.walk"):
+                and rooted(n) and ast.unparse(n.func) != "ast.walk"):
             return True
     return False
 
@@ -49,6 +53,8 @@ def test_every_tree_scanning_test_is_on_the_always_list():
 def test_the_detector_sees_a_scan():
     assert scans_the_tree("R = Path(__file__).parent\nfor p in (R / 'js').glob('*.js'):\n    pass\n")
     assert not scans_the_tree("for p in Path(tmp).rglob('*'):\n    pass\n")
+    assert scans_the_tree("for p in Path.cwd().rglob('*'):\n    pass\n")
+    assert scans_the_tree("R = os.getcwd()\nos.listdir(R)\n")
 
 
 @pytest.fixture
@@ -98,3 +104,16 @@ def test_full_suite(tree, path):
 
 def test_an_unreadable_diff_is_the_full_suite(tree):
     assert len(st.select(tree[0], None, tree[1])[0]) == len(tree[1])
+
+
+def test_a_module_a_conftest_imports_is_the_full_suite(tree):
+    (tree[0] / "tools" / "conftest.py").write_text("import mid\n", encoding="utf-8")
+    picked, reason = st.select(tree[0], ["tools/helper.py"], tree[1])   # conftest -> mid -> helper
+    assert sorted(picked) == sorted(tree[1]) and "conftest.py" in reason
+
+
+def test_a_failed_listing_of_new_files_is_no_diff(monkeypatch):
+    import ui_checks
+    monkeypatch.setattr(ui_checks.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1 if "ls-files" in cmd else 0, "a.py\n", ""))
+    assert ui_checks.changed_since("x") is None

@@ -455,7 +455,8 @@ class UiProofReuse(unittest.TestCase):
         self.key = dict(self.KEY)
         for target, new in (("LOCAL", self.root), ("SRC", self.root),
                             ("_proof_file", lambda: self.store),
-                            ("ui_proof_key", lambda commit: (dict(self.key), ""))):
+                            ("ui_inputs_key", lambda commit: (dict(self.key), "")),
+                            ("ui_proof_key", self.proof_key)):
             p = mock.patch.object(deploy, target, new)
             p.start()
             self.addCleanup(p.stop)
@@ -465,9 +466,17 @@ class UiProofReuse(unittest.TestCase):
         for var in ("DEPLOY_SKIP_OVERFLOW", "DEPLOY_SKIP_POPUPS", "DEPLOY_SKIP_PARTNERS"):
             os.environ.pop(var, None)
 
-    def check(self, changed=None, codes=None, env=None, during=None):
+    def proof_key(self, commit, inputs):
+        if not inputs or not inputs[0]:
+            return None, "no key", False
+        if inputs[0] != self.key:
+            return None, "the inputs changed since the export was made", True
+        return dict(self.key), "", False
+
+    def check(self, changed=None, codes=None, env=None, during=None, inputs=None):
         """(check_ui's result, labels of the jobs run, output)."""
         ran = []
+        inputs = inputs or (dict(self.key), "")
 
         def fake_run(jobs, **kw):
             ran.extend(j.label for j in jobs)
@@ -477,7 +486,7 @@ class UiProofReuse(unittest.TestCase):
         with mock.patch.object(deploy, "popup_files_changed", return_value=changed or self.CHANGED), \
              mock.patch.object(deploy.ui_checks, "run_checks", side_effect=fake_run), \
              mock.patch.dict(os.environ, env or {}), mock.patch("sys.stdout", io.StringIO()) as out:
-            result = deploy.check_ui("gamma", "a" * 40)
+            result = deploy.check_ui("gamma", "a" * 40, inputs=inputs)
         return result, ran, out.getvalue()
 
     def test_identical_content_runs_nothing_and_counts_as_a_pass(self):
@@ -526,9 +535,33 @@ class UiProofReuse(unittest.TestCase):
         self.assertEqual((result, ran), (False, []))
 
     def test_inputs_changing_during_the_run_record_nothing(self):
-        _, _, out = self.check(during=lambda: self.key.update(users="u2"))
+        result, _, out = self.check(during=lambda: self.key.update(users="u2"))
+        self.assertFalse(result)   # so the UI baseline stays
         self.assertFalse(self.store.exists())
-        self.assertIn("changed while the checks ran", out)
+        self.assertIn("no pass is recorded", out)
+
+    def test_inputs_changed_since_the_export_reuse_and_record_nothing(self):
+        first = self.check()[1]
+        stored = self.store.read_text(encoding="utf-8")
+        result, ran, _ = self.check(inputs=({**self.KEY, "borrowed": "before"}, ""))
+        self.assertEqual((result, ran), (False, first))
+        self.assertEqual(self.store.read_text(encoding="utf-8"), stored)
+
+    def test_a_change_during_a_partly_reused_run_is_not_a_pass(self):
+        self.check(["js/relics-page.js"], codes={"popups": 2})
+        result, ran, _ = self.check(during=lambda: self.key.update(tree="t2"))
+        self.assertEqual({x.split("[")[0] for x in ran}, {"popups"})
+        self.assertFalse(result)
+
+    def test_a_pass_older_than_seven_days_runs_again(self):
+        with mock.patch.object(deploy.time, "time", return_value=1_000_000.0):
+            first = self.check()[1]
+        with mock.patch.object(deploy.time, "time", return_value=1_000_000.0 + 6 * 86400):
+            self.assertEqual(self.check()[1], [])
+        with mock.patch.object(deploy.time, "time", return_value=1_000_000.0 + 8 * 86400):
+            _, ran, out = self.check()
+        self.assertEqual(ran, first)
+        self.assertIn("older than 7 days", out)
 
     def test_an_unreadable_store_runs_everything_and_is_replaced(self):
         first = self.check()[1]
@@ -566,21 +599,34 @@ class UiProofKey(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_the_profiles_count_by_content(self):
-        a = deploy.ui_proof_key("c")[0]
+        a = deploy.ui_inputs_key("c")[0]
         self.assertEqual((a["tree"], a["borrowed"]), ("tree1", "b1"))
         (self.users / "a").write_text("2", encoding="utf-8")
-        self.assertNotEqual(a["users"], deploy.ui_proof_key("c")[0]["users"])
+        self.assertNotEqual(a["users"], deploy.ui_inputs_key("c")[0]["users"])
 
     def test_doubt_gives_no_key(self):
-        self.assertIsNone(deploy.ui_proof_key(None)[0])
+        self.assertIsNone(deploy.ui_inputs_key(None)[0])
         with mock.patch.object(deploy, "borrowed_fingerprint", return_value=None):
-            self.assertIsNone(deploy.ui_proof_key("c")[0])
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
         with mock.patch.object(deploy, "git", return_value=""):
-            self.assertIsNone(deploy.ui_proof_key("c")[0])
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
+        inputs = deploy.ui_inputs_key("c")
+        self.assertTrue(deploy.ui_proof_key("c", inputs)[0])
+        self.assertIsNone(deploy.ui_proof_key("c", None)[0])
         with mock.patch.object(deploy.importlib.metadata, "version", side_effect=LookupError("playwright")):
-            self.assertIsNone(deploy.ui_proof_key("c")[0])
+            self.assertIsNone(deploy.ui_proof_key("c", inputs)[0])
         (self.root / ".git").write_text("gitdir: x", encoding="utf-8")
-        self.assertIsNone(deploy.ui_proof_key("c")[0])
+        self.assertIsNone(deploy.ui_proof_key("c", inputs)[0])
+
+    def test_a_folder_that_cannot_be_listed_or_followed_gives_no_key(self):
+        def unlistable(top, onerror=None, **kw):
+            onerror(PermissionError("denied"))
+            return iter(())
+        with mock.patch.object(deploy.os, "walk", unlistable):
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
+        (self.users / "sub").mkdir()
+        with mock.patch.object(deploy.os.path, "islink", lambda p: str(p).endswith("sub")):
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
 
     def test_the_cutoffs_fetch_time_does_not_count(self):
         f = self.root / "fight_demand.json"

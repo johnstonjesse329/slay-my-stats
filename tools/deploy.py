@@ -1800,6 +1800,20 @@ def _input_digest(path: Path) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _walk(folder: Path):
+    """(folder, sorted file names) of every folder under `folder`, in a fixed order. Raises instead of leaving
+    anything out: on a folder that can't be listed, and on a directory symlink, which os.walk does not follow."""
+    def stop(error):
+        raise error
+
+    for root, dirs, files in os.walk(folder, onerror=stop):
+        dirs.sort()
+        for d in dirs:
+            if os.path.islink(os.path.join(root, d)):
+                raise OSError(f"{os.path.join(root, d)} is a directory link, so its files would be left out")
+        yield root, sorted(files)
+
+
 def borrowed_fingerprint(local: Path | None = None, manifest: Path | None = None) -> str | None:
     """A fingerprint of the ignored inputs an export borrows from the main checkout (_borrowed_candidates):
     files by content, art folders by tools/art_manifest.json (check_art has just proved the art matches
@@ -1825,9 +1839,8 @@ def borrowed_fingerprint(local: Path | None = None, manifest: Path | None = None
                 h.update(f"art {name} {art_hash}\n".encode())
             else:
                 h.update(f"dir {name}\n".encode())
-                for root, dirs, files in os.walk(p):
-                    dirs.sort()
-                    for fn in sorted(files):
+                for root, files in _walk(p):
+                    for fn in files:
                         fp = Path(root) / fn
                         s = fp.stat()
                         h.update(f"{fp.relative_to(p).as_posix()} {s.st_size} {s.st_mtime_ns}\n".encode())
@@ -1889,6 +1902,7 @@ def ui_skip_decision(stage: str, commit: str | None, fingerprint: str | None, re
 # ---- reusing a browser job that already passed on identical content (release.py export-check, then the deploy) ----
 
 UI_PROOF_MAX = 500   # passes kept, oldest dropped (a full run is a few dozen jobs)
+UI_PROOF_MAX_AGE_S = 7 * 24 * 3600   # an older pass is not reused
 _PROOF_PARTS = (("tree", "the committed files"), ("borrowed", "the borrowed inputs (art, game data)"),
                 ("users", "the local profiles"), ("env", "Python or Playwright"))
 
@@ -1904,23 +1918,22 @@ def _proof_file() -> Path:
 def _folder_digest(folder: Path) -> str:
     """Every file of `folder` by path and content."""
     h = hashlib.sha256()
-    for root, dirs, files in os.walk(folder):
-        dirs.sort()
-        for fn in sorted(files):
+    for root, files in _walk(folder):
+        for fn in files:
             fp = Path(root) / fn
             h.update(f"{fp.relative_to(folder).as_posix()} {hashlib.sha256(fp.read_bytes()).hexdigest()}\n".encode())
     return h.hexdigest()
 
 
-def ui_proof_key(commit: str | None) -> tuple[dict | None, str]:
-    """(what a browser job's pass depends on besides the job itself, "") or (None, why it can't be told).
-    Only an export holds exactly the commit's files, so a checkout (SRC with a .git) gets no key. The art
-    folders are read file by file here, not through art_manifest.json: export-check does not run check_art."""
+def ui_inputs_key(commit: str | None) -> tuple[dict | None, str]:
+    """(the files a browser job's pass depends on, "") or (None, why it can't be told). Taken BEFORE the
+    export is made and handed to check_ui, which takes it again: an input that changed in between, or while
+    the checks ran, would otherwise be recorded as checked. The committed tree and the local profiles count
+    by content. Borrowed files do too, but borrowed folders (art included, since export-check does not run
+    check_art and so can't trust art_manifest.json) count by each file's path, size and modified time."""
     try:
         if not commit:
             return None, "no commit"
-        if (Path(SRC) / ".git").exists():
-            return None, "the checks run on a checkout, not on an export of the commit"
         borrowed = borrowed_fingerprint(LOCAL, manifest=Path(LOCAL) / "no-art-manifest")
         if not borrowed:
             return None, "the borrowed inputs could not be fingerprinted"
@@ -1928,10 +1941,27 @@ def ui_proof_key(commit: str | None) -> tuple[dict | None, str]:
         if not tree:
             return None, f"{commit[:7]} is not a commit here"
         return {"tree": tree, "borrowed": borrowed,
-                "users": _folder_digest(Path(LOCAL) / "local_data" / "users"),
-                "env": f"{sys.version} playwright {importlib.metadata.version('playwright')}"}, ""
+                "users": _folder_digest(Path(LOCAL) / "local_data" / "users")}, ""
     except Exception as e:   # any doubt runs the checks
         return None, f"could not tell what the checks depend on ({type(e).__name__}: {e})"
+
+
+def ui_proof_key(commit: str | None, inputs: tuple[dict | None, str] | None) -> tuple[dict | None, str, bool]:
+    """(the key to reuse and record passes under, "", False) or (None, why there is none, whether the inputs
+    differ from `inputs`, ui_inputs_key as taken before the export). Only an export holds exactly the
+    commit's files, so a checkout (SRC with a .git) gets no key."""
+    before, why_not = inputs or (None, "no key was taken before the export")
+    if not before:
+        return None, why_not, False
+    if ui_inputs_key(commit)[0] != before:
+        return None, "the inputs changed since the export was made", True
+    if (Path(SRC) / ".git").exists():
+        return None, "the checks run on a checkout, not on an export of the commit", False
+    try:
+        env = f"{sys.version} playwright {importlib.metadata.version('playwright')}"
+    except Exception as e:
+        return None, f"could not tell the Playwright version ({type(e).__name__}: {e})", False
+    return {**before, "env": env}, "", False
 
 
 def _job_id(job) -> list:
@@ -1956,14 +1986,18 @@ def reusable_jobs(jobs, key: dict) -> tuple[list, list, str]:
     except Exception as e:
         return [], list(jobs), f"the record of passes is unreadable ({type(e).__name__}: {e})"
     reused, todo, reasons = [], [], []
+    oldest = time.time() - UI_PROOF_MAX_AGE_S
     for job in jobs:
         same = [x for x in passes if x.get("job") == _job_id(job)]
-        if any(all(x.get(k) == v for k, v in key.items()) for x in same):
+        fresh = [x for x in same if isinstance(x.get("recorded_at"), (int, float)) and x["recorded_at"] >= oldest]
+        if any(all(x.get(k) == v for k, v in key.items()) for x in fresh):
             reused.append(job)
             continue
         todo.append(job)
         differs = ([words for k, words in _PROOF_PARTS if same[-1].get(k) != key[k]] if same else [])
-        reason = f"{', '.join(differs)} differ from its last pass" if differs else "no pass recorded for it"
+        reason = (f"{', '.join(differs)} differ from its last pass" if differs
+                  else f"its last pass is older than {UI_PROOF_MAX_AGE_S // 86400} days" if same
+                  else "no pass recorded for it")
         reasons.append(f"{job.label}: {reason}")
     return reused, todo, "; ".join(reasons)
 
@@ -1980,7 +2014,9 @@ def record_ui_proofs(jobs, key: dict) -> None:
         except (ValueError, KeyError, TypeError):
             passes = []   # a damaged store is replaced
         new = [{"job": _job_id(j), **key} for j in jobs]
-        passes = [x for x in passes if x not in new] + new
+        passes = [x for x in passes if {k: v for k, v in x.items() if k != "recorded_at"} not in new]
+        now = time.time()
+        passes += [{**x, "recorded_at": now} for x in new]
         f = _proof_file()
         fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f.name + ".", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -1992,7 +2028,8 @@ def record_ui_proofs(jobs, key: dict) -> None:
             Path(tmp).unlink(missing_ok=True)
 
 
-def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
+def check_ui(stage: str, commit: str | None, st: Step | None = None,
+             inputs: tuple[dict | None, str] | None = None) -> bool:
     """
     Gamma only, after the build and before the upload: run the browser checks (tools/ui_checks.py) the files
     changed since gamma's last pass can reach, side by side, on the built site, and stop on any failure
@@ -2001,7 +2038,9 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     browser that won't start, a timeout) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1,
     DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
     A job that already passed on the same committed tree, borrowed inputs, local profiles and Python and
-    Playwright versions (ui_proof_key; release.py export-check records them) is not run again.
+    Playwright versions (ui_proof_key; release.py export-check records them) is not run again, for up to
+    UI_PROOF_MAX_AGE_S. `inputs` is ui_inputs_key(commit) from before the export; without it nothing is reused
+    or recorded, and if it no longer holds, nothing is recorded and the result is False.
     Returns True only when the selected jobs all passed, now or on that identical content, with no group
     skipped by DEPLOY_SKIP_* and no check left unrun; a step with no selected job returns False.
     With --rollback (tools/ship.py passes it for a rollback) nothing runs: the check table is this
@@ -2031,7 +2070,7 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
         print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
         return False
-    key, why_not = ui_proof_key(commit)
+    key, why_not, changed = ui_proof_key(commit, inputs)
     if key:
         reused, todo, why_not = reusable_jobs(todo, key)
         if reused:
@@ -2048,11 +2087,13 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
         TIMINGS.add(f"ui check {r.job.label or r.check.name}", getattr(r, "seconds", 0.0), within="ui checks",
                     status={"ok": "ok", "FAILED": "failed"}.get(r.status, "warned"), note=r.status)
     failed, unrun = ui_checks.report(results)
-    if key and not skipped_groups:
-        if ui_proof_key(commit)[0] == key:
-            record_ui_proofs([r.job for r in results if r.status == "ok"], key)
-        else:
-            print("Check: the inputs changed while the checks ran, so no pass is recorded.")
+    if not changed and inputs and inputs[0]:
+        changed = ui_inputs_key(commit)[0] != inputs[0]
+    if changed:
+        print("Check: the inputs changed after the export or while the checks ran, "
+              "so no pass is recorded and the UI baseline stays.")
+    elif key and not skipped_groups:
+        record_ui_proofs([r.job for r in results if r.status == "ok"], key)
     if unrun:
         st.warn("could not run: " + ", ".join(unrun))
         print("Note: could not run (no verdict): " + ", ".join(unrun))
@@ -2060,7 +2101,7 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
         raise DeployError(f"UI check failed: {', '.join(failed)} (lines above). "
                           "Fix it, or DEPLOY_SKIP_OVERFLOW=1 / DEPLOY_SKIP_POPUPS=1 / DEPLOY_SKIP_PARTNERS=1 to deploy anyway.")
     # The selection covers every file changed since gamma's last pass, so a clean pass of it moves the chain.
-    return not unrun and not skipped_groups
+    return not unrun and not skipped_groups and not changed
 
 
 def _feedback_ok_file() -> Path:
@@ -2328,7 +2369,8 @@ def validation_runs_site_lane(stage: str) -> bool:
     return stage != "prod"
 
 
-def validate_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
+def validate_site(stage: str, commit: str | None = None, validated: bool = False,
+                  inputs: tuple[dict | None, str] | None = None) -> None:
     """The site steps that write nothing live: the art check, the build into dist/ and the browser checks.
     `validated` (the push already passed them for this commit and stage) skips the browser checks."""
     with TIMINGS.step("art check"):
@@ -2341,7 +2383,7 @@ def validate_site(stage: str, commit: str | None = None, validated: bool = False
             print("Check: the push already passed the UI checks for this commit, skipping them.")
             st.skip("validated by the push")
         elif stage != "gamma" or "--rollback" in sys.argv:
-            check_ui(stage, commit, st)   # skips itself: gamma only, and not on a rollback
+            check_ui(stage, commit, st, inputs)   # skips itself: gamma only, and not on a rollback
         else:
             fingerprint = borrowed_fingerprint()
             skip, why = ui_skip_decision(stage, commit, fingerprint)
@@ -2350,15 +2392,16 @@ def validate_site(stage: str, commit: str | None = None, validated: bool = False
                 st.skip(why)
             else:
                 print(f"ui checks run: {why}.")
-                if check_ui(stage, commit, st) is True and commit and fingerprint:
+                if check_ui(stage, commit, st, inputs) is True and commit and fingerprint:
                     record_ui_baseline(stage, commit, fingerprint)
 
 
-def deploy_site(stage: str, commit: str | None = None, validated: bool = False) -> None:
+def deploy_site(stage: str, commit: str | None = None, validated: bool = False,
+                inputs: tuple[dict | None, str] | None = None) -> None:
     """Validate the site (validate_site), then upload art and dist/ and invalidate: the live writes."""
     import boto3
 
-    validate_site(stage, commit, validated)
+    validate_site(stage, commit, validated, inputs)
     s3 = boto3.client("s3", config=retry_config())
     bucket = DATA_BUCKETS[stage]
     with TIMINGS.step("art discovery") as st:
@@ -2519,7 +2562,10 @@ def main() -> int:
             mark = FiveMinuteMark(TIMINGS)
             mark.start()
             try:
+                inputs = None
                 if "--ref" in sys.argv or pre_push:
+                    if stage == "gamma":
+                        inputs = ui_inputs_key(commit)   # before the export: see ui_inputs_key
                     with TIMINGS.step("export"):
                         SRC = export = export_commit(commit)
                 with TIMINGS.step("page check"):
@@ -2541,7 +2587,7 @@ def main() -> int:
                         deploy_infra(apply=False)
                     lanes = {"infra": infra_lane}
                     if validation_runs_site_lane(stage):
-                        lanes["site"] = lambda: validate_site(stage, commit)
+                        lanes["site"] = lambda: validate_site(stage, commit, inputs=inputs)
                     else:
                         # Prod: gamma passed exactly this commit (require_gamma_ok above), and the live phase
                         # runs the art check and the build again before it uploads. The cdk diff stays.
@@ -2557,7 +2603,7 @@ def main() -> int:
                     deploy_infra()
                     with TIMINGS.step("ingest smoke"):
                         smoke_test_ingest(ingest_function_url())
-                    deploy_site(stage, commit, validated=shipped and is_validated(stage, commit))
+                    deploy_site(stage, commit, validated=shipped and is_validated(stage, commit), inputs=inputs)
                     with TIMINGS.step("site smoke"):
                         smoke_test_site()
                     seal_builds(stage)

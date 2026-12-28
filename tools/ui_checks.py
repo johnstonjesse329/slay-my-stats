@@ -602,7 +602,9 @@ def changed_since(ref: str, cwd=ROOT) -> list | None:
     if tracked.returncode:
         return None
     new = git("ls-files", "--others", "--exclude-standard")
-    return sorted({l for l in (tracked.stdout + (new.stdout if not new.returncode else "")).splitlines() if l})
+    if new.returncode:
+        return None
+    return sorted({l for l in (tracked.stdout + new.stdout).splitlines() if l})
 
 
 def main(argv=None) -> int:
