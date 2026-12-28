@@ -4,7 +4,9 @@
 
 Nothing real is started: ship.py, the upload check, the prod check and cdk are played by Fake.
 """
+import ast
 import contextlib
+import io
 import json
 import re
 import subprocess
@@ -583,6 +585,97 @@ class Suite(World):
         self.assertRegex(why, "full test suite.*release.py run")
 
 
+NOT_NEEDED = "AWS changes: not needed: no stack file, Lambda input or added or removed page in this release."
+
+
+def printed_left_out(names: list) -> str:
+    """What run_tests.py prints for these left-out files, by running its own statements."""
+    tree = ast.parse((ROOT / "tools" / "run_tests.py").read_text(encoding="utf-8"))
+    block, = [n for n in ast.walk(tree) if isinstance(n, ast.If) and isinstance(n.test, ast.Name)
+              and n.test.id == "omitted" and "LEFT OUT" in ast.unparse(n)]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(compile(ast.Module(block.body, []), "run_tests.py", "exec"),
+             {"omitted": [ROOT / n for n in names], "root": ROOT, "base": "abc1234"})
+    return out.getvalue()
+
+
+class LeftOut(World):
+    NAMES = ["tools/test_release.py", "tools/power_curve/test_fight_demand.py"]
+    LINE = f"  - left out: 2 test files this release's changes don't need: {', '.join(NAMES)}"
+
+    def text(self):
+        return Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
+
+    def suite_lines(self, out):
+        self.fake.tests_out = out + "TOTAL collected=1\nRESULT: green\n"
+        self.approve()
+        lines = self.text().splitlines()
+        return lines[lines.index("- full test suite: passed") + 1]
+
+    def rewrite(self):
+        with release.queue(self.work) as data:
+            del data["release"]["approval"]
+        self.assertEqual(self.go(), 3, self.out())
+        return self.text()
+
+    def test_run_tests_own_wording_is_read(self):
+        self.assertEqual(release_run.left_out_of(printed_left_out(self.NAMES)),
+                         {"count": 2, "names": self.NAMES})
+
+    def test_some_left_out(self):
+        self.assertEqual(self.suite_lines(printed_left_out(self.NAMES)), self.LINE)
+        r = self.rel()["checks"]["tests"]
+        self.assertEqual((r["left_out"], r["base"]), ({"count": 2, "names": self.NAMES},
+                                                      sh(self.work, "git", "rev-parse", "origin/main")))
+
+    def test_none_left_out_and_aws_not_needed(self):
+        self.assertEqual(self.suite_lines(""), "  - left out: none")
+        self.assertIn(NOT_NEEDED, self.text().splitlines())
+
+    def test_aws_that_ran_has_no_not_needed_line(self):
+        self.add({"site/pages/new.html": "<p>x</p>"})
+        self.assertEqual(self.go("a"), 3, self.out())
+        self.assertIn("## AWS changes", self.text())
+        self.assertNotIn("not needed: no stack", self.text())
+
+    def test_unreadable_is_unknown_and_still_passes(self):
+        for out in ("LEFT OUT: several files\n", "LEFT OUT: 3 files\n  a.py\n", "LEFT OUT: 1 file\n"):
+            self.assertIsNone(release_run.left_out_of(out), out)
+        self.assertRegex(self.suite_lines("LEFT OUT: several files\n"),
+                         r"^  - left out: unknown \(see .*\.tests-\d+\.log\)$")
+
+    def test_older_record_is_unknown(self):
+        self.suite_lines("")
+        with release.queue(self.work) as data:
+            r = data["release"]["checks"]["tests"]
+            del r["left_out"], r["log"]
+        self.assertRegex(self.rewrite(), r"  - left out: unknown \(see .*\.tests-\d+\.log\)\n")
+
+    def test_adopted_suite(self):
+        self.add()
+        log = self.work / "output" / "releases" / "left.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        start = self.fake.start
+
+        def left_running(cmd, cwd, env, _):
+            start(cmd, cwd, env, log)
+            log.write_text(printed_left_out(self.NAMES) + "TOTAL collected=1\nRESULT: green\n", encoding="utf-8")
+            raise Crash("killed")
+
+        self.fake.start = left_running
+        with self.assertRaises(Crash):
+            self.go("a")
+        with release.queue(self.work) as data:   # what a run that died with its suite going had recorded
+            c = data["release"]
+            c.setdefault("checks", {})["tests"] = {
+                "tip": c["tip"], "verdict": "running", "pid": 999999999, "started": None, "log": str(log),
+                "base": sh(self.work, "git", "rev-parse", "origin/main")}
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.calls.count("tests start"), 1)
+        self.assertIn(self.LINE, self.text().splitlines())
+
+
 class Killed(World):
     """A run that died while the suite ran on."""
 
@@ -897,6 +990,7 @@ class Aws(World):
         self.assertEqual(self.go(), 3, self.out())
         text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
         self.assertIn("AWS changes: NOT CHECKED, waived: read it in the console", text)
+        self.assertNotIn("not needed: no stack", text)
         self.assertEqual(self.fake.calls.count("cdk"), 1)
 
 

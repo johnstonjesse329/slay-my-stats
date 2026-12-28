@@ -286,6 +286,30 @@ def tests_verdict(rc: int, text: str) -> str:
     return "unchecked" if any(x.startswith("NO DATA:") for x in lines) else "passed"
 
 
+def left_out_of(text: str) -> dict | None:
+    """The test files the suite's summary says it left out (none without that line), or None when it cannot be read."""
+    lines = text.splitlines()
+    at = [i for i, x in enumerate(lines) if x.startswith("LEFT OUT:")]
+    if not at:
+        return {"count": 0, "names": []} if lines else None
+    head = re.match(r"LEFT OUT: (\d+) ", lines[at[-1]])
+    after = "".join(lines[at[-1] + 1:at[-1] + 2])
+    names = [n for n in after.strip().split(", ") if n] if after.startswith("  ") else []
+    return {"count": len(names), "names": names} if head and names and len(names) == int(head[1]) else None
+
+
+def left_out_line(suite: dict) -> str:
+    """The approval file's line under the suite's verdict."""
+    got = suite.get("left_out")
+    if got is None:
+        log = suite.get("log") or "".join(re.findall(r"\blog (.+)$", suite.get("detail", ""))) or "the suite's log"
+        return f"  - left out: unknown (see {log})"
+    if not got["count"]:
+        return "  - left out: none"
+    return (f"  - left out: {got['count']} test files this release's changes don't need: "
+            f"{', '.join(got['names'])}")
+
+
 def approval_written(c: dict) -> bool:
     a = c.get("approval") or {}
     return a.get("tip") == c["tip"] and Path(a.get("path", "")).is_file()
@@ -568,7 +592,8 @@ class Run:
         elif dirty:
             verdict, detail = "unchecked", f"the release worktree was changed ({'; '.join(dirty[:10])}), log {log}"
             self.say(f"run: {detail}")
-        record(self.repo, c, "tests", verdict, detail, base=self.suite_base)
+        record(self.repo, c, "tests", verdict, detail, base=self.suite_base, log=str(log),
+               left_out=left_out_of(text))
         if verdict == "passed":
             self.say("run: full test suite: passed.")
             return
@@ -734,6 +759,7 @@ class Run:
             up = (c.get("checks") or {}).get("upload") or {}
             suite = (c.get("checks") or {}).get("tests") or {}
             text.append(f"- full test suite: {suite.get('verdict', 'not run')}")
+            text.append(left_out_line(suite))
             text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
             if warning := self.daily_warning():
                 text.append(f"- {warning}")
@@ -741,6 +767,9 @@ class Run:
                 text += ["", f"AWS changes: NOT CHECKED, waived: {waived['reason']}"]
             elif aws is not None:
                 text += ["", "## AWS changes (cdk diff, resource lines only)", "", "```", *(aws or ["(none)"]), "```"]
+            else:
+                text += ["", "AWS changes: not needed: no stack file, Lambda input or added or removed page in this "
+                             "release."]
             diff = release.git(self.repo, "diff", f"{main}..{c['tip']}").stdout
             text += ["", f"## git diff {main[:7]}..{c['tip'][:7]}", "", "~~~~diff", diff.rstrip(), "~~~~", ""]
             path = self.main_dir / "output" / "releases" / f"{c['id']}.md"
