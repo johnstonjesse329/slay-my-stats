@@ -912,7 +912,10 @@ def parse_run(path: Path) -> dict:
 # v29: a shop visit is every shop entry of a floor: each one asked on is its own row, the others are folded into the
 # nearest asked row, and a visit never asked on is one row (_merge_shop_repeats).
 # v29 affects only: mod uploads whose help log holds a "shop"; every other run parses the same.
-PARSER_VERSION = 29
+# v30: HP entering a floor is what the previous floor ended on, cards taken on choose-a-card screens count as picked, and a
+# fight's potions_before and relics_before drop discarded potions and count relics removed later.
+# v30 affects: any run, from any upload type.
+PARSER_VERSION = 30
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {

@@ -4929,7 +4929,8 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         self.stale_month(lambda r: r.update(measured=[{"floor": 1, "draw": 9}]))
         self.add_run_without_a_log()
         done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
-        self.assertEqual(done, {"runs": 1, "added": 1, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0})
+        self.assertEqual(done, {"runs": 1, "added": 1, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0,
+                                "restored": 0, "kept": 0, "keptRuns": {}})
         by_ts = {r["ts"]: r for r in self.store.runs()}
         self.assertNotEqual(by_ts[self.TS]["measured"], [{"floor": 1, "draw": 9}])
         self.assertEqual(by_ts[self.TS + 1]["measured"], [{"floor": 1, "draw": 9}])  # no log: left alone, never cleared
@@ -4943,7 +4944,8 @@ class RestartsStayPrivateEndToEnd(Uploads, unittest.TestCase):
         orig = self.store.get
         self.store.get = lambda k: (asked.append(k), orig(k))[1]
         done = rebuild_profiles.rederive_measured(self.store, STEAM_ID, "mrbean", redo=True)
-        self.assertEqual(done, {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0})
+        self.assertEqual(done, {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0,
+                                "restored": 0, "kept": 0, "keptRuns": {}})
         self.assertEqual(asked, [handler.blob_key("mrbean")])
 
     def test_a_listing_that_fails_raises_instead_of_meaning_no_logs(self):
