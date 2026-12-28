@@ -732,6 +732,7 @@ class UndoBase(Env):
 
     def deploy(self, wt, prod=False):
         sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/gamma")
+        release.mark_shipped(self.work, "gamma", self.rel()["tip"], say=self.sayfn)
         if prod:
             release.mark_shipped(self.work, "prod", self.rel()["tip"], say=self.sayfn)
             sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/main")
@@ -755,7 +756,7 @@ class Undo(UndoBase):
         rc, wt = self.undo("a")
         self.assertEqual(rc, 0, self.out())
         c = self.rel()
-        u = c["undoes"]["a"]
+        [u] = c["undoes"]["a"]
         self.assertEqual((c["kind"], c["state"], c["members"]), ("undo", "active", {}))
         self.assertEqual(sh(wt, "git", "log", "-1", "--format=%H %s"), f"{u['revert']} Undo a ({u['sha'][:7]})")
         self.assertFalse((wt / "a.txt").exists())
@@ -774,12 +775,13 @@ class Undo(UndoBase):
         self.released("a")
         rc, wt = self.undo("a")
         self.assertEqual(rc, 0, self.out())
+        self.assertEqual(self.state()["entries"]["a"]["state"], "ready")   # the revert is not on gamma yet
+        self.deploy(wt)
         self.assertEqual(self.state()["entries"]["a"]["state"], "undone")
-        with self.assertRaisesRegex(release.Refused, "a is undone, not ready"):
+        with self.assertRaisesRegex(release.Refused, "a is undone, not ready|which was undone"):
             self.merge("a")
         with self.assertRaisesRegex(release.Refused, "undone by release .* has not changed"):
             self.ready("a")
-        self.deploy(wt)
         with self.assertRaisesRegex(release.Refused, "already undone"):
             self.undo("a")
         self.released("b", prod=True)   # a and its revert reach prod unnamed: together they change nothing
@@ -788,7 +790,7 @@ class Undo(UndoBase):
     def test_an_unshipped_undo_of_a_prod_change_has_to_be_named_or_run_again(self):
         self.released("a", prod=True)
         rc, wt = self.undo("a")
-        revert = self.rel()["undoes"]["a"]["revert"]
+        revert = self.rel()["undoes"]["a"][0]["revert"]
         self.deploy(wt)
         self.branch("b", {"b.txt": "b"})
         self.ready("b")
@@ -796,7 +798,7 @@ class Undo(UndoBase):
         self.assertIn(revert[:7], self.rel()["invalid_reason"])
         rc, wt = self.undo("a", keep=[])
         self.assertEqual(rc, 0, self.out())
-        self.assertEqual(self.rel()["undoes"]["a"]["revert"], revert)   # no second revert
+        self.assertEqual(self.rel()["undoes"]["a"][0]["revert"], revert)   # no second revert
         self.assertEqual(self.rel()["tip"], self.rel()["base"])
         self.assertEqual(self.merge("b", also=[revert])[0], 0, self.out())
 
@@ -821,7 +823,7 @@ class Undo(UndoBase):
         rc, wt = self.undo("a")
         self.assertEqual(rc, 0, self.out())
         u = self.rel()["undoes"]
-        self.assertEqual(u["a"]["merge"], u["b"]["merge"])
+        self.assertEqual(u["a"][0]["merge"], u["b"][0]["merge"])
         self.assertFalse((wt / "a.txt").exists() or (wt / "b.txt").exists())
 
     def test_nothing_to_undo_is_refused(self):
@@ -914,7 +916,7 @@ class BringBack(UndoBase):
         self.branch("between", {"between.txt": "b"})   # cut from main while a was live
         rc, self.wt = self.undo("a")
         self.assertEqual(rc, 0, self.out())
-        self.revert = self.rel()["undoes"]["a"]["revert"]
+        self.revert = self.rel()["undoes"]["a"][0]["revert"]
         self.deploy(self.wt)
 
     def test_the_old_branch_and_anything_holding_its_commits_are_refused(self):
@@ -941,6 +943,20 @@ class BringBack(UndoBase):
         self.assertTrue(release.check_ship(self.work, "gamma", self.rel()["tip"])[0])
 
 
+class BringBackNames(UndoBase):
+    def test_a_rework_under_a_new_name_is_refused_and_a_reused_name_from_main_is_not(self):
+        self.released("a", prod=True)
+        old = sh(self.work, "git", "rev-parse", "origin/a")
+        rc, wt = self.undo("a")
+        self.deploy(wt, prod=True)
+        sh(self.work, "git", "fetch", "-q", "origin")
+        self.branch("A-fixed", {"fix.txt": "f"}, frm=old)
+        with self.assertRaisesRegex(release.Refused, "A-fixed carries a, which was undone"):
+            self.ready("A-fixed")
+        self.branch("a", {"new.txt": "n"})   # unrelated work under the old name
+        self.assertEqual(self.ready("a"), 0)
+
+
 class UndoStacked(UndoBase):
     def test_a_branch_stacked_on_an_undone_change_is_refused(self):
         self.released("a")
@@ -953,7 +969,7 @@ class UndoStacked(UndoBase):
     def test_a_re_landed_change_only_on_gamma_is_net_zero(self):
         self.released("a")
         rc, wt = self.undo("a")
-        revert = self.rel()["undoes"]["a"]["revert"]
+        revert = self.rel()["undoes"]["a"][0]["revert"]
         self.deploy(wt)
         sh(self.work, "git", "fetch", "-q", "origin")
         sh(self.work, "git", "switch", "-q", "-c", "a-again", "origin/gamma")
@@ -963,6 +979,145 @@ class UndoStacked(UndoBase):
         main = sh(self.work, "git", "rev-parse", "origin/main")
         left = release.release_leftovers(self.work, self.state(), {"members": {"x": again}}, again, main)
         self.assertEqual(left, [])
+
+
+class UndoSeveral(UndoBase):
+    """One branch name released twice."""
+
+    def two(self, first_prod, second_prod=False):
+        self.released("a", prod=first_prod)
+        self.branch("a", {"a2.txt": "two"}, frm="origin/a")
+        self.ready("a")
+        self.released("a", prod=second_prod)
+
+    def test_a_newer_build_that_never_reached_gamma_does_not_hide_the_live_one(self):
+        self.released("a", prod=True)
+        self.branch("a", {"a2.txt": "two"}, frm="origin/a")
+        self.ready("a")
+        self.merge("a")
+        rc, wt = self.undo("a")
+        self.assertEqual(rc, 0, self.out())
+        self.assertFalse((wt / "a.txt").exists())
+
+    def test_several_only_on_gamma_are_all_undone(self):
+        self.two(False)
+        rc, wt = self.undo("a")
+        self.assertEqual(rc, 0, self.out())
+        self.assertEqual(len(self.rel()["undoes"]["a"]), 2)
+        self.assertFalse((wt / "a.txt").exists() or (wt / "a2.txt").exists())
+
+    def refusal(self):
+        with self.assertRaises(release.Refused) as cm:
+            self.undo("a")
+        text = str(cm.exception)
+        return text, re.findall(r"^  ([0-9a-f]{7})  ", text, re.M)
+
+    def test_several_with_both_on_prod_need_a_choice(self):
+        self.two(True, True)
+        text, (new, old) = self.refusal()
+        self.assertEqual(text.count("on prod  "), 2)
+        self.assertIn(f"undo a --merge {new}", text)
+        self.assertIn("undo a --all", text)
+        rc, wt = self.undo("a", merges=[new])
+        self.assertEqual(rc, 0, self.out())
+        self.assertIn(f"Stays: a merge {old}", self.out())
+        self.assertTrue((wt / "a.txt").exists())
+        self.assertFalse((wt / "a2.txt").exists())
+        rc, wt = self.undo("a", every=True)
+        self.assertEqual(rc, 0, self.out())
+        self.assertFalse((wt / "a.txt").exists() or (wt / "a2.txt").exists())
+
+    def test_one_on_prod_one_on_gamma(self):
+        self.two(True)
+        text, (new, old) = self.refusal()
+        self.assertIn("only on gamma", text)
+        with self.assertRaisesRegex(release.Refused, r"(?s)a2\.txt.*--keep"):   # the unchosen gamma one is a leftover
+            self.undo("a", merges=[old])
+        rc, wt = self.undo("a", merges=[old], keep=["a"])
+        self.assertEqual(rc, 0, self.out())
+        self.assertTrue((wt / "a2.txt").exists())
+        self.assertFalse((wt / "a.txt").exists())
+        rc, wt = self.undo("a", every=True)
+        self.assertEqual(rc, 0, self.out())
+        self.assertFalse((wt / "a.txt").exists() or (wt / "a2.txt").exists())
+        with self.assertRaisesRegex(release.Refused, "not a merge of the named"):
+            self.undo("a", merges=["0000000"], every=True)
+
+
+class UndoKeepGroup(UndoBase):
+    def test_keep_takes_the_whole_with_group_unless_it_is_on_main(self):
+        self.released("a")
+        self.branch("b", {"b.txt": "b"})
+        self.branch("c", {"c.txt": "c"})
+        self.ready("b")
+        self.ready("c", with_=["b"])
+        self.released("a", "b", "c")
+        with self.assertRaisesRegex(release.Refused, r"readied together with c \(--with\)"):
+            self.undo("a", keep=["b"])
+        rc, wt = self.undo("a", keep=["b", "c"])
+        self.assertEqual(rc, 0, self.out())
+
+
+class UndoQueue(UndoBase):
+    def test_an_abandoned_undo_leaves_the_branch_usable(self):
+        self.released("a")
+        self.assertEqual(self.undo("a")[0], 0, self.out())
+        self.assertEqual(self.state()["entries"]["a"]["state"], "ready")
+        self.assertEqual(self.ready("a"), 0)
+        self.assertEqual(self.merge("a")[0], 0, self.out())
+
+    def test_a_skipped_mark_shipped_is_still_refused_by_ancestry(self):
+        self.released("a")
+        rc, wt = self.undo("a")
+        sh(wt, "git", "push", "-q", "origin", "HEAD:refs/heads/gamma")
+        self.assertEqual(self.state()["entries"]["a"]["state"], "ready")
+        for again in (lambda: self.ready("a"), lambda: self.merge("a")):
+            with self.assertRaisesRegex(release.Refused, "which was undone"):
+                again()
+
+    def test_a_newer_queued_sha_is_not_marked_undone(self):
+        self.released("a")
+        rc, wt = self.undo("a")
+        with release.queue(self.work) as data:
+            data["entries"]["a"]["sha"] = "f" * 40
+        self.deploy(wt)
+        self.assertEqual(self.state()["entries"]["a"]["state"], "ready")
+
+    def test_nothing_to_push_prints_commands_for_prod(self):
+        self.released("a", prod=True)
+        rc, wt = self.undo("a")
+        self.deploy(wt)
+        self.say.truncate(0), self.say.seek(0)
+        rc, wt = self.undo("a")
+        tip = self.rel()["tip"]
+        self.assertIn(f"ship.py gamma --redeploy {tip[:7]}", self.out())
+        self.assertIn("release.py intent run gamma", self.out())
+        self.assertIn(f"ship.py prod --confirm-prod {tip[:7]}", self.out())
+        self.assertTrue(release.check_ship(self.work, "prod", tip, tip[:7])[0])
+        (release.common_dir(self.work) / release.GAMMA_OK_FILE).write_text(tip)
+        self.say.truncate(0), self.say.seek(0)
+        self.undo("a")
+        self.assertNotIn("--redeploy", self.out())
+
+    def test_a_bad_also_leaves_worktree_and_release_as_they_were(self):
+        wt = self.released("a")
+        self.gamma_commit("x.txt", "x")
+        before = (release.common_dir(self.work) / release.QUEUE_FILE).read_bytes()
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        with self.assertRaisesRegex(release.Refused, "not a leftover"):
+            self.undo("a", also=["origin/main"])
+        self.assertEqual(sh(wt, "git", "rev-parse", "HEAD"), head)
+        self.assertEqual((release.common_dir(self.work) / release.QUEUE_FILE).read_bytes(), before)
+
+    def test_net_zero_skips_reverts_already_on_main(self):
+        self.released("a", prod=True)
+        rc, wt = self.undo("a")
+        self.deploy(wt, prod=True)
+        main = sh(self.work, "git", "rev-parse", "HEAD")
+        sh(self.work, "git", "fetch", "-q", "origin")
+        main = sh(self.work, "git", "rev-parse", "origin/main")
+        with mock.patch.object(release, "contained", side_effect=AssertionError("per-record call")):
+            self.assertEqual(release.net_zero(self.work, self.state(), main, main), set())
 
 
 class WaitQuiet(Env):

@@ -359,13 +359,16 @@ subset is a new release. The queue lives in the git common dir (`release-queue.j
 
 #### Undoing a release
 
-`python tools/release.py undo <branch>...` makes a new release that reverts the branch's merge (and the rest of its
-`--with` group), then ships like any other: gamma, then prod. `--keep <branch>` takes another change waiting on gamma to
-prod in the same trip. A change to `infra/lambda/`, `run.py` or `tools/rebuild_scope.py` needs `--data-ok "<reason>"`,
+`python tools/release.py undo <branch>...` makes a new release that reverts the branch's merges (and the rest of its
+`--with` group), then ships like any other: gamma, then prod. It looks at every release the branch was in. If it has
+several merges on gamma and one is already on prod, `undo` refuses and lists them; pick with `--merge <sha7>`
+(repeatable) or take `--all`. `--keep <branch>` takes another change waiting on gamma to prod in the same trip (with its
+`--with` group). A change to `infra/lambda/`, `run.py` or `tools/rebuild_scope.py` needs `--data-ok "<reason>"`,
 because undoing code does not restore stored player data. The intent check for an undo runs the undone branches' specs
-the other way round: what they added must be gone. To bring a change back, ship the undo to prod first, then on a new
-branch from `origin/main` run `git revert <revert sha>` (printed by `undo`), fix, and `ready` that branch. The old
-branch is refused, because git counts its commits as already merged. Site only.
+the other way round: what they added must be gone. A queue entry becomes "undone" once the revert is on gamma. To bring
+a change back, ship the undo to prod first, then on a new branch from `origin/main` run `git revert <revert sha>`
+(printed by `undo`), fix, and `ready` that branch. A branch built from the old feature branch is refused, whatever its
+name, because git counts those commits as already merged. Site only.
 
 #### Checks on a clean export
 
