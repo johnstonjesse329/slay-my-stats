@@ -1517,19 +1517,24 @@ def _merge_shop_repeats(entries, run_picks=None, visits=None):
       * An entry not asked on is folded into the nearest asked row of the visit: the one before it, else the one after.
       * A visit never asked on is one row, its first entry, holding every purchase.
     A row keeps its own fields (options, marks, call) at its own place. The entries folded into it are kept whole, as
-    sent, in "repeats", and its "taken" then lists its own and their purchases. An entry's purchases are its own "taken"
-    plus the ids that left the stock before the next log entry, when that is a shop entry of the floor showing only
-    ids this one showed. The stock also shrinks when an older mod hides what the player can no longer afford, so on a
-    floor in `run_picks` ({floor: ids the run file shows bought}) a stock difference counts only when the visit has
-    several rows and the run file confirms the buy.
+    sent, in "repeats", and its "taken" then lists its own and their purchases.
+    A mod whose calls have a "src" lists every purchase, so an entry's purchases are its own "taken" and nothing else.
+    An older mod often sends "taken": [] after a buy, so its purchases also count the ids that left the stock before the
+    next log entry, when that is a shop entry of the floor showing only ids this one showed. The stock also shrinks
+    when such a mod hides what the player can no longer afford, so on a floor in `run_picks` ({floor: ids the run file
+    shows bought}) a stock difference counts only when the run file confirms the buy. A buy the run file shows that no
+    entry claims is placed on the last row that offered it.
     An entry that folding leaves next to a different one gets "apart": true: the run page (js/run-help.js) must not
     take it for a repeat of the one before it. Everything else is passed on untouched.
 
     `visits` (a dict) gets, by id() of a row that has folded entries or shares its visit with another row, what
     _help_used needs: "src" (some entry of the visit had a call with a "src", so the mod lists every purchase), "ids"
     (every option id of the visit), "split" (the visit has several rows, so the run file's buys, which are for the
-    whole visit, are not read into one) and "own" (the purchases of the row's own entry, None when it lists none),
-    which is all an asked row is judged on.
+    whole visit, are not all read into one), "own" (the logged "taken" of the row's own entry, None when it lists none;
+    all an asked row of a "src" visit is judged on) and, for an older mod: "judge" (the purchases the row is judged on:
+    those of its own entry and the ones folded after it, or of every entry for a row not asked on, as far as the run
+    file confirms them, else as logged; None when neither can say), "placed" (run file buys put on this row) and
+    "unsure" (a buy may be missing from "judge", so the row can be followed but never "not followed").
     """
     run_picks = run_picks or {}
     floors = {}  # floor: indexes of its shop entries, in log order
@@ -1549,22 +1554,39 @@ def _merge_shop_repeats(entries, run_picks=None, visits=None):
                 holder[i] = row
         split = len(rows) > 1
         picks = run_picks.get(floor)
+        src = any(isinstance(entries[i].get("call"), dict) and "src" in entries[i]["call"] for i in members)
+
+        def logged(i):
+            """The "taken" list of entry `i` as sent; None when it has none."""
+            listed = entries[i].get("taken")
+            return [t for t in listed if isinstance(t, str)] if isinstance(listed, list) else None
+
+        def gone(i):
+            """The ids that left the stock after entry `i` of an older mod."""
+            if src or i + 1 not in members:
+                return []
+            before, after = _help_shop_ids(entries[i]), _help_shop_ids(entries[i + 1])
+            if not (after and after <= before):
+                return []
+            return [x for x in _help_raw_ids(entries[i]) if x in before - after]
 
         def bought(i):
             """The purchases of entry `i`; None when it has no "taken" list."""
-            listed = entries[i].get("taken")
-            if not isinstance(listed, list):
+            listed = logged(i)
+            if listed is None:
                 return None
-            gone = []
-            if i + 1 in members:
-                before, after = _help_shop_ids(entries[i]), _help_shop_ids(entries[i + 1])
-                if after and after <= before:
-                    gone = [x for x in _help_raw_ids(entries[i])
-                            if x in before - after and (picks is None or split and x in picks)]
-            return list(dict.fromkeys(gone + [t for t in listed if isinstance(t, str)]))
+            return list(dict.fromkeys([x for x in gone(i) if picks is None or x in picks] + listed))
 
-        src = any(isinstance(entries[i].get("call"), dict) and "src" in entries[i]["call"] for i in members)
         ids = set().union(*(_help_shop_ids(entries[i]) for i in members))
+        placed, unplaced = {r: [] for r in rows}, False
+        if not src and picks is not None:
+            claimed = {x for i in members for x in gone(i) + (logged(i) or [])}
+            for x in sorted(picks - claimed):
+                at = [r for r in rows if any(x in _help_shop_ids(entries[i]) for i in groups[r])]
+                if at:
+                    placed[at[-1]].append(x)
+                else:
+                    unplaced = True
         for r, group in groups.items():
             if not split and len(group) == 1:
                 continue
@@ -1575,9 +1597,19 @@ def _merge_shop_repeats(entries, run_picks=None, visits=None):
             row.pop("taken", None)
             if lists:
                 row["taken"] = list(dict.fromkeys(t for x in lists for t in x))
-            if any(entries[i].get("asked") is not False for i in group):
+            asked = any(entries[i].get("asked") is not False for i in group)
+            if asked:
                 row["asked"] = True
-            built[r] = row, {"src": src, "ids": ids, "split": split, "own": bought(r)}
+            after = [i for i in sorted(group) if i >= r or not asked]
+            judge, unsure = None, False
+            if picks is not None:
+                judge = [x for i in after for x in gone(i) + (logged(i) or []) if x in picks] + placed[r]
+                unsure = unplaced and r == rows[-1]
+            elif logged(r) is not None:
+                judge = [x for i in after for x in logged(i) or []]
+                unsure = any(gone(i) for i in after)
+            built[r] = row, {"src": src, "ids": ids, "split": split, "own": bought(r) if src else None,
+                             "judge": judge, "placed": placed[r], "unsure": unsure}
     out, position = [], {}
     for i, e in enumerate(entries):
         if i in holder:
@@ -1683,7 +1715,9 @@ def help_disagreements(help_used, buys):
     if not shops:
         return bad
     for floor, entries in shops.items():
-        mod = list(dict.fromkeys(i for e in entries for i in e.get("modTaken", [])))
+        folded = [r for e in entries for r in _list(e.get("repeats")) if isinstance(r, dict)]
+        mod = list(dict.fromkeys([i for e in entries for i in e.get("modTaken", [])]
+                                 + [i for r in folded for i in _ids(r.get("taken"))]))
         floor_buys = buys.get(floor) or {"ids": [], "potionsSure": False}
         bought = floor_buys["ids"]
         if any(e.get("takenFrom") == "run" for e in entries) or len(entries) > 1 and bought:
@@ -1692,7 +1726,7 @@ def help_disagreements(help_used, buys):
                 bad.append(f"shop floor {floor}: the mod lists {extra} bought, the run file does not")
         calls = [e.get("call") or e.get("callRaw") for e in entries if "modTaken" in e]
         if calls and all(isinstance(c, dict) and "src" in c for c in calls):
-            stock = {o["id"] for e in entries for o in e["options"]}
+            stock = {o["id"] for e in entries for o in e["options"]}.union(*(_help_shop_ids(r) for r in folded))
             missing = [i for i in _shop_bought(bought, stock, floor_buys["potionsSure"]) if i not in mod]
             if missing:
                 bad.append(f"shop floor {floor}: the run file shows {missing} bought, the mod does not list it")
@@ -1945,6 +1979,8 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
             taken, source = (got if got or kind == "shop" else [HELP_SKIP]), "run"
         elif mod_taken is not None:
             taken, source = mod_taken, "mod"
+        if visit.get("split") and visit["placed"]:  # run file buys put on this row
+            taken, source = list(dict.fromkeys((taken or []) + listed(visit["placed"]))), "run"
         if taken is not None:
             entry["taken"], entry["takenFrom"] = taken, source
             marks = {o["id"]: o.get("mark", "none") for o in options}
@@ -1954,13 +1990,23 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
             # an empty list on a card or grid screen is no choice to judge; only a shop's empty list means "bought nothing"
             judged = bool(taken) or kind == "shop"
             purchases = mod_taken if mod_taken is not None else taken
-            if visit and entry["asked"]:
-                # an asked row of a visit with several entries is judged on its own entry's purchases, never on folded ones
-                purchases = listed(visit["own"]) if visit["own"] is not None else None
+            unsure = False
+            if all_purchases:
+                # a mod that lists every purchase is judged on what it logged; an asked row of a visit with several
+                # entries on its own entry's, never on folded ones
+                if visit and entry["asked"]:
+                    purchases = listed(visit["own"]) if visit["own"] is not None else None
+                else:
+                    purchases = mod_taken
                 judged = purchases is not None
                 took = [marks.get(t, "none") for t in purchases or []]
+            elif kind == "shop" and visit:
+                judged, unsure = visit["judge"] is not None, visit["unsure"]
+                took = [marks.get(t, "none") for t in visit["judge"] or []]
             if judged and (skip or any(o.get("mark") in ("green", "yellow") for o in options)):
-                entry["followed"] = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
+                followed = (skip and HELP_SKIP in taken) or any(m in ("green", "yellow") for m in took)
+                if followed or not unsure:
+                    entry["followed"] = followed
             if call and kind == "shop" and "src" in call:
                 done = _shop_followed_call(call, e.get("bot"), ids, purchases)
                 if done is not None:

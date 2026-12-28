@@ -44,6 +44,15 @@ class RunHelpRender(unittest.TestCase):
     CARD = {"kind": "card", "floor": 2, "asked": True, "options": [{"id": "CARD.A"}, {"id": "CARD.B"}],
             "taken": ["CARD.A"], "call": {"src": "bot", "pick": 0}, "followedCall": True}
 
+    def test_a_one_card_shop_stays_when_asked_on_or_bought_from(self):
+        def tags(**extra):
+            shop = {"kind": "shop", "floor": 2, "options": [{"id": "CARD.A"}], "taken": [], "modTaken": [],
+                    "call": {"src": "bot", "pick": -1}, **extra}
+            return render({"help": [shop]}, 2, [shop])["panel"].count('class="run-help-floor-n"')
+        self.assertEqual(tags(asked=True), 1)
+        self.assertEqual(tags(asked=False), 0)
+        self.assertEqual(tags(asked=False, taken=["RELIC.X"], modTaken=["RELIC.X"]), 1)
+
     def test_no_source_label_anywhere_and_both_sources_look_the_same(self):
         out = {}
         for src in ("bot", "ours"):

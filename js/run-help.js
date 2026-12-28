@@ -353,7 +353,8 @@ function helpFloorHtml(run, floor, entries) {
 const HELP_DRAWN = ["card", "shop", "grid", "map", "ancient", "event", "map_pick", "rest", "reward", "treasure", "card_select"];
 
 // The entries of a run as decisions, shared by the panel, the Timeline tile and its tooltip so all three agree:
-//  d) a call with a src on a screen of one option or none (the Proceed after a rest, a single map node) is no choice: not drawn;
+//  d) a call with a src on a screen of one option or none (the Proceed after a rest, a single map node) is no choice: not drawn
+//     (a shop asked on or bought from is always drawn);
 //  c) a screen of a new kind (reward, event, rest, ...) with no call and no verdict is a bare pill: not drawn;
 //  b) in a solo run a reward screen is a pickup order, not a decision: it stays only when the call's pick is Skip / Proceed
 //     or a potion, and is dropped otherwise (the card screen that follows carries the decision);
@@ -369,7 +370,9 @@ function helpNormalize(run) {
   const moved = e => HELP_MAP_KINDS.includes(e.kind) && Number.isInteger(e.floor) ? { ...e, floor: e.floor + 1 } : e;
   const drawn = e => {
     if (!HELP_DRAWN.includes(e.kind)) return false;
-    if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1)) return false;  // a src call with no choice
+    // a src call with no choice; a shop has relics, potions and the removal too, so an asked screen or a buy stays
+    const shopStays = e.kind === "shop" && (e.asked !== false || helpKeys(e.modTaken ?? e.taken ?? []).some(k => k !== "SKIP"));
+    if (e.call?.src && !(Array.isArray(e.options) && e.options.length > 1) && !shopStays) return false;
     if (!HELP_PLAIN_KINDS.includes(e.kind) && !e.call?.src && e.followed == null && e.followedCall == null) return false;
     if (e.kind === "reward" && !run.mp && e.call?.src && e.call.pick >= 0 && !/POTION/.test(helpPickKey(e))) return false;
     return true;
