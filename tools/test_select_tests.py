@@ -144,8 +144,36 @@ def test_a_stylesheet_change_runs_a_small_part_of_this_repo():
     picked, reason = st.select(ROOT, ["dashboard.css"], tests)
     assert reason == "" and len(picked) < 45, sorted(picked)
     assert {"infra/tests/test_check_styles.py", "infra/tests/test_sticky_z_index.py",    # style
-            "infra/tests/test_jump_bar.py", "infra/tests/test_whats_new.py",            # page building
-            "tools/test_partners.py"} <= set(picked)
+            "infra/tests/test_whats_new.py"} <= set(picked)                             # page building
+    assert not {"tools/test_run_db.py", "tools/test_release.py", "tools/test_run_tests.py",
+                "infra/tests/test_ship.py", "infra/tests/test_ingest.py"} & set(picked), "cannot see a stylesheet"
+
+
+def test_every_test_naming_a_script_is_selected_for_it(monkeypatch):
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    source = {t: (ROOT / t).read_text(encoding="utf-8") for t in tests}
+    scripts = subprocess.run(["git", "ls-files", "js/*.js"], cwd=ROOT, capture_output=True, text=True,
+                             check=True).stdout.split()
+    assert scripts
+    graph = st.Graph(ROOT, st.py_files(ROOT), [])    # no script is a .py stem: one parse serves them all
+    monkeypatch.setattr(st, "Graph", lambda *_: graph)
+    for script in scripts:
+        picked = st.select(ROOT, [script], tests)[0]
+        missed = [t for t in tests if Path(script).name in source[t] and t not in picked]
+        assert missed == [], script
+    # read by the script alone, not through page building
+    assert "infra/tests/test_jump_bar.py" in st.select(ROOT, ["js/jump-bar.js"], tests)[0]
+    assert "tools/test_partners.py" in st.select(ROOT, ["js/partners.js"], tests)[0]
+
+
+def test_parsing_with_run_py_is_not_page_rendering(tree):
+    (tree[0] / "run.py").write_text("D = 'js'\ndef read_js():\n    return D\ndef parse(x):\n    return x\n",
+                                    encoding="utf-8")
+    (tree[0] / "tools" / "test_parse.py").write_text("import run\nrun.parse(1)\n", encoding="utf-8")
+    (tree[0] / "tools" / "test_page.py").write_text("import run\nrun.read_js()\n", encoding="utf-8")
+    tests = ["tools/test_parse.py", "tools/test_page.py"]
+    assert list(st.select(tree[0], ["js/a.js"], tests)[0]) == ["tools/test_page.py"]
+    assert {"build_site", "D", "read_js"} == st.page_names(tree[0])
 
 
 def test_a_failed_listing_of_new_files_is_no_diff(monkeypatch):
