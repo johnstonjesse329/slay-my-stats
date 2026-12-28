@@ -12,9 +12,9 @@ checkout and always stops it. --base URL uses a server you already run instead; 
 localhost / 127.0.0.1 is accepted.
 
 For each window size it opens a solo run and a multiplayer run of one profile (--profile, else
-the first profile in the local index that has both; the runs are picked by their data: the
-longest run with a boss) and hovers (or clicks) a sample of every trigger below: the first and
-last, the middle and the leftmost/rightmost one, each at a few scroll positions. For every
+the pinned one, preview_server.POPUPS_PROFILE; it fails if that one is missing or lacks either run.
+Within the profile the runs are picked by their data: the longest run with a boss) and hovers (or
+clicks) a sample of every trigger below: the first and last, the middle and the leftmost/rightmost one, each at a few scroll positions. For every
 pop-up that appears it asserts
   a. it lies fully inside the window and below any sticky bar at the top (.site-nav,
      #shared-filter-bar, .detail-section-nav, the same bars the floor box steers clear of);
@@ -83,7 +83,7 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from preview_server import ROOT, start_server, stop_server, local_slugs   # noqa: E402,F401  (moved; kept importable here)
+from preview_server import ROOT, start_server, stop_server, pinned_slug, POPUPS_PROFILE   # noqa: E402
 from check_overflow import expand_folds   # noqa: E402
 DEFAULT_SIZES = "1600x790,1920x1080,1280x720"   # plus EXTRA_CASES, unless --sizes is given
 
@@ -529,22 +529,19 @@ def new_context(browser, width, height, dpr=1):
 
 
 def choose_profile(browser, base, wanted):
-    """The profile to test and its two runs."""
-    slugs = [wanted] if wanted else local_slugs()
-    for slug in slugs:
-        page = browser.new_page(viewport={"width": 1600, "height": 790})
-        try:
-            load_profile(page, base, slug)
-            runs = pick_runs(page)
-        except Exception as exc:
-            if wanted:
-                sys.exit(f"check_popups: cannot load profile {slug}: {exc}")
-            continue
-        finally:
-            page.close()
-        if runs["solo"] and runs["multi"]:
-            return slug, runs
-    sys.exit("check_popups: no local profile has both a solo and a multiplayer run" + (f" ({wanted})" if wanted else ""))
+    """The profile to test (`wanted`, else the pinned one) and its two runs."""
+    slug = wanted or pinned_slug(POPUPS_PROFILE)
+    page = browser.new_page(viewport={"width": 1600, "height": 790})
+    try:
+        load_profile(page, base, slug)
+        runs = pick_runs(page)
+    except Exception as exc:
+        sys.exit(f"check_popups: cannot load profile {slug}: {exc}")
+    finally:
+        page.close()
+    if not (runs["solo"] and runs["multi"]):
+        sys.exit(f"check_popups: profile {slug} lacks a solo or a multiplayer run to test")
+    return slug, runs
 
 
 NODE_PAIR_JS = r"""
@@ -925,7 +922,7 @@ def run_size(base, slug, runs, size, shots, verbose, only, dpr=1):
 def main():
     ap = argparse.ArgumentParser(description="Check every pop-up box of the site in a real browser (local only).")
     ap.add_argument("--base", help="use this already running local server (localhost / 127.0.0.1 only)")
-    ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a multiplayer run)")
+    ap.add_argument("--profile", help="profile slug (default: the pinned profile)")
     ap.add_argument("--sizes", help=f"window sizes, WxH[@scale] (default {DEFAULT_SIZES}, the 1.25-scale 1600x790 case and 780x800 for the pb-pop)")
     ap.add_argument("--only", action="append", help="only kinds whose name contains this (repeatable)")
     ap.add_argument("--shots", type=Path, help="folder for a screenshot of each failing case")

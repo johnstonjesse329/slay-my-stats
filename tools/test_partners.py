@@ -249,6 +249,10 @@ class Round2(unittest.TestCase):
         r = run_node({**self.NONE, "players": 3})
         self.assertTrue(all(len(rec["cells"]) == 3 and rec["cells"] == [None] * 3 for rec in r["records"]))
 
+    def test_record_row_labels_have_no_tooltip(self):
+        row, = call(self.NONE, "api.partnersRowHtml('L', '', [null, null])")
+        self.assertNotIn("title=", row)
+
     def test_a_recorded_zero_shows_0_and_only_missing_data_is_a_dash(self):
         zero, one, absent = call(self.NONE, "api.partnersRecordCell({n: 0, k: 1, ts: 5, slug: 'bob'}, 1)", "api.partnersRecordCell({n: 2, k: 1, ts: 5, slug: 'bob'}, 1)",
                                  "api.partnersRecordCell(null, 1)")
