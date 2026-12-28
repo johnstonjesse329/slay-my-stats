@@ -1,5 +1,5 @@
 {
-  "branch": "claude/run-summary-phone",
+  "branch": "claude/project-thread-1o7tng",
   "summary": "On phones the run summary's result, ratings, numbers and boons use the full card width below the portrait",
   "acceptance": [
     "At 390 wide the portrait sits beside only the name, floor, date, seed and attempts",
