@@ -348,7 +348,9 @@ def cleanup(store, steam: str, yes: bool, out=print, h=None, remove_player: bool
     if plan["index"]:
         out(f"{'REMOVE' if yes else 'WOULD REMOVE'} the {TEST_SLUG!r} entry from {h.INDEX_KEY}")
     if not plan["keys"] and not plan["index"]:
-        out("OK    nothing of the test player is on gamma")
+        then = "" if remove_player else ("; the empty test player is created" if yes
+                                         else "; --yes would create the empty test player")
+        out(f"OK    nothing of the test player is on gamma{then}")
     if not yes:
         after = ("and leaves no test player (--remove-player)" if remove_player
                  else "then puts the empty test player back")

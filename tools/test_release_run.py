@@ -588,7 +588,8 @@ class Killed(World):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(log_text, encoding="utf-8")
         release_run.record(self.work, self.rel(), "tests", "running", "d", pid=proc.pid,
-                           started=release_run.proc_start(proc.pid), log=str(log))
+                           started=release_run.proc_start(proc.pid), log=str(log),
+                           base=sh(self.work, "git", "rev-parse", "origin/main"))
         return proc
 
     def adopt(self, log_text, code):
@@ -663,6 +664,83 @@ class Killed(World):
         self.assertIn("tests start", self.fake.calls)
 
 
+    def left_running_on_gamma(self):
+        """As left_running, with the tip pushed to gamma, so there is something to undo."""
+        proc = self.left_running("")
+        sh(self.work, "git", "push", "-q", "origin", f"{self.rel()['tip']}:refs/heads/gamma")
+        return proc
+
+    def refused_then_runs_again(self, proc, refused, broken):
+        with mock.patch.object(release, "entry_check", broken):
+            refused()
+        self.assertIsNotNone(proc.wait(timeout=30))
+        self.assertNotIn("tests", self.rel().get("checks", {}))
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_a_refused_undo_ends_the_suite(self):
+        def undo():
+            with self.assertRaisesRegex(release.Refused, "entry check"):
+                release.cmd_undo(self.work, ["a"], say=self.sayfn)
+
+        self.refused_then_runs_again(self.left_running_on_gamma(), undo, lambda *a: (False, "broken"))
+
+    def test_a_refused_merge_ends_the_suite(self):
+        def broken(*a):
+            raise release.Refused("broken")
+
+        def merge():
+            self.branch("b", {"b.txt": "b"})
+            self.ready("b")
+            with self.assertRaisesRegex(release.Refused, "broken"):
+                release.cmd_merge(self.work, say=self.sayfn, branches=["a", "b"])
+
+        self.refused_then_runs_again(self.left_running(""), merge, broken)
+
+    def test_a_suite_that_does_not_end_refuses(self):
+        proc = self.left_running_on_gamma()
+        wt = self.work.parent / f"{self.work.name}-release"
+        head = sh(wt, "git", "rev-parse", "HEAD")
+        with mock.patch.object(release_run, "end_tree", lambda pid: None), \
+                mock.patch.object(release_run, "END_WAIT_S", 0), \
+                self.assertRaisesRegex(release.Refused, "did not end"):
+            release.cmd_undo(self.work, ["a"], say=self.sayfn)
+        self.assertEqual(sh(wt, "git", "rev-parse", "HEAD"), head)
+        self.assertIsNone(proc.poll())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "running")
+
+    def test_one_left_on_a_moved_head_is_not_used(self):
+        self.finished("TOTAL collected=1\nRESULT: green\n")
+        sh(self.work.parent / f"{self.work.name}-release", "git", "checkout", "-q", "--detach", "origin/main")
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertIn("tests start", self.fake.calls)
+
+    def test_one_against_another_base_is_ended(self):
+        for base in ("0" * 40, None):
+            with self.subTest(base=base):
+                if base:
+                    proc = self.left_running("")
+                with release.queue(self.work) as data:
+                    data["release"]["checks"]["tests"]["base"] = base
+                self.assertEqual(self.go(), 3, self.out())
+                self.assertIsNotNone(proc.wait(timeout=30))
+                self.assertEqual(self.fake.calls.count("tests start"), 1)
+                del self.fake.calls[:]
+                with release.queue(self.work) as data:
+                    data["release"]["checks"]["tests"] = {
+                        "tip": data["release"]["tip"], "verdict": "running", "pid": proc.pid, "log": "none"}
+
+    def test_a_pass_against_another_base_runs_again(self):
+        self.approve()
+        self.assertEqual(self.rel()["checks"]["tests"]["base"], sh(self.work, "git", "rev-parse", "origin/main"))
+        with release.queue(self.work) as data:
+            data["release"]["checks"]["tests"]["base"] = "0" * 40
+        tip = self.rel()["tip"]
+        self.assertFalse(release.check_ship(self.work, "prod", tip, tip[:7])[0])
+        self.assertEqual(self.go(), 3, self.out())
+        self.assertEqual(self.fake.calls.count("tests start"), 2)
+
+
 class Clean(World):
     def test_a_dirty_worktree_stops_before_the_suite(self):
         self.add()
@@ -686,6 +764,22 @@ class Clean(World):
         self.assertEqual(self.go("a"), 2, self.out())
         self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
         self.assertIn("stray.txt", self.out())
+
+
+    def test_a_moved_head_while_it_ran_is_unchecked(self):
+        self.add()
+        ship = self.fake.ship
+
+        def moving(args):
+            got = ship(args)
+            sh(self.work.parent / f"{self.work.name}-release", "git", "checkout", "-q", "--detach", "origin/main")
+            return got
+
+        self.fake.ship = moving
+        self.fake.tests_out = "TOTAL collected=1\nRESULT: green\n"
+        self.assertEqual(self.go("a"), 2, self.out())
+        self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
+        self.assertIn("HEAD was", self.out())
 
 
 class Rehearsal(World):
