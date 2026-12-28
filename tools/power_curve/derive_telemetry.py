@@ -34,6 +34,8 @@ PET_HP = 9999
 # A single HP delta this large is the game saying "infinite", not damage. Waterfall
 # Giant's HP is set to a billion when it dies, for the turn it stays up before it
 # explodes; averaging that into a fight's damage would bury every real number in it.
+# That max HP also puts the dead body under the PET_HP rule: what hits it isn't damage
+# done, but what it aims (the explosion) is still counted against you.
 HP_SENTINEL = 1_000_000
 
 ERUPTION = "POWER.STEAM_ERUPTION_POWER"
@@ -48,7 +50,9 @@ GROWS = {"PRESSURE_GUN_MOVE": (5, 0), "MULTI_CLAW_MOVE": (0, 1)}
 
 
 # Bump when the derivation's output for the same log changes: run_db's TEL_LOG_VERSION follows it.
-DERIVE_VERSION = 2  # 2: junk comes from the run's own build's game data (tools/game_data_resolver.py)
+# 2: junk comes from the run's own build's game data (tools/game_data_resolver.py)
+# 3: a dead Waterfall Giant's explosion counts in intent, expected and alive
+DERIVE_VERSION = 3
 
 
 def _resolver():
@@ -543,7 +547,10 @@ def derive(log, moves, build=None, junk=None):
                     tainted = (you.get("pow") or {}).get(TAINTED, 0) or 0
                     aiming.clear()
                     for c in a.get("creatures") or []:
-                        if c.get("you") or not c.get("hp") or c.get("c") in pets:
+                        # A pet aims nothing at you. A body at the sentinel HP is not one:
+                        # it is dead to your hits and its explosion is still coming.
+                        if c.get("you") or not c.get("hp") or (
+                                c.get("c") in pets and (c.get("max") or 0) < HP_SENTINEL):
                             continue
                         turn["alive"] += 1
                         # Keyed by encounter because a move id is not unique: 21

@@ -705,6 +705,31 @@ class EnemyAccounting(unittest.TestCase):
         turns = dt.derive({"v": 3, "log": log}, moves)["fights"][0]["turns"]
         self.assertEqual([t["intent"] for t in turns], [5, 5, 18])
 
+    def test_a_dead_giant_takes_no_damage_and_still_explodes(self):
+        dead = 999_999_999
+        alive = snap("turn0", [], enemies=(("giant", 10, 10),))
+        alive["creatures"][1].update(move="STOMP_MOVE", pow={dt.ERUPTION: 18})
+        body = snap("turn0", [], enemies=(("giant", dead, dead),))
+        body["creatures"][1]["move"] = dt.EXPLODE
+        hit = dict(by="P", t="giant", blk=0, ovk=0)
+        log = [ev(1, "fight0", enc="ENCOUNTER.GIANT", hp=70, round=1, deck=10),
+               ev(2, "side0", side="Player", round=1, turn=1), ev(3, "snap", **alive),
+               ev(4, "hit", total=10, unb=10, **hit), ev(5, "hp", c="giant", d=-10, hp=0),
+               ev(6, "hp", c="giant", d=dead, hp=dead),
+               ev(7, "side0", side="Enemy", round=1, turn=1),
+               ev(8, "side0", side="Player", round=2, turn=2), ev(9, "snap", **body),
+               ev(10, "hit", total=6, unb=6, **hit), ev(11, "hp", c="giant", d=-6, hp=dead - 6),
+               ev(12, "side0", side="Enemy", round=2, turn=2),
+               ev(13, "hit", by="giant", t="P", total=18, blk=5, unb=13, ovk=0),
+               ev(14, "recv", by="giant", t="P", total=18, blk=5, unb=13, ovk=0),
+               ev(15, "hp", c="P", d=-13, hp=57),
+               ev(16, "fight1", hp=57, round=2)]
+        f = dt.derive({"v": 3, "log": log}, {"STOMP_MOVE": (((5, 1),), 5.0)})["fights"][0]
+        after = f["turns"][1]
+        self.assertEqual((f["enemy_lost"], f["dmg_hit"], after["enemy_lost"], after["dmg"]), (10, 10, 0, 0))
+        self.assertEqual(after["intent"], 18)
+        self.assertEqual(after["blocked"] + after["taken"], 18)
+
     def test_a_monster_that_never_built_anything_keeps_its_listed_explosion(self):
         # Living Fog's bomb has the same move id, and its number in the move list.
         state = snap("turn0", [], enemies=(("bomb1", 4, 4),))
