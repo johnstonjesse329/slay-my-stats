@@ -864,7 +864,7 @@ function showRunCopy(run, owner, note = "", players = null) {
 
   // By what the room turned out to be: a "?" that was a fight is a fight.
   const fightItems = [
-    { label: "Fights", value: tl.filter(n => keepFight(n) && n.type !== "elite" && n.type !== "boss").length },
+    { label: "Fights", value: tl.filter(n => roomKind(n) === "monster").length },
     { label: "Damage taken", value: totalDmg },
     { label: "HP healed", value: totalHealed },
     // One potions number: what the run picked up (rewards and shop buys alike), found along with
@@ -874,7 +874,7 @@ function showRunCopy(run, owner, note = "", players = null) {
   ].filter(Boolean);
 
   const roomItems = [
-    { label: "Events", value: tl.filter(n => isEventNode(n) && !keepFight(n)).length },
+    { label: "Events", value: tl.filter(n => roomKind(n) === "unknown").length },
     { label: "Rest sites", value: countType("rest_site") },
     { label: "Shops", value: countType("shop") },
   ];
@@ -2065,8 +2065,11 @@ const TYPE_LABEL = {
 };
 const TYPE_ORDER = ["elite","rest_site","unknown","monster","shop"];
 
-// A "?" room that held an event (one can also hold a fight, treasure or a shop).
-const isEventNode = n => n.type === "unknown" && String(n.enc || "").startsWith("EVENT.");
+// What a room counts as, for the header and the act pills. A "?" that held a fight is a fight
+// ("monster"), one that held an event and no fight is an event ("unknown"), and any other "?"
+// (treasure, shop) is neither.
+const roomKind = n => n.type !== "unknown" ? n.type
+  : keepFight(n) ? "monster" : String(n.enc || "").startsWith("EVENT.") ? "unknown" : null;
 
 // Rarity counts for a hover, known rarities in order and any other after them.
 // The card data calls a starting card "Basic"; on screen it reads "Starter".
@@ -2081,7 +2084,7 @@ function rarityTitle(rarities, order) {
 
 function actCountPills(actNodes) {
   return TYPE_ORDER
-    .map(type => ({ type, n: actNodes.filter(type === "unknown" ? isEventNode : n => n.type === type).length }))
+    .map(type => ({ type, n: actNodes.filter(n => roomKind(n) === type).length }))
     .filter(r => r.n > 0)
     .map(r => `<span class="act-count-pill">${r.n} ${TYPE_LABEL[r.type]}</span>`)
     .join("");

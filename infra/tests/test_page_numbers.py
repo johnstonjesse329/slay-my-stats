@@ -46,6 +46,7 @@ const ascColumns = () => [], ascColumnKey = () => "x", runAsc = r => r.asc, shar
 class FinalBoss(unittest.TestCase):
     def helpers(self):
         return (STUBS + cut("render-helpers.js", "const ACT3_BOSS_IDS", r"^\);") + "\n"
+                + cut("render-helpers.js", "const act3BossCache", r";$") + "\n"
                 + function("render-helpers.js", "act3BossFights"))
 
     def test_only_an_act_3_boss_is_the_final_boss(self):
@@ -77,15 +78,25 @@ console.log(JSON.stringify(el.innerHTML));""")
 
 @unittest.skipUnless(NODE, "node is not installed")
 class RunPage(unittest.TestCase):
-    def test_only_a_question_room_with_an_event_is_an_event(self):
-        nodes = [{"type": "unknown", "enc": "EVENT.X"}, {"type": "unknown", "enc": ""},
-                 {"type": "unknown", "enc": "ENCOUNTER.Y"}, {"type": "ancient", "enc": "EVENT.NEOW"}]
-        got = node(cut("run-detail.js", "const isEventNode", r";$") + "\n"
-                   + 'const TYPE_ORDER = ["unknown"], TYPE_LABEL = { unknown: "Events" };\n'
+    def test_header_and_act_pills_count_rooms_the_same_way(self):
+        nodes = [{"type": "unknown", "enc": "EVENT.X"},                                    # event
+                 {"type": "unknown", "enc": "EVENT.Y", "fight": "ENCOUNTER.Z", "turns": 3},  # event with a fight
+                 {"type": "unknown", "enc": "ENCOUNTER.Y", "turns": 2},                      # "?" fight
+                 {"type": "monster", "enc": "ENCOUNTER.M", "turns": 4},                      # plain fight
+                 {"type": "unknown", "enc": "", "relicsRewarded": ["RELIC.R"]},              # "?" treasure
+                 {"type": "ancient", "enc": "EVENT.NEOW"}]
+        got = node(cut("run-detail.js", "const keepFight =", r";$") + "\n"
+                   + cut("run-detail.js", "const roomKind", r";$") + "\n"
+                   + 'const TYPE_ORDER = ["unknown", "monster"], TYPE_LABEL = { unknown: "Events", monster: "Fights" };\n'
                    + function("run-detail.js", "actCountPills")
                    + f"const n = {json.dumps(nodes)};"
-                   + "console.log(JSON.stringify([n.filter(isEventNode).length, actCountPills(n)]));")
-        self.assertEqual(got, [1, '<span class="act-count-pill">1 Events</span>'])
+                   + 'console.log(JSON.stringify([n.map(roomKind), actCountPills(n)]));')
+        self.assertEqual(got, [["unknown", "monster", "monster", "monster", None, "ancient"],
+                               '<span class="act-count-pill">1 Events</span><span class="act-count-pill">3 Fights</span>'])
+        # the header counts with the same helper
+        source = (REPO / "js" / "run-detail.js").read_text(encoding="utf-8")
+        for label, kind in (("Fights", "monster"), ("Events", "unknown")):
+            self.assertIn(f'{{ label: "{label}", value: tl.filter(n => roomKind(n) === "{kind}").length }}', source)
 
     def test_every_rarity_is_in_the_hover(self):
         got = node(cut("run-detail.js", "const CARD_RARITY_ORDER", r"^}") + """

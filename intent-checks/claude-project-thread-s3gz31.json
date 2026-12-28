@@ -5,7 +5,9 @@
     "Final boss win % and Final boss deaths leave out Act 1 and Act 2 bosses",
     "A run's Events count leaves out ? rooms that held no event",
     "The Cards hover on a run lists every rarity",
-    "Floor badges on Seeds count from 1"
+    "Floor badges on Seeds count from 1",
+    "A shop card on an old run is priced by the rarity it had in that version",
+    "The home page tile names the runs left out of solo and multiplayer"
   ],
   "player": "splitswigs",
   "checks": [
@@ -50,6 +52,23 @@
       "expect": [
         {"selector": ".seed-loc-badge", "min": 1},
         {"selector": ".seed-loc-badge > span:text-is(\"0\")", "count": 0, "new": true}
+      ]
+    },
+    {
+      "name": "An old run's shop shelf is priced by the game's rule for its version",
+      "path": "/u/{player}#detail/1775997521",
+      "ready_when": ".run-headline-stat",
+      "expect": [
+        {"selector": ".deck-shop-card[data-card=\"CARD.DOMINATE\"]", "min": 1},
+        {"selector": ".deck-shop-card[data-card=\"CARD.DOMINATE\"] .deck-shop-price:text-is(\"75\")", "min": 1, "new": true}
+      ]
+    },
+    {
+      "name": "Home tile names daily, Blitz and Custom runs",
+      "path": "/",
+      "ready_when": ".sub:has-text(\" solo · \")",
+      "expect": [
+        {"selector": ".sub:has-text(\"daily, Blitz and Custom\")", "count": 1, "new": true}
       ]
     }
   ]

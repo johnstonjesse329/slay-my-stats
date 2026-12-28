@@ -4,6 +4,7 @@ Run with infra/.venv/Scripts/python tools/test_derive_shop_prices.py
 """
 import importlib.util
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -93,6 +94,30 @@ class Earlier(unittest.TestCase):
         self.assertEqual(shipped()["earlier"], shop.earlier_from_files())
 
 
+def version_nums(build):
+    return tuple(int(n) for n in re.findall(r"\d+", build))
+
+
+def changes_between_mapped(mappings: dict, earlier: dict) -> list:
+    """(card, run version, data version, change) for every "earlier" change that falls between
+    a mapped version and the version it is drawn with: the page picks the rarity by the run's
+    version, so it would disagree with the data shown."""
+    return [(card, run, data, e["before"])
+            for run, data in mappings.items() for card, changes in earlier.items() for e in changes
+            if (version_nums(run) < version_nums(e["before"])) != (version_nums(data) < version_nums(e["before"]))]
+
+
+class MappedVersions(unittest.TestCase):
+    def test_a_change_between_the_two_versions_is_found(self):
+        earlier = {"CARD.A": [{"before": "v0.113.1"}], "CARD.B": [{"before": "v0.114.0"}]}
+        self.assertEqual(changes_between_mapped({"v0.113.1": "v0.113.0"}, earlier),
+                         [("CARD.A", "v0.113.1", "v0.113.0", "v0.113.1")])
+
+    def test_no_rarity_change_falls_between_a_mapped_version_and_its_data(self):
+        policy = json.loads((ROOT / "tools" / "game_builds_policy.json").read_text(encoding="utf-8"))
+        self.assertEqual(changes_between_mapped(policy["mappings"], shipped()["earlier"]), [])
+
+
 class DiscountRelics(unittest.TestCase):
     def test_the_percentages_come_from_the_relics_themselves(self):
         got = shop.discount_relics()
@@ -115,18 +140,36 @@ class PagePrice(unittest.TestCase):
                 "cardData": {"CARD.TAUNT": {"rarity": "Common"}, "CARD.BLOODLETTING": {"rarity": "Uncommon"}}}
         versions = ["v0.108.0", "v0.109.1", "v0.110.1", "v0.111.0", "v0.114.0", "UNKNOWN", None]
         script = "\n".join([
-            "const DATA = %s; let gameDataWanted = null;" % json.dumps(data),
+            "const DATA = %s; let gameDataWanted = null, gameDataShown = null;" % json.dumps(data),
             "const cardInfo = id => DATA.cardData[id] || null;",
             cards[cards.index("const buildNums"):cards.index('// "v0.113.0')],
             builds[builds.index("function gameDataFor"):builds.index("// Whether a build has game data")],
             face[face.index("function shopPriceOf"):face.index("// The relics the run was holding")],
-            "console.log(JSON.stringify(%s.map(build => { gameDataWanted = {build};"
+            "console.log(JSON.stringify(%s.map(build => { gameDataWanted = {build}; gameDataShown = gameDataFor(build);"
             " return [shopPriceOf('CARD.TAUNT'), shopPriceOf('CARD.BLOODLETTING')]; })));" % json.dumps(versions),
         ])
         out = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
                                         text=True, check=True).stdout)
         # v0.111.0 has its own data, so nothing overrides it
         self.assertEqual(out, [[75, 50], [50, 75], [50, 75], [50, 75], [50, 75], [50, 75], [50, 75]])
+
+    @unittest.skipUnless(shutil.which("node"), "node not installed")
+    def test_a_run_whose_data_would_not_load_takes_the_earlier_rarity(self):
+        face = (ROOT / "js" / "card-face.js").read_text(encoding="utf-8")
+        cards = (ROOT / "js" / "cards-page.js").read_text(encoding="utf-8")
+        # v0.111.0 has data of its own, but it did not load: today's data is shown (gameDataShown is null)
+        data = {"shopPrices": shipped(), "cardData": {"CARD.EXPLOSIVE_ARROWS": {"rarity": "Uncommon"}},
+                "gameBuilds": {"latest": "v0.115.0", "builds": {"v0.111.0": {}, "v0.115.0": {}}}}
+        script = "\n".join([
+            "const DATA = %s; let gameDataWanted = {build: 'v0.111.0'}, gameDataShown = null;" % json.dumps(data),
+            "const cardInfo = id => DATA.cardData[id] || null;",
+            cards[cards.index("const buildNums"):cards.index('// "v0.113.0')],
+            face[face.index("function shopPriceOf"):face.index("// The relics the run was holding")],
+            "console.log(JSON.stringify(shopPriceOf('CARD.EXPLOSIVE_ARROWS')));",
+        ])
+        out = json.loads(subprocess.run([shutil.which("node"), "-e", script], capture_output=True,
+                                        text=True, check=True).stdout)
+        self.assertEqual(out, 150)
 
     @unittest.skipUnless(shutil.which("node"), "node not installed")
     def test_prices_follow_the_runs_card_data(self):

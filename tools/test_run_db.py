@@ -756,6 +756,33 @@ class Shop(unittest.TestCase):
             self.assertEqual(con.execute("select card, price, n, rarity from shop_card_prices order by 1").fetchall(), want)
             con.close()
 
+    def test_sale_cards_are_not_a_price(self):
+        cards = {f"CARD.{c}": {"title": c, "type": "Attack", "rarity": "Common", "pool": "IRONCLAD"}
+                 for c in ("A", "B", "SALE")}
+        # (card, paid): A once on sale (25) among full prices; SALE only ever on sale
+        buys = [("CARD.A", 50), ("CARD.A", 52), ("CARD.A", 25), ("CARD.B", 49), ("CARD.SALE", 25)]
+        tl, gold = [node(0, "ancient", "EVENT.NEOW", gold=1000)], 1000
+        for card, paid in buys:
+            gold -= paid
+            tl.append(node(len(tl), "shop", "", gold=gold, cardsBought=[card]))
+        r = dict(run_shop(), timeline=tl, relicsAdded=[99], finalRelics=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "users" / "alice").mkdir(parents=True)
+            with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"runs": [r]}, fh)
+            (tmp / "cards.json").write_text(json.dumps(cards))
+            db = tmp / "out" / "runs.duckdb"
+            run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
+                                        "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "none-such"),
+                                        "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": cards}})}))
+            import duckdb
+            con = duckdb.connect(str(db), read_only=True)
+            self.assertEqual(con.execute("select card, price, n from shop_card_prices order by 1").fetchall(),
+                             [("CARD.A", 51, 2), ("CARD.B", 49, 1)])
+            con.close()
+
     def test_unaffordable_at_the_top_of_the_roll(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

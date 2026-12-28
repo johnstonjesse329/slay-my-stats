@@ -237,7 +237,10 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    (Ancient, Starter, Event, None) have no row, so such an item gets no price.
   shop_discounts   relic, percent: the relics that cut shop prices (shop_prices.json discountRelics).
   shop_card_prices card, price, n, rarity: the median paid_price of undiscounted card purchases in
-                   the logged visits (n of them), beside the card's rarity. The site does not read it.
+                   the logged visits (n of them), beside the card's rarity. A discount relic held on
+                   entry leaves the visit out; so does a price under 0.82 of the card's dearest one
+                   (the sale card), and a card priced under 0.75 of its rarity's median (only ever
+                   seen on sale). The site does not read it.
   shop_items       one row per item seen in a shop visit (floors whose timeline type is 'shop'): kind
                    (card / relic / potion), item, rarity, base_price (shop_price_rules), discount_percent
                    (the cut from the discount relics held on ENTERING the shop; the cuts multiply, as the
@@ -1187,13 +1190,20 @@ def load_shop(con, args, only=None):
     if visits:
         insert_rows(con, "shop_visits", visits)
     # what players paid per card, from every visit whose price is exact (the site prices from the rule)
+    # A shop's sale card (half price) is not recorded as one: the roll alone keeps a card's cheapest full
+    # price at about 0.9 of its dearest, so anything under 0.82 of it was a discounted visit.
     con.execute("""CREATE TABLE shop_card_prices AS
         SELECT item AS card, CAST(round(median(paid_price)) AS INTEGER) AS price, CAST(count(*) AS INTEGER) AS n,
                CAST(NULL AS VARCHAR) AS rarity
-        FROM shop_items WHERE kind = 'card' AND bought AND paid_price IS NOT NULL AND discount_percent = 0 GROUP BY item""")
+        FROM (SELECT item, paid_price, max(paid_price) OVER (PARTITION BY item) AS dearest FROM shop_items
+              WHERE kind = 'card' AND bought AND paid_price IS NOT NULL AND discount_percent = 0)
+        WHERE paid_price >= 0.82 * dearest GROUP BY item""")
     # one price per card id across all runs (an aggregate): the rarity is the newest stable build's
     con.execute("UPDATE shop_card_prices SET rarity = c.rarity FROM card_defs c "
                 "WHERE c.card = shop_card_prices.card AND c.build = (SELECT any_value(build) FROM data_build WHERE is_latest)")
+    # a card only ever bought on sale has no dearer visit to show it: judge it against its rarity
+    con.execute("""DELETE FROM shop_card_prices WHERE price < 0.75 * (SELECT median(o.price) FROM shop_card_prices o
+        WHERE o.rarity IS NOT DISTINCT FROM shop_card_prices.rarity)""")
     for t in ("_base", "_shop", "_disc", "_paid", "_only"):
         con.execute(f"DROP TABLE {t}")
     return "shop prices: " + ("; ".join(notes) if notes else f"{shop.name}, rarity per run build (card_defs / relic_defs / potion_defs)")

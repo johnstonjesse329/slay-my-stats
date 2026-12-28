@@ -384,11 +384,12 @@ function shopPriceOf(id) {
   return price - low === 0.5 ? low + (low % 2) : Math.round(price);
 }
 
-// The rarity a card had in the shown run's version: today's unless that version
-// is known, has no game data of its own and predates a change.
+// The rarity a card had in the shown run's version: the one in DATA when DATA holds
+// that version's own data (gameDataShown, not approximate), else the one before any
+// later change. A catalog that would not load leaves today's data, so it counts as not held.
 function rarityForRun(id, rarity) {
   const build = gameDataWanted?.build;
-  if (!buildNums(build).length || gameDataFor(build)?.approximate === false) return rarity;
+  if (!buildNums(build).length || gameDataShown?.approximate === false) return rarity;
   return DATA.shopPrices.earlier?.[id]?.find(e => buildBefore(build, e.before))?.rarity ?? rarity;
 }
 

@@ -61,7 +61,7 @@ function renderPersonalBests() {
     tallyTier(b, "all", run);
     // Dread has its own tier and stays out of A8+.
     tallyTier(b, run.mode === "dread" ? "dread" : ascColumnKey(run.asc), run);
-    const finalBoss = act3BossFights(run).pop() || null;
+    const finalBoss = act3BossFights(run).at(-1) || null;
     if (finalBoss && !finalBoss.won) {
       b.finalBossDeaths = (b.finalBossDeaths || 0) + 1;
     }
@@ -575,11 +575,19 @@ const ACT3_BOSS_IDS = new Set(
 
 // A run's Act 3 boss fights, in order. The act comes from the run's own
 // timeline, whose boss nodes match its boss fights one for one, so a boss the
-// name list does not know yet still counts.
+// name list does not know yet still counts. Worked out once per run object: every
+// filter change asks several times per run. The caller must not change the list.
+const act3BossCache = new WeakMap();
 function act3BossFights(run) {
-  const nodes = (run.timeline || []).filter(n => n.type === "boss");
-  return (run.fights || []).filter(f => f.type === "boss").filter((f, i) =>
-    nodes[i]?.act != null ? nodes[i].act === 3 : ACT3_BOSS_IDS.has(f.enc));
+  let found = act3BossCache.get(run);
+  if (found) return found;
+  found = (run.fights || []).filter(f => f.type === "boss");
+  if (found.length) {
+    const nodes = (run.timeline || []).filter(n => n.type === "boss");
+    found = found.filter((f, i) => nodes[i]?.act != null ? nodes[i].act === 3 : ACT3_BOSS_IDS.has(f.enc));
+  }
+  act3BossCache.set(run, found);
+  return found;
 }
 
 function aggregateFinalBossWins(filteredRuns) {
