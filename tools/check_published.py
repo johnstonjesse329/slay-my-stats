@@ -275,6 +275,10 @@ class NotJudged(Exception):
     """The source cannot prove this figure either way."""
 
 
+class PlayerCheckFailed(RuntimeError):
+    """A player's check raised. The text names only the type and line, so it is safe to log."""
+
+
 class Run:
     """One published run beside its source copy."""
 
@@ -897,7 +901,7 @@ def _job(job):
         tb = e.__traceback__
         while tb.tb_next:
             tb = tb.tb_next
-        raise RuntimeError(f"a player's check failed: {type(e).__name__} at line {tb.tb_lineno}") from None
+        raise PlayerCheckFailed(f"a player's check failed: {type(e).__name__} at line {tb.tb_lineno}") from None
 
 
 def players(data):

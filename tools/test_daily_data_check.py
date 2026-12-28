@@ -185,12 +185,12 @@ def test_site_totals_are_judged_again_while_a_run_is_set_aside(tmp_path, settles
     s3 = FakeS3(objects)
 
     def catch_up():
-        if settles:
+        if settles and clock.slept[-1] == ddc.TOTALS_WAIT_S:
             s3.objects["users/_stats.json.gz"] = packed(made.totals())
 
     clock = Clock(catch_up)
     rc, _, last, _ = run(tmp_path, None, clock, s3)
-    assert clock.slept == [60] * (1 if settles else 3)
+    assert clock.slept == [ddc.START_DELAY_S] + [60] * (1 if settles else 3)
     assert (rc, last["failures_by_rule"]) == ((0, {}) if settles else (1, {"site_totals": 1}))
 
 
@@ -211,13 +211,13 @@ def test_it_waits_for_the_daily_tests_and_a_deploy_then_gives_up(tmp_path, which
         (tmp_path / "deploy.lock").unlink(missing_ok=True)
 
     take()
-    clock = Clock(end)
-    assert run(tmp_path, bucket(), clock)[0] == 0 and clock.slept == [ddc.POLL_S]
+    clock = Clock(lambda: len(clock.slept) > 1 and end())
+    assert run(tmp_path, bucket(), clock)[0] == 0 and clock.slept == [ddc.START_DELAY_S, ddc.POLL_S]
     take()
     clock = Clock()
     rc, _, last, s3 = run(tmp_path, bucket(), clock)
     end()
-    assert rc == 1 and "gave up after 90 minutes" in last["reason"] and clock.t == ddc.WAIT_S and not s3.got
+    assert rc == 1 and "gave up after 90 minutes" in last["reason"] and clock.t == ddc.START_DELAY_S + ddc.WAIT_S and not s3.got
 
 
 def test_a_deploy_during_the_download_starts_it_over_once(tmp_path, capsys):
@@ -228,7 +228,8 @@ def test_a_deploy_during_the_download_starts_it_over_once(tmp_path, capsys):
         s3.on_get = None
         (tmp_path / "deploy.lock").unlink()
 
-    assert run(tmp_path, None, Clock(end), s3)[0] == 0
+    clock = Clock(lambda: len(clock.slept) > 1 and end())
+    assert run(tmp_path, None, clock, s3)[0] == 0
     assert capsys.readouterr().out.count("fetching again") == 1
 
 
@@ -323,3 +324,72 @@ def test_the_warning_line(tmp_path, last, says):
         (tmp_path / "last.json").write_text(json.dumps(last), encoding="utf-8")
     line = ddc.warning_line(tmp_path, dt.datetime.fromisoformat("2026-01-04T00:00:00+00:00"))
     assert says in line if says else line == ""
+
+
+def test_a_failed_player_check_keeps_its_text_and_line_numbers_count(tmp_path, monkeypatch):
+    for line in (1, 2):
+        def fail(*a, line=line):
+            raise cp.PlayerCheckFailed(f"a player's check failed: KeyError at line {line}")
+
+        monkeypatch.setattr(cp, "check", fail)
+        rc, shown, last, _ = run(tmp_path, bucket())
+        assert last["reason"] == f"could not finish: a player's check failed: KeyError at line {line}"
+        assert rc == 1 and len(shown) == 1
+
+
+@pytest.mark.parametrize("fetch", ["first", "totals-1"])
+@pytest.mark.parametrize("deploys, rc", [(3, 0), (4, 1)])
+def test_every_fetch_is_repeated_after_a_deploy_a_few_times(tmp_path, monkeypatch, fetch, deploys, rc):
+    objects = late(bucket())
+    objects["users/_stats.json.gz"] = packed({**made.totals(), "allRuns": 2})
+    s3, lock, fetched, real = FakeS3(objects), tmp_path / "deploy.lock", [], ddc.download
+
+    def download(client, cache_root, data, started):
+        aside = real(client, cache_root, data, started)
+        if data.name.startswith(fetch):
+            fetched.append(data.name)
+            if len(fetched) <= deploys:
+                lock.write_text("{}", encoding="utf-8")
+        if data.name.startswith("totals-"):
+            s3.objects["users/_stats.json.gz"] = packed(made.totals())
+        return aside
+
+    monkeypatch.setattr(ddc, "download", download)
+    if fetch == "first":
+        s3.objects["users/_stats.json.gz"] = packed(made.totals())
+    got, _, last, _ = run(tmp_path, None, Clock(lambda: lock.unlink(missing_ok=True)), s3)
+    assert got == rc and len(fetched) == 4
+    if rc:
+        assert last["reason"] == "could not finish: deploys kept interrupting the download"
+
+
+def test_it_lets_the_daily_tests_take_their_lock_first(tmp_path):
+    daily = tmp_path / "home" / "local_data" / "daily_tests" / "daily.lock"
+    daily.parent.mkdir(parents=True)
+    other = run_lock._Lock(daily)
+
+    def step():
+        if len(clock.slept) == 1:
+            assert other.try_take()
+        else:
+            other.drop()
+
+    clock = Clock(step)
+    assert run(tmp_path, bucket(), clock)[0] == 0
+    assert clock.slept == [120, ddc.POLL_S]
+
+
+@pytest.mark.parametrize("prefix", ["ids/", "raw/"])
+def test_a_key_deleted_during_the_ids_or_raw_download_is_retried(tmp_path, prefix):
+    class Gone(Exception):
+        response = {"Error": {"Code": "NoSuchKey"}}
+
+    def gone(key):
+        if key.startswith(prefix):
+            s3.on_get = None
+            raise Gone()
+
+    s3 = FakeS3(bucket())
+    s3.on_get = gone
+    assert run(tmp_path, None, s3=s3)[0] == 0
+    assert len([k for k in s3.got if k.startswith(prefix)]) == 2

@@ -63,6 +63,8 @@ class Failure(Exception):
 ROUNDS = 5  # downloads of a published folder that keeps changing
 TOTALS_RETRIES, TOTALS_WAIT_S = 3, 60
 POLL_S, WAIT_S = 30, 90 * 60  # for the daily tests and a deploy
+START_DELAY_S = 120  # missed tasks start together: let daily_tests take its lock first
+DEPLOY_REFETCHES = 3
 DEPLOY_LOCK = "slay-my-stats-deploy.lock"  # deploy.LOCK_NAME
 MONTH_KEY = re.compile(r"users/[^/]+/\d{4}-\d{2}\.json\.gz")
 TITLE = "Slay My Stats data check"
@@ -77,7 +79,7 @@ def error_code(e: BaseException) -> str:
 
 def describe(e: BaseException) -> str:
     """What may be said about an exception. Another tool's message can hold an account id."""
-    if isinstance(e, Failure):
+    if isinstance(e, Failure) or (cp is not None and isinstance(e, cp.PlayerCheckFailed)):
         return str(e)
     if type(e).__name__ in EXPIRED_TYPES or error_code(e) in EXPIRED_CODES:
         return "AWS sign-in expired"
@@ -170,17 +172,28 @@ def settled(s3, cache, prefix: str, want=lambda key: True) -> dict:
     raise Failure("published data kept changing")
 
 
+def synced(cache, prefix: str) -> dict:
+    """cache.sync, tried again when a key is deleted between the listing and the get."""
+    for _ in range(ROUNDS):
+        try:
+            return cache.sync(prefix)
+        except Exception as e:  # noqa: BLE001
+            if error_code(e) != "NoSuchKey":
+                raise
+    raise Failure("published data kept changing")
+
+
 def download(s3, cache_root: Path, data: Path, started: dt.datetime) -> set:
     """users/, ids/ and then raw/ into `data`. Returns {(slug, start_time)} of the runs set aside."""
     import s3_cache
     cache = s3_cache.ObjectCache(BUCKET, "prod", prefixes=("raw/", "users/", "ids/"), root=cache_root, s3=s3,
                                  workers=FETCHERS)
     # users/ before raw/, so the page is never newer than the uploads
-    for key, path in {**settled(s3, cache, "users/", published), **cache.sync("ids/")}.items():
+    for key, path in {**settled(s3, cache, "users/", published), **synced(cache, "ids/")}.items():
         link(path, data.joinpath(*key.split("/")))
     cutoff = started.astimezone(dt.timezone.utc) - MARGIN
     aside = set()
-    for key, path in cache.sync("raw/").items():
+    for key, path in synced(cache, "raw/").items():
         _, account, name = key.split("/", 2)
         stamp = UPLOADED.match(name)
         if stamp and dt.datetime.strptime(stamp[1], "%Y%m%dT%H%M%S").replace(tzinfo=dt.timezone.utc) > cutoff:
@@ -264,20 +277,23 @@ class Watched(Counted):
 def check(s3, work: Path, cache_root: Path, started: dt.datetime, say, workers: int, wait, sleep):
     """(checked, passed, found, rules that checked nothing). `wait` returns once nothing else is in the way."""
     def fetch(name):
-        data = work / name
-        aside = download(s3, cache_root, data, started)
+        for n in range(DEPLOY_REFETCHES + 1):
+            data = work / f"{name}-{n}"
+            s3.deploy_seen = False
+            aside = download(s3, cache_root, data, started)
+            s3.look()
+            if not s3.deploy_seen:
+                break
+            if n == DEPLOY_REFETCHES:
+                raise Failure("deploys kept interrupting the download")
+            say("a deploy started during the download; fetching again")
+            wait()
         if not (data / "users" / "_stats.json.gz").is_file():
             raise Failure("no published data was fetched")
         return data, aside
 
     try:
-        s3.deploy_seen = False
         data, aside = fetch("first")
-        s3.look()
-        if s3.deploy_seen:
-            say("a deploy started during the download; fetching again")
-            wait()
-            data, aside = fetch("after-deploy")
         checked, passed, found = cp.check(data, None, set(cp.BY_NAME), None, workers)
         for n in range(1, TOTALS_RETRIES + 1):
             if not aside or not any(f["rule"] == "site_totals" for f in cp.failures(found)):
@@ -360,6 +376,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
         popup(TITLE, f"The previous daily data check did not finish.\nLog: {(previous or {}).get('log', 'none')}")
     scratch = cache_root / "data-check"
     failing, empty, problem, by_rule, note = [], [], "", {}, ""
+    exact = False  # the problem's digits tell one failure from another
     write_json(last, result)
     with open(log_path, "a", encoding="utf-8") as log:
         def say(line):
@@ -372,6 +389,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
             def wait():
                 wait_for_others(home, deploy_lock, say, sleep, clock)
 
+            sleep(START_DELAY_S)
             wait()
             import check_published
             cp = check_published
@@ -391,6 +409,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
                 say(problem)
         except BaseException as e:  # noqa: BLE001 - SystemExit too: check_published raises it
             problem = f"could not finish: {describe(e)}"
+            exact = cp is not None and isinstance(e, cp.PlayerCheckFailed)
             say(problem)
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
@@ -408,7 +427,7 @@ def run(folder, root, client, popup, workers, home, cache_root, sleep, clock, de
     if by_rule:
         body.append("Failing runs: " + ", ".join(f"{r} {n}" for r, n in by_rule.items()))
     body.append(f"Log: {log_path}")
-    show_once(folder, [verdict, failing, re.sub(r"\d+", "N", problem)], "\n".join(body), popup)
+    show_once(folder, [verdict, failing, problem if exact else re.sub(r"\d+", "N", problem)], "\n".join(body), popup)
     return 1
 
 

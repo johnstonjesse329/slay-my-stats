@@ -2,6 +2,8 @@
 import copy
 import gzip
 import json
+import pickle
+import re
 
 import pytest
 
@@ -464,3 +466,15 @@ def test_a_missing_run_with_a_seed_the_upload_check_refuses_passes(tmp_path, see
 def test_the_seed_pattern_is_the_upload_checks():
     handler = (cp.ROOT / "infra" / "lambda" / "ingest" / "handler.py").read_text(encoding="utf-8")
     assert f'SAFE_STRING_RE = re.compile(r"{cp.SAFE_SEED.pattern}")' in handler
+
+
+def test_a_failed_player_check_raises_a_safe_error_that_crosses_processes(monkeypatch):
+    def boom(*a):
+        raise KeyError("private")
+
+    monkeypatch.setattr(cp, "check_player", boom)
+    with pytest.raises(cp.PlayerCheckFailed) as err:
+        cp._job(())
+    back = pickle.loads(pickle.dumps(err.value))
+    assert type(back) is cp.PlayerCheckFailed
+    assert re.fullmatch(r"a player's check failed: KeyError at line \d+", str(back))
