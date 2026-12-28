@@ -10,7 +10,8 @@
       "path": "/whats-new/hall-of-fame",
       "ready_when": "#main-content a[href='/feedback'], #main-content a[href='/hall-of-fame'], .posts-intro",
       "expect": [
-        {"selector": "#main-content li a[href='/hall-of-fame']", "count": 1, "new": true}
+        {"selector": "#main-content li a[href='/hall-of-fame']", "count": 1, "new": true},
+        {"selector": "#main-content article.post:first-of-type h2", "text": "A Hall of Fame and mod v0.0.21", "new": true}
       ]
     }
   ]
