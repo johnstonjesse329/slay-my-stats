@@ -389,7 +389,13 @@ the players and builds. After a patch, refresh the game data and deploy. If the 
 pins their text) or the accepted ID
 list changed, the deploy runs `tools/rebuild_profiles.py --all` and `tools/rebuild_stats.py`; a changed log reading also
 runs `tools/rebuild_profiles.py --measured --all` first, which lists each player's stored logs once, re-reads those logs and replaces (or removes) each
-run's per-floor numbers and records. Each stage records
+run's per-floor numbers and records. That pass never drops a floor a run publishes: where the stored log is shorter than the one
+in the player's original upload, the fuller log is stored first (`restored`; `raw/` is only read), and where no log gives the
+floor the run keeps its numbers, records and `logCut` (`kept`, listed, not a failure). `--backup-dir <folder>` saves every month
+file and log the pass replaces, under its key, and `tools/measured_diff.py <backup> <data folder or s3://bucket>` lists what
+changed; copying the folder back over the data restores it (only while nothing has been written since). To undo a reading
+otherwise, ship the old reading under a new, higher version (`tools/release.py ready` refuses a lower one); the Hall of Fame,
+the OP runs file and the rating cutoffs follow at the next nightly benchmark run. Each stage records
 its own last successful rebuild in its private data bucket. The first deploy without a record rebuilds once.
 A failed rebuild leaves the previous record in place so the next deploy can retry. Runs that the updated list
 accepts become visible, including when a player had no profile because every run was held.

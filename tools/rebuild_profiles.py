@@ -40,6 +40,12 @@ Usage:
         The one way to give runs uploaded before those numbers their charts, and to
         re-derive them after the reading changes; what the log no longer gives
         is removed from the run. The deploy runs it when DERIVATION_VERSION moves.
+        A run that would lose a floor it publishes (its stored log is shorter than what was
+        uploaded) first gets the fullest log in the player's raw uploads stored back
+        ("restored"); if it still would, it keeps its published numbers ("kept", listed).
+        --backup-dir <folder> first saves the exact bytes of every month file and log it
+        replaces, under their keys, never over an existing backup. tools/measured_diff.py
+        lists what differs.
 
     python tools/rebuild_profiles.py --index
         Only fill the roster figures (wins, a10, dread, last, chars) of every
@@ -64,6 +70,7 @@ Usage:
 """
 
 import functools
+import json
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -132,11 +139,42 @@ def _rebuild_one(opts, item):
         return steam_id, None, ("error", failure_text(e, steam_id))
 
 
-def _measured_one(dry_run, item):
+class _Backup:
+    """A store that saves what a write replaces to a folder first, once per key."""
+
+    def __init__(self, store, folder):
+        self._store, self._folder = store, Path(folder)
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    def put(self, key, data, metadata, if_match):
+        held = self._store.get(key)
+        saved = None
+        # Only the copy this write is conditional on: any other would not be what it replaces.
+        if held is not None and held[2] == if_match:
+            path = self._folder / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with open(path, "xb") as f:
+                    f.write(held[0])
+                saved = path
+            except FileExistsError:
+                pass
+        try:
+            return self._store.put(key, data, metadata, if_match)
+        except handler.StoreConflict:
+            if saved:  # nothing was replaced; the next try saves what is there by then
+                saved.unlink()
+            raise
+
+
+def _measured_one(dry_run, item, backup_dir=None):
     """(slug, summary | None, error text | None); never raises."""
     steam_id, slug = item
     try:
-        return slug, rederive_measured(_STORE, steam_id, slug, dry_run, redo=True), None
+        store = _Backup(_STORE, backup_dir) if backup_dir else _STORE
+        return slug, rederive_measured(store, steam_id, slug, dry_run, redo=True), None
     except Exception as e:  # noqa: BLE001 -- the pool finishes; the failure is counted
         return slug, None, failure_text(e, steam_id)
 
@@ -170,6 +208,41 @@ def failure_text(exc: Exception, steam_id: str) -> str:
     return type(exc).__name__
 
 
+def _raw_logs(store, steam_id: str, wanted: set) -> dict:
+    """{run start: (events, packed cleaned log)}: the fullest log of each wanted run in the player's
+    raw uploads, which are only read. Kept packed, as the logs of a heavy player are large."""
+    best = {}
+    for _, body in handler._raw_uploads(store, steam_id):
+        try:
+            for line in handler.iter_upload_lines(body):
+                if b'"telemetry"' not in line:
+                    continue
+                try:
+                    data = json.loads(line, parse_constant=lambda c: None)
+                    ts = data.get("start_time")
+                    if ts not in wanted:
+                        continue
+                    log = handler.clean_telemetry(data.get("telemetry"))
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
+                    continue
+                if log and log.get("v") == 3 and len(log.get("log") or []) > best.get(ts, (0, None))[0]:
+                    best[ts] = (len(log["log"]), handler._pack(log))
+        except handler.IngestError:  # an upload that can't be read through gives what it gave
+            continue
+    return best
+
+
+def _lost_floors(published, rows) -> list:
+    return sorted({row.get("floor") for row in published or []} - {row.get("floor") for row in rows})
+
+
+def _read_log(cleaned: dict, r: dict):
+    """(rows, records, logCut) that this log gives the run."""
+    cut = {}
+    rows = handler._measured_rows(cleaned, r, strict=True, cut=cut)
+    return rows, handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True), cut
+
+
 def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, redo: bool = False) -> dict:
     """Re-read this profile's stored logs into its runs' per-floor numbers and records.
 
@@ -186,9 +259,17 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
     logs with nothing to read, "cleared": runs that had numbers or records and now have none,
     "errors": runs whose log raised while being read (left as they were, never cleared),
     "exhausted": months whose every write try lost to an upload (left as they were)}.
+    A redo never drops a floor a run publishes. When the stored log would, the fullest log in the
+    player's raw uploads replaces it (handler._keep_telemetry, so only a longer one can) and the run
+    is read from what is then stored ("restored"). If a floor would still go, the run is left as it
+    is: "kept" counts them and "keptRuns" maps each start time to the floors. A dry run reads the
+    fuller log from memory and writes nothing. The raw uploads are read once, only if some run
+    needs it, between tries at a month and not inside one.
     The player's logs are listed once (`telemetry/<id>/`), and a run with no log there is skipped without a read;
     a profile with no logs reads no month. A listing that fails raises, it is never taken as "no logs"."""
-    summary = {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0}
+    summary = {"runs": 0, "added": 0, "unreadable": 0, "cleared": 0, "errors": 0, "exhausted": 0,
+               "restored": 0, "kept": 0, "keptRuns": {}}
+    raw_logs, restored = None, set()  # raw_logs: None until some run needs the uploads
     got = store.get(handler.blob_key(slug))
     doc = handler._unpack(got[0]) if got else None
     if not doc or doc.get("v", 1) < 2:
@@ -198,12 +279,14 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
         return summary
     for month in sorted(doc.get("months", {})):
         key = handler.month_key(slug, month)
-        for _ in range(handler.MERGE_RETRIES):
+        tries = 0
+        while tries < handler.MERGE_RETRIES:
+            tries += 1
             held = store.get(key)
             if held is None:
                 break
             runs = handler._unpack(held[0])["runs"]
-            changed = False
+            changed, scan = False, False
             for r in runs:
                 if r.get("measured") and not redo:
                     continue
@@ -217,12 +300,31 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                 if not isinstance(cleaned, dict) or cleaned.get("v") != 3:
                     continue
                 summary["runs"] += 1
+                summary["keptRuns"].pop(r["ts"], None)
                 try:
-                    cut = {}
-                    rows = handler._measured_rows(cleaned, r, strict=True, cut=cut)
-                    found = handler._slot_records(cleaned, r.get("partySlot") or 0, strict=True)
+                    rows, found, cut = _read_log(cleaned, r)
+                    lost = _lost_floors(r.get("measured"), rows) if redo else []
+                    if lost:
+                        if raw_logs is None:  # read the uploads outside this try, then start it again
+                            scan = True
+                            break
+                        events, packed = raw_logs.get(r["ts"], (0, None))
+                        if events > len(cleaned.get("log") or []):
+                            fuller = handler._unpack(packed)
+                            if not dry_run:
+                                handler._keep_telemetry(store, log_key, fuller)
+                                fuller = handler._unpack(store.get(log_key)[0])
+                            if len(fuller.get("log") or []) >= events:
+                                restored.add(r["ts"])
+                            rows, found, cut = _read_log(fuller, r)
+                            lost = _lost_floors(r.get("measured"), rows)
+                except handler.IngestError:
+                    raise
                 except Exception:  # noqa: BLE001 -- a log that could not be read must not clear what the run published
                     summary["errors"] += 1
+                    continue
+                if lost:
+                    summary["keptRuns"][r["ts"]] = lost
                     continue
                 if not rows:
                     summary["unreadable"] += 1
@@ -242,6 +344,11 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                     summary["cleared"] += 1
                 summary["added"] += 1
                 changed = True
+            if scan:
+                raw_logs = _raw_logs(store, steam_id, {int(k.rsplit("/", 1)[1].split(".")[0]) for k in logs})
+                summary.update(runs=0, added=0, unreadable=0, cleared=0)
+                tries -= 1
+                continue
             if not changed or dry_run:
                 break
             try:
@@ -252,6 +359,7 @@ def rederive_measured(store, steam_id: str, slug: str, dry_run: bool = False, re
                 continue
         else:
             summary["exhausted"] += 1  # every try lost to an upload: this month was not updated
+    summary["restored"], summary["kept"] = len(restored), len(summary["keptRuns"])
     return summary
 
 
@@ -355,9 +463,10 @@ def main():
         # copy still has its log.
         plan = [(sid, players[sid]) for sid in targets if sid in players]
 
-        total = problems = 0
+        total = problems = restored = kept = 0
+        backup = arg("--backup-dir")
         print(f"{len(plan)} profile(s) with a log, {workers} at a time.", flush=True)
-        for slug, s, err in _map(functools.partial(_measured_one, dry_run), plan, workers, bucket, store):
+        for slug, s, err in _map(functools.partial(_measured_one, dry_run, backup_dir=backup), plan, workers, bucket, store):
             if err:
                 problems += 1
                 print(f"  {slug}: could not be re-read ({err}); left as it was", flush=True)
@@ -369,13 +478,21 @@ def main():
                     line += f", {s['unreadable']} with nothing to read"
                 if s["cleared"]:
                     line += f", {s['cleared']} {'would be ' if dry_run else ''}left with none"
+                if s["restored"]:
+                    line += f", {s['restored']} log(s) {'would be ' if dry_run else ''}restored from the uploads"
+                if s["kept"]:
+                    line += f", {s['kept']} kept as published"
                 print(line, flush=True)
+                for ts, floors in sorted(s["keptRuns"].items()):
+                    print(f"    kept run {ts}: no log gives floor(s) {', '.join(map(str, floors))}", flush=True)
             total += s["added"]
+            restored += s["restored"]
+            kept += s["kept"]
             if s["errors"] or s["exhausted"]:
                 problems += s["errors"] + s["exhausted"]
                 print(f"  {slug}: {s['errors']} run(s) could not be read and {s['exhausted']} month(s) "
                       f"lost every write to an upload; left as they were", flush=True)
-        print(f"{total} run(s) {'would be ' if dry_run else ''}updated.")
+        print(f"{total} run(s) {'would be ' if dry_run else ''}updated; restored {restored}, kept {kept}.")
         if problems:
             sys.exit(f"{problems} run(s) or month(s) were not re-read; run this again.")
         return

@@ -25,6 +25,7 @@ Workflow
    `ready` pins the pushed sha (git ls-remote). It refuses a branch that merged gamma or another
    branch in, that holds commits another pushed branch also holds (a branch cut from someone else's unqueued work;
    a descendant of this branch and gamma don't count), or that shares commits with another queued branch.
+   It refuses a DERIVATION_VERSION or PARSER_VERSION lower than origin/<BASE>'s (ship the old code under a higher one).
    A clean branch already merged into gamma is fine. The fix is printed (for a foreign merge, the exact
    `git rebase --onto origin/<BASE> <upstream> <branch>`): rebase onto origin/<BASE>, or list the
    other branch with --with (the two then go in and out together). Pushing more to the branch, or running `ready`
@@ -136,6 +137,7 @@ import copy
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -456,6 +458,7 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
     if why:
         raise Refused(why)
     check_clean(repo, cfg, data, branch, sha, set(with_))
+    check_data_versions(repo, cfg["BASE"], branch, sha)
     if cfg.get("INTENT"):
         slug = _ic().branch_slug(branch)
         for other, oe in data["entries"].items():
@@ -463,6 +466,25 @@ def _ready_checks(repo, cfg, data, branch, sha, summary, with_, requeue):
                 raise Refused(f"{branch} and queued branch {other} map to the same intent spec file "
                               f"(intent-checks/{slug}.json). Rename one branch.")
     return summary, with_
+
+
+# A deploy redoes stored data when a number differs from its marker, which is only written once it finishes: going
+# back after an unfinished one matches the marker, so half-changed data would stay.
+DATA_VERSIONS = (("DERIVATION_VERSION", "infra/lambda/ingest/handler.py"), ("PARSER_VERSION", "run.py"))
+
+
+def check_data_versions(repo, base: str, branch: str, sha: str) -> None:
+    """Refuse a sha whose stored-data version is lower than origin/<base>'s."""
+    def read(ref, name, path):
+        got = git(repo, "show", f"{ref}:{path}", check=False)
+        m = re.search(rf"^{name} = (\d+)", got.stdout, re.MULTILINE) if got.returncode == 0 else None
+        return int(m[1]) if m else None
+
+    for name, path in DATA_VERSIONS:
+        ours, theirs = read(sha, name, path), read(f"origin/{base}", name, path)
+        if ours is not None and theirs is not None and ours < theirs:
+            raise Refused(f"{branch} has {name} {ours}, lower than origin/{base}'s {theirs}. Rebase onto origin/{base}; "
+                          f"to go back to an older reading, ship it under a new number higher than {theirs}.")
 
 
 def export_ready(repo, sha: str, base: str, say=print) -> None:
