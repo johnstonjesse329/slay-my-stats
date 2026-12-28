@@ -57,13 +57,27 @@ parse against the game's own labels.
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
+A plain run leaves two groups out unless what differs from `origin/main` (uncommitted files included) selects them:
+
+- tests of the workflow tools (`TOOL_TESTS` in `tools/run_tests.py`: ship, release, the runner, the git hooks,
+  `whats_at`);
+- finished-study tests in `tools/power_curve/` (all but `STUDY_KEPT`: `derive_telemetry`, `fight_demand`,
+  `real_runs`, `data_coverage`).
+
+They are selected as under `--changed`, so a diff that cannot be read, or a file that cannot be classified, runs
+everything. The summary says how many files were left out. `--all` runs them too; `--files`, `--calibrate` and
+`--update-*` always work on the full set.
+
 `tools/run_tests.py --changed [BASE]` runs only the test files needed by what differs from BASE (default
 `origin/main`, uncommitted and new files included, deleted and both sides of renames too). Add `--list` to print the
 selection and the reason for each file without running anything. `tools/select_tests.py` picks them:
 
 - A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
-- Web files (`js/`, `site/`, `dashboard.css`), docs, images and `intent-checks/` select the code naming the file or
-  its folder, the tests that import or load that code directly, and tests whose source names the file.
+- A change to web files alone (`js/`, `site/`, `dashboard.css`) selects the tests whose source names the file or one
+  of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that reaches a web
+  file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next line.
+- Web files in a mixed change, docs, images and `intent-checks/` select the code naming the file or its folder, the
+  tests that import or load that code directly, and tests whose source names the file.
 - Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
   change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
 - `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
@@ -71,7 +85,7 @@ selection and the reason for each file without running anything. `tools/select_t
   listed above (data files included) run the full suite.
 
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
-only inside a command line string. Run the full suite before shipping.
+only inside a command line string. Run `python tools/run_tests.py --all` before shipping, and after a game-data refresh.
 
 - **Ten-minute rule.** The whole run stays under ten minutes. Each file has a cap (`--cap`, 240 s) and
   the whole run has a deadline (`--deadline`, 570 s); neither is ever raised without the maintainer's approval. When a limit hits, the process

@@ -5,7 +5,11 @@ Anything the selector cannot classify selects the whole suite. What it can class
 - A .py file in tools/, infra/lambda/, infra/slay_my_stats/, infra/app.py or build_site.py: every test that
   reaches it through imports or through a string naming it (load by path, subprocess, import_module),
   transitively, plus any test whose source names the file.
-- A web, doc or image file (see ASSETS): no transitive walk. The .py files with a string naming the file or one
+- A change to web files alone (WEB): a test is picked only if it can see them. Its own source names the file or
+  one of its folders, or it uses page rendering (page_names: build_site, and every name in run.py/build_site.py
+  that reaches a web file). Importing run.py to parse runs is not enough. Not site/pages/: the CDK stack lists
+  those, so a change there is treated like any other ASSETS change.
+- A web, doc or image file (see ASSETS) in any other change: no transitive walk. The .py files with a string naming the file or one
   of its folders (build_site.py globbing js/), the tests that import or load one of those directly, and any
   test whose source names the file. Most of the repo imports run.py or build_site.py for parsing alone.
 - A .py file a conftest.py reaches, or an ASSETS file whose naming modules a conftest.py reaches: the whole suite.
@@ -49,6 +53,8 @@ NOT_WEB = {
     "tools/test_no_detached_process.py": "reads tools/*.py only",
     "tools/test_versioned_game_data.py": "game data fixtures and tools/**/*.py",
 }
+PAGE_SOURCES = ("run.py", "build_site.py")
+_WEB_STRING = re.compile(r"(js|site)(/.*)?|(.*/)?[\w*-]+\.js|(.*/)?dashboard\.css")
 # Scanning calls that only reach test fixtures or a temp folder (tools/test_select_tests.py).
 NOT_TREE_SCAN = {
     "infra/tests/test_ingest.py": "globs its help-log fixtures and temp run folders",
@@ -91,6 +97,31 @@ def scan(source: str) -> tuple[set, set]:
         elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
             strings.add(n.value)
     return imports, strings
+
+
+def page_names(root: Path) -> set[str]:
+    """build_site, plus each top-level function or constant of PAGE_SOURCES that reaches a web file, directly or
+    through another one. "main" is left out: too many files have one."""
+    names = {"build_site"}
+    for source in PAGE_SOURCES:
+        if not (root / source).is_file():
+            continue
+        defs = {}
+        for n in ast.parse((root / source).read_text(encoding="utf-8", errors="replace")).body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defs[n.name] = n
+            elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+                for t in n.targets if isinstance(n, ast.Assign) else [n.target]:
+                    if isinstance(t, ast.Name):
+                        defs[t.id] = n
+        found = {k for k, n in defs.items() if any(
+            isinstance(c, ast.Constant) and isinstance(c.value, str) and _WEB_STRING.fullmatch(c.value)
+            for c in ast.walk(n))}
+        used = {k: {x.id for x in ast.walk(n) if isinstance(x, ast.Name)} for k, n in defs.items()}
+        while more := {k for k in defs if k not in found and used[k] & found}:
+            found |= more
+        names |= found - {"main"}
+    return names
 
 
 class Graph:
@@ -151,7 +182,9 @@ def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
     if graph.broken:
         return full(f"{graph.broken[0]} does not parse")
     web_only = bool(changed) and all(_match(p, WEB) for p in changed)
+    by_sight = web_only and not any(p.startswith("site/pages/") for p in changed)
     picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and not (web_only and t in NOT_WEB)}
+    renders = re.compile(r"\b(%s)\b" % "|".join(sorted(page_names(root)))) if by_sight else None
     for path in changed:
         name = Path(path).name
         if _match(path, ASSETS):
@@ -171,6 +204,16 @@ def select(root: Path, changed, tests: list[str]) -> tuple[dict, str]:
         for t in tests:
             if t == path:
                 why = "changed"
+            elif by_sight:
+                text = graph.text.get(t, "")
+                if name in text:
+                    why = f"names {name}"
+                elif any(words & set(s.split("/")) - {name} for s in graph.strings.get(t, ())):
+                    why = f"names a folder of {path}"
+                elif renders.search(text):
+                    why = "uses page rendering"
+                else:
+                    continue
             elif t in reached:
                 why = f"reaches {path}"
             elif name in graph.text.get(t, ""):

@@ -748,3 +748,43 @@ def test_a_partial_run_says_so_again_in_the_summary(tree):
     add(tree, "test_a.py", PASS + "\n")
     rc, out = run(tree, "--changed", "HEAD")
     assert rc == 0 and "PARTIAL RUN" in out.split("TOTAL ")[1], out
+
+
+def test_tool_and_study_tests_run_only_when_the_diff_selects_them(tmp_path):
+    for rel, text in {
+        "tools/release.py": "X = 1\n",
+        "tools/test_release.py": "import release\ndef test_a():\n    pass\n",
+        "tools/power_curve/study.py": "Y = 1\n",
+        "tools/power_curve/test_study.py": "import study\ndef test_a():\n    pass\n",
+        "tools/power_curve/test_real_runs.py": "def test_a():\n    pass\n",
+        "infra/tests/test_upload_check.py": "def test_a():\n    pass\n",
+    }.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("local_data/\n__pycache__/\n", encoding="utf-8")
+    found = rt.discover(tmp_path)
+    names = lambda files: sorted(f.name for f in files)
+    assert names(rt.left_out(found, tmp_path)) == []                  # no repository: the diff cannot be read
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "base"],
+                 ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run([*git, *args], cwd=tmp_path, check=True)
+    assert names(rt.left_out(found, tmp_path)) == ["test_release.py", "test_study.py"]
+    (tmp_path / "tools" / "release.py").write_text("X = 2\n", encoding="utf-8")     # uncommitted
+    assert names(rt.left_out(found, tmp_path)) == ["test_study.py"]
+    (tmp_path / "tools" / "power_curve" / "weights.json").write_text("{}", encoding="utf-8")
+    assert rt.left_out(found, tmp_path) == []                         # a file it cannot classify
+
+
+def test_a_plain_run_says_what_it_left_out_and_all_runs_it(tree, monkeypatch, capsys):
+    monkeypatch.setattr(rt, "left_out", lambda found, root: found[:1])
+    add(tree, "test_a.py", PASS)
+    add(tree, "test_b.py", PASS)
+    args = ["--root", str(tree), "--no-baseline", "--timings", str(tree / "timings.json")]
+    n = len(rt.discover(tree))
+    rt.main(args)
+    out = capsys.readouterr().out
+    assert "LEFT OUT: 1 " in out and f"Discovered {n - 1} files" in out
+    for extra in (["--all"], ["--files", str(rt.discover(tree)[0])]):
+        rt.main(args + extra)
+        assert "LEFT OUT" not in capsys.readouterr().out
