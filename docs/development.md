@@ -85,7 +85,7 @@ selection and the reason for each file without running anything. `tools/select_t
   listed above (data files included) run the full suite.
 
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
-only inside a command line string. Run the full suite before shipping.
+only inside a command line string. Run `python tools/run_tests.py --all` before shipping, and after a game-data refresh.
 
 - **Ten-minute rule.** The whole run stays under ten minutes. Each file has a cap (`--cap`, 240 s) and
   the whole run has a deadline (`--deadline`, 570 s); neither is ever raised without the maintainer's approval. When a limit hits, the process
