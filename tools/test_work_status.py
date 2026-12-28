@@ -1041,3 +1041,87 @@ def test_a_ready_seen_first_by_its_record_is_one_piece_of_work(records):
     records.procs = [ready_proc(job)]
     second = watch(records, now + 30, ack_of(first), every=1)
     assert "started" not in second and second.count("Now:**") == 1
+
+
+STAMP = "20261228-165922"
+BEGAN = ws.time.mktime(ws.time.strptime(STAMP, "%Y%m%d-%H%M%S"))
+STALL = "STALLED: step 'ingest_tests' has run 120s, over its 120s budget.\n"
+SLOW = "::step ingest_tests start\n"
+ENDED = "::step ingest_tests end ok\n::step cdk_diff start\n"
+
+
+class Deploy:
+    def __init__(self, repo):
+        self.repo = repo
+        self.logs = repo.main / "local_data" / "deploy-logs"
+        self.log = self.logs / f"gamma-aaaaaaa-{STAMP}.log"
+        repo.state(release(state="deployed", deployed_at=stamp(T0)))
+
+    def process(self, pid, since):
+        self.repo.write(self.repo.common / "slay-my-stats-deploy.lock", json.dumps(
+            {"what": "gamma deploy", "commit": "a" * 40, "since": since, "pid": pid}))
+        self.repo.procs = [proc(pid, "python tools/deploy.py gamma", created=since)]
+
+    def says(self, text):
+        self.repo.write(self.log, text, BEGAN + 600)
+
+    def alert(self, log, step="ingest_tests"):
+        self.repo.write(self.logs / "ALERT", f"2026-12-28T17:01:41 STALLED gamma step={step} elapsed=120s "
+                        f"budget=120s log={log}\n")
+
+
+def test_a_stall_counts_only_while_its_step_has_not_ended(repo):
+    deploy = Deploy(repo)
+    deploy.process(50, BEGAN + 500)
+    stalled = lambda: repo.look(BEGAN + 600)["deploy"]["stalled"]
+    deploy.says(SLOW + STALL)
+    deploy.alert(deploy.log)
+    assert stalled() == [["ingest_tests", 1]]
+    deploy.says(SLOW + STALL + ENDED)
+    assert stalled() == [] and ws.judge(repo.look(BEGAN + 600))["state"] != "STUCK?"
+    deploy.says(SLOW)  # only the ALERT file says it
+    assert stalled() == [["ingest_tests", 1]]
+    deploy.says(SLOW + ENDED)
+    assert stalled() == []
+    deploy.says(SLOW)
+    deploy.alert(deploy.logs / "gamma-aaaaaaa-20261228-010101.log")
+    assert stalled() == []
+
+
+def test_a_stall_is_told_once_and_so_is_its_end(repo):
+    deploy = Deploy(repo)
+    deploy.process(50, BEGAN)
+    deploy.says(SLOW + STALL)
+    first = watch(repo, BEGAN + 200)
+    assert first.count("Looks stuck") == 1
+    repo.procs = []  # between two deploy.py processes no lock is held
+    gap = watch(repo, BEGAN + 1200, ack_of(first), every=1)
+    deploy.process(51, BEGAN + 1210)
+    again = watch(repo, BEGAN + 1230, ack_of(gap), every=1)
+    assert "Looks stuck" not in gap + again
+    deploy.says(SLOW + STALL + ENDED)
+    done = watch(repo, BEGAN + 1300, ack_of(again), every=1)
+    assert done.count("The slow step finished: ingest tests.") == 1 and "STUCK?" not in done
+    later = watch(repo, BEGAN + 1400, ack_of(done), every=1)
+    assert "slow step" not in later and "Looks stuck" not in later
+
+
+def test_a_slow_step_is_told_finished_after_the_deploy_is_over(repo):
+    deploy = Deploy(repo)
+    deploy.process(50, BEGAN)
+    deploy.says(SLOW + STALL)
+    first = watch(repo, BEGAN + 200)
+    deploy.says(SLOW + STALL + ENDED)
+    repo.procs = []
+    assert "The slow step finished: ingest tests." in watch(repo, BEGAN + 300, ack_of(first), every=1)
+
+
+def test_a_deploy_started_when_its_log_did(repo):
+    deploy = Deploy(repo)
+    deploy.says(SLOW)
+    deploy.process(51, BEGAN + 599)  # a later process took the lock a moment ago
+    s = repo.look(BEGAN + 600)
+    assert s["deploy"]["since"] == BEGAN and "deploy has run 10 min" in ws.render(s)
+    deploy.process(52, BEGAN + 700)  # it has not written to the log yet; ship.py has been running all along
+    repo.procs.append(proc(40, "python tools/ship.py gamma", created=BEGAN - 1))
+    assert repo.look(BEGAN + 701)["deploy"]["since"] == BEGAN

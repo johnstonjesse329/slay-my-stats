@@ -265,6 +265,24 @@ def timing_normals(path: Path, stage: str) -> dict:
             "steps": {k: statistics.median(v) for k, v in steps.items()}}
 
 
+def log_steps(text: str) -> tuple[list, dict, dict, list]:
+    """A deploy log's open steps, how each step's ends went, its STALLED lines per step, and the steps still open
+    after theirs."""
+    open_steps, ends, stalls, stalled = [], {}, {}, []
+    for line in text.splitlines():
+        if m := re.match(r"::step (\S+) (start|end)(?: (\S+))?\s*$", line):
+            open_steps = [s for s in open_steps if s != m[1]]
+            stalled = [s for s in stalled if s != m[1]]
+            if m[2] == "start":
+                open_steps.append(m[1])
+            else:
+                ends.setdefault(m[1], []).append(m[3])
+        elif m := re.match(r"STALLED: step '([^']+)'", line):
+            stalls[m[1]] = stalls.get(m[1], 0) + 1
+            stalled = [s for s in stalled if s != m[1]] + [m[1]]
+    return open_steps, ends, stalls, stalled
+
+
 def deploy_of(main: Path, common: Path, procs: list) -> dict | None:
     lock = read_json(common / "slay-my-stats-deploy.lock")
     if not lock or not any(lock.get("pid") in p["pids"] for p in procs):
@@ -272,27 +290,32 @@ def deploy_of(main: Path, common: Path, procs: list) -> dict | None:
     stage, sha7 = str(lock.get("what", "")).split(" ")[0], str(lock.get("commit") or "")[:7]
     since = lock.get("since")
     logs = main / "local_data" / "deploy-logs"
-    hits = [f for f in logs.glob(f"{stage}-{sha7}-*.log") if f.stat().st_mtime >= (since or 0)]
-    text = read_text(max(hits, key=lambda f: f.name)) if hits else ""
-    open_steps, failed = [], []
-    for line in text.splitlines():
-        m = re.match(r"::step (\S+) (start|end)(?: (\S+))?\s*$", line)
-        if not m:
-            continue
-        if m[2] == "start":
-            open_steps.append(m[1])
-        else:
-            open_steps = [s for s in open_steps if s != m[1]]
-            if m[3] == "failed":
-                failed.append(m[1])
+    # ship.py, which writes the log, outlives each deploy.py: a log written since it started is this deploy's
+    began = min([p["created"] for p in procs if p["kind"] in ("ship", "deploy")] + [since or 0])
+    hits = [f for f in logs.glob(f"{stage}-{sha7}-*.log") if f.stat().st_mtime >= began]
+    log = max(hits, key=lambda f: f.name) if hits else None
+    text = read_text(log) if log else ""
+    open_steps, ends, stalls, stalled = log_steps(text)
     alert = logs / "ALERT"
-    fresh_alert = alert.is_file() and alert.stat().st_mtime >= (since or 0)
+    # the ALERT file speaks only for the log it names, and for a step that log says nothing more about
+    said = re.search(r" step=(\S+) .*log=(.+)$", read_text(alert).strip()) if log and alert.is_file() else None
+    if said and re.split(r"[\\/]", said[2])[-1] == log.name and said[1] not in stalls and said[1] not in ends:
+        stalled.append(said[1])
+    named = re.search(r"-(\d{8}-\d{6})\.log$", log.name) if log else None
+    if named:  # the lock is taken anew by each deploy.py process that carries on with this log
+        since = time.mktime(time.strptime(named[1], "%Y%m%d-%H%M%S"))
     normals = timing_normals(main / "local_data" / "deploy-timings.jsonl", stage)
-    stalled = re.findall(r"^STALLED: step '([^']+)'", text, re.M)
+
+    def number(step):  # which stall of this step it is, or would be
+        return stalls.get(step, 0) + (step not in stalled) or 1
+
     return {"stage": stage, "sha7": sha7, "since": since, "normal_s": normals["total"],
-            "steps": [{"name": s, "normal_s": normals["steps"].get(s), "seen_s": None} for s in open_steps],
-            "failed": bool(re.search(r"^(\[\w+\] )?Deploy failed", text, re.M)) or bool(failed),
-            "stalled": stalled[-1] if stalled else ("a step" if fresh_alert else None)}
+            "log": str(log) if log else None, "ends": {k: len(v) for k, v in ends.items()},
+            "steps": [{"name": s, "normal_s": normals["steps"].get(s), "seen_s": None, "stall": number(s)}
+                      for s in open_steps],
+            "failed": bool(re.search(r"^(\[\w+\] )?Deploy failed", text, re.M))
+            or any("failed" in v for v in ends.values()),
+            "stalled": [[s, number(s)] for s in stalled]}
 
 
 def release_records(state: dict, jobs_done: list) -> dict:
@@ -891,13 +914,15 @@ def judge(s: dict) -> dict:
         key = f"{d['stage']}:{d['sha7']}:{d['since']}"
         if d["failed"]:
             problems.append(("FAILED", key + ":failed", f"The {d['stage']} deploy failed."))
-        if d["stalled"]:
-            problems.append(("STUCK?", key + ":stalled", f"The {d['stage']} deploy raised a stall alert on "
-                             f"{d['stalled'].replace('_', ' ')}."))
+        for name, n in d["stalled"]:
+            problems.append(("STUCK?", f"{key}:stalled:{name}:{n}", f"The {d['stage']} deploy raised a stall alert "
+                             f"on {name.replace('_', ' ')}."))
         for step in d["steps"]:
             n, seen = step["normal_s"], step["seen_s"]
-            if n is not None and seen is not None and seen > max(STEP_FACTOR * n, n + STEP_EXTRA_S):
-                problems.append(("STUCK?", f"{key}:{step['name']}", f"Deploy step {step['name'].replace('_', ' ')} "
+            stall = f"{key}:stalled:{step['name']}:{step['stall']}"  # one stall, however it was noticed
+            if n is not None and seen is not None and seen > max(STEP_FACTOR * n, n + STEP_EXTRA_S) \
+                    and stall not in (p[1] for p in problems):
+                problems.append(("STUCK?", stall, f"Deploy step {step['name'].replace('_', ' ')} "
                                  f"has run at least {span(seen)}; it usually takes {span(n)}."))
     kinds = [p[0] for p in problems if p[1] not in side]
     worst = next((k for k in ("FAILED", "COULD NOT CHECK", "STUCK?", "LONG WAIT") if k in kinds), None)
@@ -1033,7 +1058,7 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
         notes.append((at, f"{said} {when(at, now)}."))
     old = {p[1]: p for p in pj["problems"]} if pj else {}
     for kind, key, text in j["problems"]:
-        if key not in old:
+        if key not in old and key not in cur.get("told_stalls", []):
             lead = "Work ended unexpectedly" if key.endswith(":stopped") else \
                 {"FAILED": "Failed", "COULD NOT CHECK": "Could not check", "STUCK?": "Looks stuck",
                  "LONG WAIT": "Long wait"}[kind]
@@ -1389,6 +1414,28 @@ def follow_test_runs(memory: dict, cur: dict, found: list, notes: list) -> None:
                            "pids": sorted({t["pid"] for t in runs} | set(seen["pids"] if seen else []))}
 
 
+def follow_stalls(memory: dict, cur: dict) -> list[str]:
+    """Remembers the stalls that were told, so none is told twice, and says once that a slow step finished. The
+    log is read here because the deploy may be over by the next look."""
+    stalls, d = memory.setdefault("stalls", {}), cur["deploy"]
+    for _, key, _ in judge(cur)["problems"] if d else []:
+        if ":stalled:" in key and key not in stalls:
+            step = key.rsplit(":", 2)[1]
+            stalls[key] = {"log": d["log"], "step": step, "ends": d["ends"].get(step, 0), "done": False}
+    said = []
+    for stall in stalls.values():
+        if stall["done"] or not stall["log"]:
+            continue
+        ends = log_steps(read_text(Path(stall["log"])) if Path(stall["log"]).is_file() else "")[1]
+        after = ends.get(stall["step"], [])[stall["ends"]:]
+        if after:
+            stall["done"] = True
+            if after[0] != "failed":  # the failure is told as one
+                said.append(f"The slow step finished: {stall['step'].replace('_', ' ')}.")
+    memory["stalls"] = dict(list(stalls.items())[-50:])
+    return said
+
+
 def compare(memory: dict, cur: dict) -> tuple[list, list]:
     """The events since the saved look. A saved look of another shape is dropped, and what the release records date
     after the last message is reported in its place."""
@@ -1454,7 +1501,9 @@ def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clo
                                    {k for k in work.get("owned", []) if any(j["key"] == k for j in cur["jobs"])})
             if cur["unreadable"]:
                 raise RuntimeError("; ".join(cur["unreadable"]))
+            cur["told_stalls"] = list(work.get("stalls", {}))
             found, notes = compare(work, cur)
+            found += follow_stalls(work, cur)
             running = is_running(cur)  # an unreadable process list keeps what ran before
             started = work.get("started", [])
             on = current_keys(cur)
