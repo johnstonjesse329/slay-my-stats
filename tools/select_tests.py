@@ -66,7 +66,7 @@ NOT_TREE_SCAN = {
 }
 
 # Full suite even though some could be traced: everything depends on them, or they decide what runs.
-FULL = ("run.py", "tools/run_tests.py", "tools/select_tests.py", "tools/local_game_data.py",
+FULL = ("run.py", "tools/run_tests.py", "tools/run_lock.py", "tools/select_tests.py", "tools/local_game_data.py",
         "conftest.py", "*/conftest.py", "*requirements*", "infra/tests/fixtures/*")
 # Only the runner reads these.
 RUNNER_DATA = ("tools/test_timings.json", "tools/test_baseline_failures.json")
