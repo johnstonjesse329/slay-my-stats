@@ -557,7 +557,8 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 700px), (max-height: 599px) { .roster-controls { position: static; } }
 /* The segmented control: one bordered 40px group; idle segments transparent and dim, hover a light
    wash, the selected one raised with white text. Used wherever one of a few choices is picked. */
-.roster-seg { box-sizing: border-box; display: inline-flex; align-items: stretch; flex-wrap: nowrap; max-width: 100%; height: 40px; overflow: hidden; background: var(--inset); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+.roster-seg { box-sizing: border-box; display: inline-flex; align-items: stretch; flex-wrap: nowrap; max-width: 100%; height: 40px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; scroll-padding-inline: 40px; background: var(--inset); border: 1px solid var(--line); border-radius: var(--r-ctl); }
+.roster-seg::-webkit-scrollbar { display: none; }
 .roster-seg-btn {
   box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 100%; padding: 0 14px;
   background: transparent; color: var(--text-dim); border: 0; font: inherit; font-size: var(--fs-md); white-space: nowrap; cursor: pointer;
@@ -616,10 +617,11 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 600px) { .roster-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- Phone: the nav, the hero's actions and the profile tabs (<= 700px) ---- */
-/* The profile tabs scroll sideways on a narrow screen; the edge with more behind it fades (page-nav.js syncPageTabsCue). */
-.site-nav .page-tabs[data-more~="end"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
-.site-nav .page-tabs[data-more~="start"] { -webkit-mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); }
-.site-nav .page-tabs[data-more="start end"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+/* The profile tabs and a segmented control scroll sideways when they don't fit; the edge with more behind it fades
+   (page-nav.js syncPageTabsCue, boot.js segmented). */
+.site-nav .page-tabs[data-more~="end"], .roster-seg[data-more~="end"] { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent); }
+.site-nav .page-tabs[data-more~="start"], .roster-seg[data-more~="start"] { -webkit-mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent); }
+.site-nav .page-tabs[data-more="start end"], .roster-seg[data-more="start end"] { -webkit-mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(90deg, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
 @media (max-width: 700px) {
   /* One sticky bar at a time on a phone: the nav (and the tabs inside it) scrolls away; the profile's filter bar
      (or on the Run page its Jump-to bar) is the one that stays. */

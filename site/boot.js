@@ -377,6 +377,8 @@
 
   // A row of buttons, one pressed at a time: [value, children, tip?] each. Returns the group
   // element and mark(value), which presses one. Used by the Players roster and the OP runs page.
+  // A row too wide for its box scrolls sideways: data-more names the edges with more behind them
+  // (players.css fades those), and the pressed button is kept in view.
   function segmented(options, current, onPick) {
     const group = el("div", { className: "roster-seg", role: "group" });
     const buttons = options.map(([value, kids, tip]) => {
@@ -386,7 +388,48 @@
       group.append(b);
       return [value, b];
     });
-    const mark = value => buttons.forEach(([v, b]) => b.setAttribute("aria-pressed", String(v === value)));
+    // input: the visitor has touched the row; scrolled: and it moved, so a resize leaves it where they put it.
+    let pressed, input = false, scrolled = false, placed = 0;
+    const cue = () => {
+      const more = [];
+      if (group.scrollLeft > 1) more.push("start");
+      if (group.scrollLeft + group.clientWidth < group.scrollWidth - 1) more.push("end");
+      const value = more.join(" ");
+      if (group.dataset.more !== value) group.dataset.more = value;
+      // A row that fits has no position of the visitor's to keep: the next overflow shows the pressed button again.
+      if (group.clientWidth && group.scrollWidth <= group.clientWidth) input = scrolled = false;
+    };
+    // Centres the pressed button when an edge or its fade cuts it off. Sets scrollLeft only, so the page never moves.
+    const reveal = () => {
+      const b = group.querySelector("[aria-pressed='true']");
+      if (b && group.clientWidth && group.scrollWidth > group.clientWidth) {
+        const box = group.getBoundingClientRect(), r = b.getBoundingClientRect();
+        const left = r.left - box.left - group.clientLeft, right = left + r.width;
+        const max = group.scrollWidth - group.clientWidth;
+        if (left < (group.scrollLeft > 1 ? 40 : 0) - 1 || right > group.clientWidth - (group.scrollLeft < max - 1 ? 40 : 0) + 1) {
+          group.scrollLeft += left - (group.clientWidth - r.width) / 2;
+          placed = group.scrollLeft;
+        }
+      }
+      cue();
+    };
+    const settle = () => (scrolled ? cue() : reveal());
+    for (const type of ["pointerdown", "touchstart", "wheel"]) {
+      group.addEventListener(type, () => { input = true; }, { passive: true });
+    }
+    group.addEventListener("scroll", () => {
+      if (input && Math.abs(group.scrollLeft - placed) > 1) scrolled = true;
+      cue();
+    }, { passive: true });
+    // Both die with the group, so a rebuilt control leaves nothing behind.
+    if (typeof ResizeObserver !== "undefined") new ResizeObserver(settle).observe(group);
+    if (document.fonts) document.fonts.ready.then(settle);
+    const mark = value => {
+      buttons.forEach(([v, b]) => b.setAttribute("aria-pressed", String(v === value)));
+      if (value !== pressed) input = scrolled = false;
+      pressed = value;
+      settle();
+    };
     mark(current);
     return { group, mark };
   }
