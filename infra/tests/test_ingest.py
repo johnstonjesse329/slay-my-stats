@@ -943,31 +943,26 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual(len(handler.run.help_disagreements([sourced, other], buys)), 1)
 
     def test_pickup_relics_match_the_game_source(self):
-        relics = (Path(__file__).resolve().parents[3] / "sts2-history-dashboard" / "pck_recover_full" / "src" / "Core"
-                  / "Models" / "Relics")
-        if not relics.is_dir():
-            self.skipTest("no decompiled game source")
-        handed = {"card": r"CardPileCmd\.Add\([^;]*PileType\.Deck|AddCurses?ToDeck|CardCmd\.Transform|new (?:Special)?CardReward\(",
-                  "removal": r"CardPileCmd\.RemoveFromDeck\(", "potion": r"PotionCmd\.TryToProcure|new PotionReward\(",
-                  "relic": r"new RelicReward\(|RelicCmd\.(?:Obtain|Replace)\b"}
-        found = {kind: set() for kind in handed}
-        for f in relics.glob("*.cs"):
-            code = f.read_text(encoding="utf-8-sig")
-            methods = {}  # name -> body, by the tab-indented braces of a class member
-            for m in re.finditer(r"^\t[^\t\n=]*?\b(\w+)\([^\n]*\)\n\t\{\n(.*?)^\t\}", code, re.M | re.S):
-                methods[m[1]] = methods.get(m[1], "") + m[2]
-            seen, queue = set(), ["AfterObtained"]
-            while queue:  # AfterObtained and every method of the class it reaches
-                name = queue.pop()
-                if name in methods and name not in seen:
-                    seen.add(name)
-                    queue += re.findall(r"\b(\w+)\(", methods[name])
-            body = "".join(methods[n] for n in seen)
-            for kind, pattern in handed.items():
-                if re.search(pattern, body):
-                    found[kind].add("RELIC." + re.sub(r"(?<!^)(?=[A-Z])", "_", f.stem).upper())
+        # A fixed copy of what the game source says, so this runs the same everywhere (the deploy export has no
+        # decompile). To refresh after a game patch: in MegaCrit.Sts2.Core.Models.Relics, take each relic whose
+        # AfterObtained, or a method of its class that it calls, matches
+        #   card:    CardPileCmd.Add(..PileType.Deck, AddCurse(s)ToDeck, CardCmd.Transform, new (Special)CardReward(
+        #   removal: CardPileCmd.RemoveFromDeck(
+        #   potion:  PotionCmd.TryToProcure, new PotionReward(
+        #   relic:   new RelicReward(, RelicCmd.Obtain, RelicCmd.Replace
+        # and update both this list and run.PICKUP_RELICS. A relic's id is its class name in UPPER_SNAKE_CASE.
+        expected = {
+            "card": """ARCANE_SCROLL ARCHAIC_TOOTH ASTROLABE BLOOD_SOAKED_ROSE BYRDINE BYRDPIP CALLING_BELL CLAWS
+                CURSED_PEARL DISTINGUISHED_CAPE DOLLYS_MIRROR DOWSING_ROD DUSTY_TOME GLASS_EYE HEFTY_TABLET JEWELRY_BOX
+                KALEIDOSCOPE LARGE_CAPSULE LEAD_PAPERWEIGHT LEAFY_POULTICE LOST_COFFER MASSIVE_SCROLL NEOWS_BONES
+                NEOWS_SACRIFICE NEOWS_TORMENT NEW_LEAF ORRERY PAELS_HORN PANDORAS_BOX PRESERVED_FOG SCROLL_BOXES
+                SEA_GLASS SERE_TALON STORYBOOK TANXS_WHISTLE""",
+            "removal": "BIIIG_HUG EMPTY_CAGE PAELS_TOOTH PRECARIOUS_SHEARS PRECISE_SCISSORS PRESERVED_FOG",
+            "potion": "ALCHEMICAL_COFFER CAULDRON LOST_COFFER NEOWS_SACRIFICE PHIAL_HOLSTER",
+            "relic": "CALLING_BELL LARGE_CAPSULE NEOWS_BONES SMALL_CAPSULE TOUCH_OF_OROBAS TOY_BOX",
+        }
         self.maxDiff = None
-        self.assertEqual({k: sorted(v) for k, v in found.items()},
+        self.assertEqual({k: sorted(f"RELIC.{r}" for r in v.split()) for k, v in expected.items()},
                          {k: sorted(v) for k, v in handler.run.PICKUP_RELICS.items()})
 
     def test_help_options_as_strings_or_objects_with_marks(self):
