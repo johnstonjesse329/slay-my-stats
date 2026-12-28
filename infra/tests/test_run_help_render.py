@@ -211,6 +211,15 @@ class RunHelpRender(unittest.TestCase):
             "modTaken": ["CARD.A", "RELIC.X", "CARD_REMOVAL"], "call": {"src": "bot", "pick": 1}, "bot": {"id": "CARD.B"},
             "followedCall": False}
 
+    def test_entries_marked_apart_are_not_folded_into_the_one_before(self):
+        sel = {"kind": "card_select", "floor": 4, "asked": True, "options": ["CARD.A", "CARD.B"], "taken": ["CARD.A"],
+               "call": {"src": "bot", "pick": 0}, "followedCall": True}
+        count = lambda help: table(render({"help": help}, 4, [])["panel"])["Total"][0]
+        self.assertEqual(count([sel, sel]), "1")
+        self.assertEqual(count([sel, dict(sel, apart=True)]), "2")
+        dropped = dict(sel, options=["CARD.A"], apart=True)  # a one-option call is not drawn; its mark carries on
+        self.assertEqual(count([sel, dropped, sel]), "2")
+
     def test_shop_lists_every_purchase_and_names_the_advised_card(self):
         html = render({}, 3, [self.SHOP])["floor"]
         self.assertIn("Went another way · suggested B</span>", html)

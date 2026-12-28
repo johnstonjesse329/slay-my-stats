@@ -649,6 +649,61 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         with self.assertLogs("run", "ERROR"):
             self.helped([{"kind": "card", "floor": 1, "options": ["CARD.A"]}] * 2)
 
+    # One visit split by other entries: a card removal's card_select, a map move, a reward.
+
+    def split_shop(self, ids, asked=True, floor=1, pick=None, **extra):
+        call = {} if pick is None else {"call": {"src": "bot", "pick": pick}, "bot": {"id": str(pick)}}
+        return {"kind": "shop", "floor": floor, "asked": asked, "options": list(ids), "taken": [], **call, **extra}
+
+    def test_help_shop_entries_merge_across_other_entries(self):
+        sel = {"kind": "card_select", "floor": 1, "options": ["CARD.X", "CARD.Y"], "taken": ["CARD.X"]}
+        got = self.helped([self.split_shop(["CARD.A", "CARD.B", "CARD.C"]), sel,
+                           self.split_shop(["CARD.B", "CARD.C"], taken=["CARD.A"]), dict(sel, taken=["CARD.Y"]),
+                           self.split_shop(["CARD.C"], taken=["CARD.B"])])
+        self.assertEqual([e["kind"] for e in got], ["shop", "card_select", "card_select"])
+        self.assertEqual(got[0]["taken"], ["CARD.A", "CARD.B"])
+        self.assertEqual(len(got[0]["repeats"]), 2)
+        self.assertEqual(("apart" in got[1], got[2].get("apart")), (False, True))
+        self.assertEqual(handler.run.help_violations(got), [])
+
+    def test_help_shop_stock_shrink_is_not_guessed_across_other_entries(self):
+        got = self.helped([self.split_shop(["CARD.A", "CARD.B"]), {"kind": "map_pick", "floor": 1},
+                           self.split_shop(["CARD.B"])])
+        self.assertEqual((got[0]["taken"], len(got)), ([], 2))
+
+    def test_help_shop_restock_starts_a_new_group_and_a_later_part_joins_the_latest_that_holds_it(self):
+        got = self.helped([self.split_shop(["CARD.A", "CARD.B"]), self.split_shop(["CARD.B"]),
+                           self.split_shop(["CARD.B", "CARD.D"]), self.split_shop(["CARD.B"]), self.split_shop(["CARD.A"])])
+        self.assertEqual([[o["id"] for o in e["options"]] for e in got],
+                         [["CARD.A", "CARD.B"], ["CARD.B", "CARD.D"], ["CARD.A"]])
+        self.assertEqual([len(e.get("repeats", [])) for e in got], [1, 1, 0])  # CARD.A left the first group's stock
+        self.assertEqual([e.get("apart", False) for e in got], [False, True, True])
+        self.assertEqual(handler.run.help_violations(got), [])
+
+    def test_help_shop_call_is_the_first_asked_parts_moved_to_the_first_options(self):
+        ours = {"pick": 0, "model_pick": 1, "take": [0.4, 0.6], "barred": [[1, "x"]]}
+        entry, = self.helped([
+            self.split_shop(["CARD.A", "CARD.B", "CARD.C"], asked=False, pick=0),
+            {"kind": "map_pick", "floor": 1},
+            self.split_shop(["CARD.B", "CARD.C"], pick=1, ours=ours, taken=["CARD.C"]),
+            self.split_shop(["CARD.C"], pick=0)])[:1]
+        self.assertEqual((entry["call"]["pick"], entry["bot"], entry["asked"]), (2, {"id": "1"}, True))
+        self.assertEqual(entry["ours"], {"pick": 1, "model_pick": 2, "take": [None, 0.4, 0.6], "barred": [[2, "x"]]})
+        self.assertIs(entry["followedCall"], True)  # CARD.C was bought at this visit
+
+    def test_help_shop_call_is_the_first_entrys_when_nobody_asked_or_the_pick_cannot_move(self):
+        entry, = self.helped([self.split_shop(["CARD.A", "CARD.B"], asked=False, pick=0),
+                              self.split_shop(["CARD.B"], asked=False, pick=0, taken=["CARD.A"])])
+        self.assertEqual((entry["call"]["pick"], entry["asked"], entry["followedCall"]), (0, False, True))
+        entry, = self.helped([self.split_shop(["CARD.A", "CARD.B"], asked=False, pick=0),
+                              self.split_shop(["CARD.B"], pick=5)])
+        self.assertEqual(entry["call"]["pick"], 0)
+
+    def test_help_violations_fire_on_a_split_shop_repeat(self):
+        shop = lambda ids: {"kind": "shop", "floor": 3, "options": [{"id": i} for i in ids], "taken": []}
+        self.assertEqual(len(handler.run.help_violations(
+            [shop(["A", "B"]), {"kind": "card_select", "floor": 3}, shop(["B"])])), 1)
+
     # Older mods (v0.0.12, v0.0.13) write "taken": [] on every entry; the run file is the authority on what was bought.
 
     def old_shop_entries(self, marks):

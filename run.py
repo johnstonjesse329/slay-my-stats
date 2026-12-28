@@ -808,7 +808,10 @@ def parse_run(path: Path) -> dict:
 # why in "logCut" (the run page notes where the turn stats stop). An older stored run is re-read from its raw upload.
 # v28 affects only: mod uploads whose run line holds "logHealth" (mod v0.0.19 on); every other run parses the same. A cut-off log
 # of an older mod is reached by the log-reading bump (handler.DERIVATION_VERSION 4), not by this one.
-PARSER_VERSION = 28
+# v29: the shop entries of one visit are merged even with other entries between them, judged by the call of the first
+# entry the player asked on; entries that must not read as repeats on the run page get "apart".
+# v29 affects only: mod uploads whose help log holds a "shop"; every other run parses the same.
+PARSER_VERSION = 29
 
 # What the ancient's pick upgrades the starter relic into (Touch of Orobas).
 TOUCH_UPGRADES = {
@@ -1500,49 +1503,115 @@ def _help_raw_ids(e):
     return [i for i in ids if isinstance(i, str)]
 
 
+def _shop_call_from(first, part):
+    """The raw shop entry `first` judged by the call of `part`, a later entry of the same visit: "call", "bot", "ours"
+    and "askedDiffers" become `part`'s. A call indexes the options of its own entry, so "pick", "model_pick", "take"
+    and "barred" are moved to `first`'s options by id. `first` unchanged when `part` has no call or its pick cannot
+    be moved."""
+    def ids(e):
+        raw = e.get("options") if isinstance(e.get("options"), list) else []
+        return [o.get("id") if isinstance(o, dict) else o for o in raw[:MAX_HELP_OPTIONS]]
+    theirs, mine = ids(part), ids(first)
+
+    def at(i):
+        return mine.index(theirs[i]) if _help_int(i, 0, len(theirs) - 1) and theirs[i] in mine else None
+
+    def moved(call):
+        if not isinstance(call, dict):
+            return None
+        pick = call.get("pick")
+        if not (_help_int(pick, -1, -1) or at(pick) is not None):
+            return None
+        out = dict(call, pick=pick if pick < 0 else at(pick))
+        if "model_pick" in out and out["model_pick"] != -1:
+            if at(out["model_pick"]) is None:
+                del out["model_pick"]
+            else:
+                out["model_pick"] = at(out["model_pick"])
+        take = out.get("take")
+        if isinstance(take, list) and len(take) == len(theirs):
+            out["take"] = [take[theirs.index(i)] if i in theirs else None for i in mine]
+        if isinstance(out.get("barred"), list):
+            out["barred"] = [[at(b[0]), *b[1:]] for b in out["barred"] if isinstance(b, list) and b and at(b[0]) is not None]
+        return out
+
+    call = moved(part.get("call"))
+    if call is None:
+        return first
+    entry = {k: v for k, v in first.items() if k not in ("call", "bot", "ours", "askedDiffers")}
+    entry["call"] = call
+    for k in ("bot", "askedDiffers"):
+        if k in part:
+            entry[k] = part[k]
+    ours = moved(part.get("ours"))
+    if ours is not None:
+        entry["ours"] = ours
+    return entry
+
+
 def _merge_shop_repeats(entries, run_floors=()):
     """
     The mod logs a new "shop" entry each time the stock changes after a purchase,
-    so one visit arrives as several entries on one floor. Collapse a run of
-    adjacent shop entries on the same floor, each one's option ids a subset of
-    the previous one's, into one: options, marks and call from the first; "taken"
-    = the ids that left the stock between snapshots, in order, plus any id in an
-    entry's own "taken" (no repeats); "asked" false only if every entry says false.
-    The later entries are kept whole, as sent, in "repeats" (their "values" differ from the first's: fewer options).
+    so one visit arrives as several entries on one floor, with other entries (a
+    card removal's card_select, a map_pick, a card, a reward) possibly between
+    them. A later shop entry joins the most recent group on its floor whose
+    current option ids (the last member's) hold all of its ids; one with new ids
+    (a restock) starts a new group. A group is one entry, at its first member's
+    place: options and marks from the first; "taken" = the ids that left the
+    stock between snapshots, in order, plus any id in a member's own "taken" (no
+    repeats); "asked" false only if every member says false; the call is that of
+    the first member the player asked on, else the first's (_shop_call_from).
+    The later members are kept whole, as sent, in "repeats" (their "values" differ from the first's: fewer options).
     The ids that left the stock are only a guess at purchases (the stock also shrinks when an older mod hides what the
-    player can no longer afford), so on a floor in `run_floors` (the run file lists that shop's cards and is the
-    authority there) "taken" is the entries' own lists alone.
-    Other kinds and anything not matching are passed on untouched.
+    player can no longer afford), so it is made only between members that were next to each other in the log, and
+    never on a floor in `run_floors` (the run file lists that shop's cards and is the authority there).
+    An entry that moving a member away would leave next to a different entry gets "apart": true, as does a restock's
+    group: the run page (js/run-help.js) must not take it for a repeat of the one before it.
+    Everything else is passed on untouched.
     """
-    out, i = [], 0
-    while i < len(entries):
-        e = entries[i]
-        group = [e]
-        if isinstance(e, dict) and e.get("kind") == "shop" and _help_int(e.get("floor"), 0, 200):
-            prev = set(_help_raw_ids(e))
-            for nxt in entries[i + 1:]:
-                ids = set(_help_raw_ids(nxt)) if isinstance(nxt, dict) else None
-                if not (ids and nxt.get("kind") == "shop" and nxt.get("floor") == e["floor"] and ids <= prev):
-                    break
-                group.append(nxt)
-                prev = ids
-        i += len(group)
-        if len(group) == 1:
-            out.append(e)
+    slots, owner, shops = [], [], {}  # slots: member indexes of each output entry; owner: the slot of each raw entry
+    restocks = set()
+    for i, e in enumerate(entries):
+        if not (isinstance(e, dict) and e.get("kind") == "shop" and _help_int(e.get("floor"), 0, 200)):
+            owner.append(len(slots))
+            slots.append([i])
             continue
-        taken = []
-        for a, b in zip(group, group[1:]):
-            if e["floor"] in run_floors:
-                break
-            gone = set(_help_raw_ids(a)) - set(_help_raw_ids(b))
-            taken += [x for x in _help_raw_ids(a) if x in gone]
-        for g in group:
-            if isinstance(g.get("taken"), list):
-                taken += [t for t in g["taken"] if isinstance(t, str)]
-        merged = dict(e, taken=list(dict.fromkeys(taken)), repeats=group[1:])  # the later entries whole: their values etc.
-        if any(g.get("asked") is not False for g in group):
-            merged["asked"] = True
-        out.append(merged)
+        ids = set(_help_raw_ids(e))
+        groups = shops.setdefault(e["floor"], [])  # [slot, current ids] of each group on the floor
+        group = next((g for g in reversed(groups) if ids and ids <= g[1]), None)
+        if group is None:
+            if groups:
+                restocks.add(len(slots))
+            group = [len(slots), ids]
+            groups.append(group)
+            slots.append([i])
+        else:
+            group[1] = ids
+            slots[group[0]].append(i)
+        owner.append(group[0])
+    out = []
+    for n, members in enumerate(slots):
+        first = entries[members[0]]
+        apart = n in restocks or (n > 0 and owner[members[0] - 1] != n - 1)
+        if len(members) > 1:
+            group = [entries[i] for i in members]
+            taken = []
+            for i, j in zip(members, members[1:]):
+                if j == i + 1 and first["floor"] not in run_floors:
+                    gone = set(_help_raw_ids(entries[i])) - set(_help_raw_ids(entries[j]))
+                    taken += [x for x in _help_raw_ids(entries[i]) if x in gone]
+            for g in group:
+                if isinstance(g.get("taken"), list):
+                    taken += [t for t in g["taken"] if isinstance(t, str)]
+            asked = next((g for g in group if g.get("asked") is not False), None)
+            if asked is not None and asked is not first:
+                first = _shop_call_from(first, asked)
+            first = dict(first, taken=list(dict.fromkeys(taken)), repeats=group[1:])  # the later entries whole: their values etc.
+            if asked is not None:
+                first["asked"] = True
+        if apart and isinstance(first, dict):
+            first = dict(first, apart=True)
+        out.append(first)
     return out
 
 
@@ -1653,16 +1722,25 @@ def help_disagreements(help_used, buys):
 def help_violations(help_used):
     """
     Invariants run.help must hold; returns a list of problems (empty when fine):
-    (a) two adjacent entries of one kind on one floor whose option ids are a subset
-    of the previous one's (an unmerged repeat), (b) a "followed" verdict on an entry
+    (a) an unmerged repeat: a shop entry whose option ids are all in the current stock
+    (the last member's ids) of an earlier shop entry on its floor, adjacent or not; or
+    adjacent card or grid entries of one floor, the second's ids a subset of the
+    first's (unless it is "apart", see _merge_shop_repeats), (b) a "followed" verdict on an entry
     with no recorded pick ("taken" missing or empty; a shop's empty list means nothing was bought, which is fine).
     """
-    bad = []
+    bad, shelves = [], {}  # shelves: {floor: current ids of each shop entry so far}
     for n, e in enumerate(help_used):
         # a shop visit that bought nothing records taken [] on purpose; anything else needs a pick
         if "followed" in e and not e.get("taken") and not (e["kind"] == "shop" and e.get("taken") == []):
             bad.append(f"help[{n}] {e['kind']} floor {e['floor']}: followed={e['followed']} but nothing taken")
-        if n and e["kind"] in ("card", "shop", "grid"):
+        if e["kind"] == "shop":
+            ids = {o["id"] for o in e["options"]}
+            earlier = shelves.setdefault(e["floor"], [])
+            if any(ids <= stock for stock in earlier):
+                bad.append(f"help[{n}] shop floor {e['floor']}: repeat of an earlier entry's options")
+            repeats = e.get("repeats")
+            earlier.append(set(_help_raw_ids(repeats[-1])) if repeats else ids)
+        elif n and e["kind"] in ("card", "grid") and not e.get("apart"):
             p = help_used[n - 1]
             if (p["kind"], p["floor"]) == (e["kind"], e["floor"]):
                 ids = {o["id"] for o in e["options"]}
@@ -1685,7 +1763,7 @@ def _help_used(data: dict, cards_offered: dict | None = None, maps: list | None 
     """
     Each card, shop, grid and map screen the mod logged a suggestion call for,
     from "slay_my_stats_mod"."help" (max MAX_HELP entries), as the mod sends it.
-    Adjacent shop entries on one floor (the mod logs one per stock change after a
+    The shop entries of one visit (the mod logs one per stock change after a
     purchase, each with fewer options) are merged first, see _merge_shop_repeats.
     A card, shop or grid entry has "asked": true when the player clicked the
     yellow question-mark button on that screen, false when the mod only logged

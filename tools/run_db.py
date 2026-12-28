@@ -219,7 +219,7 @@ Tables (all keyed by run_id; idx is list order, 0-based):
                    barred (JSON [[option index, reason code]]), call_rule ('size-skip', 'late-bar',
                    'owner-rule'), call_trigger, call_src ('bot' or 'ours': whose call was shown; those calls have no bars) with call_ours (JSON: our own call when the bot's was shown) and call_bot (JSON: the bot's action identity, net, ms; both sit at the entry's top level, call_ours / call_bot read them there), select_kind (a card_select entry's prompt kind), call_raw (a call the ingest could not read, as sent), a shop's
                    or grid's values_model / values_need / values_take / values_bars (the model's chance and
-                   0-2 bars per option), repeats (JSON: the later entries of a shop visit the ingest merged into this one, whole), a map's hp / max_hp / band / elite_checks, and extra: a JSON object
+                   0-2 bars per option), repeats (JSON: the later entries of a shop visit the ingest merged into this one, whole, also those logged after other screens), a map's hp / max_hp / band / elite_checks, and extra: a JSON object
                    of any field with no column (empty or NULL when none), so a field the mod adds is never lost.
   advice_ancient   one row per Neow / Ancient relic screen the mod logged (the help list's kind "ancient"):
                    run_id, event_order (same numbering as advice_asked), floor, act, encounter, options
@@ -550,7 +550,8 @@ def _opt_id(o):
 ADVICE_ENTRY_FIELDS = {"kind", "floor", "act", "options", "skip", "call", "callRaw", "taken", "rules", "build", "commit",
                        "asked", "askedDiffers", "error", "party", "pick1", "values", "elites", "safe", "shop", "warned",
                        "hp", "maxHp", "band", "eliteChecks", "followed", "followedCall", "takenFrom", "tookMarks",
-                       "tookRed", "modTaken", "repeats", "bot", "ours", "select", "clicks"}
+                       "tookRed", "modTaken", "repeats", "bot", "ours", "select", "clicks",
+                       "apart"}  # apart: the ingest's own, for the run page
 ADVICE_ANCIENT_FIELDS = {"kind", "floor", "encounter", "options", "suggestion", "reason", "missing", "weight", "weights",
                          "bars", "source", "belowCut", "asked", "taken", "rules", "build", "commit"}
 ADVICE_CALL_FIELDS = {"model", "pick", "bars", "conf", "take", "skip", "margin", "path", "model_pick", "model_bars",
