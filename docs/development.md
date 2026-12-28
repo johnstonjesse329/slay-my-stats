@@ -58,7 +58,11 @@ at a time, and prints one row per file (collected, passed, failed, skipped, erro
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
 Runs in different worktrees take turns, so they do not slow each other past the deadline, and time spent waiting does
-not count toward it. A release run (`--base` or `--release`) goes ahead of other waiting runs. A run of timed files
+not count toward it. A release run (`--base` or `--release`) goes ahead of other waiting runs, and a run already
+holding the main turn pauses for it: files already running finish, the release goes, then the run carries on with its
+finished results. Paused time is not in the deadline or `wall`. The first wait is not capped unless `--max-wait` is
+given; pauses get what is left of 45 minutes (or `--max-wait`) after it, and with under 1,600 s left there is none. A paused run prints `STOPPED:` and is not
+green if the worktree changed meanwhile or the time runs out. A run of timed files
 adding up to 60 seconds or less does not wait: it runs beside the current one with at most 2 workers.
 If whatever starts the run has a time limit, run it in the background, or pass `--max-wait SECONDS` to have it give
 up with exit code 2.
@@ -84,15 +88,19 @@ can be selected. `--base` cannot be combined with `--changed`, which takes its o
 selection and the reason for each file without running anything. `tools/select_tests.py` picks them:
 
 - A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
-- A change to web files alone (`js/`, `site/`, `dashboard.css`) selects the tests whose source names the file or one
-  of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that reaches a web
-  file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next line.
-- Web files in a mixed change, docs, images and `intent-checks/` select the code naming the file or its folder, the
-  tests that import or load that code directly, and tests whose source names the file.
+- A web file (`js/`, `site/`, `dashboard.css`), whatever else changed with it, selects the tests whose source names
+  the file or one of its folders, or that use page building (`build_site`, or a name in `run.py`/`build_site.py` that
+  reaches a web file). `site/pages/` is the exception (the CDK stack lists those pages) and is treated like the next
+  line.
+- Docs, images and `intent-checks/` select the code naming the file or its folder, the tests that import or load that
+  code directly, and tests whose source names the file.
+- The installer scripts (`tools/install_build_watch.ps1`, `tools/install_daily_tests.ps1`) are workflow tools and
+  select the tests listed for them (`INSTALLERS`). Any other `.ps1` runs the full suite.
 - The runner's recorded timings and known failures (`test_timings.json`, `test_baseline_failures.json`) select the
   runner's own tests.
-- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
-  change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
+- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). The
+  ones that read no web file or intent check (`NOT_WEB`) are left out only when every changed file is a web file, an
+  intent check, or a `run.py` page edit (which keeps `test_derive_telemetry.py`).
 - An edit to `run.py` that only changes the bodies of page-building functions selects the tests that use page building
   or read `run.py` as text. Any other `run.py` edit runs the full suite. An edit to the runner, its lock or the
   selector selects their tests and the tests that import or name them.
@@ -109,7 +117,7 @@ only inside a command line string. Run `python tools/run_tests.py --all` before 
 (`E:\GitHub repos\smst-daily-tests`, made with `git worktree add --detach`). `tools/install_daily_tests.ps1` registers
 the 03:00 task (`-DryRun`, `-Remove`). A passing run shows nothing; anything else shows one popup, and `release.py run`
 prints a warning (also in the approval file) that never blocks. A release already waiting for its turn goes before the
-daily run; one that starts during it waits for it to finish. Logs and `last.json` are in the repo folder's
+daily run, and the daily run pauses for one that starts during it. Logs and `last.json` are in the repo folder's
 `local_data/daily_tests/`.
 
 - **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
@@ -435,9 +443,13 @@ game source). So `release.py ready` (site repo) runs the deploy's own checks on 
 first, and refuses it when they fail or give no verdict:
 
 - the test gate (`check_tests`), when a `TEST_FILES` path changed since the merge base with `origin/gamma`;
-- the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build.
+- the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build;
+- always, the tests that scan the whole tree (`ALWAYS` in the commit's `tools/select_tests.py`), since any new file
+  can break one. They need a git repository, which an export is not, so they run in a throwaway clone of
+  the sha (`local_data/ready-builds/<sha7>-<pid>-tree`, the game data they read copied from the repo folder), with 4
+  workers (2 beside browser checks) and no test-run turn. A failing test is named in the refusal; skipped tests are listed as not checked. A listed file that is missing, shows NO DATA, passes nothing or does not finish in time means the checks could not run, and it is named.
 
-Both run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
+They run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
 `local_data/ready-builds/<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).
 By hand: `python tools/release.py export-check [<ref>] [--base <ref>]`, exit 0 pass, 1 fail, 2 could not run.
 A failed fetch or rating cutoffs

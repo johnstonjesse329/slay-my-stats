@@ -136,7 +136,11 @@ def test_a_conftest_behind_a_web_file_reader_is_the_full_suite(tree):
 @pytest.mark.parametrize("changed, runs", [
     (["dashboard.css"], False),
     (["js/a.js", "site/a.html"], False),
-    (["docs/a.md"], True),                  # only web files were reviewed for NOT_WEB
+    (["docs/a.md"], True),                  # only web files and intent checks were reviewed for NOT_WEB
+    (["dashboard.css", "intent-checks/a.json"], False),
+    (["intent-checks/a.json"], False),
+    (["intent-checks/README.md"], True),
+    (["dashboard.css", "docs/a.md"], True),
     (["js/a.js", "tools/helper.py"], True),
 ])
 def test_web_only_changes_skip_the_scans_that_read_no_web_file(tree, changed, runs):
@@ -154,6 +158,96 @@ def test_a_stylesheet_change_runs_a_small_part_of_this_repo():
             "infra/tests/test_whats_new.py"} <= set(picked)                             # page building
     assert not {"tools/test_run_db.py", "tools/test_release.py", "tools/test_run_tests.py",
                 "infra/tests/test_ship.py", "infra/tests/test_ingest.py"} & set(picked), "cannot see a stylesheet"
+
+
+def test_no_scan_left_out_for_web_files_reads_an_intent_check():
+    """NOT_WEB is also what an intent check allows to be left out."""
+    named = [t for t in st.NOT_WEB if re.search(r"intent[-_]checks", (ROOT / t).read_text(encoding="utf-8"), re.I)]
+    assert named == [], "it may read intent-checks/: take it out of NOT_WEB, or give intent checks their own list"
+
+
+@pytest.fixture(scope="module")
+def shared():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    graph = st.Graph(ROOT, st.py_files(ROOT), [])
+
+    def pick(*changed):
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(st, "Graph", lambda *_: graph)
+            picked, reason = st.select(ROOT, list(changed), tests)
+        assert reason == ""
+        return set(picked)
+    return pick
+
+
+def test_an_intent_check_beside_a_stylesheet_adds_only_what_it_needs(shared):
+    check = "intent-checks/some-branch.json"
+    assert shared("dashboard.css", check) == shared("dashboard.css") | shared(check)
+    assert not set(st.NOT_WEB) & {t for t in shared("dashboard.css", check)} - shared("dashboard.css") - shared(check)
+    assert len(shared("dashboard.css", check)) < 45
+
+
+def test_a_stylesheet_keeps_its_narrow_rule_beside_other_files(shared):
+    for other in ("tools/brand_new_tool.py", "docs/site-tour.md", "site/pages/x.html"):
+        both = shared("dashboard.css", other)
+        assert both == shared("dashboard.css") | shared(other), other
+        assert {"tools/test_versioned_game_data.py", "infra/tests/test_s3_reads_guard.py"} <= both, other
+
+
+def test_a_web_file_is_judged_by_itself(tree):
+    root = tree[0]
+    (root / "tools" / "names_js.py").write_text("D = 'js'\n", encoding="utf-8")
+    (root / "tools" / "test_names_js.py").write_text("import names_js\n", encoding="utf-8")
+    tests = [*tree[1], "tools/test_names_js.py"]
+    for other in ("tools/helper.py", "docs/a.md", "site/pages/a.html"):
+        alone = set(st.select(root, [other], tests)[0])
+        web = set(st.select(root, ["js/a.js"], tests)[0])
+        assert set(st.select(root, ["js/a.js", other], tests)[0]) == web | alone, other
+    assert "tools/test_names_js.py" not in st.select(root, ["js/a.js"], tests)[0]
+    # site/pages/ keeps the wider rule: the code naming its folder and what loads that code
+    (root / "tools" / "names_js.py").write_text("D = 'site'\n", encoding="utf-8")
+    assert "tools/test_names_js.py" in st.select(root, ["site/pages/a.html"], tests)[0]
+    assert "tools/test_names_js.py" not in st.select(root, ["site/a.html"], tests)[0]
+
+
+@pytest.mark.parametrize("other", ["tools/local_game_data.py", "conftest.py", "infra/requirements.txt",
+                                   "notes.txt", "tools/unlisted.ps1", "infra/slay_my_stats/__init__.py"])
+def test_doubt_beside_a_web_file_is_the_full_suite(tree, other):
+    picked, reason = st.select(tree[0], ["dashboard.css", other], tree[1])
+    assert set(picked) == set(tree[1]) and other in reason
+
+
+@pytest.mark.parametrize("name, text", [("tools/broken.py", "def (:\n"),
+                                        ("tools/conftest.py", "import build_site\n")])
+def test_a_broken_source_or_a_conftest_beside_a_web_file_is_the_full_suite(tree, name, text):
+    (tree[0] / name).write_text(text, encoding="utf-8")
+    for changed in (["js/a.js"], ["js/a.js", "tools/cli.py"]):
+        picked, reason = st.select(tree[0], changed, tree[1])
+        assert reason and set(picked) == set(tree[1]), changed
+
+
+def test_every_listed_installer_and_its_tests_exist():
+    assert set(st.INSTALLERS) <= set(st.WORKFLOW)
+    listed = [*st.INSTALLERS, *(t for tests in st.INSTALLERS.values() for t in tests)]
+    assert [f for f in listed if not (ROOT / f).is_file()] == []
+
+
+def test_a_changed_installer_selects_the_check_that_it_exists(shared):
+    for script in st.INSTALLERS:
+        assert "tools/test_select_tests.py" in shared(script), script
+
+
+def test_a_listed_installer_selects_its_tests(shared):
+    for script, tests in st.INSTALLERS.items():
+        picked = shared(script)
+        assert set(tests) <= picked and len(picked) <= len(st.ALWAYS) + 3, (script, sorted(picked))
+
+
+def test_an_installer_is_a_workflow_file(workflow):
+    script = "tools/install_daily_tests.ps1"
+    tests = [*workflow[1], "tools/test_daily_tests.py"]
+    picked, reason = st.select(workflow[0], ["docs/x.md", script], tests)
+    assert reason == "" and {"tools/test_daily_tests.py", "tools/test_release.py"} <= set(picked)
 
 
 def test_every_test_naming_a_script_is_selected_for_it(monkeypatch):

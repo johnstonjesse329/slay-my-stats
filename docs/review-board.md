@@ -39,6 +39,7 @@ Writing rules: append-only, except for your own sign-off line. Put a date and yo
 
 - 2026-12-08, partners-teams (exact group): a game counts as a group's own game when no other site player is in it. Players not on the site are fine; a group needs at least 2 known players. This matches the round 2/3 behaviour (partnersExact).
 - 2026-12-08, partners-teams (copy): approved as written: "Mod stats are from runs played with the mod." and "Not enough runs yet".
+- 2026-12-28, Player records caption (copy): approved as written: "Hype and OP only count rated runs. Turn, teammate and debuff records only count runs the mod tracked." It replaces "Mod stats are from runs played with the mod." and the "in N of M" line under each value.
 
 - 2026-12-08, partners-extras: a gamma deploy is pre-approved once the change is aligned (Terra design review plus both reviewer sign-offs) and implemented. Prod still needs approval.
 

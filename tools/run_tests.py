@@ -100,7 +100,13 @@ work on the full set.
 
 Turns: runs in different worktrees take turns (tools/run_lock.py, OS file locks in the common git dir), one at a
 time, and the waiting does not count toward the deadline. A release run (--base or --release) goes ahead of other
-waiting runs; it does not stop one that has started. A run whose files are all timed and add up to 60 s or less
+waiting runs. A run that holds the main lane (not a release, calibrating or child run) pauses for it: it starts
+nothing new, lets the files already running finish, hands main over and takes it back afterwards (tools/run_lock.py's
+resume.lock keeps other runs from overtaking it). The first wait is not capped unless --max-wait is
+given; pauses get what is left of 45 minutes (or --max-wait) after it, and there is none with less than
+RELEASE_SUITE_S left. The deadline and wall leave paused
+time out. It runs nothing more, and is not green, if the worktree changed meanwhile or the time runs out ("STOPPED:"
+lines). A run whose files are all timed and add up to 60 s or less
 does not wait for a busy main lane: it runs beside it with at most 2 workers (one such run at a time). --calibrate
 takes both lanes. --max-wait SECONDS gives up with exit 2; a caller with a time limit should run this in the
 background. If the worktree changes while a diff-picked run waits, it exits 2. On Windows a command-line run that
@@ -114,6 +120,7 @@ tools/select_tests.py; --list prints them with the reason and runs nothing.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import math
@@ -142,6 +149,10 @@ import run_lock  # noqa: E402
 
 SMALL_RUN_S = 60  # a run this short may go beside another one
 SMALL_WORKERS = 2
+PAUSE_CAP_S = 45 * 60  # for pauses: what is left of it after the first wait (which it does not cap)
+RELEASE_SUITE_S = 1600  # a release suite's 1,500 s deadline plus margin: with less waiting time left, do not pause
+RELEASE_POLL_S = 1.0  # how often a run looks for a waiting release; two looks must agree
+STATE_LIMIT_S = 5  # all of tree_state's git calls together: the release is waiting meanwhile
 CAP_FLOOR_S = 240  # per-file cap: CAP_FACTOR x the recorded time, between these two
 CAP_CEILING_S = 600
 CAP_FACTOR = 3
@@ -459,8 +470,15 @@ def blank(rel: str, label: str | None = None) -> dict:
 
 def run_file(path: Path, root: Path, tmp: Path, idx: int, cap: float,
              deadline_at: float, targets: list[str] | None = None,
-             rel: str | None = None, label: str | None = None) -> dict:
-    """Run one pytest process: the whole file, or just the given node ids."""
+             rel: str | None = None, label: str | None = None, turn: "Turn | None" = None) -> dict:
+    """Run one pytest process: the whole file, or just the given node ids. With `turn` it first passes the pause
+    gate and takes the run's (movable) deadline from it."""
+    if turn is not None:
+        with turn.step() as go:
+            if go:
+                return run_file(path, root, tmp, idx, cap, turn.deadline_at, targets, rel, label)
+        rel = rel or path.relative_to(root).as_posix()
+        return {**blank(rel, label), "status": "NOT RUN"}
     rel = rel or path.relative_to(root).as_posix()
     out = blank(rel, label)
     remaining = deadline_at - time.monotonic()
@@ -989,6 +1007,242 @@ def worktree_state(root: Path) -> list:
     return out
 
 
+# ignored data the tests read, beside worktree_setup's lists: a data refresh during a pause must show
+STATE_DATA = ("game_builds/*.json", "tools/power_curve/gamma_raw/**/*", "tools/power_curve/telemetry_raw/**/*")
+
+
+def _left_out_of_state(entry: str, name: str) -> bool:
+    """__pycache__, and untracked files under output/ and local_data/."""
+    return "__pycache__/" in name or (entry.startswith("??") and name.startswith(("output/", "local_data/")))
+
+
+def _files_under(folder: Path):
+    """(path, stat) of every file below `folder`, in one scandir walk; nothing when it is not there."""
+    try:
+        with os.scandir(folder) as entries:
+            found = list(entries)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for entry in found:
+        if entry.is_dir():
+            yield from _files_under(Path(entry.path))
+        else:
+            yield Path(entry.path), entry.stat()
+
+
+def state_difference(before: dict, after: dict) -> str:
+    """The first path (or "HEAD") that differs between two tree_state results, or ""."""
+    return next((k for k in sorted(before.keys() | after.keys()) if before.get(k) != after.get(k)), "")
+
+
+def tree_state(root: Path, limit: float = STATE_LIMIT_S) -> dict | None:
+    """{"HEAD": commit, path: (git status, size, mtime)} for every changed and untracked file (one by one) and the
+    ignored game data; a missing file has no size. None when it cannot be read within `limit` seconds."""
+    import worktree_setup
+    env = {k: v for k, v in os.environ.items() if k.upper() not in DROPPED_ENV}
+    end = time.monotonic() + limit
+    out = []
+    try:
+        for args in (("rev-parse", "HEAD"), ("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")):
+            left = end - time.monotonic()
+            if left <= 0:
+                return None
+            r = subprocess.run(["git", "--no-optional-locks", *args], cwd=root, env=env, capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=left)
+            if r.returncode != 0:
+                return None
+            out.append(r.stdout.decode("utf-8", "surrogateescape"))
+        names = dict.fromkeys((*worktree_setup.REQUIRED, *worktree_setup.COPY_ONLY, "measured_runs.json"), "")
+        for pattern in STATE_DATA:
+            names.update((p.relative_to(root).as_posix(), "") for p in root.glob(pattern) if not p.is_dir())
+        for entry in out[1].split("\0"):
+            if entry and not _left_out_of_state(entry, entry[3:]):
+                names[entry[3:]] = entry[:2]
+        state: dict = {"HEAD": out[0].strip()}
+        for name, status in names.items():
+            if time.monotonic() > end:
+                return None
+            try:
+                st = os.stat(root / name)
+                state[name] = (status, st.st_size, st.st_mtime_ns)
+            except (FileNotFoundError, NotADirectoryError):
+                state[name] = (status, None, None)
+        # ignored, so git never lists them, and test_check_run_data reads them
+        for path, st in _files_under(root / "local_data" / "users"):
+            if time.monotonic() > end:
+                return None
+            state[path.relative_to(root).as_posix()] = ("", st.st_size, st.st_mtime_ns)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return state
+
+
+class _Cancelled(Exception):
+    """The run is stopping while it waits to get its turn back."""
+
+
+class Turn:
+    """The gate every step passes before it starts, and the run's movable deadline. With `folder` (a run holding the
+    main lane in `held`) it pauses for a queued release: the last step to finish hands main over and takes it back."""
+
+    def __init__(self, held: list, folder: Path | None = None, info: dict | None = None, budget: float = 0.0,
+                 state=None, clock=time.monotonic, wait=None, sleep=None, alive=None, say=None):
+        self.held, self.folder, self.info, self.budget = held, folder, info or {}, budget
+        self.state, self.clock = state, clock
+        self.cond = threading.Condition()
+        self._wait = wait or self.cond.wait
+        self._sleep = sleep or _STOP.wait
+        self.alive = alive or pid_alive
+        self.say = say or (lambda text: print(text, flush=True))
+        self.reference = state() if state else None  # before the first test runs
+        self.deadline_at = math.inf
+        self.paused = 0.0
+        self.why = ""  # set once nothing more may start
+        self.running = 0
+        self.handing = False
+        self._polled, self._seen, self._release = -math.inf, None, None
+        self._retry_at = -math.inf  # no looking for a release before this
+
+    @contextlib.contextmanager
+    def step(self):
+        """True: go (counted as running until the block ends); False: this step must not run."""
+        go = self._enter()
+        try:
+            yield go
+        finally:
+            if go:
+                with self.cond:
+                    self.running -= 1
+                    self.cond.notify_all()
+
+    def _enter(self) -> bool:
+        while True:
+            with self.cond:
+                if _STOP.is_set() or self.why:
+                    return False
+                if self.handing:
+                    self._wait(0.5)
+                    continue
+                self._poll()
+                if self._release is None:
+                    if self._seen is None:
+                        self.running += 1
+                        return True
+                    self._wait(0.25)  # seen once: look again before believing it
+                    continue
+                if self.running:
+                    self._wait(0.5)
+                    continue
+                self.handing = True
+            self._hand_over()
+
+    def _poll(self) -> None:
+        """Set _release to the holder of release.lock once two looks RELEASE_POLL_S apart agree."""
+        now = self.clock()
+        if (self.folder is None or self.reference is None or now >= self.deadline_at or now < self._retry_at
+                or self.budget - self.paused < RELEASE_SUITE_S):
+            self._seen = self._release = None
+            return
+        if now - self._polled < RELEASE_POLL_S:
+            return
+        self._polled = now
+        lock = run_lock._Lock(self.folder / "release.lock")
+        holder = None
+        try:
+            h = lock.holder()  # read first: the lock is only touched when the file names a live release
+            pid = h.get("pid")
+            if h.get("release") is True and isinstance(pid, int) and pid != os.getpid() and self.alive(pid):
+                if lock.try_take():  # "release": true outlives the release; mark the look, so no one names it
+                    try:
+                        lock.write({"probe": True})
+                    finally:
+                        lock.drop()
+                else:
+                    holder = (pid, h.get("folder", "?"))
+        except OSError:
+            pass
+        self._release = holder if holder is not None and holder == self._seen else None
+        self._seen = holder
+
+    def _cancellable_sleep(self, seconds: float) -> None:
+        if not _STOP.is_set():
+            self._sleep(seconds)
+        if _STOP.is_set():
+            raise _Cancelled
+
+    def _stop(self, why: str) -> None:
+        self.why = why
+        self.say(f"STOPPED: {why}")
+
+    def _hand_over(self) -> None:
+        """Called by one thread, with nothing running."""
+        resume = run_lock._Lock(self.folder / "resume.lock")
+        start = None
+        try:
+            # nothing is handed over yet: another paused run (or a momentary look) or an unusable lock file means
+            # keep going and ask again later
+            try:
+                taken = resume.try_take()
+                if taken:
+                    resume.write({**self.info, "pid": os.getpid(), "started": time.strftime("%H:%M")})
+            except OSError:
+                taken = False
+            if not taken:
+                self._retry_at = self.clock() + RELEASE_POLL_S * 5
+                return
+            left = self.budget - self.paused
+            start = self.clock()
+            self.say(f"Paused for the release run in {self._release[1]}")
+            for lease in self.held:
+                lease.release()
+            try:
+                lease = run_lock.acquire(self.folder, self.info, max_wait=left, sleep=self._cancellable_sleep,
+                                         clock=self.clock, say=self.say, resume=resume)
+            except run_lock.GaveUp:
+                self._stop("made way for a release and ran out of waiting time")
+                return
+            if lease.lane != "main":
+                lease.release()
+                self._stop("the test run lock could not be taken again after the pause.")
+                return
+            self.held[:] = [lease]
+            now = self.state()
+            if now is None or now != self.reference:
+                lease.release()
+                what = ("could not be read after the pause" if now is None else
+                        f"changed while paused for a release ({state_difference(self.reference, now)} differs)")
+                self._stop(f"the worktree {what}; run it again.")
+                return
+            self.say(f"Resumed after {self.clock() - start:.0f} s")
+        except _Cancelled:
+            pass
+        except BaseException:
+            self.why = self.why or "the pause failed"
+            raise
+        finally:
+            resume.drop()
+            with self.cond:
+                if start is not None:
+                    took = self.clock() - start
+                    self.paused += took
+                    self.deadline_at += took
+                self._seen = self._release = None
+                self._polled = -math.inf
+                self.handing = False
+                self.cond.notify_all()
+
+
+def make_turn(a, root: Path, files: list[Path], held: list) -> Turn:
+    """The run's Turn: it can pause only when it holds the main lane and is not a release or calibrating run (a child
+    of another run holds nothing)."""
+    lease = held[0] if held else None
+    if lease is None or lease.lane != "main" or a.release or a.base is not None or a.calibrate:
+        return Turn(held)
+    folder = Path(a.lock_dir) if a.lock_dir else run_lock.lock_dir(REPO)
+    budget = min(PAUSE_CAP_S, math.inf if a.max_wait is None else a.max_wait) - lease.waited
+    return Turn(held, folder, {"folder": root.name, "files": len(files)}, budget, state=lambda: tree_state(root))
+
+
 def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_diff: bool = False) -> int:
     """Wait for this run's turn (tools/run_lock.py); the lease goes into `held`. A small run gets fewer workers.
     `from_diff`: the files were picked from the diff, so the worktree must not change while waiting.
@@ -1178,6 +1432,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
     # before anything is timed: waiting is not part of the deadline
     if rc := take_turn(a, root, files, held, on_turn, from_diff=bool(base) or a.changed is not None):
         return rc
+    turn = make_turn(a, root, files, held)  # reads the worktree before the first test runs
     scratch_parent = root / "local_data"
     scratch_parent.mkdir(exist_ok=True)
     swept = sweep_dead_runs(scratch_parent)
@@ -1195,7 +1450,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
     started_wall = time.time()
     before_pyc = bytecode_dirs(root)
     t0 = time.monotonic()
-    deadline_at = t0 + a.deadline
+    turn.deadline_at = t0 + a.deadline
     parts_all: list[dict] = []
     coll, coll_why = None, ""
     residue = False
@@ -1216,8 +1471,11 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
         pool = ThreadPoolExecutor(max_workers=max(1, a.workers))
         try:
             plan_env = {f: child_env(tmp, f"p{i}") for i, f in enumerate(slow)}
-            plans = {f: pool.submit(plan_shards, f, root, timings[rel_of[f]], a.shard_target, caps[f],
-                                    plan_env[f]) for f in slow}
+            def plan(f: Path) -> list[list[str]]:
+                with turn.step() as go:  # not allowed: run whole, and that unit is then NOT RUN
+                    return plan_shards(f, root, timings[rel_of[f]], a.shard_target, caps[f], plan_env[f]) if go else []
+
+            plans = {f: pool.submit(plan, f) for f in slow}
             units = []  # (expected secs, file, targets or None, label)
             plan_failed: dict[Path, dict] = {}
             for f in files:
@@ -1234,7 +1492,8 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
                 else:
                     units.append((timings.get(rel_of[f], 0), f, None, rel_of[f]))
             if any(u[2] for u in units):
-                startup = measure_startup(root, tmp, common_cap)
+                with turn.step() as go:
+                    startup = measure_startup(root, tmp, common_cap) if go else 0.0
                 print(f"Preflight: one no-op pytest run takes {startup:.1f}s; added to every shard")
                 units = [(u[0] + startup if u[2] else u[0], *u[1:]) for u in units]
             planned = {}  # sharded file -> its longest planned shard
@@ -1250,7 +1509,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
             if est > 0.6 * a.deadline:
                 print(f"!! WARNING: estimated wall {est:.0f}s is over 60% of the {a.deadline:.0f}s deadline; "
                       "this run is likely to time out. Split the slowest files or lower the load.")
-            futs = [(f, pool.submit(run_file, f, root, tmp, i, caps[f], deadline_at, sh, rel_of[f], lab))
+            futs = [(f, pool.submit(run_file, f, root, tmp, i, caps[f], turn.deadline_at, sh, rel_of[f], lab, turn))
                     for i, (_, f, sh, lab) in enumerate(units)]
             by_file: dict[Path, list[dict]] = {f: [r] for f, r in plan_failed.items()}
             for f, fut in futs:
@@ -1265,12 +1524,17 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
             parts_all += parts
             results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
         if a.collect_check:
-            coll, coll_why = bounded_collect_check(files, root, common_cap, deadline_at, child_env(tmp, "c"))
+            with turn.step() as go:
+                if go:
+                    coll, coll_why = bounded_collect_check(files, root, common_cap, turn.deadline_at,
+                                                           child_env(tmp, "c"))
+                else:
+                    coll_why = "collect check not run: the run was stopped"
     finally:
         residue = not remove_run_dir(tmp)
         # runs on every exit, including a deadline kill and Ctrl-C
         new_top, cleaned, kept_new = clean_new_entries(root, before_top, a.clean_new, started_wall)
-    wall = time.monotonic() - t0
+    wall = time.monotonic() - t0 - turn.paused
     results += nodata_results
 
     # a child run with python -I ignores PYTHONPYCACHEPREFIX and writes bytecode next to the source: remove it
@@ -1295,7 +1559,8 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
             print(f"    {r['detail']}")
     tot = {k: sum(r[k] for r in results) for k in ("collected", "passed", "failed", "skipped", "errors")}
     print(f"\nTOTAL collected={tot['collected']} passed={tot['passed']} failed={tot['failed']} "
-          f"skipped={tot['skipped']} errors={tot['errors']}  wall={wall:.1f}s")
+          f"skipped={tot['skipped']} errors={tot['errors']}  wall={wall:.1f}s"
+          + (f"  paused={turn.paused:.0f}s (not in wall)" if turn.paused else ""))
     n_coll = sum(1 for r in results if r["collected"] > 0)
     print(f"Discovered {len(files) + len(nodata_results)} files; {n_coll} collected tests"
           + (f"; pytest --collect-only reports {coll} tests (runner counted {tot['collected']})"
@@ -1339,6 +1604,8 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
         print(f"Removed {len(stray)} new __pycache__ folder(s) a test wrote next to the source (python -I ignores "
               "the cache redirect).")
     unclean = bool(residue or new_top)
+    if turn.why:
+        bad_status.append({"status": "STOPPED"})  # never green, whatever did run
     if a.collect_check and coll is None:
         print(f"!! {coll_why}")
         bad_status.append({"status": "COLLECT CHECK"})
