@@ -58,7 +58,11 @@ at a time, and prints one row per file (collected, passed, failed, skipped, erro
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
 Runs in different worktrees take turns, so they do not slow each other past the deadline, and time spent waiting does
-not count toward it. A release run (`--base` or `--release`) goes ahead of other waiting runs. A run of timed files
+not count toward it. A release run (`--base` or `--release`) goes ahead of other waiting runs, and a run already
+holding the main turn pauses for it: files already running finish, the release goes, then the run carries on with its
+finished results. Paused time is not in the deadline or `wall`. The first wait plus pauses stay within 45 minutes (or
+`--max-wait`), and a run with under 1,600 s of that left does not pause. A paused run prints `STOPPED:` and is not
+green if the worktree changed meanwhile or the time runs out. A run of timed files
 adding up to 60 seconds or less does not wait: it runs beside the current one with at most 2 workers.
 If whatever starts the run has a time limit, run it in the background, or pass `--max-wait SECONDS` to have it give
 up with exit code 2.
@@ -113,7 +117,7 @@ only inside a command line string. Run `python tools/run_tests.py --all` before 
 (`E:\GitHub repos\smst-daily-tests`, made with `git worktree add --detach`). `tools/install_daily_tests.ps1` registers
 the 03:00 task (`-DryRun`, `-Remove`). A passing run shows nothing; anything else shows one popup, and `release.py run`
 prints a warning (also in the approval file) that never blocks. A release already waiting for its turn goes before the
-daily run; one that starts during it waits for it to finish. Logs and `last.json` are in the repo folder's
+daily run, and the daily run pauses for one that starts during it. Logs and `last.json` are in the repo folder's
 `local_data/daily_tests/`.
 
 - **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
@@ -442,8 +446,8 @@ first, and refuses it when they fail or give no verdict:
 - the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build;
 - always, the tests that scan the whole tree (`ALWAYS` in the commit's `tools/select_tests.py`), since any new file
   can break one. They need a git repository, which an export is not, so they run in a disposable detached worktree of
-  the sha (`local_data/ready-builds/<sha7>-<pid>-tree`, game data copied from the repo folder), with 2 workers and no
-  test-run turn. A failing test is named in the refusal; skipped and NO DATA tests are listed as not checked.
+  the sha (`local_data/ready-builds/<sha7>-<pid>-tree`, the game data they read copied from the repo folder), with 4
+  workers (2 beside browser checks) and no test-run turn. A test module the test gate runs is not run twice. A failing test is named in the refusal; skipped and NO DATA tests are listed as not checked.
 
 They run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
 `local_data/ready-builds/<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).

@@ -1,11 +1,13 @@
 """Turns for tools/run_tests.py across worktrees, so two full runs do not share the CPU. Stdlib only.
 
-OS file locks, so a run that crashes or is killed lets go by itself; nothing has to be broken by hand. Three lock
+OS file locks, so a run that crashes or is killed lets go by itself; nothing has to be broken by hand. Four lock
 files in one folder every worktree sees (the repo's common git dir):
 
 - main: one run at a time.
 - release: held by a release run while it queues; other runs leave main alone while it is held. A run that has
-  already started is not stopped.
+  already started is not stopped here (tools/run_tests.py pauses itself for it).
+- resume: held by a run that paused for a release, from before it lets main go until it has it back; other runs
+  (never a release) leave main alone meanwhile, so none overtakes it.
 - small: one short run that goes beside a busy main lane (the caller caps its workers).
 
 The OS lock covers one byte far past the content, so the holder's details stay readable while it is locked.
@@ -182,13 +184,15 @@ def _waiting_line(what: str, verb: str, waited: float) -> str:
 
 
 def acquire(folder: Path, info: dict, small: bool = False, release: bool = False, alone: bool = False,
-            max_wait: float | None = None, on_wait=None, say=None, sleep=time.sleep, clock=time.monotonic) -> Lease:
+            max_wait: float | None = None, on_wait=None, say=None, sleep=time.sleep, clock=time.monotonic,
+            resume: _Lock | None = None) -> Lease:
     """Wait for a turn. `small` may use the second lane; `release` goes ahead of other waiting runs; `alone` takes
-    both lanes. `on_wait` is called once if there is any wait. GaveUp after `max_wait` seconds.
+    both lanes. `resume` is the caller's own held resume.lock (a paused run coming back). `on_wait` is called once if there is any wait. GaveUp after `max_wait` seconds.
     A lock that cannot be used at all (folder not writable) warns and lets the run go without one."""
     say = say or (lambda text: print(text, flush=True))
     info = {"pid": os.getpid(), "release": release, **info}
     main, queue, second = (_Lock(Path(folder) / f"{n}.lock") for n in ("main", "release", "small"))
+    ahead = _Lock(Path(folder) / "resume.lock")
     began = clock()
     said = None
     got = None
@@ -212,8 +216,15 @@ def acquire(folder: Path, info: dict, small: bool = False, release: bool = False
                 if queue.try_take():  # no release run is waiting; hold it so none slips in before main is taken
                     try:
                         queue.write({"probe": True})  # so no one reads an old release run out of this file
-                        take(main)
+                        if resume is not None:
+                            take(main)
+                        elif ahead.try_take():  # no paused run; held so none starts pausing before main is taken
+                            take(main)
+                            ahead.drop()
+                        else:
+                            blocker = ahead
                     finally:
+                        ahead.drop()
                         queue.drop()
                 else:
                     blocker = queue

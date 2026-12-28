@@ -88,6 +88,14 @@ class Daily(unittest.TestCase):
             self.assertEqual((len(self.popups), self.last()["verdict"]), (1, verdict))
             self.assertIn(verdict, self.warning())
 
+    def test_giving_up_after_a_pause_did_not_finish(self):
+        stop = "STOPPED: made way for a release and ran out of waiting time\n!! NOT RUN: tools/test_x.py\n"
+        self.output, self.rc = stop + "RESULT: not green\n", 1
+        self.assertEqual((self.go(), self.last()["verdict"], self.last()["failures"]), (1, "did not finish", []))
+        self.output = "NEW FAILURE t::x: boom\n" + self.output
+        self.go()
+        self.assertEqual(self.last()["verdict"], "failed")
+
     def test_fetch_failure(self):
         sh(self.main, "remote", "set-url", "origin", str(self.main.parent / "gone"))
         self.go()

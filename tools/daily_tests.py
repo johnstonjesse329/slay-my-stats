@@ -5,8 +5,9 @@
 Runs in its own worktree, smst-daily-tests, because it moves HEAD: it refuses the repo folder, any other folder, a
 worktree with uncommitted tracked changes and a checked-out branch. It fetches, checks out origin/main detached,
 brings in the ignored data (copies only, never writing into the repo folder), then runs
-tools/run_tests.py --all --workers 6 as a normal run: a release already waiting for its turn goes first, but one that
-starts during a daily run waits for it to finish. tools/install_daily_tests.ps1 registers the task.
+tools/run_tests.py --all --workers 6 as a normal run: a release already waiting for its turn goes first, and a daily
+run that has started pauses for one (see run_tests.py). A daily run that gives up after a pause "did not finish".
+tools/install_daily_tests.ps1 registers the task.
 
 Results go to the repo folder's local_data/daily_tests/: a log per run (the last 14) and last.json, which says
 "running", with the previous result, until the run ends. warning_line() reads it for release.py run. daily.lock there
@@ -171,6 +172,9 @@ def judge(rc: int | None, output: str) -> None:
     lines = [x for x in output.splitlines() if x.strip()]
     if rc is None:
         raise Failure("timeout", f"the test run was ended after {RUN_TIMEOUT_S} s", names)
+    stopped = next((x for x in lines if x.startswith("STOPPED: ")), "")
+    if stopped and all(n.endswith("(NOT RUN)") for n in names):  # a real failure before the stop is still reported
+        raise Failure("did not finish", stopped[:300])
     if "RESULT: not green" in lines[-1:]:
         raise Failure("failed", "tests failed", names)
     if rc != 0 or "RESULT: green" not in lines[-1:]:
