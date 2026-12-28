@@ -38,7 +38,8 @@ Workflow
    present. Two queued branches with the same slug are refused. The result is kept on the entry
    (intent: spec_blob, local_ok_sha, baseline_sha, checks); a new push invalidates it like the pinned sha.
    Site only (tools/export_check.py): `ready` then runs the gamma deploy's test gate and the browser checks the change
-   needs on a clean export of the pinned sha, and refuses a failure or a run that gave no verdict.
+   needs on a clean export of the pinned sha, and always the tree-scanning tests (select_tests.ALWAYS) in a throwaway
+   clone at that sha; it refuses a failure or a run that gave no verdict.
    RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner only) skips it. `export-check` runs the same step by hand.
 2. Shipper (exactly one session, the project coordinator, on the maintainer's request): `merge <branch>...` makes
    ONE release of the named branches and nothing else. With no names it refuses, lists the ready entries and prints

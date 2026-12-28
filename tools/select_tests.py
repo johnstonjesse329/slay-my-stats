@@ -12,17 +12,20 @@ What it can classify:
 - A .py file in tools/, infra/lambda/, infra/slay_my_stats/, infra/app.py or build_site.py: every test that
   reaches it through imports or through a string naming it (load by path, subprocess, import_module),
   transitively, plus any test whose source names the file.
-- A change to web files alone (WEB): a test is picked only if it can see them. Its own source names the file or
-  one of its folders, or it uses page rendering (page_names: build_site, and every name in run.py/build_site.py
+- A web file (WEB), whatever else changed with it: a test is picked only if it can see it. Its own source names the
+  file or one of its folders, or it uses page rendering (page_names: build_site, and every name in run.py/build_site.py
   that reaches a web file). Importing run.py to parse runs is not enough. Not site/pages/: the CDK stack lists
-  those, so a change there is treated like any other ASSETS change.
+  those, so a change there is picked like a doc or image.
 - A .mjs file in tools/ (SCRIPTS: a helper a hand-run browser tool starts): picked like the .py files with a
   string naming it.
-- A web, doc or image file (see ASSETS) in any other change: no transitive walk. The .py files with a string naming the file or one
-  of its folders (build_site.py globbing js/), the tests that import or load one of those directly, and any
-  test whose source names the file. Most of the repo imports run.py or build_site.py for parsing alone.
+- A doc, image, intent check or site/pages/ file (the rest of ASSETS): no transitive walk. The .py files with a string
+  naming the file or one of its folders (build_site.py globbing js/), the tests that import or load one of those
+  directly, and any test whose source names the file. Most of the repo imports run.py or build_site.py for parsing
+  alone.
 - A .py file a conftest.py reaches, or an ASSETS file whose naming modules a conftest.py reaches: the whole suite.
 - RUNNER_DATA (the runner's recorded timings and known failures): the runner's own tests.
+- INSTALLERS (the .ps1 files listed there, each a workflow tool): the tests listed for it and any test whose source
+  names it. A .ps1 that is not listed cannot be classified.
 - RUNNER (the runner, its lock and this selector): RUNNER_TESTS plus every test that imports or names one of them.
 - run.py: a "page edit" is picked like a web change; any other edit, or any doubt, is the whole suite. It is a page
   edit only if the base and working-tree versions both parse, have the same top-level statements in the same order,
@@ -30,9 +33,10 @@ What it can classify:
   or a helper of theirs that only page-only functions and main() reference in run.py, that no non-test .py file but
   build_site.py references, and that nothing looks up indirectly; both versions must agree. A page edit selects tests
   that use page rendering or a changed function (or something in run.py/build_site.py that reaches it), tests that
-  read run.py as text, and ALWAYS less NOT_PAGE when the only other changes are web files.
-- ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection, except
-  that a change to web files alone (WEB) leaves out NOT_WEB, the ones that read no web file.
+  read run.py as text.
+- ALWAYS: tests that scan the tree, so any file can change their result. Added to every selection. One is left out
+  only if every changed file allows it: a web file or an intent check allows NOT_WEB, a page edit of run.py allows
+  NOT_PAGE, anything else allows nothing.
 
 Comments and docstrings are not dependencies. Ignored local files (game data) never show in the diff.
 """
@@ -61,7 +65,13 @@ ALWAYS = (
     "tools/test_versioned_game_data.py",        # every tools/**/*.py
 )
 WEB = ("js/*.js", "site/*", "dashboard.css")
-# ALWAYS entries whose result a css, js or site file cannot change.
+INTENT_CHECKS = "intent-checks/*.json"
+# Each PowerShell script the selector knows -> the tests of what it registers.
+INSTALLERS = {
+    "tools/install_build_watch.ps1": ("infra/tests/test_build_watch.py", "tools/test_select_tests.py"),
+    "tools/install_daily_tests.ps1": ("tools/test_daily_tests.py", "tools/test_select_tests.py"),
+}
+# ALWAYS entries whose result a css, js or site file, or an intent check, cannot change.
 NOT_WEB = {
     "infra/tests/test_no_syntax_warnings.py": "compiles infra/lambda/ingest/*.py only",
     "infra/tests/test_s3_reads_guard.py": "reads tools/**/*.py only",
@@ -126,6 +136,7 @@ WORKFLOW = (
         "rebuild_profiles", "rebuild_scope", "refresh_fight_demand", "refresh_game_data", "release", "release_run",
         "run_lock", "run_tests", "select_tests", "shared_dir_store", "ship", "ui_checks", "ui_closure", "upload_check", "whats_at", "worktree_remove", "worktree_setup")),
     *RUNNER_DATA,
+    *INSTALLERS,
     "infra/tests/test_auto_queue.py", "infra/tests/test_auto_snapshot.py",   # the second: imported by the first
     "infra/tests/test_ship.py", "tools/test_check_pushed_history.py", "tools/test_install_shared_hooks.py",
     "tools/test_release.py", "tools/test_release_run.py", "tools/test_run_tests.py",
@@ -408,7 +419,7 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
         if _match(path, FULL):
             return full(f"{path} changes what every test sees")
         if (not (path.endswith(".py") and _match(path, MODULES))
-                and not _match(path, ASSETS + SCRIPTS + RUNNER_DATA + RUNNER + ("run.py",))):
+                and not _match(path, ASSETS + SCRIPTS + RUNNER_DATA + RUNNER + ("run.py",)) and path not in INSTALLERS):
             return full(f"{path} cannot be classified")
         if Path(path).stem == "__init__" and not _match(path, ASSETS):
             return full(f"{path} is a package file")
@@ -428,14 +439,21 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
             picked, reason = full("run.py changed beyond its page functions")
             return without_tools(picked), reason
     others = [p for p in changed if p != "run.py" or edited is None]
-    web_only = bool(changed) and all(_match(p, WEB) for p in others)
-    by_sight = web_only and not any(p.startswith("site/pages/") for p in changed)
-    skip = (NOT_PAGE if edited is not None else NOT_WEB) if web_only else ()
+    by_sight = {p for p in others if _match(p, WEB) and not p.startswith("site/pages/")}
+
+    def allows(path):    # the ALWAYS entries this file cannot change
+        if path == "run.py" and edited is not None:
+            return NOT_PAGE
+        return set(NOT_WEB) if _match(path, WEB + (INTENT_CHECKS,)) else set()
+    skip = set.intersection(*(allows(p) for p in changed)) if changed else set()
     picked = {t: "always (scans the tree)" for t in ALWAYS if t in tests and t not in skip}
     renders = None
     if by_sight or edited is not None:
         names = page_names(root) | (_through(root, edited) if edited is not None else set())
         renders = re.compile(r"\b(%s)\b|\brun\.main\b" % "|".join(sorted(names)))
+    if by_sight:    # worked out once, however many web files changed
+        renderers = {t for t in tests if renders.search(graph.text.get(t, ""))}
+        folders = {t: {part for s in graph.strings.get(t, ()) for part in s.split("/")} for t in tests}
     if edited is not None:
         def reads(f):
             return bool(_READS_RUN.search(graph.text.get(f, ""))
@@ -462,6 +480,12 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
             if RUNNER_TEST in tests and picked.get(RUNNER_TEST, "always").startswith("always"):
                 picked[RUNNER_TEST] = f"reads {path}"
             continue
+        if path in INSTALLERS:
+            for t in tests:
+                if t in INSTALLERS[path] or name in graph.text.get(t, ""):
+                    if t not in picked or picked[t].startswith("always"):
+                        picked[t] = f"tests {name}"
+            continue
         if path in RUNNER:
             stem = Path(path).stem
             conftest = _conftest(graph.dependents({path}))
@@ -487,13 +511,12 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
         for t in tests:
             if t == path:
                 why = "changed"
-            elif by_sight:
-                text = graph.text.get(t, "")
-                if name in text:
+            elif path in by_sight:
+                if name in graph.text.get(t, ""):
                     why = f"names {name}"
-                elif any(words & set(s.split("/")) - {name} for s in graph.strings.get(t, ())):
+                elif folders[t] & (words - {name}):
                     why = f"names a folder of {path}"
-                elif renders.search(text):
+                elif t in renderers:
                     why = "uses page rendering"
                 else:
                     continue

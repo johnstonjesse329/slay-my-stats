@@ -225,3 +225,257 @@ def test_waiting_time_is_not_counted_in_the_deadline(tmp_path, monkeypatch, caps
     assert rt.main(args) == 0
     out = capsys.readouterr().out
     assert "collected=1 passed=1" in out and "NOT RUN" not in out
+
+
+# --- pausing for a release ------------------------------------------------------------------------
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def advance(self, seconds):
+        self.t += seconds
+
+
+class Release:
+    """A stand-in release run: release.lock while it queues, main once it is free."""
+
+    def __init__(self, folder):
+        self.queue, self.main = (run_lock._Lock(folder / f"{n}.lock") for n in ("release", "main"))
+
+    def arrive(self):
+        assert self.queue.try_take()
+        self.queue.write({"release": True, "pid": os.getpid() + 1, "folder": "rel"})
+
+    def start(self):
+        assert self.main.try_take(), "the paused run did not let main go"
+        self.queue.drop()
+
+    def end(self):
+        self.queue.drop()
+        self.main.drop()
+
+
+class Rig:
+    """A Turn on real lock files with a stand-in clock; `script` runs one action per poll while it is paused."""
+
+    def __init__(self, folder, budget=2700.0, states=None, script=()):
+        rt._STOP.clear()
+        self.folder, self.clock, self.said, self.script = folder, Clock(), [], list(script)
+        self.states = list(states or [{"HEAD": "a"}])
+        self.held = [get(folder)]
+        self.release = Release(folder)
+        self.turn = rt.Turn(self.held, folder, INFO, budget, state=self.state, clock=self.clock,
+                            wait=self.clock.advance, sleep=self.sleep, alive=lambda pid: True, say=self.said.append)
+        self.turn.deadline_at = 900.0
+
+    def state(self):
+        return self.states.pop(0) if len(self.states) > 1 else self.states[0]
+
+    def sleep(self, seconds):
+        self.clock.advance(seconds)
+        if self.script:
+            self.script.pop(0)()
+
+    def go(self):
+        with self.turn.step() as go:
+            return go
+
+    def main_is_free(self):
+        lock = run_lock._Lock(self.folder / "main.lock")
+        free = lock.try_take()
+        lock.drop()
+        return free
+
+    def close(self):
+        self.release.end()
+        for lease in self.held:
+            lease.release()
+
+
+@pytest.fixture()
+def rig(tmp_path):
+    made = []
+
+    def make(**kw):
+        made.append(Rig(tmp_path, **kw))
+        return made[-1]
+
+    yield make
+    for r in made:
+        r.close()
+    rt._STOP.clear()
+
+
+def test_a_run_hands_main_to_the_release_and_takes_it_back(rig):
+    r = rig()
+    order = []
+    r.script = [lambda: (order.append("release has main"), r.release.start()),
+                lambda: (order.append("release done"), r.release.end())]
+    old = r.held[0]
+    r.release.arrive()
+    assert r.go() and order == ["release has main", "release done"]
+    assert r.held[0] is not old and r.held[0].lane == "main" and not r.main_is_free()
+    assert r.said[0] == "Paused for the release run in rel" and r.said[-1].startswith("Resumed after ")
+    assert r.turn.paused > 0 and r.turn.deadline_at == 900.0 + r.turn.paused and not r.turn.why
+
+
+def test_a_crashed_release_frees_the_paused_run(rig):
+    r = rig()
+    r.script = [r.release.start, r.release.end]   # dropping both locks is what the OS does for a dead process
+    r.release.arrive()
+    assert r.go() and r.held[0].lane == "main"
+
+
+@pytest.mark.parametrize("states, why", [([{"HEAD": "a"}, {"HEAD": "a", "x.py": 1, "z.py": 1}], "(x.py differs)"),
+                                         ([{"HEAD": "a"}, None], "could not be read")])
+def test_a_changed_or_unreadable_worktree_runs_nothing_more(rig, states, why):
+    r = rig(states=states)
+    r.script = [r.release.start, r.release.end]
+    r.release.arrive()
+    assert not r.go() and not r.go()
+    assert r.said[-1].startswith("STOPPED: the worktree ") and why in r.said[-1] and r.main_is_free()
+
+
+def test_an_unreadable_state_at_the_start_never_pauses(rig):
+    r = rig(states=[None])
+    r.release.arrive()
+    assert r.go() and r.said == [] and r.turn.paused == 0
+
+
+@pytest.mark.parametrize("budget", [1599.0, -5.0])
+def test_too_little_waiting_time_left_keeps_main(rig, budget):
+    r = rig(budget=budget)
+    r.release.arrive()
+    assert r.go() and r.said == [] and not r.main_is_free()
+
+
+def test_running_out_of_waiting_time_stops_the_run(rig):
+    r = rig(budget=1700.0)
+    r.script = [r.release.start, lambda: r.clock.advance(1800)]
+    r.release.arrive()
+    assert not r.go() and r.turn.why
+    assert "STOPPED: made way for a release and ran out of waiting time" in r.said
+
+
+def test_ctrl_c_while_paused_ends_at_once_and_holds_nothing(rig):
+    r = rig()
+    r.script = [rt._STOP.set]
+    r.release.arrive()
+    assert not r.go() and r.turn.running == 0 and not r.turn.handing
+    r.release.end()
+    assert r.main_is_free()
+    lock = run_lock._Lock(r.folder / "resume.lock")
+    assert lock.try_take()
+    lock.drop()
+
+
+def test_an_interrupt_in_the_pause_wakes_everyone(rig):
+    r = rig()
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    r.script = [interrupt]
+    r.release.arrive()
+    with pytest.raises(KeyboardInterrupt):
+        r.go()
+    assert not r.turn.handing and r.turn.running == 0 and not r.go()
+
+
+def test_a_lockless_lease_is_not_accepted_after_a_pause(rig, monkeypatch):
+    r = rig()
+    monkeypatch.setattr(rt.run_lock, "acquire", lambda *a, **k: run_lock.Lease())
+    r.release.arrive()
+    assert not r.go() and "could not be taken again" in r.said[-1]
+
+
+def test_a_second_paused_run_keeps_going_instead_of_deadlocking(rig):
+    r = rig()
+    other = run_lock._Lock(r.folder / "resume.lock")
+    assert other.try_take()
+    r.release.arrive()
+    assert r.go() and r.said == [] and not r.main_is_free() and r.clock.t < 5   # started at once, no spinning
+    other.drop()
+
+
+def test_nothing_overtakes_a_paused_run_but_a_release(tmp_path):
+    paused = run_lock._Lock(tmp_path / "resume.lock")
+    assert paused.try_take()
+    get(tmp_path, release=True).release()
+    said = []
+    lease = get(tmp_path, say=said.append, sleep=lambda s: paused.drop())
+    assert lease.lane == "main" and said[0].startswith("Waiting for ")
+    lease.release()
+
+
+def test_a_momentary_or_leftover_release_holder_does_not_pause(rig):
+    r = rig()
+    r.release.arrive()
+    r.release.queue.drop()          # the file still says "release": true
+    assert r.go() and r.said == []
+    r.release.arrive()
+    r.turn._wait = lambda s: (r.clock.advance(s), r.release.queue.drop())   # busy for one look only
+    r.clock.advance(5)
+    assert r.go() and r.said == []
+
+
+def test_a_stopped_turn_gives_not_run_never_green(tmp_path):
+    rt._STOP.clear()
+    turn = rt.Turn([])
+    turn.why = "stopped"
+    out = rt.run_file(tmp_path / "test_x.py", tmp_path, tmp_path, 0, 10, 0.0, turn=turn)
+    assert out["status"] == "NOT RUN" and out["status"] not in rt.GOOD_STATUS
+
+
+def test_the_state_sees_ignored_data_and_skips_output(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True, env=outer_env())
+    (tmp_path / ".gitignore").write_text("*.json\ngame_builds/\ntools/power_curve/gamma_raw/\nlocal_data/\n")
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+                    "commit.gpgsign=false", "commit", "-qm", "x", "--allow-empty"], check=True, capture_output=True,
+                   env=outer_env())
+    before = rt.tree_state(tmp_path, 30)
+    assert before["card_data.json"] == ("", None, None)   # missing is a state, not unreadable
+    for name in ("output/shot.png", "local_data/scratch.txt"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x")
+    assert rt.tree_state(tmp_path, 30) == before
+    for name in ("card_data.json", "deck_strength.json", "measured_runs.json", "game_builds/v1.json",
+                 "tools/power_curve/gamma_raw/1/r.gz", "local_data/users/u.gz"):
+        seen = rt.tree_state(tmp_path, 30)
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("new")
+        assert rt.state_difference(seen, rt.tree_state(tmp_path, 30)) == name
+
+
+def test_a_run_that_slept_past_its_budget_does_not_resume(rig):
+    r = rig(budget=1700.0)
+    r.script = [r.release.start, lambda: (r.release.end(), r.clock.advance(1800))]
+    r.release.arrive()
+    assert not r.go() and "ran out of waiting time" in r.said[-1] and r.main_is_free()
+
+
+@pytest.mark.parametrize("broken", ["try_take", "write"])
+def test_an_unusable_resume_lock_does_not_end_the_run(rig, monkeypatch, broken):
+    r = rig()
+    real = getattr(run_lock._Lock, broken)
+
+    def fail(self, *a):
+        if self.path.name == "resume.lock":
+            raise PermissionError("no")
+        return real(self, *a)
+
+    monkeypatch.setattr(run_lock._Lock, broken, fail)
+    r.release.arrive()
+    assert r.go() and r.said == [] and not r.turn.why and not r.main_is_free() and r.clock.t < 5
+
+
+def test_the_look_for_a_release_marks_a_leftover_as_a_probe(rig):
+    r = rig()
+    r.release.arrive()
+    r.release.queue.drop()
+    assert r.go() and r.release.queue.holder().get("probe") is True and "release" not in str(
+        r.release.queue.holder().get("folder"))

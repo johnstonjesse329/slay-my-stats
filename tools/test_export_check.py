@@ -96,13 +96,23 @@ class Parent(unittest.TestCase):
             self.assertEqual(self.run_with(code)[0], want, code)
             self.assertFalse(self.exports[-1].exists())
         self.assertEqual(self.exports[0], self.local / "local_data" / "ready-builds" / f"{SHA[:7]}-{os.getpid()}")
-        self.assertEqual(self.cmds[0][0][-2:], [BASE, SHA])   # the merge base as a sha, not the name given
+        self.assertEqual(self.cmds[0][0][-3:-1], [BASE, SHA])   # the merge base as a sha, not the name given
+        self.assertEqual(self.cmds[0][0][-1], str(self.exports[0]) + "-tree")
         self.assertNotIn("DEPLOY_SKIP_OVERFLOW", self.cmds[0][1])
         self.assertEqual(self.fake.EXPORT_DIR, deploy.EXPORT_DIR)
 
     def test_the_inputs_are_keyed_before_the_export(self):
         self.run_with(0)
         self.assertEqual(json.loads(self.cmds[0][1][ec.INPUTS_VAR]), [{"borrowed": "as exported"}, ""])
+
+    def test_the_refusal_names_the_tree_tests(self):
+        def runner(cmd, env, timeout, say, kill):
+            say("[tree] export-check: tree step 9s: FAILED (tools/a.py::T::test_x)")
+            return 1
+        code, why = ec.run(self.local, SHA, "origin/gamma", self.said.append, deploy=self.fake, runner=runner,
+                           alive=lambda pid: True)
+        self.assertEqual(code, ec.FAIL)
+        self.assertIn("tools/a.py::T::test_x", why)
 
     def test_export_failure_could_not_run(self):
         def boom(sha):
@@ -172,7 +182,7 @@ class Git(unittest.TestCase):
         (mine / "only_here.py").write_text("")
         (export / "deploy.py").write_text("import only_here\n")
         p = subprocess.run([sys.executable, str(mine / "export_check.py"), "--child", str(export.parent),
-                            str(self.repo), SHA, SHA], capture_output=True, text=True,
+                            str(self.repo), SHA, SHA, str(self.repo / "tree")], capture_output=True, text=True,
                            env={**os.environ, "PYTHONPATH": ""})
         self.assertEqual(p.returncode, ec.CANNOT, p.stdout + p.stderr)
         self.assertIn("No module named 'only_here'", p.stdout)
@@ -269,9 +279,123 @@ class Child(unittest.TestCase):
         self.assertIn("python tools/refresh_fight_demand.py", out)
         self.assertNotIn(("build",), self.calls)
 
+    def test_four_workers_alone_two_beside_browser_checks(self):
+        for jobs, want in ((("job",), 2), ((), 4)):
+            fake, seen = self.deploy_with(jobs=jobs), []
+            with mock.patch.object(ec, "changed_files", lambda cwd, base, sha, paths=(): []), \
+                    mock.patch.object(ec, "tree_tests", lambda *a: seen.append(a[-1]) or (ec.PASS, "")):
+                ec.check(fake, BASE, SHA, lambda line: None, tree=Path("t"))
+            self.assertEqual(seen, [want])
+
+    def test_tree_tests_are_a_third_lane_and_their_failure_fails(self):
+        for verdict, want in (((ec.PASS, ""), ec.PASS), ((ec.FAIL, "t::x"), ec.FAIL)):
+            said, seen, fake = [], [], self.deploy_with(jobs=())
+            with mock.patch.object(ec, "changed_files", lambda *a: []), \
+                    mock.patch.object(ec, "tree_tests", lambda *a: seen.append(a[-2:]) or verdict):
+                self.assertEqual(ec.check(fake, BASE, SHA, said.append, tree=Path("t")), want)
+            self.assertRegex("\n".join(said), r"tree step \d+s: " + ("pass" if want == ec.PASS else r"FAILED \(t::x\)"))
+
     def test_nothing_selected(self):
         self.assertEqual(self.check(self.deploy_with(jobs=()), test_files=())[0], ec.PASS)
         self.assertEqual(self.calls, [])
+
+
+RUNNER = """import os, sys
+print("tools/a.py  3  2  0  1  0  0.5  OK")
+print("tools/b.py  1  1  0  0  0  0.1  OK")
+assert os.environ["RUN_TESTS_LOCK_HELD"] == "1"   # no turn waited for or held
+print("TOTAL wall=0.0s workers " + sys.argv[sys.argv.index("--workers") + 1])
+if open("bad.txt").read() == "bad":
+    print("NEW FAILURE tools/a.py::T::test_x: boom")
+    sys.exit(1)
+"""
+
+
+class Tree(unittest.TestCase):
+    """tree_tests() with a real clone and a stand-in runner and selector."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "repo"
+        self.repo.mkdir()
+        sh(self.repo, "init", "-q")
+        commit(self.repo, "tools/select_tests.py", "ALWAYS = ('tools/a.py', 'tools/b.py')")
+        commit(self.repo, "tools/run_tests.py", RUNNER)
+        commit(self.repo, "tools/a.py")
+        commit(self.repo, "tools/b.py")
+        hooks = self.repo / ".git" / "hooks"
+        (hooks / "post-checkout").write_text("#!/bin/sh\ntouch hook-ran\n", encoding="utf-8", newline="\n")
+        os.chmod(hooks / "post-checkout", 0o755)
+        sh(self.repo, "config", "core.hooksPath", str(hooks))
+        self.good = commit(self.repo, "bad.txt", "good")
+        self.bad = commit(self.repo, "bad.txt", "bad")
+        self.wt = self.repo / "local_data" / "ready-builds" / f"{SHA[:7]}-{DEAD}-tree"
+        self.wt.parent.mkdir(parents=True)
+        self.said = []
+
+    def remove(self):
+        ec.remove(deploy, self.wt, self.said.append)
+        self.assertFalse(self.wt.exists(), self.said)
+
+    def test_the_commit_is_tested_not_the_folder(self):
+        (self.repo / "bad.txt").write_text("bad", encoding="utf-8")   # the caller's own file does not count
+        self.assertEqual(ec.tree_tests(self.repo, self.good, self.wt, self.said.append), (ec.PASS, ""))
+        self.assertIn("3 passed; NOT checked: tools/a.py: 1 skipped.", "\n".join(self.said))
+        self.assertFalse((self.wt / "hook-ran").exists())
+        self.assertFalse((self.wt / ".git" / "hooks").exists())
+        self.assertEqual(sh(self.repo, "worktree", "list").count("\n"), 0)   # nothing registered
+        self.remove()
+        (self.repo / "bad.txt").write_text("good", encoding="utf-8")
+        self.assertEqual(ec.tree_tests(self.repo, self.bad, self.wt, self.said.append),
+                         (ec.FAIL, "tools/a.py::T::test_x"))
+        self.remove()
+
+    def test_workers_phases_and_no_second_run(self):
+        self.assertEqual(ec.tree_tests(self.repo, self.good, self.wt, self.said.append, 4), (ec.PASS, ""))
+        out = "\n".join(self.said)
+        self.assertIn("workers 4", out)
+        self.assertRegex(out, r"tree phases \(4 workers\): clone \d+s, data copy \d+s, "
+                              r"runner start and collection \d+s, tests 0s\.")
+
+    def test_a_listed_test_the_commit_lacks_or_without_a_row_is_no_verdict(self):
+        lacking = commit(self.repo, "tools/select_tests.py", "ALWAYS = ('tools/a.py', 'tools/gone.py')")
+        code, why = ec.tree_tests(self.repo, lacking, self.wt, self.said.append)
+        self.assertEqual(code, ec.CANNOT)
+        self.assertIn("not in " + lacking[:7] + ": tools/gone.py", why)
+        row = "tools/a.py 1 1 0 0 0 0.1 OK"
+        self.assertEqual(ec.tree_verdict(0, row, self.said.append, ("tools/a.py", "tools/b.py")),
+                         (ec.CANNOT, "no result row for tools/b.py"))
+        self.assertEqual(ec.tree_verdict(0, row, self.said.append, ("tools/a.py",)), (ec.PASS, ""))
+
+    def test_removal_never_follows_a_link_and_the_sweep_takes_dead_clones(self):
+        keep = self.repo / "keep"
+        keep.mkdir()
+        (keep / "a.txt").write_text("x")
+        deploy._link_dir(keep, self.wt)   # the folder itself is a link
+        ec.remove(deploy, self.wt, self.said.append)
+        self.assertTrue((keep / "a.txt").is_file(), self.said)
+        os.rmdir(self.wt) if os.name == "nt" else self.wt.unlink()
+        (self.wt / "sub").mkdir(parents=True)
+        deploy._link_dir(keep, self.wt / "sub" / "deep")   # a link further down
+        ec.sweep(deploy, self.repo, lambda pid: pid != DEAD, self.said.append)
+        self.assertFalse(self.wt.exists(), self.said)
+        self.assertTrue((keep / "a.txt").is_file())
+
+    def test_no_verdict(self):
+        self.assertEqual(ec.tree_verdict(2, "ERROR: local game data is incomplete", self.said.append)[0], ec.CANNOT)
+        code, why = ec.tree_verdict(1, "tools/a.py 1 1 0 0 0 0.1 OK\n!! RESIDUE: tmp", self.said.append)
+        self.assertEqual((code, why), (ec.CANNOT, "RESIDUE: tmp"))
+        code, why = ec.tree_verdict(1, "tools/a.py 1 1 0 0 0 0.1 OK\ntools/b.py 0 0 0 0 0 240.0 TIMEOUT\n"
+                                       "tools/c.py 0 0 0 0 0 0.0 NOT RUN", self.said.append)
+        self.assertEqual(code, ec.CANNOT)
+        for part in ("the PC was busy or a test hung", "did not finish: tools/b.py, tools/c.py", "Run ready again"):
+            self.assertIn(part, why)
+        for row, want in (("tools/b.py 0 0 0 0 0 0.0 NO DATA", "tools/b.py (NO DATA)"),
+                          ("tools/b.py 2 0 0 2 0 0.1 OK", "tools/b.py (nothing passed)")):
+            code, why = ec.tree_verdict(0, "tools/a.py 1 1 0 0 0 0.1 OK\n" + row, self.said.append)
+            self.assertEqual((code, why), (ec.CANNOT, "nothing was checked by " + want))
+        self.assertEqual(ec.tree_verdict(0, "", self.said.append)[0], ec.CANNOT)   # nothing passed is no pass
 
 
 class Ready(unittest.TestCase):
