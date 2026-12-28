@@ -96,10 +96,16 @@ def test_a_deleted_module_still_selects_its_importers(tree):
 
 @pytest.mark.parametrize("path", ["run.py", "tools/conftest.py", "infra/requirements.txt",
                                   "some_data.json", "githooks/pre-commit",
-                                  "infra/tests/fixtures/x.gz", "new_thing.py"])
+                                  "infra/tests/fixtures/x.gz", "new_thing.py", "new_thing.mjs"])
 def test_full_suite(tree, path):
     picked, reason = st.select(tree[0], ["tools/helper.py", path], tree[1])
     assert sorted(picked) == sorted(tree[1]) and path in reason
+
+
+def test_a_tool_script_selects_what_reaches_the_python_that_starts_it(tree):
+    (tree[0] / "tools" / "cli.py").write_text("run(['node', HERE / 'server.mjs'])\n", encoding="utf-8")
+    assert st.select(tree[0], ["tools/server.mjs"], tree[1]) == ({"tools/test_path.py": "reaches tools/server.mjs"}, "")
+    assert st.select(tree[0], ["tools/unused.mjs"], tree[1]) == ({}, "")
 
 
 def test_an_unreadable_diff_is_the_full_suite(tree):

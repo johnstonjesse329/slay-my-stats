@@ -12,7 +12,9 @@
 //   cert, key     PEM files made for this run by the caller
 //   log           file that gets one JSON line per month request
 //   overlay       folder served instead of the upstream for paths outside /users (an older dist)
-//   month         "YYYY-MM": the month file the fault applies to
+//   month         "YYYY-MM": the month file the fault applies to, or "all" (with "connection" only: the
+//                 connection freezes once each of the `months` requests has part of its body)
+//   months        how many month files there are, for month "all"
 //   fault         "stream"      ~30% of the body, then nothing more on that stream (other streams carry on)
 //                 "connection"  after ~30% of the body the whole TCP connection freezes
 //                 "reset"       the stream is reset mid-body
@@ -119,6 +121,7 @@ function relay(innerPort) {
 
 const attempts = new Map();   // month path -> requests so far
 const open = new Set();       // month requests not yet logged
+const held = [];              // month "all": the streams waiting for the last one before the freeze
 
 function logLine(entry) {
   if (!open.delete(entry)) return;
@@ -175,7 +178,7 @@ async function answer(stream, headers) {
       logLine(entry);
     });
   }
-  const fault = month && month === opt.month && attempt <= affected ? opt.fault : null;
+  const fault = month && (opt.month === 'all' || month === opt.month) && attempt <= affected ? opt.fault : null;
   if (fault === 'no-headers') { entry.outcome = 'no-headers'; return; }
 
   const got = fromOverlay(pathname) || await fetchUpstream(headers[':method'], url);
@@ -212,6 +215,15 @@ async function answer(stream, headers) {
   } else if (fault === 'reset') {
     entry.outcome = 'reset';
     setTimeout(() => stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR), SETTLE_MS);
+  } else if (fault === 'connection' && opt.month === 'all') {
+    entry.outcome = 'connection frozen';
+    held.push([stream, rest]);
+    if (held.length === opt.months) {
+      setTimeout(() => {
+        if (conn) freeze(conn);
+        for (const [s, tail] of held) if (!s.destroyed) s.end(tail);   // held in the relay
+      }, SETTLE_MS + halfLatency);
+    }
   } else if (fault === 'connection') {
     entry.outcome = 'connection frozen';
     setTimeout(() => {

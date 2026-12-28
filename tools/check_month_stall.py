@@ -15,6 +15,7 @@ Scenarios (the fault hits the profile's largest month):
   normal            nothing wrong
   stream-heals      attempt 1's stream stops at ~30% for good; attempt 2 is fine
   connection-heals  attempt 1's whole connection freezes for good; a new connection is fine
+  all-months        the same, frozen while every month is still unfinished
   self-heal         the connection freezes for 13 s, then resumes
   never             every attempt stalls for good
   reset             attempt 1's stream is reset mid-body
@@ -23,8 +24,8 @@ Scenarios (the fault hits the profile's largest month):
   slow-2g           150 kbit/s and 400 ms latency, nothing stalled (--slow or --only; about 2 min)
 
 Fails (without --report): normal and slow must load with one request per month; stream-heals, connection-heals,
-reset and revisit must load every run once; stream-heals, connection-heals, self-heal and revisit's first load
-must take at most 10 s; revisit's reload must ask the server for nothing; self-heal and slow-2g must never show
+reset, all-months and revisit must load every run once; stream-heals, connection-heals, all-months, self-heal and
+revisit's first load must take at most 10 s; all-months must have frozen every month; revisit's reload must ask the server for nothing; self-heal and slow-2g must never show
 the error; slow-2g must load every run once; never must show the error after the faulted month was asked for
 twice (the request and its backup), both stalled. Exit 1 on any failure, 2 when it cannot run, 0 when clean.
 """
@@ -64,6 +65,7 @@ SCENARIOS = {
     "normal": {},
     "stream-heals": {"fault": "stream", "affected": 1},
     "connection-heals": {"fault": "connection", "affected": 1},
+    "all-months": {"fault": "connection", "affected": 1, "month": "all"},
     "self-heal": {"fault": "connection", "affected": 1, "healMs": 13000},
     "never": {"fault": "stream", "affected": "all"},
     "reset": {"fault": "reset", "affected": 1},
@@ -190,7 +192,7 @@ async def run_scenario(browser, name, profile, common, work):
     fault_month = max(profile["months"], key=lambda m: profile["months"][m][0])
     log = work / f"{name}.jsonl"
     log.write_text("")
-    options = {**common, **SCENARIOS[name], "log": str(log), "month": fault_month}
+    options = {**common, "month": fault_month, "months": len(profile["months"]), **SCENARIOS[name], "log": str(log)}
     proc, port = start_stall(options)
     result = {"name": name}
     ctx = None
@@ -202,7 +204,7 @@ async def run_scenario(browser, name, profile, common, work):
         month_re = re.compile(rf"/users/{re.escape(profile['slug'])}/(\d{{4}}-\d{{2}})\.json\.gz")
         page.on("request", lambda r: (m := month_re.search(r.url)) and asked.append(m.group(1)))
         cap = CAPS_S.get(name, CAP_S)
-        answered = []   # when each month's response began, in seconds after the page was asked for
+        answered = []   # time.monotonic() when each month's response began
         page.on("response", lambda r: month_re.search(r.url) and answered.append(time.monotonic()))
         url = f"https://127.0.0.1:{port}/u/{profile['slug']}"
         start = time.monotonic()
@@ -231,6 +233,7 @@ async def run_scenario(browser, name, profile, common, work):
     if name == "revisit":
         result["server_after_reload"] = dict(sorted(collections.Counter(x["month"] for x in lines[before:]).items()))
     result["server"] = dict(sorted(collections.Counter(x["month"] for x in lines).items()))
+    result["frozen"] = sorted({x["month"] for x in lines if x["outcome"].startswith("connection frozen")})
     result["connections"] = len({x["conn"] for x in lines})
     result["cookie"] = any(x["cookie"] for x in lines)
     result["fault_month_log"] = [f"#{x['attempt']} conn {x['conn']} @{x['ms']}ms {x['outcome']}"
@@ -255,8 +258,10 @@ def judge(result, profile):
         if load["ms"] is None or load["ms"] > HEAL_MAX_MS:
             fails.append(f"took {load['ms']} ms, limit {HEAL_MAX_MS}")
 
-    if name in ("stream-heals", "connection-heals", "self-heal"):
+    if name in ("stream-heals", "connection-heals", "all-months", "self-heal"):
         in_time(result)
+    if name == "all-months" and set(result["frozen"]) != months:
+        fails.append(f"the freeze caught only {result['frozen']}")
     if name == "revisit":
         first = result["first"]
         in_time(first)
@@ -270,7 +275,7 @@ def judge(result, profile):
         wrong = {m: n for m, n in most.items() if n != 1}
         if wrong:
             fails.append(f"not one request per month: {wrong}")
-    elif name in ("stream-heals", "connection-heals", "reset", "revisit"):
+    elif name in ("stream-heals", "connection-heals", "all-months", "reset", "revisit"):
         all_runs()
     elif name in ("self-heal", "slow-2g"):
         if result["error"]:

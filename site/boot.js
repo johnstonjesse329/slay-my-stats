@@ -1770,20 +1770,20 @@
     ];
     const live = new Set();      // the AbortController of each request in progress
     const unbacked = new Set();  // asks a month still waiting on its first request to back it up
-    let ticks = 0, beats = 0, unheard = 0, over = false, giveUp;
+    let ticks = 0, heard = false, unheard = 0, over = false, giveUp;
     const silent = new Promise((_, reject) => { giveUp = reject; });
 
     // One clock for all months: HTTP/2 may send the files one after another on a
     // slow line, so one file being silent while others move is not a stall. It
     // counts ticks, not wall time, so a page busy parsing or a sleeping laptop is
     // not taken for one.
-    const hear = () => { ticks = 0; beats++; };
+    const hear = () => { ticks = 0; heard = true; };
     const clock = setInterval(() => {
       // A download read with text() reports no progress, so it never counts as silent.
       if (unheard) return hear();
       const quiet = ++ticks * TICK_MS;
-      if (quiet > (beats ? GIVE_UP_MS : FIRST_GIVE_UP_MS)) giveUp(new Error("month files: nothing arriving"));
-      else if (quiet > (beats ? QUIET_MS : FIRST_BYTE_MS)) unbacked.forEach(ask => ask());
+      if (quiet > (heard ? GIVE_UP_MS : FIRST_GIVE_UP_MS)) giveUp(new Error("month files: nothing arriving"));
+      else if (quiet > (heard ? QUIET_MS : FIRST_BYTE_MS)) unbacked.forEach(ask => ask());
     }, TICK_MS);
 
     // Parsed only when complete, so a dropped request leaves nothing behind.
@@ -1851,12 +1851,9 @@
       const ask = () => {
         if (asked) return;
         asked = true;
-        const before = beats;
-        // Bytes during the wait mean the line is moving: ask again at the next silence.
-        setTimeout(() => {
-          asked = false;
-          if (beats === before) backUp();
-        }, 100 + Math.random() * 500);
+        // Sent even if bytes arrive meanwhile: they can be another month's backup,
+        // on a new connection, while this one stays frozen.
+        setTimeout(backUp, 100 + Math.random() * 500);
       };
       const failed = (n, error) => {
         if (n === 0) { firstFailed = true; backUp(); }

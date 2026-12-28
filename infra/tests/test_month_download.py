@@ -15,13 +15,20 @@ SRC = (Path(__file__).resolve().parents[2] / "site" / "boot.js").read_text(encod
 #   at: ms of each body piece, stall: the body never ends, error: it breaks off,
 #   noBody: a browser without resp.body.
 HARNESS = r"""
-const { plans, src } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const { plans, src, seed } = JSON.parse(require("fs").readFileSync(0, "utf8"));
 let now = 0, nextId = 0;
 const timers = new Map();
 const add = (fn, ms, every) => { timers.set(++nextId, { fn, at: now + ms, every }); return nextId; };
 const setTimeout_ = (fn, ms) => add(fn, ms), setInterval_ = (fn, ms) => add(fn, ms, ms);
 const clear = id => timers.delete(id);
-Math.random = () => 0.5;
+// Half way, or a seeded spread (mulberry32) where the waits have to differ.
+let state = seed;
+Math.random = seed === undefined ? () => 0.5 : () => {
+  let t = state = state + 0x6D2B79F5 | 0;
+  t = Math.imul(t ^ t >>> 15, t | 1);
+  t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+};
 
 let unhandled = 0;
 process.on("unhandledRejection", () => unhandled++);
@@ -90,9 +97,9 @@ OMIT = {"cache": "reload", "credentials": "omit"}
 RELOAD = {"cache": "reload"}
 
 
-def load(plans):
+def load(plans, seed=None):
     src = re.search(r"  async function loadRuns\(.*?(?=^  main\(\);)", SRC, re.S | re.M)[0]
-    out = subprocess.run([NODE, "-e", HARNESS], input=json.dumps({"plans": plans, "src": src}),
+    out = subprocess.run([NODE, "-e", HARNESS], input=json.dumps({"plans": plans, "src": src, "seed": seed}),
                          capture_output=True, text=True, encoding="utf-8", check=True, timeout=30)
     return json.loads(out.stdout)
 
@@ -191,11 +198,17 @@ class MonthDownload(unittest.TestCase):
         out = self.fails({"2026-01": [SILENT, SILENT]}, {"2026-01": 2})
         self.assertTrue(60000 < out["end"] <= 61000, out)
 
-    def test_bytes_during_the_wait_put_off_the_backup(self):
-        # The wait starts at 4500 ms and ends at 4850; the other month moves in between.
-        out = self.check({"2026-01": [STALL, {}], "2026-02": [{"at": [100, 4700]}]},
-                         ["2026-01", "2026-02"], {"2026-01": 2, "2026-02": 1})
-        self.assertTrue(8700 < out["calls"][2]["t"] <= 10000, out)
+    def test_a_frozen_connection_backs_every_month_up_together(self):
+        # One backup's bytes must not put off another month's.
+        months = [f"2026-{n:02}" for n in range(1, 9)]
+        plans = {m: [STALL, {"head": 20 + 30 * i, "at": [60 + 90 * i]}] for i, m in enumerate(months)}
+        for seed in (1, 2, 3):
+            out = load(plans, seed)
+            self.assertEqual(out.get("runs"), [run(m) for m in months], out)
+            backups = [c["t"] for c in out["calls"] if c["options"] == OMIT]
+            self.assertEqual(len(backups), len(months), out)
+            self.assertLessEqual(max(backups) - min(backups), 500 + 600, (seed, sorted(backups)))
+            self.assertGreater(len(set(backups)), 1, "the waits should differ")
 
     def test_the_body_of_a_refused_request_is_cancelled(self):
         for status in (403, 404, 500):
