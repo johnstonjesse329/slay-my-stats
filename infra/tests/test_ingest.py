@@ -10,6 +10,7 @@ import contextlib
 import gzip
 import io
 import json
+import logging
 import os
 import re
 import subprocess
@@ -717,9 +718,50 @@ class AuthorizeModTests(Uploads, unittest.TestCase):
         self.assertEqual((entry["taken"], entry["takenFrom"], entry["followed"]), (["CARD.A", "CARD.C"], "run", True))
         self.assertEqual(handler.run.help_violations(parsed["help"]), [])
 
-    def test_help_violation_when_run_shows_nothing_the_mod_saw_taken(self):
-        self.assertEqual(len(handler.run.help_violations([{"kind": "shop", "floor": 1, "options": [{"id": "A"}],
-            "taken": [], "takenFrom": "run", "modTaken": ["A"]}])), 1)
+    def shop_visit(self, mod_taken, src="bot", options=("CARD.A", "CARD.B"), **node):
+        """Parse a run whose one node is a shop with these player stats; returns (help entry, warning lines)."""
+        raw = {"map_point_type": "shop", "rooms": [{"room_type": "shop"}], "player_stats": [node]}
+        entry = {"kind": "shop", "floor": 1, "asked": True, "options": list(options), "taken": list(mod_taken),
+                 "bot": {"id": "LEAVE"}}
+        if src:
+            entry["call"] = {"src": src, "pick": -1}
+        with self.assertLogs("run", "WARNING") as logs:
+            logging.getLogger("run").warning("sentinel")
+            parsed = handler.run.parse_run_data(
+                minimal_run(1700000002, map_point_history=[[raw]], slay_my_stats_mod={"help": [entry]}), steam_id=STEAM_ID)
+        self.assertEqual([r for r in logs.records if r.levelname == "ERROR"], [])
+        return parsed["help"][0], [r.getMessage() for r in logs.records[1:]]
+
+    def test_help_relic_only_shop_visit_logs_nothing(self):
+        entry, lines = self.shop_visit(["RELIC.X"], bought_relics=["RELIC.X"])
+        self.assertEqual(lines, [])
+        self.assertNotIn("runBought", entry)
+
+    def test_help_mod_listing_an_unbought_card_is_a_warning(self):
+        entry, lines = self.shop_visit(["CARD.A"], card_choices=[{"card": {"id": "CARD.A"}, "was_picked": False}])
+        line, = lines
+        self.assertTrue(line.startswith("run.help mod and run file differ"), line)
+        self.assertIn("CARD.A", line)
+
+    def test_help_empty_mod_list_with_purchases_goes_by_the_run_file(self):
+        entry, lines = self.shop_visit([], cards_gained=[{"id": "CARD.A"}], relic_choices=[{"choice": "RELIC.X", "was_picked": True}],
+                                       cards_removed=[{"id": "CARD.STRIKE"}], potion_choices=[{"choice": "POTION.Y", "was_picked": True}])
+        self.assertEqual(entry["runBought"], ["CARD.A", "RELIC.X", "POTION.Y", "CARD_REMOVAL"])
+        self.assertIs(entry["followedCall"], False)
+        self.assertEqual(entry["modTaken"], [])
+        self.assertEqual(len(lines), 1)
+
+    def test_help_pickup_relic_items_are_not_purchases(self):
+        gained = {"cards_gained": [{"id": "CARD.A"}], "potion_choices": [{"choice": "POTION.Y", "was_picked": True}]}
+        entry, lines = self.shop_visit(["RELIC.ORRERY", "POTION.Y"], bought_relics=["RELIC.ORRERY"], **gained)
+        self.assertEqual(lines, [])
+        entry, _ = self.shop_visit([], bought_relics=["RELIC.ORRERY"], **gained)
+        self.assertEqual(entry["runBought"], ["RELIC.ORRERY", "POTION.Y"])
+
+    def test_help_shop_entry_without_a_src_is_not_checked_for_missing_buys(self):
+        entry, lines = self.shop_visit([], src=None, bought_relics=["RELIC.X"])
+        self.assertEqual(lines, [])
+        self.assertNotIn("runBought", entry)
 
     def test_help_options_as_strings_or_objects_with_marks(self):
         entry, = self.helped([{"kind": "card", "floor": 1, "options": [
