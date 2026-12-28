@@ -238,9 +238,8 @@ Tables (all keyed by run_id; idx is list order, 0-based):
   shop_discounts   relic, percent: the relics that cut shop prices (shop_prices.json discountRelics).
   shop_card_prices card, price, n, rarity: the median paid_price of undiscounted card purchases in
                    the logged visits (n of them), beside the card's rarity. A discount relic held on
-                   entry leaves the visit out; so does a price under 0.82 of the card's dearest one
-                   (the sale card), and a card priced under 0.75 of its rarity's median (only ever
-                   seen on sale). The site does not read it.
+                   entry leaves the visit out; so does a price under 0.82 of the row's own base_price
+                   (the sale card), and a row with no base_price. The site does not read it.
   shop_items       one row per item seen in a shop visit (floors whose timeline type is 'shop'): kind
                    (card / relic / potion), item, rarity, base_price (shop_price_rules), discount_percent
                    (the cut from the discount relics held on ENTERING the shop; the cuts multiply, as the
@@ -1099,7 +1098,7 @@ def load_shop(con, args, only=None):
         insert_rows(con, "shop_discounts", list(discounts.items()))
     # one price per shop item: _base(kind, item, rarity, base_price, roll_high)
     # rarity (hence the base price) comes from the game data of the run's own build: _base is keyed by the
-    # run's build; a build with no usable snapshot has no rows, so its items keep NULL rarity / price.
+    # run's build; a build with no usable snapshot has card rows only, so its relics and potions keep NULL.
     con.execute("CREATE TEMP TABLE _base (build VARCHAR, kind VARCHAR, item VARCHAR, rarity VARCHAR, base_price INTEGER, roll_high DOUBLE)")
     rows = []
     for b, rb in con.execute("SELECT build, resolved_build FROM data_build WHERE resolved_build IS NOT NULL").fetchall():
@@ -1108,6 +1107,18 @@ def load_shop(con, args, only=None):
         for kind, table, roll in (("relic", "relic_defs", 1.15), ("potion", "potion_defs", 1.05)):
             for item, r in con.execute(f"SELECT {kind}, rarity FROM {table} WHERE build = ?", [rb]).fetchall():
                 rows.append((b, kind, item, r, shop_base(kind, r, item), roll))
+    # A build with no usable snapshot still has card prices: the latest data's rarity, or the one the card had
+    # before a later change (shop_prices.json "earlier"), the same rule the run page uses.
+    nums = lambda v: [int(n) for n in re.findall(r"\d+", v)]
+    latest = con.execute("SELECT card, rarity, pool FROM card_defs WHERE build = "
+                         "(SELECT any_value(resolved_build) FROM data_build WHERE is_latest)").fetchall()
+    earlier = data.get("earlier") or {}
+    for (b,) in con.execute("SELECT build FROM data_build WHERE resolved_build IS NULL").fetchall():
+        if not b or not nums(b):
+            continue
+        for c, r, pool in latest:
+            r = next((e["rarity"] for e in earlier.get(c, ()) if nums(b) < nums(e["before"])), r)
+            rows.append((b, "card", c, r, shop_base("card", r, c, pool == "colorless"), 1.05))
     if rows:
         insert_rows(con, "_base", rows)
     con.execute("""CREATE TEMP TABLE _shop AS
@@ -1190,20 +1201,21 @@ def load_shop(con, args, only=None):
     if visits:
         insert_rows(con, "shop_visits", visits)
     # what players paid per card, from every visit whose price is exact (the site prices from the rule)
-    # A shop's sale card (half price) is not recorded as one: the roll alone keeps a card's cheapest full
-    # price at about 0.9 of its dearest, so anything under 0.82 of it was a discounted visit.
+    # A full price is round(base x 0.95..1.05); the sale card (not recorded as one) is half of that, so at most
+    # about 0.53 of base (MerchantCardEntry.CalcCost). 0.82 of the row's own base, which follows the run's
+    # version, parts the two. A row with no base_price cannot be judged: left out, and counted.
+    unpriced = con.execute("SELECT count(*) FROM shop_items WHERE kind = 'card' AND bought AND paid_price IS NOT NULL "
+                           "AND discount_percent = 0 AND base_price IS NULL").fetchone()[0]
+    if unpriced:
+        print(f"run_db: shop_card_prices: {unpriced} purchase(s) with no base price left out", file=sys.stderr)
     con.execute("""CREATE TABLE shop_card_prices AS
         SELECT item AS card, CAST(round(median(paid_price)) AS INTEGER) AS price, CAST(count(*) AS INTEGER) AS n,
                CAST(NULL AS VARCHAR) AS rarity
-        FROM (SELECT item, paid_price, max(paid_price) OVER (PARTITION BY item) AS dearest FROM shop_items
-              WHERE kind = 'card' AND bought AND paid_price IS NOT NULL AND discount_percent = 0)
-        WHERE paid_price >= 0.82 * dearest GROUP BY item""")
+        FROM shop_items WHERE kind = 'card' AND bought AND paid_price IS NOT NULL AND discount_percent = 0
+             AND paid_price >= 0.82 * base_price GROUP BY item""")
     # one price per card id across all runs (an aggregate): the rarity is the newest stable build's
     con.execute("UPDATE shop_card_prices SET rarity = c.rarity FROM card_defs c "
                 "WHERE c.card = shop_card_prices.card AND c.build = (SELECT any_value(build) FROM data_build WHERE is_latest)")
-    # a card only ever bought on sale has no dearer visit to show it: judge it against its rarity
-    con.execute("""DELETE FROM shop_card_prices WHERE price < 0.75 * (SELECT median(o.price) FROM shop_card_prices o
-        WHERE o.rarity IS NOT DISTINCT FROM shop_card_prices.rarity)""")
     for t in ("_base", "_shop", "_disc", "_paid", "_only"):
         con.execute(f"DROP TABLE {t}")
     return "shop prices: " + ("; ".join(notes) if notes else f"{shop.name}, rarity per run build (card_defs / relic_defs / potion_defs)")

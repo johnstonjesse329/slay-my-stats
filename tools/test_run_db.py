@@ -739,6 +739,9 @@ class Shop(unittest.TestCase):
             tmp = Path(tmp)
             r = run_shop()
             r["relicsAdded"] = [99]  # never held at a shop: full price everywhere
+            # plausible spends on the two exact visits: 51 for CARD.A (base 50, plus the 200 removal), 152 for CARD.B
+            r["timeline"][6]["gold"] = r["timeline"][7]["gold"] = 249
+            r["timeline"][8]["gold"] = 97
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
                 json.dump({"runs": [r]}, fh)
@@ -757,30 +760,38 @@ class Shop(unittest.TestCase):
             con.close()
 
     def test_sale_cards_are_not_a_price(self):
-        cards = {f"CARD.{c}": {"title": c, "type": "Attack", "rarity": "Common", "pool": "IRONCLAD"}
-                 for c in ("A", "B", "SALE")}
-        # (card, paid): A once on sale (25) among full prices; SALE only ever on sale
-        buys = [("CARD.A", 50), ("CARD.A", 52), ("CARD.A", 25), ("CARD.B", 49), ("CARD.SALE", 25)]
-        tl, gold = [node(0, "ancient", "EVENT.NEOW", gold=1000)], 1000
-        for card, paid in buys:
-            gold -= paid
-            tl.append(node(len(tl), "shop", "", gold=gold, cardsBought=[card]))
-        r = dict(run_shop(), timeline=tl, relicsAdded=[99], finalRelics=[])
+        # FELL was Rare and ROSE was Common before v0.150.0: the old build has no data of its own.
+        cards = {c: {"title": c, "type": "Attack", "rarity": r, "pool": "IRONCLAD"}
+                 for c, r in (("CARD.FELL", "Uncommon"), ("CARD.ROSE", "Rare"), ("CARD.SALE", "Common"))}
+        earlier = {"CARD.FELL": [{"before": "v0.150.0", "rarity": "Rare"}],
+                   "CARD.ROSE": [{"before": "v0.150.0", "rarity": "Common"}]}
+
+        def run(build, ts, buys):
+            tl, gold = [node(0, "ancient", "EVENT.NEOW", gold=2000)], 2000
+            for card, paid in buys:
+                gold -= paid
+                tl.append(node(len(tl), "shop", "", gold=gold, cardsBought=[card]))
+            return dict(run_shop(), build=build, ts=ts, timeline=tl, relicsAdded=[99], finalRelics=[])
+
+        old = run("v0.100.0", 1000, [("CARD.FELL", 154), ("CARD.ROSE", 49), ("CARD.SALE", 25)])
+        new = run("v0.200.0", 2000, [("CARD.FELL", 73), ("CARD.FELL", 76), ("CARD.ROSE", 152), ("CARD.ROSE", 75)])
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "users" / "alice").mkdir(parents=True)
             with gzip.open(tmp / "users" / "alice" / "2026-01.json.gz", "wt", encoding="utf-8") as fh:
-                json.dump({"runs": [r]}, fh)
+                json.dump({"runs": [old, new]}, fh)
             (tmp / "cards.json").write_text(json.dumps(cards))
+            (tmp / "shop.json").write_text(json.dumps({"earlier": earlier}))
             db = tmp / "out" / "runs.duckdb"
             run_db.build(type("A", (), {"data": str(tmp), "cards": str(tmp / "cards.json"), "telemetry": "none",
                                         "notes": "none", "db": str(db), "relics": str(tmp / "none-such"),
-                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "none-such"),
+                                        "potions": str(tmp / "none-such"), "shop": str(tmp / "shop.json"),
                                         "game_root": write_game_root(tmp / "gr", {"v0.200.0": {"cardData": cards}})}))
             import duckdb
             con = duckdb.connect(str(db), read_only=True)
+            # both full prices of a changed card count (median of the two); the sale buys do not
             self.assertEqual(con.execute("select card, price, n from shop_card_prices order by 1").fetchall(),
-                             [("CARD.A", 51, 2), ("CARD.B", 49, 1)])
+                             [("CARD.FELL", 76, 3), ("CARD.ROSE", 101, 2)])
             con.close()
 
     def test_unaffordable_at_the_top_of_the_roll(self):
