@@ -350,6 +350,16 @@ whose gamma base moved (merge again); for prod the owner approves that exact sha
 subset is a new release. The queue lives in the git common dir (`release-queue.json`), never in a commit.
 `python tools/release.py --help` has the whole workflow; `SHIP_ALLOW_ADHOC=1` skips the check for humans only.
 
+#### Undoing a release
+
+`python tools/release.py undo <branch>...` makes a new release that reverts the branch's merge (and the rest of its
+`--with` group), then ships like any other: gamma, then prod. `--keep <branch>` takes another change waiting on gamma to
+prod in the same trip. A change to `infra/lambda/`, `run.py` or `tools/rebuild_scope.py` needs `--data-ok "<reason>"`,
+because undoing code does not restore stored player data. The intent check for an undo runs the undone branches' specs
+the other way round: what they added must be gone. To bring a change back, ship the undo to prod first, then on a new
+branch from `origin/main` run `git revert <revert sha>` (printed by `undo`), fix, and `ready` that branch. The old
+branch is refused, because git counts its commits as already merged. Site only.
+
 #### Checks on a clean export
 
 A deploy builds a clean export of the commit, which lacks things a feature folder has (local data, the decompiled
