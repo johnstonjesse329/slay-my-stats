@@ -60,7 +60,8 @@ UNCOUNTED_MODES = ("daily", "blitz", "custom")  # site totals count these in all
 # Relics and events whose own screen offers cards (game source: Models/Relics/LeadPaperweight.cs,
 # HeftyTablet.cs, MassiveScroll.cs; Models/Events/RoomFullOfCheese.cs, BrainLeech.cs).
 CHOICE_RELICS = {"RELIC.LEAD_PAPERWEIGHT", "RELIC.HEFTY_TABLET", "RELIC.MASSIVE_SCROLL"}
-CHOICE_EVENTS = {"EVENT.ROOM_FULL_OF_CHEESE", "EVENT.BRAIN_LEECH"}
+# Each event's card screen, by the option that opens it.
+CHOICE_EVENTS = {"EVENT.ROOM_FULL_OF_CHEESE": "GORGE", "EVENT.BRAIN_LEECH": "SHARE_KNOWLEDGE"}
 # Game events event_catalog.json leaves out: the Ancients and the Fake Merchant.
 EVENTS_OUTSIDE_CATALOG = ("EVENT.DARV", "EVENT.NEOW", "EVENT.NONUPEIPE", "EVENT.OROBAS", "EVENT.PAEL",
                           "EVENT.TANX", "EVENT.TEZCATARA", "EVENT.THE_ARCHITECT", "EVENT.VAKUU",
@@ -339,21 +340,35 @@ def _picked(s, key):
     return [x for x in s.get(key) or [] if x.get("was_picked")]
 
 
-def rule_choice_pick(run):
-    """A card taken from a choose-a-card screen shows on its floor as taken."""
-    checked, bad, unjudged = 0, [], []
+def _screens(run):
+    """(floor, player stats, source, cards gained, proven) of each floor that offers a card screen.
+    "proven": the save lists no card at all, but the option taken opens the event's screen."""
     for n, (node, s) in enumerate(zip(run.nodes, run.stats)):
         if n >= len(run.timeline) or run.timeline[n].get("type") == "shop":
             continue
         room = (node.get("rooms") or [{}])[0].get("model_id")
-        if not (CHOICE_RELICS & set(ids(_picked(s, "relic_choices"), "choice")) or room in CHOICE_EVENTS):
+        relics = CHOICE_RELICS & set(ids(_picked(s, "relic_choices"), "choice"))
+        if not (relics or room in CHOICE_EVENTS):
             continue
         taken = Counter(c for c in ids(s.get("cards_gained"))
                         if run.game.card_types.get(c) not in NOT_CHOSEN_TYPES)
+        option = f".options.{CHOICE_EVENTS.get(room)}."
+        proven = (room in CHOICE_EVENTS and not s.get("card_choices")
+                  and any(option in str((c.get("title") or {}).get("key")) for c in s.get("event_choices") or []))
+        yield n, s, room if room in CHOICE_EVENTS else " + ".join(sorted(relics)), taken, proven
+
+
+def rule_choice_pick(run):
+    """A card taken from a choose-a-card screen that lists what was turned down shows as taken."""
+    checked, bad, unjudged = 0, [], []
+    for n, s, source, taken, proven in _screens(run):
+        if proven:
+            continue  # choice_gain's
         flagged = Counter((c.get("card") or {}).get("id") for c in _picked(s, "card_choices"))
         if len(_picked(s, "card_choices")) == len(s.get("card_choices") or []):
             # no turned-down card listed: the file records no screen, the card may be a hand-out
-            unjudged += ["gained card at a screen listing no turned-down card"] * sum((taken - flagged).values())
+            unjudged += [f"gained card, no turned-down card listed and no option proving a screen, {source}"] \
+                * sum((taken - flagged).values())
             continue
         floor = run.timeline[n]
         shown = Counter((floor.get("cardsRewarded") or []) + (floor.get("cardsBought") or []))
@@ -363,6 +378,23 @@ def rule_choice_pick(run):
                 where = "skipped" if card in (floor.get("cardsSkipped") or []) else "missing"
                 bad.append((f"timeline[{n}].cardsRewarded", where, card))
     return checked, bad, unjudged
+
+
+def rule_choice_gain(run):
+    """A card chosen on a screen whose turned-down cards were not recorded is an event gain, and no
+    offer: in pick rates it would be a pick with nothing rejected."""
+    checked, bad = 0, []
+
+    def at(field, card, n):
+        return sum(o.get("floor") == n for o in (run.pub.get(field) or {}).get(card) or [])
+
+    for n, _, source, taken, proven in _screens(run):
+        for card, count in taken.items() if proven else ():
+            checked += 1
+            got = (at("eventCardsGained", card, n), at("cardsOffered", card, n))
+            if got != (count, 0):
+                bad.append((f"floor {n} {source} {card} (eventCardsGained, cardsOffered)", got, (count, 0)))
+    return checked, bad
 
 
 def _held_before(run, gained, lost, start):
@@ -417,6 +449,8 @@ def _turn_record(run, key, fact):
     shown = ((run.pub.get("records") or {}).get(key) or {}).get("n")
     if shown is None and not want:
         return 0, []  # nothing to show
+    if shown is None and run.log.get("unpublishable"):
+        raise NotJudged("the only log is on a copy the site holds or refuses")
     return 1, differs(f"records.{key}.n", shown, want)
 
 
@@ -453,6 +487,7 @@ RULES = [
     Rule("gold_gained", "goldGained", "sum of player_stats.gold_gained", rule_gold),
     Rule("hp_entering", "timeline[].hpBefore, fights[].hp", "previous node's current_hp", rule_hp),
     Rule("choice_pick", "timeline[].cardsRewarded", "cards_gained at a choose-a-card screen", rule_choice_pick),
+    Rule("choice_gain", "eventCardsGained, not cardsOffered", "cards_gained and event_choices", rule_choice_gain),
     Rule("potions_held", "fights[].potions", "potion_choices, potion_used, potion_discarded", rule_potions),
     Rule("relics_held", "fights[].relics", "players[].relics, relic_choices, relics_removed", rule_fight_relics),
     Rule("fight_result", "fights[].won", "win, was_abandoned, current_hp on the last node", rule_fight_result,
@@ -550,9 +585,9 @@ def published_runs(data, slug):
 
 
 def raw_runs(data, account, wanted):
-    """{ts: [copies]} of one account's uploads in upload order, and {ts: log} of the newest
-    upload that holds a log for a run in `wanted`."""
-    copies, logs = defaultdict(list), {}
+    """{ts: [copies]} of one account's uploads in upload order, and {ts: [(copy, log)]} of the
+    logs of the runs in `wanted`."""
+    copies, logs = defaultdict(list), defaultdict(list)
     for path in sorted((data / "raw" / account).glob("*.gz"), key=lambda p: p.name):
         with gzip.open(path, "rt", encoding="utf-8") as f:
             for line in f:
@@ -565,7 +600,7 @@ def raw_runs(data, account, wanted):
                 ts = doc.get("start_time")
                 log = (doc.pop("telemetry", None) or {}).get("log")
                 if isinstance(log, list) and log and ts in wanted:
-                    logs[ts] = log
+                    logs[ts].append((doc, log))
                 if doc in copies[ts]:
                     copies[ts].remove(doc)  # keeps its latest place
                 copies[ts].append(doc)
@@ -620,12 +655,22 @@ def check_player(data, account, slug, rule_names, since):
     for ts, pub in by_ts.items() if per_run else ():
         if ts not in copies or not wanted_time(ts):
             continue
+        whys = [why_unpublishable(d) for d in copies[ts]]
+        if all(whys):
+            for rule in per_run:
+                note(rule, ts, pub.get("build"), BY_NAME[rule].field, None, None,
+                     unjudged="every copy is now " + "; ".join(sorted(set(whys))))
+            continue
         doc = published_copy(copies[ts])
         seat = seat_of(doc, account)
         run = None
         if seat is not None:
-            facts = log_facts(logs[ts], seat, len(doc.get("players") or []) <= 1) if ts in logs else None
-            run = Run(pub, doc, seat, facts, the_game() if "choice_pick" in per_run else None)
+            facts = None
+            if logs.get(ts):
+                good = [log for d, log in logs[ts] if not why_unpublishable(d)]
+                facts = log_facts((good or [logs[ts][-1][1]])[-1], seat, len(doc.get("players") or []) <= 1)
+                facts["unpublishable"] = not good
+            run = Run(pub, doc, seat, facts, the_game() if {"choice_pick", "choice_gain"} & set(per_run) else None)
         for rule in (BY_NAME[r] for r in per_run):
             if run is None:
                 checked[rule.name] += 1
@@ -636,10 +681,11 @@ def check_player(data, account, slug, rule_names, since):
             except NotJudged as why:
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=str(why))
                 continue
-            for why in unjudged[0] if unjudged else ():
+            unjudged = unjudged[0] if unjudged else []
+            for why in unjudged:
                 note(rule.name, ts, pub.get("build"), rule.field, None, None, unjudged=why)
-            if not n and not bad:
-                continue  # nothing in this run for the rule
+            if not bad and (unjudged or not n):
+                continue  # nothing for the rule, or only part of it could be judged: never a pass
             checked[rule.name] += 1
             if not bad:
                 passed[rule.name] += 1

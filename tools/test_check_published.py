@@ -82,7 +82,7 @@ def failed(data):
 def test_a_right_page_passes_every_rule(tmp_path):
     checked, passed, found = cp.check(folder(tmp_path), GAME)
     assert found == []
-    assert set(checked) == set(cp.BY_NAME) and passed == checked
+    assert set(checked) == set(cp.BY_NAME) - {"choice_gain"} and passed == checked
 
 
 def corrupt(path, value):
@@ -230,7 +230,50 @@ def test_gained_cards_at_a_screen_with_nothing_turned_down_are_counted_as_not_ju
     raw = run_file()
     raw["map_point_history"][0][0]["player_stats"][0]["card_choices"] = []
     found = cp.check(folder(tmp_path, raw=raw), GAME, {"choice_pick"})[2]
-    assert [f["unjudged"] for f in found] == ["gained card at a screen listing no turned-down card"]
+    assert [f["unjudged"] for f in found] == [
+        "gained card, no turned-down card listed and no option proving a screen, RELIC.HEFTY_TABLET"]
+    assert not checked_passed(tmp_path, "choice_pick")
+
+
+def checked_passed(data, rule):
+    checked, passed, _ = cp.check(data, GAME, {rule})
+    return checked[rule] or passed[rule]
+
+
+def cheese():
+    raw, pub = run_file(), page()
+    first = raw["map_point_history"][0][0]
+    first["rooms"] = [{"model_id": "EVENT.ROOM_FULL_OF_CHEESE"}]
+    first["player_stats"][0].update(relic_choices=[], card_choices=[], event_choices=[
+        {"title": {"key": "ROOM_FULL_OF_CHEESE.pages.INITIAL.options.GORGE.title"}}])
+    pub["eventCardsGained"] = {"CARD.ZAP": [{"floor": 0, "picked": True}]}
+    return raw, pub
+
+
+@pytest.mark.parametrize("change, fails", [
+    ({}, False),
+    ({"eventCardsGained": {}}, True),
+    ({"cardsOffered": {"CARD.ZAP": [{"floor": 0, "picked": True}]}}, True),
+])
+def test_a_card_from_a_proven_screen_is_a_gain_and_no_offer(tmp_path, change, fails):
+    raw, pub = cheese()
+    checked, passed, found = cp.check(folder(tmp_path, {**pub, **change}, raw=raw), GAME, {"choice_gain"})
+    assert checked["choice_gain"] == 1 and bool(cp.failures(found)) is fails
+
+
+def test_a_published_run_whose_every_copy_is_held_is_not_judged(tmp_path):
+    checked, passed, found = cp.check(folder(tmp_path, raw=modded(run_file())), GAME, {"identity"})
+    assert not checked and [f["unjudged"] for f in found] == [
+        "every copy is now held: content the game data does not have"]
+
+
+def test_a_log_only_on_a_held_copy_does_not_show_a_record_is_missing(tmp_path):
+    pub = page()
+    del pub["records"]
+    data = folder(tmp_path, pub, raw=modded(run_file()))
+    add_copy(data, run_file())
+    found = cp.check(data, GAME, {"cards_in_turn"})[2]
+    assert [f["unjudged"] for f in found] == ["the only log is on a copy the site holds or refuses"]
 
 
 def test_a_rule_that_checked_nothing_fails(tmp_path):
