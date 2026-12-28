@@ -60,6 +60,8 @@ STEP_WORDS = {"merge": "merging", "intent local": "checking the change", "tests 
 
 SCRIPT_RE = re.compile(r'(?:^|[\\/\s"])(release|run_tests|ship|deploy|upload_check|export_check|intent_check|'
                        r'prod_check)\.py"?(?=\s|$)(.*)', re.S)
+# release.py commands that only read, or only change the queue file: over at once, so not work
+INSTANT = {"status", "drop", "hold", "waive", "check-ship", "mark-shipped"}
 PS = ("Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | ForEach-Object { [pscustomobject]@{"
       "pid=$_.ProcessId; ppid=$_.ParentProcessId; cmd=$_.CommandLine; "
       "created=[DateTimeOffset]::new($_.CreationDate).ToUnixTimeSeconds()} } | ConvertTo-Json -Compress")
@@ -134,12 +136,17 @@ def relevant(rows: list[dict]) -> list[dict]:
             continue  # a test of the runner
         kind, rest = m[1], m[2].split()
         sub = rest[0] if rest else ""
-        if kind == "release" and not re.fullmatch(r"[a-z][a-z-]*", sub):
+        flags = re.sub(r'"(?:[^"\\]|\\.)*"', "", m[2]).split()  # a summary may name a flag
+        if "--help" in flags or "-h" in flags:
             continue
+        if kind == "release" and (not re.fullmatch(r"[a-z][a-z-]*", sub) or sub in INSTANT
+                                  or (sub == "run" and "--dry-run" in flags)):
+            continue
+        sub = "ready" if kind == "release" and sub == "requeue" else sub  # the same checks as ready
         found[r["pid"]] = {"kind": kind, "sub": sub, "pid": r["pid"], "ppid": r.get("ppid"), "cmd": cmd,
-                           "pids": [r["pid"]], "created": r.get("created"), "owner": None}
+                           "pids": [r["pid"]], "created": r.get("created"), "owner": None, "args": rest}
         above, walked = by_pid.get(r.get("ppid")), set()
-        starter = r'release\.py"?\s+(ready|run)\b' if kind == "run_tests" else r'release\.py"?\s+ready\b'
+        starter = r'release\.py"?\s+(ready|requeue|run)\b' if kind == "run_tests" else r'release\.py"?\s+(ready|requeue)\b'
         while kind != "release" and above and above["pid"] not in walked:
             walked.add(above["pid"])
             if re.search(starter, above.get("cmd") or ""):
@@ -148,7 +155,8 @@ def relevant(rows: list[dict]) -> list[dict]:
             above = by_pid.get(above.get("ppid"))
     for p in list(found.values()):
         outer = found.get(p["ppid"])
-        if outer and outer["cmd"] == p["cmd"]:
+        # a launcher and its child: the interpreter path may differ, what they were asked to do does not
+        if outer and (outer["kind"], outer["args"]) == (p["kind"], p["args"]):
             p["pids"] += outer["pids"]
             p["created"] = min(p["created"], outer["created"])
             found.pop(outer["pid"])
@@ -346,7 +354,7 @@ def run_branches(cmd: str) -> list[str]:
 
 def ready_args(cmd: str) -> dict:
     """The branch and summary `release.py ready` was given."""
-    branch = re.search(r'release\.py"?\s+ready\s+([^\s-]\S*)', cmd)
+    branch = re.search(r'release\.py"?\s+(?:ready|requeue)\s+([^\s-]\S*)', cmd)
     summary = re.search(r'--summary[ =](?:"((?:[^"\\]|\\.)*)"|(\S+))', cmd)
     return {"branch": branch[1] if branch else None,
             "summary": (summary[1] or summary[2]).replace('\\"', '"') if summary else None}
@@ -1108,6 +1116,7 @@ def render(s: dict) -> str:
         if len(ready) > 3:
             add("Now", f"{count_of(len(ready) - 3, 'more check is', 'more checks are')} running.")
 
+    labelled = len(ready) > 1 or bool(ready and (active or release_procs(s)))  # else the one Now line is its
     if active:
         doing = (["running its tests"] if any(t["release"] for t in running) else []) + \
                 ([f"deploying to {d['stage']}"] if d and not what else []) + \
@@ -1120,8 +1129,6 @@ def render(s: dict) -> str:
         if r["prod"] and r["checks"].get("prod", {}).get("verdict") in (None, "running"):
             what = "The last checks on prod are still running"
         add("Now", (f"{what}." if what else f"Release {num(r['id'])} is {state}.") + f" {cut('; '.join(r['summaries']))}")
-        if len(ready) > 1:
-            list_ready()
         if r["gamma"]:
             on.append(f"It went live on gamma (the test site) at {clock(r['gamma'])}.")
         if r["checks"].get("tests", {}).get("verdict") == "passed":
@@ -1132,8 +1139,8 @@ def render(s: dict) -> str:
         pass  # the headline says it
     elif rec and release_procs(s):
         add("Now", f"A new release: {step}.")
-    elif side_job(s) and len(ready) > 1:
-        list_ready()
+    elif side_job(s) and labelled:
+        pass  # listed below
     elif side_job(s):
         p = min((x for x in s["procs"] if x["kind"] == "release"), key=lambda x: x["sub"] != "ready")
         said = cut(p["summary"]) if p.get("summary") else side_job(s)
@@ -1143,6 +1150,8 @@ def render(s: dict) -> str:
         add("Now", f"No release is in progress. Running: {', '.join(names)}.")
     else:
         add("Now", "Nothing is running.")
+    if labelled:
+        list_ready()
     lines_done = []
     if rec:
         usual = f", usually {span(rec['step_usual_s'])}" if rec["step_usual_s"] else ", usual time not recorded"
@@ -1301,7 +1310,7 @@ def start_line(s: dict, new: list, going: list) -> str | None:
         else:
             what = (p["sub"] == "run" and starting(s)) or side_job({**s, "procs": [p]}) or "a release run"
             said.append(what[0].lower() + what[1:])
-    return f"Also started: {'; '.join(said)}." if said else None
+    return f"Also started: {'; '.join(dict.fromkeys(said))}." if said else None
 
 
 def settle(cur: dict) -> None:

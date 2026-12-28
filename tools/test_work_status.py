@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -458,7 +459,7 @@ def test_ready_is_not_the_finished_release(repo):
 def test_other_release_commands_are_named(repo):
     repo.state(release(state="deployed", deployed_at=stamp(T0)))
     for sub, want in (("merge", "Merging the next release"), ("undo b", "Merging the next release"),
-                      ("waive aws", "Running release.py waive")):
+                      ("export-check", "Running release.py export-check")):
         repo.procs = [proc(81, f"python tools/release.py {sub}")]
         text = ws.render(repo.look(T0 + 60))
         assert f"{want}**" in text and "Release R2 is" not in text
@@ -919,3 +920,69 @@ def test_an_export_check_run_by_hand_is_work(repo):
     repo.procs = [export_child(57868, 52592, 999)]
     assert repo.look(T0 + 100)["procs"][0]["owner"] is None
     assert "Work started." in watch(repo, T0 + 100)
+
+
+class Quiet(Exception):
+    pass
+
+
+def posts_nothing(repo, now, ack=None):
+    """Ten looks go by without a message."""
+    clock, looks = iter(range(int(now), int(now) + 600, 15)), []
+
+    def sleep(seconds):
+        looks.append(seconds)
+        if len(looks) == 10:
+            raise Quiet
+
+    with pytest.raises(Quiet):
+        ws.watch(repo.main / "feed.json", repo.look, 900, 15, ack, lambda: next(clock), sleep)
+    return True
+
+
+@pytest.mark.parametrize("command", ["status", "drop b", "hold b", "waive aws --reason x", "check-ship gamma abc",
+                                     "mark-shipped gamma abc", "run --dry-run", "ready --help", "run -h"])
+def test_an_instant_command_is_not_work(repo, command):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    repo.procs = [proc(90, f"python tools/release.py {command}")]
+    assert repo.look(T0 + 100)["procs"] == [] and posts_nothing(repo, T0 + 100)
+    repo.procs = [proc(80, READY_A)]
+    first = watch(repo, T0 + 200)
+    repo.procs.append(proc(90, f"python tools/release.py {command}", created=T0 + 210))
+    assert posts_nothing(repo, T0 + 220, ack_of(first))
+
+
+def test_every_release_command_is_sorted_into_work_or_instant():
+    source = (Path(ws.__file__).parent / "release.py").read_text(encoding="utf-8")
+    loop = re.search(r"for n in \(([^)]*)\):\s+sub\.add_parser\(n\)", source)[1]
+    names = set(re.findall(r'sub\.add_parser\("([a-z-]+)"\)', source)) | set(re.findall(r'"([a-z-]+)"', loop))
+    work = {"ready", "requeue", "run", "merge", "undo", "intent", "export-check"}
+    assert names == work | ws.INSTANT, "a release.py command is new or gone: say in work_status whether it is work"
+
+
+def test_a_requeue_is_a_check_before_queueing(repo):
+    repo.procs = [proc(80, "python tools/release.py requeue b"), proc(81, "python tools/run_tests.py", ppid=80)]
+    s = repo.look(T0 + 100)
+    assert [(p["sub"], p["branch"], p["owner"]) for p in s["procs"] if p["kind"] == "release"] == [("ready", "b", None)]
+    assert [t["owner"] for t in s["tests"]] == [80]
+
+
+def test_a_launcher_and_its_child_are_one_program(repo):
+    repo.procs = [proc(79, r'"X:\venv\python.exe" tools/release.py merge'),
+                  proc(80, r'"X:\base\python.exe" tools/release.py merge', ppid=79)]
+    assert [p["pid"] for p in repo.look(T0 + 100)["procs"]] == [80]
+    twice = {"release": None, "procs": [{"kind": "release", "sub": "merge", "pid": n, "created": T0} for n in (1, 2)]}
+    keys = [f"release:{n}:{int(T0)}" for n in (1, 2)]
+    assert ws.start_line(twice, keys, ["x"]) == "Also started: merging the next release."
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_a_lone_ready_beside_a_release_is_listed(records, record):
+    records.state(release())
+    records.procs = [RUN, proc(80, READY_A)]
+    want = "Now:** Checking before queueing: First fix. Running for "
+    assert want in ws.render(records.look(T0 + 100))  # open
+    records.state(release(state="deployed", deployed_at=stamp(T0)))  # the next one is just starting
+    if record:
+        job_of(records, "release", "b")
+    assert ws.render(records.look(T0 + 100)).count(want) == 1
