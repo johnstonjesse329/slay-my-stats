@@ -422,6 +422,8 @@ What to assert: the delta a user would see, not that the page still works. Eleme
 cards for a named character with a player who has two or more, the legacy element gone, an exact piece of text.
 Always give the check a positive loaded state (`ready_when`) before a negative assertion: an `absent` on a page that
 never loaded passes for the wrong reason, so a page that never reaches its loaded state is inconclusive, never a pass.
+The one exception to a single load: a stalled run-data download gets one retry (see "Stalled data downloads" in
+`intent-checks/README.md`).
 A typo in a key or operator fails at `ready`. Failures print the URL, selector, operator, expected and observed values;
 screenshots of failures go to `output/intent/<release id or branch>/`.
 

@@ -6,6 +6,7 @@ No network, no AWS. The browser tests serve one static page with http.server and
 """
 import copy
 import http.server
+import io
 import json
 import os
 import re
@@ -753,3 +754,90 @@ class PatchedRunsBrowser(unittest.TestCase):
         self.addCleanup(setattr, ProfileServer, "EMPTY", False)
         res = self.run_it({"mod": "SpeedX", "which": "newest"}, 1)
         self.assertTrue(any("patch_runs" in f for f in res.failures), res.failures)
+
+
+class StallServer(ProfileServer):
+    """ProfileServer whose profile summary can be held (by an event), dropped or answered 500."""
+    plan: list = []      # one entry per summary request, in order: "hold", "drop", "slow", "500"; past the end: served
+    loads = 0
+    release = threading.Event()
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        cls = StallServer
+        if path.startswith("/p/"):
+            cls.loads += 1
+        how = cls.plan.pop(0) if path == "/users/zed.json.gz" and cls.plan else None
+        if how == "drop":
+            return
+        if how == "500":
+            self.send_response(500)
+            self.end_headers()
+            return
+        if how in ("hold", "slow"):
+            cls.release.wait(10 if how == "hold" else 0.5)
+            if how == "hold":
+                return
+        super().do_GET()
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class StalledDownload(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StallServer)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def setUp(self):
+        for name, v in (("EXPECT_TIMEOUT_MS", 300), ("READY_TIMEOUT_MS", 900), ("STALL_PENDING_S", 0.4)):
+            p = mock.patch.object(ic, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+        StallServer.loads, StallServer.release = 0, threading.Event()
+        self.addCleanup(StallServer.release.set)
+
+    def run_it(self, plan, ready="#r", text="0", **kw):
+        StallServer.plan = list(plan)
+        c = {"name": "t", "path": "/p/{player}", "ready_when": ready, "expect": [{"selector": "#r", "text": text}]}
+        spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "player": "zed", "checks": [c]}
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            res = ic.run_spec([spec], self.url, **kw)
+        return res, [x for x in out.getvalue().splitlines() if x.startswith("RETRY ")]
+
+    def test_one_stall_is_retried_and_leaves_only_a_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            res, lines = self.run_it(["hold"], shots_dir=d)
+            self.assertEqual(sorted(p.name for p in Path(d).glob("*.png")), ["feat-x--t--stalled.png"])
+        self.assertEqual((res.ok, res.failures, res.checks, res.passed, res.retries, StallServer.loads),
+                         (True, [], 1, 1, 1, 2))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], r"^RETRY feat-x: t: \S+/p/zed: /users/zed\.json\.gz had not arrived after \d+ s; "
+                                   r"loading the page once more$")
+
+    def test_a_second_stall_is_inconclusive_and_names_the_file(self):
+        res, lines = self.run_it(["hold", "hold"])
+        self.assertEqual((res.ok, res.inconclusive, res.passed, len(res.failures), StallServer.loads, len(lines)),
+                         (False, True, 0, 1, 2, 1))
+        self.assertIn("second try: /users/zed.json.gz had not arrived", res.failures[0])
+
+    def test_a_dropped_or_very_slow_download_is_retried(self):
+        res, lines = self.run_it(["drop"])
+        self.assertEqual((res.ok, StallServer.loads), (True, 2), res.failures)
+        self.assertIn("failed to download", lines[0])
+        StallServer.loads = 0
+        with mock.patch.object(ic, "STALL_SLOW_S", 0.3):
+            res, lines = self.run_it(["slow"], ready="#nope")
+        self.assertEqual(StallServer.loads, 2)
+        self.assertIn("to arrive", lines[0])
+
+    def test_nothing_else_is_retried(self):
+        for plan, kw, inconclusive in (([], {"ready": "#nope"}, True), ([], {"text": "7"}, False), (["500"], {}, True)):
+            StallServer.loads = 0
+            res, lines = self.run_it(plan, **kw)
+            self.assertEqual((res.ok, res.inconclusive, res.retries, StallServer.loads, lines),
+                             (False, inconclusive, 0, 1, []), (plan, kw, res.failures))
