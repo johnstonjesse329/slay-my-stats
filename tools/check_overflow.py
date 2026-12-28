@@ -278,6 +278,8 @@ def install_fixtures(page, slug, month, empty_char=True):
         for key in ("deck_big", "deck_small", "fastest", "damage", "hit", "block", "cards", "energy"):
             if not feats.get(key):
                 feats[key] = [{"name": LONG_NAME, "slug": slug, "ts": 1760000000}]
+        if not doc.get("a10"):
+            doc["a10"] = [{"name": LONG_NAME, "slug": slug}]
         # The widest row a record can draw: the longest character, a multiplayer run, long figures and a card name.
         for key, rows in doc.get("feats", {}).items():
             for r in rows:
