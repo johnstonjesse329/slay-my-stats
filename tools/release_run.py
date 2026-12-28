@@ -412,6 +412,15 @@ class Run:
         self.py = ship.venv_python()
         self.watching, self.moved, self.suite_base = False, "", ""   # the suite this run waits for
 
+    def daily_warning(self) -> str:
+        """The daily test run's warning, or "". It never blocks or changes a verdict."""
+        try:
+            import daily_tests
+            line = daily_tests.warning_line(self.main_dir / "local_data" / "daily_tests")
+        except Exception as e:  # noqa: BLE001
+            line = f"the daily test result could not be read ({type(e).__name__})."
+        return f"WARNING (daily tests): {line}" if line else ""
+
     # evidence
 
     def rel(self) -> dict | None:
@@ -726,6 +735,8 @@ class Run:
             suite = (c.get("checks") or {}).get("tests") or {}
             text.append(f"- full test suite: {suite.get('verdict', 'not run')}")
             text.append("- upload: " + (up.get("verdict", "not run") if upload_needed(self.repo, c) else "not needed"))
+            if warning := self.daily_warning():
+                text.append(f"- {warning}")
             if waived:
                 text += ["", f"AWS changes: NOT CHECKED, waived: {waived['reason']}"]
             elif aws is not None:
@@ -952,6 +963,8 @@ def cmd_run(repo, names=(), also=(), confirm: str | None = None, dry_run: bool =
     if (confirm is not None and names) or (also and not names):
         raise release.Refused("--continue takes no branch names, and --also needs them.")
     r = Run(repo, say, runner, sleep)
+    if warning := r.daily_warning():
+        say(warning)
     try:
         if dry_run:
             r.dry(names)

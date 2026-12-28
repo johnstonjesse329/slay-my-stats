@@ -1,6 +1,13 @@
 """Which test files a change needs (tools/run_tests.py --changed). Stdlib only.
 
-Anything the selector cannot classify selects the whole suite. What it can classify:
+Anything the selector cannot classify selects the whole suite, TOOL_TESTS included.
+
+TOOL_TESTS test our own workflow tools. When no changed file is in WORKFLOW they are dropped from the selection, even
+if something else (docs, web files, the Lambda handler, a run.py change that is otherwise the full suite) picked them;
+a test file that itself changed always runs. They are never dropped when the diff can't be read, a file matches FULL
+or can't be classified, run.py's base can't be read, a source doesn't parse or a conftest is involved.
+
+What it can classify:
 
 - A .py file in tools/, infra/lambda/, infra/slay_my_stats/, infra/app.py or build_site.py: every test that
   reaches it through imports or through a string naming it (load by path, subprocess, import_module),
@@ -90,6 +97,39 @@ RUNNER_DATA = ("tools/test_timings.json", "tools/test_baseline_failures.json")
 RUNNER_TEST = "tools/test_run_tests.py"
 RUNNER = ("tools/run_tests.py", "tools/run_lock.py", "tools/select_tests.py")
 RUNNER_TESTS = (RUNNER_TEST, "tools/test_run_lock.py", "tools/test_select_tests.py")
+# Tests of our own workflow tools. Not here, so selected like any other test: test_feedback_batch (production feedback
+# data), test_intent_check (session cookie handling).
+# A check of a repo file that is not in WORKFLOW (the CDK stack, run.py, the handler) goes in a test outside this list,
+# such as tools/test_release_inputs.py, or a change to that file alone would not run it.
+TOOL_TESTS = (
+    "infra/tests/test_auto_queue.py",
+    "infra/tests/test_ship.py",
+    "tools/test_check_pushed_history.py",
+    "tools/test_install_shared_hooks.py",
+    "tools/test_post_checkout.py",
+    "tools/test_release.py",
+    "tools/test_release_run.py",
+    "tools/test_run_lock.py",
+    "tools/test_run_tests.py",
+    "tools/test_whats_at.py",
+    "tools/test_worktree_remove.py",
+)
+# What TOOL_TESTS test. tools/test_select_tests.py fails when one of them reaches a tool that is neither here nor in
+# its list of exceptions. A change to run.py or the Lambda handler alone can still break a workflow tool that loads
+# it. That is accepted: the daily run of every test (tools/daily_tests.py) catches it.
+WORKFLOW = (
+    *("tools/%s.py" % n for n in (
+        "auto_queue", "auto_snapshot", "build_watch", "check_owner_quotes", "check_pushed_history",
+        "claude_push_guard", "cpu_affinity", "daily_tests", "data_only_snapshot", "deploy", "diff_game_data", "export_check",
+        "game_builds", "game_data_resolver", "install_shared_hooks", "intent_check", "pck_root", "prod_check",
+        "rebuild_profiles", "rebuild_scope", "refresh_fight_demand", "refresh_game_data", "release", "release_run",
+        "run_lock", "run_tests", "select_tests", "shared_dir_store", "ship", "ui_checks", "ui_closure", "upload_check", "whats_at", "worktree_remove", "worktree_setup")),
+    *RUNNER_DATA,
+    "infra/tests/test_auto_queue.py", "infra/tests/test_auto_snapshot.py",   # the second: imported by the first
+    "infra/tests/test_ship.py", "tools/test_check_pushed_history.py", "tools/test_install_shared_hooks.py",
+    "tools/test_release.py", "tools/test_release_run.py", "tools/test_run_tests.py",
+    "tools/test_worktree_remove.py",
+)
 MODULES = ("tools/*.py", "infra/lambda/*.py", "infra/slay_my_stats/*.py", "infra/tests/test_*.py",
            "infra/app.py", "build_site.py")
 SCRIPTS = ("tools/*.mjs",)
@@ -268,8 +308,9 @@ def _page_only(statements: list, outside: set) -> set:
         page -= bad
 
 
-def page_edit(root: Path, graph: "Graph", base: str | None) -> set | None:
-    """The changed function names if run.py's change since `base` is a page edit, else None."""
+def page_edit(root: Path, graph: "Graph", base: str | None) -> set | bool | None:
+    """The changed function names if run.py's change since `base` is a page edit, False if it is not one, and None if
+    that could not be checked (the base or the working copy cannot be read or parsed)."""
     old, new = base_text(root, base, "run.py"), graph.text.get("run.py")
     if old is None or new is None:
         return None
@@ -280,18 +321,18 @@ def page_edit(root: Path, graph: "Graph", base: str | None) -> set | None:
     names = [s[0] for s in after]
     defined = [x for n in names for x in n]
     if [s[0] for s in before] != names or any(s not in defined for s in SEEDS):
-        return None
+        return False
     changed = set()
     for (_, a, a_text), (name, b, b_text) in zip(before, after):
         if a_text == b_text:
             continue
         if type(a) is not type(b) or not isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return None
+            return False
 
         def head(f):
             return [ast.dump(x) for x in (f.args, *f.decorator_list, *([f.returns] if f.returns else []))]
         if head(a) != head(b) or defined.count(name[0]) != 1:
-            return None
+            return False
         changed.add(name[0])
     outside = set()
     for f, text in graph.text.items():
@@ -303,14 +344,14 @@ def page_edit(root: Path, graph: "Graph", base: str | None) -> set | None:
         aliases = {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.Import)
                    for a in n.names if a.name == "run"}
         if _looks_up_by_name(tree, aliases):
-            return None
+            return False
         if f != "build_site.py":
             outside |= _refs(tree) & changed
     for statements in (before, after):
         if any(_looks_up_by_name(n) for _, n, _ in statements):
-            return None
+            return False
         if not changed <= _page_only(statements, outside):
-            return None
+            return False
     return changed
 
 
@@ -328,12 +369,37 @@ def _through(root: Path, changed: set) -> set:
     return found - {"main"}
 
 
+def _reach(graph: "Graph", path: str) -> tuple[set, set]:
+    """(files whose tests `path` picks, files to search for a conftest)."""
+    name = Path(path).name
+    if _match(path, SCRIPTS):
+        reached = graph.dependents({f for f, ss in graph.strings.items() if any(s.split("/")[-1] == name for s in ss)})
+        return reached, reached
+    if not _match(path, ASSETS):
+        reached = graph.dependents({path})
+        return reached, reached
+    words = {name, *Path(path).parts[:-1]}
+    seeds = {f for f, ss in graph.strings.items()
+             if any(s in words or name in s or words & set(s.split("/")) for s in ss)}
+    reached = seeds.union(*(graph.users.get(Path(f).stem, ()) for f in seeds))   # one hop
+    return reached, graph.dependents(seeds)      # a conftest still counts however far it is
+
+
+def _conftest(files) -> str | None:
+    return next((f for f in sorted(files) if Path(f).name == "conftest.py"), None)
+
+
 def select(root: Path, changed, tests: list[str], base: str | None = None) -> tuple[dict, str]:
     """(test file -> why, "") for a partial run, or (every test -> why, reason) for the full suite.
     `changed` None means the diff could not be read. `base` is the commit `changed` was taken against; without it
     a run.py change is the full suite."""
     def full(reason):
         return {t: "full suite" for t in tests}, reason
+
+    def without_tools(picked):
+        if any(p in WORKFLOW for p in changed):
+            return picked
+        return {t: why for t, why in picked.items() if t not in TOOL_TESTS or t in changed}
 
     if changed is None:
         return full("the diff against the base could not be read")
@@ -343,6 +409,8 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
         if (not (path.endswith(".py") and _match(path, MODULES))
                 and not _match(path, ASSETS + SCRIPTS + RUNNER_DATA + RUNNER + ("run.py",))):
             return full(f"{path} cannot be classified")
+        if Path(path).stem == "__init__" and not _match(path, ASSETS):
+            return full(f"{path} is a package file")
     graph = Graph(root, py_files(root), changed)
     if graph.broken:
         return full(f"{graph.broken[0]} does not parse")
@@ -350,7 +418,14 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
     if "run.py" in changed:
         edited = page_edit(root, graph, base)
         if edited is None:
-            return full("run.py changed beyond its page functions, or that could not be checked")
+            return full("run.py changed, and its base or working copy could not be read")
+        if edited is False:
+            for path in changed:    # a conftest further down the list still counts
+                conftest = _conftest(_reach(graph, path)[1])
+                if conftest:
+                    return full(f"{path} is used by {conftest}")
+            picked, reason = full("run.py changed beyond its page functions")
+            return without_tools(picked), reason
     others = [p for p in changed if p != "run.py" or edited is None]
     web_only = bool(changed) and all(_match(p, WEB) for p in others)
     by_sight = web_only and not any(p.startswith("site/pages/") for p in changed)
@@ -388,7 +463,7 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
             continue
         if path in RUNNER:
             stem = Path(path).stem
-            conftest = next((f for f in sorted(graph.dependents({path})) if Path(f).name == "conftest.py"), None)
+            conftest = _conftest(graph.dependents({path}))
             if conftest:
                 return full(f"{path} is used by {conftest}")
             for t in tests:
@@ -403,21 +478,9 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
                 if t not in picked or picked[t].startswith("always"):
                     picked[t] = why
             continue
-        if _match(path, ASSETS):
-            words = {name, *Path(path).parts[:-1]}
-            seeds = {f for f, ss in graph.strings.items()
-                     if any(s in words or name in s or words & set(s.split("/")) for s in ss)}
-            reached = seeds.union(*(graph.users.get(Path(f).stem, ()) for f in seeds))   # one hop
-            through = graph.dependents(seeds)      # a conftest still counts however far it is
-        elif _match(path, SCRIPTS):
-            seeds = {f for f, ss in graph.strings.items() if any(s.split("/")[-1] == name for s in ss)}
-            reached = through = graph.dependents(seeds)
-        else:
-            stem = Path(path).stem
-            if stem == "__init__":
-                return full(f"{path} is a package file")
-            reached = through = graph.dependents({path})
-        conftest = next((f for f in sorted(through) if _match(f, ("conftest.py", "*/conftest.py"))), None)
+        words = {name, *Path(path).parts[:-1]}
+        reached, through = _reach(graph, path)
+        conftest = _conftest(through)
         if conftest:
             return full(f"{path} is used by {conftest}")
         for t in tests:
@@ -441,4 +504,4 @@ def select(root: Path, changed, tests: list[str], base: str | None = None) -> tu
                 continue
             if t not in picked or picked[t].startswith("always"):
                 picked[t] = why
-    return picked, ""
+    return without_tools(picked), ""
