@@ -72,6 +72,14 @@ class Validate(unittest.TestCase):
         self.has(add({"mod": "SpeedX"}), "patch_runs.which")
         self.has(add("SpeedX"), "patch_runs must be")
 
+    def test_hall_stub_schema(self):
+        def add(v):
+            return lambda o: o["checks"][0].update(hall_stub=v)
+        self.assertEqual(self.problems(add({"v": 1, "feats": {}})), [])
+        for bad in ("x", {}, {"feats": []}):
+            self.has(add(bad), "hall_stub is the users/_hall.json.gz document")
+        self.has(add({"feats": {}, "feat": {}}), "unknown key 'feat'")
+
     def test_slug(self):
         self.assertEqual(ic.branch_slug("Feat/Both_View--2"), "feat-both-view-2")
         self.assertEqual(ic.spec_path("feat/both-view"), "intent-checks/feat-both-view.json")
@@ -424,6 +432,51 @@ class Runner(unittest.TestCase):
         with mock.patch.object(ic, "_run_check", lambda page, chk, url, *a: (seen.append(url), orig(page, chk, url, *a))[1]):
             ic.run_spec([s], self.url, player_default="dflt")
         self.assertTrue(seen[0].endswith("/p/dflt"), seen)
+
+
+HALL_HTML = """<!doctype html><html><body><div id="r" hidden></div><script>
+const show = t => { const r = document.getElementById('r'); r.textContent = t; r.hidden = false; };
+if (location.pathname === '/asks') fetch('/users/_hall.json.gz', {cache: 'no-cache'}).then(r => r.json()).then(d => show(d.feats.k));
+else show('stubbed');
+</script></body></html>"""
+
+
+class HallPage(Quiet):
+    def do_GET(self):
+        body = HALL_HTML.encode()
+        self.send_response(404 if self.path.startswith("/users/") else 200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@unittest.skipUnless(HAVE_PW, "Playwright is not installed here (use infra\\.venv\\Scripts\\python.exe)")
+class HallStubBrowser(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), HallPage)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.srv.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def run_it(self, path):
+        c = {"name": "t", "path": path, "ready_when": "#r", "hall_stub": {"feats": {"k": "stubbed"}},
+             "expect": [{"selector": "#r", "text": "stubbed"}]}
+        spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "checks": [c]}
+        with mock.patch.object(ic, "EXPECT_TIMEOUT_MS", 400):
+            return ic.run_spec([spec], self.url)
+
+    def test_the_page_gets_the_specs_document(self):
+        self.assertEqual(self.run_it("/asks").failures, [])
+
+    def test_a_page_that_never_asks_fails(self):
+        res = self.run_it("/silent")  # its expectation would pass: only the missing request fails it
+        self.assertTrue(res.inconclusive)
+        self.assertTrue(any("never requested" in f for f in res.failures), res.failures)
 
 
 class NoPlaywright(unittest.TestCase):

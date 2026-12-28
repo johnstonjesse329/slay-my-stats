@@ -93,7 +93,7 @@ def spec_path(branch: str) -> str:
 
 
 TOP_KEYS = {"branch", "summary", "acceptance", "player", "rederive", "checks"}
-CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "touch"}
+CHECK_KEYS = {"name", "path", "viewport", "ready_when", "steps", "expect", "upload_stub", "patch_runs", "hall_stub", "touch"}
 STEP_KEYS = {"click", "tap", "select", "fill", "wait_for", "pick_files", "scroll"}
 EXPECT_OPS = {"count", "min", "max", "absent", "visible", "text", "attr", "topmost", "style"}
 EXPECT_KEYS = EXPECT_OPS | {"selector", "new"}
@@ -145,6 +145,15 @@ def _validate_patch_runs(where: str, v) -> list[str]:
     if v.get("which") not in PATCH_WHICH:
         out.append(f"{where}: patch_runs.which must be one of {', '.join(sorted(PATCH_WHICH))}")
     return out
+
+
+HALL_KEYS = {"v", "built", "chars", "feats", "flawless", "a10"}   # infra/lambda/ingest/hall.py build()
+
+
+def _validate_hall_stub(where: str, v) -> list[str]:
+    if not (isinstance(v, dict) and isinstance(v.get("feats"), dict)):
+        return [f"{where}: hall_stub is the users/_hall.json.gz document: an object with a \"feats\" object"]
+    return _unknown(f"{where} hall_stub", v, HALL_KEYS)
 
 
 def _validate_expect(where: str, e) -> list[str]:
@@ -203,6 +212,8 @@ def validate_spec(obj, branch: str) -> list[str]:
             out.append(f"{where}: upload_stub needs {{\"files\": [{{\"name\", \"text\"}}], \"result\": {{...}}}}")
         if "patch_runs" in c:
             out += _validate_patch_runs(where, c["patch_runs"])
+        if "hall_stub" in c:
+            out += _validate_hall_stub(where, c["hall_stub"])
         if "touch" in c and not isinstance(c["touch"], bool):
             out.append(f"{where}: touch must be true or false")
         if not _is_str(c.get("name")):
@@ -695,6 +706,18 @@ def _stub_upload(page, stub: dict, url: str = "") -> str:
     return folder
 
 
+def _stub_hall(page, doc: dict) -> dict:
+    """Answer the Hall of Fame page's /users/_hall.json.gz request with `doc`, in the browser only. Returns a
+    state dict whose `served` counts the answers (the caller fails the check when there was none)."""
+    state = {"served": 0}
+
+    def answer(route):
+        state["served"] += 1
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(doc))
+    page.route(re.compile(r"/users/_hall\.json\.gz(\?.*)?$"), answer)
+    return state
+
+
 # ---- Patched runs ----
 #
 # `patch_runs` adds {"id": mod, "version": "1.0"} to the `mods` list of ONE run in the browser's in-flight copy of a
@@ -767,6 +790,7 @@ def _patch_runs_route(page, url: str, player: str, cfg: dict) -> dict:
 def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result, player: str = DEFAULT_PLAYER) -> None:
     folder = _stub_upload(page, chk["upload_stub"], url) if chk.get("upload_stub") else None
     patch = _patch_runs_route(page, url, player, chk["patch_runs"]) if chk.get("patch_runs") else None
+    hall = _stub_hall(page, chk["hall_stub"]) if "hall_stub" in chk else None
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=GOTO_TIMEOUT_MS)
     except Exception as e:
@@ -804,6 +828,10 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
             res.fail(f"{label}: {url}: step {json.dumps(s)} failed ({str(e).splitlines()[0][:160]})"
                      + (": the baseline could not show anything" if baseline else ""), baseline)
             return
+    if hall is not None and not hall["served"]:
+        res.fail(f"{label}: {url}: hall_stub: the page never requested /users/_hall.json.gz: inconclusive, "
+                 "nothing was asserted", True)
+        return
     for e in chk["expect"]:
         try:
             ok, op, want, got = evaluate(page, e)

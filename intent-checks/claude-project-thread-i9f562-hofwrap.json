@@ -1,0 +1,48 @@
+{
+  "branch": "claude/project-thread-i9f562-hofwrap",
+  "summary": "On phones, a Hall of Fame character with no icon shows its name under the player",
+  "acceptance": [
+    "At phone width, a record row for a character with no icon shows the character name under the player name"
+  ],
+  "checks": [
+    {
+      "name": "Icon-less character on a phone",
+      "path": "/hall-of-fame",
+      "viewport": [
+        390,
+        844
+      ],
+      "ready_when": "#hall-of-fame .hof-feat",
+      "hall_stub": {
+        "v": 1,
+        "built": 1760000000,
+        "chars": [],
+        "feats": {
+          "deck_big": [
+            {
+              "slug": "stub",
+              "name": "Stub player",
+              "ts": 1760000000,
+              "asc": 10,
+              "char": "STUBMOD_HEADLESS",
+              "n": 60
+            }
+          ]
+        },
+        "flawless": [],
+        "a10": []
+      },
+      "expect": [
+        {
+          "selector": "#hall-of-fame .hof-feat.hof-shown .site-row-name",
+          "visible": true
+        },
+        {
+          "selector": "#hall-of-fame .hof-feat.hof-shown .hof-under-char",
+          "new": true,
+          "visible": true
+        }
+      ]
+    }
+  ]
+}
