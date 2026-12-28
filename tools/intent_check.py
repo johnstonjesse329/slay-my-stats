@@ -13,6 +13,9 @@ Rules the runner follows:
   - One browser, a fresh context per check. Per check: open the page, wait for `ready_when` to be visible (the
     positive loaded state; if it never shows, the check is INCONCLUSIVE, never a pass), run the steps, then
     the expectations. Each expectation auto-waits up to 5 s; a failed feature assertion is never retried.
+  - One retry, for a stalled run-data download only (DataWatch): the page never reached `ready_when` and a
+    same-origin /users/ .json(.gz) request was still pending after STALL_PENDING_S, failed at network level, or
+    took over STALL_SLOW_S. The check is loaded once more in a fresh context; a second stall is inconclusive.
   - An expectation marked "new" must FAIL on the baseline build (origin/main) and pass everywhere else. With
     --baseline, a new expectation that passes, an old one that fails, or a ready_when/step that fails, is a
     failure with its own line (the last is inconclusive: the baseline could not show anything).
@@ -44,6 +47,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +60,9 @@ DEFAULT_VIEWPORT = (1920, 1080)
 EXPECT_TIMEOUT_MS = 5000
 READY_TIMEOUT_MS = 15000
 GOTO_TIMEOUT_MS = 30000
+STALL_PENDING_S = 5.0    # a data request still pending this long when the page gave up has stalled
+STALL_SLOW_S = 10.0      # as has a finished one that took longer than this
+STALL_OPTIONAL = ("/users/_fight-demand.json.gz",)   # the page works without these: never a stall
 
 # Site build/render inputs: a branch touching any of these changes what visitors see. Matched as a prefix
 # when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
@@ -493,7 +500,8 @@ def serve_local(worktree, players=(), startup_s: float = 180.0, *, rederive: boo
 def merge_results(a: "Result", b: "Result") -> "Result":
     """One verdict from two runs of the same release (plain specs, then re-derived ones)."""
     return Result(ok=a.ok and b.ok, inconclusive=a.inconclusive or b.inconclusive, failures=a.failures + b.failures,
-                  checks=a.checks + b.checks, passed=a.passed + b.passed, shots=a.shots + b.shots)
+                  checks=a.checks + b.checks, passed=a.passed + b.passed, shots=a.shots + b.shots,
+                  retries=a.retries + b.retries)
 
 
 @contextlib.contextmanager
@@ -569,6 +577,7 @@ class Result:
     checks: int = 0
     passed: int = 0
     shots: list = field(default_factory=list)
+    retries: int = 0
 
     def fail(self, line: str, inconclusive: bool = False) -> None:
         self.ok = False
@@ -679,6 +688,59 @@ def _need_playwright():
     return sync_playwright
 
 
+class DataWatch:
+    """A check page's run-data requests (same-origin /users/ paths ending .json or .json.gz), timed."""
+
+    def __init__(self, page, url: str):
+        self.origin = urllib.parse.urlsplit(url)[:2]
+        self.requests = {}   # request -> {"file", "start", "end", "failed", "status"}
+        self.page_error = False
+        page.on("pageerror", self._threw)
+        page.on("request", self._started)
+        page.on("response", self._answered)
+        page.on("requestfinished", lambda r: self._ended(r, False))
+        page.on("requestfailed", lambda r: self._ended(r, r.failure or "failed"))
+
+    def _started(self, request):
+        u = urllib.parse.urlsplit(request.url)
+        if (u[:2] == self.origin and u.path.startswith("/users/") and u.path.endswith((".json", ".json.gz"))
+                and u.path not in STALL_OPTIONAL):
+            self.requests[request] = {"file": u.path, "start": time.monotonic(), "end": None, "failed": False, "status": 0}
+
+    def _answered(self, response):
+        if response.request in self.requests:
+            self.requests[response.request]["status"] = response.status
+
+    def _threw(self, error):
+        self.page_error = True
+
+    def _ended(self, request, failed):
+        """`failed` is False, or request.failure. net::ERR_ABORTED is the page's own cancel, so it is forgotten."""
+        if failed == "net::ERR_ABORTED":
+            self.requests.pop(request, None)
+        elif request in self.requests:
+            self.requests[request].update(end=time.monotonic(), failed=bool(failed))
+
+    def stalled(self) -> tuple[str, str] | None:
+        """(file, what happened to it) for the worst stalled download right now, else None. A request the server
+        answered with an HTTP error is never one, and after any HTTP 5xx or uncaught page error there is none."""
+        if self.page_error or any(r["status"] >= 500 for r in self.requests.values()):
+            return None
+        now, found = time.monotonic(), []
+        for r in self.requests.values():
+            waited = (r["end"] or now) - r["start"]
+            if r["status"] >= 400:
+                continue
+            if r["end"] is None:
+                if waited > STALL_PENDING_S:
+                    found.append((0, -waited, r["file"], f"had not arrived after {waited:.0f} s"))
+            elif r["failed"]:
+                found.append((1, -waited, r["file"], f"failed to download after {waited:.0f} s"))
+            elif waited > STALL_SLOW_S:
+                found.append((2, -waited, r["file"], f"took {waited:.0f} s to arrive"))
+        return min(found)[2:] if found else None
+
+
 def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None, baseline: bool = False,
              player_default: str = DEFAULT_PLAYER, keep_shots: bool = False) -> Result:
     """Run every check of every spec (dicts, already validated) against base_url. See the module docstring."""
@@ -702,21 +764,28 @@ def run_spec(specs, base_url: str, *, cookie: str | None = None, shots_dir=None,
                     label = f"{slug}: {chk['name']}"
                     w, h = chk.get("viewport") or DEFAULT_VIEWPORT
                     touch = bool(chk.get("touch"))
-                    context = browser.new_context(viewport={"width": w, "height": h}, has_touch=touch, is_mobile=touch)
-                    if cookie and host == GAMMA_HOST:
-                        context.add_cookies([{"name": COOKIE_NAME, "value": cookie, "url": f"https://{GAMMA_HOST}",
-                                              "secure": True, "httpOnly": True, "sameSite": "Lax"}])
-                    page = context.new_page()
-                    try:
-                        _run_check(page, chk, url, label, baseline, res, player)
-                    finally:
-                        failed = len(res.failures) > before
-                        if shots and (failed or keep_shots):
-                            f = shots / f"{slug}--{branch_slug(chk['name'])}--{'fail' if failed else 'ok'}.png"
-                            with contextlib.suppress(Exception):
-                                page.screenshot(path=str(f))
-                                res.shots.append(str(f))
-                        context.close()
+                    for first_try in (True, False):
+                        context = browser.new_context(viewport={"width": w, "height": h}, has_touch=touch, is_mobile=touch)
+                        if cookie and host == GAMMA_HOST:
+                            context.add_cookies([{"name": COOKIE_NAME, "value": cookie, "url": f"https://{GAMMA_HOST}",
+                                                  "secure": True, "httpOnly": True, "sameSite": "Lax"}])
+                        page = context.new_page()
+                        stall = None
+                        try:
+                            stall = _run_check(page, chk, url, label, baseline, res, player, DataWatch(page, url), first_try)
+                        finally:
+                            failed = len(res.failures) > before
+                            if shots and (stall or failed or keep_shots):
+                                end = "stalled" if stall else "fail" if failed else "ok"
+                                f = shots / f"{slug}--{branch_slug(chk['name'])}--{end}.png"
+                                with contextlib.suppress(Exception):
+                                    page.screenshot(path=str(f))
+                                    res.shots.append(str(f))
+                            context.close()
+                        if not stall:
+                            break
+                        res.retries += 1
+                        print(f"RETRY {label}: {url}: {stall[0]} {stall[1]}; loading the page once more", flush=True)
                     if len(res.failures) == before:
                         res.passed += 1
         finally:
@@ -830,7 +899,10 @@ def _patch_runs_route(page, url: str, player: str, cfg: dict) -> dict:
     return state
 
 
-def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result, player: str = DEFAULT_PLAYER) -> None:
+def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Result, player: str = DEFAULT_PLAYER,
+               watch: DataWatch | None = None, first_try: bool = True) -> tuple[str, str] | None:
+    """One load of one check, its verdict added to res. Returns the stalled download (DataWatch.stalled) instead,
+    with nothing added, when a first try should be repeated."""
     folder = _stub_upload(page, chk["upload_stub"], url) if chk.get("upload_stub") else None
     patch = _patch_runs_route(page, url, player, chk["patch_runs"]) if chk.get("patch_runs") else None
     try:
@@ -841,8 +913,11 @@ def _run_check(page, chk: dict, url: str, label: str, baseline: bool, res: Resul
     try:
         page.locator(chk["ready_when"]).first.wait_for(state="visible", timeout=READY_TIMEOUT_MS)
     except Exception:
+        stall = watch.stalled() if watch else None
+        if stall and first_try:
+            return stall
         res.fail(f"{label}: {url}: {chk['ready_when']} never became visible: the page never reached its loaded state, "
-                 "so nothing was asserted", True)
+                 "so nothing was asserted" + (f" (second try: {stall[0]} {stall[1]})" if stall else ""), True)
         return
     if patch is not None and (patch["applied"] < 1 or patch["error"]):
         res.fail(f"{label}: {url}: patch_runs could not patch the newest run (patched {patch['applied']}"
@@ -921,7 +996,8 @@ def main(argv=None) -> int:
     for line in res.failures:
         print("FAIL " + line)
     print(f"intent: {res.passed}/{res.checks} check(s) {'passed' if res.ok else 'FAILED'}"
-          + (" (INCONCLUSIVE)" if res.inconclusive else "") + (f"; screenshots: {len(res.shots)}" if res.shots else ""))
+          + (" (INCONCLUSIVE)" if res.inconclusive else "") + (f"; retries: {res.retries}" if res.retries else "")
+          + (f"; screenshots: {len(res.shots)}" if res.shots else ""))
     return 0 if res.ok else 1
 
 

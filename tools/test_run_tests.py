@@ -488,10 +488,8 @@ def test_timing_warnings_and_preflight(tree):
     add(tree, "test_c.py", PASS)
     t = tree / "t.json"
     t.write_text(json.dumps({"infra/tests/test_a.py": 100, "infra/tests/test_b.py": 1}))
-    rc, out = run(tree, "--timings", str(t), "--deadline", "150", "--shard-over", "1000",
-                  "--stale-floor", "0")
+    rc, out = run(tree, "--timings", str(t), "--deadline", "150", "--shard-over", "1000")
     assert rc == 0, out
-    assert "stale timing for infra/tests/test_b.py" in out
     assert "estimated wall 100s" in out and "over 60%" in out
     assert "no timing entry for 1 file(s)" in out and "test_c.py" in out
 
@@ -872,3 +870,86 @@ def test_the_base_of_the_left_out_diff_can_be_given(tree, capsys):
     assert "against origin/main " in got and "WARNING: HEAD" not in got
     with pytest.raises(SystemExit):
         rt.main(args + ["--base", "before", "--changed"])
+
+
+@pytest.mark.parametrize("entry, explicit, want", [
+    (None, None, 240),                                       # unknown
+    ({"seconds": 0}, None, 240),
+    ({"seconds": 30}, None, 240),                            # normal
+    ({"seconds": 150}, None, 450),                           # slow
+    ({"seconds": 400}, None, 600),                           # over the ceiling
+    ({"seconds": 150, "capped": True}, None, 240),
+    ({"seconds": 150}, 5, 5),                                # explicit --cap
+    ({"seconds": 400}, 900, 900),
+])
+def test_file_cap(entry, explicit, want):
+    assert rt.file_cap(entry, explicit) == want
+
+
+# Seconds from a loaded full run against recorded ones. That run's median load was only 1.09 (many entries were
+# themselves recorded under load), so files recorded alone can still warn at it; at 1.5 they do not.
+@pytest.mark.parametrize("actual, usual, load, slow", [
+    (39.1, 2, 1.09, True),                                   # test_deploy_reuse with its old entry
+    (39.1, 35, 1.09, False),                                 # and with its calibrated one
+    (41.7, 20, 1.09, False),                                 # test_ingest
+    (52.5, 19, 1.09, True),                                  # test_feedback
+    (59.1, 24, 1.09, True),                                  # test_intent_check
+    (52.5, 19, 1.5, False),
+    (59.1, 24, 1.5, False),
+    (100, 20, 1.5, True),                                    # 5x over
+    (500, None, 1.0, False),
+])
+def test_slow_line_allows_for_the_runs_load(actual, usual, load, slow):
+    line = rt.slow_line("a.py", actual, usual, load)
+    assert bool(line) == slow
+    assert not slow or f"usually {usual} s (this run's load {load:.1f}x)" in line
+
+
+def test_run_load_needs_three_long_files_recorded_alone():
+    long = {"seconds": 10, "basis": "alone"}
+    others = [(30, {"seconds": 2, "basis": "alone"}), (30, {"seconds": 10, "basis": "run"}),
+              (30, {"seconds": 10, "basis": "estimated"}), (30, {**long, "capped": True})] * 3
+    assert rt.run_load([(30, long)] * 2 + others) is None
+    assert rt.run_load([(30, long)] * 3 + others) == 3
+    assert rt.run_load([(1, long)] * 3) == 1
+
+
+# A loaded full run: (file, seconds, recorded, basis, shards). test_deploy_reuse has its calibrated time here.
+FULL_RUN = [
+    ("deploy", 40.1, 22, "alone", 0), ("deploy_reuse", 39.1, 35, "alone", 0), ("feedback", 52.5, 19, "alone", 0),
+    ("ingest", 41.7, 20, "alone", 0), ("pick_layer_cache", 71.5, 23, "alone", 0),
+    ("intent_check", 59.1, 24, "alone", 0), ("pick_model", 69.4, 50, "alone", 2), ("run_db", 83.8, 23, "alone", 2),
+    ("ship", 75.1, 109, "alone", 3), ("run_tests", 105.2, 179, "estimated", 4),
+    ("auto_queue", 39.1, 43, "estimated", 0), ("whats_new", 53.2, 33, "estimated", 0),
+]
+
+
+def test_only_run_db_is_slow_in_the_loaded_run():
+    entry = {name: {"seconds": rec, "basis": basis} for name, _, rec, basis, _ in FULL_RUN}
+    load = rt.run_load((took, entry[name]) for name, took, _, _, shards in FULL_RUN if not shards)
+    slow = [name for name, took, rec, _, shards in FULL_RUN
+            if rt.slow_line(name, took, rec / shards + 1.1 if shards else rec, load)]
+    assert round(load, 2) == 2.27 and slow == ["run_db"]
+
+
+def test_a_slow_file_warns_and_still_passes(tree, monkeypatch, capsys):
+    add(tree, "test_b.py", "import time\ndef test_b():\n    time.sleep(2.5)\n")
+    t = tree / "t.json"
+    entries = {"infra/tests/test_b.py": 1}
+    for i in range(3):    # the reference files the load is read from
+        add(tree, f"test_ref{i}.py", PASS)
+        entries[f"infra/tests/test_ref{i}.py"] = {"seconds": 60, "basis": "alone"}
+    t.write_text(json.dumps(entries))
+    monkeypatch.setattr(rt, "SLOW_MARGIN_S", 0)
+    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(t),
+                  "--shard-over", "1000"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "!! SLOW: infra/tests/test_b.py took" in out, out
+    assert "of the 900s deadline" in out
+
+
+def test_a_stuck_test_times_out_on_the_default_cap(tree, monkeypatch, capsys):
+    add(tree, "test_t.py", "import time\ndef test_hang():\n    time.sleep(120)\n")
+    monkeypatch.setattr(rt, "CAP_FLOOR_S", 2)
+    rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(tree / "t.json")])
+    assert rc == 1 and "TIMEOUT: infra/tests/test_t.py" in capsys.readouterr().out

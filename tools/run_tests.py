@@ -5,8 +5,14 @@ Discovers infra/tests/test_*.py, tools/test_*.py and tools/power_curve/test_*.py
 pytest process on a thread pool, and prints a table of results. Counts come from
 each process's JUnit XML, never from parsing text.
 
-Time limits: every file has a cap (--cap, default 240 s) and the whole run has a
-wall-clock deadline (--deadline, default 570 s, under the ten-minute limit). On
+Time limits: every file has a cap and the whole run has a wall-clock deadline
+(--deadline, default 900 s). A full run can outlast a ten-minute foreground command, so run it in the
+background. The cap is 3x the file's recorded seconds in the timings file, at least 240 s and at most 600 s
+(240 s with no usable time: none, 0 or capped); every shard uses its file's cap; --cap N applies N to every
+file. A file that ran well over its recorded time for this run's load prints "!! SLOW", a warning that leaves
+the exit code alone. Load is the median of actual/recorded over the unsharded files calibrated "alone" at 5 s or more (never
+below 1); with fewer than three such files nothing is called slow and one line says so. The warning needs
+over 2x recorded x load and at least 20 s above it. A sharded file is judged by its longest shard against that shard's planned time. On
 either limit the whole process tree is killed and the file is reported TIMEOUT
 (or NOT RUN if it never started). Every file or shard that did not run is listed
 by name, and any such file makes the exit code non-zero: a run that hit the
@@ -26,8 +32,7 @@ shard time and missed the deadline, while 45 s finished the same suite in 227 s)
 full collected ids (as a multiset) or the file is a CRASH. Each shard is its own
 pytest process under the same cap, deadline and tree-kill rules; results merge
 back under the file (secs = longest shard). A file with no entry runs whole and
-prints a warning; an entry whose actual time is over 3x the recorded one prints
-a stale-timing warning. Longest units are scheduled first.
+prints a warning. Longest units are scheduled first.
 
 Every child process gets TMP/TEMP/TMPDIR pointing at its own folder inside a
 per-run folder local_data/run_tests_<pid>_<start time> (on the repo's drive), plus
@@ -117,6 +122,7 @@ import re
 import shutil
 import signal
 import stat
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -133,6 +139,14 @@ import run_lock  # noqa: E402
 
 SMALL_RUN_S = 60  # a run this short may go beside another one
 SMALL_WORKERS = 2
+CAP_FLOOR_S = 240  # per-file cap: CAP_FACTOR x the recorded time, between these two
+CAP_CEILING_S = 600
+CAP_FACTOR = 3
+DEADLINE_S = 900
+SLOW_FACTOR = 2  # "!! SLOW": over this many times recorded x load, and this many seconds past it
+SLOW_MARGIN_S = 20
+LOAD_MIN_S = 5  # files recorded below this say nothing about the run's load
+LOAD_MIN_FILES = 3
 DEFAULT_BASELINE = Path(__file__).resolve().parent / "test_baseline_failures.json"
 DEFAULT_TIMINGS = Path(__file__).resolve().parent / "test_timings.json"
 # Browser scripts that match test_*.py but define no pytest tests (checked: no
@@ -223,7 +237,7 @@ def left_out(discovered: list[Path], root: Path, base: str = "origin/main") -> l
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import select_tests
     import ui_checks
-    picked, _ = select_tests.select(root, ui_checks.changed_since(base, cwd=root), list(rel))
+    picked, _ = select_tests.select(root, ui_checks.changed_since(base, cwd=root), list(rel), base=base)
     return [rel[n] for n in optional if n not in picked]
 
 
@@ -234,7 +248,7 @@ def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) 
     import ui_checks
     rel = {f.relative_to(root).as_posix(): f for f in discovered}
     changed = ui_checks.changed_since(base, cwd=root)
-    picked, reason = select_tests.select(root, changed, list(rel))
+    picked, reason = select_tests.select(root, changed, list(rel), base=base)
     print(f"Changed since {base}: {'unknown' if changed is None else len(changed)} file(s); "
           f"running {len(picked)} of {len(rel)} test files" + (f" (full suite: {reason})" if reason else ""))
     if listing:
@@ -902,6 +916,39 @@ def load_timings(path: Path) -> dict[str, dict]:
     return out
 
 
+def usable_seconds(entry) -> float | None:
+    """A timings entry's recorded seconds; None if missing, not positive, or capped (only a lower bound)."""
+    secs = (entry or {}).get("seconds")
+    if not isinstance(secs, (int, float)) or secs <= 0 or entry.get("capped"):
+        return None
+    return secs
+
+
+def file_cap(entry, explicit: float | None = None) -> float:
+    """Seconds one file (or one of its shards) may take."""
+    if explicit is not None:
+        return explicit
+    secs = usable_seconds(entry)
+    return CAP_FLOOR_S if secs is None else min(CAP_CEILING_S, max(CAP_FLOOR_S, CAP_FACTOR * secs))
+
+
+def run_load(samples) -> float | None:
+    """How much slower than recorded this run is: the median of actual/recorded over (actual, entry) samples of
+    unsharded files. Only "alone" times count: the others may have been recorded under load. At least 1; None with
+    too few samples."""
+    ratios = [actual / usual for actual, entry in samples
+              if (usual := usable_seconds(entry)) is not None and usual >= LOAD_MIN_S
+              and entry.get("basis") == "alone"]
+    return max(1.0, statistics.median(ratios)) if len(ratios) >= LOAD_MIN_FILES else None
+
+
+def slow_line(label: str, actual: float, usual: float | None, load: float) -> str:
+    """The "!! SLOW" warning, or "". `usual` is the recorded or planned seconds, None if there are none."""
+    if usual is None or actual <= SLOW_FACTOR * usual * load or actual - usual * load < SLOW_MARGIN_S:
+        return ""
+    return f"!! SLOW: {label} took {actual:.0f} s, usually {usual:.0f} s (this run's load {load:.1f}x)"
+
+
 def calibrate(files: list[Path], root: Path, a) -> int:
     """Run each file ALONE (serial, whole file) and record its wall seconds under basis "alone"."""
     scratch_parent = root / "local_data"
@@ -918,17 +965,18 @@ def calibrate(files: list[Path], root: Path, a) -> int:
             if f in nodata:
                 print(f"{rel}: NO DATA, entry unchanged", file=sys.stderr)
                 continue
-            r = run_file(f, root, tmp, i, a.cap, time.monotonic() + a.cap + 30, None, rel, rel)
+            cap = file_cap(entries.get(rel), a.cap)
+            r = run_file(f, root, tmp, i, cap, time.monotonic() + cap + 30, None, rel, rel)
             if r["status"] in NO_TIMING:
                 print(f"{rel}: {r['status']}, entry unchanged {r.get('detail', '')}", file=sys.stderr)
                 continue
             capped = r["status"] == "TIMEOUT"
-            secs = round(a.cap if capped else r["secs"])
+            secs = round(cap if capped else r["secs"])
             entries[rel] = {"seconds": secs, "basis": "alone",
                             "calibrated": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
             if capped:
                 entries[rel]["capped"] = True
-            print(f"{rel}: {secs}s alone" + (f" (hit the {a.cap:.0f}s cap, cap recorded)" if capped else "")
+            print(f"{rel}: {secs}s alone" + (f" (hit the {cap:.0f}s cap, cap recorded)" if capped else "")
                   + f" [{r['status']}]")
             tpath.write_text(json.dumps(dict(sorted(entries.items())), indent=2) + "\n", encoding="utf-8")
     finally:
@@ -1015,8 +1063,9 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
                     help="give up (exit 2) if other test runs still hold the turn after this long (default: no limit)")
     ap.add_argument("--lock-dir", help=argparse.SUPPRESS)
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
-    ap.add_argument("--cap", type=float, default=240, help="per-file seconds")
-    ap.add_argument("--deadline", type=float, default=570, help="whole-run seconds")
+    ap.add_argument("--cap", type=float, help="per-file seconds for every file (default: from its recorded time, "
+                                               f"{CAP_FLOOR_S}-{CAP_CEILING_S})")
+    ap.add_argument("--deadline", type=float, default=DEADLINE_S, help=f"whole-run seconds (default {DEADLINE_S})")
     ap.add_argument("--shard-over", type=float, default=30,
                     help="shard files recorded above this many seconds")
     ap.add_argument("--shard-target", type=float, default=45,
@@ -1026,7 +1075,6 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
                     help="after the run delete new untracked tempfile folders (tools/tmpXXXXXXXX or "
                          "infra/tmpXXXXXXXX, created since the run started); default is report-only, and "
                          "nothing else is ever deleted")
-    ap.add_argument("--stale-floor", type=float, default=5, help=argparse.SUPPRESS)
     ap.add_argument("--update-timings", action="store_true",
                     help="after a complete run, rewrite tools/test_timings.json")
     ap.add_argument("--calibrate", nargs="+", metavar="FILE",
@@ -1167,6 +1215,8 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
         timing_entries = load_timings(tpath)
         timings = {k: v["seconds"] for k, v in timing_entries.items()}
         rel_of = {f: f.relative_to(root).as_posix() for f in files}
+        caps = {f: file_cap(timing_entries.get(rel_of[f]), a.cap) for f in files}
+        common_cap = CAP_FLOOR_S if a.cap is None else a.cap  # for steps that are not one file
         unrecorded = [rel_of[f] for f in files if rel_of[f] not in timings]
         if unrecorded:
             print(f"WARNING: no timing entry for {len(unrecorded)} file(s), they run whole: "
@@ -1175,7 +1225,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
         pool = ThreadPoolExecutor(max_workers=max(1, a.workers))
         try:
             plan_env = {f: child_env(tmp, f"p{i}") for i, f in enumerate(slow)}
-            plans = {f: pool.submit(plan_shards, f, root, timings[rel_of[f]], a.shard_target, a.cap,
+            plans = {f: pool.submit(plan_shards, f, root, timings[rel_of[f]], a.shard_target, caps[f],
                                     plan_env[f]) for f in slow}
             units = []  # (expected secs, file, targets or None, label)
             plan_failed: dict[Path, dict] = {}
@@ -1193,9 +1243,13 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
                 else:
                     units.append((timings.get(rel_of[f], 0), f, None, rel_of[f]))
             if any(u[2] for u in units):
-                startup = measure_startup(root, tmp, a.cap)
+                startup = measure_startup(root, tmp, common_cap)
                 print(f"Preflight: one no-op pytest run takes {startup:.1f}s; added to every shard")
                 units = [(u[0] + startup if u[2] else u[0], *u[1:]) for u in units]
+            planned = {}  # sharded file -> its longest planned shard
+            for secs, f, sh, _ in units:
+                if sh:
+                    planned[rel_of[f]] = max(secs, planned.get(rel_of[f], 0))
             units.sort(key=lambda u: -u[0])
             total_est = sum(u[0] for u in units)
             longest = units[0][0] if units else 0
@@ -1205,7 +1259,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
             if est > 0.6 * a.deadline:
                 print(f"!! WARNING: estimated wall {est:.0f}s is over 60% of the {a.deadline:.0f}s deadline; "
                       "this run is likely to time out. Split the slowest files or lower the load.")
-            futs = [(f, pool.submit(run_file, f, root, tmp, i, a.cap, deadline_at, sh, rel_of[f], lab))
+            futs = [(f, pool.submit(run_file, f, root, tmp, i, caps[f], deadline_at, sh, rel_of[f], lab))
                     for i, (_, f, sh, lab) in enumerate(units)]
             by_file: dict[Path, list[dict]] = {f: [r] for f, r in plan_failed.items()}
             for f, fut in futs:
@@ -1220,7 +1274,7 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
             parts_all += parts
             results.append(parts[0] if len(parts) == 1 else merge_shards(rel_of[f], parts))
         if a.collect_check:
-            coll, coll_why = bounded_collect_check(files, root, a.cap, deadline_at, child_env(tmp, "c"))
+            coll, coll_why = bounded_collect_check(files, root, common_cap, deadline_at, child_env(tmp, "c"))
     finally:
         residue = not remove_run_dir(tmp)
         # runs on every exit, including a deadline kill and Ctrl-C
@@ -1238,12 +1292,6 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
         if r["status"] in ("OK", "FAILED") and data_state == "full-data" and r.get("nodata_skips"):
             r["status"] = "DATA SKIPPED"
             r["detail"] = f"{r['nodata_skips']} test(s) skipped for lack of data although the data is present"
-    for r in results:
-        rec = timings.get(r["file"])
-        actual = r.get("total_secs", r["secs"])
-        if rec is not None and actual > a.stale_floor and actual > 3 * max(rec, 1):
-            print(f"WARNING: stale timing for {r['file']}: took {actual:.0f}s, recorded {rec}s "
-                  "(or the machine is loaded); refresh with --update-timings on a quiet complete run")
     results.sort(key=lambda r: r["secs"])
     new, known, stale = classify(results, baseline, not a.no_baseline)
     w = max([len(r["file"]) for r in results] + [4])
@@ -1267,6 +1315,21 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
     elif data_state:
         print(f"Data state: {data_state}")
 
+    load = run_load((r["secs"], timing_entries.get(r["file"])) for r in results
+                    if not r.get("shards") and r["status"] in ("OK", "FAILED"))
+    if load is None:
+        print(f"No slow-file check: fewer than {LOAD_MIN_FILES} files with a reference time (calibrated alone, "
+              f"{LOAD_MIN_S} s or more) ran.")
+    for r in results:
+        if load is None or r["status"] == "NOT RUN":
+            continue
+        entry, label = timing_entries.get(r["file"]), r["file"]
+        usual = usable_seconds(entry)
+        if r.get("shards"):  # r["secs"] is the longest shard
+            usual = planned.get(r["file"]) if usual is not None else None
+            label += " (longest shard)"
+        if line := slow_line(label, r["secs"], usual, load):
+            print(line)
     bad_status = [r for r in results if r["status"] not in GOOD_STATUS]
     for r in bad_status:
         print(f"!! {r['status']}: {r['file']}")

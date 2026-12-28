@@ -45,8 +45,9 @@
     "basis": "estimated"
   },
   "infra/tests/test_deploy_reuse.py": {
-    "seconds": 2,
-    "basis": "estimated"
+    "seconds": 35,
+    "basis": "alone",
+    "calibrated": "2026-12-28T08:44:18-0600"
   },
   "infra/tests/test_deploy_timings.py": {
     "seconds": 7,
@@ -315,9 +316,9 @@
     "calibrated": "2026-12-28T08:31:17-0600"
   },
   "tools/test_run_db.py": {
-    "seconds": 49,
+    "seconds": 23,
     "basis": "alone",
-    "calibrated": "2026-12-28T06:50:30-0600"
+    "calibrated": "2026-12-28T07:23:55-0600"
   },
   "tools/test_run_records_overkill.py": {
     "seconds": 2,

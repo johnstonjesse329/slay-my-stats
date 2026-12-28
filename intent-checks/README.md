@@ -93,6 +93,16 @@ replaced by that worktree's parse and every other stored run stays. The newest u
 one to list. No matching file, or more than one, refuses the run; so does an upload that gives the player no run or
 has any run held or rejected (the refusal gives the counts). Gamma and prod runs ignore the key.
 
+## Stalled data downloads
+
+If a page never shows `ready_when` while one of its data files (same-origin `/users/...` `.json` or `.json.gz`) has been
+pending over 5 s, failed at network level, or took over 10 s, the runner loads that check once more in a fresh browser
+context and prints a `RETRY` line naming the file. A second stall is inconclusive. Nothing else is retried: not a failed
+expectation or step, an HTTP 4xx/5xx, or a page that stays unready with its data delivered. A download the page cancelled
+itself and the optional `_fight-demand.json.gz` never count as stalled, and after an HTTP 5xx on any data file or an
+uncaught page error there is no retry (a 404 alone does not switch it off). With a screenshot folder,
+the first try's screenshot is kept as `...--stalled.png`.
+
 ## Patched runs
 
 A change that only shows on a run made with a particular mod (`mods` list of the run) can't be proved when no stored

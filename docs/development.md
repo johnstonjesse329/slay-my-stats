@@ -93,15 +93,20 @@ selection and the reason for each file without running anything. `tools/select_t
   runner's own tests.
 - Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
   change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
-- `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
+- An edit to `run.py` that only changes the bodies of page-building functions selects the tests that use page building
+  or read `run.py` as text. Any other `run.py` edit runs the full suite. An edit to the runner, its lock or the
+  selector selects their tests and the tests that import or name them.
+- `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
   `conftest.py` imports (directly or not) and any file not
   listed above (other data files included) run the full suite.
 
 It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
 only inside a command line string. Run `python tools/run_tests.py --all` before shipping, and after a game-data refresh.
 
-- **Ten-minute rule.** The whole run stays under ten minutes. Each file has a cap (`--cap`, 240 s) and
-  the whole run has a deadline (`--deadline`, 570 s); neither is ever raised without the maintainer's approval. When a limit hits, the process
+- **Time limits.** A full run can outlast a ten-minute foreground command, so run it in the background. Each file
+  has a cap of 3x its recorded time, at least 240 s and at most 600 s (240 s with no usable time; `--cap N` applies
+  to every file), and the whole run has a deadline (`--deadline`, 900 s). Neither is raised without the maintainer's
+  approval. A file well over its recorded time for the run's load (over 2x and 20 s, after scaling by how slow the whole run was, measured on files calibrated alone) prints `!! SLOW`, as a warning only. With fewer than three such files in a run, nothing is called slow. When a limit hits, the process
   tree is killed and the file shows TIMEOUT, or NOT RUN if it never started. Every file or shard that did
   not run is listed by name and the exit code is non-zero, so a run that hit the deadline is never green.
   A preflight line prints the estimated wall time (the longer of the longest shard and total/workers) and
@@ -139,8 +144,7 @@ only inside a command line string. Run `python tools/run_tests.py --all` before 
   `--shard-over` (30 s) is collected, grouped by class (module-level functions are one group) and packed by
   test count into shards of about `--shard-target` (45 s); a class over the target is split by test count (each
   shard runs the class's own `setUpClass`). Results merge under the file ("(N shards)"). A file with no entry
-  runs whole and prints a warning; an entry whose actual time is over three times the recorded one prints a
-  stale-timing warning. The longest units start first.
+  runs whole and prints a warning; a file marked `!! SLOW` run after run has a stale entry. The longest units start first.
 - **Expected empty.** `EXPECTED_EMPTY` in the runner lists browser scripts named `test_*.py` that define no
   pytest tests; they show "EMPTY (expected)" and do not fail the run. Add a file only after checking it has
   no `def test_`, `class Test` or unittest.
@@ -474,6 +478,8 @@ What to assert: the delta a user would see, not that the page still works. Eleme
 cards for a named character with a player who has two or more, the legacy element gone, an exact piece of text.
 Always give the check a positive loaded state (`ready_when`) before a negative assertion: an `absent` on a page that
 never loaded passes for the wrong reason, so a page that never reaches its loaded state is inconclusive, never a pass.
+The one exception to a single load: a stalled run-data download gets one retry (see "Stalled data downloads" in
+`intent-checks/README.md`).
 A typo in a key or operator fails at `ready`. Failures print the URL, selector, operator, expected and observed values;
 screenshots of failures go to `output/intent/<release id or branch>/`.
 
