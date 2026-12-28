@@ -78,6 +78,8 @@ slay-my-stats/
 │   ├── install_shared_hooks.py installs the pushed-history guard and pull-main hook for every worktree (core.hooksPath)
 │   ├── test_deploy_lock.py  the deploy lock and commit export, on a throwaway repo
 │   ├── browser_checks/      Playwright scripts to run by hand against a local preview (test_whatif.py, test_roster.py, ...); pytest does not collect them
+│   ├── check_month_stall.py browser check, by hand: a player page whose month downloads stall, reset or crawl
+│   ├── stall_server.mjs     the local HTTP/2 server that check puts in front of the preview
 │   ├── smoke_site.py        loads the deployed site as a visitor would (on gamma, also one /auth/upload); deploy.py runs it last
 │   ├── upload_check.py      gamma-only end-to-end check of the signed-in upload (minted test cookie, upload, replay, refusals)
 │   ├── build_user_blob.py   local history -> local_data/, as an upload would

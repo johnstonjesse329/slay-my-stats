@@ -121,6 +121,10 @@ profile on `/u/<slug>`, which it loads by fetching the catalog (`/catalog.<hash>
 `/users/<slug>.json.gz` and then all its month files at once, joining them into `window.DATA` and then loading
 `/app.<hash>.js`.
 
+A month download can start and then stop sending, so the page races a backup request for a month that has gone
+silent, and the first complete file wins. The silence allowed before a backup is 8 s while nothing has arrived and
+4 s once something has. After 30 s with nothing arriving, the page shows its error.
+
 ### Stored data
 
 | Key | Served | Contents |
