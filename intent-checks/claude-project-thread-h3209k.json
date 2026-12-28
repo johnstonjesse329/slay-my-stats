@@ -1,0 +1,60 @@
+{
+  "branch": "claude/project-thread-h3209k",
+  "summary": "The team page's rows for damage and block given to teammates no longer have a tooltip or a dotted underline",
+  "acceptance": [
+    "The two teammate rows in Player records keep their labels and numbers",
+    "Neither row has a tooltip, and on touch screens neither has a dotted underline"
+  ],
+  "player": "splitswigs",
+  "checks": [
+    {
+      "name": "Phone teammate rows have no tooltip",
+      "path": "/u/{player}#partners/milworkz",
+      "viewport": [
+        390,
+        844
+      ],
+      "touch": true,
+      "ready_when": ".partners-records",
+      "expect": [
+        {
+          "selector": ".partners-records th[scope='row']",
+          "text": "Most damage given to teammates in a turn"
+        },
+        {
+          "selector": ".partners-records th[scope='row']",
+          "text": "Most block given to teammates in a turn"
+        },
+        {
+          "selector": ".partners-records th[title]",
+          "absent": true,
+          "new": true
+        }
+      ]
+    },
+    {
+      "name": "Desktop teammate rows have no tooltip",
+      "path": "/u/{player}#partners/milworkz",
+      "viewport": [
+        1920,
+        1080
+      ],
+      "ready_when": ".partners-records",
+      "expect": [
+        {
+          "selector": ".partners-records th[scope='row']",
+          "text": "Most damage given to teammates in a turn"
+        },
+        {
+          "selector": ".partners-records th[scope='row']",
+          "text": "Most block given to teammates in a turn"
+        },
+        {
+          "selector": ".partners-records th[title]",
+          "absent": true,
+          "new": true
+        }
+      ]
+    }
+  ]
+}

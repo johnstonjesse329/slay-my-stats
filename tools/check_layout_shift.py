@@ -156,7 +156,7 @@ def check_hero(browser, base, size, fails):
 def main():
     ap = argparse.ArgumentParser(description="Check that images and the heading font do not shift the layout (local only).")
     ap.add_argument("--base", help="use this already running local server (localhost / 127.0.0.1 only)")
-    ap.add_argument("--profile", help="profile slug (default: first local profile with a solo and a linked multiplayer run)")
+    ap.add_argument("--profile", help="profile slug (default: the pinned profile)")
     ap.add_argument("--shots", type=Path, help="folder for screenshots of the held-back state")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()

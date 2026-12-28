@@ -53,7 +53,6 @@ const PARTNERS_TEXT = {
   notMatched: "Not matched",
   disagree: "Copies disagree",
   notRecorded: "Not recorded",
-  toPlayersOnPage: "To the players on this page",
   inOf: (k, n) => `in ${fmtInt(k)} of ${n}`,
   ascension: "Ascension",
   ascShort: "Asc",
@@ -297,8 +296,8 @@ const partnersFightList = run => Array.isArray(run.fights) ? run.fights : null;
 const PARTNERS_RECORDS = [
   { key: "damageTurn", mod: true, get: r => r.records?.damageInTurn ? { n: r.records.damageInTurn.n } : null },
   { key: "blockTurn", mod: true, get: r => r.records?.blockInTurn ? { n: r.records.blockInTurn.n } : null },
-  { key: "enabledDamage", mod: true, teammates: true, get: (r, s, o) => { const n = partnersEnabled(r, s, o, "damage"); return n === null ? null : { n }; } },
-  { key: "enabledBlock", mod: true, teammates: true, get: (r, s, o) => { const n = partnersEnabled(r, s, o, "block"); return n === null ? null : { n }; } },
+  { key: "enabledDamage", mod: true, get: (r, s, o) => { const n = partnersEnabled(r, s, o, "damage"); return n === null ? null : { n }; } },
+  { key: "enabledBlock", mod: true, get: (r, s, o) => { const n = partnersEnabled(r, s, o, "block"); return n === null ? null : { n }; } },
   { key: "debuffs", mod: true, get: (r, s) => { const n = partnersSeatPeak(r, s, "debuffsBySlot"); return n === null ? null : { n }; } },
   { key: "cardsGiven", mod: true, get: (r, s) => { const n = partnersSeatPeak(r, s, "cardsGivenBySlot"); return n === null ? null : { n }; } },
   { key: "relics", get: r => Array.isArray(r.finalRelics) ? { n: r.finalRelics.length } : null },
@@ -307,7 +306,7 @@ const PARTNERS_RECORDS = [
   { key: "flawless", sum: true, totals: true, get: r => { const f = partnersFightList(r); return f ? { n: f.filter(x => x.type === "boss" && x.won && x.dmg === 0).length } : null; } },
 ];
 
-// Each record for every player: [{key, mod, teammates, sum, totals, of, cells}], cells[i] = null (the
+// Each record for every player: [{key, mod, sum, totals, of, cells}], cells[i] = null (the
 // player's copies do not say) or {n, id, ts, slug, k}: the best in that player's own copy and the run
 // holding it (a sum record has no run), k = in how many of the `of` runs it was recorded.
 function partnersRecords(matched, players) {
@@ -327,7 +326,7 @@ function partnersRecords(matched, players) {
       if (!k) return null;
       return def.sum ? { n: total, k } : { ...best, k };
     });
-    return { key: def.key, mod: !!def.mod, teammates: !!def.teammates, sum: !!def.sum, totals: !!def.totals, of: matched.length, cells };
+    return { key: def.key, mod: !!def.mod, sum: !!def.sum, totals: !!def.totals, of: matched.length, cells };
   });
 }
 
@@ -877,13 +876,12 @@ function partnersSynergyHtml(rows) {
 // cells[i] = null (not recorded) or {n, html}. Nobody is marked as ahead of anyone else. A row where
 // only some players have data shows the site's muted dash for the others; a row with no data at all
 // shows one "Not recorded".
-function partnersRowHtml(label, note, cells, title = "") {
+function partnersRowHtml(label, note, cells) {
   const have = cells.filter(c => c);
   const tds = !have.length ? `<td colspan="${cells.length}">${partnersNone}</td>` : cells.map(c => `<td>${c ? c.html : PARTNERS_NONE}</td>`).join("");
   const lbl = `${label}${note ? `<small>${note}</small>` : ""}`;
-  const tip = title ? ` title="${escapeHtml(title)}"` : "";
-  return `<tr class="partners-lblrow" aria-hidden="true"><th colspan="${cells.length}"${tip}>${lbl}</th></tr>` +
-    `<tr><th scope="row"${tip}>${lbl}</th>${tds}</tr>`;
+  return `<tr class="partners-lblrow" aria-hidden="true"><th colspan="${cells.length}">${lbl}</th></tr>` +
+    `<tr><th scope="row">${lbl}</th>${tds}</tr>`;
 }
 
 // A record cell: the number linking to that player's run, a muted card name, "in k of N" when short.
@@ -970,7 +968,7 @@ async function renderPartnersTeam(box, slugs, token) {
       if (!partnersShowRow(row, matched.length)) return;
       if (row.mod) modShown = true;
       const label = PARTNERS_TEXT.record[row.key];
-      const html = partnersRowHtml(label, "", row.cells.map(c => partnersRecordCell(c, row.of)), row.teammates ? PARTNERS_TEXT.toPlayersOnPage : "");
+      const html = partnersRowHtml(label, "", row.cells.map(c => partnersRecordCell(c, row.of)));
       if (row.totals) totals += html; else body += html;
     });
     const modLine = modShown ? `<p class="chart-caption">${PARTNERS_TEXT.modCaption}</p>` : "";
