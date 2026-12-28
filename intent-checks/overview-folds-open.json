@@ -14,7 +14,7 @@
       "ready_when": ".asc-card",
       "expect": [
         {"selector": "#overview-fights button[aria-expanded='true']", "count": 1, "new": true},
-        {"selector": "#overview-section-nav + #overview-fold-all", "absent": true, "new": true},
+        {"selector": "#overview-fold-all + #overview-drafting-help", "count": 1, "new": true},
         {"selector": "#overview-fold-all", "visible": true}
       ]
     },
