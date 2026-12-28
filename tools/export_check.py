@@ -12,7 +12,7 @@ of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from t
                 nothing), so they run in a throwaway clone of the repo with the commit checked out (objects shared,
                 no hooks, no junctions), local_data/ready-builds/<sha7>-<pid>-tree, with the game data they read
                 copied in. 4 workers, 2 beside browser checks,
-                no test-run turn; a module check_tests runs is not run again.
+                no test-run turn.
 
 No deploy lock is taken and no deploy stamp is written (check_tests gets no commit). check_ui records each browser
 job that passed (deploy.record_ui_proofs), so a deploy of identical content does not run it again.
@@ -64,10 +64,9 @@ def changed_files(cwd, base: str, sha: str, paths: tuple = ()) -> list[str]:
 
 # ---- the tree tests, in a throwaway clone ----
 
-def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_WORKERS,
-               elsewhere: tuple = ()) -> tuple[int, str]:
+def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_WORKERS) -> tuple[int, str]:
     """Run `sha`'s own tree-scanning tests, with its own runner, in a clone of `local` made at `wt` with `sha`
-    checked out. `elsewhere`: files another step runs for this commit, so not run here. The caller removes `wt`."""
+    checked out. The caller removes `wt`."""
     local = Path(local)
     phases: list = []
     began = [time.monotonic()]
@@ -96,11 +95,6 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
             return CANNOT, f"listed in select_tests.ALWAYS but not in {sha[:7]}: {', '.join(missing)}"
         if not files:
             return CANNOT, f"{sha[:7]} lists no test in select_tests.ALWAYS"
-        for f in [f for f in files if f in elsewhere]:
-            say(f"export-check: {f} is run by the tests step; not run again.")
-            files.remove(f)
-        if not files:
-            return PASS, ""
         # The variable: this run neither waits for a turn of tools/run_lock.py nor holds one.
         env = {**os.environ, "RUN_TESTS_LOCK_HELD": "1"}
         cmd = [sys.executable, str(wt / "tools" / "run_tests.py"), "--files", *(str(wt / f) for f in files),
@@ -353,11 +347,8 @@ def check(deploy, base: str, sha: str, say=print, tree: Path | None = None) -> i
     else:
         say("export-check: browser step skipped: no covered file changed.")
     if tree:
-        # The tests step runs these modules on the export; the same file is not run a second time.
-        gate = deploy.gate_lists()[0] if test_files else ()
-        elsewhere = tuple(m.replace(".", "/") + ".py" for m in gate)
         workers = TREE_WORKERS if jobs else TREE_WORKERS_ALONE
-        lanes["tree"] = step("tree", lambda: tree_tests(deploy.LOCAL, sha, tree, say, workers, elsewhere))
+        lanes["tree"] = step("tree", lambda: tree_tests(deploy.LOCAL, sha, tree, say, workers))
     if lanes:
         deploy.run_lanes(lanes)
     codes = [code for code, _ in results.values()]

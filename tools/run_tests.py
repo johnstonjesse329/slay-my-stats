@@ -1012,10 +1012,22 @@ STATE_DATA = ("game_builds/*.json", "tools/power_curve/gamma_raw/**/*", "tools/p
 
 
 def _left_out_of_state(entry: str, name: str) -> bool:
-    """__pycache__, and untracked files under output/ and local_data/ (but test_check_run_data reads
-    local_data/users)."""
-    return "__pycache__/" in name or (entry.startswith("??") and name.startswith(("output/", "local_data/"))
-                                      and not name.startswith("local_data/users/"))
+    """__pycache__, and untracked files under output/ and local_data/."""
+    return "__pycache__/" in name or (entry.startswith("??") and name.startswith(("output/", "local_data/")))
+
+
+def _files_under(folder: Path):
+    """(path, stat) of every file below `folder`, in one scandir walk; nothing when it is not there."""
+    try:
+        with os.scandir(folder) as entries:
+            found = list(entries)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    for entry in found:
+        if entry.is_dir():
+            yield from _files_under(Path(entry.path))
+        else:
+            yield Path(entry.path), entry.stat()
 
 
 def state_difference(before: dict, after: dict) -> str:
@@ -1055,6 +1067,11 @@ def tree_state(root: Path, limit: float = STATE_LIMIT_S) -> dict | None:
                 state[name] = (status, st.st_size, st.st_mtime_ns)
             except (FileNotFoundError, NotADirectoryError):
                 state[name] = (status, None, None)
+        # ignored, so git never lists them, and test_check_run_data reads them
+        for path, st in _files_under(root / "local_data" / "users"):
+            if time.monotonic() > end:
+                return None
+            state[path.relative_to(root).as_posix()] = ("", st.st_size, st.st_mtime_ns)
     except (OSError, subprocess.SubprocessError):
         return None
     return state

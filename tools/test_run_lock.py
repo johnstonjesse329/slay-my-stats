@@ -433,7 +433,7 @@ def test_a_stopped_turn_gives_not_run_never_green(tmp_path):
 
 def test_the_state_sees_ignored_data_and_skips_output(tmp_path):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True, env=outer_env())
-    (tmp_path / ".gitignore").write_text("*.json\ngame_builds/\ntools/power_curve/gamma_raw/\n")
+    (tmp_path / ".gitignore").write_text("*.json\ngame_builds/\ntools/power_curve/gamma_raw/\nlocal_data/\n")
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "-c",
                     "commit.gpgsign=false", "commit", "-qm", "x", "--allow-empty"], check=True, capture_output=True,
                    env=outer_env())

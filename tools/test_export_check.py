@@ -279,14 +279,11 @@ class Child(unittest.TestCase):
         self.assertIn("python tools/refresh_fight_demand.py", out)
         self.assertNotIn(("build",), self.calls)
 
-    def test_four_workers_alone_two_beside_browser_checks_and_the_gate_modules_once(self):
-        for jobs, test_files, want in ((("job",), (), (2, ())), ((), (), (4, ())),
-                                       ((), ("run.py",), (4, ("infra/tests/test_x.py",)))):
+    def test_four_workers_alone_two_beside_browser_checks(self):
+        for jobs, want in ((("job",), 2), ((), 4)):
             fake, seen = self.deploy_with(jobs=jobs), []
-            fake.gate_lists = lambda: (("infra.tests.test_x",), set())
-            with mock.patch.object(ec, "changed_files", lambda cwd, base, sha, paths=():
-                                   list(test_files) if paths else []), \
-                    mock.patch.object(ec, "tree_tests", lambda *a: seen.append(a[-2:]) or (ec.PASS, "")):
+            with mock.patch.object(ec, "changed_files", lambda cwd, base, sha, paths=(): []), \
+                    mock.patch.object(ec, "tree_tests", lambda *a: seen.append(a[-1]) or (ec.PASS, "")):
                 ec.check(fake, BASE, SHA, lambda line: None, tree=Path("t"))
             self.assertEqual(seen, [want])
 
@@ -360,11 +357,6 @@ class Tree(unittest.TestCase):
         self.assertIn("workers 4", out)
         self.assertRegex(out, r"tree phases \(4 workers\): clone \d+s, data copy \d+s, "
                               r"runner start and collection \d+s, tests 0s\.")
-        self.said.clear()
-        self.remove()
-        self.assertEqual(ec.tree_tests(self.repo, self.good, self.wt, self.said.append, 2, ("tools/a.py",)),
-                         (ec.PASS, ""))
-        self.assertIn("tools/a.py is run by the tests step; not run again.", "\n".join(self.said))
 
     def test_a_listed_test_the_commit_lacks_or_without_a_row_is_no_verdict(self):
         lacking = commit(self.repo, "tools/select_tests.py", "ALWAYS = ('tools/a.py', 'tools/gone.py')")
