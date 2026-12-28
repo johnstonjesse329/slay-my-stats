@@ -98,7 +98,9 @@ has any run held or rejected (the refusal gives the counts). Gamma and prod runs
 If a page never shows `ready_when` while one of its data files (same-origin `/users/...` `.json` or `.json.gz`) has been
 pending over 5 s, failed at network level, or took over 10 s, the runner loads that check once more in a fresh browser
 context and prints a `RETRY` line naming the file. A second stall is inconclusive. Nothing else is retried: not a failed
-expectation or step, an HTTP 4xx/5xx, or a page that stays unready with its data delivered. With a screenshot folder,
+expectation or step, an HTTP 4xx/5xx, or a page that stays unready with its data delivered. A download the page cancelled
+itself and the optional `_fight-demand.json.gz` never count as stalled, and after an HTTP 5xx on any data file or an
+uncaught page error there is no retry (a 404 alone does not switch it off). With a screenshot folder,
 the first try's screenshot is kept as `...--stalled.png`.
 
 ## Patched runs

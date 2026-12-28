@@ -62,6 +62,7 @@ READY_TIMEOUT_MS = 15000
 GOTO_TIMEOUT_MS = 30000
 STALL_PENDING_S = 5.0    # a data request still pending this long when the page gave up has stalled
 STALL_SLOW_S = 10.0      # as has a finished one that took longer than this
+STALL_OPTIONAL = ("/users/_fight-demand.json.gz",)   # the page works without these: never a stall
 
 # Site build/render inputs: a branch touching any of these changes what visitors see. Matched as a prefix
 # when the entry ends in "/", else as the exact path. Everything build_site.py / run.py read from the
@@ -693,27 +694,38 @@ class DataWatch:
     def __init__(self, page, url: str):
         self.origin = urllib.parse.urlsplit(url)[:2]
         self.requests = {}   # request -> {"file", "start", "end", "failed", "status"}
+        self.page_error = False
+        page.on("pageerror", self._threw)
         page.on("request", self._started)
         page.on("response", self._answered)
         page.on("requestfinished", lambda r: self._ended(r, False))
-        page.on("requestfailed", lambda r: self._ended(r, True))
+        page.on("requestfailed", lambda r: self._ended(r, r.failure or "failed"))
 
     def _started(self, request):
         u = urllib.parse.urlsplit(request.url)
-        if u[:2] == self.origin and u.path.startswith("/users/") and u.path.endswith((".json", ".json.gz")):
+        if (u[:2] == self.origin and u.path.startswith("/users/") and u.path.endswith((".json", ".json.gz"))
+                and u.path not in STALL_OPTIONAL):
             self.requests[request] = {"file": u.path, "start": time.monotonic(), "end": None, "failed": False, "status": 0}
 
     def _answered(self, response):
         if response.request in self.requests:
             self.requests[response.request]["status"] = response.status
 
-    def _ended(self, request, failed: bool):
-        if request in self.requests:
-            self.requests[request].update(end=time.monotonic(), failed=failed)
+    def _threw(self, error):
+        self.page_error = True
+
+    def _ended(self, request, failed):
+        """`failed` is False, or request.failure. net::ERR_ABORTED is the page's own cancel, so it is forgotten."""
+        if failed == "net::ERR_ABORTED":
+            self.requests.pop(request, None)
+        elif request in self.requests:
+            self.requests[request].update(end=time.monotonic(), failed=bool(failed))
 
     def stalled(self) -> tuple[str, str] | None:
         """(file, what happened to it) for the worst stalled download right now, else None. A request the server
-        answered with an HTTP error is never one."""
+        answered with an HTTP error is never one, and after any HTTP 5xx or uncaught page error there is none."""
+        if self.page_error or any(r["status"] >= 500 for r in self.requests.values()):
+            return None
         now, found = time.monotonic(), []
         for r in self.requests.values():
             waited = (r["end"] or now) - r["start"]

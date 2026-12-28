@@ -761,13 +761,21 @@ class StallServer(ProfileServer):
     plan: list = []      # one entry per summary request, in order: "hold", "drop", "slow", "500"; past the end: served
     loads = 0
     release = threading.Event()
+    html = None          # served for /p/ instead of PROFILE_HTML
+    files: dict = {}     # path -> "hold" or "500", every time
 
     def do_GET(self):
         path = self.path.split("?")[0]
         cls = StallServer
         if path.startswith("/p/"):
             cls.loads += 1
-        how = cls.plan.pop(0) if path == "/users/zed.json.gz" and cls.plan else None
+        how = cls.plan.pop(0) if path == "/users/zed.json.gz" and cls.plan else cls.files.get(path)
+        if path.startswith("/p/") and cls.html:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(cls.html.encode())
+            return
         if how == "drop":
             return
         if how == "500":
@@ -801,8 +809,8 @@ class StalledDownload(unittest.TestCase):
         StallServer.loads, StallServer.release = 0, threading.Event()
         self.addCleanup(StallServer.release.set)
 
-    def run_it(self, plan, ready="#r", text="0", **kw):
-        StallServer.plan = list(plan)
+    def run_it(self, plan, ready="#r", text="0", html=None, files=None, **kw):
+        StallServer.plan, StallServer.html, StallServer.files = list(plan), html, files or {}
         c = {"name": "t", "path": "/p/{player}", "ready_when": ready, "expect": [{"selector": "#r", "text": text}]}
         spec = {"branch": "feat/x", "summary": "s", "acceptance": ["a"], "player": "zed", "checks": [c]}
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -826,7 +834,8 @@ class StalledDownload(unittest.TestCase):
         self.assertIn("second try: /users/zed.json.gz had not arrived", res.failures[0])
 
     def test_a_dropped_or_very_slow_download_is_retried(self):
-        res, lines = self.run_it(["drop"])
+        caught = PROFILE_HTML.replace("hidden=false;});", "hidden=false;}).catch(()=>{});")   # as the site does
+        res, lines = self.run_it(["drop"], html=caught)
         self.assertEqual((res.ok, StallServer.loads), (True, 2), res.failures)
         self.assertIn("failed to download", lines[0])
         StallServer.loads = 0
@@ -841,3 +850,26 @@ class StalledDownload(unittest.TestCase):
             res, lines = self.run_it(plan, **kw)
             self.assertEqual((res.ok, res.inconclusive, res.retries, StallServer.loads, lines),
                              (False, inconclusive, 0, 1, []), (plan, kw, res.failures))
+
+    def test_the_pages_own_cancel_and_an_optional_file_are_not_stalls(self):
+        cancel = "<div id=r hidden></div><script>fetch('/users/own.json.gz',{signal:AbortSignal.timeout(100)}).catch(()=>{});"
+        optional = "<div id=r hidden></div><script>fetch('/users/_fight-demand.json.gz')"
+        for html, held in ((cancel + "throw Error('bug')</script>", "/users/own.json.gz"),
+                           (cancel + "</script>", "/users/own.json.gz"),
+                           (optional + "</script>", "/users/_fight-demand.json.gz")):
+            StallServer.loads = 0
+            res, lines = self.run_it([], html=html, files={held: "hold"})
+            self.assertEqual((res.inconclusive, res.retries, StallServer.loads, lines), (True, 0, 1, []), html)
+
+    def test_a_page_error_or_a_5xx_switches_the_retry_off_but_a_404_does_not(self):
+        def page(first):
+            return PROFILE_HTML.replace("<script>", "<script>" + first, 1)
+        other = page("fetch('/users/opt.json.gz');")
+        for kw in ({"html": page("setTimeout(()=>{throw Error('bug')});")},
+                   {"html": other, "files": {"/users/opt.json.gz": "500"}}):
+            StallServer.loads = 0
+            res, lines = self.run_it(["hold"], **kw)
+            self.assertEqual((res.inconclusive, StallServer.loads, lines), (True, 1, []), kw)
+        StallServer.loads = 0
+        res, lines = self.run_it(["hold"], html=other)   # opt.json.gz is a 404 here
+        self.assertEqual((res.ok, res.retries, StallServer.loads, len(lines)), (True, 1, 2, 1), res.failures)
