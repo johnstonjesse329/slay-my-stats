@@ -252,7 +252,12 @@ def test_comments_between_definitions_do_not_count(monkeypatch, real):
 ], ids=["parser", "page+parser", "main", "constant", "import", "new-helper", "signature", "syntax"])
 def test_other_edits_of_run_py_are_the_full_suite(monkeypatch, real, edited):
     picked, reason = _pick(monkeypatch, real, edited)
-    assert set(picked) == set(real[0]) - set(st.TOOL_TESTS) and reason
+    try:
+        ast.parse(edited)
+        want = set(real[0]) - set(st.TOOL_TESTS)
+    except SyntaxError:     # not a confirmed edit, so the tool tests run too
+        want = set(real[0])
+    assert set(picked) == want and reason
 
 
 def test_a_page_helper_that_parser_code_also_calls_is_the_full_suite(monkeypatch, real):
@@ -263,7 +268,7 @@ def test_a_page_helper_that_parser_code_also_calls_is_the_full_suite(monkeypatch
 
 def test_an_unreadable_base_of_run_py_is_the_full_suite(monkeypatch, real):
     picked, reason = _pick(monkeypatch, real, PAGE, base=None)
-    assert set(picked) == set(real[0]) - set(st.TOOL_TESTS) and "run.py" in reason
+    assert set(picked) == set(real[0]) and "run.py" in reason
     monkeypatch.undo()
     assert st.base_text(ROOT, "no-such-ref", "run.py") is None
 
@@ -310,8 +315,10 @@ def test_tool_tests_run_only_for_a_workflow_change(workflow, changed, want):
     assert reason == "" and set(picked) - set(st.ALWAYS) == want
 
 
-def test_a_run_py_full_suite_leaves_the_tool_tests_out(workflow):
+def test_a_run_py_full_suite_leaves_the_tool_tests_out(workflow, monkeypatch):
     root, tests = workflow
+    (root / "run.py").write_text("X = 2\n", encoding="utf-8")
+    monkeypatch.setattr(st, "base_text", lambda *_: "X = 1\n")
     picked, reason = st.select(root, ["run.py"], tests)
     assert "run.py" in reason and set(picked) == {"tools/test_other.py"}
     picked, _ = st.select(root, ["run.py", "tools/test_run_lock.py"], tests)
@@ -325,9 +332,28 @@ def test_doubt_keeps_the_tool_tests(workflow, changed):
     assert reason and set(picked) == set(workflow[1])
 
 
-@pytest.mark.parametrize("name, text", [("tools/broken.py", "def (:\n"), ("tools/conftest.py", "import other\n")])
-def test_a_broken_source_or_a_conftest_keeps_the_tool_tests(workflow, name, text):
+@pytest.mark.parametrize("base", [None, "def (:\n"])
+def test_a_run_py_that_cannot_be_checked_keeps_the_tool_tests(workflow, monkeypatch, base):
     root, tests = workflow
+    (root / "run.py").write_text("X = 2\n", encoding="utf-8")
+    monkeypatch.setattr(st, "base_text", lambda *_: base)
+    picked, reason = st.select(root, ["run.py"], tests)
+    assert "could not be read" in reason and set(picked) == set(tests)
+
+
+def test_a_package_file_beside_run_py_keeps_the_tool_tests(workflow, monkeypatch):
+    root, tests = workflow
+    (root / "run.py").write_text("X = 2\n", encoding="utf-8")
+    monkeypatch.setattr(st, "base_text", lambda *_: "X = 1\n")
+    picked, reason = st.select(root, ["run.py", "infra/slay_my_stats/__init__.py"], tests)
+    assert "package file" in reason and set(picked) == set(tests)
+
+
+@pytest.mark.parametrize("name, text", [("tools/broken.py", "def (:\n"), ("tools/conftest.py", "import other\n")])
+def test_a_broken_source_or_a_conftest_keeps_the_tool_tests(workflow, monkeypatch, name, text):
+    root, tests = workflow
+    (root / "run.py").write_text("X = 2\n", encoding="utf-8")
+    monkeypatch.setattr(st, "base_text", lambda *_: "X = 1\n")
     (root / name).write_text(text, encoding="utf-8")
     for changed in (["tools/other.py"], ["run.py", "tools/other.py"]):
         picked, reason = st.select(root, changed, tests)
@@ -339,10 +365,8 @@ _DEPLOY = "a step only a real deploy runs; the tests stub it"
 _BROWSER = "a browser check; the tests stub the run"
 _REFRESH = "a step of refresh_game_data.py, which the tests stub"
 _PATHS = "release_run.py and intent_check.py name it; the tests never run it"
-_FIXTURE = "imported, and only run on fixtures; its own tests cover it"
 UNTESTED = {
-    **{f"tools/{n}.py": _DEPLOY for n in ("art_manifest", "build_known_ids", "rebuild_profiles", "rebuild_stats",
-                                          "smoke_site")},
+    **{f"tools/{n}.py": _DEPLOY for n in ("art_manifest", "build_known_ids", "rebuild_stats", "smoke_site")},
     **{f"tools/{n}.py": _BROWSER for n in (
         "check_bundle_smoke", "check_charts", "check_cls", "check_daily_only", "check_keyboard", "check_layout_shift",
         "check_nav_overlap", "check_numbers", "check_overflow", "check_partners_sections", "check_polish",
@@ -352,7 +376,6 @@ UNTESTED = {
         "export_game_data", "extract_card_data", "import_game_data")},
     **{f"tools/{n}.py": _PATHS for n in (
         "build_measured_cards", "preview", "serve_site", "synergy_precision")},
-    **{f"tools/{n}.py": _FIXTURE for n in ("game_builds", "game_data_resolver")},
     "tools/build_card_versions.py": "auto_queue.py runs it; its test stubs the run",
 }
 
