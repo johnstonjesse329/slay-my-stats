@@ -561,7 +561,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   background: var(--inset); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-ctl);
   font: inherit; font-size: var(--fs-sm);
 }
-.roster-controls { position: sticky; top: 0; z-index: 220; padding: 8px 0; background: rgba(11, 10, 23, 0.92); }
+.roster-controls { position: sticky; top: 0; z-index: 220; padding: 8px 0; background: var(--bg-deep); }
 @media (max-width: 700px), (max-height: 599px) { .roster-controls { position: static; } }
 /* The segmented control: one bordered 40px group; idle segments transparent and dim, hover a light
    wash, the selected one raised with white text. Used wherever one of a few choices is picked. */
