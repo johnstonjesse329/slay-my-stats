@@ -10,7 +10,7 @@ Badges are never worked out from stats; a run whose file carries none has none.
 """
 from collections import defaultdict
 
-from measured import dt, party_fights  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, read_fights  # derive_telemetry, loaded the way measured.py loads it
 
 
 def _slot(a):
@@ -51,11 +51,11 @@ def records(log, slot):
         if e["k"] == "fight0":
             encounters[e["f"]] = (e["a"].get("enc") or "").replace("ENCOUNTER.", "")
 
-    cause = {}                    # fight_hp.py's reading of every hit on a creature
-    for fight_events in party_fights(ev):
-        cause.update(dt.fight_hp.causes(fight_events))
+    # fight_hp.py's reading of every hit on a creature, and the turns a player took back: those
+    # give no turn records, since the log holds both versions of them.
+    cause, touched = read_fights(ev)
 
-    plays = defaultdict(set)      # (fight, turn) -> card instances played by hand
+    plays = defaultdict(set)      # (fight, turn) -> cards played by hand
     dmg = defaultdict(int)        # (fight, turn) -> dealt + overkill
     dealt = defaultdict(int)
     ovk = defaultdict(int)
@@ -72,7 +72,12 @@ def records(log, slot):
         a, k = e["a"], e["k"]
         key = (e["f"], e["t"])
         if k == "play1" and a.get("auto") is False and _slot(a) == slot:
-            plays[key].add(a.get("instance") if a.get("instance") is not None else e["q"])
+            # `playIndex` 0 is the play made by hand, so one card played twice counts twice.
+            # Older logs have no index: each card instance counts once.
+            if "playIndex" not in a:
+                plays[key].add(a.get("instance") if a.get("instance") is not None else ("q", e["q"]))
+            elif a["playIndex"] == 0:
+                plays[key].add(("q", e["q"]))
         elif k == "hit" and a.get("by") == "P" and a.get("t") != "P" \
                 and cause.get(dt.fight_hp.ref(e), "hit") in dt.COUNTED and _slot(a) == slot:
             n = a.get("total") or 0
@@ -83,6 +88,9 @@ def records(log, slot):
             dmg[key] += n + over
             dealt[key] += n
             ovk[key] += over
+            if key in touched:
+                over_total += over
+                continue
             # A card's hit only: what a power, orb or Osty hits for is not a card. The hit is
             # what the card swung for, overkill included; `dealt` is what it actually took off.
             if a.get("card") and (best_hit is None or n + over > best_hit["n"]):
@@ -97,10 +105,12 @@ def records(log, slot):
             blk_total += a.get("n") or 0
         elif k == "turn0" and a.get("targetSlot", 0) == slot:
             start[key] = a.get("energy")
+            cards.pop(key, None)   # energy gained before this is already in `energy`
         elif k == "energy+" and a.get("targetSlot", 0) == slot:
             cards[key] += a.get("n") or 0
 
     def top(table, extra=None):
+        table = {k: v for k, v in table.items() if k not in touched}
         if not table:
             return None
         key = max(table, key=lambda x: table[x])
@@ -110,8 +120,8 @@ def records(log, slot):
         return row
 
     energy = None
-    if new_mod and (start or cards):
-        keys = set(start) | set(cards)
+    keys = (set(start) | set(cards)) - touched
+    if new_mod and keys:
         best = max(keys, key=lambda x: (start.get(x) or 0) + cards.get(x, 0))
         energy = {"n": (start.get(best) or 0) + cards.get(best, 0), "start": start.get(best) or 0,
                   "fromCards": cards.get(best, 0), "fight": best[0], "turn": best[1], "enc": encounters.get(best[0])}

@@ -381,7 +381,7 @@ def derive(log, moves, build=None, junk=None):
     starts = [i for i, e in enumerate(events) if e.get("k") == "fight0"]
     fights = []
     fight = None
-    cause, is_ally = {}, None  # the open fight's, from fight_hp.read
+    cause, is_ally, undone = {}, None, set()  # the open fight's, from fight_hp.read
     turn = None
     seen_openers = set()
     # The last enemy hit on the player that no `recv` has followed yet. Every hit has a
@@ -433,7 +433,8 @@ def derive(log, moves, build=None, junk=None):
             close_turn()
             fight = _new_fight(e.get("f", 0), a)
             n = len(fights)
-            cause, is_ally = fight_hp.read(events[starts[n]:starts[n + 1] if n + 1 < len(starts) else len(events)])
+            cause, is_ally, undone, _ = fight_hp.read(
+                events[starts[n]:starts[n + 1] if n + 1 < len(starts) else len(events)])
             fight["attempt"] = _attempt(a)
             fight["abandoned"] = False
             fights.append(fight)
@@ -472,6 +473,9 @@ def derive(log, moves, build=None, junk=None):
         if fight.get("closed"):
             continue
 
+        # Player HP lost on a turn that was then taken back (fight_hp.py): its HP doesn't count.
+        took_back = bool(undone) and fight_hp.ref(e) in undone
+
         if kind == "hp" and a.get("c") == PLAYER and type(a.get("targetSlot")) is int:
             fight["hpNowBySlot"][a["targetSlot"]] = a.get("hp")
         elif kind == "die" and a.get("c") == PLAYER and a.get("stop") is False:
@@ -487,7 +491,7 @@ def derive(log, moves, build=None, junk=None):
                 elif kind == "hp":
                     delta = a.get("d")
                     if type(delta) is int:
-                        fight["hpLostBySlot"][slot] += max(0, -delta)
+                        fight["hpLostBySlot"][slot] += 0 if took_back else max(0, -delta)
                     else:
                         fight["incomingBySlot"] = None
                 else:
@@ -499,7 +503,7 @@ def derive(log, moves, build=None, junk=None):
                         if kind == "hit":
                             fight["playerHits"][result] += 1
                             incoming[slot]["blocked"] += blocked
-                            incoming[slot]["taken"] += taken
+                            incoming[slot]["taken"] += 0 if took_back else taken
                         else:
                             fight["playerReceipts"][result] += 1
                     else:
@@ -675,7 +679,7 @@ def derive(log, moves, build=None, junk=None):
             turn["dmg_other"] += amount
             fight["dmg_other"] += amount
         elif kind == "hit" and a.get("t") == PLAYER and a.get("by") != PLAYER:
-            unreceived = a
+            unreceived = {**a, "unb": 0, "ovk": 0} if took_back else a
         elif kind == "die" and a.get("c") == PLAYER and unreceived is not None:
             # The killing blow, counted from its `hit`: `unb` is what took the HP that
             # was left, `ovk` what was left over after that.
@@ -692,17 +696,18 @@ def derive(log, moves, build=None, junk=None):
             # Counting it as enemy demand made 133 points of hits look like 175, and
             # counting the matching hit as ours inflated the damage we dealt.
             self_inflicted = a.get("by") == PLAYER
+            lost = 0 if took_back else a.get("unb") or 0
             if self_inflicted:
-                turn["self_taken"] += a.get("unb") or 0
+                turn["self_taken"] += lost
                 turn["self_blocked"] += a.get("blk") or 0
             else:
-                turn["taken"] += a.get("unb") or 0
+                turn["taken"] += lost
                 turn["blocked"] += a.get("blk") or 0
         elif kind == "hp":
             delta = a.get("d") or 0
             if a.get("c") == PLAYER:
                 if delta < 0:
-                    fight["hp_in"] += -delta
+                    fight["hp_in"] += 0 if took_back else -delta
                 else:
                     fight["hp_out"] += delta
             elif is_ally(a.get("targetId", a.get("c")), a.get("c")):
@@ -711,8 +716,8 @@ def derive(log, moves, build=None, junk=None):
                 # The game saying "infinite", not damage. Waterfall Giant logs a
                 # billion; averaging that in would bury every real number.
                 fight["enemy_sentinel"] += 1
-            elif delta < 0 and cause.get(fight_hp.ref(e)) not in COUNTED:
-                if cause.get(fight_hp.ref(e)) != "dead":
+            elif delta < 0 and (why := cause.get(fight_hp.ref(e))) not in COUNTED:
+                if why not in ("dead", "undone"):
                     fight["enemy_uncounted"] += -delta
             elif delta < 0:
                 # Includes the blow that killed it: the killing blow is the most
