@@ -33,10 +33,11 @@ _REAL_LOAD_DEFS = run_db.load_defs
 _DEF_TABLES = ("card_defs", "relic_defs", "potion_defs")
 _DEFS_DIR = None
 _DEFS_DDL = {}
+_REAL_ROOT = run_db.GAME_ROOT  # taken at import: a test that patches GAME_ROOT must not get the cached real data
 
 
 def cached_load_defs(con, rs):
-    if Path(rs.root) != Path(run_db.GAME_ROOT):
+    if Path(rs.root) != Path(_REAL_ROOT):
         return _REAL_LOAD_DEFS(con, rs)
     if not _DEFS_DDL:
         import duckdb
@@ -1412,13 +1413,26 @@ class PoolSize(unittest.TestCase):
             (tmp / "cards.json").write_text(json.dumps({S: {"title": "Strike", "type": "Attack", "rarity": "Basic"}}))
             write_month(tmp, "alice", "2026-01", [run_one()])
             write_month(tmp, "bob", "2026-01", [run_two()])
+            # one raw telemetry log, so the log-parsing pool runs too
+            sys.path.insert(0, str(Path(__file__).resolve().parent / "power_curve"))
+            import test_derive_telemetry as tdt
+            log = tdt.fight(hp1=71)
+            log[0]["a"]["enc"] = "ENCOUNTER.AEONGLASS_BOSS"  # a boss in the move table, for the intent guard
+            state = tdt.snap("turn0", [], enemies=(("first", 10, 10),))
+            state["creatures"][1]["move"] = "EBB_MOVE"
+            log.insert(next(i for i, e in enumerate(log) if e["k"] == "turn0") + 1, tdt.ev(9.5, "snap", **state))
+            logs = tmp / "tel"
+            (logs / "76561198000000001").mkdir(parents=True)
+            with gzip.open(logs / "76561198000000001" / "1000.json.gz", "wt", encoding="utf-8") as fh:
+                json.dump({"v": 3, "log": log, "truncated": False}, fh)
             alone, pooled = tmp / "out" / "alone.duckdb", tmp / "out" / "pooled.duckdb"
-            run_db.build(args_for(tmp, alone))
+            run_db.build(args_for(tmp, alone, telemetry_logs=str(logs)))
             real = run_db.multiprocessing.Pool
             with unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "2"}), \
                     unittest.mock.patch.object(run_db.multiprocessing, "Pool", wraps=real) as pool:
-                run_db.build(args_for(tmp, pooled))
-            pool.assert_called_once_with(2)
+                run_db.build(args_for(tmp, pooled, telemetry_logs=str(logs)))
+            self.assertEqual(pool.call_args_list, [unittest.mock.call(2)] * 2)  # run files, then telemetry logs
+            self.assertEqual(len(dump(pooled)["tel_runs"]), 1)
             self.assertEqual(dump(pooled), dump(alone))
 
 
