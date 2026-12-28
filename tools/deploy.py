@@ -159,7 +159,9 @@ import contextlib
 import base64
 import datetime
 from concurrent.futures import ThreadPoolExecutor
+import fnmatch
 import hashlib
+import importlib.metadata
 import importlib.util
 import io
 import json
@@ -172,6 +174,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import urllib.error
@@ -1778,6 +1781,25 @@ def record_ui_baseline(stage: str, commit: str, fingerprint: str) -> None:
     f.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# Ignored entries of the main checkout that are borrowed but that neither the build nor a browser check reads
+# (notes, editor and agent state, logs). Left out of the fingerprint, or any note edit would rerun every check.
+FINGERPRINT_IGNORES = (".claude", ".pytest_cache", "debug.log", "*.md", "*.code-workspace")
+
+
+def _input_digest(path: Path) -> str:
+    """sha256 of a borrowed file. fight_demand.json loses its "fetched" block first: every deploy refreshes
+    the file, and that block only says when."""
+    data = path.read_bytes()
+    if path.name == "fight_demand.json":
+        try:
+            doc = json.loads(data)
+            doc.pop("fetched", None)
+            data = json.dumps(doc, sort_keys=True).encode()
+        except (ValueError, AttributeError, TypeError):
+            pass   # not the expected shape: its raw bytes stand
+    return hashlib.sha256(data).hexdigest()
+
+
 def borrowed_fingerprint(local: Path | None = None, manifest: Path | None = None) -> str | None:
     """A fingerprint of the ignored inputs an export borrows from the main checkout (_borrowed_candidates):
     files by content, art folders by tools/art_manifest.json (check_art has just proved the art matches
@@ -1795,10 +1817,10 @@ def borrowed_fingerprint(local: Path | None = None, manifest: Path | None = None
         h = hashlib.sha256()
         for name in sorted(set(_borrowed_candidates(local))):
             p = local / name
-            if not p.exists():
+            if not p.exists() or any(fnmatch.fnmatch(name, pat) for pat in FINGERPRINT_IGNORES):
                 continue
             if p.is_file():
-                h.update(f"file {name} {hashlib.sha256(p.read_bytes()).hexdigest()}\n".encode())
+                h.update(f"file {name} {_input_digest(p)}\n".encode())
             elif name in art_dirs:
                 h.update(f"art {name} {art_hash}\n".encode())
             else:
@@ -1864,6 +1886,112 @@ def ui_skip_decision(stage: str, commit: str | None, fingerprint: str | None, re
         return False, f"could not decide ({e})"
 
 
+# ---- reusing a browser job that already passed on identical content (release.py export-check, then the deploy) ----
+
+UI_PROOF_MAX = 500   # passes kept, oldest dropped (a full run is a few dozen jobs)
+_PROOF_PARTS = (("tree", "the committed files"), ("borrowed", "the borrowed inputs (art, game data)"),
+                ("users", "the local profiles"), ("env", "Python or Playwright"))
+
+
+def _proof_file() -> Path:
+    found = git("rev-parse", "--git-common-dir", cwd=LOCAL)
+    if not found:
+        raise OSError(f"no git directory for {LOCAL}")
+    common = Path(found)
+    return (common if common.is_absolute() else Path(LOCAL) / common).resolve() / "slay-my-stats-ui-proof.json"
+
+
+def _folder_digest(folder: Path) -> str:
+    """Every file of `folder` by path and content."""
+    h = hashlib.sha256()
+    for root, dirs, files in os.walk(folder):
+        dirs.sort()
+        for fn in sorted(files):
+            fp = Path(root) / fn
+            h.update(f"{fp.relative_to(folder).as_posix()} {hashlib.sha256(fp.read_bytes()).hexdigest()}\n".encode())
+    return h.hexdigest()
+
+
+def ui_proof_key(commit: str | None) -> tuple[dict | None, str]:
+    """(what a browser job's pass depends on besides the job itself, "") or (None, why it can't be told).
+    Only an export holds exactly the commit's files, so a checkout (SRC with a .git) gets no key. The art
+    folders are read file by file here, not through art_manifest.json: export-check does not run check_art."""
+    try:
+        if not commit:
+            return None, "no commit"
+        if (Path(SRC) / ".git").exists():
+            return None, "the checks run on a checkout, not on an export of the commit"
+        borrowed = borrowed_fingerprint(LOCAL, manifest=Path(LOCAL) / "no-art-manifest")
+        if not borrowed:
+            return None, "the borrowed inputs could not be fingerprinted"
+        tree = git("rev-parse", "--verify", f"{commit}^{{tree}}", cwd=LOCAL)
+        if not tree:
+            return None, f"{commit[:7]} is not a commit here"
+        return {"tree": tree, "borrowed": borrowed,
+                "users": _folder_digest(Path(LOCAL) / "local_data" / "users"),
+                "env": f"{sys.version} playwright {importlib.metadata.version('playwright')}"}, ""
+    except Exception as e:   # any doubt runs the checks
+        return None, f"could not tell what the checks depend on ({type(e).__name__}: {e})"
+
+
+def _job_id(job) -> list:
+    return [job.check.name, job.check.script, *job.argv]
+
+
+def read_ui_proofs() -> list:
+    """The recorded passes, oldest first. Raises when the store is there but can't be read."""
+    f = _proof_file()
+    if not f.exists():
+        return []
+    passes = json.loads(f.read_text(encoding="utf-8"))["passes"]
+    if not isinstance(passes, list) or not all(isinstance(x, dict) for x in passes):
+        raise ValueError("not a list of passes")
+    return passes
+
+
+def reusable_jobs(jobs, key: dict) -> tuple[list, list, str]:
+    """(jobs that passed on this very key, jobs to run, why those run)."""
+    try:
+        passes = read_ui_proofs()
+    except Exception as e:
+        return [], list(jobs), f"the record of passes is unreadable ({type(e).__name__}: {e})"
+    reused, todo, reasons = [], [], []
+    for job in jobs:
+        same = [x for x in passes if x.get("job") == _job_id(job)]
+        if any(all(x.get(k) == v for k, v in key.items()) for x in same):
+            reused.append(job)
+            continue
+        todo.append(job)
+        differs = ([words for k, words in _PROOF_PARTS if same[-1].get(k) != key[k]] if same else [])
+        reason = f"{', '.join(differs)} differ from its last pass" if differs else "no pass recorded for it"
+        reasons.append(f"{job.label}: {reason}")
+    return reused, todo, "; ".join(reasons)
+
+
+def record_ui_proofs(jobs, key: dict) -> None:
+    """Add `jobs` as passed on `key`. Written whole and atomically; a write that loses to another session, or
+    fails, only means those jobs run again."""
+    if not jobs:
+        return
+    tmp = None
+    try:
+        try:
+            passes = read_ui_proofs()
+        except (ValueError, KeyError, TypeError):
+            passes = []   # a damaged store is replaced
+        new = [{"job": _job_id(j), **key} for j in jobs]
+        passes = [x for x in passes if x not in new] + new
+        f = _proof_file()
+        fd, tmp = tempfile.mkstemp(dir=f.parent, prefix=f.name + ".", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump({"passes": passes[-UI_PROOF_MAX:]}, out)
+        os.replace(tmp, f)
+    except Exception as e:
+        print(f"Check: could not record the UI passes ({type(e).__name__}: {e}).")
+        if tmp:
+            Path(tmp).unlink(missing_ok=True)
+
+
 def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     """
     Gamma only, after the build and before the upload: run the browser checks (tools/ui_checks.py) the files
@@ -1872,8 +2000,10 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
     no list names runs every check, and says so. A check that can't run (no local profiles, no Playwright, a
     browser that won't start, a timeout) is noted and doesn't stop the deploy. DEPLOY_SKIP_POPUPS=1,
     DEPLOY_SKIP_PARTNERS=1 and DEPLOY_SKIP_OVERFLOW=1 skip their groups.
-    Returns True only when the selected jobs all ran and passed, with no group skipped by DEPLOY_SKIP_* and
-    no check left unrun; a step that ran nothing returns False.
+    A job that already passed on the same committed tree, borrowed inputs, local profiles and Python and
+    Playwright versions (ui_proof_key; release.py export-check records them) is not run again.
+    Returns True only when the selected jobs all passed, now or on that identical content, with no group
+    skipped by DEPLOY_SKIP_* and no check left unrun; a step with no selected job returns False.
     With --rollback (tools/ship.py passes it for a rollback) nothing runs: the check table is this
     checkout's, and the older commit's scripts may not fit it.
     """
@@ -1901,12 +2031,28 @@ def check_ui(stage: str, commit: str | None, st: Step | None = None) -> bool:
         print(f"Check: no local profiles in {users}, skipping the UI checks.")
         st.skip("no local profiles")
         return False
+    key, why_not = ui_proof_key(commit)
+    if key:
+        reused, todo, why_not = reusable_jobs(todo, key)
+        if reused:
+            print(f"Check: reused {len(reused)} UI job pass(es) recorded on identical content: "
+                  + ", ".join(j.label for j in reused))
+    if why_not:
+        print(f"Check: not reused: {why_not}.")
+    if not todo:
+        st.skip("every selected job already passed on identical content")
+        return not skipped_groups
     print(f"Check: running {len(todo)} UI job(s) in a local browser, {ui_checks.default_cap()} slots...", flush=True)
     results = ui_checks.run_checks(todo, env={**os.environ, "SMS_LOCAL_USERS": str(users)}, cwd=SRC, python=sys.executable)
     for r in results:   # one row per job, so a slow check shows in the timings record, not only in the console
         TIMINGS.add(f"ui check {r.job.label or r.check.name}", getattr(r, "seconds", 0.0), within="ui checks",
                     status={"ok": "ok", "FAILED": "failed"}.get(r.status, "warned"), note=r.status)
     failed, unrun = ui_checks.report(results)
+    if key and not skipped_groups:
+        if ui_proof_key(commit)[0] == key:
+            record_ui_proofs([r.job for r in results if r.status == "ok"], key)
+        else:
+            print("Check: the inputs changed while the checks ran, so no pass is recorded.")
     if unrun:
         st.warn("could not run: " + ", ".join(unrun))
         print("Note: could not run (no verdict): " + ", ".join(unrun))

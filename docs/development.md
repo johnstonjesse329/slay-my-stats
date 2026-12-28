@@ -321,6 +321,13 @@ A failed fetch or rating cutoffs
 is for the owner only. It checks the branch alone, not the merged release, and leaves out
 the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
 
+Each browser job (a check with its pages and window sizes) that passes on an export is recorded in the git common
+dir (`slay-my-stats-ui-proof.json`, the newest 500). The gamma deploy does not run a job again when the same job
+passed with the same committed tree, ignored inputs (art and game data), local profiles and Python and Playwright
+versions. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
+could-not-run jobs are never recorded, nor is any run with a `DEPLOY_SKIP_*` check switch set. A merge that changes
+the tree runs everything it selects.
+
 #### Intent checks
 
 Regression checks and Q&A can all pass while the thing a branch was agreed to change never shipped, so every branch that

@@ -8,7 +8,8 @@ of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from t
   check_tests   when its TEST_FILES changed since the merge base with <base> (origin/gamma)
   check_ui      the browser checks tools/ui_checks.py selects for the files changed since then, on the export's build
 
-No deploy lock is taken and no deploy stamp is written (check_tests gets no commit, check_ui never records one).
+No deploy lock is taken and no deploy stamp is written (check_tests gets no commit). check_ui records each browser
+job that passed (deploy.record_ui_proofs), so a deploy of identical content does not run it again.
 Exit codes: 0 pass, 1 a check failed, 2 the checks could not run. RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner
 only) skips.
 """
