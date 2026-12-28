@@ -394,7 +394,10 @@
       const more = [];
       if (group.scrollLeft > 1) more.push("start");
       if (group.scrollLeft + group.clientWidth < group.scrollWidth - 1) more.push("end");
-      group.dataset.more = more.join(" ");
+      const value = more.join(" ");
+      if (group.dataset.more !== value) group.dataset.more = value;
+      // A row that fits has no position of the visitor's to keep: the next overflow shows the pressed button again.
+      if (group.clientWidth && group.scrollWidth <= group.clientWidth) input = scrolled = false;
     };
     // Centres the pressed button when an edge or its fade cuts it off. Sets scrollLeft only, so the page never moves.
     const reveal = () => {
