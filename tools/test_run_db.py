@@ -1043,6 +1043,26 @@ class OneTransaction(unittest.TestCase):
         self.assertEqual({k: v for k, v in meta_of(db).items() if k not in differs},
                          {k: v for k, v in meta_of(full).items() if k not in differs})
 
+    def test_a_rerun_after_a_failed_fresh_build_uses_the_current_schema(self):
+        import duckdb
+        self.three_files()
+        db = self.tmp / "out" / "runs.duckdb"
+        with unittest.mock.patch.object(run_db, "load_shop", side_effect=RuntimeError("injected")):
+            with self.assertRaisesRegex(RuntimeError, "injected"):
+                run_db.build(args_for(self.tmp, db))
+        con = duckdb.connect(str(db))
+        con.execute("ALTER TABLE timeline DROP COLUMN hp_known")  # as left by a SCHEMA that did not have it yet
+        con.close()
+        run_db.build(args_for(self.tmp, db))
+        self.assertIn("no data file was ever recorded", meta_of(db)["build_mode"])
+        con = duckdb.connect(str(db), read_only=True)
+        columns = [r[0] for r in con.execute("DESCRIBE timeline").fetchall()]
+        con.close()
+        self.assertIn("hp_known", columns)
+        full = self.tmp / "out" / "full.duckdb"
+        run_db.build(args_for(self.tmp, full, full=True))
+        self.assertEqual(dump(db), dump(full))
+
 
 class InsertRows(unittest.TestCase):
     def test_matches_executemany_around_the_chunk_size(self):

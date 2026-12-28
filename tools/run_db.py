@@ -49,7 +49,7 @@ most columns 95-100 % equal; the differences are in the build's own rules (resta
 `--telemetry` (an old telemetry.duckdb) is optional now and only seeds runs without a log.
 
 Every build, full or incremental, loads in one transaction: a failed build commits no rows. A new database
-is left with its empty tables, and a full rebuild has already removed the old file.
+is left with its empty tables (the next run rebuilds it in full), and a full rebuild has already removed the old file.
 
 Guard: before it commits, an incremental build compares with the table
 list and row counts it started from. A table gone, or any table with fewer rows (file-derived tables
@@ -1490,6 +1490,8 @@ def plan_files(data, files, db, full):
         if not ({"files", "run_files"} <= tables and set(SCHEMA) <= tables):
             raise ValueError("the file has no files / run_files bookkeeping (built by an older run_db)")
         keys = {r[0] for r in con.execute("SELECT DISTINCT derivation FROM files").fetchall()}
+        if not keys:  # a failed first build leaves empty tables of the SCHEMA it had, with no key to compare
+            raise ValueError("no data file was ever recorded (an earlier build did not finish)")
         if keys - {derivation_key()}:
             raise ValueError(f"schema or tool version changed (was {sorted(keys)}, now {derivation_key()})")
         existing = {r[0]: tuple(r[1:]) for r in con.execute("SELECT path, size, mtime_ns, parser FROM files").fetchall()}
