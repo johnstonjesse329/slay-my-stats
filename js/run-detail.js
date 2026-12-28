@@ -832,25 +832,11 @@ function showRunCopy(run, owner, note = "", players = null) {
 
   let cardsTitle = "";
   if (finalDeck.length > 0) {
-    const rarityOrder = ["Starter", "Common", "Uncommon", "Rare"];
-    const byCounts = {};
-    finalDeck.forEach(c => {
-      const r = cardInfo(c.id)?.rarity || "Unknown";
-      byCounts[r] = (byCounts[r] || 0) + 1;
-    });
-    cardsTitle = rarityOrder.filter(r => byCounts[r]).map(r => `${byCounts[r]} ${r}`).join(", ");
+    cardsTitle = rarityTitle(finalDeck.map(c => cardInfo(c.id)?.rarity), CARD_RARITY_ORDER);
   }
   let relicsTitle = "";
   if (finalRelics.length > 0) {
-    const relicRarityOrder = ["Starter", "Common", "Uncommon", "Rare", "Boss", "Event", "Ancient"];
-    const byCounts = {};
-    finalRelics.forEach(r => {
-      const id = r?.id || r;
-      const info = DATA.relicData && DATA.relicData[id];
-      const rarity = info?.rarity || "Unknown";
-      byCounts[rarity] = (byCounts[rarity] || 0) + 1;
-    });
-    relicsTitle = relicRarityOrder.filter(r => byCounts[r]).map(r => `${byCounts[r]} ${r}`).join(", ");
+    relicsTitle = rarityTitle(finalRelics.map(r => DATA.relicData?.[r?.id || r]?.rarity), RELIC_RARITY_ORDER);
   }
 
   const headlineStats = [
@@ -888,7 +874,7 @@ function showRunCopy(run, owner, note = "", players = null) {
   ].filter(Boolean);
 
   const roomItems = [
-    { label: "Events", value: tl.filter(n => n.type === "unknown" && !keepFight(n)).length },
+    { label: "Events", value: tl.filter(n => isEventNode(n) && !keepFight(n)).length },
     { label: "Rest sites", value: countType("rest_site") },
     { label: "Shops", value: countType("shop") },
   ];
@@ -2079,9 +2065,23 @@ const TYPE_LABEL = {
 };
 const TYPE_ORDER = ["elite","rest_site","unknown","monster","shop"];
 
+// A "?" room that held an event (one can also hold a fight, treasure or a shop).
+const isEventNode = n => n.type === "unknown" && String(n.enc || "").startsWith("EVENT.");
+
+// Rarity counts for a hover, known rarities in order and any other after them.
+// The card data calls a starting card "Basic"; on screen it reads "Starter".
+const CARD_RARITY_ORDER = ["Basic", "Common", "Uncommon", "Rare", "Event", "Ancient", "Curse", "Quest", "Token", "Status"];
+const RELIC_RARITY_ORDER = ["Starter", "Common", "Uncommon", "Rare", "Boss", "Shop", "Event", "Ancient"];
+function rarityTitle(rarities, order) {
+  const counts = {};
+  rarities.forEach(r => { const key = r || "Unknown"; counts[key] = (counts[key] || 0) + 1; });
+  return [...order.filter(r => counts[r]), ...Object.keys(counts).filter(r => !order.includes(r))]
+    .map(r => `${counts[r]} ${r === "Basic" ? "Starter" : r}`).join(", ");
+}
+
 function actCountPills(actNodes) {
   return TYPE_ORDER
-    .map(type => ({ type, n: actNodes.filter(n => n.type === type).length }))
+    .map(type => ({ type, n: actNodes.filter(type === "unknown" ? isEventNode : n => n.type === type).length }))
     .filter(r => r.n > 0)
     .map(r => `<span class="act-count-pill">${r.n} ${TYPE_LABEL[r.type]}</span>`)
     .join("");

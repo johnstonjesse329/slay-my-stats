@@ -481,7 +481,8 @@ function favTalliesYou(act = 0) {
     const byKind = picks[run.char] || (picks[run.char] = { cards: {}, relics: {} });
     [["cards", run.cardsOffered], ["relics", run.relicsOffered]].forEach(([kind, offered]) => {
       Object.entries(offered || {}).forEach(([id, locs]) => locs.forEach(loc => {
-        if (!loc.picked || (act && offerAct(run, loc.floor) !== act)) return;
+        // Handed over with no choice (loc.granted) is not a pick, as on the Relics page.
+        if (!loc.picked || loc.granted || (act && offerAct(run, loc.floor) !== act)) return;
         const q = byKind[kind][id] || (byKind[kind][id] = [0, 0, 0, 0]);
         q[0]++; q[1] += run.won ? 1 : 0;
         if (loc.type === "shop") { q[2]++; q[3] += run.won ? 1 : 0; }
