@@ -26,12 +26,46 @@ S, D = "CARD.STRIKE_IRONCLAD", "CARD.DEFEND_IRONCLAD"
 _POOL_ENV = unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "1"})
 
 
+# Loading the real card / relic / potion definitions of every game build is the largest fixed cost of a build and
+# is the same every time, so it is done once and replayed from parquet. A build with its own game_root (the tests
+# of the definitions and the resolver) always loads for real.
+_REAL_LOAD_DEFS = run_db.load_defs
+_DEF_TABLES = ("card_defs", "relic_defs", "potion_defs")
+_DEFS_DIR = None
+_DEFS_DDL = {}
+
+
+def cached_load_defs(con, rs):
+    if Path(rs.root) != Path(run_db.GAME_ROOT):
+        return _REAL_LOAD_DEFS(con, rs)
+    if not _DEFS_DDL:
+        import duckdb
+        source = duckdb.connect()
+        _REAL_LOAD_DEFS(source, rs)
+        for t in _DEF_TABLES:
+            source.execute(f"COPY {t} TO '{(Path(_DEFS_DIR.name) / t).as_posix()}.parquet' (FORMAT parquet)")
+            _DEFS_DDL[t] = source.execute("SELECT sql FROM duckdb_tables() WHERE table_name = ?", [t]).fetchone()[0]
+        source.close()
+    for t in _DEF_TABLES:
+        con.execute(_DEFS_DDL[t])
+        con.execute(f"INSERT INTO {t} SELECT * FROM read_parquet('{(Path(_DEFS_DIR.name) / t).as_posix()}.parquet')")
+
+
+_DEFS_PATCH = unittest.mock.patch.object(run_db, "load_defs", cached_load_defs)
+
+
 def setUpModule():
+    global _DEFS_DIR
+    _DEFS_DIR = tempfile.TemporaryDirectory()
+    _DEFS_DDL.clear()
     _POOL_ENV.start()
+    _DEFS_PATCH.start()
 
 
 def tearDownModule():
+    _DEFS_PATCH.stop()
     _POOL_ENV.stop()
+    _DEFS_DIR.cleanup()
 
 
 def node(floor, typ, enc="", act=1, **extra):
@@ -1347,6 +1381,20 @@ class RatingsMatchTheSite(unittest.TestCase):
             db = tmp / "out" / "runs.duckdb"
             run_db.build(args_for(tmp, db, demand=str(tmp / "none-here.json")))
             self.assertIn("ratings skipped", meta_of(db)["ratings"])
+
+
+class CachedDefs(unittest.TestCase):
+    def test_a_cached_load_equals_a_real_one(self):
+        import duckdb
+        got = []
+        for load in (_REAL_LOAD_DEFS, cached_load_defs):
+            con = duckdb.connect()
+            load(con, run_db.gdr.Resolver(run_db.GAME_ROOT))
+            got.append({t: (con.execute(f"DESCRIBE {t}").fetchall(),
+                            con.execute(f"SELECT * FROM {t} ORDER BY ALL").fetchall()) for t in _DEF_TABLES})
+            con.close()
+        self.assertTrue(all(rows for _, rows in got[0].values()))
+        self.assertEqual(got[1], got[0])
 
 
 class PoolSize(unittest.TestCase):

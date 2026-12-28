@@ -310,9 +310,9 @@
     "capped": true
   },
   "tools/test_run_db.py": {
-    "seconds": 40,
+    "seconds": 49,
     "basis": "alone",
-    "calibrated": "2026-12-20T14:35:13-0600"
+    "calibrated": "2026-12-28T06:50:30-0600"
   },
   "tools/test_run_records_overkill.py": {
     "seconds": 2,
