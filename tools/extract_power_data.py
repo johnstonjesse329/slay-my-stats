@@ -26,7 +26,7 @@ the power curve needs and writes power_data.json:
                fields per stack (Vicious, Dark Embrace, Demesne...), orb
                hooks (Loop, Coolant, Storm...), and synergy keys
   monsters   — HP and every move's intents, attacks with per-hit damage and
-               hit count, base and at the ascension that raises them
+               hit count, base, at the ascension that raises them, and in Dread
   encounters — the monsters each encounter can spawn
 
 The numbers on cards and relics stay in card_data.json / relic_data.json;
@@ -1655,38 +1655,138 @@ def add_economy(entry: dict, src: str, power: bool = False):
 # ---------------------------------------------------------------------------
 # Monsters
 
+ASC_CALL = r"AscensionHelper\.GetValueIfAscension\(AscensionLevel\.(\w+), (-?\d+), (-?\d+)\)"
+IS_DREAD = r"(?:AscensionHelper\.)?IsDread\(\)"
+# A declared int: the ascension call or a literal, plus what Dread adds on top.
+INT_EXPR = rf"(?:{ASC_CALL}|(-?\d+))(?:\s*\+\s*\({IS_DREAD} \? (-?\d+) : 0\))?"
+# A getter that only picks between two literals by game mode.
+DREAD_GETTER = (rf"\{{\s*get\s*\{{\s*if \((!?){IS_DREAD}\)\s*\{{\s*return (-?\d+);\s*\}}"
+                r"\s*return (-?\d+);\s*\}\s*")
+
+
 def resolve_values(src: str) -> dict[str, tuple]:
-    """Identifier -> (base, raised) for the monster's int properties and
-    constants: `X => AscensionHelper.GetValueIfAscension(Level, raised, base)`,
-    `X => 5`, `const int _x = 2`. `raised` is None when no ascension changes it."""
+    """Identifier -> (base, raised, level, dread) for the monster's int properties
+    and constants: `X => AscensionHelper.GetValueIfAscension(Level, raised, base)`,
+    `X => 5`, `const int _x = 2`. `raised` is None when no ascension changes it,
+    `dread` when the Dread game mode doesn't. A declaration that asks IsDread() in
+    a shape not read here is left out, so an attack using it fails check_monster
+    instead of losing the Dread part."""
     vals = {}
-    for name, level, raised, base in re.findall(
-            r"int (\w+) => AscensionHelper\.GetValueIfAscension\(AscensionLevel\.(\w+), (-?\d+), (-?\d+)\)", src):
-        vals.setdefault(name, (int(base), int(raised), level))
-    # The same call inside a getter, with something added on at run time: the listed
-    # figure is the part before that (The Forgotten's Dread, before Dexterity).
-    for name, level, raised, base in re.findall(
-            r"int (\w+)\s*\{\s*get\s*\{\s*int \w+ = AscensionHelper\.GetValueIfAscension"
-            r"\(AscensionLevel\.(\w+), (-?\d+), (-?\d+)\)", src):
-        vals.setdefault(name, (int(base), int(raised), level))
-    for name, v in re.findall(r"int (\w+) => (-?\d+);", src):
-        vals.setdefault(name, (int(v), None, None))
+    for name, expr in re.findall(r"int (\w+) => ([^;]*);", src):
+        m = re.fullmatch(INT_EXPR, expr.strip())
+        if m:
+            level, raised, base, literal, extra = m.groups()
+        else:
+            # The same call with something else added on at run time: the listed
+            # figure is the part before that.
+            m = None if "IsDread" in expr else re.match(ASC_CALL, expr)
+            if not m:
+                continue
+            (level, raised, base), literal, extra = m.groups(), None, None
+        base = int(literal if base is None else base)
+        raised = None if raised is None else int(raised)
+        dread = None if extra is None else (base if raised is None else raised) + int(extra)
+        vals.setdefault(name, (base, raised, level, dread))
+    for m in re.finditer(r"int (\w+)\s*(?=\{)", src):
+        name, body = m.group(1), braced(src, m.end())
+        if "IsDread" in body:
+            g = re.fullmatch(DREAD_GETTER, body)
+            if g:
+                first, second = int(g.group(2)), int(g.group(3))
+                base, dread = (first, second) if g.group(1) else (second, first)
+                vals.setdefault(name, (base, None, None, dread))
+            continue
+        # The ascension call inside a getter, with something added on at run time
+        # (The Forgotten's Dread attack, before Dexterity).
+        g = re.match(rf"\{{\s*get\s*\{{\s*int \w+ = {ASC_CALL}", body)
+        if g:
+            level, raised, base = g.groups()
+            vals.setdefault(name, (int(base), int(raised), level, None))
     for name, v in re.findall(r"const int (\w+) = (-?\d+);", src):
-        vals.setdefault(name, (int(v), None, None))
+        vals.setdefault(name, (int(v), None, None, None))
     return vals
 
 
 def value(token: str, vals: dict) -> tuple:
     token = re.sub(r"^\(\)\s*=>\s*", "", token.strip())
     if re.fullmatch(r"-?\d+", token):
-        return (int(token), None, None)
+        return (int(token), None, None, None)
     # Attacks that ramp keep the running figure in CurrentX, seeded from BaseX, and a
     # hit count that ramps is XTotalCount, starting from BaseXCount.
     return (vals.get(token) or vals.get(re.sub(r"^Current", "Base", token))
-            or vals.get(re.sub(r"^(\w+)TotalCount$", r"Base\1Count", token), (None, None, None)))
+            or vals.get(re.sub(r"^(\w+)TotalCount$", r"Base\1Count", token), (None, None, None, None)))
 
 
-INTENT = re.compile(r"new (\w+)Intent\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
+ATTACK_INTENTS = ("SingleAttack", "MultiAttack", "DeathBlow")
+# The one attack whose damage no source states: it is built during the fight.
+BUILT_DAMAGE = ("MONSTER.WATERFALL_GIANT", "EXPLODE_MOVE")
+
+
+def move_source(src: str, parent: str) -> str:
+    """The code a monster's moves come from: its own, else the class it inherits."""
+    return src if "new MoveState(" in src else parent
+
+
+def scan_moves(src: str, vals: dict) -> list[dict]:
+    """Every `new MoveState("X", method, intents...)`, whatever follows it."""
+    moves = []
+    for m in re.finditer(r"new MoveState\(", src):
+        args = call_args(src, m.start())
+        name = re.fullmatch(r"\"(\w+)\"", args[0]) if args else None
+        if not name:
+            continue  # check_monster reports it
+        intents = []
+        for arg in args[2:]:
+            for found in re.finditer(r"new (\w+)Intent\(", arg):
+                kind = found.group(1)
+                intent = {"type": kind}
+                if kind in ATTACK_INTENTS:
+                    parts = [a for a in call_args(arg, found.start()) if a]
+                    dmg = value(parts[0], vals) if parts else (None, None, None, None)
+                    hits = value(parts[1], vals) if len(parts) > 1 else (1, None, None, None)
+                    for key, (base, raised, _, dread) in (("dmg", dmg), ("hits", hits)):
+                        intent[key] = base
+                        if raised is not None:
+                            intent[f"{key}Asc"] = raised
+                        # Only where it differs from what a Dread run would read anyway.
+                        if dread is not None and dread != (base if raised is None else raised):
+                            intent[f"{key}Dread"] = dread
+                intents.append(intent)
+        moves.append({"id": name.group(1), "intents": intents})
+    return moves
+
+
+def check_monster(monster: str, mon: dict, src: str):
+    """Raises, naming the monster and move, when what was read doesn't account for
+    what `src` (move_source) declares. A move or a hit count missed here would
+    silently read as no damage, or one hit, in every report built on it."""
+    def fail(move, why):
+        raise SystemExit(f"extract_power_data: {monster} {move}: {why}")
+
+    attack = rf"new (?:{'|'.join(ATTACK_INTENTS)})Intent\b"
+    moves = {move["id"]: move["intents"] for move in mon["moves"]}
+    read_attacks = 0
+    for m in re.finditer(r"new MoveState\b", src):
+        end = src.find(";", m.start())
+        statement = src[m.start():end if end >= 0 else len(src)]
+        name = re.match(r"new MoveState\(\s*\"(\w+)\"", statement)
+        if not name:
+            fail("(unnamed)", f"a move whose name is not a literal: {statement[:80]!r}")
+        move = name.group(1)
+        if move not in moves:
+            fail(move, "declared in the source but not read")
+        attacks = [i for i in moves[move] if i["type"] in ATTACK_INTENTS]
+        declared = len(re.findall(attack, statement))
+        if declared != len(attacks):
+            fail(move, f"{declared} attack intents in the source, {len(attacks)} read")
+        read_attacks += len(attacks)
+        for intent in attacks:
+            for key in ("dmg", "hits"):
+                if intent.get(key) is None and not (key == "dmg" and (monster, move) == BUILT_DAMAGE):
+                    fail(move, f"attack with no {key}")
+    declared = len(re.findall(attack, src))
+    if declared != read_attacks:
+        fail("(outside a move)", f"{declared} attack intents in the source, {read_attacks} in its moves")
 
 
 def scan_monster(src: str, parent: str = "") -> dict:
@@ -1703,25 +1803,7 @@ def scan_monster(src: str, parent: str = "") -> dict:
             asc = re.search(r"GetValueIfAscension\(AscensionLevel\.\w+, (\d+), (\d+)\)", m.group(1))
             mon[key] = [int(asc.group(2)), int(asc.group(1))] if asc else (
                 [int(m.group(1))] * 2 if m.group(1).isdigit() else None)
-    moves = []
-    move_src = src if "new MoveState(" in src else parent
-    for m in re.finditer(r"new MoveState\(\"(\w+)\",\s*\w+,(.*?)\);", move_src):
-        intents = []
-        for kind, args in INTENT.findall(m.group(2)):
-            intent = {"type": kind}
-            if kind in ("SingleAttack", "MultiAttack", "DeathBlow"):
-                parts = [a.strip() for a in re.split(r",(?![^()]*\))", args) if a.strip()]
-                dmg = value(parts[0], vals) if parts else (None, None, None)
-                hits = value(parts[1], vals) if len(parts) > 1 else (1, None, None)
-                intent["dmg"] = dmg[0]
-                if dmg[1] is not None:
-                    intent["dmgAsc"] = dmg[1]
-                intent["hits"] = hits[0]
-                if hits[1] is not None:
-                    intent["hitsAsc"] = hits[1]
-            intents.append(intent)
-        moves.append({"id": m.group(1), "intents": intents})
-    mon["moves"] = moves
+    mon["moves"] = scan_moves(move_source(src, parent), vals)
     return mon
 
 
@@ -1854,7 +1936,9 @@ def main():
         if re.search(rf"abstract class {f.stem}\b", src):
             continue
         parent = read(parent_file) if parent_file and parent_file.exists() else ""
-        monsters[f"MONSTER.{game_id(f.stem)}"] = scan_monster(src, parent)
+        mid = f"MONSTER.{game_id(f.stem)}"
+        monsters[mid] = scan_monster(src, parent)
+        check_monster(mid, monsters[mid], move_source(src, parent))  # before anything is written
     encounters = {}
     for f in sorted((MODELS / "Encounters").glob("*.cs")):
         mons = sorted({f"MONSTER.{game_id(m)}" for m in re.findall(r"Monster<(\w+)>", read(f))})

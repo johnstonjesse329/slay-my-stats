@@ -161,6 +161,10 @@ with an event log. The "Keeping up, fight by fight" chart uses the same `fight_d
 it reads each fight's damage taken and turns against the average win on that fight, and ticks the floors that
 changed the deck. The offline deck-strength tools need `python tools/extract_power_data.py`, then
 `python tools/power_curve/export_strength.py` (writes `deck_strength.json`); nothing on the site reads those.
+`power_data.json` also holds every enemy move's damage and hits (base, Deadly Enemies, Dread), which the run
+database's `tel_turns.intent` is built from. The extractor stops without writing when a move or an attack in the
+source was not read. Moves a later game version removed are kept in `RETIRED_MOVES` in
+`tools/power_curve/telemetry_report.py`, so older logs still price them.
 
 Text and images are not re-derived, though — that was measurably wrong. Earlier versions re-implemented the
 game's text grammar and composited each card in Pillow, which read Tank's 1.5x damage multiplier as an int

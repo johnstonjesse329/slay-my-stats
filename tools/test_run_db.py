@@ -1270,6 +1270,18 @@ class IntentFromLogs(unittest.TestCase):
         db = self.build([dict(run_one(), ts=1000, asc=0)])
         self.assertEqual(self.intents(db), {1000: 22, 5000: 0})
 
+    def test_a_dread_run_reads_the_dread_tier(self):
+        self.assertEqual(run_db.intent_tier("dread", 10), "dread")
+        self.assertEqual(run_db.intent_tier("standard", 10), "deadly")
+        self.assertIsNone(run_db.intent_tier(None, None))
+
+    def test_stored_rows_are_rebuilt_when_the_move_tables_change(self):
+        before = run_db.tel_derivation()
+        self.assertEqual(run_db.tel_derivation(), before)
+        changed = {**run_db.intent_tables(), "dread": {"X": ([(1, 1)], 1.0)}}
+        with unittest.mock.patch.object(run_db, "_INTENT", changed):
+            self.assertNotEqual(run_db.tel_derivation(), before)
+
     def test_the_build_fails_when_every_intent_is_zero(self):
         self.log(1000, "INCREASING_INTENSITY_MOVE")  # in the table, deals no damage: coverage is fine, intent all 0
         with self.assertRaises(SystemExit) as caught:
