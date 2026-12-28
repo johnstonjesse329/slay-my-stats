@@ -1288,6 +1288,14 @@ def take_turn(a, root: Path, files: list[Path], held: list, on_turn=None, from_d
     return 0
 
 
+def not_green_reason(new: int, bad: int, not_run: int, residue: bool, new_top: int) -> str:
+    """Why a run with no new failure is not green, short enough for its progress record."""
+    parts = [f"{bad} test files crashed or could not be read" if bad else "",
+             f"{not_run} timed out or not run" if not_run else "",
+             "files left behind in the repo" if new_top else "", "a test process left residue" if residue else ""]
+    return "; ".join(x for x in parts if x)
+
+
 def main(argv: list[str] | None = None, on_turn=None) -> int:
     """`on_turn` runs once the run has its turn; only the command-line entry passes one."""
     held: list = []
@@ -1725,7 +1733,9 @@ def _main(argv: list[str] | None, held: list, on_turn, jobs: list) -> int:
     if warning:
         print(warning)
     code = 1 if (new or bad_status or unclean or not_run) else 0
-    job.end("stopped" if turn.why else "not green" if code else "green", turn.why)
+    why = turn.why or ("" if new or not code else not_green_reason(
+        len(new), len(bad_status), len(not_run), residue, len(new_top)))
+    job.end("stopped" if turn.why else "not green" if code else "green", why)
     print(f"RESULT: {'not green' if code else 'green'}")   # keep last: release.py run reads it from an adopted run
     return code
 

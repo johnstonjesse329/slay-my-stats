@@ -16,6 +16,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -32,6 +33,9 @@ KEEP_S = 7 * 86400
 RETRY_S = 0.2  # how long a replace is retried while a reader holds the file open
 END_RETRY_S = 2.0
 NAMES = 5
+HISTORY_ROWS = 500
+COUNT_RETRY_S = 0.02  # the next save carries the same data
+OURS = re.compile(r"(tests|release)-\d+-\w+\.json(\..+\.tmp)?")  # what this module writes; sweep touches nothing else
 
 
 def pid_alive(pid: int) -> bool:
@@ -214,7 +218,7 @@ class Job:
         s["failed"] += len(names)
         s["failures"] = (s["failures"] + names)[:NAMES]
         s["last_progress_at"] = time.time()
-        self.save()
+        self.save(COUNT_RETRY_S)
         if first:
             self.journal("first failure", name=names[0])
 
@@ -266,11 +270,14 @@ def _read(path: Path) -> dict | None:
 def sweep(folder: Path, now: float | None = None) -> None:
     """Remove the files of jobs that ended or died more than KEEP_S ago."""
     old = (now or time.time()) - KEEP_S
-    for path in [*folder.glob("*-*-*.json"), *folder.glob("*.tmp")]:
+    trim_history(folder)
+    for path in folder.glob("*"):
         try:
-            if path.stat().st_mtime >= old:
+            if not OURS.fullmatch(path.name) or path.stat().st_mtime >= old:
                 continue
             s = _read(path) if path.suffix == ".json" else None
+            if s is not None and "schema" not in s:
+                continue
             if s and s.get("ended") is None and s.get("proc_start") and proc_start(s["pid"]) == s["proc_start"]:
                 continue  # still running, however long it has said nothing
             path.unlink()
@@ -278,6 +285,19 @@ def sweep(folder: Path, now: float | None = None) -> None:
                 path.with_suffix(".jsonl").unlink(missing_ok=True)
         except (OSError, KeyError, TypeError):
             pass
+
+
+def trim_history(folder: Path) -> None:
+    """Keep history.jsonl to its newest HISTORY_ROWS rows."""
+    path = folder / "history.jsonl"
+    try:
+        rows = path.read_text(encoding="utf-8").splitlines()
+        if len(rows) > HISTORY_ROWS:
+            tmp = path.with_name(f"history.jsonl.{os.getpid()}.tmp")
+            tmp.write_text("\n".join(rows[-HISTORY_ROWS:]) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def start(kind: str, name: str, expected_s: float | None = None, total: int | None = None, parent: str | None = None,

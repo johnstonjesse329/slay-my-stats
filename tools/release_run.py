@@ -493,8 +493,10 @@ class Run:
         """This run is giving up: end the suite and drop its "running" record, unless it already has its result."""
         if not started or not started[0]:
             return
+        running = proc_start(started[0].pid) is not None  # one that had already died did not end on purpose
         started[0].kill()
-        progress.close_for(started[0].pid, "the release run gave up", self.repo)
+        if running:
+            progress.close_for(started[0].pid, "the release run gave up", self.repo)
         c = self.rel()
         r = ((c or {}).get("checks") or {}).get("tests") or {}
         if r.get("verdict") == "running" and log_result(r) is None:

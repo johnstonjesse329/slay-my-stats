@@ -39,12 +39,23 @@ BROKEN_AFTER = 3
 CONFIRM_S = 10                 # one look: the pause before a second look agrees that a release stopped
 SUMMARY_CUT = 100
 BRIEF_RUN_S = 60               # a test run outside a release is not mentioned before it is this old
-SCHEMA = 5                     # of the snapshot saved in the watch state; raise it when its shape changes
+SCHEMA = 6                     # of the snapshot saved in the watch state; raise it when its shape changes
 LONG_GO_AHEAD_S = 15 * 60      # ready for prod for longer than this is said to be unusual
 READY = "READY FOR PROD, waiting for the go-ahead"
 HEARTBEAT = "Still running."
 STILL_WAITING = "Still waiting for the go-ahead."
 STARTED = "Work started."
+REPRINT_S = 300                # an unacknowledged post with nothing new is printed again at most this often
+STOPPED_S = 180                # an open release with no program for this long has stopped
+OVER_S = 180                   # "twice its estimate" also needs this much over it
+STEP_QUIET_S = 600             # a recorded release step with no progress for this long (or 3x usual) looks stuck
+HISTORY_TAIL = 200_000
+RELEASE_ID = re.compile(r"\d{8}-(\d+)")
+STEP_WORDS = {"merge": "merging", "intent local": "checking the change", "tests start": "full test run",
+              "tests": "full test run", "gamma": "test site", "intent gamma": "checking the test site",
+              "upload": "upload check", "aws diff": "comparing AWS", "approval": "getting prod ready",
+              "prod before": "getting prod ready", "prod": "prod", "intent prod": "checking prod",
+              "prod check": "checking prod"}
 
 SCRIPT_RE = re.compile(r'(?:^|[\\/\s"])(release|run_tests|ship|deploy|upload_check|export_check|intent_check|'
                        r'prod_check)\.py"?(?=\s|$)(.*)', re.S)
@@ -125,7 +136,14 @@ def relevant(rows: list[dict]) -> list[dict]:
         if kind == "release" and not re.fullmatch(r"[a-z][a-z-]*", sub):
             continue
         found[r["pid"]] = {"kind": kind, "sub": sub, "pid": r["pid"], "ppid": r.get("ppid"), "cmd": cmd,
-                           "pids": [r["pid"]], "created": r.get("created")}
+                           "pids": [r["pid"]], "created": r.get("created"), "owner": None}
+        above, walked = by_pid.get(r.get("ppid")), set()
+        while kind == "run_tests" and above and above["pid"] not in walked:
+            walked.add(above["pid"])
+            if re.search(r'release\.py"?\s+(ready|run)\b', above.get("cmd") or ""):
+                found[r["pid"]]["owner"] = above["pid"]
+                break
+            above = by_pid.get(above.get("ppid"))
     for p in list(found.values()):
         outer = found.get(p["ppid"])
         if outer and outer["cmd"] == p["cmd"]:
@@ -144,7 +162,7 @@ def run_folder(main: Path, proc: dict) -> Path | None:
     return max(hits, key=lambda f: int(f.name.rsplit("_", 1)[1]), default=None)
 
 
-def test_runs(main: Path, common: Path, procs: list, release: dict | None) -> list[dict]:
+def test_runs(main: Path, common: Path, procs: list, release: dict | None, recorded: set) -> list[dict]:
     holders = {}
     for lane in ("main", "small"):
         try:
@@ -158,10 +176,10 @@ def test_runs(main: Path, common: Path, procs: list, release: dict | None) -> li
     for p in procs:
         if p["kind"] != "run_tests":
             continue
-        folder = run_folder(main, p)
+        folder = None if recorded & set(p["pids"]) else run_folder(main, p)  # a record says it better
         script = re.search(r'([A-Za-z]:[^"]*?)[\\/]tools[\\/]run_tests\.py', p["cmd"])
         tree = folder.parent.parent if folder else Path(script[1]) if script else None
-        run = {"pid": p["pid"], "created": p["created"], "lane": holders.get(p["pid"], (None, None))[0],
+        run = {"pid": p["pid"], "created": p["created"], "owner": p.get("owner"), "lane": holders.get(p["pid"], (None, None))[0],
                "files": holders.get(p["pid"], (None, None))[1],
                "release": check.get("pid") in p["pids"], "folder": tree.name if tree else None,
                "branch": progress.branch_of(tree) or None if tree else None, "started": None, "done": None, "last": None,
@@ -183,22 +201,37 @@ def test_runs(main: Path, common: Path, procs: list, release: dict | None) -> li
     return runs
 
 
+_TIMINGS: dict = {}
+
+
 def timing_rows(path: Path) -> list[dict]:
-    """The rows at the tail of the deploy timings file."""
+    """The rows at the tail of the deploy timings file, parsed once until it changes."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return []
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if _TIMINGS.get("key") != key:
+        _TIMINGS.update(key=key, rows=tail_rows(path, TIMINGS_TAIL))
+    return _TIMINGS["rows"]
+
+
+def tail_rows(path: Path, size: int = HISTORY_TAIL) -> list[dict]:
+    """The JSON lines in the last `size` bytes of a file."""
     try:
         with open(path, "rb") as f:
-            size = f.seek(0, 2)
-            f.seek(max(0, size - TIMINGS_TAIL))
-            lines = f.read().decode("utf-8", "replace").splitlines()[1 if size > TIMINGS_TAIL else 0:]
+            end = f.seek(0, 2)
+            f.seek(max(0, end - size))
+            lines = f.read().decode("utf-8", "replace").splitlines()[1 if end > size else 0:]
     except OSError:
-        lines = []
+        return []
     rows = []
     for line in lines:
         try:
             rows.append(json.loads(line))
         except ValueError:
             continue
-    return rows
+    return [r for r in rows if isinstance(r, dict)]
 
 
 def timing_normals(path: Path, stage: str) -> dict:
@@ -245,7 +278,7 @@ def deploy_of(main: Path, common: Path, procs: list) -> dict | None:
             "stalled": stalled[-1] if stalled else ("a step" if fresh_alert else None)}
 
 
-def release_records(state: dict) -> dict:
+def release_records(state: dict, jobs_done: list) -> dict:
     entries = state.get("entries") or {}
     history = state.get("history") or []
 
@@ -270,8 +303,19 @@ def release_records(state: dict) -> dict:
                               or (entries.get(b) or {}).get("summary") or b for b in c.get("members") or {}]}
 
     current = state.get("release")
-    durations = [epoch(c.get("deployed_at")) - epoch(c.get("built_at")) for c in history
-                 if c.get("state") == "deployed" and epoch(c.get("deployed_at")) and epoch(c.get("built_at"))]
+
+    def took(c):
+        built, prod = epoch(c.get("built_at")), epoch(c.get("deployed_at"))
+        approved = epoch((c.get("approval") or {}).get("at"))
+        if not (built and prod):
+            return None
+        if not approved:
+            return prod - built
+        # up to ready, plus the run to prod's own time: the wait for the go-ahead is not release time
+        return approved - built + next((r["seconds"] for r in reversed(jobs_done) if r.get("kind") == "release"
+                                        and r.get("name") == c.get("id") and r["at"] - r["seconds"] >= approved - 1), 0)
+
+    durations = [d for c in history if c.get("state") == "deployed" and (d := took(c))]
     durations = durations[-RELEASE_SAMPLE:]
     members = (current or {}).get("members") or {} if (current or {}).get("state") == "active" else {}
     queued = sorted(((b, e) for b, e in entries.items() if e.get("state") == "ready" and b not in members),
@@ -305,26 +349,30 @@ def collect(main: Path, common: Path, now: float, processes=list_processes) -> d
             return default
 
     state = part("release records", lambda: read_json(common / "release-queue.json"), None) or {}
-    records = part("release records", lambda: release_records(state), {
+    folder = part("progress records", lambda: progress.folder_for(main), main / "progress")
+    jobs, bad = part("progress records", lambda: read_records(folder, now), ([], []))
+    recorded = {pid for j in jobs if j["kind"] == "tests" for pid in (j["pid"], j["ppid"])}
+    records = part("release records", lambda: release_records(state, tail_rows(folder / "history.jsonl")), {
         "release": None, "recent": [], "normal_s": None, "normal_count": 0, "queue": []})
     snapshot = {
         "now": now, "processes_read": rows is not None, "stopped_confirmed": False,
-        "procs": [{k: p[k] for k in ("kind", "sub", "pid", "created")} |
+        "procs": [{k: p[k] for k in ("kind", "sub", "pid", "created", "owner")} |
                   {"continue": p["kind"] == "release" and "--continue" in p["cmd"],
                    "rollback": "--rollback" in p["cmd"], "redeploy": "--redeploy" in p["cmd"], **ready_args(p["cmd"]),
                    "ref": next(iter(re.findall(r"--(?:ref|redeploy)[ =]([0-9a-f]{7,40})", p["cmd"])), None)}
                   for p in procs],
         "deployed": part("deploy timings", lambda: [
-            {"at": epoch(x.get("ts")), "stage": x.get("stage"), "failed_step": x.get("failed_step")}
+            {"at": epoch(x.get("ts")), "stage": x.get("stage"), "failed_step": x.get("failed_step"),
+             "commit": x.get("commit")}
             for x in timing_rows(main / "local_data" / "deploy-timings.jsonl")[-5:]], []),
-        "tests": part("test runs", lambda: test_runs(main, common, procs, state.get("release")), []),
+        "tests": part("test runs", lambda: test_runs(main, common, procs, state.get("release"), recorded), []),
         "deploy": part("deploy", lambda: deploy_of(main, common, procs), None),
-        **records, "unreadable": unreadable, "gone_confirmed": [],
+        **records, "unreadable": unreadable, "gone_confirmed": [], "gone_since": {}, "idle_since": None,
+        "continue_died": None,
         "entries": part("release records", lambda: {b: {"state": e.get("state"), "ready": epoch(e.get("ready_at"))}
                                                     for b, e in (state.get("entries") or {}).items()}, {}),
     }
-    snapshot["jobs"], snapshot["bad_records"] = part(
-        "progress records", lambda: read_records(progress.folder_for(main), now), ([], []))
+    snapshot["jobs"], snapshot["bad_records"] = jobs, bad
     part("progress records", lambda: add_records(snapshot, state.get("entries") or {}), None)
     return snapshot
 
@@ -350,26 +398,39 @@ def history_median(history: list, kind: str, total: int | None) -> float | None:
     return statistics.median(times[-10:]) if times else None
 
 
+_ENDED: dict = {}  # a finished job's file does not change: read it once per process
+
+
 def read_records(folder: Path, now: float) -> tuple[list[dict], list[str]]:
     """Every job still open, or ended in the last day, and the names of records that could not be read."""
-    history = journal_of(folder / "history.jsonl")
+    history = tail_rows(folder / "history.jsonl")
     jobs, bad = [], []
     for path in folder.glob("*-*-*.json"):
         try:
+            mtime = path.stat().st_mtime
+            kept = _ENDED.get(str(path))
+            if kept and kept["mtime"] == mtime:
+                if now - kept["ended"] <= 86400:
+                    jobs.append(dict(kept))
+                continue
             state = read_json(path)
             ended = state["ended"]
             if ended is not None and now - ended > 86400:
                 continue
             step = state["step"]
             usual = [r["steps"][step] for r in history if r.get("kind") == state["kind"] and step in r.get("steps", {})]
-            jobs.append({**{k: state[k] for k in (
+            job = {**{k: state[k] for k in (
                 "kind", "name", "branch", "pid", "ppid", "parent", "started", "last_progress_at", "step",
-                "step_started", "done", "total", "failed", "failures", "waiting_on", "waiting_since", "waited_s",
-                "ended", "verdict", "detail")},
-                "key": path.stem, "gone": ended is None and progress.proc_start(state["pid"]) != state["proc_start"],
+                "step_started", "steps", "done", "total", "failed", "failures", "waiting_on", "waiting_since",
+                "waited_s", "expected_s", "ended", "verdict", "detail")},
+                "key": path.stem, "mtime": mtime, "owned": False,
+                "gone": ended is None and progress.proc_start(state["pid"]) != state["proc_start"],
                 "usual_s": state["expected_s"] or history_median(history, state["kind"], state["total"]),
                 "step_usual_s": statistics.median(usual[-10:]) if usual else None,
-                "events": journal_of(path.with_suffix(".jsonl"))})
+                "events": journal_of(path.with_suffix(".jsonl"))}
+            if ended is not None:
+                _ENDED[str(path)] = job
+            jobs.append(dict(job))
         except (OSError, ValueError, KeyError, TypeError):
             bad.append(path.name)
     return jobs, bad
@@ -383,16 +444,17 @@ def add_records(s: dict, entries: dict) -> None:
         pids = {j["pid"], j["ppid"]}
         seen = [t for t in s["tests"] if t["pid"] in pids] if j["kind"] == "tests" else []
         s["tests"] = [t for t in s["tests"] if t not in seen]
+        j["owned"] = any(t["owner"] for t in seen)
         if j not in live:
             continue
         if not any(p["pid"] in pids for p in s["procs"]):
             s["procs"].append({"kind": "run_tests" if j["kind"] == "tests" else "release", "sub": "run",
-                               "pid": j["pid"], "created": j["started"], "continue": False, "rollback": False,
+                               "pid": j["pid"], "created": j["started"], "owner": None, "continue": False, "rollback": False,
                                "redeploy": False, "ref": None})
         if j["kind"] == "tests":
             s["tests"].append({
                 "pid": j["pid"], "created": j["started"], "lane": seen[0]["lane"] if seen else None,
-                "files": seen[0]["files"] if seen else None,
+                "files": seen[0]["files"] if seen else None, "owner": seen[0]["owner"] if seen else None,
                 "release": bool(r) and j["parent"] == r["id"], "folder": j["name"], "branch": j["branch"],
                 "started": j["started"], "done": j["done"], "total": j["total"], "last": j["last_progress_at"],
                 "estimate_s": j["usual_s"], "record": j,
@@ -400,8 +462,8 @@ def add_records(s: dict, entries: dict) -> None:
 
 
 def job_name(j: dict) -> str:
-    if j["kind"] != "tests":
-        return f"The release run {num(j['name'])}"
+    if j["kind"] != "tests":  # named after its branches until the merge gives it an id
+        return f"The release run {'' if RELEASE_ID.fullmatch(j['name']) else 'for '}{num(j['name'])}"
     if j["parent"]:
         return f"The test run for release {num(j['parent'])}"
     return f"The test run for {j['branch'] or j['name']}"
@@ -420,6 +482,8 @@ def result_line(j: dict) -> tuple[str, bool] | None:
     if verdict == "green":
         return f"{name} finished green after {took}.", not j["parent"]
     if verdict == "not green":
+        if not j["failed"]:
+            return f"{name} finished not green after {took}: {detail or 'reason not recorded'}.", True
         first = f" (first: {j['failures'][0]})" if j["failures"] else ""
         return f"{name} finished not green after {took}: {j['failed']} new failures{first}.", True
     return f"{name} stopped: {detail or 'reason not recorded'}.", True
@@ -432,6 +496,8 @@ def record_events(memory: dict, cur: dict) -> tuple[list, list]:
     for j in cur["jobs"]:
         if not j["parent"] and j["kind"] == "tests" and (j["ended"] or cur["now"]) - j["started"] < BRIEF_RUN_S:
             continue
+        if j["owned"] or j["key"] in memory.get("owned", []):
+            continue  # part of the command that started it, which reports for itself
         for e in j["events"]:
             if e["n"] <= seen.get(j["key"], 0) or (j["key"] not in seen and j["ended"] and e["at"] <= last_look):
                 continue
@@ -444,7 +510,7 @@ def record_events(memory: dict, cur: dict) -> tuple[list, list]:
                 what = f"started waiting on {e['on']}" if e["event"] == "waiting" else "carried on"
                 notes.append((e["at"], f"{job_name(j)} {what} {when(e['at'], cur['now'])}."))
             elif e["event"] == "step" and j["kind"] != "tests":
-                notes.append((e["at"], f"{job_name(j)} began {e['step']} {when(e['at'], cur['now'])}."))
+                notes.append((e["at"], f"{job_name(j)} began: {STEP_WORDS.get(e['step'], e['step'])} {when(e['at'], cur['now'])}."))
         if j["events"]:
             seen[j["key"]] = j["events"][-1]["n"]
     memory["seen_n"] = {j["key"]: seen[j["key"]] for j in cur["jobs"] if j["key"] in seen}
@@ -535,17 +601,68 @@ def stopped_candidate(s: dict) -> str | None:
 
 
 def gone_jobs(s: dict) -> list[str]:
-    """Test runs that, on this look alone, died without saying so, and no newer one of the branch since."""
+    """Test runs that, on this look alone, died without saying so and are recent: by the record file, or by when
+    the watch first noticed."""
     return [j["key"] for j in s["jobs"] if j["gone"] and j["kind"] == "tests"
-            and s["now"] - j["last_progress_at"] < GONE_SHOWN_S
-            and not any(o["branch"] == j["branch"] and o["started"] > j["started"] for o in s["jobs"])]
+            and s["now"] - max(j["mtime"], s["gone_since"].get(j["key"], 0)) < GONE_SHOWN_S]
+
+
+def record_says_stopped(s: dict) -> bool:
+    r = s["release"]
+    mine = [j for j in s["jobs"] if j["kind"] == "release" and j["started"] >= (r["built"] or 0) - 3600
+            and j["name"] == r["id"]]
+    last = max(mine, key=lambda j: j["started"], default=None)
+    return bool(last) and (last["gone"] or last["verdict"] in ("failed", "interrupted"))
 
 
 def confirm(prev: dict | None, cur: dict) -> None:
-    """"Stopped" needs two looks in a row to agree."""
+    """What needs more than one look: a release that stopped, a run that died, a run to prod that vanished."""
     cur["gone_confirmed"] = [k for k in gone_jobs(cur) if prev and k in gone_jobs(prev)]
-    cur["stopped_confirmed"] = bool(prev) and stopped_candidate(cur) is not None \
-        and stopped_candidate(prev) == stopped_candidate(cur)
+    mine = stopped_candidate(cur)
+    same = bool(prev) and mine is not None and stopped_candidate(prev) == mine
+    if mine:
+        cur["idle_since"] = prev["idle_since"] if same and prev["idle_since"] else cur["now"]
+    cur["stopped_confirmed"] = same and (cur["now"] - cur["idle_since"] >= STOPPED_S or record_says_stopped(cur))
+    r = cur["release"]
+    if prev and r and r["approval"] and not any(p["continue"] for p in cur["procs"]) and (
+            prev["continue_died"] == r["id"] or any(p["continue"] for p in prev["procs"])):
+        cur["continue_died"] = r["id"]
+
+
+def go_ahead_trouble(s: dict) -> tuple | None:
+    """The approval stays on a release whose run to prod failed or vanished; say that instead of "ready"."""
+    r = s["release"]
+    if not (r and r["state"] == "active" and r["approval"] and not r["prod"]) \
+            or any(p["continue"] for p in s["procs"]):
+        return None
+    runs = [j for j in s["jobs"] if j["kind"] == "release" and j["name"] == r["id"]
+            and j["started"] >= (r["approval_at"] or 0)]
+    last = max(runs, key=lambda j: j["started"], default=None)
+    unknown = "It is not recorded whether prod changed."
+    why = cut(last["detail"] or "reason not recorded").rstrip(".") if last else ""
+    if last and last["verdict"] == "failed":
+        return "FAILED", f"{r['id']}:golive", f"Failed while going to prod: {why}. {unknown}"
+    if last and last["verdict"] == "unchecked":
+        return "COULD NOT CHECK", f"{r['id']}:golive", f"Could not check while going to prod: {why}. {unknown}"
+    if last and last["verdict"] == "interrupted":
+        return "FAILED", f"{r['id']}:golive", f"The run to prod was stopped by hand. {unknown}"
+    if (last and last["gone"]) or s["continue_died"] == r["id"]:
+        return "FAILED", f"{r['id']}:stopped", f"The run to prod stopped before finishing. {unknown}"
+    return None
+
+
+def release_seconds(s: dict) -> float:
+    """Release time so far, without the wait for the go-ahead."""
+    r, now = s["release"], s["now"]
+    if not r["approval_at"]:
+        return (r["prod"] or now) - r["built"]
+    going = [p["created"] for p in s["procs"] if p["continue"]]
+    return r["approval_at"] - r["built"] + ((r["prod"] or now) - min(going) if going else 0)
+
+
+def release_job(s: dict) -> dict | None:
+    live = [j for j in s["jobs"] if j["kind"] == "release" and j["ended"] is None and not j["gone"]]
+    return max(live, key=lambda j: j["started"], default=None)
 
 
 def waiting_runs(s: dict) -> list[dict]:
@@ -581,6 +698,7 @@ def judge(s: dict) -> dict:
     problems = []  # (kind, key, sentence)
     approval = long = False
     release_runs = release_procs(s)
+    side = set()  # trouble of a test run that is not the release's
     if s["unreadable"]:
         names = ", ".join(dict.fromkeys(x.split(":")[0] for x in s["unreadable"]))
         problems.append(("COULD NOT CHECK", "unreadable", f"Could not be read: {names}."))
@@ -598,14 +716,25 @@ def judge(s: dict) -> dict:
             problems.append(("FAILED", f"{r['id']}:invalid", "The release was set aside while it was still running."))
         if r["state"] == "active":
             approval = r["approval"] and not deploying(s) and not any(p["continue"] for p in release_runs)
-            if s["stopped_confirmed"]:
+            trouble = go_ahead_trouble(s)
+            if trouble:
+                approval = False
+                problems.append(trouble)
+            elif s["stopped_confirmed"]:
                 problems.append(("FAILED", f"{r['id']}:stopped", f"Release {num(r['id'])} stopped before finishing."))
             elif not approval and release_runs and r["built"] and s["normal_s"]:
-                ratio = (now - r["built"]) / s["normal_s"]
+                ratio = release_seconds(s) / s["normal_s"]
                 long = ratio >= LONG_FACTOR
                 if ratio > STUCK_FACTOR:
                     problems.append(("STUCK?", f"{r['id']}:slow", "The release has taken more than twice its usual "
                                      "time."))
+    rec = release_job(s)
+    if rec and rec["step"] and release_runs and not rec["waiting_since"]:
+        quiet = now - rec["last_progress_at"]
+        if quiet > max(STEP_FACTOR * (rec["step_usual_s"] or 0), STEP_QUIET_S):
+            problems.append(("STUCK?", f"step:{rec['key']}:{rec['step']}", "No progress recorded for "
+                             f"{span(quiet)} in the step: {STEP_WORDS.get(rec['step'], rec['step'])}."))
+    mine = len(problems)
     waiting = waiting_runs(s)
     for t in s["tests"]:
         since = t["last"] or t["started"]
@@ -617,13 +746,21 @@ def judge(s: dict) -> dict:
                              f"{span(now - since)}."))
     for t in s["tests"]:
         j = t.get("record")
-        if j and t not in waiting and j["usual_s"] and worked(s, j) > STUCK_FACTOR * j["usual_s"]:
-            problems.append(("STUCK?", f"long:{j['key']}", f"{run_name(s, t)} has taken more than twice its "
-                             "usual time."))
+        if j and t not in waiting and j["expected_s"]:
+            busy = worked(s, j) - j["steps"].get("preflight", 0) \
+                - (now - j["step_started"] if j["step"] == "preflight" else 0)
+            if busy > STUCK_FACTOR * j["expected_s"] and busy - j["expected_s"] >= OVER_S:
+                problems.append(("STUCK?", f"long:{j['key']}", f"{run_name(s, t)} has taken more than twice its "
+                                 "estimate."))
+    ours = {f"{kind}:{t['pid']}" for t in s["tests"] if t["release"] or t["owner"] for kind in ("tests", "wait")}
+    ours |= {f"long:{t['record']['key']}" for t in s["tests"] if (t["release"] or t["owner"]) and "record" in t}
+    side |= {p[1] for p in problems[mine:]} - ours
     for j in s["jobs"]:
         if j["key"] in s["gone_confirmed"]:
             problems.append(("FAILED", f"gone:{j['key']}", f"{job_name(j)} stopped without finishing (closed or "
                              f"crashed) at about {clock(j['last_progress_at'])}."))
+            if not (r and j["parent"] == r["id"]) and not j["owned"]:
+                side.add(f"gone:{j['key']}")
     for name in s["bad_records"]:
         problems.append(("COULD NOT CHECK", f"record:{name}", f"A progress record could not be read: {name}."))
     d = s["deploy"]
@@ -639,7 +776,7 @@ def judge(s: dict) -> dict:
             if n is not None and seen is not None and seen > max(STEP_FACTOR * n, n + STEP_EXTRA_S):
                 problems.append(("STUCK?", f"{key}:{step['name']}", f"Deploy step {step['name'].replace('_', ' ')} "
                                  f"has run at least {span(seen)}; it usually takes {span(n)}."))
-    kinds = [p[0] for p in problems]
+    kinds = [p[0] for p in problems if p[1] not in side]
     worst = next((k for k in ("FAILED", "COULD NOT CHECK", "STUCK?", "LONG WAIT") if k in kinds), None)
     state = worst or (READY if approval else
                       "Nothing is running" if not is_running(s) else
@@ -650,6 +787,13 @@ def judge(s: dict) -> dict:
         state = side_job(s)
     if state == "On track" and only_tests(s):
         state = tests_headline(s)
+    if not worst and stopped_candidate(s):
+        state = (f"Release {num(r['id'])} is merged, the next step has not started"
+                 if not r["gamma"] and not r["checks"] else f"Release {num(r['id'])} has no program running it right now")
+    if not worst and side and not release_open(s) and not side_job(s):
+        first = next(p[0] for p in problems if p[1] in side)
+        state = {"FAILED": "A test run stopped without finishing", "LONG WAIT": "A test run has been waiting a long time",
+                 "STUCK?": "A test run looks stuck"}.get(first, state)
     return {"state": state, "problems": problems, "approval": approval, "long": long}
 
 
@@ -708,6 +852,16 @@ def ready_note(r: dict, now: float) -> tuple[float, str]:
                                      f"{when(r['approval_at'], now)}.")
 
 
+def progressed(prev: dict, cur: dict, key: str) -> bool:
+    """The test run behind a "looks stuck" is still there, not waiting, and finished something since."""
+    paused = {t["pid"] for t in waiting_runs(cur)}
+    for t in cur["tests"]:
+        if key in (f"tests:{t['pid']}", f"long:{t.get('record', {}).get('key')}") and t["pid"] not in paused:
+            before = next((x for x in prev["tests"] if x["pid"] == t["pid"]), None)
+            return bool(before) and (t["last"] or 0) > (before["last"] or 0)
+    return False
+
+
 def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, str]]]:
     """What happened between two snapshots: (news that makes a post, steps that wait for the next post)."""
     posts, notes = [], []
@@ -729,8 +883,10 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
     if did in ("undo", "back") and doing != did:
         n = num(prev["release"]["id"])
         name = "undo test" if did == "undo" else f"redeploy of release {n}"
+        sha = (prev["deploy"] or {}).get("sha7") or next((p["ref"] for p in deploying(prev) if p["ref"]), "")
+        began = (prev["deploy"] or {}).get("since") or min((p["created"] for p in deploying(prev)), default=prev["now"])
         row = next((x for x in reversed(cur["deployed"]) if x["stage"] == "gamma" and x["at"]
-                    and x["at"] >= prev["now"] - 60), None)
+                    and x["at"] >= began - 1 and sha and str(x["commit"]).startswith(sha[:7])), None)
         if not row:
             notes.append((now, f"The {name} ended {when(now, now)}; its result is not recorded."))
         elif row["failed_step"]:
@@ -749,9 +905,10 @@ def events(prev: dict | None, cur: dict) -> tuple[list[str], list[tuple[float, s
             lead = "Work ended unexpectedly" if key.endswith(":stopped") else \
                 {"FAILED": "Failed", "COULD NOT CHECK": "Could not check", "STUCK?": "Looks stuck",
                  "LONG WAIT": "Long wait"}[kind]
-            posts.append(text if key.startswith("gone:") else f"{lead}: {text}")
+            posts.append(text if key.startswith("gone:") or text.startswith(lead) else f"{lead}: {text}")
     new_keys = {p[1] for p in j["problems"]}
-    posts += [f"No longer stuck: {text}" for kind, key, text in old.values() if kind == "STUCK?" and key not in new_keys]
+    posts += [f"No longer stuck: {text}" for kind, key, text in old.values()
+              if kind == "STUCK?" and key not in new_keys and progressed(prev, cur, key)]
     if j["approval"] and not (pj and pj["approval"]):
         notes.append(ready_note(r, now))
     late = go_ahead_overdue(cur)
@@ -808,13 +965,16 @@ def cut(text: str) -> str:
 
 
 def num(ident) -> str:
-    """20261228-23 reads as 23."""
-    return str(ident).rsplit("-", 1)[-1]
+    """20261228-23 reads as 23; anything else (a run still named after its branches) is left as it is."""
+    m = RELEASE_ID.fullmatch(str(ident))
+    return m[1] if m else str(ident)
 
 
 def run_name(s: dict, t: dict) -> str:
     if t["release"] and s["release"]:
         return f"The test run for release {num(s['release']['id'])}"
+    if t["owner"]:
+        return "The test run inside it"
     where = t["branch"] or t["folder"]
     return f"A test run for {where}" if where else "A test run (folder not recorded)"
 
@@ -831,6 +991,8 @@ def render(s: dict) -> str:
     lines = [f"**{clock(now)}: {j['state']}**", ""]
     add = lambda label, text: lines.append(f"- **{label}:** {text}")
     active = release_open(s)
+    rec = release_job(s)
+    step = (STEP_WORDS.get(rec["step"], rec["step"]) if rec["step"] else "just started") if rec else None
     waiting = waiting_runs(s)
     running = [t for t in s["tests"] if t not in waiting]
     on = []
@@ -839,8 +1001,10 @@ def render(s: dict) -> str:
         doing = (["running its tests"] if any(t["release"] for t in running) else []) + \
                 ([f"deploying to {d['stage']}"] if d and not what else []) + \
                 [f"running the {p['kind'].split('_')[0]} check" for p in s["procs"] if p["kind"].endswith("_check")]
+        idle = "just started" if not r["gamma"] and not r["checks"] else "between steps"
         state = "ready for prod" if j["approval"] else " and ".join(dict.fromkeys(doing)) or (
-            "between steps" if release_procs(s) else "not being run by any program right now")
+            f"at the step: {step}" if step and step != "just started" else step or (
+                idle if release_procs(s) else "not being run by any program right now"))
         if r["prod"] and r["checks"].get("prod", {}).get("verdict") in (None, "running"):
             what = "The last checks on prod are still running"
         add("Now", (f"{what}." if what else f"Release {num(r['id'])} is {state}.") + f" {cut('; '.join(r['summaries']))}")
@@ -852,6 +1016,8 @@ def render(s: dict) -> str:
         add("Now", "The release records could not be read.")
     elif only_tests(s):
         pass  # the headline says it
+    elif rec and release_procs(s):
+        add("Now", f"A new release: {step}.")
     elif side_job(s):
         p = min((x for x in s["procs"] if x["kind"] == "release"), key=lambda x: x["sub"] != "ready")
         said = cut(p["summary"]) if p.get("summary") else side_job(s)
@@ -862,28 +1028,28 @@ def render(s: dict) -> str:
     else:
         add("Now", "Nothing is running.")
     lines_done = []
-    for rec in (x for x in s["jobs"] if x["kind"] == "release" and x["ended"] is None and not x["gone"]):
-        if rec["step"]:
-            usual = f", usually {span(rec['step_usual_s'])}" if rec["step_usual_s"] else ", usual time not recorded"
-            on = f" It is waiting on {rec['waiting_on']}." if rec["waiting_on"] else ""
-            lines_done.append(f"Current step: {rec['step']}, {span(now - rec['step_started'])} so far{usual}.{on}")
+    if rec:
+        usual = f", usually {span(rec['step_usual_s'])}" if rec["step_usual_s"] else ", usual time not recorded"
+        holding = f" It is waiting on {rec['waiting_on']}." if rec["waiting_on"] else ""
+        lines_done.append(f"Current step: {step}, {span(now - rec['step_started'])} so far{usual}.{holding}"
+                          if rec["step"] else "Current step: just started.")
     for t in running:
-        if t["done"] is None:
+        rec_t = t.get("record")
+        files = f", {t['files']} test files in all" if t["files"] else ""
+        limited = "" if t["release"] or rec_t else ", limited detail (its output is not saved)"
+        if rec_t:
+            count = f"{rec_t['done']} of {rec_t['total']} groups done" if rec_t["total"] else "group count not planned yet"
+            if rec_t["failed"]:
+                count += f", {rec_t['failed']} new failures so far (first: {rec_t['failures'][0]})"
+            count += f", {span(worked(s, rec_t))} so far" + (f", usually {span(rec_t['usual_s'])}" if rec_t["usual_s"]
+                                                           else ", usual time not recorded")
+        elif t["done"] is None:
             count = "test group count not recorded"
         elif t["total"]:
-            count = f"{min(t['done'], t['total'])} of {t['total']} test groups finished (the run estimated " \
-                    f"{span(t['estimate_s'])} of testing)"
+            estimate = f" (the run estimated {span(t['estimate_s'])} of testing)" if t["estimate_s"] else ""
+            count = f"{min(t['done'], t['total'])} of {t['total']} test groups finished{estimate}"
         else:
             count = f"{t['done']} test groups finished, total not recorded"
-        limited = "" if t["release"] or "record" in t else ", limited detail (its output is not saved)"
-        files = f", {t['files']} test files in all" if t["files"] else ""
-        rec = t.get("record")
-        if rec:
-            count = f"{rec['done']} of {rec['total']} groups done" if rec["total"] else "group count not planned yet"
-            if rec["failed"]:
-                count += f", {rec['failed']} new failures so far (first: {rec['failures'][0]})"
-            count += f", {span(worked(s, rec))} so far" + (f", usually {span(rec['usual_s'])}" if rec["usual_s"]
-                                                         else ", usual time not recorded")
         about = f" ({cut(t['summary']).rstrip('.')})" if t.get("summary") else ""
         lines_done.append(f"{run_name(s, t)}{about}: {count}{files}{limited}.")
     if d:
@@ -899,7 +1065,7 @@ def render(s: dict) -> str:
     if active and r["built"]:
         usual = (f"a release usually takes {span(s['normal_s'])} (median of the last {s['normal_count']})"
                  if s["normal_s"] else "the usual time is not recorded")
-        add("Time so far", f"{span((r['prod'] or now) - r['built'])}; {usual}.")
+        add("Time so far", f"{span(release_seconds(s))}; {usual}.")
     if is_running(s):
         held = [wait_line(s, t) for t in waiting]
         add("Waiting", " ".join(held[:2]) + (f" {len(held) - 2} more are waiting." if len(held) > 2 else "")
@@ -954,26 +1120,40 @@ def lock_watch(state: Path):
     return fd
 
 
-def post(state: Path, memory: dict, found: list, status: str, now: float, every_s: float, running: bool) -> str:
-    notes = sorted(memory.get("notes", []))
+def post(state: Path, memory: dict, found: list, status: str, now: float, every_s: float, running: bool,
+         keep: bool = True) -> str:
+    """Build the message, then save it. The caller takes `memory` as its own only when this returns."""
+    notes = sorted([list(n) for n in (memory.get("pending") or {}).get("notes", [])] + memory.get("notes", []))
     ident = uuid.uuid4().hex[:8]
     tail = (f"Next update by {clock(now + every_s)} at the latest, sooner if something changes." if running
             else "Next update when something starts.")
     if notes:
-        since = "- **Since the last update:** " + " ".join(text for _, text in notes)
+        since = "- **Since the last update:** " + " ".join(dict.fromkeys(text for _, text in notes))
         status = f"{status}\n{since}" if status else since
     text = f"UPDATE {ident}\n" + "\n".join(found) + (f"\n\n{status}" if status else "") + f"\n\n{tail}"
     memory.update(pending={"id": ident, "events": found, "notes": notes, "at": now}, last_post_at=now, notes=[])
-    save(state, memory)
+    try:
+        save(state, memory)
+    except OSError:
+        if keep:
+            raise
     return text
+
+
+def status_of(cur: dict | None) -> str:
+    try:
+        return render(cur) if cur else ""
+    except Exception:  # noqa: BLE001 -- the news goes out without the status
+        return "Note: the full status could not be written."
 
 
 def work_keys(s: dict) -> list[str]:
     """What "work started" is said once for: the open release, else each test run or program."""
-    r = s["release"]
-    if r and r["state"] == "active":
+    r = s.get("release")
+    if r and r.get("state") == "active":
         return [r["id"]]
-    return [f"tests:{t['pid']}" for t in s["tests"]] or [f"{p['kind']}:{p['pid']}" for p in s["procs"]]
+    return [f"tests:{t['pid']}:{int(t['created'])}" for t in s.get("tests", []) if not t.get("owner")] or [
+        f"{p['kind']}:{p['pid']}:{int(p['created'])}" for p in s.get("procs", []) if not p.get("owner")]
 
 
 def settle(cur: dict) -> None:
@@ -985,7 +1165,7 @@ def settle(cur: dict) -> None:
 
 def follow_test_runs(memory: dict, cur: dict, found: list, notes: list) -> None:
     """Test runs outside a release: one "started" for the lot, later ones listed, one line when all are done."""
-    runs = [t for t in cur["tests"] if not t["release"]]
+    runs = [t for t in cur["tests"] if not t["release"] and not t["owner"]]
     seen = memory.get("test_runs")
     if not runs:
         if seen:
@@ -1017,7 +1197,7 @@ def compare(memory: dict, cur: dict) -> tuple[list, list]:
             return events(last, cur)
         except (KeyError, TypeError, AttributeError, IndexError):
             pass
-    cur["stopped_confirmed"] = False
+    confirm(None, cur)
     since = memory.get("last_post_at")
     if since is None:
         return events(None, cur)
@@ -1027,78 +1207,89 @@ def compare(memory: dict, cur: dict) -> tuple[list, list]:
     j, r = judge(cur), cur["release"]
     if j["approval"] and r["approval_at"] and r["approval_at"] > since:
         notes.append(ready_note(r, cur["now"]))
-    memory["started"] = memory.get("started", []) + work_keys(cur)  # it was running before; nothing has started
+    try:  # work the old state already had has not started now
+        before = set(work_keys(last or {}))
+    except (KeyError, TypeError, AttributeError):
+        before = set()
+    memory["started"] = memory.get("started", []) + [k for k in work_keys(cur) if k in before]
+    posts += [STARTED] if is_running(cur) else []
     return posts + [f"Failed: {text}" for kind, _, text in j["problems"] if kind == "FAILED"], notes
 
 
 def watch(state: Path, look, every_s: float, poll_s: float, ack: str | None, clock_=time.time,
           sleep=time.sleep) -> str:
-    """Block until there is something to report and return it. An unacknowledged report is not waited on: a fresh
-    look is taken and one new message carries the old events with any new ones."""
+    """Block until there is something to report and return it. A report nobody acknowledged is carried into the
+    next one, and printed again alone at most every REPRINT_S."""
     try:
         memory = json.loads(state.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         memory = {}
-    pending = memory.get("pending")
     if memory.get("schema") != SCHEMA:
         memory["stale"] = True
     memory["schema"] = SCHEMA
-    unsent = None  # events of a message nobody acknowledged
-    if pending and pending["id"] != ack:
-        unsent = [e for e in pending.get("events", []) if e not in (HEARTBEAT, STILL_WAITING)]
-        memory["notes"] = pending.get("notes", []) + memory.get("notes", [])
-        memory["pending"] = None
-    elif pending:
-        memory["pending"] = None
-        save(state, memory)
+    pending = memory.get("pending")
+    if pending and pending["id"] == ack:
+        memory["pending"] = pending = None
+        try:
+            save(state, memory)
+        except OSError:
+            pass  # it is saved with the next report
+    unsent = [e for e in pending.get("events", []) if e not in (HEARTBEAT, STILL_WAITING)] if pending else None
     failures = 0
     while True:
         now = clock_()
         cur = None
+        running = False
         try:
+            work = json.loads(json.dumps(memory))  # taken over only once the report is built and saved
             cur = look(now)
             settle(cur)
-            memory["seen_steps"] = mark_steps(cur, memory.get("seen_steps") or {})
+            running = is_running(cur)
+            work["seen_steps"] = mark_steps(cur, work.get("seen_steps") or {})
+            noticed = work.get("gone") or {}
+            cur["gone_since"] = work["gone"] = {j["key"]: noticed.get(j["key"], now) for j in cur["jobs"] if j["gone"]}
+            work["owned"] = sorted({j["key"] for j in cur["jobs"] if j["owned"]} |
+                                   {k for k in work.get("owned", []) if any(j["key"] == k for j in cur["jobs"])})
             if cur["unreadable"]:
                 raise RuntimeError("; ".join(cur["unreadable"]))
-            found, notes = compare(memory, cur)
-            started = memory.get("started", [])
+            found, notes = compare(work, cur)
+            started = work.get("started", [])
             keys = [k for k in work_keys(cur) if k not in started]
             if STARTED in found and not keys:
                 found.remove(STARTED)
-            if is_running(cur):
-                memory["started"] = (started + keys)[-200:]
-            follow_test_runs(memory, cur, found, notes)
-            told, listed = record_events(memory, cur)
+            if running:
+                work["started"] = (started + keys)[-200:]
+            follow_test_runs(work, cur, found, notes)
+            told, listed = record_events(work, cur)
             if told or any("record" in t for t in cur["tests"]):
                 found = [x for x in found if x != "The running work has finished."]
             found += told
             notes += listed
-            memory["notes"] = memory.get("notes", []) + [list(n) for n in notes]
+            work["notes"] = work.get("notes", []) + [list(n) for n in notes]
             waiting = judge(cur)["approval"]
-            beat = HEARTBEAT if is_running(cur) else STILL_WAITING
+            beat = HEARTBEAT if running else STILL_WAITING
             if unsent is not None:
+                due = bool(found) or now - pending["at"] >= REPRINT_S
                 found = list(dict.fromkeys(unsent + found)) or \
-                    [beat if is_running(cur) or waiting else "The running work has finished."]
-            elif not found and now - memory.get("last_post_at", 0) >= every_s \
-                    and (is_running(cur) or (waiting and "last_post_at" in memory)):
-                found = [beat]
-            memory["last"] = cur
-            if found:
-                return post(state, memory, found, render(cur), now, every_s, is_running(cur) or waiting)
-            save(state, memory)
+                    [beat if running or waiting else "The running work has finished."]
+            else:
+                if not found and now - work.get("last_post_at", 0) >= every_s \
+                        and (running or (waiting and "last_post_at" in work)):
+                    found = [beat]
+                due = bool(found)
+            work["last"] = {**cur, "jobs": [{**j, "events": []} for j in cur["jobs"]]}
+            if due:
+                return post(state, work, found, status_of(cur), now, every_s, running or waiting)
+            save(state, work)
+            memory = work
             failures = 0
         except Exception as e:  # noqa: BLE001 -- a watch must not die silently
             failures += 1
             if failures >= BROKEN_AFTER:
                 broken = [f"The status reader is broken: it failed {failures} times in a row.",
                           f"Detail: {type(e).__name__}: {cut(str(e))}"]
-                try:
-                    status = render(cur) if cur else ""
-                except Exception:  # noqa: BLE001 -- the report goes out without the status
-                    status = ""
-                return post(state, memory, (unsent or []) + broken, status, now, every_s, True)
-        sleep(poll_s)
+                return post(state, memory, (unsent or []) + broken, status_of(cur), now, every_s, True, keep=False)
+        sleep(poll_s if running or failures else 2 * poll_s)
 
 
 def locate(repo: str | None) -> tuple[Path, Path]:

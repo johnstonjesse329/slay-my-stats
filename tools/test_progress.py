@@ -73,8 +73,8 @@ def test_a_busy_file_is_retried(monkeypatch, capsys):
         real(a, b)
 
     monkeypatch.setattr(progress.os, "replace", busy)
-    job.count(1)
-    assert snap(job)["done"] == 1 and capsys.readouterr().err == ""
+    job.step("x")
+    assert snap(job)["step"] == "x" and capsys.readouterr().err == ""
 
 
 def test_a_file_that_stays_busy_warns_once_and_leaves_no_temp(folder, monkeypatch, capsys):
@@ -180,3 +180,46 @@ def test_long_running_tools_record_progress():
         assert "progress.start(" in source and ".end(" in source, name
     deploy = (TOOLS / "deploy.py").read_text(encoding="utf-8")
     assert "::step" in deploy and "deploy-timings.jsonl" in deploy
+
+
+def test_count_gives_up_quickly(folder, monkeypatch):
+    job = progress.start("tests", "wt")
+    budgets = []
+    monkeypatch.setattr(job, "save", lambda budget=progress.RETRY_S: budgets.append(budget))
+    job.count(1)
+    assert budgets == [0.02]
+
+
+def test_sweep_leaves_foreign_files_and_trims_history(folder):
+    folder.mkdir(parents=True)
+    old = time.time() - progress.KEEP_S - 100
+    names = ("feed.json", "feed.json.tmp", "a-b-c.json", "tests-1-2.json", "tests-1-3.json")
+    for name in names:
+        path = folder / name
+        path.write_text("{}" if name != "tests-1-3.json" else '{"schema": 1, "ended": 1}', encoding="utf-8")
+        os.utime(path, (old, old))
+    (folder / "history.jsonl").write_text("".join(f'{{"n": {i}}}\n' for i in range(700)), encoding="utf-8")
+    progress.sweep(folder)
+    assert sorted(p.name for p in folder.iterdir()) == ["a-b-c.json", "feed.json", "feed.json.tmp", "history.jsonl",
+                                                        "tests-1-2.json"]
+    rows = (folder / "history.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(rows) == progress.HISTORY_ROWS and rows[-1] == '{"n": 699}'
+
+
+def test_not_green_reason_names_what_was_wrong():
+    import run_tests
+    reason = run_tests.not_green_reason(0, 2, 1, True, 3)
+    assert all(x in reason for x in ("2 test files", "1 timed out or not run", "left behind", "residue"))
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_only_a_suite_that_was_alive_is_recorded_as_replaced(monkeypatch, alive):
+    import release_run
+    closed = []
+    monkeypatch.setattr(release_run.progress, "close_for", lambda *a: closed.append(a))
+    monkeypatch.setattr(release_run, "proc_start", lambda pid: "1" if alive else None)
+    handle = type("H", (), {"pid": 5, "kill": lambda self: None})()
+    runner = type("R", (), {"repo": ".", "rel": lambda self: None})()
+    cls = next(c for c in vars(release_run).values() if isinstance(c, type) and "stop_tests" in vars(c))
+    cls.stop_tests(runner, (handle, None))
+    assert bool(closed) is alive

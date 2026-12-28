@@ -81,7 +81,7 @@ def ack_of(text):
 
 def test_verdicts(repo):
     state = lambda now=T0 + 60: ws.judge(repo.look(now))["state"]
-    assert state() == "Nothing is running"
+    assert state() == "Release R2 is merged, the next step has not started"
     repo.procs = [RUN]
     assert state() == "On track"
     repo.state(release(), [done("R1", 600)])
@@ -104,7 +104,7 @@ def test_verdicts(repo):
 
 
 def test_stopped_needs_two_looks(repo):
-    first, second = repo.look(T0 + 60), repo.look(T0 + 75)
+    first, second = repo.look(T0 + 60), repo.look(T0 + 300)
     ws.confirm(None, first)
     assert ws.judge(first)["state"] != "FAILED"
     ws.confirm(first, second)
@@ -238,7 +238,8 @@ def test_undo_test_redeploy_and_prod_say_what_is_running(repo):
     undo = watch(repo, T0 + 60, ack_of(first), every=1)
     assert "Undo test started at" in undo and "Running the undo test" in undo and "go-ahead" not in undo
     repo.write(repo.main / "local_data" / "deploy-timings.jsonl",
-               json.dumps({"ts": stamp(T0 + 80), "stage": "gamma", "failed_step": None}) + "\n")
+               "".join(json.dumps({"ts": stamp(T0 + at), "stage": "gamma", "failed_step": None, "commit": c * 40}) + "\n"
+                          for at, c in ((80, "b"), (100, "a"))))
     repo.procs = [proc(61, "python tools/deploy.py --stage gamma --ref " + "a" * 40)]
     back = watch(repo, T0 + 90, ack_of(undo), every=1)
     assert "Undo test finished at" in back and "Started putting release R2 back on the test site" in back
@@ -361,7 +362,7 @@ def test_recorded_run_stuck_replaced_and_unreadable(records):
     job = progress.start("tests", "wt-a", worktree=str(records.main))
     now = ws.time.time()
     assert ws.judge(records.look(now + 500))["state"] != "STUCK?"
-    assert ws.judge(records.look(now + 700))["state"] == "STUCK?"
+    assert ws.judge(records.look(now + 700))["state"] == "A test run looks stuck"
     job.end("replaced", "a newer release")
     (records.main / "progress" / "tests-1-1.json").write_text("{", encoding="utf-8")
     s = records.look(now + 60)
@@ -439,3 +440,212 @@ def test_second_watcher_is_refused(tmp_path):
     first = ws.lock_watch(tmp_path / "f.json")
     assert first is not None and ws.lock_watch(tmp_path / "f.json") is None
     os.close(first)
+
+
+# ---- review round ----
+
+STEPS = {"merge": "merging", "intent local": "checking the change", "tests start": "full test run",
+         "tests": "full test run", "gamma": "test site", "intent gamma": "checking the test site",
+         "upload": "upload check", "aws diff": "comparing AWS", "approval": "getting prod ready",
+         "prod before": "getting prod ready", "prod": "prod", "prod check": "checking prod"}
+
+
+def job_of(repo, kind, name, age=0, **state):
+    job = progress.start(kind, name, worktree=str(repo.main))
+    job.state["started"] -= age
+    job.state.update(state)
+    job.save()
+    return job
+
+
+@pytest.mark.parametrize("step", [*STEPS, None])
+def test_live_release_record_renders_every_step(records, step):
+    records.state(release(gamma_deployed_at=stamp(T0)))
+    job = job_of(records, "release", "R2")
+    records.procs = [RUN]
+    if step:
+        job.step(step)
+    text = ws.render(records.look(ws.time.time()))
+    assert (STEPS[step] if step else "just started") in text and "between steps" not in text
+
+
+def test_record_without_an_estimate_renders(records):
+    job = job_of(records, "tests", "wt-a", age=120)
+    job.plan(128, None)
+    assert "0 of 128 groups done" in ws.render(records.look(ws.time.time()))
+
+
+def test_render_that_raises_still_sends_the_news_and_save_failure_loses_nothing(repo, monkeypatch):
+    repo.procs = [RUN]
+    real, calls = ws.render, []
+    monkeypatch.setattr(ws, "render", lambda s: calls.append(1) or (1 / 0 if len(calls) == 1 else real(s)))
+    out = watch(repo, T0 + 30)
+    assert "Work started." in out and "the full status could not be written" in out
+    (repo.main / "feed.json").unlink()
+    real_save, saves = ws.save, []
+    def save(path, data):
+        saves.append(1)
+        if len(saves) == 1:
+            raise OSError("disk")
+        real_save(path, data)
+    monkeypatch.setattr(ws, "save", save)
+    assert "Work started." in watch(repo, T0 + 60)
+
+
+@pytest.mark.parametrize("verdict,word", [("failed", "Failed"), ("unchecked", "Could not check"),
+                                          ("interrupted", "stopped"), (None, "stopped before finishing")])
+def test_a_continue_run_that_did_not_finish(records, verdict, word):
+    now = ws.time.time()
+    records.state(release(built_at=stamp(now - 900), approval={"tip": "a" * 40, "at": stamp(now - 600)}))
+    job = job_of(records, "release", "R2")
+    if verdict:
+        job.end(verdict, "the upload")
+    else:
+        job.state["proc_start"] = "gone"
+        job.save()
+    s = records.look(now + 5)
+    text = ws.render(s)
+    assert ws.READY not in text and "nothing needed" not in text and word in text
+    assert "It is not recorded whether prod changed." in text
+
+
+def test_waiting_for_the_go_ahead_is_not_release_time(repo):
+    history = [release(f"H{n}", "deployed", deployed_at=stamp(T0 + 40000),
+                       approval={"tip": "a" * 40, "at": stamp(T0 + 600)}) for n in range(3)]
+    repo.state(release(approval={"tip": "a" * 40, "at": stamp(T0 + 600)}), history)
+    repo.procs = [proc(11, "python tools/release.py run --continue abc", created=T0 + 40000)]
+    s = repo.look(T0 + 40040)
+    assert s["normal_s"] == 600 and ws.judge(s)["state"] == "Shipping release R2 to prod"
+    assert "11 min; a release usually takes 10 min" in ws.render(s)
+
+
+def test_twice_the_estimate_needs_three_minutes_over_and_an_estimate(records):
+    job = job_of(records, "tests", "wt-a", expected_s=60)
+    now = job.state["started"]
+    for later, expected, stuck in ((200, 60, False), (245, 60, True), (500, None, False)):
+        job.state.update(expected_s=expected, last_progress_at=now + later)
+        job.save()
+        assert any(p[1].startswith("long:") for p in ws.judge(records.look(now + later))["problems"]) is stuck
+
+
+def test_older_state_neither_swallows_nor_repeats_work_started(repo):
+    old = {"last_post_at": T0, "schema": 1, "started": ["tests:20"], "last": {
+        "release": None, "tests": [{"pid": 20, "created": T0}], "procs": [{"pid": 20, "created": T0, "kind": "run_tests"}]}}
+    repo.state(release(state="deployed", deployed_at=stamp(T0 - 60)))
+    for created, started in ((T0, False), (T0 + 30, True)):
+        repo.write(repo.main / "feed.json", json.dumps(old))
+        repo.procs = [{**TESTS, "created": created}]
+        out = watch(repo, T0 + 100, every=60)
+        assert ("Work started." in out) is started
+
+
+def test_a_run_that_died_long_ago_is_still_reported_once(records):
+    job = job_of(records, "tests", "wt-a", age=20000, proc_start="gone", last_progress_at=T0, waiting_since=T0)
+    os.utime(job.path, (T0, T0))
+    out = watch(records, ws.time.time())
+    assert "stopped without finishing" in out
+
+
+def test_branch_run_trouble_is_not_the_release_headline(records):
+    records.state(release())
+    records.procs = [RUN]
+    job_of(records, "tests", "wt-a", age=2000, branch="other", proc_start="gone")
+    first, second = records.look(ws.time.time()), records.look(ws.time.time() + 1)
+    ws.confirm(first, second)
+    j = ws.judge(second)
+    assert j["state"] != "FAILED" and "The test run for other stopped" in ws.render(second)
+    records.state(release(state="deployed", deployed_at=stamp(T0)))
+    records.procs = []
+    s = records.look(ws.time.time())
+    ws.confirm(s, s)
+    assert ws.judge(s)["state"] == "A test run stopped without finishing"
+
+
+def test_merged_release_gets_three_minutes_before_it_counts_as_stopped(repo):
+    s = repo.look(T0 + 60)
+    ws.confirm(None, s)
+    assert ws.judge(s)["state"] == "Release R2 is merged, the next step has not started"
+    later = repo.look(T0 + 100)
+    ws.confirm(s, later)
+    assert not ws.judge(later)["problems"]
+    much = repo.look(T0 + 250)
+    ws.confirm(later, much)
+    assert "stopped before finishing" in ws.render(much)
+
+
+def test_no_longer_stuck_only_after_progress(repo):
+    repo.procs = [TESTS]
+    repo.state(release(state="deployed"))
+    repo.run_folder("wt-a", 20, [T0 + 10])
+    stuck = repo.look(T0 + 400)
+    repo.procs = []
+    assert not any("No longer stuck" in p for p in ws.events(stuck, repo.look(T0 + 420))[0])
+    repo.procs = [TESTS]
+    repo.run_folder("wt-a", 20, [T0 + 10, T0 + 410])
+    assert any("No longer stuck" in p for p in ws.events(stuck, repo.look(T0 + 420))[0])
+
+
+def test_not_green_without_new_failures_gives_the_reason(records):
+    job = job_of(records, "tests", "wt-a", age=120)
+    job.end("not green", "2 files timed out")
+    line = ws.result_line(records.look(ws.time.time())["jobs"][0])[0]
+    assert "2 files timed out" in line and "0 new" not in line
+
+
+def test_numbers_only_from_release_ids():
+    assert ws.num("20261228-23") == "23" and ws.num("claude/fix-99") == "claude/fix-99"
+    assert ws.job_name({"kind": "release", "name": "fix-99"}) == "The release run for fix-99"
+
+
+def test_deploy_result_is_the_row_of_that_commit(repo):
+    repo.state(release(gamma_deployed_at=stamp(T0)))
+    repo.procs = [proc(62, "python tools/ship.py gamma --redeploy bbbbbbb --rollback", created=T0 + 10)]
+    before = repo.look(T0 + 20)
+    rows = [{"ts": stamp(T0 + 40), "stage": "gamma", "commit": "b" * 40, "failed_step": "cdk deploy"},
+            {"ts": stamp(T0 + 50), "stage": "gamma", "commit": "c" * 40, "failed_step": None}]
+    repo.write(repo.main / "local_data" / "deploy-timings.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+    repo.procs = []
+    assert "Failed: the undo test, at step cdk deploy." in ws.events(before, repo.look(T0 + 60))[0]
+
+
+def test_release_step_without_progress_looks_stuck_without_history(records):
+    records.state(release())
+    records.procs = [RUN]
+    job = job_of(records, "release", "R2")
+    job.step("gamma")
+    now = ws.time.time()
+    assert ws.judge(records.look(now + 500))["state"] != "STUCK?"
+    assert ws.judge(records.look(now + 700))["state"] == "STUCK?"
+
+
+def test_a_test_run_inside_ready_belongs_to_it(repo):
+    repo.state(release(state="deployed", deployed_at=stamp(T0)))
+    repo.procs = [proc(80, "python tools/release.py ready b --summary x"),
+                  proc(81, "python tools/run_tests.py", ppid=80)]
+    out = watch(repo, T0 + 100)
+    assert "The test run inside it" in out
+    repo.procs = repo.procs[:1]
+    after = watch(repo, T0 + 200, ack_of(out), every=1)
+    assert "finished after" not in after
+
+
+def test_unacknowledged_post_is_reprinted_at_most_every_five_minutes(repo):
+    repo.procs = [RUN]
+    first = watch(repo, T0 + 30)
+    seen = []
+    clock = iter(range(int(T0 + 45), int(T0 + 9000), 15))
+    def tick():
+        seen.append(next(clock))
+        return seen[-1]
+    out = ws.watch(repo.main / "feed.json", repo.look, 900, 15, None, tick, lambda s: None)
+    assert "Work started." in out and seen[-1] >= T0 + 30 + 300 and ack_of(out) != ack_of(first)
+
+
+def test_saved_state_holds_no_journal_and_history_is_read_from_its_tail(records):
+    job_of(records, "tests", "wt-a", age=120)
+    watch(records, ws.time.time())
+    saved = json.loads((records.main / "feed.json").read_text(encoding="utf-8"))
+    assert saved["last"]["jobs"] and not any(j.get("events") for j in saved["last"]["jobs"])
+    history = records.main / "progress" / "history.jsonl"
+    history.write_text("x\n" * 200000 + json.dumps({"kind": "tests"}) + "\n", encoding="utf-8")
+    assert len(ws.tail_rows(history)) == 1
