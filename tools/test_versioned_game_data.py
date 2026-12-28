@@ -254,6 +254,7 @@ ALLOWED = {
     "test_release_run.py": "test",
     "test_daily_tests.py": "test",
     "test_release_inputs.py": "test",
+    "test_run_lock.py": "test",
     "test_versioned_game_data.py": "this guard",
     "power_curve/export_strength.py": "doc line",
     "power_curve/test_derive_telemetry.py": "test",
