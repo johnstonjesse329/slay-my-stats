@@ -450,11 +450,14 @@ class Run:
         log = self.main_dir / "output" / "releases" / f"{c['id']}.tests-{os.getpid()}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         files = release.glines(self.repo, "diff", "--name-only", "--no-renames", f"{self.origin('BASE')}..{c['tip']}")
-        args = ["--workers", "6", "--deadline", "1500", *(["--all"] if game_data_changed(files) else [])]
+        # --base: prod's commit before this release, so the tool tests its changes need are picked
+        args = ["--workers", "6", "--deadline", "1500", "--base", self.origin("BASE"),
+                *(["--all"] if game_data_changed(files) else [])]
         try:
             log.unlink(missing_ok=True)   # an earlier run's summary must never be read as this one's
             copy_game_data(self.main_dir, wt)
-            self.say(f"run: tools/run_tests.py {' '.join(args)} (in the background, output in {log})")
+            self.say(f"run: tools/run_tests.py {' '.join(args)} (in the background, "
+                     f"it may wait its turn behind other test runs; output in {log})")
             handle = self.runner.start([self.py, str(wt / "tools" / "run_tests.py"), *args], wt, _env(), log)
             record(self.repo, c, "tests", "running", f"run_tests.py running, log {log}", pid=handle.pid,
                    started=proc_start(handle.pid), log=str(log))

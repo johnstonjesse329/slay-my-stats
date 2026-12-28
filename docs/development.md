@@ -375,7 +375,8 @@ readied again with new commits is merged into a new release. If prod's health ca
 that crashes or SKIPs counts), nothing
 ships to prod. If `main` already has the tip and there is no saved before-report, the prod comparison is unchecked.
 
-The full suite runs once per release, on the final merged commit (`--all` too when game data changed), with its
+The full suite runs once per release, on the final merged commit, after any test run already going (it passes
+`--base` with the `origin/main` commit, and `--all` too when game data changed), with its
 output in `output/releases/<release id>.tests-<pid>.log`. The release worktree must have no uncommitted files
 when it starts, and one that gained any while it ran leaves the result unchecked. If `run` is killed while the suite
 runs on, the next `run` waits for it and reads the verdict from the log's last line (`RESULT: green`); a suite still

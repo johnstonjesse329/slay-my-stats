@@ -473,7 +473,8 @@ class Suite(World):
         self.assertEqual(self.go("a"), 3, self.out())
         self.assertEqual(self.fake.calls[2:6], ["tests start", "ship gamma", "upload", "tests wait"])
         cmd = self.fake.tests_cmds[0]
-        self.assertEqual(cmd[2:], ["--workers", "6", "--deadline", "1500"])
+        base = sh(self.work, "git", "rev-parse", "origin/main")
+        self.assertEqual(cmd[2:], ["--workers", "6", "--deadline", "1500", "--base", base])
         self.assertTrue(Path(cmd[1]).parent.parent.name.endswith("-release"))
         text = Path(self.rel()["approval"]["path"]).read_text(encoding="utf-8")
         self.assertIn("- full test suite: passed", text)
@@ -486,7 +487,7 @@ class Suite(World):
         self.write("game_builds/v1.json", "{}")
         self.assertEqual(self.go("a"), 3, self.out())
         cmd = self.fake.tests_cmds[0]
-        self.assertEqual(cmd[-1], "--all")
+        self.assertEqual(cmd[-3:], ["--base", sh(self.work, "git", "rev-parse", "origin/main"), "--all"])
         wt = Path(cmd[1]).parent.parent
         self.assertEqual((wt / "power_data.json").read_text(), "new")
         self.assertTrue((wt / "game_builds" / "v1.json").is_file())
@@ -507,7 +508,9 @@ class Suite(World):
 
     def test_no_data_and_no_summary_are_unchecked(self):
         self.add()
-        for out in ("TOTAL collected=1\nNO DATA: 2 file(s) not run\n", "ERROR: no summary\n"):
+        for rc, out in ((0, "TOTAL collected=1\nNO DATA: 2 file(s) not run\n"), (0, "ERROR: no summary\n"),
+                        (2, "ERROR: did not run, still waiting for another test run after 5s\n")):
+            self.fake.tests_rc = rc
             self.fake.tests_out = out
             self.assertEqual(self.go("a"), 2, self.out())
             self.assertEqual(self.rel()["checks"]["tests"]["verdict"], "unchecked")
