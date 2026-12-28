@@ -445,9 +445,9 @@ first, and refuses it when they fail or give no verdict:
 - the test gate (`check_tests`), when a `TEST_FILES` path changed since the merge base with `origin/gamma`;
 - the browser checks `tools/ui_checks.py` selects for the files changed since then, on the export's build;
 - always, the tests that scan the whole tree (`ALWAYS` in the commit's `tools/select_tests.py`), since any new file
-  can break one. They need a git repository, which an export is not, so they run in a disposable detached worktree of
+  can break one. They need a git repository, which an export is not, so they run in a throwaway clone of
   the sha (`local_data/ready-builds/<sha7>-<pid>-tree`, the game data they read copied from the repo folder), with 4
-  workers (2 beside browser checks) and no test-run turn. A test module the test gate runs is not run twice. A failing test is named in the refusal; skipped and NO DATA tests are listed as not checked.
+  workers (2 beside browser checks) and no test-run turn. A test module the test gate runs is not run twice. A failing test is named in the refusal; skipped tests are listed as not checked. A listed file that is missing, shows NO DATA, passes nothing or does not finish in time means the checks could not run, and it is named.
 
 They run side by side, without the deploy lock and without writing a deploy stamp. Each run has its own folder,
 `local_data/ready-builds/<sha7>-<pid>`, removed afterwards (folders left by dead runs are removed by the next one).

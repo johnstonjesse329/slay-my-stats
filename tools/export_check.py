@@ -9,8 +9,9 @@ of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from t
   check_ui      the browser checks tools/ui_checks.py selects for the files changed since then, on the export's build
   tree tests    always: the tests that scan the whole tree (the commit's select_tests.ALWAYS), so any file can break
                 them. The export has no git repository (git ls-files there lists nothing and they would pass on
-                nothing), so they run in a disposable detached worktree of the commit, local_data/ready-builds/
-                <sha7>-<pid>-tree, with the game data they read copied in. 4 workers, 2 beside browser checks,
+                nothing), so they run in a throwaway clone of the repo with the commit checked out (objects shared,
+                no hooks, no junctions), local_data/ready-builds/<sha7>-<pid>-tree, with the game data they read
+                copied in. 4 workers, 2 beside browser checks,
                 no test-run turn; a module check_tests runs is not run again.
 
 No deploy lock is taken and no deploy stamp is written (check_tests gets no commit). check_ui records each browser
@@ -34,8 +35,7 @@ PASS, FAIL, CANNOT = 0, 1, 2
 SKIP_VAR = "RELEASE_SKIP_EXPORT_CHECKS"
 INPUTS_VAR = "SMS_EXPORT_CHECK_INPUTS"   # deploy.ui_inputs_key from before the export, for the child
 PARENT = Path("local_data") / "ready-builds"   # tools/worktree_remove.py leaves this out of its loss check
-FOLDER_RE = re.compile(r"[0-9a-f]{7}-(\d+)")
-TREE_RE = re.compile(r"[0-9a-f]{7}-(\d+)-tree")
+FOLDER_RE = re.compile(r"[0-9a-f]{7}-(\d+)(?:-tree)?")   # an export, or the clone of its tree tests
 TREE_DEADLINE_S = 420   # under TIMEOUT_S, so a hung test is named before the whole child is killed
 TREE_WORKERS, TREE_WORKERS_ALONE = 2, 4   # beside the browser checks; without any
 # The ignored game data the tree tests read, besides game_builds/. No art folder: no tree test reads one.
@@ -62,25 +62,12 @@ def changed_files(cwd, base: str, sha: str, paths: tuple = ()) -> list[str]:
     return [x for x in out.split("\0") if x]
 
 
-# ---- the disposable worktree of the tree tests ----
-
-def remove_tree(wt: Path, local: Path, say=print) -> None:
-    """Remove it with tools/worktree_remove.py, the only safe way. A failure warns and hides no verdict."""
-    if not wt.exists():
-        return
-    tool = Path(__file__).resolve().parent / "worktree_remove.py"
-    p = subprocess.run([sys.executable, str(tool), str(wt), "--unmerged", "--force-dirty"], cwd=local,
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if p.returncode:
-        say(f"export-check: WARNING: could not remove the worktree {wt} (exit {p.returncode}); remove it with "
-            f"python tools/worktree_remove.py \"{wt}\" --unmerged --force-dirty. "
-            f"{(p.stdout + p.stderr).strip()[-300:]}")
-
+# ---- the tree tests, in a throwaway clone ----
 
 def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_WORKERS,
                elsewhere: tuple = ()) -> tuple[int, str]:
-    """Run `sha`'s own tree-scanning tests, with its own runner, in a detached worktree of it at `wt`. `elsewhere`: files another
-    step runs for this commit, so not run here."""
+    """Run `sha`'s own tree-scanning tests, with its own runner, in a clone of `local` made at `wt` with `sha`
+    checked out. `elsewhere`: files another step runs for this commit, so not run here. The caller removes `wt`."""
     local = Path(local)
     phases: list = []
     began = [time.monotonic()]
@@ -91,8 +78,12 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         began[0] = now
 
     try:
-        _git(local, "worktree", "add", "-q", "--detach", str(wt), sha)
-        phase("worktree add")
+        # A clone, not a worktree: nothing registers it, so removing the folder is all the cleanup. No template and
+        # no hooks path: nothing of ours is installed or run in it.
+        no_hooks = ("-c", f"core.hooksPath={os.devnull}")
+        _git(local, "clone", "-q", "--shared", "--no-checkout", "--template=", *no_hooks, str(local), str(wt))
+        _git(wt, "checkout", "-q", "--detach", sha)
+        phase("clone")
         for name in TREE_DATA:   # none present: the tests that need them show NO DATA
             if (local / name).is_file():
                 shutil.copy2(local / name, wt / name)
@@ -100,12 +91,11 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
             shutil.copytree(local / "game_builds", wt / "game_builds", dirs_exist_ok=True)
         phase("data copy")
         always = runpy.run_path(str(wt / "tools" / "select_tests.py"))["ALWAYS"]
-        files = [f for f in always if (wt / f).is_file()]
-        for f in always:
-            if f not in files:
-                say(f"export-check: {f} is listed in ALWAYS but not in {sha[:7]}; NOT run.")
+        files = list(always)
+        if missing := [f for f in files if not (wt / f).is_file()]:
+            return CANNOT, f"listed in select_tests.ALWAYS but not in {sha[:7]}: {', '.join(missing)}"
         if not files:
-            return CANNOT, f"{sha[:7]} has none of the tests its select_tests.ALWAYS lists"
+            return CANNOT, f"{sha[:7]} lists no test in select_tests.ALWAYS"
         for f in [f for f in files if f in elsewhere]:
             say(f"export-check: {f} is run by the tests step; not run again.")
             files.remove(f)
@@ -122,25 +112,28 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_W
         tests = float(walled[1]) if walled else 0.0
         phase("runner start and collection", max(took - tests, 0))
         phase("tests", tests)
-        return tree_verdict(p.returncode, p.stdout, say)
+        return tree_verdict(p.returncode, p.stdout, say, files)
     finally:
-        began[0] = time.monotonic()
-        remove_tree(wt, local, say)
-        phase("cleanup")
         say(f"export-check: tree phases ({workers} workers): {', '.join(phases)}.")
 
 
-def tree_verdict(code: int, output: str, say=print) -> tuple[int, str]:
+def tree_verdict(code: int, output: str, say=print, files=()) -> tuple[int, str]:
     """(PASS | FAIL | CANNOT, the failing tests) from run_tests.py's exit code and output."""
-    passed, not_run, failed, unfinished = 0, [], [], []
+    passed, not_run, failed, unfinished, rows = 0, [], [], [], set()
+    empty, late = [], []   # files that checked nothing; files a time limit cut off
     for line in output.splitlines():
         say(line)
         if m := ROW_RE.match(line):
+            rows.add(m[1])
             passed += int(m[2])
             if int(m[3]):
                 not_run.append(f"{m[1]}: {m[3]} skipped")
-            if m[4].startswith("NO DATA"):
-                not_run.append(f"{m[1]}: NO DATA")
+            if m[4].startswith(("TIMEOUT", "NOT RUN")):
+                late.append(m[1])
+            elif m[4].startswith("NO DATA"):
+                empty.append(f"{m[1]} (NO DATA)")
+            elif not int(m[2]):
+                empty.append(f"{m[1]} (nothing passed)")
         elif line.startswith("NEW FAILURE "):
             failed.append(line[len("NEW FAILURE "):].split(": ", 1)[0])
         elif line.startswith("!! "):
@@ -148,6 +141,13 @@ def tree_verdict(code: int, output: str, say=print) -> tuple[int, str]:
     say(f"export-check: tree tests: {passed} passed; NOT checked: {'; '.join(not_run) or 'nothing'}.")
     if failed:
         return FAIL, ", ".join(failed)
+    if late:
+        return CANNOT, ("the tree tests hit their time limit (the PC was busy or a test hung); did not finish: "
+                        f"{', '.join(late)}. Run ready again")
+    if missing := [f for f in files if f not in rows]:
+        return CANNOT, f"no result row for {', '.join(missing)}"
+    if empty:
+        return CANNOT, f"nothing was checked by {', '.join(empty)}"
     if code == 0 and passed:
         return PASS, ""
     return CANNOT, "; ".join(unfinished) or f"the test runner exited {code} with {passed} passed (lines above)"
@@ -161,12 +161,14 @@ def sweep(deploy, local: Path, alive, say=print, parent: Path = PARENT) -> None:
         m = FOLDER_RE.fullmatch(d.name)
         if m and not alive(int(m[1])):
             remove(deploy, d, say, parent)
-        elif (t := TREE_RE.fullmatch(d.name)) and not alive(int(t[1])):
-            remove_tree(d, local, say)
 
 
 def remove(deploy, out: Path, say=print, parent: Path = PARENT) -> None:
     """deploy.remove_export for one of our folders (it checks the folder against deploy.EXPORT_DIR)."""
+    # remove_export unlinks the links inside a folder; a folder that is itself a link would be emptied through it.
+    if os.path.islink(out) or os.path.isjunction(out):
+        say(f"export-check: WARNING: {out} is a link, not one of our folders; left alone.")
+        return
     was = deploy.EXPORT_DIR
     deploy.EXPORT_DIR = parent / out.name
     try:
@@ -266,7 +268,10 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
             try:
                 code = runner(cmd, env, TIMEOUT_S, heard, deploy.ui_checks.kill_tree)
             finally:
-                remove_tree(tree, local, say)   # the child removes it itself unless it was killed
+                if os.path.lexists(tree):
+                    cleaning = time.monotonic()
+                    remove(deploy, tree, say)
+                    say(f"export-check: tree cleanup {time.monotonic() - cleaning:.0f}s.")
             if code is None:
                 return CANNOT, f"the checks were still running after {TIMEOUT_S}s and were killed"
             if code == PASS:
@@ -298,7 +303,7 @@ class _Note:
 
 def check(deploy, base: str, sha: str, say=print, tree: Path | None = None) -> int:
     """Both checks of `deploy` (the export's module, SRC and LOCAL already set) and, given the folder for their
-    worktree, the tree tests, side by side."""
+    clone, the tree tests, side by side."""
     test_files = changed_files(deploy.LOCAL, base, sha, deploy.TEST_FILES)
     changed = changed_files(deploy.LOCAL, base, sha)
     jobs = deploy.ui_checks.plan_jobs(deploy.ui_checks.select(changed))
