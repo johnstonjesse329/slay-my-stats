@@ -31,8 +31,7 @@
         },
         {
           "selector": ".partners-records th[title]",
-          "absent": true,
-          "new": true
+          "absent": true
         },
         {
           "selector": ".partners-side .keep-bars",
@@ -64,8 +63,7 @@
         },
         {
           "selector": ".partners-records th[title]",
-          "absent": true,
-          "new": true
+          "absent": true
         },
         {
           "selector": ".partners-side .keep-bars",
