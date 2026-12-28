@@ -306,6 +306,7 @@ def test_runs_outside_a_release(repo):
         repo.main.parent / "wt-a" / "local_data" / f"run_tests_20_{int(T0 + 100)}")
     one = ws.render(repo.look(T0 + 130))
     assert "A test run is going: 3 groups done**" in one and "130 test files in all" in one
+    assert "3 test groups finished, total not recorded" in one
     assert "No release is in progress" not in one and "run tests" not in one
     first = watch(repo, T0 + 130)  # quiet until the run is 60 seconds old
     assert "Work started." in first and ws.clock(T0 + 160) in first
@@ -316,6 +317,30 @@ def test_runs_outside_a_release(repo):
     last = watch(repo, T0 + 400, ack_of(second))
     assert "The test runs finished after 5 min; the result is not recorded." in last
     assert "The running work has finished." not in last
+
+
+def test_one_is_singular(records):
+    assert [ws.count_of(n, "group") for n in (0, 1, 2)] == ["0 groups", "1 group", "2 groups"]
+    job = progress.start("tests", "wt-a", worktree=str(records.main))
+    job.state["started"] -= 120
+    job.plan(1, 600)
+    job.count(1, ["t_one"])
+    out = ws.render(records.look(ws.time.time()))
+    assert "1 of 1 group done, 1 new failure so far" in out
+    job.end("not green")
+    line = ws.result_line(records.look(ws.time.time())["jobs"][0])[0]
+    assert "1 new failure (first: t_one)" in line
+
+
+def test_a_recorded_run_that_waits_is_told_once_without_its_pid(records):
+    records.procs = [RUN]
+    job = progress.start("tests", "wt-a", worktree=str(records.main))
+    job.state["started"] -= 120
+    job.waiting("wt-b (pid 4321)")
+    out = watch(records, ws.time.time() + 1)
+    since = out.partition("Since the last update:")[2].split("\n")[0]
+    assert "The test run for wt-a started waiting on wt-b at " in since
+    assert "Another test run is waiting" not in out and "pid" not in since
 
 
 def test_a_run_shorter_than_a_minute_is_never_mentioned(repo):
@@ -400,7 +425,10 @@ def test_killed_run_needs_two_looks(records):
     ws.confirm(None, first)
     assert "stopped without finishing" not in ws.render(first)
     ws.confirm(first, second)
-    assert "stopped without finishing (closed or crashed) at about" in ws.render(second)
+    at = ws.clock(second["jobs"][0]["last_progress_at"])
+    want = f"stopped without finishing (closed or crashed); its last recorded progress was at {at}."
+    assert want in ws.render(second) and "at about" not in ws.render(second)
+    assert any(want in p for p in ws.events(first, second)[0])
 
 
 def test_watch_command_end_to_end(records):

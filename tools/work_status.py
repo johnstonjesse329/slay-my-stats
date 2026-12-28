@@ -478,6 +478,11 @@ def add_records(s: dict, entries: dict) -> None:
                 "summary": (entries.get(j["branch"]) or {}).get("summary")})
 
 
+def count_of(n, noun: str, many: str | None = None) -> str:
+    """"1 group", "2 groups"."""
+    return f"{n} {noun if n == 1 else many or noun + 's'}"
+
+
 def job_name(j: dict) -> str:
     if j["kind"] != "tests":  # named after its branches until the merge gives it an id
         return f"The release run {'' if RELEASE_ID.fullmatch(j['name']) else 'for '}{num(j['name'])}"
@@ -502,7 +507,7 @@ def result_line(j: dict) -> tuple[str, bool] | None:
         if not j["failed"]:
             return f"{name} finished not green after {took}: {detail or 'reason not recorded'}.", True
         first = f" (first: {j['failures'][0]})" if j["failures"] else ""
-        return f"{name} finished not green after {took}: {j['failed']} new failures{first}.", True
+        return f"{name} finished not green after {took}: {count_of(j['failed'], 'new failure')}{first}.", True
     return f"{name} stopped: {detail or 'reason not recorded'}.", True
 
 
@@ -541,7 +546,7 @@ def record_events(memory: dict, cur: dict) -> tuple[list, list]:
             elif e["event"] == "ended" and not told_by_page_check(cur, j) and (line := result_line(j)):
                 posts.append(line[0]) if line[1] else notes.append((e["at"], line[0]))
             elif e["event"] in ("waiting", "resumed"):
-                what = f"started waiting on {e['on']}" if e["event"] == "waiting" else "carried on"
+                what = "started waiting on " + re.sub(r" \(pid \d+\)", "", e["on"]) if e["event"] == "waiting" else "carried on"
                 notes.append((e["at"], f"{job_name(j)} {what} {when(e['at'], cur['now'])}."))
             elif e["event"] == "step" and j["kind"] != "tests":
                 notes.append((e["at"], f"{job_name(j)} began: {STEP_WORDS.get(e['step'], e['step'])} {when(e['at'], cur['now'])}."))
@@ -622,7 +627,7 @@ def only_tests(s: dict) -> bool:
 def tests_headline(s: dict) -> str:
     waiting = waiting_runs(s)
     done = [t["done"] for t in s["tests"] if t not in waiting and t["done"] is not None]
-    return f"A test run is going: {sum(done)} groups done" if done else "A test run is going"
+    return f"A test run is going: {count_of(sum(done), 'group')} done" if done else "A test run is going"
 
 
 def stopped_candidate(s: dict) -> str | None:
@@ -786,7 +791,7 @@ def judge(s: dict) -> dict:
                 if c["verdict"] == "failed":
                     what = f"The {name} check failed."
                     if c.get("count"):
-                        what = f"{c['count']} of {c['of']} page checks failed on {name.split()[0]}: {c['first']}"
+                        what = f"{c['count']} of {count_of(c['of'], 'page check')} failed on {name.split()[0]}: {c['first']}"
                     problems.append(("FAILED", f"{r['id']}:{name}", what))
                 elif c["verdict"] == "unchecked":
                     problems.append(("COULD NOT CHECK", f"{r['id']}:{name}", f"The {name} check could not reach "
@@ -838,7 +843,7 @@ def judge(s: dict) -> dict:
     for j in s["jobs"]:
         if j["key"] in s["gone_confirmed"]:
             problems.append(("FAILED", f"gone:{j['key']}", f"{job_name(j)} stopped without finishing (closed or "
-                             f"crashed) at about {clock(j['last_progress_at'])}."))
+                             f"crashed); its last recorded progress was at {clock(j['last_progress_at'])}."))
             if not (r and j["parent"] == r["id"]) and not j["owned"]:
                 side.add(f"gone:{j['key']}")
     for name in s["bad_records"]:
@@ -1123,21 +1128,21 @@ def render(s: dict) -> str:
                           if rec["step"] else "Current step: just started.")
     for t in running:
         rec_t = t.get("record")
-        files = f", {t['files']} test files in all" if t["files"] else ""
+        files = f", {count_of(t['files'], 'test file')} in all" if t["files"] else ""
         limited = "" if t["release"] or rec_t else ", limited detail (its output is not saved)"
         if rec_t:
-            count = f"{rec_t['done']} of {rec_t['total']} groups done" if rec_t["total"] else "group count not planned yet"
+            count = f"{rec_t['done']} of {count_of(rec_t['total'], 'group')} done" if rec_t["total"] else "group count not planned yet"
             if rec_t["failed"]:
-                count += f", {rec_t['failed']} new failures so far (first: {rec_t['failures'][0]})"
+                count += f", {count_of(rec_t['failed'], 'new failure')} so far (first: {rec_t['failures'][0]})"
             count += f", {span(worked(s, rec_t))} so far" + (f", usually {span(rec_t['usual_s'])}" if rec_t["usual_s"]
                                                            else ", usual time not recorded")
         elif t["done"] is None:
             count = "test group count not recorded"
         elif t["total"]:
             estimate = f" (the run estimated {span(t['estimate_s'])} of testing)" if t["estimate_s"] else ""
-            count = f"{min(t['done'], t['total'])} of {t['total']} test groups finished{estimate}"
+            count = f"{min(t['done'], t['total'])} of {count_of(t['total'], 'test group')} finished{estimate}"
         else:
-            count = f"{t['done']} test groups finished, total not recorded"
+            count = f"{count_of(t['done'], 'test group')} finished, total not recorded"
         about = f" ({cut(t['summary']).rstrip('.')})" if t.get("summary") else ""
         lines_done.append(f"{run_name(s, t)}{about}: {count}{files}{limited}.")
     if d:
@@ -1156,7 +1161,7 @@ def render(s: dict) -> str:
         add("Time so far", f"{span(release_seconds(s))}; {usual}.")
     if is_running(s):
         held = [wait_line(s, t) for t in waiting]
-        add("Waiting", " ".join(held[:2]) + (f" {len(held) - 2} more are waiting." if len(held) > 2 else "")
+        add("Waiting", " ".join(held[:2]) + (f" {count_of(len(held) - 2, 'more is', 'more are')} waiting." if len(held) > 2 else "")
             if held else "No test run is waiting.")
     if j["problems"]:
         add("Looks", " ".join(p[2] for p in j["problems"][:3]))
@@ -1269,7 +1274,9 @@ def follow_test_runs(memory: dict, cur: dict, found: list, notes: list) -> None:
     busy = seen or len(cur["procs"]) > len(cur["tests"]) or any(t["release"] for t in cur["tests"])
     if busy:
         waiting = waiting_runs(cur)
-        notes += [(cur["now"], f"Another test run is {'waiting' if t in waiting else 'running'}.") for t in new]
+        # a recorded run that waits is named by its own record ("... started waiting on ...")
+        notes += [(cur["now"], f"Another test run is {'waiting' if t in waiting else 'running'}.") for t in new
+                  if not ("record" in t and t in waiting)]
         if only_tests(cur) and STARTED in found:
             found.remove(STARTED)
     memory["test_runs"] = {"recorded": all("record" in t for t in runs), "since": min([t["created"] for t in runs] + ([seen["since"]] if seen else [])),
