@@ -236,6 +236,7 @@ ALLOWED = {
     "diff_game_data.py": "diff of two game-data versions",
     "downscale_art.py": "art",
     "export_game_data.py": "game-data export",
+    "export_check.py": "copies the ignored data into the worktree of ready's tree tests",
     "extract_card_data.py": "writes the top-level data",
     "extract_power_data.py": "writes the power data from the current data",
     "find_unknown_ids.py": "checks ingested ids against the current data (unknown ids), not meanings",

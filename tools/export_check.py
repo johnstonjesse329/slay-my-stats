@@ -10,7 +10,8 @@ of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from t
   tree tests    always: the tests that scan the whole tree (the commit's select_tests.ALWAYS), so any file can break
                 them. The export has no git repository (git ls-files there lists nothing and they would pass on
                 nothing), so they run in a disposable detached worktree of the commit, local_data/ready-builds/
-                <sha7>-<pid>-tree, with the main checkout's game data copied in. 2 workers, no test-run turn.
+                <sha7>-<pid>-tree, with the game data they read copied in. 4 workers, 2 beside browser checks,
+                no test-run turn; a module check_tests runs is not run again.
 
 No deploy lock is taken and no deploy stamp is written (check_tests gets no commit). check_ui records each browser
 job that passed (deploy.record_ui_proofs), so a deploy of identical content does not run it again.
@@ -36,7 +37,9 @@ PARENT = Path("local_data") / "ready-builds"   # tools/worktree_remove.py leaves
 FOLDER_RE = re.compile(r"[0-9a-f]{7}-(\d+)")
 TREE_RE = re.compile(r"[0-9a-f]{7}-(\d+)-tree")
 TREE_DEADLINE_S = 420   # under TIMEOUT_S, so a hung test is named before the whole child is killed
-TREE_WORKERS = 2        # beside the browser checks
+TREE_WORKERS, TREE_WORKERS_ALONE = 2, 4   # beside the browser checks; without any
+# The ignored game data the tree tests read, besides game_builds/. No art folder: no tree test reads one.
+TREE_DATA = ("card_data.json", "power_data.json")
 # A row of run_tests.py's table: file, collected, passed, failed, skipped, errors, seconds, status.
 ROW_RE = re.compile(r"^(\S+\.py)\s+\d+\s+(\d+)\s+\d+\s+(\d+)\s+\d+\s+[\d.]+\s+(.+)$")
 TREE_WHY_RE = re.compile(r"export-check: tree step \d+s: (?:FAILED|COULD NOT RUN) \((.*)\)$")
@@ -74,18 +77,28 @@ def remove_tree(wt: Path, local: Path, say=print) -> None:
             f"{(p.stdout + p.stderr).strip()[-300:]}")
 
 
-def tree_tests(local: Path, sha: str, wt: Path, say=print) -> tuple[int, str]:
-    """Run `sha`'s own tree-scanning tests, with its own runner, in a detached worktree of it at `wt`."""
+def tree_tests(local: Path, sha: str, wt: Path, say=print, workers: int = TREE_WORKERS,
+               elsewhere: tuple = ()) -> tuple[int, str]:
+    """Run `sha`'s own tree-scanning tests, with its own runner, in a detached worktree of it at `wt`. `elsewhere`: files another
+    step runs for this commit, so not run here."""
     local = Path(local)
+    phases: list = []
+    began = [time.monotonic()]
+
+    def phase(name, seconds=None):
+        now = time.monotonic()
+        phases.append(f"{name} {now - began[0] if seconds is None else seconds:.0f}s")
+        began[0] = now
+
     try:
         _git(local, "worktree", "add", "-q", "--detach", str(wt), sha)
-        # The ignored game data, as the commit's worktree_setup names it. None present: its tests show NO DATA.
-        setup = runpy.run_path(str(wt / "tools" / "worktree_setup.py"))
-        for name in (*setup["REQUIRED"], *setup["COPY_ONLY"]):
+        phase("worktree add")
+        for name in TREE_DATA:   # none present: the tests that need them show NO DATA
             if (local / name).is_file():
                 shutil.copy2(local / name, wt / name)
         if (local / "game_builds").is_dir():
             shutil.copytree(local / "game_builds", wt / "game_builds", dirs_exist_ok=True)
+        phase("data copy")
         always = runpy.run_path(str(wt / "tools" / "select_tests.py"))["ALWAYS"]
         files = [f for f in always if (wt / f).is_file()]
         for f in always:
@@ -93,15 +106,28 @@ def tree_tests(local: Path, sha: str, wt: Path, say=print) -> tuple[int, str]:
                 say(f"export-check: {f} is listed in ALWAYS but not in {sha[:7]}; NOT run.")
         if not files:
             return CANNOT, f"{sha[:7]} has none of the tests its select_tests.ALWAYS lists"
+        for f in [f for f in files if f in elsewhere]:
+            say(f"export-check: {f} is run by the tests step; not run again.")
+            files.remove(f)
+        if not files:
+            return PASS, ""
         # The variable: this run neither waits for a turn of tools/run_lock.py nor holds one.
         env = {**os.environ, "RUN_TESTS_LOCK_HELD": "1"}
         cmd = [sys.executable, str(wt / "tools" / "run_tests.py"), "--files", *(str(wt / f) for f in files),
-               "--workers", str(TREE_WORKERS), "--deadline", str(TREE_DEADLINE_S)]
+               "--workers", str(workers), "--deadline", str(TREE_DEADLINE_S)]
         p = subprocess.run(cmd, cwd=wt, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        took = time.monotonic() - began[0]
+        walled = re.search(r"\bwall=([\d.]+)s", p.stdout)
+        tests = float(walled[1]) if walled else 0.0
+        phase("runner start and collection", max(took - tests, 0))
+        phase("tests", tests)
         return tree_verdict(p.returncode, p.stdout, say)
     finally:
+        began[0] = time.monotonic()
         remove_tree(wt, local, say)
+        phase("cleanup")
+        say(f"export-check: tree phases ({workers} workers): {', '.join(phases)}.")
 
 
 def tree_verdict(code: int, output: str, say=print) -> tuple[int, str]:
@@ -322,7 +348,11 @@ def check(deploy, base: str, sha: str, say=print, tree: Path | None = None) -> i
     else:
         say("export-check: browser step skipped: no covered file changed.")
     if tree:
-        lanes["tree"] = step("tree", lambda: tree_tests(deploy.LOCAL, sha, tree, say))
+        # The tests step runs these modules on the export; the same file is not run a second time.
+        gate = deploy.gate_lists()[0] if test_files else ()
+        elsewhere = tuple(m.replace(".", "/") + ".py" for m in gate)
+        workers = TREE_WORKERS if jobs else TREE_WORKERS_ALONE
+        lanes["tree"] = step("tree", lambda: tree_tests(deploy.LOCAL, sha, tree, say, workers, elsewhere))
     if lanes:
         deploy.run_lanes(lanes)
     codes = [code for code, _ in results.values()]

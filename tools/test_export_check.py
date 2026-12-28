@@ -279,11 +279,22 @@ class Child(unittest.TestCase):
         self.assertIn("python tools/refresh_fight_demand.py", out)
         self.assertNotIn(("build",), self.calls)
 
+    def test_four_workers_alone_two_beside_browser_checks_and_the_gate_modules_once(self):
+        for jobs, test_files, want in ((("job",), (), (2, ())), ((), (), (4, ())),
+                                       ((), ("run.py",), (4, ("infra/tests/test_x.py",)))):
+            fake, seen = self.deploy_with(jobs=jobs), []
+            fake.gate_lists = lambda: (("infra.tests.test_x",), set())
+            with mock.patch.object(ec, "changed_files", lambda cwd, base, sha, paths=():
+                                   list(test_files) if paths else []), \
+                    mock.patch.object(ec, "tree_tests", lambda *a: seen.append(a[-2:]) or (ec.PASS, "")):
+                ec.check(fake, BASE, SHA, lambda line: None, tree=Path("t"))
+            self.assertEqual(seen, [want])
+
     def test_tree_tests_are_a_third_lane_and_their_failure_fails(self):
         for verdict, want in (((ec.PASS, ""), ec.PASS), ((ec.FAIL, "t::x"), ec.FAIL)):
-            said, fake = [], self.deploy_with(jobs=())
+            said, seen, fake = [], [], self.deploy_with(jobs=())
             with mock.patch.object(ec, "changed_files", lambda *a: []), \
-                    mock.patch.object(ec, "tree_tests", lambda *a: verdict):
+                    mock.patch.object(ec, "tree_tests", lambda *a: seen.append(a[-2:]) or verdict):
                 self.assertEqual(ec.check(fake, BASE, SHA, said.append, tree=Path("t")), want)
             self.assertRegex("\n".join(said), r"tree step \d+s: " + ("pass" if want == ec.PASS else r"FAILED \(t::x\)"))
 
@@ -296,7 +307,7 @@ RUNNER = """import os, sys
 print("tools/a.py  3  2  0  1  0  0.5  OK")
 print("tools/b.py  0  0  0  0  0  0.0  NO DATA")
 assert os.environ["RUN_TESTS_LOCK_HELD"] == "1"   # no turn waited for or held
-assert sys.argv[sys.argv.index("--workers") + 1] == "2"
+print("TOTAL wall=0.0s workers " + sys.argv[sys.argv.index("--workers") + 1])
 if open("bad.txt").read() == "bad":
     print("NEW FAILURE tools/a.py::T::test_x: boom")
     sys.exit(1)
@@ -315,7 +326,6 @@ class Tree(unittest.TestCase):
         commit(self.repo, "tools/select_tests.py", "ALWAYS = ('tools/a.py', 'tools/gone.py')")
         commit(self.repo, "tools/run_tests.py", RUNNER)
         commit(self.repo, "tools/a.py")
-        commit(self.repo, "tools/worktree_setup.py", "REQUIRED = COPY_ONLY = ()")
         self.good = commit(self.repo, "bad.txt", "good")
         self.bad = commit(self.repo, "bad.txt", "bad")
         self.wt = Path(tmp.name) / "tree"
@@ -339,6 +349,17 @@ class Tree(unittest.TestCase):
                          (ec.FAIL, "tools/a.py::T::test_x"))
         self.assertEqual(self.removed, [self.wt, self.wt])
         self.assertFalse(self.wt.exists())
+
+    def test_workers_phases_and_no_second_run(self):
+        self.assertEqual(ec.tree_tests(self.repo, self.good, self.wt, self.said.append, 4), (ec.PASS, ""))
+        out = "\n".join(self.said)
+        self.assertIn("workers 4", out)
+        self.assertRegex(out, r"tree phases \(4 workers\): worktree add \d+s, data copy \d+s, "
+                              r"runner start and collection \d+s, tests 0s, cleanup \d+s\.")
+        self.said.clear()
+        self.assertEqual(ec.tree_tests(self.repo, self.good, self.wt, self.said.append, 2, ("tools/a.py",)),
+                         (ec.PASS, ""))
+        self.assertIn("tools/a.py is run by the tests step; not run again.", "\n".join(self.said))
 
     def test_no_verdict(self):
         self.assertEqual(ec.tree_verdict(2, "ERROR: local game data is incomplete", self.said.append)[0], ec.CANNOT)
