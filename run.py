@@ -2742,8 +2742,9 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
     site_links (live site only): (href, label, group) triples for a site bar in place
     of the header, after the site's name (a link home); label is HTML. Group "browse"
     links sit at the left (boot.js puts the player search between the name and them);
-    "more" links sit at the right and fold into a More menu on narrow screens; a
-    "primary" link (Upload) stays on the bar. A GitHub icon link ends .site-links.
+    "more" links sit at the right and fold into a Menu button on narrow screens; a
+    "primary" link (Upload) stays on the bar. A GitHub icon link ends .site-links; on phones it is
+    hidden and the menu's last link, "GitHub", stands in for it.
     The local file passes
     None: it has no site to link to, so it keeps the plain title header.
     """
@@ -2752,12 +2753,13 @@ def dashboard_body_html(subtitle: str = "", site_links: list[tuple[str, str, str
                        for href, label, g in site_links or [] if g == group)
     browse = _links("browse")
     more = _links("more")
-    # A phone's bar has no row for the browse links: copies in the More menu stand in for them (players.css).
+    # A phone's bar has no row for the browse links: copies in the menu stand in for them (players.css).
     in_menu = browse.replace('class="site-link"', 'class="site-link site-link-browse"')
     links = f"""
     <div class="site-more">
-      <button class="site-more-btn" type="button" aria-expanded="false" aria-controls="site-more-menu">More<span class="more-dot" aria-hidden="true"></span></button>
+      <button class="site-more-btn" type="button" aria-expanded="false" aria-controls="site-more-menu"><span class="more-icon"><svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M2 4h14M2 9h14M2 14h14"/></svg><span class="more-dot" aria-hidden="true"></span></span>Menu</button>
       <div class="site-more-menu" id="site-more-menu">{in_menu}{more}
+        <a class="site-link site-link-github" href="{REPO_URL}" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>{_links("primary")}"""
     links += f"""

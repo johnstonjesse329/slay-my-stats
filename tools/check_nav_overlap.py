@@ -1,12 +1,14 @@
-"""Guard for the site bar on phones: the site's name must never overlap the More menu button (the bar's
-right-hand pages fold into More at 1000px and below), and the bar must not scroll sideways.
+"""Guard for the site bar on phones: the site's name must never overlap the Menu button (the bar's
+right-hand pages fold into it at 1000px and below), and the bar must not scroll sideways.
 
     infra/.venv/Scripts/python tools/check_nav_overlap.py [--base URL] [--pages /,/about]
 
 Compares the name's text (not its box, which can be squeezed to nothing while the text runs on).
-Opens the bar at 320, 375 and 414 px (and 700 and 1000 px, the breakpoints) and fails when the bounding
-boxes of .site-brand and .site-more-btn intersect, when the Upload link or the GitHub icon is not on screen,
-or when the page is wider than the window. Starts its own server unless --base is given. Needs dist built
+Opens the bar at 320 to 414 px (and 700 and 1000 px, the breakpoints) with the menu's unread dot forced on,
+and fails when the bounding boxes of .site-brand and .site-more-btn intersect, when anything in the button
+(the dot included) overlaps the Upload link, when the Upload link is not on screen, when the GitHub icon is
+shown on a phone (700px and under; the menu links to GitHub there) or not on screen above that, or when the
+page is wider than the window. Starts its own server unless --base is given. Needs dist built
 (python build_site.py). Exit 1 on a failure.
 """
 import argparse
@@ -18,13 +20,18 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from preview_server import start_server, stop_server   # noqa: E402
 
-WIDTHS = (320, 375, 414, 700, 1000)
+WIDTHS = (320, 360, 375, 390, 414, 700, 1000)
+PHONE_MAX = 700
 JS = """() => {
+  document.documentElement.classList.add('new-unseen');
   const box = s => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return {l: r.left, r: r.right, t: r.top, b: r.bottom}; };
   // The name's text, not its box: a grid cell squeezed to nothing leaves the box tiny while the text runs on.
   const nb = document.querySelector('.site-brand'), rg = document.createRange(); rg.selectNodeContents(nb);
   const tr = rg.getBoundingClientRect(), text = {l: tr.left, r: tr.right, t: tr.top, b: tr.bottom};
-  return {brand: text, clipped: nb.scrollWidth > nb.clientWidth, more: box('.site-more-btn'), upload: box('.site-links > .site-link[href="/upload"]'),
+  const parts = [...document.querySelectorAll('.site-more-btn, .site-more-btn *')].map(e => e.getBoundingClientRect())
+    .filter(r => r.width && r.height).map(r => ({l: r.left, r: r.right, t: r.top, b: r.bottom}));
+  const dot = document.querySelector('.more-dot');
+  return {parts, dot: !!dot && dot.getBoundingClientRect().width > 0, brand: text, clipped: nb.scrollWidth > nb.clientWidth, more: box('.site-more-btn'), upload: box('.site-links > .site-link[href="/upload"]'),
           github: box('.site-github'), over: document.documentElement.scrollWidth - window.innerWidth, vw: window.innerWidth};
 }"""
 
@@ -54,12 +61,18 @@ def main():
                     m = page.evaluate(JS)
                     tag = f"{path} at {w}px"
                     if not (m["brand"] and m["more"]):
-                        fails.append(f"{tag}: brand or More button missing")
+                        fails.append(f"{tag}: brand or Menu button missing")
                     elif hit(m["brand"], m["more"]):
-                        fails.append(f"{tag}: the site name {m['brand']} overlaps the More button {m['more']}")
+                        fails.append(f"{tag}: the site name {m['brand']} overlaps the Menu button {m['more']}")
                     if m["clipped"]:
                         fails.append(f"{tag}: the site name is cut short")
-                    for k in ("upload", "github"):
+                    if not m["dot"]:
+                        fails.append(f"{tag}: the menu's unread dot is not shown, so it was not checked")
+                    if m["upload"] and any(hit(p, m["upload"]) for p in m["parts"]):
+                        fails.append(f"{tag}: part of the Menu button overlaps the Upload link {m['upload']}")
+                    if w <= PHONE_MAX and m["github"] and m["github"]["r"] > m["github"]["l"]:
+                        fails.append(f"{tag}: the GitHub icon is shown on a phone: {m['github']}")
+                    for k in ("upload",) if w <= PHONE_MAX else ("upload", "github"):
                         if not m[k] or m[k]["r"] > m["vw"] + 0.5 or m[k]["l"] < 0:
                             fails.append(f"{tag}: {k} is off screen: {m[k]}")
                     if m["over"] > 0:
@@ -74,7 +87,7 @@ def main():
         for f in fails:
             print("  " + f, file=sys.stderr)
         return 1
-    print(f"check_nav_overlap: OK (name and More clear of each other at {', '.join(map(str, WIDTHS))} px)")
+    print(f"check_nav_overlap: OK (name, Menu and Upload clear of each other at {', '.join(map(str, WIDTHS))} px)")
     return 0
 
 

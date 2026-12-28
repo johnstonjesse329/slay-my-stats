@@ -204,7 +204,7 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 .site-browse { display: flex; align-items: center; gap: 0.25rem; margin-left: 1rem; }
 .site-links { display: flex; align-items: center; gap: 0.25rem; margin-left: auto; }
 .site-link { white-space: nowrap; }
-/* Wide: the More wrapper is not a box and its links are plain bar links; the button is for narrow screens. */
+/* Wide: the menu wrapper is not a box and its links are plain bar links; the button is for narrow screens. */
 .site-more { display: contents; }
 .site-more-menu { display: flex; align-items: center; gap: 0.25rem; }
 .site-more-btn { display: none; }
@@ -240,8 +240,8 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 }
 @media (hover: hover) { .site-nav .page-tab:hover { background: rgba(255, 255, 255, 0.06); color: #fff; } }
 .site-nav .page-tab.active { background: var(--raise); color: #fff; }
-/* Narrow: two rows. The name and the right-hand links (More, Upload runs, GitHub) on the first; the
-   browse links on the second. About, Feedback and What's new fold into the More menu. */
+/* Narrow: two rows. The name and the right-hand links (Menu, Upload runs, GitHub) on the first; the
+   browse links on the second. About, Feedback and What's new fold into the menu. */
 @media (max-width: 1000px), (orientation: landscape) and (max-height: 500px) {
   .site-nav {
     display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
@@ -261,15 +261,17 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .site-nav .page-tab { min-height: 36px; }
   .site-more { display: block; position: relative; }
   .site-more-btn {
-    display: inline-flex; align-items: center; font: inherit; font-size: var(--fs-sm); font-weight: 600;
-    color: var(--text-dim); background: none; border: 0; border-radius: var(--r-ctl); padding: 0.4rem 0.75rem; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 0.4rem; font: inherit; font-size: var(--fs-sm); font-weight: 600;
+    color: var(--text-dim); background: none; border: 1px solid var(--line); border-radius: var(--r-ctl); padding: 0.4rem 0.75rem; cursor: pointer;
     white-space: nowrap;
   }
-  .site-more-btn:hover, .site-more.open .site-more-btn { background: rgba(255, 255, 255, 0.06); color: #fff; }
+  .site-more-btn:hover { color: #fff; }
+  .site-more.open .site-more-btn { background: var(--raise); color: #fff; }
   /* The What's new dot, or the Feedback count, waiting inside the menu shows on the button. */
-  .more-dot { display: none; width: 7px; height: 7px; margin-left: 0.3rem; border-radius: 50%;
-    background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); vertical-align: 0.35em; }
-  .site-more:has(.new-dot:not([hidden]), .fb-unread:not([hidden])) .more-dot, html.new-unseen .site-more .more-dot { display: inline-block; }
+  .more-icon { position: relative; display: flex; }
+  .more-dot { display: none; position: absolute; top: -3px; right: -4px; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--gold); box-shadow: 0 0 6px var(--gold-glow); }
+  .site-more:has(.new-dot:not([hidden]), .fb-unread:not([hidden])) .more-dot, html.new-unseen .site-more .more-dot { display: block; }
   /* Above the profile's tab row: as a grid item of the bar it keeps .page-tabs' z-index (221)
      even though it is static there. Opens rightward from the button so it can't leave the
      screen's left edge on a narrow phone. */
@@ -286,24 +288,23 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) {
   .site-nav { --gutter: 14px; margin-bottom: 1.25rem; }
 }
-/* Small phones: the right-hand links (More, Upload runs, GitHub) are as wide as the name, so they
-   tighten up and the name gives way (ellipsis) rather than running under More. */
+/* Small phones: the right-hand links (Menu, Upload runs) are about as wide as the name, so they
+   tighten up and the name gives way (ellipsis) rather than running under Menu. */
 @media (max-width: 420px) {
   .site-nav { column-gap: 0.4rem; }
   .site-links { gap: 0.2rem; }
   .site-more-btn, .site-links > .site-link { padding-left: 0.5rem; padding-right: 0.5rem; }
-  .site-github { margin-left: 0.2rem; }
 }
-/* Phones under 400px: no room for the name beside the three links, so the links take a row of their
+/* Phones under 400px: no room for the name beside the right-hand links, so the links take a row of their
    own under it (kept at the right, where they sit on wider screens). */
 @media (max-width: 400px) {
   .site-nav { grid-template-areas: "brand brand brand" "right right right" "browse browse browse"; row-gap: 0.4rem; }
   .site-nav.has-tabs { grid-template-areas: "brand brand brand" "right right right" "browse browse browse" "tabs tabs tabs"; }
   .site-links { justify-self: end; }
 }
-/* The browse links' copies in the More menu: phones only. */
-.site-more-menu .site-link-browse { display: none; }
-/* Phones, upright or sideways: the bar is one row (name, More, Upload runs, GitHub) with the profile's tabs
+/* The menu's copies of the browse links and of the GitHub icon: phones only. */
+.site-more-menu .site-link-browse, .site-more-menu .site-link-github { display: none; }
+/* Phones, upright or sideways: the bar is one row (name, Menu, Upload runs) with the profile's tabs
    under it, and the player's band is a slim strip, so a page's data starts on the first screen. After the
    400px rule above, which it replaces. */
 @media (max-width: 700px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
@@ -314,8 +315,12 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   .site-nav .page-tab { min-height: 40px; }
   .site-links { justify-self: end; }
   .site-more-btn { min-height: 40px; }
-  .site-more-menu .site-link-browse { display: block; }
+  .site-github { display: none; }
   .site-more-menu .site-link { min-height: 44px; display: flex; align-items: center; }
+  /* A rule between the browse copies and the rest. */
+  .site-more-menu .site-link-browse + .site-link:not(.site-link-browse) {
+    margin-top: 0.3rem; border-top: 1px solid var(--line); border-top-left-radius: 0; border-top-right-radius: 0;
+  }
   .player-head.band-profile:not([hidden]) {
     display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.6rem; min-height: 0;
     padding: 6px 12px; margin-bottom: 0.6rem;
@@ -329,14 +334,12 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   #shared-filter-bar .filter-summary { min-height: 44px; }
 }
 /* Narrower than 375px the one row only holds the whole name with everything tightened: thinner side padding,
-   gaps and padding, a smaller name, and the menu's dot over the More button instead of beside its label. */
+   gaps and padding, and a smaller name. */
 @media (max-width: 374.98px) {
   .site-nav { padding-inline: 8px; column-gap: 0.25rem; }
   .site-brand { font-size: var(--fs-md); }
-  .site-links { gap: 0; }
-  .site-more-btn, .site-links > .site-link { padding-left: 0.2rem; padding-right: 0.2rem; }
-  .site-github { margin-left: 0; }
-  .site-more .more-dot { position: absolute; top: 4px; right: -2px; margin: 0; }
+  .site-links { gap: 0.25rem; }
+  .site-more-btn, .site-links > .site-link { padding-left: 0.35rem; padding-right: 0.35rem; }
 }
 
 /* Whose page this is. Every number below depends on it, and a shared link
@@ -629,7 +632,6 @@ html.new-unseen .new-dot[data-latest] { display: inline-block; }
   /* 44px hit areas, from padding. */
   .site-link, .site-more-btn, .site-nav .page-tab, .site-more-menu .site-link { display: inline-flex; align-items: center; min-height: 44px; }
   .site-links .site-link[href='/upload'] { display: inline-flex; align-items: center; min-height: 44px; padding-block: 0; }
-  .site-github { align-items: center; min-width: 44px; min-height: 44px; justify-content: center; }
   .site-nav .page-tab { padding: 0 0.85rem; }
   /* Site links and profile tabs are two groups: the tabs sit under a rule with room above it. */
   .site-nav .page-tabs { margin-top: 0.15rem; padding-top: 0.4rem; }

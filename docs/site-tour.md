@@ -65,7 +65,7 @@ by clicking their headings. Each post has its own
 link (`/whats-new/<id>`). Anyone can read it. Signed in through Steam, you can react to a post with one
 of six of the game's icons (Rest Site, Elite, Red Skull, Glass Eye, Unknown, Happy Flower), and a post that closes
 feedback notes says how many players asked for it, with "You asked for this" for those who did. The site bar marks
-What's new with a dot until that browser has opened it since the newest post. On narrow screens the dot shows on the bar's More menu, which holds About, Feedback and What's new (on phones also Players and OP runs); Upload runs stays on the bar. Posts are files in `site/whats-new/`
+What's new with a dot until that browser has opened it since the newest post. On narrow screens the dot shows on the bar's Menu button, which holds About, Feedback and What's new; Upload runs stays on the bar. On phones the menu also holds Players and OP runs above a divider, and ends with a GitHub link in place of the bar's GitHub icon. Posts are files in `site/whats-new/`
 (see [its README](../site/whats-new/README.md)).
 
 The filter bar is sticky on every page. Overview uses the same bar with only Modes, Build and Date
