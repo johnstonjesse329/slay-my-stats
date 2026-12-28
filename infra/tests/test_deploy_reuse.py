@@ -346,6 +346,68 @@ class ReuseByFile(unittest.TestCase):
         self.assertIn("could not tell which committed files count", why)
 
 
+class ReuseOnThisRepo(unittest.TestCase):
+    """The same on this repo's own committed files and check mapping, with real fingerprints of the ignored inputs.
+    That a skipped, failed or could-not-run job is never recorded is covered in test_deploy.py's UiProofReuse:
+    test_only_the_missing_jobs_run_and_a_failure_is_not_recorded, test_could_not_run_is_not_recorded and
+    test_a_skip_switch_records_nothing_and_never_counts_as_a_full_pass."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.inputs = root / "inputs"     # stands in for the main checkout's ignored inputs
+        (self.inputs / "local_data" / "users").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=self.inputs, check=True)
+        (self.inputs / ".gitignore").write_text("card_data.json\nlocal_data/\n", encoding="utf-8")
+        self.card_data = self.inputs / "card_data.json"
+        self.profile = self.inputs / "local_data" / "users" / "profile.json"
+        self.card_data.write_text('{"a": 1}\n', encoding="utf-8")
+        self.profile.write_text('{"runs": 1}\n', encoding="utf-8")
+        for target, new in (("LOCAL", REPO), ("_proof_file", lambda: root / "proof.json")):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.tree = deploy.git("rev-parse", "--verify", "HEAD^{tree}", cwd=REPO)
+        self.files = deploy._tree_files(self.tree)
+        self.jobs = ui_checks.plan_jobs(ui_checks.select(None))
+        deploy.record_ui_proofs(self.jobs, self.key())
+
+    def key(self, tree=None):
+        borrowed = deploy.borrowed_fingerprint(self.inputs, manifest=self.inputs / "no-art-manifest")
+        self.assertTrue(borrowed)
+        return {"tree": tree or self.tree, "borrowed": borrowed,
+                "users": deploy._folder_digest(self.inputs / "local_data" / "users"), "env": "e"}
+
+    def run_after(self, path):
+        """The jobs that run after one committed file changes."""
+        self.assertIn(path, self.files)
+        changed = {**self.files, path: "100644 blob " + "1" * 40}
+        real = deploy._tree_files
+        with mock.patch.object(deploy, "_tree_files", lambda tree: changed if tree == "changed" else real(tree)):
+            return deploy.reusable_jobs(self.jobs, self.key("changed"))[1]
+
+    def test_nothing_changed_reuses_every_job(self):
+        self.assertEqual(deploy.reusable_jobs(self.jobs, self.key())[1], [])
+
+    def test_files_that_reach_every_page_rerun_every_job(self):
+        for path in ("site/pages/about.html", "dashboard.css", "site/players.css", "shop_prices.json"):
+            self.assertEqual(self.run_after(path), self.jobs, path)
+
+    def test_a_page_specific_file_reruns_its_pages_jobs_and_no_others(self):
+        todo = self.run_after("site/home-intro.html")
+        self.assertEqual({j.check.name for j in todo}, {"layout_shift", "nav_overlap", "bundle_smoke"})
+        self.assertEqual(todo, [j for j in self.jobs if "home" in ui_checks.job_pages(j)])
+
+    def test_borrowed_data_reruns_every_job(self):
+        self.card_data.write_text('{"a": 2}\n', encoding="utf-8")
+        self.assertEqual(deploy.reusable_jobs(self.jobs, self.key())[1], self.jobs)
+
+    def test_a_local_profile_reruns_every_job(self):
+        self.profile.write_text('{"runs": 2}\n', encoding="utf-8")
+        self.assertEqual(deploy.reusable_jobs(self.jobs, self.key())[1], self.jobs)
+
+
 class UiScheduling(unittest.TestCase):
     def test_default_cap_is_nine(self):
         self.assertEqual(ui_checks.DEFAULT_CAP, 9)

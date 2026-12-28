@@ -15,6 +15,7 @@ import select_tests
 
 ROOTS = ("build_site.py", "run.py", "tools/serve_site.py", "tools/ui_checks.py", "tools/deploy.py")
 # Imports and names that are followed by nothing a build or a check does, so they are not edges here.
+SELF = "tools/ui_closure.py"
 DROPPED = {
     # "build_watch" in deploy.py is the folder under local_data that sealed_builds() reads, not the script.
     ("tools/deploy.py", "tools/build_watch.py"),
@@ -111,6 +112,9 @@ def closure(texts: dict, roots=ROOTS, dropped=DROPPED) -> dict:
     by_stem: dict = {}
     for p in texts:
         by_stem.setdefault(p.rsplit("/", 1)[-1][:-3], []).append(p)
+    if SELF in texts and SELF not in graph.broken:
+        # The names in this file (ROOTS, DROPPED) say what to follow; it loads only what it imports.
+        named[SELF] = select_tests.scan(texts[SELF])[0]
     seen = {p: None for p in roots if p in texts}
     todo = list(seen)
     while todo:
