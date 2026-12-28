@@ -12,7 +12,9 @@
       "viewport": [1920, 1080],
       "ready_when": "#cards-table-main tbody tr",
       "expect": [
-        {"selector": "#cards-thead .cards-group-all", "visible": true, "new": true}
+        {"selector": "#cards-thead .cards-group-all", "visible": true, "new": true},
+        {"selector": "#cards-since-change:checked", "count": 1},
+        {"selector": "#cards-tbody td.cards-all span:not(.cards-none)", "min": 1, "new": true}
       ]
     }
   ]
