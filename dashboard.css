@@ -210,7 +210,9 @@ html { -webkit-tap-highlight-color: transparent; }
    The panel's own colour, so rows slide under it; a shadow stands in for the border, which a
    stuck head's collapsed border doesn't carry. */
 .pb-table thead { position: sticky; top: var(--filter-bar-h, 0px); z-index: 3; }
-.pb-table thead th { background: var(--panel); box-shadow: inset 0 3px 0 var(--c, transparent), inset 0 -1px 0 var(--hairline); }
+/* No cell background, here and on the other table heads: the underlay (below) supplies the colour, and an
+   opaque cell would cut off a heading that overflows from the cell before it. */
+.pb-table thead th { background: none; box-shadow: inset 0 3px 0 var(--c, transparent), inset 0 -1px 0 var(--hairline); }
 .pb-table thead th:first-child { width: 11rem; box-shadow: inset 0 -1px 0 var(--hairline); }
 .pb-table tbody th { text-align: left; color: var(--text-dim); font-weight: 500; font-size: var(--fs-md); }
 .pb-table td { text-align: center; color: var(--text); font-weight: 600; font-size: var(--fs-md); }
@@ -599,7 +601,7 @@ html { -webkit-tap-highlight-color: transparent; }
   .pivot-wrap.relics-list, .pivot-wrap.cards-list { max-height: none; overflow: visible; contain: none; }
   #cards-table-main thead, #relics-table thead { top: var(--filter-bar-h, 0px); }
 }
-#cards-table-main thead th, #seeds-table thead th, #relics-table thead th { background: var(--panel); border-bottom: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
+#cards-table-main thead th, #seeds-table thead th, #relics-table thead th { background: none; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
 .cards-thumb-wrap { --cards-thumb-w: var(--card-m); display: inline-block; vertical-align: middle; margin-right: 10px; line-height: 0; }
 .cards-thumb-wrap .cardface { width: var(--cards-thumb-w); display: block; border-radius: 3px; box-shadow: 0 1px 4px rgba(0,0,0,0.45); }
 .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); object-fit: contain; border-radius: 4px; vertical-align: middle; }
@@ -3906,6 +3908,8 @@ body .node-tooltip.nt-measuring { display: block !important; visibility: hidden 
   #cards-table-main td { padding: 0.18rem 0.15rem !important; font-size: var(--fs-xs) !important; }
   /* The You / All players switch already says which set is showing. */
   #cards-thead .cards-groups { display: none; }
+  /* The column row is then the first on show, so its underlay takes the upward reach. */
+  #cards-thead .cards-groups + tr th::before { top: -4px; }
   .cards-thumb-wrap { margin-right: 6px; }
   .cards-thumb { width: var(--cards-thumb-w); height: calc(var(--cards-thumb-w) * 0.75); }
   #cards-table-main td:first-child { white-space: normal !important; }

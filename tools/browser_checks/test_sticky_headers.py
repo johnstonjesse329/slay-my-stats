@@ -1,6 +1,6 @@
 """No sticky header is painted over by what scrolls under it, on a phone and a desktop.
 
-Two probes per header, phone and desktop side by side:
+Two probes per header, phone, tablet and desktop side by side, Cards and Relics with the All players columns:
   - hit test: scrolls a step at a time and hit-tests points across the header; every point must land on the
     header or a descendant.
   - pixels: paints everything after the header magenta and screenshots from the top of its scroll box (or the
@@ -43,7 +43,15 @@ HEADERS = [  # name, path, selector
     ("OP runs filters", "/op-runs", ".roster-controls"),
 ]
 NOT_HEADS = {"act picker", "floor controls"}   # no pixel probe: they are not table heads or control rows
-VIEWPORTS = {"phone": {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True,
+# The headers that have to stick at each viewport; for these, not sticking is a failure. Seeds is not listed
+# for the tablet: between 700 and 1000px its head does not stick on origin/main either.
+TABLES = {"run list", "personal bests", "favourite cards", "cards", "seeds", "relics"}
+MUST_STICK = {"phone": TABLES | {"floor controls"},
+              "tablet": TABLES - {"seeds"} | {"roster", "OP runs filters"},
+              "desktop": TABLES | {"roster", "OP runs filters"}}
+# No is_mobile on the tablet: the run page is wider than 768px, and Chromium then zooms and misplaces screenshots.
+VIEWPORTS = {"tablet": {"viewport": {"width": 768, "height": 1024}, "has_touch": True, "device_scale_factor": 2},
+             "phone": {"viewport": {"width": 390, "height": 844}, "has_touch": True, "is_mobile": True,
                        "device_scale_factor": 3},
              "desktop": {"viewport": {"width": 1920, "height": 1080}}}
 
@@ -185,6 +193,16 @@ def pixels(page, sel):
     return {"state": "clean", "shots": shots} if shots else {"state": "never stuck on screen"}
 
 
+def load_all_players(page, path):
+    """Cards and Relics carry the All players columns; Cards only counts them with "All card versions"."""
+    if path.endswith("#cards"):
+        page.wait_for_selector("#cards-since-change", state="attached", timeout=10000)
+        page.evaluate("() => { const box = document.getElementById('cards-since-change'); box.checked = false; "
+                      "box.dispatchEvent(new Event('change')); }")
+    if path.endswith(("#cards", "#relics")):
+        page.wait_for_selector(f"#{path.split('#')[1]}-thead .cards-group-all", state="attached", timeout=10000)
+
+
 def run(device, base, failed):
     """Probes every header at one viewport, on one page per path."""
     try:
@@ -196,6 +214,7 @@ def run(device, base, failed):
                     if path not in pages:
                         pages[path] = browser.new_page(**VIEWPORTS[device])
                         pages[path].goto(base + path, wait_until="networkidle")
+                        load_all_players(pages[path], path)
                     page = pages[path]
                     page.wait_for_selector(sel, state="attached", timeout=10000)
                     page.wait_for_timeout(500)
@@ -204,13 +223,17 @@ def run(device, base, failed):
                         page.wait_for_timeout(1500)
                         clicked.add(path)
                     result = page.evaluate(PROBE, sel)
+                    if name in ("cards", "relics"):
+                        result["all players"] = page.locator(f"#{name}-thead .cards-group-all").count() == 1
                     if result["state"] == "ok" and name not in NOT_HEADS:
                         result["pixels"] = pixels(page, sel)
                 except Exception as exc:
                     result = {"state": "error", "why": str(exc).splitlines()[0]}
                 pixel = result.get("pixels", {}).get("state")
                 print(f"{ARGS.engine:9}{device:8}{name:16}{result}", flush=True)
-                if result["state"] in ("covered", "error") or pixel not in (None, "clean"):
+                unstuck = result["state"] in ("not sticky here", "hidden", "never stuck on screen")
+                if (result["state"] in ("covered", "error") or pixel not in (None, "clean")
+                        or (unstuck and name in MUST_STICK[device])):
                     failed.append(f"{device} {name}")
             browser.close()
     except Exception as exc:
