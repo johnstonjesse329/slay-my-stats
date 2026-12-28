@@ -700,6 +700,17 @@ def stopped_candidate(s: dict) -> str | None:
     return None
 
 
+def retried(s: dict, j: dict) -> bool:
+    """A newer check before queueing the same branch took its place, or a newer test run of the same release,
+    or of the same branch outside one."""
+    if j["kind"] == "ready":
+        return any(x["kind"] == "ready" and x["started"] > j["started"] and x["branch"] == j["branch"]
+                   for x in s["jobs"])
+    same = "parent" if j["parent"] else "branch" if j["branch"] else "name"
+    return any(x["kind"] == "tests" and x["started"] > j["started"] and x["parent"] == j["parent"]
+               and x[same] == j[same] for x in s["jobs"])
+
+
 def queued_gone(s: dict) -> list[str]:
     """Checks before queueing that died after they had put their branch in the queue: they did their work."""
     out = []
@@ -707,7 +718,7 @@ def queued_gone(s: dict) -> list[str]:
         entry = s["entries"].get(j["branch"]) or {}
         # ready_at is in whole seconds
         if j["gone"] and j["kind"] == "ready" and entry.get("state") == "ready" \
-                and (entry.get("ready") or 0) >= j["started"] - 1:
+                and (entry.get("ready") or 0) >= j["started"] - 1 and not retried(s, j):  # else the newer one queued it
             out.append(j["key"])
     return out
 
@@ -715,18 +726,8 @@ def queued_gone(s: dict) -> list[str]:
 def gone_jobs(s: dict) -> list[str]:
     """Test runs and checks before queueing that, on this look alone, died without saying so and are recent: by the record file, or by when
     the watch first noticed."""
-    def retried(j):
-        """A newer check before queueing the same branch took its place, or a newer test run of the same release,
-        or of the same branch outside one."""
-        if j["kind"] == "ready":
-            return any(x["kind"] == "ready" and x["started"] > j["started"] and x["branch"] == j["branch"]
-                       for x in s["jobs"])
-        same = "parent" if j["parent"] else "branch" if j["branch"] else "name"
-        return any(x["kind"] == "tests" and x["started"] > j["started"] and x["parent"] == j["parent"]
-                   and x[same] == j[same] for x in s["jobs"])
-
     queued = queued_gone(s)
-    return [j["key"] for j in s["jobs"] if j["gone"] and j["kind"] in ("ready", "tests") and not retried(j)
+    return [j["key"] for j in s["jobs"] if j["gone"] and j["kind"] in ("ready", "tests") and not retried(s, j)
             and j["key"] not in queued
             and s["now"] - max(j["mtime"], s["gone_since"].get(j["key"], 0)) < GONE_SHOWN_S]
 

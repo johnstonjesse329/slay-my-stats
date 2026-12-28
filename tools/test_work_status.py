@@ -1211,6 +1211,29 @@ def test_a_ready_killed_after_it_queued_is_told_as_queued(records):
     assert posts_nothing(records, now + 200, ack_of(out))
 
 
+def test_a_killed_ready_run_again_is_queued_once(records):
+    dead = ready_job(records, age=300)
+    records.procs = [ready_proc(dead)]
+    now = ws.time.time()
+    first = watch(records, now)
+    for suffix in (".jsonl", ".json"):  # both are this process: free the name for the newer one
+        dead.path.with_suffix(suffix).rename(dead.path.with_name("ready-1-1" + suffix))
+    dead.path = dead.path.with_name("ready-1-1.json")
+    dead.state["proc_start"] = "gone"
+    dead.save()
+    job = ready_job(records)
+    records.procs = [ready_proc(job)]
+    second = watch(records, now + 30, ack_of(first), every=60)
+    job.end("green")
+    records.state(release(state="deployed", deployed_at=stamp(T0)),
+                  entries={"b": {"summary": "First fix", "state": "ready", "ready_at": stamp(now + 40)}})
+    records.procs = []
+    third = watch(records, now + 60, ack_of(second), every=60)
+    assert third.count("Queued: First fix") == 1
+    assert "stopped before finishing" not in second + third
+    assert posts_nothing(records, now + 200, ack_of(third))
+
+
 def test_a_step_without_its_start_time_still_renders(repo):
     repo.procs = [proc(60, "python tools/release.py ready b")]
     s = repo.look(T0 + 60)
