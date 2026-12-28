@@ -905,18 +905,41 @@ def test_slow_line_allows_for_the_runs_load(actual, usual, load, slow):
     assert not slow or f"usually {usual} s (this run's load {load:.1f}x)" in line
 
 
-def test_run_load_needs_enough_long_files_and_never_drops_below_one():
-    long, short = {"seconds": 10}, {"seconds": 2}
-    assert rt.run_load([(30, long)] * 4 + [(30, short)] * 9) == 1
-    assert rt.run_load([(30, long)] * 5) == 3
-    assert rt.run_load([(1, long)] * 5) == 1
-    assert rt.run_load([(30, {"seconds": 10, "capped": True})] * 5) == 1
+def test_run_load_needs_three_long_files_recorded_alone():
+    long = {"seconds": 10, "basis": "alone"}
+    others = [(30, {"seconds": 2, "basis": "alone"}), (30, {"seconds": 10, "basis": "run"}),
+              (30, {"seconds": 10, "basis": "estimated"}), (30, {**long, "capped": True})] * 3
+    assert rt.run_load([(30, long)] * 2 + others) is None
+    assert rt.run_load([(30, long)] * 3 + others) == 3
+    assert rt.run_load([(1, long)] * 3) == 1
+
+
+# A loaded full run: (file, seconds, recorded, basis, shards). test_deploy_reuse has its calibrated time here.
+FULL_RUN = [
+    ("deploy", 40.1, 22, "alone", 0), ("deploy_reuse", 39.1, 35, "alone", 0), ("feedback", 52.5, 19, "alone", 0),
+    ("ingest", 41.7, 20, "alone", 0), ("pick_layer_cache", 71.5, 23, "alone", 0),
+    ("intent_check", 59.1, 24, "alone", 0), ("pick_model", 69.4, 50, "alone", 2), ("run_db", 83.8, 23, "alone", 2),
+    ("ship", 75.1, 109, "alone", 3), ("run_tests", 105.2, 179, "estimated", 4),
+    ("auto_queue", 39.1, 43, "estimated", 0), ("whats_new", 53.2, 33, "estimated", 0),
+]
+
+
+def test_only_run_db_is_slow_in_the_loaded_run():
+    entry = {name: {"seconds": rec, "basis": basis} for name, _, rec, basis, _ in FULL_RUN}
+    load = rt.run_load((took, entry[name]) for name, took, _, _, shards in FULL_RUN if not shards)
+    slow = [name for name, took, rec, _, shards in FULL_RUN
+            if rt.slow_line(name, took, rec / shards + 1.1 if shards else rec, load)]
+    assert round(load, 2) == 2.27 and slow == ["run_db"]
 
 
 def test_a_slow_file_warns_and_still_passes(tree, monkeypatch, capsys):
     add(tree, "test_b.py", "import time\ndef test_b():\n    time.sleep(2.5)\n")
     t = tree / "t.json"
-    t.write_text(json.dumps({"infra/tests/test_b.py": 1}))
+    entries = {"infra/tests/test_b.py": 1}
+    for i in range(3):    # the reference files the load is read from
+        add(tree, f"test_ref{i}.py", PASS)
+        entries[f"infra/tests/test_ref{i}.py"] = {"seconds": 60, "basis": "alone"}
+    t.write_text(json.dumps(entries))
     monkeypatch.setattr(rt, "SLOW_MARGIN_S", 0)
     rc = rt.main(["--root", str(tree), "--baseline", str(tree / "b.json"), "--timings", str(t),
                   "--shard-over", "1000"])

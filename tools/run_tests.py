@@ -10,9 +10,9 @@ Time limits: every file has a cap and the whole run has a wall-clock deadline
 background. The cap is 3x the file's recorded seconds in the timings file, at least 240 s and at most 600 s
 (240 s with no usable time: none, 0 or capped); every shard uses its file's cap; --cap N applies N to every
 file. A file that ran well over its recorded time for this run's load prints "!! SLOW", a warning that leaves
-the exit code alone. Load is the median of actual/recorded over the unsharded files recorded at 5 s or more
-(never below 1; 1 with fewer than five such files); the warning needs over 2x recorded x load and at least 20 s
-above it. A sharded file is judged by its longest shard against that shard's planned time. On
+the exit code alone. Load is the median of actual/recorded over the unsharded files calibrated "alone" at 5 s or more (never
+below 1); with fewer than three such files nothing is called slow and one line says so. The warning needs
+over 2x recorded x load and at least 20 s above it. A sharded file is judged by its longest shard against that shard's planned time. On
 either limit the whole process tree is killed and the file is reported TIMEOUT
 (or NOT RUN if it never started). Every file or shard that did not run is listed
 by name, and any such file makes the exit code non-zero: a run that hit the
@@ -146,7 +146,7 @@ DEADLINE_S = 900
 SLOW_FACTOR = 2  # "!! SLOW": over this many times recorded x load, and this many seconds past it
 SLOW_MARGIN_S = 20
 LOAD_MIN_S = 5  # files recorded below this say nothing about the run's load
-LOAD_MIN_FILES = 5
+LOAD_MIN_FILES = 3
 DEFAULT_BASELINE = Path(__file__).resolve().parent / "test_baseline_failures.json"
 DEFAULT_TIMINGS = Path(__file__).resolve().parent / "test_timings.json"
 # Browser scripts that match test_*.py but define no pytest tests (checked: no
@@ -932,12 +932,14 @@ def file_cap(entry, explicit: float | None = None) -> float:
     return CAP_FLOOR_S if secs is None else min(CAP_CEILING_S, max(CAP_FLOOR_S, CAP_FACTOR * secs))
 
 
-def run_load(samples) -> float:
+def run_load(samples) -> float | None:
     """How much slower than recorded this run is: the median of actual/recorded over (actual, entry) samples of
-    unsharded files. At least 1; 1 with too few samples."""
+    unsharded files. Only "alone" times count: the others may have been recorded under load. At least 1; None with
+    too few samples."""
     ratios = [actual / usual for actual, entry in samples
-              if (usual := usable_seconds(entry)) is not None and usual >= LOAD_MIN_S]
-    return max(1.0, statistics.median(ratios)) if len(ratios) >= LOAD_MIN_FILES else 1.0
+              if (usual := usable_seconds(entry)) is not None and usual >= LOAD_MIN_S
+              and entry.get("basis") == "alone"]
+    return max(1.0, statistics.median(ratios)) if len(ratios) >= LOAD_MIN_FILES else None
 
 
 def slow_line(label: str, actual: float, usual: float | None, load: float) -> str:
@@ -1315,8 +1317,11 @@ def _main(argv: list[str] | None, held: list, on_turn) -> int:
 
     load = run_load((r["secs"], timing_entries.get(r["file"])) for r in results
                     if not r.get("shards") and r["status"] in ("OK", "FAILED"))
+    if load is None:
+        print(f"No slow-file check: fewer than {LOAD_MIN_FILES} files with a reference time (calibrated alone, "
+              f"{LOAD_MIN_S} s or more) ran.")
     for r in results:
-        if r["status"] == "NOT RUN":
+        if load is None or r["status"] == "NOT RUN":
             continue
         entry, label = timing_entries.get(r["file"]), r["file"]
         usual = usable_seconds(entry)
