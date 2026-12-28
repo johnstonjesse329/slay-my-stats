@@ -872,14 +872,20 @@ DATA_VIEWS = ("card_last_change", "deck_jobs_at_fight", "card_choices_v", "final
               "cards_lost_v", "relics_v", "relic_choices_v", "data_coverage", "data_missing_ids")
 
 
-def insert_rows(con, table, rows, chunk=500):
-    """executemany in multi-row INSERTs of up to `chunk` rows, much faster in DuckDB. No rows, no statement."""
-    if not rows:
-        return
-    one = "(" + ", ".join("?" * len(rows[0])) + ")"
+def insert_rows(con, table, rows, chunk=500, columns=""):
+    """What executemany does, much faster in DuckDB: one statement per `chunk` rows, one bound list per column.
+    A column holding more than one Python type binds each value on its own (a list takes one type, so 1 beside
+    1.5 would reach a VARCHAR column as '1.0'). `columns`: "(a, b)" when the rows fill only those. No rows, no
+    statement."""
     for i in range(0, len(rows), chunk):
         part = rows[i:i + chunk]
-        con.execute(f"INSERT INTO {table} VALUES " + ", ".join([one] * len(part)), [v for r in part for v in r])
+        cols = [list(c) for c in zip(*part, strict=True)]
+        if all(len(set(map(type, c)) - {type(None)}) <= 1 for c in cols):
+            con.execute(f"INSERT INTO {table} {columns} SELECT " + ", ".join(["unnest(?)"] * len(cols)), cols)
+        else:
+            one = "(" + ", ".join("?" * len(cols)) + ")"
+            con.execute(f"INSERT INTO {table} {columns} VALUES " + ", ".join([one] * len(part)),
+                        [v for r in part for v in r])
 
 
 def load_defs(con, rs):
@@ -1074,7 +1080,7 @@ def load_shop(con, args, only=None):
         con.executemany("INSERT INTO _only VALUES (?)", [(r,) for r in only])
     con.execute("CREATE TABLE shop_price_rules (kind VARCHAR, rarity VARCHAR, base_price INTEGER, roll_low DOUBLE, "
                 "roll_high DOUBLE, note VARCHAR)")
-    con.executemany("INSERT INTO shop_price_rules VALUES (?, ?, ?, ?, ?, ?)", [list(r) for r in SHOP_RULES])
+    insert_rows(con, "shop_price_rules", SHOP_RULES)
     con.execute("CREATE TABLE shop_discounts (relic VARCHAR, percent INTEGER)")
     con.execute("CREATE TABLE shop_card_prices (card VARCHAR, price INTEGER, n INTEGER, rarity VARCHAR)")
     notes = []
@@ -1085,10 +1091,10 @@ def load_shop(con, args, only=None):
         print("WARNING: shop discounts / card prices skipped:", notes[-1], file=sys.stderr)
     discounts = data.get("discountRelics") or {}
     if discounts:
-        con.executemany("INSERT INTO shop_discounts VALUES (?, ?)", list(discounts.items()))
+        insert_rows(con, "shop_discounts", list(discounts.items()))
     prices = [(c, _int(v.get("price")), _int(v.get("n"))) for c, v in (data.get("cards") or {}).items()]
     if prices:
-        con.executemany("INSERT INTO shop_card_prices (card, price, n) VALUES (?, ?, ?)", prices)
+        insert_rows(con, "shop_card_prices", prices, columns="(card, price, n)")
         # one price per card id across all runs (an aggregate): the rarity is the newest stable build's
         con.execute("UPDATE shop_card_prices SET rarity = c.rarity FROM card_defs c "
                     "WHERE c.card = shop_card_prices.card AND c.build = (SELECT any_value(build) FROM data_build WHERE is_latest)")
@@ -1567,12 +1573,16 @@ def check_ancient_screens(con):
     return by.get("ancient_choice", 0), by.get("relic_choices", 0), missing, unchosen_last
 
 
+def table_names(con):
+    """The base tables of the main schema."""
+    return {r[0] for r in con.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'BASE TABLE'"
+    ).fetchall()}
+
+
 def table_counts(con):
     """{table: rows} for every base table of the main schema."""
-    names = [r[0] for r in con.execute(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'BASE TABLE'"
-    ).fetchall()]
-    return {n: con.execute(f"SELECT count(*) FROM {n}").fetchone()[0] for n in names}
+    return {n: con.execute(f"SELECT count(*) FROM {n}").fetchone()[0] for n in table_names(con)}
 
 
 def check_not_smaller(before, after, explained):
@@ -2156,7 +2166,7 @@ def _build(args, holder):
     holder["con"] = con
     full_build = mode == "full"
     con.execute("CREATE TABLE IF NOT EXISTS build_state (key VARCHAR PRIMARY KEY, value VARCHAR)")
-    have = set(table_counts(con))
+    have = table_names(con)
     tel = Path(args.telemetry) if args.telemetry and args.telemetry.lower() != "none" else None
     # One transaction for the whole build, full or incremental: a failed build writes no rows, and DuckDB
     # does not commit every INSERT to disk on its own. build() rolls it back.
@@ -2241,7 +2251,7 @@ def _build(args, holder):
             con.execute(f"DROP TABLE IF EXISTS {t}")
         load_defs(con, gdr.Resolver(game_root))
         con.execute(f"CREATE TABLE cards ({CARDS_SCHEMA})")
-        con.executemany(f"INSERT INTO cards VALUES ({', '.join('?' * 22)})", card_rows(args.cards))
+        insert_rows(con, "cards", card_rows(args.cards))
         con.execute("CREATE TABLE builds (build VARCHAR PRIMARY KEY, build_key INTEGER, released DATE, channel VARCHAR, "
                     "title VARCHAR, url VARCHAR, steam_build_id BIGINT, uploaded TIMESTAMP, public_build BOOLEAN)")
         con.execute("CREATE TABLE steam_builds (steam_build_id BIGINT, uploaded TIMESTAMP, version VARCHAR, public BOOLEAN)")
@@ -2250,7 +2260,7 @@ def _build(args, holder):
         notes_note = "patch notes skipped"
         steam_rows = steam_build_rows(dates_file)
         if steam_rows:
-            con.executemany("INSERT INTO steam_builds VALUES (?, ?, ?, ?)", steam_rows)
+            insert_rows(con, "steam_builds", steam_rows)
         b_rows, c_rows = [], []
         if notes and getattr(args, "fetch_notes", False):
             fetch_notes(notes)
@@ -2261,12 +2271,12 @@ def _build(args, holder):
                    if n and names[n.lower()] == 1}
             b_rows, c_rows = note_rows(news, ids)
             if c_rows:
-                con.executemany("INSERT INTO changes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", c_rows)
+                insert_rows(con, "changes", c_rows)
             stamp = datetime.datetime.fromtimestamp(notes.stat().st_mtime, datetime.timezone.utc)
             notes_note = f"{notes} fetched {stamp:%Y-%m-%d}, newest {max((b[0] for b in b_rows), key=build_key, default=None)}"
         merged = merge_builds(b_rows, steam_rows)
         if merged:
-            con.executemany("INSERT INTO builds VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", merged)
+            insert_rows(con, "builds", merged)
         if notes and not notes.exists():
             notes_note = f"patch notes skipped: {notes} not found (run with --fetch-notes)"
             print("WARNING:", notes_note, file=sys.stderr)
@@ -2298,7 +2308,7 @@ def _build(args, holder):
                                                                   rematch_all=bool(removed or loaded) and not full_build)
         tel_dirty = tel_dirty or bool(n_logs)
     steps.mark("telemetry logs")
-    if tel_dirty or full_build or "tel_card_play_rate" not in set(table_counts(con)):
+    if tel_dirty or full_build or "tel_card_play_rate" not in table_names(con):
         prepare_telemetry(con)
     steps.mark("play rate")
     tel_epoch = con.execute("SELECT coalesce(md5(string_agg(run_key || coalesce(match_method, '') || coalesce(character, ''), ',' "
@@ -2332,7 +2342,7 @@ def _build(args, holder):
     con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
     meta = [("built_utc", datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")),
             ("source_files", str(len(files))), ("runs_seen", "0"), ("telemetry", tel_note), ("telemetry_logs", tel_logs_note), ("telemetry_matches", state_get(con, "tel_matches") or "none"),
-            ("telemetry_unmatched", "none" if "tel_files" not in set(table_counts(con)) else "; ".join(f"{k} ({m}): {n}" for k, m, n in con.execute("SELECT run_key, match_method, match_note FROM tel_runs WHERE run_key IN (SELECT run_key FROM tel_files) AND NOT coalesce(matched, false) ORDER BY run_key").fetchall()) or "none"), ("ratings", rating_note),
+            ("telemetry_unmatched", "none" if "tel_files" not in table_names(con) else "; ".join(f"{k} ({m}): {n}" for k, m, n in con.execute("SELECT run_key, match_method, match_note FROM tel_runs WHERE run_key IN (SELECT run_key FROM tel_files) AND NOT coalesce(matched, false) ORDER BY run_key").fetchall()) or "none"), ("ratings", rating_note),
             ("build_mode", mode + (f" ({reason})" if reason else "")),
             ("files", f"unchanged {unchanged}, added {len(added)}, changed {len(changed)}, removed {len(removed)}"),
             ("patch_notes", notes_note), ("jobs", jobs_note), ("shop", shop_note),
@@ -2357,7 +2367,7 @@ def _build(args, holder):
     meta.append(("build_seconds", f"{time.time() - t0:.1f}"))
     steps.mark("meta")
     meta.append(("step_seconds", steps.report()))
-    con.executemany("INSERT INTO meta VALUES (?, ?)", meta)
+    insert_rows(con, "meta", meta)
     check_column_health(con)
     if before is not None:
         file_tables = set(SCHEMA) | {"run_files", "files"} if (changed or removed) else set()
@@ -2376,27 +2386,39 @@ _CHECKED_TYPES = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYI
                   "UBIGINT", "FLOAT", "DOUBLE", "VARCHAR")
 
 
-def dead_columns(con, min_rows=MIN_ROWS_FOR_COLUMN_CHECK):
-    """['table.column'] for every numeric or text column of a table with at least `min_rows` rows that holds
-    only NULL, zero or the empty string. A column like that is almost always a value that never got computed."""
-    out = []
-    for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' "
-                            "AND table_type = 'BASE TABLE' AND table_name <> 'meta' ORDER BY 1").fetchall():
-        cols = [(c, ty) for c, ty in con.execute(
-            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' "
-            "AND table_name = ? ORDER BY ordinal_position", [t]).fetchall()
-            if ty.upper().split("(")[0] in _CHECKED_TYPES or ty.upper().startswith("DECIMAL")]
-        if not cols:
+def _scan_columns(con, min_rows):
+    """(dead columns, {base table: rows}) from one catalog query, one query counting every table, and one
+    aggregate per table with at least `min_rows` rows. `meta` is left out of both."""
+    checked = {}
+    for t, c, ty in con.execute(
+            "SELECT table_name, c.column_name, c.data_type FROM information_schema.tables t "
+            "JOIN information_schema.columns c USING (table_catalog, table_schema, table_name) "
+            "WHERE table_schema = 'main' AND t.table_type = 'BASE TABLE' AND table_name <> 'meta' "
+            "ORDER BY table_name, c.ordinal_position").fetchall():
+        cols = checked.setdefault(t, [])
+        if ty.upper().split("(")[0] in _CHECKED_TYPES or ty.upper().startswith("DECIMAL"):
+            cols.append((c, ty))
+    names = list(checked)
+    counts = {}
+    if names:
+        counts = {names[i]: n for i, n in con.execute(
+            " UNION ALL ".join(f'SELECT {i}, count(*) FROM "{t}"' for i, t in enumerate(names))).fetchall()}
+    dead = []
+    for t, cols in checked.items():
+        if not cols or counts[t] < min_rows:
             continue
         exprs = ", ".join(
             f'count(*) FILTER (WHERE "{c}" IS NOT NULL AND "{c}" <> ' + ("''" if ty.upper() == "VARCHAR" else "0") + ")"
             for c, ty in cols)
-        n = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
-        if n < min_rows:
-            continue
         live = con.execute(f'SELECT {exprs} FROM "{t}"').fetchone()
-        out += [f"{t}.{c}" for (c, _), k in zip(cols, live) if not k]
-    return out
+        dead += [f"{t}.{c}" for (c, _), k in zip(cols, live) if not k]
+    return dead, counts
+
+
+def dead_columns(con, min_rows=MIN_ROWS_FOR_COLUMN_CHECK):
+    """['table.column'] for every numeric or text column of a table with at least `min_rows` rows that holds
+    only NULL, zero or the empty string. A column like that is almost always a value that never got computed."""
+    return _scan_columns(con, min_rows)[0]
 
 
 def _allow_entry(path, key, value):
@@ -2413,12 +2435,20 @@ def _allow_entry(path, key, value):
     return why, until
 
 
-def _ingested_after(con, date):
-    """True when a run in the DB started after `date` (so it was ingested after it too: a run cannot reach the
-    database before it was played). `runs.started` is the only run time the database holds."""
+def _latest_start(con):
+    """The start of the newest run in the DB; None when there is none or `runs.started` cannot be read."""
     try:
-        return bool(con.execute("SELECT count(*) FROM runs WHERE started > CAST(? AS TIMESTAMP) + INTERVAL 1 DAY",
-                                [str(date)]).fetchone()[0])
+        return con.execute("SELECT max(started) FROM runs").fetchone()[0]
+    except Exception:
+        return None
+
+
+def _ingested_after(latest, date):
+    """True when a run in the DB started after `date` (so it was ingested after it too: a run cannot reach the
+    database before it was played). `runs.started` is the only run time the database holds; `latest` is its
+    maximum (_latest_start). A day of margin: started more than a day after `date` began."""
+    try:
+        return latest > datetime.datetime.fromisoformat(str(date)) + datetime.timedelta(days=1)
     except Exception:
         return False
 
@@ -2433,14 +2463,20 @@ def check_column_health(con, allowlist=None, min_rows=MIN_ROWS_FOR_COLUMN_CHECK)
     path = Path(allowlist) if allowlist else COLUMN_ALLOWLIST
     raw = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     entries = {k: _allow_entry(path, k, v) for k, v in raw.items()}
-    allowed = {k for k, (_, until) in entries.items() if until is None or not _ingested_after(con, until)}
-    dead = dead_columns(con, min_rows)
+    latest = _latest_start(con) if any(until for _, until in entries.values()) else None
+    allowed = {k for k, (_, until) in entries.items() if until is None or not _ingested_after(latest, until)}
+    dead, counts = _scan_columns(con, min_rows)
     new = [d for d in dead if d not in allowed]
     if new:
         raise SystemExit("run_db: columns that are 100% zero/NULL/empty (a value never computed?); fix the build, or "
                          f"add a reason to {path.name} if constant on purpose: " + ", ".join(new))
-    big = {t for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'").fetchall()
-           if con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] >= min_rows}
+    # an entry can also name a view or `meta`, which the scan does not count
+    other = {k.split(".")[0] for k in entries} - set(counts)
+    if other:
+        for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'").fetchall():
+            if t in other:
+                counts[t] = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
+    big = {t for t, n in counts.items() if n >= min_rows}
     stale = [k for k, (_, until) in entries.items() if until is None and k not in dead and k.split(".")[0] in big]
     if stale:
         print(f"run_db: WARNING: {path.name} lists columns that are not constant any more or are gone "

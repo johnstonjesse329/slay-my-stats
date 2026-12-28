@@ -4,7 +4,9 @@ Run with infra/.venv/Scripts/python tools/test_run_db.py
 Reads no profile: the runs are made here (and written into a temp folder beside this file
 for the end-to-end build), so the floor convention is what is under test.
 """
+import contextlib
 import gzip
+import io
 import json
 import sys
 import subprocess
@@ -799,11 +801,15 @@ def dump(db):
     import duckdb
     con = duckdb.connect(str(db), read_only=True)
     out = {}
-    for (t,) in con.execute("SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' "
-                            "AND table_type = 'BASE TABLE' ORDER BY 1").fetchall():
-        if t in ("meta",):
-            continue
-        cols = [r[0] for r in con.execute(f"DESCRIBE {t}").fetchall() if r[0] != "built_at"]
+    columns = {}
+    for t, c in con.execute("SELECT table_name, c.column_name FROM information_schema.tables t "
+                            "JOIN information_schema.columns c USING (table_catalog, table_schema, table_name) "
+                            "WHERE table_schema = 'main' AND t.table_type = 'BASE TABLE' AND table_name <> 'meta' "
+                            "ORDER BY table_name, c.ordinal_position").fetchall():
+        cols = columns.setdefault(t, [])
+        if c != "built_at":
+            cols.append(c)
+    for t, cols in columns.items():
         out[t] = sorted(con.execute(f"SELECT {', '.join(cols)} FROM {t}").fetchall(), key=repr)
     con.close()
     return out
@@ -1127,6 +1133,40 @@ class InsertRows(unittest.TestCase):
             self.assertEqual(got, want, n)
             self.assertEqual(len(got), n)
 
+    def test_column_binding_stores_what_executemany_stores(self):
+        import datetime
+        import duckdb
+        from decimal import Decimal
+        con = duckdb.connect()
+        self.addCleanup(con.close)
+        day, at = datetime.date(2026, 1, 2), datetime.datetime(2026, 1, 2, 3, 4, 5, 6)
+        cases = [("VARCHAR", [None, None]), ("INTEGER", [None, None]), ("TIMESTAMP", [None, None]),
+                 ("INTEGER", [1, 2.5, None, 1.5]), ("DOUBLE", [1, 1.05, None]), ("VARCHAR", [1, 1.5]),
+                 ("VARCHAR", [1, "a", True]), ("VARCHAR", ['{"a": [1, null]}', "", None, "\u00e9"]),
+                 ("DATE", [None, day]), ("DATE", ["2026-03-04", day]), ("TIMESTAMP", [at, None, day]),
+                 ("BOOLEAN", [True, False, None]), ("BIGINT", [1, 2 ** 40]),
+                 ("DECIMAL(10,3)", [Decimal("1.5"), Decimal("22.125"), None, Decimal("0")]),
+                 ("DOUBLE", [float("nan"), float("inf"), -0.0]), ("INTEGER", [])]
+        for kind, values in cases:
+            rows = [(i, v) for i, v in enumerate(values)]
+            for t in ("got", "want"):
+                con.execute(f"CREATE OR REPLACE TABLE {t} (n INTEGER, v {kind})")
+            run_db.insert_rows(con, "got", rows)
+            if rows:
+                con.executemany("INSERT INTO want VALUES (?, ?)", rows)
+            got, want = (con.execute(f"SELECT * FROM {t} ORDER BY n").fetchall() for t in ("got", "want"))
+            self.assertEqual(repr(got), repr(want), (kind, values))  # repr: NaN and -0.0
+
+    def test_named_columns_leave_the_rest_null_and_a_short_row_fails(self):
+        import duckdb
+        con = duckdb.connect()
+        self.addCleanup(con.close)
+        con.execute("CREATE TABLE t (a VARCHAR, b INTEGER, c VARCHAR)")
+        run_db.insert_rows(con, "t", [("x", 1)], columns="(a, b)")
+        self.assertEqual(con.execute("SELECT * FROM t").fetchall(), [("x", 1, None)])
+        with self.assertRaises(ValueError):
+            run_db.insert_rows(con, "t", [("x", 1, "y"), ("x", 1)])
+
 
 class IntentFromLogs(unittest.TestCase):
     """tel_turns.intent comes from the enemy move tables, picked by the matched run's ascension with the
@@ -1234,6 +1274,34 @@ class ColumnHealth(unittest.TestCase):
     def test_an_allowlisted_column_passes(self):
         got = run_db.check_column_health(self.con(), self.allow({"t.dead": "always 0 by design", "t.blank": "unused"}))
         self.assertEqual(sorted(got), ["t.blank", "t.dead"])
+
+    def test_the_dead_list_matches_a_column_by_column_count(self):
+        con = self.con()
+        con.execute("CREATE TABLE empty (a INTEGER, b VARCHAR)")
+        con.execute("CREATE TABLE flags (f BOOLEAN)")
+        con.execute("CREATE TABLE meta (key VARCHAR, value VARCHAR)")
+        con.execute("CREATE TABLE u (d DECIMAL(6,2), x DOUBLE, big BIGINT, s VARCHAR, ts TIMESTAMP)")
+        con.execute("INSERT INTO u VALUES (0, 0, NULL, '0', NULL), (NULL, 1.5, 0, '', NULL)")
+        con.execute("CREATE VIEW v AS SELECT dead FROM t")
+        want = []
+        for t in ("empty", "t", "u"):  # every base table but meta that has a numeric or text column
+            for c, ty, *_ in con.execute(f"DESCRIBE {t}").fetchall():
+                if ty in ("BOOLEAN", "TIMESTAMP"):
+                    continue
+                blank = "''" if ty == "VARCHAR" else "0"
+                if not con.execute(f"SELECT count(*) FROM {t} WHERE {c} IS NOT NULL AND {c} <> {blank}").fetchone()[0]:
+                    want.append(f"{t}.{c}")
+        self.assertEqual(run_db.dead_columns(con, 0), want)
+        self.assertIn("u.big", want)
+
+    def test_an_entry_for_a_view_or_a_gone_column_is_reported_stale(self):
+        con = self.con()
+        con.execute("CREATE VIEW v AS SELECT * FROM t")
+        allow = self.allow({"t.dead": "x", "t.blank": "x", "t.alive": "x", "v.alive": "x", "nope.col": "x"})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            run_db.check_column_health(con, allow)
+        self.assertTrue(err.getvalue().strip().endswith("(remove them): t.alive, v.alive"), err.getvalue())
 
     def test_a_small_table_is_not_checked(self):
         self.assertEqual(run_db.check_column_health(self.con(rows=99), self.allow({})), [])
