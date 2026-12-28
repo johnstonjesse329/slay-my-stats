@@ -341,44 +341,6 @@ class OnlyLivingEnemiesCount(unittest.TestCase):
         self.assertEqual((got["cardsInTurn"]["n"], got["damageInTurn"]["n"], got["blockTotal"]), (1, 11, 5))
 
 
-class TurnRecordsCountEachPlayOnce(unittest.TestCase):
-    @staticmethod
-    def records_of(*items):
-        import records
-        items = [("fight0", {"enc": "ENCOUNTER.TOAD"}), *items, ("fight1", {})]
-        return records.records({"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a}
-                                                for q, (k, a) in enumerate(items)]}, 0)
-
-    def test_a_turn_taken_back_gives_no_turn_record(self):
-        import showcase
-        toad = {"c": "toad", "combatId": 4, "you": False, "hp": 30, "max": 30, "move": "BITE_MOVE"}
-        items = [("snap", {"creatures": [toad]}), ("turn0", {"energy": 3}),
-                 ("play1", {"auto": False, "playIndex": 0}), ("blk", {"c": "P", "n": 5}),
-                 ("hp", {"c": "toad", "targetId": 4, "d": -8, "hp": 22}),
-                 ("hit", {"by": "P", "t": "toad", "targetId": 4, "enemy": True, "total": 8, "unb": 8,
-                          "ovk": 2, "card": "CARD.BASH"}),
-                 ("snap", {"creatures": [toad]})]
-        got = self.records_of(*items)
-        self.assertEqual({k: got[k] for k in ("cardsInTurn", "damageInTurn", "blockInTurn", "largestHit",
-                                              "mostOverkill", "energyInTurn", "overkillTotal", "blockTotal")},
-                         {"cardsInTurn": None, "damageInTurn": None, "blockInTurn": None, "largestHit": None,
-                          "mostOverkill": None, "energyInTurn": None, "overkillTotal": 0, "blockTotal": 5})
-        log = {"v": 3, "log": [{"q": q, "f": 0, "t": 1, "k": k, "a": a}
-                               for q, (k, a) in enumerate([("fight0", {}), *items])]}
-        self.assertEqual(showcase.turn_peaks(log), showcase.turn_peaks({"v": 3, "log": []}))
-
-    def test_one_card_played_twice_by_hand_counts_twice(self):
-        play = {"auto": False, "instance": 7}
-        first, extra = ("play1", {**play, "playIndex": 0}), ("play1", {**play, "playIndex": 1})
-        self.assertEqual(self.records_of(first, extra, first)["cardsInTurn"]["n"], 2)
-        self.assertEqual(self.records_of(("play1", play), ("play1", play))["cardsInTurn"]["n"], 1)
-
-    def test_energy_gained_before_the_turn_opens_is_already_in_it(self):
-        got = self.records_of(("action0", {}), ("energy+", {"n": 2}), ("turn0", {"energy": 5}),
-                              ("energy+", {"n": 1}))["energyInTurn"]
-        self.assertEqual((got["n"], got["start"], got["fromCards"], got["mostFromCards"]["n"]), (6, 5, 1, 1))
-
-
 class Overkill(unittest.TestCase):
     """Overkill is a fun number: carried on the floor row, never added to any damage figure."""
 
@@ -912,7 +874,7 @@ class DerivationVersionGuard(unittest.TestCase):
 
     FILES = ("tools/power_curve/derive_telemetry.py", "tools/power_curve/fight_hp.py", "infra/lambda/ingest/measured.py",
              "infra/lambda/ingest/records.py")
-    PINNED_AT = (5, "1a202fc23625eb2787b6373baf852a83c8e2c4a58946c7ed1072d9623ba5e2b7")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
+    PINNED_AT = (5, "d286e28bfdd949873f6bb52086288370f891fae097f869049918fc0cef9df202")  # (DERIVATION_VERSION, hash of those files, line endings normalised)
 
     def digest(self):
         import hashlib

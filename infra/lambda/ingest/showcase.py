@@ -27,7 +27,7 @@ import json
 from pathlib import Path
 
 import run as run_py
-from measured import dt, read_fights  # derive_telemetry, loaded the way measured.py loads it
+from measured import dt, party_fights  # derive_telemetry, loaded the way measured.py loads it
 from tools.power_curve.fight_demand import act_readings, run_reading
 
 WINDOW_DAYS = 30
@@ -125,11 +125,11 @@ def turn_peaks(log, slot=None) -> dict:
     `ovk`. For multiplayer, only events attributed to the uploader's slot count."""
     block, hit, held = {}, {}, 0
     events = dt.public_events((log or {}).get("log") or [])  # not the attempts the player quit
-    cause, touched = read_fights(events)
+    cause = {}
+    for fight_events in party_fights(events):
+        cause.update(dt.fight_hp.causes(fight_events))
     for e in events:
         a, key = e.get("a") or {}, (e.get("f"), e.get("t"))
-        if key in touched:
-            continue   # a turn a player took back: the log holds both versions
         if e.get("k") == "blk" and a.get("c") == "P" and (slot is None or a.get("targetSlot") == slot):
             block[key] = block.get(key, 0) + (a.get("n") or 0)
         elif e.get("k") == "snap" and a.get("why") in ("turn0", "side1"):

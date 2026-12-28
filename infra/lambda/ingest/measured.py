@@ -149,17 +149,6 @@ def floor_numbers(fight, costs):
     }
 
 
-def read_fights(events):
-    """(causes, touched) over a whole log: fight_hp.py's cause of every hit on a creature, and the
-    (fight, turn) pairs an undone turn reaches."""
-    cause, touched = {}, set()
-    for fight_events in party_fights(events):
-        read = dt.fight_hp.read(fight_events)
-        cause.update(read.causes)
-        touched.update((fight_events[0].get("f"), turn) for turn in read.touched)
-    return cause, touched
-
-
 def party_fights(events):
     """Yield the same attempts, in the same order, as derive() (abandoned ones included:
     callers zip it with derive()'s full fights list and drop abandoned fights afterwards)."""
@@ -259,7 +248,7 @@ def party_numbers(events, costs, junk=frozenset()):
     in_turn = {}  # (from, to, turn) -> {"damage": n, "block": n}
     given, cards_given = set(), [0] * size
     enemies = set()
-    cause, is_ally, _, _ = dt.fight_hp.read(events)
+    cause, is_ally = dt.fight_hp.read(events)
     for event in events:
         a = event.get("a") or {}
         if event.get("k") == "snap":

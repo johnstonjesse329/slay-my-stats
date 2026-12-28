@@ -6,7 +6,7 @@ HP, not all of which is damage: allies are listed beside the enemies, a dead bod
 set to a billion HP and still be hit, and the game can remove HP on its own.
 
     causes(events) -> {q: cause}     one fight's events, in order
-    read(events)   -> Reading(causes, is_ally(key, name), undone, touched)
+    read(events)   -> (causes, is_ally(key, name))
 
 Every HP loss of a creature that isn't the player and every hit on one gets a cause.
 Those in COUNTED are damage the players dealt:
@@ -18,23 +18,14 @@ Those in COUNTED are damage the players dealt:
 
 The rest are not:
 
-    undone a turn a player took back (some mods allow it): the log keeps both versions
     ally   the creature fights on the players' side
     dead   its HP has gone to the game's "infinite" value: the body stays, the enemy doesn't
-    left   a minion (the Minion power, or a Fabricator bot) went to 0 untouched right after another
-           enemy died
+    left   it went to 0 untouched right after another enemy died (a minion leaving with its leader)
     bomb   Living Fog's bomb blowing itself up
     coat   set to exactly 1 HP with no hit (the Fur Coat relic)
 
-Undone turns are found from HP alone: a creature or player is seen higher than its last value, no
-event moved it there, and it held exactly that value earlier in the fight. Its losses since the latest
-time it held it are taken back. `undone` holds those events (for a player, the hit and receipt too) and
-`touched` the turn numbers from the oldest loss taken back to the turn where the undo is seen.
-
 Stdlib only: this ships in the Lambda beside derive_telemetry.py.
 """
-
-from typing import NamedTuple
 
 PLAYER = "P"
 # The player's own pets, which the log lists beside the enemies (`you` is only the player).
@@ -63,98 +54,6 @@ def ref(event):
     return event.get("q") or id(event)
 
 
-class Reading(NamedTuple):
-    causes: dict       # ref(event) -> cause, for every HP loss of and hit on a creature
-    is_ally: object    # is_ally(key, name)
-    undone: set        # ref(event) of every loss taken back, and of the hits on players behind them
-    touched: set       # turn numbers an undo reaches
-
-
-class _History:
-    """The values each creature's (and player's) HP has held, to tell a turn taken back."""
-
-    def __init__(self):
-        self.values = {}    # key -> HP values in order, undone ones removed
-        self.losses = {}    # key -> [(index into values, turn, ref)]
-        self.waiting = {}   # key -> snapshot values not yet settled against its next hp event
-        self.undos = []     # (key, turn seen, [(turn, ref) of each loss taken back])
-
-    def snapshot(self, key, hp, turn):
-        held = self.values.get(key)
-        if held is None:
-            self.values[key] = [hp]
-        elif held[-1] != hp:
-            self.waiting.setdefault(key, []).append((hp, turn))
-
-    def event(self, key, d, hp, turn, event):
-        held = self.values.get(key)
-        if abs(d) >= HP_SENTINEL or hp >= HP_SENTINEL:
-            if held is None:
-                self.values[key] = [hp]
-            else:
-                held.append(hp)
-            return
-        if key in self.waiting:
-            self._settle(key, hp - d, hp)
-        held = self.values.get(key)
-        if held is None:
-            held = self.values[key] = [hp - d]
-        elif held[-1] != hp - d:
-            self._see(key, hp - d, turn)
-        held.append(hp)
-        if d < 0:
-            self.losses.setdefault(key, []).append((len(held) - 1, turn, ref(event)))
-
-    def _settle(self, key, before=None, after=None):
-        held = self.values[key]
-        for hp, turn in self.waiting.pop(key):
-            # A snapshot can be logged just before its own hp event: that is no undo.
-            if not (before == held[-1] and after == hp):
-                self._see(key, hp, turn)
-
-    def _see(self, key, hp, turn):
-        """`key` is seen at `hp` with no event having moved it there."""
-        held = self.values[key]
-        now = held[-1]
-        if hp == now:
-            return
-        # From 0 by name alone it is a new creature in the same place.
-        if (now < hp < HP_SENTINEL and (now > 0 or type(key) is int or type(key) is tuple)
-                and hp in held):
-            k = len(held) - 1
-            while held[k] != hp:
-                k -= 1
-            losses = self.losses.get(key, [])
-            self.undos.append((key, turn, [(t, r) for i, t, r in losses if i > k]))
-            self.losses[key] = [x for x in losses if x[0] <= k]
-            del held[k + 1:]
-        else:
-            held.append(hp)
-
-    def finish(self):
-        for key in list(self.waiting):
-            self._settle(key)
-        return self.undos
-
-
-def _player_events(seq, lost):
-    """The hits and receipts behind the player losses in `lost`: each follows its hp event."""
-    out, waiting = set(), {"hit": {}, "recv": {}}
-    for e in seq:
-        kind, a = e.get("k"), e.get("a") or {}
-        if kind == "hp" and a.get("c") == PLAYER and (a.get("d") or 0) < 0:
-            for unmatched in waiting.values():
-                unmatched.setdefault(a.get("targetSlot", 0), []).append((-a["d"], ref(e)))
-        elif kind in waiting and a.get("t") == PLAYER and (a.get("unb") or 0) > 0:
-            unmatched = waiting[kind].get(a.get("targetSlot", 0)) or []
-            for j in range(len(unmatched) - 1, -1, -1):
-                if unmatched[j][0] == a["unb"]:
-                    if unmatched.pop(j)[1] in lost:
-                        out.add(ref(e))
-                    break
-    return out
-
-
 def _allies(friends, foes, moves, placeholder):
     """is_ally(key, name) for one fight, `key` being the creature id when the log has one, else the name.
 
@@ -175,7 +74,7 @@ def _allies(friends, foes, moves, placeholder):
     return is_ally
 
 
-def _unexplained(seq, i, name, size, hp, minion, is_ally_name):
+def _unexplained(seq, i, name, size, hp, is_ally_name):
     """The cause of the loss at seq[i], which no hit matched."""
     for x in seq[i:i + _RECEIPT]:
         if x.get("k") == "recv":
@@ -194,7 +93,7 @@ def _unexplained(seq, i, name, size, hp, minion, is_ally_name):
             if (x.get("a") or {}).get("card") == "CARD.JUDGEMENT":
                 return "judgement"
             break
-    for x in seq[max(0, i - _LEADER):i] if minion else ():
+    for x in seq[max(0, i - _LEADER):i]:
         if x.get("k") == "die":
             other = (x.get("a") or {}).get("c")
             if other != name and other != PLAYER and not is_ally_name(other):
@@ -203,12 +102,10 @@ def _unexplained(seq, i, name, size, hp, minion, is_ally_name):
 
 
 def read(events):
-    """The Reading of one fight's events in order, up to its `fight1`."""
+    """(causes, is_ally) for one fight's events in order, up to its `fight1`."""
     seq = []       # the events a cause is read from: "right after" counts positions here
     work = []      # (position, kind, event, args) of what bears on a creature other than the player
     friends, foes, moves, placeholder = set(), set(), {}, set()
-    history, names, minions, twins = _History(), {}, set(), set()
-    party = seated = False
     for e in events:
         kind = e.get("k")
         if kind not in _KINDS:
@@ -217,15 +114,8 @@ def read(events):
             continue
         if kind == "hp":
             a = e.get("a") or {}
-            name = a.get("c")
-            if name != PLAYER:
+            if a.get("c") != PLAYER:
                 work.append((len(seq), kind, e, a))
-                key = a.get("targetId", name)
-                names[key] = name
-            else:
-                key = (PLAYER, a.get("targetSlot", 0))
-                seated = seated or "targetSlot" in a
-            history.event(key, a.get("d") or 0, a.get("hp") or 0, e.get("t") or 0, e)
         elif kind == "hit":
             a = e.get("a") or {}
             if a.get("t") != PLAYER:
@@ -238,44 +128,17 @@ def read(events):
         elif kind == "snap":
             a = e.get("a") or {}
             work.append((len(seq), kind, e, a))
-            players, here = 0, set()
             for c in a.get("creatures") or []:
                 if c.get("you"):
-                    if "hp" in c:
-                        history.snapshot((PLAYER, c.get("slot", players)), c["hp"], e.get("t") or 0)
-                    players += 1
-                    party = party or players > 1
                     continue
-                name = c.get("c")
-                key = c.get("combatId", name)
-                names[key] = name
-                if "combatId" not in c:
-                    if name in here:
-                        twins.add(name)  # two the log can't tell apart
-                    here.add(name)
-                if "hp" in c:
-                    history.snapshot(key, c["hp"], e.get("t") or 0)
-                for power in c.get("pow") or ():
-                    if "MINION" in power:
-                        minions.update((key, name))
+                key = c.get("combatId", c.get("c"))
                 moves.setdefault(key, set()).add(c.get("move"))
                 if PET_HP <= (c.get("max") or 0) < HP_SENTINEL:
                     placeholder.add(key)
         seq.append(e)
     is_ally = _allies(friends, foes, moves, placeholder)
-    undone, touched = set(), set()
-    for key, turn, taken in history.finish():
-        if type(key) is tuple:
-            if party and not seated:
-                continue  # whose HP is whose can't be told
-        elif key in twins or is_ally(key, names.get(key, key)):
-            continue
-        undone.update(r for _, r in taken)
-        touched.update(range(min([turn, *(t for t, _ in taken)]), turn + 1))
-    if undone:
-        undone |= _player_events(seq, undone)
     out = {}
-    losses = []    # [size, position in seq, event, cause or None, HP left, name, creature key]
+    losses = []    # [size, position in seq, event, cause or None, HP left, name]
     waiting = {}   # creature key -> its losses no hit has been matched to yet
     dead = set()
     for i, kind, e, a in work:
@@ -287,9 +150,8 @@ def read(events):
                 dead.add(key)
             if delta >= 0 or delta <= -HP_SENTINEL:
                 continue
-            cause = ("ally" if is_ally(key, name) else "undone" if undone and ref(e) in undone
-                     else "dead" if key in dead else None)
-            loss = [-delta, i, e, cause, hp, name, key]
+            cause = "ally" if is_ally(key, name) else "dead" if key in dead else None
+            loss = [-delta, i, e, cause, hp, name]
             losses.append(loss)
             waiting.setdefault(key, []).append(loss)
         elif kind == "hit":
@@ -328,14 +190,11 @@ def read(events):
                                       if not c.get("you") and is_ally(c.get("combatId", c.get("c")), c.get("c")))
         return name in ally_names
 
-    for size, i, e, cause, hp, name, key in losses:
-        if not cause:
-            minion = key in minions or name in minions or str(name).startswith("bot")
-            cause = _unexplained(seq, i, name, size, hp, minion, is_ally_name)
-        out[ref(e)] = cause
-    return Reading(out, is_ally, undone, touched)
+    for size, i, e, cause, hp, name in losses:
+        out[ref(e)] = cause or _unexplained(seq, i, name, size, hp, is_ally_name)
+    return out, is_ally
 
 
 def causes(events):
     """{q: cause} for one fight's events in order: every non-player HP loss and every hit on one."""
-    return read(events).causes
+    return read(events)[0]

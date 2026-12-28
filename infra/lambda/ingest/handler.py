@@ -1590,7 +1590,7 @@ LAST_ACT = 3
 # deploy treats it as a rebuild input, re-deriving every run's per-floor numbers and records
 # from its stored log (tools/rebuild_profiles.py --measured), so a published month never keeps
 # what an older reading wrote.
-DERIVATION_VERSION = 5  # 2: costs and junk come from the run's own game build (unknown builds leave them out); 3: a turn's damage counts overkill, like the largest hit; 4: a fight whose log was cut off (logHealth, an err event, or an open fight with later combats) gets no row, and the run gets a logCut note; 5: only damage to living enemies counts (fight_hp.py: no allies, dead bodies or HP the game removed), a turn a player took back doesn't count, and a party log with no seats gets no turn records
+DERIVATION_VERSION = 5  # 2: costs and junk come from the run's own game build (unknown builds leave them out); 3: a turn's damage counts overkill, like the largest hit; 4: a fight whose log was cut off (logHealth, an err event, or an open fight with later combats) gets no row, and the run gets a logCut note; 5: only damage to living enemies counts (fight_hp.py: no allies, dead bodies or HP the game removed), and a party log with no seats gets no turn records
 EVENTS_VERSION = 1
 # Bumped when which runs the pick tallies skip changes, so a recount is due (see _ancient_offers_whole).
 # 2: Touch of Orobas' starter upgrade (Black Blood...) is a relic handed over, not an offered one

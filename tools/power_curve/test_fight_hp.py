@@ -17,9 +17,8 @@ def log_of(*items):
     return [{"q": q, "f": 0, "t": 1, "k": k, "a": a} for q, (k, a) in enumerate(items)]
 
 
-def creature(name, i, hp=30, mx=30, move="BITE_MOVE", pow=()):
-    return {"c": name, "combatId": i, "you": False, "hp": hp, "max": mx, "move": move,
-            "pow": dict.fromkeys(pow, 1)}
+def creature(name, i, hp=30, mx=30, move="BITE_MOVE"):
+    return {"c": name, "combatId": i, "you": False, "hp": hp, "max": mx, "move": move, "pow": {}}
 
 
 def snapshot(*creatures):
@@ -81,7 +80,7 @@ class Causes(unittest.TestCase):
         self.assertEqual(fight_hp.causes(log)[log[-2]["q"]], "dead", "the later hit itself")
 
     def test_a_minion_leaving_with_its_leader_is_not_damage(self):
-        log = log_of(snapshot(creature("Boss", 1), creature("minion", 2, pow=["POWER.MINION_POWER"])),
+        log = log_of(snapshot(creature("Boss", 1), creature("minion", 2)),
                      lose("Boss", 1, 30, 0), hit("Boss", 1, 30), die("Boss"),
                      lose("minion", 2, 30, 0), die("minion"))
         causes, f = read(log)
@@ -115,70 +114,6 @@ class Causes(unittest.TestCase):
         causes, f = read(log)
         self.assertEqual(causes, ["unknown", "doom", "judgement"])
         self.assertEqual(f["enemy_lost"], 67)
-
-
-def me(hp):
-    return {"c": "P", "you": True, "hp": hp, "max": 70, "pow": {}}
-
-
-def seen(*creatures, hp=70):
-    return ("snap", {"why": "play", "creatures": [me(hp), *creatures]})
-
-
-def mine(d, hp):
-    return ("hp", {"c": "P", "d": d, "hp": hp})
-
-
-def on_me(n):
-    return [("hit", {"by": "A", "t": "P", "unb": n, "blk": 0}), ("recv", {"by": "A", "t": "P", "unb": n, "blk": 0})]
-
-
-class Undone(unittest.TestCase):
-    def test_an_enemy_loss_taken_back_is_not_damage(self):
-        log = log_of(snapshot(creature("A", 1)), lose("A", 1, 10, 20), hit("A", 1, 10),
-                     seen(creature("A", 1)), lose("A", 1, 12, 18), hit("A", 1, 12))
-        causes, f = read(log)
-        self.assertEqual(causes, ["undone", "hit"])
-        self.assertEqual((f["enemy_lost"], f["dmg_hit"], f["enemy_uncounted"]), (12, 12, 0))
-        self.assertEqual(fight_hp.read(log).touched, {1})
-
-    def test_a_death_taken_back_needs_an_id(self):
-        def log(key):
-            a = creature("A", 1)
-            items = [seen(a), lose("A", 1, 30, 0), seen(a)]
-            if key == "name":
-                del a["combatId"]
-                del items[1][1]["targetId"]
-            return log_of(*items)
-
-        self.assertEqual(read(log("id"))[0], ["undone"])
-        self.assertEqual(read(log("name"))[0], ["unknown"])
-
-    def test_player_damage_taken_back_does_not_count(self):
-        log = log_of(snapshot(creature("A", 1)), mine(-9, 61), *on_me(9), seen(creature("A", 1)),
-                     mine(-4, 66), *on_me(4))
-        f = read(log)[1]
-        self.assertEqual((f["taken"], f["hp_in"]), (4, 4))
-
-    def test_an_undo_in_a_later_turn_touches_both(self):
-        log = log_of(snapshot(creature("A", 1)), lose("A", 1, 10, 20), seen(creature("A", 1)))
-        log[-2]["t"] = log[-1]["t"] = 2
-        self.assertEqual(fight_hp.read(log).touched, {1, 2})
-
-    def test_a_snapshot_logged_before_its_own_heal_or_loss_is_no_undo(self):
-        log = log_of(snapshot(creature("A", 1)), lose("A", 1, 10, 20), seen(creature("A", 1)),
-                     ("hp", {"c": "A", "targetId": 1, "d": 10, "hp": 30}))
-        self.assertEqual(read(log)[0], ["unknown"])
-        log = log_of(seen(creature("A", 1, 20)), ("hp", {"c": "A", "targetId": 1, "d": 10, "hp": 30}),
-                     seen(creature("A", 1, 20)), lose("A", 1, 10, 20))
-        self.assertEqual(read(log)[0], ["unknown"])
-        self.assertEqual(fight_hp.read(log).touched, set())
-
-    def test_only_a_minion_or_a_bot_leaves_with_another(self):
-        log = log_of(snapshot(creature("Boss", 1), creature("B", 2), creature("bot1", 3)),
-                     lose("Boss", 1, 30, 0), hit("Boss", 1, 30), die("Boss"),
-                     lose("B", 2, 30, 0), lose("bot1", 3, 30, 0))
-        self.assertEqual(read(log)[0], ["hit", "unknown", "left"])
 
 
 if __name__ == "__main__":

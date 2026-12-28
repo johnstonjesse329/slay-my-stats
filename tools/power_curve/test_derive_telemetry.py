@@ -476,13 +476,13 @@ class Checks(unittest.TestCase):
         self.assertEqual(dt.check(d), [])
 
 
-def snap(why, hand, energy=3, enemies=(), hp=70):
+def snap(why, hand, energy=3, enemies=()):
     """A boundary snapshot, in the shape the mod writes it. Only the hand, the
     energy and the enemies are read here; the rest of the state is in the real ones.
 
     `enemies` is what stands in front of us: (id, hp, max) each.
     """
-    creatures = [{"c": "P", "you": True, "hp": hp, "max": 70, "blk": 0, "pow": {}}]
+    creatures = [{"c": "P", "you": True, "hp": 70, "max": 70, "blk": 0, "pow": {}}]
     creatures += [{"c": cid, "you": False, "hp": hp, "max": mx, "blk": 0, "pow": {}}
                   for cid, hp, mx in enemies]
     return {"why": why, "round": 1, "creatures": creatures,
@@ -519,7 +519,7 @@ def killing_fight(enemies=(("E0", 10, 10),), blow=10, extra=(), hp1=70):
     log += [
         ev(q + 1, "pile", card="A", **{"from": "Play", "to": "Discard"}),
         ev(q + 2, "side1", side="Player", energy=2, round=1),
-        ev(q + 3, "snap", **snap("side1", [], energy=2, enemies=(), hp=hp1)),
+        ev(q + 3, "snap", **snap("side1", [], energy=2, enemies=())),
         ev(q + 4, "win", hp=hp1, round=1),
         ev(q + 5, "fight1", hp=hp1, round=1),
     ]
