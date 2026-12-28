@@ -219,6 +219,14 @@
     const controls = el("div", { className: "tips-controls" }, [el("div", { className: "tips-filterrow" }, [filtersCtl, picked]),
       el("div", { className: "tips-panel" }, [el("div", { className: "tips-top" }, [tabs, creatorSelect]), chips, topicSelect, outdatedLabel])]);
     filtersBtn.addEventListener("click", () => filtersBtn.setAttribute("aria-expanded", String(controls.classList.toggle("expanded"))));
+    // Escape closes the open panel and returns focus to its button, as on OP runs.
+    controls.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || e.defaultPrevented || !controls.classList.contains("expanded")) return;
+      e.preventDefault();
+      controls.classList.remove("expanded");
+      filtersBtn.setAttribute("aria-expanded", "false");
+      filtersBtn.focus({ preventScroll: true });
+    });
     filtersX.addEventListener("click", () => { set({ ...DEFAULTS }); filtersBtn.focus({ preventScroll: true }); });
 
     host.textContent = "";

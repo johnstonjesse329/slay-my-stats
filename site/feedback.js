@@ -1068,7 +1068,7 @@
     const open=visible.filter(note=>stateOf(note)==='open').length,backlogged=visible.filter(note=>stateOf(note)==='backlog').length;
     $('filter-status').value=status;$('sort').value=sort;$('filter-kind').value=filterKind;$('filter-source').value=filterSource;
     if(board){  // Phones fold the filters away; the button says how many are set.
-      const set=(scope==='mine')+(status!=='open')+!!filterKind+!!filterSource+!!envFilter+!!filterAuthor+(sort!=='activity');
+      const set=(scope==='mine')+(status!=='open')+!!filterKind+!!filterSource+!!envFilter+!!filterAuthor;
       $('filters-count').textContent=set||'';$('filters-toggle').classList.toggle('active',!!set);$('filters-x').hidden=!set;
     }
     const places=new Set(visible.map(note=>bucketOf(note).key)).size;
@@ -1194,13 +1194,20 @@
   $('filter-author').oninput=e=>{filterAuthor=e.target.value.trim().toLowerCase();renderInbox();};
   $('sort').onchange=e=>{sort=e.target.value;load(true);};
   if($('filters-toggle')) $('filters-toggle').onclick=e=>{const open=$('controls').classList.toggle('open');e.currentTarget.setAttribute('aria-expanded',open);};
-  // The board's phone ✕: every choice in the panel back to its default. The search stays.
+  // The board's phone ✕: every filter in the panel back to its default. The search and the sort stay.
   if($('filters-x')) $('filters-x').onclick=()=>{
-    autoNew=false;sortBeforeNew=null;status='open';sort='activity';scope='site';
+    autoNew=false;setStatus('open');scope='site';
     filterKind=filterSource=envFilter=filterAuthor='';$('filter-author').value='';
     syncEnvSelect();$('filters-x').hidden=true;$('filters-count').textContent='';$('filters-toggle').classList.remove('active');
     $('filters-toggle').focus({preventScroll:true});load(true);
   };
+  // Phones: Escape closes the open panel and returns focus to its button, as on OP runs.
+  if($('filters-toggle')) $('controls').addEventListener('keydown',e=>{
+    const toggle=$('filters-toggle');
+    if(e.key!=='Escape'||!$('controls').classList.contains('open')||!toggle.offsetParent) return;
+    e.preventDefault();e.stopPropagation();
+    $('controls').classList.remove('open');toggle.setAttribute('aria-expanded','false');toggle.focus({preventScroll:true});
+  });
   inboxes.push({syncEnvSelect});
   if(envs.length) syncEnvSelect();
   return {load, say, syncEnvSelect, scope:()=>scope,
@@ -1354,8 +1361,8 @@
         #controls{gap:8px 6px}
         #controls #filters,#controls #find{display:contents}
         #controls:not(.open) #scope,#controls:not(.open) #filters > *,#controls:not(.open) #sort{display:none!important}
-        #controls #search{flex:1 1 0!important;width:0;min-width:0;min-height:46px}
-        #controls #filters-toggle,#controls #filters-x:not([hidden]){display:inline-flex;flex:none;align-items:center;justify-content:center;gap:8px;min-height:46px;margin:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--text);font-size:var(--fs-md);font-weight:600;white-space:nowrap}
+        #controls #search{flex:1 1 0!important;width:0;min-width:0;height:46px}
+        #controls #filters-toggle,#controls #filters-x:not([hidden]){display:inline-flex;flex:none;align-items:center;justify-content:center;gap:8px;height:46px;margin:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-ctl);color:var(--text);font-size:var(--fs-md);font-weight:600;white-space:nowrap}
         #controls #filters-toggle{padding:0 12px}
         #controls #filters-toggle[aria-expanded="true"]{background:var(--raise)}
         #controls #filters-toggle.active{box-shadow:inset 3px 0 0 var(--gold);border-radius:var(--r-ctl) 0 0 var(--r-ctl)}
@@ -1366,14 +1373,9 @@
         #controls::before{order:1}#controls::after{order:3}#controls.open #filters::after{order:5}
         #controls #scope{order:2}#controls #scope button{padding-left:14px;padding-right:14px}
         #controls #sort{order:2;flex:1 0 130px!important;padding:4px 6px}
-        #controls #filters > select{order:4;width:0;min-width:0;padding:4px 4px}
-        #controls #filters > #filter-status{flex:0 0 auto!important;width:auto}#controls #filter-kind{flex:1 1 0!important}#controls #filter-source{flex:1.15 1 0!important}
+        #controls #filters > select{order:4;flex:1 0 auto!important;width:auto;max-width:100%;field-sizing:content;padding:4px 4px}
         #controls #filter-author{order:6;flex:1 1 0!important;width:0;min-width:60px;padding:4px 6px}
         #controls #filters > #filter-env{order:6;flex:0 0 auto!important;width:auto}
-      }
-      @media(max-width:374.98px){
-        #controls #filters > #filter-status,#controls #filter-kind{flex:1 1 40%!important;width:0}
-        #controls #filter-source{flex:1 1 100%!important}
       }
       #board-body{container:notes-box/inline-size}
       #notes{border-top:1px solid #2a2740}

@@ -42,7 +42,7 @@ a chart lists each player's card and relic changes over those floors.
 Multiplayer damage done uses enemy HP loss from mod events that identify the attacking seat, averaged
 over the fight's turns. A compatible log can supply any seats it recorded, and charts flag missing
 coverage. Standard run files still supply damage taken for each available player's copy.
-**Played with** above the list narrows it to the runs with the
+**Played with** above the list (inside **Filters** on a phone) narrows it to the runs with the
 players you pick (see [Co-op links](architecture.md#co-op-links)). A seed you played more than once numbers its attempts: a "#2" by
 the character in the list, the start time in place of the date for attempts on the same day, and "Attempt 2 of 3" in
 the run's header with links to the others.
@@ -86,4 +86,4 @@ It selects a matching preset as controls change, otherwise prompting to choose a
 Named presets are stored in this browser; Save as default remembers the current
 selection for future visits. Copy filter link includes the selections and takes precedence
 over the recipient's saved default; opening a link does not overwrite that default.
-On a phone, the closed bar is a Filters button (with a count of the filters on and a button that clears them) beside the run count and the filter names; the Cards, Relics and Runs filter rows, the Events act chips and the Seeds Clear all sit inside it. On Seeds the card and relic searches share a row and You / All players is a menu beside the heading. Clearing keeps your search, and long names end with "+N more". The OP runs page has the same button between its search and sort, over its character, Solo / Multi and mode controls. The Favorites switches on Cards and Relics become menus beside the heading.
+On phones the controls sit in one row, and **Filters** opens the rest. Its number shows how many filters are on, and ✕ clears them but keeps the search. You / All players and the Favorites views are menus beside the heading, and the Players sort is a menu.
