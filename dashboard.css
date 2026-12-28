@@ -2460,7 +2460,7 @@ html[data-tab="relics"] #tab-relics, html[data-tab="events"] #tab-events, html[d
 /* Text whose title opens on a tap (js/tooltip.js): marked on touch screens, where nothing hovers. */
 @media (hover: none) {
   .act-count[title] > span:not(.act-count-who), .ka-vs[title], .seeds-chip-qty-label[title],
-  .partners-lblrow th[title], .partners-lblrow + tr > th[title], .run-records-badge[title] strong {
+  .run-records-badge[title] strong {
     text-decoration: underline dotted; text-underline-offset: 0.2em;
   }
 }
