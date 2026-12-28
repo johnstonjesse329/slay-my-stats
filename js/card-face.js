@@ -366,16 +366,20 @@ function cardUpgradeFloors(deck, added, timeline) {
   return byIndex;
 }
 
-// What the shop asks for a card (shop_prices.json, tools/derive_shop_prices.py):
-// the price that card's own recorded single-card purchases give, else its
-// rarity's. null when the table is missing or the card has no known rarity.
+// What the shop asks for a card: the game's rule (shop_prices.json,
+// tools/derive_shop_prices.py) applied to the card's rarity and pool in the data
+// now in DATA, which on a run's page is that run's game version. The shop's roll
+// around it is not saved. null when the table or the card's rarity is missing.
 function shopPriceOf(id) {
   const table = DATA.shopPrices;
-  if (!table) return null;
-  const own = table.cards?.[id]?.price;
-  if (own != null) return own;
-  const rarity = cardInfo(id)?.rarity;
-  return rarity != null ? table.rarity?.[rarity] ?? null : null;
+  const card = cardInfo(id);
+  if (!table || !card?.rarity) return null;
+  const base = table.base[card.rarity] ?? table.default;
+  if (card.pool !== "colorless") return base;
+  // Godot's Mathf.RoundToInt on a float product: halves go to the even number.
+  const price = Math.fround(base * Math.fround(table.colorlessMultiplier));
+  const low = Math.floor(price);
+  return price - low === 0.5 ? low + (low % 2) : Math.round(price);
 }
 
 // The relics the run was holding by a floor, from the timeline's own relic

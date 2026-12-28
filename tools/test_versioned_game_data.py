@@ -232,7 +232,7 @@ ALLOWED = {
     "build_measured_cards.py": "Lambda bundle input: the current data, not per run",
     "deploy.py": "checks the top level equals the newest stable snapshot",
     "check_overflow.py": "UI check of relic names over the current site build data, not per run",
-    "derive_shop_prices.py": "aggregate price table over the current data",
+    "derive_shop_prices.py": "discount percentages from the current relics",
     "diff_game_data.py": "diff of two game-data versions",
     "downscale_art.py": "art",
     "export_game_data.py": "game-data export",
