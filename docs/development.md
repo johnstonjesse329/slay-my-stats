@@ -57,6 +57,22 @@ parse against the game's own labels.
 at a time, and prints one row per file (collected, passed, failed, skipped, errors, seconds, status) plus totals.
 Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and `tools/power_curve`.
 
+`tools/run_tests.py --changed [BASE]` runs only the test files needed by what differs from BASE (default
+`origin/main`, uncommitted and new files included, deleted and both sides of renames too). Add `--list` to print the
+selection and the reason for each file without running anything. `tools/select_tests.py` picks them:
+
+- A Python module selects the tests that reach it by import or by a path naming it, plus tests whose source names it.
+- Web files (`js/`, `site/`, `dashboard.css`), docs, images and `intent-checks/` select the code naming the file or
+  its folder, the tests that import or load that code directly, and tests whose source names the file.
+- Tests that scan the tree always run (`ALWAYS`; `tools/test_select_tests.py` fails when a new one is missing). A
+  change to web files alone leaves out the ones that read no web file (`NOT_WEB`).
+- `run.py`, the runner and selector, `conftest.py`, `local_game_data.py`, requirements, test fixtures, a file a
+  `conftest.py` imports (directly or not) and any file not
+  listed above (data files included) run the full suite.
+
+It cannot see ignored local files (game data), or a module loaded through a name assembled at run time or written
+only inside a command line string. Run the full suite before shipping.
+
 - **Ten-minute rule.** The whole run stays under ten minutes. Each file has a cap (`--cap`, 240 s) and
   the whole run has a deadline (`--deadline`, 570 s); neither is ever raised without the maintainer's approval. When a limit hits, the process
   tree is killed and the file shows TIMEOUT, or NOT RUN if it never started. Every file or shard that did
@@ -68,7 +84,7 @@ Counts come from each process's JUnit XML. It covers `infra/tests`, `tools` and 
   and also errors in teardown counts once (the teardown error is judged separately, as `<id> [teardown]`). A sharded file's shards must together cover exactly the ids that
   `--collect-only` lists, or the file is a CRASH.
 - **Temp folders and load.** Each child gets its own `TMP`/`TEMP`/`TMPDIR` inside `local_data/run_tests_<pid>_<start>/`
-  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr (bytecode goes there too). The folder is removed after
+  (on the repo's drive), and one thread each for OpenMP, MKL, OpenBLAS and NumExpr (bytecode goes there too). Each also gets `RUN_DB_PROCESSES=2`, the size of `tools/run_db.py`'s parse pool, unless you set it yourself (unset or empty, `run_db.py` uses one process per CPU). `--workers N` sets how many test processes run at once (default: one per CPU, at most 12). `run_tests.py`, `ui_checks.py` and the export check keep their processes off logical CPU 0 (`tools/cpu_affinity.py`). The folder is removed after
   the run (residue is reported and fails the run); a start-up sweep removes only folders whose runner is dead.
   After the run, any new top-level entry in `tools/` or `infra/` fails it (a new `__pycache__` written by a test that runs `python -I` is removed and mentioned). Tests that pass `dir=` to `tempfile` write
   where they say and must clean up after themselves.
@@ -320,6 +336,16 @@ A failed fetch or rating cutoffs
 (`fight_demand.json`) too old to build with count as could not run. `RELEASE_SKIP_EXPORT_CHECKS=1` skips the step and
 is for the owner only. It checks the branch alone, not the merged release, and leaves out
 the deploy's art and game data checks, `cdk diff` and everything that needs AWS.
+
+Each browser job (a check with its pages and window sizes) that passes on an export is recorded in the git common
+dir (`slay-my-stats-ui-proof.json`, the newest 500). The gamma deploy does not run a job again when the same job
+passed with the same committed tree, ignored inputs (art and game data), local profiles and Python and Playwright
+versions, within the last 7 days. The ignored inputs and profiles are read before the export and again after the
+checks; if they differ, nothing is recorded and the gamma UI baseline does not move. Borrowed folders (art
+included) count by each file's path, size and modified time; one that can't be listed, or holds a directory
+symlink, means everything runs. Anything else runs it, and the output says what was reused and why the rest was not. Failed and
+could-not-run jobs are never recorded, nor is any run with a `DEPLOY_SKIP_*` check switch set. A merge that changes
+the tree runs everything it selects.
 
 #### Intent checks
 

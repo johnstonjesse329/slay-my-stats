@@ -61,6 +61,9 @@ class Parent(unittest.TestCase):
             out = self.local / self.fake.EXPORT_DIR
             out.mkdir(parents=True, exist_ok=True)
             self.exports.append(out)
+            self.content = "changed after the export"
+
+        self.content = "as exported"
 
         def remove_export(out):   # the real one, reading the fake's EXPORT_DIR
             with mock.patch.object(deploy, "EXPORT_DIR", self.fake.EXPORT_DIR):
@@ -69,6 +72,7 @@ class Parent(unittest.TestCase):
         self.fake = types.SimpleNamespace(
             EXPORT_DIR=deploy.EXPORT_DIR, main_checkout=lambda: self.local, _venv_bin=lambda: venv,
             export_commit=export_commit, remove_export=remove_export,
+            ui_inputs_key=lambda sha: ({"borrowed": self.content}, ""),
             ui_checks=types.SimpleNamespace(kill_tree=lambda p: None))
         for name, value in (("_git", lambda cwd, *a: BASE if a[0] == "merge-base" else SHA), ("changed_files", lambda *a: self.changed)):
             p = mock.patch.object(ec, name, value)
@@ -95,6 +99,10 @@ class Parent(unittest.TestCase):
         self.assertEqual(self.cmds[0][0][-2:], [BASE, SHA])   # the merge base as a sha, not the name given
         self.assertNotIn("DEPLOY_SKIP_OVERFLOW", self.cmds[0][1])
         self.assertEqual(self.fake.EXPORT_DIR, deploy.EXPORT_DIR)
+
+    def test_the_inputs_are_keyed_before_the_export(self):
+        self.run_with(0)
+        self.assertEqual(json.loads(self.cmds[0][1][ec.INPUTS_VAR]), [{"borrowed": "as exported"}, ""])
 
     def test_export_failure_could_not_run(self):
         def boom(sha):
@@ -243,6 +251,14 @@ class Child(unittest.TestCase):
         self.assertEqual(code, ec.CANNOT)
         self.assertIn("no local profiles", out)
         self.assertEqual(self.check(self.deploy_with(ui=OSError("no browser")))[0], ec.CANNOT)
+
+    def test_the_parents_key_reaches_check_ui(self):
+        fake, got = self.deploy_with(), []
+        fake.ui_inputs_key = None
+        fake.check_ui = lambda stage, commit, st, inputs=None: got.append(inputs) or True
+        with mock.patch.dict(os.environ, {ec.INPUTS_VAR: json.dumps([{"tree": "t"}, ""])}):
+            self.assertEqual(self.check(fake)[0], ec.PASS)
+        self.assertEqual(got, [({"tree": "t"}, "")])
 
     def test_old_cutoffs_could_not_run(self):
         fake = self.deploy_with()

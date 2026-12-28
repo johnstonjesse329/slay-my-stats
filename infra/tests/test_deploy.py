@@ -440,6 +440,204 @@ class UiBaselineWiring(unittest.TestCase):
             self.assertEqual(deploy.read_ui_baseline("prod"), ("2" * 40, "f2"))
 
 
+class UiProofReuse(unittest.TestCase):
+    """A browser job that passed on identical content is not run again; every difference runs it."""
+    KEY = {"tree": "t1", "borrowed": "b1", "users": "u1", "env": "e1"}
+    CHANGED = ["js/relics-page.js"]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "local_data" / "users").mkdir(parents=True)
+        (self.root / "local_data" / "users" / "_index.json.gz").write_bytes(b"")
+        self.store = self.root / "proof.json"
+        self.key = dict(self.KEY)
+        for target, new in (("LOCAL", self.root), ("SRC", self.root),
+                            ("_proof_file", lambda: self.store),
+                            ("ui_inputs_key", lambda commit: (dict(self.key), "")),
+                            ("ui_proof_key", self.proof_key)):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {}, clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+        for var in ("DEPLOY_SKIP_OVERFLOW", "DEPLOY_SKIP_POPUPS", "DEPLOY_SKIP_PARTNERS"):
+            os.environ.pop(var, None)
+
+    def proof_key(self, commit, inputs):
+        if not inputs or not inputs[0]:
+            return None, "no key", False
+        if inputs[0] != self.key:
+            return None, "the inputs changed since the export was made", True
+        return dict(self.key), "", False
+
+    def check(self, changed=None, codes=None, env=None, during=None, inputs=None):
+        """(check_ui's result, labels of the jobs run, output)."""
+        ran = []
+        inputs = inputs or (dict(self.key), "")
+
+        def fake_run(jobs, **kw):
+            ran.extend(j.label for j in jobs)
+            if during:
+                during()
+            return [deploy.ui_checks.Result(j, (codes or {}).get(j.check.name, 0), "", "x\n", 1.0) for j in jobs]
+        with mock.patch.object(deploy, "popup_files_changed", return_value=changed or self.CHANGED), \
+             mock.patch.object(deploy.ui_checks, "run_checks", side_effect=fake_run), \
+             mock.patch.dict(os.environ, env or {}), mock.patch("sys.stdout", io.StringIO()) as out:
+            result = deploy.check_ui("gamma", "a" * 40, inputs=inputs)
+        return result, ran, out.getvalue()
+
+    def test_identical_content_runs_nothing_and_counts_as_a_pass(self):
+        first = self.check()[1]
+        self.assertTrue(first)
+        result, ran, out = self.check()
+        self.assertEqual((result, ran), (True, []))
+        self.assertIn(f"reused {len(first)} UI job pass(es)", out)
+
+    def test_every_difference_runs(self):
+        first = self.check()[1]
+        for part, words in deploy._PROOF_PARTS:
+            self.key = {**self.KEY, part: "other"}
+            self.store.unlink()
+            self.key = dict(self.KEY)
+            self.check()
+            self.key[part] = "other"
+            _, ran, out = self.check()
+            self.assertEqual(ran, first, part)
+            self.assertIn(words, out)
+
+    def test_a_job_with_other_pages_or_sizes_runs(self):
+        self.check()
+        passes = json.loads(self.store.read_text(encoding="utf-8"))["passes"]
+        for x in passes:
+            x["job"] = x["job"] + ["--pages", "other"]
+        self.store.write_text(json.dumps({"passes": passes}), encoding="utf-8")
+        self.assertEqual(len(self.check()[1]), len(passes))
+
+    def test_only_the_missing_jobs_run_and_a_failure_is_not_recorded(self):
+        with self.assertRaises(deploy.DeployError):
+            self.check(codes={"popups": 1})
+        result, ran, _ = self.check()
+        self.assertEqual(result, True)
+        self.assertEqual({x.split("[")[0] for x in ran}, {"popups"})
+
+    def test_could_not_run_is_not_recorded(self):
+        self.assertFalse(self.check(codes={"popups": 2})[0])
+        self.assertEqual({x.split("[")[0] for x in self.check()[1]}, {"popups"})
+
+    def test_a_skip_switch_records_nothing_and_never_counts_as_a_full_pass(self):
+        self.assertFalse(self.check(env={"DEPLOY_SKIP_POPUPS": "1"})[0])
+        self.assertFalse(self.store.exists())
+        self.check()
+        result, ran, _ = self.check(env={"DEPLOY_SKIP_POPUPS": "1"})
+        self.assertEqual((result, ran), (False, []))
+
+    def test_inputs_changing_during_the_run_record_nothing(self):
+        result, _, out = self.check(during=lambda: self.key.update(users="u2"))
+        self.assertFalse(result)   # so the UI baseline stays
+        self.assertFalse(self.store.exists())
+        self.assertIn("no pass is recorded", out)
+
+    def test_inputs_changed_since_the_export_reuse_and_record_nothing(self):
+        first = self.check()[1]
+        stored = self.store.read_text(encoding="utf-8")
+        result, ran, _ = self.check(inputs=({**self.KEY, "borrowed": "before"}, ""))
+        self.assertEqual((result, ran), (False, first))
+        self.assertEqual(self.store.read_text(encoding="utf-8"), stored)
+
+    def test_a_change_during_a_partly_reused_run_is_not_a_pass(self):
+        self.check(["js/relics-page.js"], codes={"popups": 2})
+        result, ran, _ = self.check(during=lambda: self.key.update(tree="t2"))
+        self.assertEqual({x.split("[")[0] for x in ran}, {"popups"})
+        self.assertFalse(result)
+
+    def test_a_pass_older_than_seven_days_runs_again(self):
+        with mock.patch.object(deploy.time, "time", return_value=1_000_000.0):
+            first = self.check()[1]
+        with mock.patch.object(deploy.time, "time", return_value=1_000_000.0 + 6 * 86400):
+            self.assertEqual(self.check()[1], [])
+        with mock.patch.object(deploy.time, "time", return_value=1_000_000.0 + 8 * 86400):
+            _, ran, out = self.check()
+        self.assertEqual(ran, first)
+        self.assertIn("older than 7 days", out)
+
+    def test_an_unreadable_store_runs_everything_and_is_replaced(self):
+        first = self.check()[1]
+        for damaged in ("{", '{"passes": 3}', "[]"):
+            self.store.write_text(damaged, encoding="utf-8")
+            _, ran, out = self.check()
+            self.assertEqual(ran, first)
+            self.assertIn("unreadable", out)
+        self.assertEqual(self.check()[1], [])
+
+    def test_the_store_is_bounded_and_leaves_no_temp_file(self):
+        with mock.patch.object(deploy, "UI_PROOF_MAX", 3):
+            self.check(["dashboard.css"])
+        self.assertEqual(len(deploy.read_ui_proofs()), 3)
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
+
+class UiProofKey(unittest.TestCase):
+    """What a recorded pass is keyed by."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.users = self.root / "local_data" / "users"
+        self.users.mkdir(parents=True)
+        (self.users / "a").write_text("1", encoding="utf-8")
+        for target, new in (("LOCAL", self.root), ("SRC", self.root), ("git", lambda *a, **k: "tree1"),
+                            ("borrowed_fingerprint", lambda *a, **k: "b1")):
+            p = mock.patch.object(deploy, target, new)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(deploy.importlib.metadata, "version", return_value="1.0")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_the_profiles_count_by_content(self):
+        a = deploy.ui_inputs_key("c")[0]
+        self.assertEqual((a["tree"], a["borrowed"]), ("tree1", "b1"))
+        (self.users / "a").write_text("2", encoding="utf-8")
+        self.assertNotEqual(a["users"], deploy.ui_inputs_key("c")[0]["users"])
+
+    def test_doubt_gives_no_key(self):
+        self.assertIsNone(deploy.ui_inputs_key(None)[0])
+        with mock.patch.object(deploy, "borrowed_fingerprint", return_value=None):
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
+        with mock.patch.object(deploy, "git", return_value=""):
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
+        inputs = deploy.ui_inputs_key("c")
+        self.assertTrue(deploy.ui_proof_key("c", inputs)[0])
+        self.assertIsNone(deploy.ui_proof_key("c", None)[0])
+        with mock.patch.object(deploy.importlib.metadata, "version", side_effect=LookupError("playwright")):
+            self.assertIsNone(deploy.ui_proof_key("c", inputs)[0])
+        (self.root / ".git").write_text("gitdir: x", encoding="utf-8")
+        self.assertIsNone(deploy.ui_proof_key("c", inputs)[0])
+
+    def test_a_folder_that_cannot_be_listed_or_followed_gives_no_key(self):
+        def unlistable(top, onerror=None, **kw):
+            onerror(PermissionError("denied"))
+            return iter(())
+        with mock.patch.object(deploy.os, "walk", unlistable):
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
+        (self.users / "sub").mkdir()
+        with mock.patch.object(deploy.os.path, "islink", lambda p: str(p).endswith("sub")):
+            self.assertIsNone(deploy.ui_inputs_key("c")[0])
+
+    def test_the_cutoffs_fetch_time_does_not_count(self):
+        f = self.root / "fight_demand.json"
+        f.write_text('{"cuts": 1, "fetched": {"at": "x"}}', encoding="utf-8")
+        a = deploy._input_digest(f)
+        f.write_text('{"cuts": 1, "fetched": {"at": "y"}}', encoding="utf-8")
+        self.assertEqual(a, deploy._input_digest(f))
+        f.write_text('{"cuts": 2, "fetched": {"at": "y"}}', encoding="utf-8")
+        self.assertNotEqual(a, deploy._input_digest(f))
+
+
 class UiBaselineRecordedByCheckUi(unittest.TestCase):
     """check_ui's return value: True after a clean pass of the selected jobs only."""
 
@@ -609,7 +807,7 @@ class UiSelection(unittest.TestCase):
     def test_check_names_and_weights(self):
         names = [c.name for c in self.uc.CHECKS]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual({c.name: c.weight for c in self.uc.CHECKS}["popups"], 3)
+        self.assertEqual({c.name: c.weight for c in self.uc.CHECKS}["popups"], 2)
 
 
 class UiJobs(unittest.TestCase):
@@ -1003,7 +1201,7 @@ class PushThenDeploy(unittest.TestCase):
         self.export = Path(export.name)
         names = ("export_commit", "finish_export", "check_site_pages", "check_tests", "require_feedback_table",
                  "check_art", "check_game_builds", "check_ingest_bundle", "check_ui", "report_timings", "set_stage", "record_validated",
-                 "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline") + self.WRITERS
+                 "borrowed_fingerprint", "ui_skip_decision", "record_ui_baseline", "ui_inputs_key") + self.WRITERS
         for name in names:
             p = mock.patch.object(deploy, name, getattr(self.calls, name))
             p.start()
@@ -1044,6 +1242,12 @@ class PushThenDeploy(unittest.TestCase):
         for name in self.WRITERS:
             getattr(self.calls, name).assert_not_called()
         self.assertFalse([c for c in self.cdk if "deploy" in c[:2]], self.cdk)
+
+    def test_the_ui_inputs_are_keyed_before_the_export_and_handed_to_check_ui(self):
+        self.main(["--pre-push"], env={"SHIP_ORCHESTRATED": "1"})
+        order = [c[0] for c in self.calls.mock_calls if c[0] in ("ui_inputs_key", "export_commit", "check_ui")]
+        self.assertEqual(order, ["ui_inputs_key", "export_commit", "check_ui"])
+        self.assertIs(self.calls.check_ui.call_args.args[3], self.calls.ui_inputs_key.return_value)
 
     def test_a_plain_push_to_gamma_is_refused_with_the_command_to_use(self):
         self.assertEqual(self.main(["--pre-push"]), 1)

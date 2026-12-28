@@ -1449,6 +1449,12 @@ def ratings_note(con, demand_path):
             f"({', '.join(f'{k} {v}' for k, v in sorted(mix.items()))})")
 
 
+def pool_processes():
+    """Parse pool size: RUN_DB_PROCESSES, or None (one per CPU) when unset or empty."""
+    value = os.environ.get("RUN_DB_PROCESSES")
+    return int(value) if value else None
+
+
 def load_file(path):
     """do_file plus what the incremental bookkeeping needs: (path, rows, skips, runs seen, parser version)."""
     try:
@@ -1785,7 +1791,7 @@ def load_telemetry_logs(con, folder, data, scratch, rematch_all=False):
     sinks = {t: Sink(scratch, f"tel_{t}") for t in TEL_TABLES if t != "card_play_rate"}
     try:
         if todo:
-            with multiprocessing.Pool() as pool:
+            with multiprocessing.Pool(pool_processes()) as pool:
                 for f, (key, rows) in zip(todo, pool.imap(tel_log_rows, [(str(f), tiers[f]) for f in todo], chunksize=4)):
                     if rows is None:
                         summaries += 1
@@ -2108,7 +2114,7 @@ def _build(args, holder):
     sinks = {k: Sink(scratch, k) for k in list(SCHEMA) + ["run_files"]}
     loaded = []  # (key, size, mtime_ns, parser, runs seen, skips, counts)
     try:
-        with multiprocessing.Pool() as pool:
+        with multiprocessing.Pool(pool_processes()) as pool:
             for path, rows, sk, n, parser in pool.imap_unordered(load_file, [str(stat[k][0]) for k in to_load], chunksize=2):
                 key = Path(path).relative_to(data).as_posix()
                 rows["run_files"] = [(r[0], key) for r in rows["runs"]]

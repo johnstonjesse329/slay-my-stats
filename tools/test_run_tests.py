@@ -687,3 +687,64 @@ def test_child_env_drops_inherited_pytest_and_git_settings(tmp_path, monkeypatch
     env = rt.child_env(tmp_path, 1)
     assert not [v for v in ("PYTEST_ADDOPTS", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE") if v in env]
     assert env["PYTEST_PLUGINS"] == "x"
+
+
+def test_child_env_keeps_the_run_db_pool_small_unless_the_caller_set_it(tmp_path, monkeypatch):
+    monkeypatch.delenv("RUN_DB_PROCESSES", raising=False)
+    assert rt.child_env(tmp_path, 1)["RUN_DB_PROCESSES"] == "2"
+    monkeypatch.setenv("RUN_DB_PROCESSES", "5")
+    assert rt.child_env(tmp_path, 1)["RUN_DB_PROCESSES"] == "5"
+
+
+def test_avoid_cpu0_drops_cpu_0_and_a_grandchild_inherits_it():
+    if (os.cpu_count() or 1) < 2:
+        pytest.skip("only one CPU")
+    mask = """
+import os, sys
+def mask():
+    if sys.platform != "win32":
+        return sum(1 << c for c in os.sched_getaffinity(0))
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32")
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.GetProcessAffinityMask.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_size_t)] * 2
+    k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    mine, system = ctypes.c_size_t(), ctypes.c_size_t()
+    assert k32.GetProcessAffinityMask(k32.GetCurrentProcess(), ctypes.byref(mine), ctypes.byref(system))
+    return mine.value
+def use_every_cpu():  # this test may itself run under run_tests.py, already off CPU 0
+    if sys.platform != "win32":
+        os.sched_setaffinity(0, range(os.cpu_count()))
+        return
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32")
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    assert k32.SetProcessAffinityMask(k32.GetCurrentProcess(), (1 << os.cpu_count()) - 1)
+"""
+    child = mask + """
+import subprocess
+use_every_cpu()
+assert mask() & 1
+import cpu_affinity
+cpu_affinity.avoid_cpu0()
+print(mask(), flush=True)
+subprocess.run([sys.executable, "-c", sys.argv[1] + "print(mask())"], check=True)
+"""
+    p = subprocess.run([sys.executable, "-c", child, mask], cwd=REPO / "tools", capture_output=True,
+                       text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    mine, grandchild = (int(x) for x in p.stdout.split())
+    assert mine and not mine & 1 and grandchild == mine
+
+
+def test_a_partial_run_says_so_again_in_the_summary(tree):
+    add(tree, "test_a.py", PASS)
+    add(tree, "test_b.py", PASS)
+    for args in (("add", "-A"), ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")):
+        subprocess.run(["git", *args], cwd=tree, check=True, capture_output=True, env=_clean_env())
+    add(tree, "test_a.py", PASS + "\n")
+    rc, out = run(tree, "--changed", "HEAD")
+    assert rc == 0 and "PARTIAL RUN" in out.split("TOTAL ")[1], out

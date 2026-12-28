@@ -1,0 +1,155 @@
+"""The changed-file test selector (tools/select_tests.py):  python -m pytest tools/test_select_tests.py"""
+import ast
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_tests  # noqa: E402
+import select_tests as st  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+SCANS = {"rglob", "glob", "iterdir", "walk", "scandir", "listdir"}
+
+
+def scans_the_tree(source: str) -> bool:
+    """A directory scan or a git file listing on a path derived from __file__."""
+    tree = ast.parse(source)
+
+    def names(n):
+        return {x.id for x in ast.walk(n) if isinstance(x, ast.Name)}
+
+    def rooted(n):   # reaches the repo: a path from __file__, or the folder the runner starts tests in
+        return bool(names(n) & taint) or any(
+            isinstance(x, ast.Call) and ast.unparse(x.func) in ("Path.cwd", "os.getcwd") for x in ast.walk(n))
+
+    taint = {"__file__"}
+    for _ in range(5):
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and rooted(n.value):
+                taint.update(*(names(t) for t in n.targets))
+            if isinstance(n, (ast.For, ast.comprehension)) and rooted(n.iter):
+                taint.update(names(n.target))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and n.value in ("ls-files", "ls-tree"):
+            return True
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in SCANS
+                and rooted(n) and ast.unparse(n.func) != "ast.walk"):
+            return True
+    return False
+
+
+def test_every_tree_scanning_test_is_on_the_always_list():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    found = {t for t in tests if t != "tools/test_select_tests.py"
+             and scans_the_tree((ROOT / t).read_text(encoding="utf-8"))}
+    missing = sorted(found - set(st.ALWAYS) - set(st.NOT_TREE_SCAN))
+    assert missing == [], "add to select_tests.ALWAYS (or NOT_TREE_SCAN with the reason)"
+    assert sorted((set(st.ALWAYS) | set(st.NOT_TREE_SCAN)) - set(tests)) == [], "stale entry"
+
+
+def test_the_detector_sees_a_scan():
+    assert scans_the_tree("R = Path(__file__).parent\nfor p in (R / 'js').glob('*.js'):\n    pass\n")
+    assert not scans_the_tree("for p in Path(tmp).rglob('*'):\n    pass\n")
+    assert scans_the_tree("for p in Path.cwd().rglob('*'):\n    pass\n")
+    assert scans_the_tree("R = os.getcwd()\nos.listdir(R)\n")
+
+
+@pytest.fixture
+def tree(tmp_path):
+    files = {
+        "tools/helper.py": "X = 1\n",
+        "tools/mid.py": "import helper\n",
+        "tools/cli.py": "pass\n",
+        "tools/test_imports.py": "import mid\n",
+        "tools/test_path.py": "spec('x', HERE / 'cli.py')\n",
+        "tools/test_other.py": "import talk\n",
+        "tools/talk.py": "print('see cli.py for usage')\n",
+        "build_site.py": "D = ROOT / 'js'\n",
+        "tools/test_build.py": "import build_site\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    return tmp_path, [f for f in files if "/test_" in f]
+
+
+@pytest.mark.parametrize("changed, want", [
+    (["tools/helper.py"], ["tools/test_imports.py"]),       # transitive import
+    (["tools/cli.py"], ["tools/test_path.py"]),             # loaded by path
+    (["tools/gone.py"], []),                                # deleted, nothing uses it
+    (["js/a.js"], ["tools/test_build.py"]),                 # folder read by a module a test loads
+    (["tools/test_other.py"], ["tools/test_other.py"]),
+])
+def test_selection(tree, changed, want):
+    picked, reason = st.select(tree[0], changed, tree[1])
+    assert (sorted(picked), reason) == (want, "")
+
+
+def test_a_deleted_module_still_selects_its_importers(tree):
+    (tree[0] / "tools" / "helper.py").unlink()
+    assert list(st.select(tree[0], ["tools/helper.py"], tree[1])[0]) == ["tools/test_imports.py"]
+
+
+@pytest.mark.parametrize("path", ["run.py", "tools/run_tests.py", "tools/conftest.py", "infra/requirements.txt",
+                                  "some_data.json", "tools/test_timings.json", "githooks/pre-commit",
+                                  "infra/tests/fixtures/x.gz", "new_thing.py"])
+def test_full_suite(tree, path):
+    picked, reason = st.select(tree[0], ["tools/helper.py", path], tree[1])
+    assert sorted(picked) == sorted(tree[1]) and path in reason
+
+
+def test_an_unreadable_diff_is_the_full_suite(tree):
+    assert len(st.select(tree[0], None, tree[1])[0]) == len(tree[1])
+
+
+def test_a_module_a_conftest_imports_is_the_full_suite(tree):
+    (tree[0] / "tools" / "conftest.py").write_text("import mid\n", encoding="utf-8")
+    picked, reason = st.select(tree[0], ["tools/helper.py"], tree[1])   # conftest -> mid -> helper
+    assert sorted(picked) == sorted(tree[1]) and "conftest.py" in reason
+
+
+def test_a_web_file_does_not_walk_past_the_tests_that_load_its_readers(tree):
+    (tree[0] / "tools" / "site_user.py").write_text("import build_site\n", encoding="utf-8")
+    (tree[0] / "tools" / "test_far.py").write_text("import site_user\n", encoding="utf-8")
+    picked, _ = st.select(tree[0], ["js/a.js"], [*tree[1], "tools/test_far.py"])
+    assert sorted(picked) == ["tools/test_build.py"]
+
+
+def test_a_conftest_behind_a_web_file_reader_is_the_full_suite(tree):
+    (tree[0] / "tools" / "site_user.py").write_text("import build_site\n", encoding="utf-8")
+    (tree[0] / "tools" / "conftest.py").write_text("import site_user\n", encoding="utf-8")
+    picked, reason = st.select(tree[0], ["js/a.js"], tree[1])
+    assert sorted(picked) == sorted(tree[1]) and "conftest.py" in reason
+
+
+@pytest.mark.parametrize("changed, runs", [
+    (["dashboard.css"], False),
+    (["js/a.js", "site/a.html"], False),
+    (["docs/a.md"], True),                  # only web files were reviewed for NOT_WEB
+    (["js/a.js", "tools/helper.py"], True),
+])
+def test_web_only_changes_skip_the_scans_that_read_no_web_file(tree, changed, runs):
+    scan_test = "tools/test_no_detached_process.py"
+    picked, _ = st.select(tree[0], changed, [*tree[1], scan_test])
+    assert (scan_test in picked) == runs
+    assert set(st.NOT_WEB) <= set(st.ALWAYS)
+
+
+def test_a_stylesheet_change_runs_a_small_part_of_this_repo():
+    tests = [p.relative_to(ROOT).as_posix() for p in run_tests.discover(ROOT)]
+    picked, reason = st.select(ROOT, ["dashboard.css"], tests)
+    assert reason == "" and len(picked) < 45, sorted(picked)
+    assert {"infra/tests/test_check_styles.py", "infra/tests/test_sticky_z_index.py",    # style
+            "infra/tests/test_jump_bar.py", "infra/tests/test_whats_new.py",            # page building
+            "tools/test_partners.py"} <= set(picked)
+
+
+def test_a_failed_listing_of_new_files_is_no_diff(monkeypatch):
+    import ui_checks
+    monkeypatch.setattr(ui_checks.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1 if "ls-files" in cmd else 0, "a.py\n", ""))
+    assert ui_checks.changed_since("x") is None

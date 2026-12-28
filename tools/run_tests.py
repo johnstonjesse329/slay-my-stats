@@ -31,7 +31,8 @@ a stale-timing warning. Longest units are scheduled first.
 
 Every child process gets TMP/TEMP/TMPDIR pointing at its own folder inside a
 per-run folder local_data/run_tests_<pid>_<start time> (on the repo's drive), plus
-single-threaded BLAS/OpenMP settings. The per-run folder is removed afterwards
+single-threaded BLAS/OpenMP settings and RUN_DB_PROCESSES=2 (tools/run_db.py's pool size;
+a value the caller set wins). The per-run folder is removed afterwards
 (retrying after a tree kill; residue is reported and fails the run). A start-up
 sweep removes only per-run folders whose runner pid is dead. Every child also gets
 GIT_CEILING_DIRECTORIES set to the folder holding the per-run folders, so git run
@@ -84,6 +85,9 @@ left unrun, crashed or left residue.
 A failed or timed-out collect check, or a count mismatch, also exits non-zero.
 Ctrl-C stops queued files and kills running ones.
 Child runs drop PYTEST_ADDOPTS, GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE.
+
+--changed [BASE] (default origin/main) runs only the files the difference from BASE needs, chosen by
+tools/select_tests.py; --list prints them with the reason and runs nothing.
 """
 from __future__ import annotations
 
@@ -146,6 +150,24 @@ def discover(root: Path) -> list[Path]:
     for pat in PATTERNS:
         found.update(p for p in root.glob(pat) if p.is_file())
     return sorted(found)
+
+
+def changed_files(discovered: list[Path], root: Path, base: str, listing: bool) -> list[Path]:
+    """The discovered files the changes since `base` need; prints what was picked."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import select_tests
+    import ui_checks
+    rel = {f.relative_to(root).as_posix(): f for f in discovered}
+    changed = ui_checks.changed_since(base, cwd=root)
+    picked, reason = select_tests.select(root, changed, list(rel))
+    print(f"Changed since {base}: {'unknown' if changed is None else len(changed)} file(s); "
+          f"running {len(picked)} of {len(rel)} test files" + (f" (full suite: {reason})" if reason else ""))
+    if listing:
+        for name in changed or []:
+            print(f"  changed: {name}")
+        for name in sorted(picked):
+            print(f"  {name}: {picked[name]}")
+    return [rel[n] for n in sorted(picked)]
 
 
 def pid_alive(pid: int) -> bool:
@@ -343,6 +365,8 @@ def child_env(tmp: Path, idx: int) -> dict:
                # git must not walk from a temp dir up into the repo that holds local_data/
                GIT_CEILING_DIRECTORIES=str(tmp.parent))
     env.update({v: "1" for v in THREAD_VARS})
+    # test files already run in parallel, so run_db's parse pool stays small inside each
+    env.setdefault("RUN_DB_PROCESSES", "2")
     return env
 
 
@@ -839,6 +863,9 @@ def calibrate(files: list[Path], root: Path, a) -> int:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Parallel per-file pytest runner")
     ap.add_argument("--files", nargs="+", help="run only these files")
+    ap.add_argument("--changed", nargs="?", const="origin/main", metavar="BASE",
+                    help="run only the files the changes since BASE (default origin/main) need")
+    ap.add_argument("--list", action="store_true", help="with --changed: print the selection and why, run nothing")
     ap.add_argument("--workers", type=int, default=min(os.cpu_count() or 1, 12))
     ap.add_argument("--cap", type=float, default=240, help="per-file seconds")
     ap.add_argument("--deadline", type=float, default=570, help="whole-run seconds")
@@ -878,8 +905,17 @@ def main(argv: list[str] | None = None) -> int:
               "(no --files, no --no-baseline).", file=sys.stderr)
         return 2
 
+    if a.list and a.changed is None:
+        ap.error("--list needs --changed")
+    if a.changed is not None and (a.files or a.calibrate or a.update_baseline or a.update_timings):
+        ap.error("--changed cannot be combined with --files, --calibrate or --update-*")
+
     discovered = discover(root)
     files = discovered
+    if a.changed is not None:
+        files = changed_files(discovered, root, a.changed, a.list)
+        if a.list:
+            return 0
     if a.calibrate:
         want = {Path(f).resolve() for f in a.calibrate}
         cal = [p for p in discovered if p.resolve() in want]
@@ -1158,8 +1194,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ~ {k}: added new reason (kept the existing ones): {v}")
         return 0
 
+    if a.changed is not None and len(files) + len(nodata_results) < len(discovered):
+        print(f"PARTIAL RUN: only the test files the changes since {a.changed} need "
+              f"({len(files) + len(nodata_results)} of {len(discovered)}), not the full suite.")
     return 1 if (new or bad_status or unclean or not_run) else 0
 
 
 if __name__ == "__main__":
+    import cpu_affinity
+    cpu_affinity.avoid_cpu0()   # every process this run starts inherits it
     sys.exit(main())

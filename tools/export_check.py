@@ -8,7 +8,8 @@ of its own, local_data/ready-builds/<sha7>-<pid>, and runs, side by side, from t
   check_tests   when its TEST_FILES changed since the merge base with <base> (origin/gamma)
   check_ui      the browser checks tools/ui_checks.py selects for the files changed since then, on the export's build
 
-No deploy lock is taken and no deploy stamp is written (check_tests gets no commit, check_ui never records one).
+No deploy lock is taken and no deploy stamp is written (check_tests gets no commit). check_ui records each browser
+job that passed (deploy.record_ui_proofs), so a deploy of identical content does not run it again.
 Exit codes: 0 pass, 1 a check failed, 2 the checks could not run. RELEASE_SKIP_EXPORT_CHECKS=1 (for the owner
 only) skips.
 """
@@ -23,6 +24,7 @@ from pathlib import Path
 
 PASS, FAIL, CANNOT = 0, 1, 2
 SKIP_VAR = "RELEASE_SKIP_EXPORT_CHECKS"
+INPUTS_VAR = "SMS_EXPORT_CHECK_INPUTS"   # deploy.ui_inputs_key from before the export, for the child
 PARENT = Path("local_data") / "ready-builds"   # tools/worktree_remove.py leaves this out of its loss check
 FOLDER_RE = re.compile(r"[0-9a-f]{7}-(\d+)")
 TIMEOUT_S = 480      # the whole child (tests, build, browser checks); a step over it is "could not run"
@@ -100,8 +102,10 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
     started = time.monotonic()
     out = None
     try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import cpu_affinity
+        cpu_affinity.avoid_cpu0()   # the export and the child's processes inherit it
         if deploy is None:
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
             import deploy
         if alive is None:
             from run_tests import pid_alive as alive
@@ -117,6 +121,7 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
         if not python.is_file():
             return CANNOT, f"no infra venv python at {python}"
         out = local / PARENT / f"{sha[:7]}-{os.getpid()}"
+        inputs = deploy.ui_inputs_key(sha)   # before the export: see deploy.ui_inputs_key
         was = deploy.EXPORT_DIR
         deploy.EXPORT_DIR = PARENT / out.name
         try:
@@ -128,6 +133,7 @@ def run(repo, ref: str = "HEAD", base: str = "origin/gamma", say=print, deploy=N
         # ready must run every selected check: the deploy's own skip switches are not honoured here.
         for k in [k for k in env if k.startswith("DEPLOY_SKIP_")]:
             del env[k]
+        env[INPUTS_VAR] = json.dumps(inputs)
         env.pop("PYTHONPATH", None)   # nothing of this checkout may stand in for a file the commit lacks
         cmd = [str(python), str(Path(__file__).resolve()), "--child", str(out), str(local), since, sha]
         code = runner(cmd, env, TIMEOUT_S, say, deploy.ui_checks.kill_tree)
@@ -196,7 +202,10 @@ def check(deploy, base: str, sha: str, say=print) -> int:
         deploy.run([sys.executable, str(deploy.SRC / "build_site.py")])
         deploy.popup_files_changed = lambda commit, files=(): changed   # select by this change, not gamma's stamp
         note = _Note()
-        if deploy.check_ui("gamma", sha, note):
+        taken = os.environ.get(INPUTS_VAR)
+        # A commit from before ui_inputs_key has a check_ui that takes no inputs.
+        extra = {"inputs": tuple(json.loads(taken))} if taken and hasattr(deploy, "ui_inputs_key") else {}
+        if deploy.check_ui("gamma", sha, note, **extra):
             return PASS, ""
         return CANNOT, note.reason or "no verdict"
 

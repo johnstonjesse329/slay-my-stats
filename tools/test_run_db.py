@@ -1337,6 +1337,16 @@ class RatingsMatchTheSite(unittest.TestCase):
             self.assertIn("ratings skipped", meta_of(db)["ratings"])
 
 
+class PoolSize(unittest.TestCase):
+    def test_run_db_processes_sets_the_pool_size_and_unset_or_empty_leaves_the_default(self):
+        with unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": "3"}):
+            self.assertEqual(run_db.pool_processes(), 3)
+        with unittest.mock.patch.dict("os.environ", {"RUN_DB_PROCESSES": ""}):
+            self.assertIsNone(run_db.pool_processes())
+            del os.environ["RUN_DB_PROCESSES"]
+            self.assertIsNone(run_db.pool_processes())
+
+
 class BetaBuilds(unittest.TestCase):
     """Runs on a beta build (tools/game_builds_policy.json) are marked (information only) and count as solo_standard like any other."""
 
