@@ -5,6 +5,7 @@ them) once per scenario, and never touches a live site (the browser resolves no 
 
     python tools/check_month_stall.py                      # about a minute
     python tools/check_month_stall.py --only never
+    python tools/check_month_stall.py --slow             # also the scenarios too long for a normal run
     python tools/check_month_stall.py --dist DIR --report  # measure an older build, no pass/fail
 
 Needs dist/ (python build_site.py), node, and Playwright + cryptography (infra/.venv). The profiles are
@@ -19,10 +20,13 @@ Scenarios (the fault hits the profile's largest month):
   reset             attempt 1's stream is reset mid-body
   slow              400 kbit/s and 400 ms latency, nothing stalled
   revisit           stream-heals, then the page is reloaded in the same context
+  slow-2g           150 kbit/s and 400 ms latency, nothing stalled (--slow or --only; about 2 min)
 
 Fails (without --report): normal and slow must load with one request per month; stream-heals, connection-heals,
-reset and revisit must load every run once; self-heal must never show the error; never must show the error,
-with at most 3 requests per month. Exit 1 on any failure, 2 when it cannot run, 0 when clean.
+reset and revisit must load every run once; stream-heals, connection-heals, self-heal and revisit's first load
+must take at most 10 s; revisit's reload must ask the server for nothing; self-heal and slow-2g must never show
+the error; slow-2g must load every run once; never must show the error after the faulted month was asked for
+twice (the request and its backup), both stalled. Exit 1 on any failure, 2 when it cannot run, 0 when clean.
 """
 import argparse
 import asyncio
@@ -49,10 +53,12 @@ SERVER_JS = Path(__file__).resolve().parent / "stall_server.mjs"
 DEFAULT_PROFILE = "antonii"      # about 750 KB of month files over 8 months
 SIZE_RANGE = (600_000, 900_000)
 ERROR_TEXT = "Something went wrong loading this profile"
-CAP_S, SLOW_CAP_S = 45, 90
+CAP_S = 45
+CAPS_S = {"slow": 90, "slow-2g": 240}
+HEAL_MAX_MS = 10_000
+SLOW_ONLY = ("slow-2g",)         # too long for a normal run
 REVISIT_FIRST_S = 25             # the first load's share of the revisit scenario's cap
 SIDE_BY_SIDE = 4
-MAX_NEVER_REQUESTS = 3
 
 SCENARIOS = {
     "normal": {},
@@ -63,6 +69,7 @@ SCENARIOS = {
     "reset": {"fault": "reset", "affected": 1},
     "slow": {"kbps": 400, "latencyMs": 400},
     "revisit": {"fault": "stream", "affected": 1},
+    "slow-2g": {"kbps": 150, "latencyMs": 400},
 }
 
 # When the page first shows its data, or its error. `seenError` also catches an error shown and then replaced.
@@ -118,9 +125,9 @@ def choose_profile(users, wanted):
     for slug in [DEFAULT_PROFILE] + sorted(slugs):
         if slug not in slugs or not (users / f"{slug}.json.gz").is_file():
             continue
-        got = read_profile(users, slug)
-        if SIZE_RANGE[0] <= got["bytes"] <= SIZE_RANGE[1] and len(got["months"]) >= 3:
-            return got
+        sizes = [p.stat().st_size for p in (users / slug).glob("????-??.json.gz")]   # nothing unpacked yet
+        if SIZE_RANGE[0] <= sum(sizes) <= SIZE_RANGE[1] and len(sizes) >= 3:
+            return read_profile(users, slug)
     raise RuntimeError("no local profile of 600-900 KB in several months")
 
 
@@ -194,7 +201,9 @@ async def run_scenario(browser, name, profile, common, work):
         asked = []
         month_re = re.compile(rf"/users/{re.escape(profile['slug'])}/(\d{{4}}-\d{{2}})\.json\.gz")
         page.on("request", lambda r: (m := month_re.search(r.url)) and asked.append(m.group(1)))
-        cap = SLOW_CAP_S if name == "slow" else CAP_S
+        cap = CAPS_S.get(name, CAP_S)
+        answered = []   # when each month's response began, in seconds after the page was asked for
+        page.on("response", lambda r: month_re.search(r.url) and answered.append(time.monotonic()))
         url = f"https://127.0.0.1:{port}/u/{profile['slug']}"
         start = time.monotonic()
         await page.goto(url, wait_until="commit", timeout=cap * 1000)
@@ -207,14 +216,17 @@ async def run_scenario(browser, name, profile, common, work):
             done = await wait_done(page, max(5, cap - (time.monotonic() - start)))
             await asyncio.sleep(0.5)
         result.update(done)
+        result["first_month_byte_ms"] = round((answered[0] - start) * 1000) if answered else None
         result.update(await page.evaluate(RUNS_JS))
         result["protocol"] = await page.evaluate(PROTOCOL_JS)
         result["requests"] = dict(sorted(collections.Counter(asked[first_asked:] if name == "revisit" else asked).items()))
     finally:
-        if ctx:
-            await ctx.close()
-        await asyncio.sleep(0.3)   # the closed connections reach the server's log
-        stop_stall(proc)
+        try:
+            if ctx:
+                await ctx.close()
+            await asyncio.sleep(0.3)   # the closed connections reach the server's log
+        finally:
+            stop_stall(proc)
     lines = [json.loads(x) for x in log.read_text().splitlines()]
     if name == "revisit":
         result["server_after_reload"] = dict(sorted(collections.Counter(x["month"] for x in lines[before:]).items()))
@@ -239,6 +251,20 @@ def judge(result, profile):
         elif result["runs"] != profile["runs"] or result["duplicates"]:
             fails.append(f"{result['runs']} runs with {result['duplicates']} duplicates, expected {profile['runs']}")
 
+    def in_time(load):
+        if load["ms"] is None or load["ms"] > HEAL_MAX_MS:
+            fails.append(f"took {load['ms']} ms, limit {HEAL_MAX_MS}")
+
+    if name in ("stream-heals", "connection-heals", "self-heal"):
+        in_time(result)
+    if name == "revisit":
+        first = result["first"]
+        in_time(first)
+        if first["kind"] != "data" or first["runs"] != profile["runs"] or first["duplicates"]:
+            fails.append(f"first load: {first['kind']}, {first['runs']} runs with {first['duplicates']} duplicates")
+        if result["server_after_reload"]:
+            fails.append(f"the reload asked the server for {result['server_after_reload']}")
+
     if name in ("normal", "slow"):
         all_runs()
         wrong = {m: n for m, n in most.items() if n != 1}
@@ -246,16 +272,21 @@ def judge(result, profile):
             fails.append(f"not one request per month: {wrong}")
     elif name in ("stream-heals", "connection-heals", "reset", "revisit"):
         all_runs()
-    elif name == "self-heal":
+    elif name in ("self-heal", "slow-2g"):
         if result["error"]:
             fails.append("showed the error")
         all_runs()
     elif name == "never":
         if result["kind"] != "error":
             fails.append(f"no error shown ({result['kind']})")
-        over = {m: n for m, n in most.items() if n > MAX_NEVER_REQUESTS}
-        if over:
-            fails.append(f"more than {MAX_NEVER_REQUESTS} requests: {over}")
+        fault = max(profile["months"], key=lambda m: profile["months"][m][0])
+        asked, served = result["requests"].get(fault, 0), result["server"].get(fault, 0)
+        if (asked, served) != (2, 2) or not all("stream stalled" in x for x in result["fault_month_log"]):
+            fails.append(f"the request and its backup should both have stalled: asked {asked}, "
+                         f"served {result['fault_month_log']}")
+        extra = {m: n for m, n in most.items() if m != fault and n != 1}
+        if extra:
+            fails.append(f"a healthy month was not asked for once: {extra}")
     return fails
 
 
@@ -278,7 +309,7 @@ async def run_all(names, profile, common, work, spki):
                 return await run_scenario(browser, name, profile, common, work)
         try:
             # slow first: the longest one then runs beside the others, not after them
-            order = sorted(names, key=lambda n: n != "slow")
+            order = sorted(names, key=lambda n: -CAPS_S.get(n, CAP_S))
             done = {r["name"]: r for r in await asyncio.gather(*map(one, order))}
             return [done[n] for n in names]
         finally:
@@ -290,6 +321,7 @@ def main():
     ap.add_argument("--dist", type=Path, help="serve this build's files instead of dist/")
     ap.add_argument("--profile", help=f"profile slug (default {DEFAULT_PROFILE}, else another of 600-900 KB)")
     ap.add_argument("--only", choices=list(SCENARIOS))
+    ap.add_argument("--slow", action="store_true", help="also run " + ", ".join(SLOW_ONLY))
     ap.add_argument("--json", type=Path, help="write the results here")
     ap.add_argument("--report", action="store_true", help="measure only, no pass/fail")
     args = ap.parse_args()
@@ -318,7 +350,8 @@ def main():
         proc, base = start_server()
         common = {"upstream": base, "cert": str(cert), "key": str(key),
                   "overlay": str(args.dist.resolve()) if args.dist else None}
-        results = asyncio.run(run_all([args.only] if args.only else list(SCENARIOS), profile, common, work, spki))
+        names = [args.only] if args.only else [n for n in SCENARIOS if args.slow or n not in SLOW_ONLY]
+        results = asyncio.run(run_all(names, profile, common, work, spki))
     except (Exception, SystemExit) as exc:   # no verdict: not a pass
         print(f"check_month_stall: could not finish ({type(exc).__name__}): {str(exc)[:400]}", file=sys.stderr)
         return 2
@@ -340,6 +373,8 @@ def main():
             f = r["first"]
             print(f"    first load: {f['kind']} {f['ms']} ms, runs {f['runs']}, asked {counts(f['requests'], months)}; "
                   f"after reload the server was asked for {r['server_after_reload']}")
+        if r["name"] in SLOW_ONLY:
+            print(f"    {sum(r['server'].values())} month requests; first month byte at {r['first_month_byte_ms']} ms")
         for line in r["fault_month_log"]:
             print(f"    {fault_month} {line}")
         if not args.report:

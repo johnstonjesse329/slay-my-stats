@@ -5,7 +5,7 @@
 // A TLS HTTP/2 server (no HTTP/1) answers from an upstream (tools/serve_site.py, HTTP/1.1). In front of it, in
 // this same process, a raw TCP relay holds the public port, so a whole connection can be frozen (server ->
 // client bytes stop while the socket stays open) and bandwidth and latency can be shaped. It prints
-// {"port": N} on stdout and exits when its stdin closes.
+// {"port": N} on stdout and exits when its stdin ends, closes or fails.
 //
 // Options:
 //   upstream      "http://127.0.0.1:N"
@@ -238,8 +238,9 @@ h2.listen(0, '127.0.0.1', () => {
   front.listen(0, '127.0.0.1', () => console.log(JSON.stringify({ port: front.address().port })));
 });
 
-process.stdin.resume();
-process.stdin.on('end', () => {
+function shutDown() {
   for (const entry of [...open]) logLine(entry);   // still open: stalled to the end
   process.exit(0);
-});
+}
+process.stdin.resume();
+for (const event of ['end', 'close', 'error']) process.stdin.on(event, shutDown);
