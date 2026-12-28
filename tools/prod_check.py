@@ -1,7 +1,7 @@
 """One command that checks prod's health with a fixed list of numbered checks.
 
-    python tools/prod_check.py [--since 24h|90m|2d|<ISO time>] [--json]
-    python tools/prod_check.py --against <before.json> [--json]
+    infra\\.venv\\Scripts\\python.exe tools/prod_check.py [--since 24h|90m|2d|<ISO time>] [--json]
+    infra\\.venv\\Scripts\\python.exe tools/prod_check.py --against <before.json> [--json]
 
 --against takes an earlier run's --json output (say, from before a release) and reports only what changed; the
 window starts at that report's "now". A "state" check's failing item is NEW when it was not failing before; an
@@ -10,10 +10,12 @@ alert topic, counts as a state check's). A check that SKIPs or crashes in the ne
 or an unusable before report, is COULD NOT CHECK. Exit 0 nothing new, 1 something NEW, 2 COULD NOT
 CHECK and nothing NEW. compare(before, after) does the same in-process.
 
-Read-only: AWS reads through the aws CLI (profile AWS_PROFILE, default sms-claude; region us-west-2, and
-us-east-1 for the two CloudFront edge alarms), plain GETs of the public site, git fetches, and the local
-Task Scheduler. Checks and their per-log-group and per-function calls run side by side, at most MAX_PROCESSES
-processes at once. Nothing is written. Check 1 reads gamma's session key to mint a cookie for the gate probe; it is never printed.
+Read-only: AWS reads through boto3, so it runs on the infra venv's python (profile AWS_PROFILE, default
+sms-claude; region us-west-2, and us-east-1 for the two CloudFront edge alarms), plain GETs of the public site,
+git fetches, and the local Task Scheduler. Checks run side by side, as do their log reads (at most LOG_REQUESTS
+requests at once and LOG_RATE a second, retries included). Every list is read to its last page, and a read that
+fails or is incomplete fails its check as crashed. Nothing is written. Check 1 reads gamma's session key to
+mint a cookie for the gate probe; it is never printed.
 
 Why it exists: ad-hoc checks missed the CloudWatch alarm history and the SNS sends, so a LambdaErrors alarm
 fired and was only found later. The list below is fixed and numbered (CHECKS); every run prints one
@@ -40,6 +42,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -69,7 +72,14 @@ INVARIANT_PATTERN = '"run.help invariant"'
 STALL_PATTERN = "{ $.upload_stall = * }"
 REQUEST_PATTERN = "{ $.status = * }"
 MAX_EVENTS = 20000   # more events than this in one group fails the check; nothing is cut off silently
-MAX_PROCESSES = 6    # aws / git / PowerShell processes at once; AWS throttles filter-log-events
+LOG_REQUESTS = 6     # filter_log_events requests in flight at once
+# filter_log_events requests sent a second. The quota is 10 a second per account and region (service-quotas, service
+# "logs", not adjustable), shared with every other reader, so one run takes half of it.
+LOG_RATE = 5
+MAX_ATTEMPTS = 12    # tries per request before a throttle fails the check
+METRIC_BATCH = 500   # the most queries one get_metric_data call takes
+AWS_CLIENTS = (("cloudwatch", REGION), ("cloudwatch", EDGE_REGION), ("logs", REGION), ("lambda", REGION),
+               ("sns", REGION))
 STACK_FILE = ROOT / "infra" / "slay_my_stats" / "slay_my_stats_stack.py"
 EDGE_FILE = ROOT / "infra" / "slay_my_stats" / "edge_alarms_stack.py"
 
@@ -163,6 +173,8 @@ def ms(t: dt.datetime) -> int:
 
 
 def parse_ts(value) -> dt.datetime:
+    if isinstance(value, dt.datetime):
+        return value.astimezone(dt.timezone.utc)
     if isinstance(value, (int, float)):
         return dt.datetime.fromtimestamp(value, dt.timezone.utc)
     return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(dt.timezone.utc)
@@ -180,15 +192,50 @@ def side_by_side(fn, items) -> list:
 # ---------------------------------------------------------------------------
 # What the checks read. Tests swap these for fakes; nothing else touches the outside world.
 
-def aws_cli(region: str, *args: str):
-    """One read-only aws CLI call, its JSON parsed. The profile comes from AWS_PROFILE (default sms-claude)."""
-    env = {**os.environ, "AWS_PROFILE": os.environ.get("AWS_PROFILE", "sms-claude"), "AWS_PAGER": ""}
-    r = subprocess.run(["aws", *args, "--region", region, "--output", "json"], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", env=env, timeout=300, stdin=subprocess.DEVNULL)
-    if r.returncode:
-        err = [ln for ln in (r.stderr or "").splitlines() if ln.strip()]
-        raise RuntimeError(f"aws {' '.join(args[:2])} failed: {(err[-1] if err else 'exit ' + str(r.returncode))[:200]}")
-    return json.loads(r.stdout) if r.stdout.strip() else {}
+_CLIENTS: dict = {}
+
+
+class RateLimiter:
+    """Spaces the callers of wait() at least 1/rate seconds apart, across threads. No bursts."""
+
+    def __init__(self, rate: float, clock: Callable = time.monotonic, sleep: Callable = time.sleep):
+        self.gap, self.clock, self.sleep = 1 / rate, clock, sleep
+        self.next, self.lock = 0.0, threading.Lock()
+
+    def wait(self) -> None:
+        with self.lock:
+            now = self.clock()
+            at = max(now, self.next)
+            self.next = at + self.gap
+        if at > now:
+            self.sleep(at - now)
+
+
+LOG_LIMITER = RateLimiter(LOG_RATE)
+
+
+def before_log_send(**_) -> None:
+    """botocore calls this before every attempt, retries too. It returns None so the request is still sent."""
+    LOG_LIMITER.wait()
+
+
+def connect() -> None:
+    """One boto3 client per service and region, made before any thread starts (a session is not thread-safe,
+    its clients are). The profile comes from AWS_PROFILE (default sms-claude)."""
+    import boto3
+    from botocore.config import Config
+    session = boto3.Session(profile_name=os.environ.get("AWS_PROFILE", "sms-claude"))
+    # "adaptive" also slows a client down once AWS throttles it, say when another run shares the quota.
+    config = Config(retries={"mode": "adaptive", "total_max_attempts": MAX_ATTEMPTS}, connect_timeout=10, read_timeout=60,
+                    max_pool_connections=20)
+    for service, region in AWS_CLIENTS:
+        _CLIENTS[service, region] = session.client(service, region_name=region, config=config)
+    _CLIENTS["logs", REGION].meta.events.register("before-send.cloudwatch-logs.FilterLogEvents", before_log_send)
+
+
+def aws_call(region: str, service: str, operation: str, **params) -> dict:
+    """One read-only AWS request: one page of a list. Throttling (after the retries), denial and timeouts raise."""
+    return getattr(_CLIENTS[service, region], operation)(**params)
 
 
 def http_get(url: str):
@@ -236,7 +283,7 @@ def task_info() -> dict:
 class Ctx:
     since: dt.datetime
     now: dt.datetime
-    aws: Callable = aws_cli
+    aws: Callable = aws_call
     http_get: Callable = http_get
     site_problems: Callable = site_problems
     gate_problems: Callable = gate_problems
@@ -245,7 +292,7 @@ class Ctx:
     task_info: Callable = task_info
     cache: dict = field(default_factory=dict)
     notes: set = field(default_factory=set)
-    slots: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(MAX_PROCESSES))
+    log_slots: threading.Semaphore = field(default_factory=lambda: threading.Semaphore(LOG_REQUESTS))
     locks: dict = field(default_factory=dict)
 
     def once(self, key, fn):
@@ -255,29 +302,40 @@ class Ctx:
                 self.cache[key] = fn()
             return self.cache[key]
 
-    def process(self, fn, *args):
-        """One outside read that starts a process, holding one of the MAX_PROCESSES slots while it runs."""
-        with self.slots:
-            return fn(*args)
+    def pages(self, region: str, service: str, operation: str, token: str = "NextToken", next_token: str = "",
+              **params):
+        """Every page of a list call. `token` is the request's page parameter, `next_token` the response's when it
+        is named differently. An empty page can still carry a token."""
+        seen = set()
+        while True:
+            page = self.aws(region, service, operation, **params)
+            yield page
+            more = page.get(next_token or token)
+            if not more:
+                return
+            if more in seen:
+                raise RuntimeError(f"{service} {operation} repeated a page token")
+            seen.add(more)
+            params[token] = more
 
-    def read(self, region: str, *args: str):
-        return self.process(self.aws, region, *args)
+    def listed(self, region: str, service: str, operation: str, key: str, **kw) -> list:
+        return [item for page in self.pages(region, service, operation, **kw) for item in page.get(key, [])]
 
     # shared reads -----------------------------------------------------------
     def alarms(self) -> list[dict]:
         """One entry per expected prod alarm: the real alarm (plus _region) or a MISSING stand-in."""
         def read():
             inv = expected_alarms()
-            west_answer, edge_answer = side_by_side(lambda a: self.read(a[0], "cloudwatch", "describe-alarms", *a[1:]),
-                                                    [(REGION,), (EDGE_REGION, "--alarm-names", *inv["edge"])])
-            west = west_answer.get("MetricAlarms", [])
+            west, edge_alarms = side_by_side(
+                lambda a: self.listed(a[0], "cloudwatch", "describe_alarms", "MetricAlarms", **a[1]),
+                [(REGION, {}), (EDGE_REGION, {"AlarmNames": inv["edge"]})])
             out = []
             for name in inv["west"]:
                 hits = [a for a in west if west_alarm_regex(name).match(a["AlarmName"])]
                 out.append({**hits[0], "_region": REGION, "_expected": name} if len(hits) == 1 else
                            {"AlarmName": name, "StateValue": "MISSING" if not hits else f"DUPLICATE x{len(hits)}",
                             "_region": REGION, "_expected": name})
-            edge = {a["AlarmName"]: a for a in edge_answer.get("MetricAlarms", [])}
+            edge = {a["AlarmName"]: a for a in edge_alarms}
             for name in inv["edge"]:
                 out.append({**edge[name], "_region": EDGE_REGION, "_expected": name} if name in edge else
                            {"AlarmName": name, "StateValue": "MISSING", "_region": EDGE_REGION, "_expected": name})
@@ -285,7 +343,8 @@ class Ctx:
         return self.once("alarms", read)
 
     def log_group_records(self) -> list[dict]:
-        return self.once("group_records", lambda: self.read(REGION, "logs", "describe-log-groups").get("logGroups", []))
+        return self.once("group_records", lambda: self.listed(REGION, "logs", "describe_log_groups", "logGroups",
+                                                              token="nextToken"))
 
     def log_groups(self) -> list[str]:
         return self.once("groups", lambda: sorted(g["logGroupName"] for g in self.log_group_records()))
@@ -306,7 +365,7 @@ class Ctx:
         return hits[0]
 
     def filter_events(self, group: str, pattern: str) -> list[dict]:
-        """Every matching event in the window (the CLI follows NextToken). Hitting MAX_EVENTS is a failure.
+        """Every matching event in the window. Hitting MAX_EVENTS is a failure.
         CloudWatch silently returns nothing for expired events, so a prod group whose retention is shorter than
         the window cannot be judged: that raises (the check FAILs) instead of reporting a quiet log."""
         days = self.retention_days(group)
@@ -319,25 +378,52 @@ class Ctx:
             else:
                     raise RuntimeError(f"window starts {iso(self.since)}, before {group} retention of {days} days; "
                                    f"events older than that are gone, so the log cannot be judged")
-        out = self.read(REGION, "logs", "filter-log-events", "--log-group-name", group, "--start-time",
-                       str(ms(start)), "--end-time", str(ms(self.now)), "--filter-pattern", pattern)
-        events = out.get("events", [])
-        if len(events) >= MAX_EVENTS or out.get("NextToken"):
-            raise RuntimeError(f"truncated at {len(events)} events in {group}")
+        # One chain of pages per group: splitting the window into slices only adds requests against LOG_RATE.
+        events, pages = [], self.pages(REGION, "logs", "filter_log_events", token="nextToken", logGroupName=group,
+                                       startTime=ms(start), endTime=ms(self.now), filterPattern=pattern)
+        while True:
+            with self.log_slots:
+                page = next(pages, None)
+            if page is None:
+                break
+            events += page.get("events", [])
+            if len(events) >= MAX_EVENTS:
+                raise RuntimeError(f"truncated at {len(events)} events in {group}")
+        if len({e["eventId"] for e in events}) != len(events):
+            raise RuntimeError(f"the same event was read twice from {group}")
         return events
 
-    def metric(self, region: str, namespace: str, metric: str, dimension: tuple[str, str] | None) -> tuple[float, int]:
-        """(sum, datapoint count) over the window. A count of 0 means CloudWatch returned nothing, which callers
-        must say out loud rather than treat as a quiet zero where datapoints are expected."""
-        dims = ["--dimensions", f"Name={dimension[0]},Value={dimension[1]}"] if dimension else []
-        out = self.read(region, "cloudwatch", "get-metric-statistics", "--namespace", namespace, "--metric-name",
-                       metric, *dims, "--start-time", iso(self.since), "--end-time", iso(self.now), "--period",
-                       str(metric_period(self.since, self.now)), "--statistics", "Sum")
-        points = out.get("Datapoints", [])
-        return sum(d.get("Sum", 0) for d in points), len(points)
-
-    def metric_sum(self, region, namespace, metric, dimension) -> float:
-        return self.metric(region, namespace, metric, dimension)[0]
+    def metrics(self, region: str, queries: list) -> list[tuple[float, int]]:
+        """(sum, datapoint count) over the window for each (namespace, metric, dimension or None). A count of 0
+        means CloudWatch returned nothing, which callers must say out loud rather than treat as a quiet zero where
+        datapoints are expected. An answer that is missing, partial or carries a message raises."""
+        period = metric_period(self.since, self.now)
+        out = []
+        for first in range(0, len(queries), METRIC_BATCH):
+            batch = [{"Id": f"m{i}", "MetricStat": {
+                "Metric": {"Namespace": namespace, "MetricName": metric,
+                           "Dimensions": [{"Name": dim[0], "Value": dim[1]}] if dim else []},
+                "Period": period, "Stat": "Sum"}}
+                for i, (namespace, metric, dim) in enumerate(queries[first:first + METRIC_BATCH])]
+            values, status = collections.defaultdict(list), {}
+            for page in self.pages(region, "cloudwatch", "get_metric_data", MetricDataQueries=batch,
+                                   StartTime=self.since.replace(microsecond=0),
+                                   EndTime=self.now.replace(microsecond=0)):
+                results = page.get("MetricDataResults", [])
+                messages = page.get("Messages", []) + [m for r in results for m in r.get("Messages", [])]
+                if messages:
+                    raise RuntimeError(f"get_metric_data: {str(messages[0])[:160]}")
+                for r in results:
+                    values[r["Id"]] += r.get("Values", [])
+                    status[r["Id"]] = r.get("StatusCode")   # the last page's status is the final one
+            for q in batch:
+                name = f"{q['MetricStat']['Metric']['MetricName']} ({q['Id']})"
+                if q["Id"] not in status:
+                    raise RuntimeError(f"get_metric_data returned no answer for {name}")
+                if status[q["Id"]] != "Complete":
+                    raise RuntimeError(f"get_metric_data answer for {name} is {status[q['Id']]}, not Complete")
+                out.append((sum(values[q["Id"]]), len(values[q["Id"]])))
+        return out
 
     def history(self) -> list[dict]:
         """StateUpdate and Action items for the expected prod alarms only, in both regions."""
@@ -345,10 +431,10 @@ class Ctx:
             mine = {(a["_region"], a["AlarmName"]) for a in self.alarms() if a["StateValue"] != "MISSING" and not a["StateValue"].startswith("DUPLICATE")}
             def one(query):
                 region, kind = query
-                out = self.read(region, "cloudwatch", "describe-alarm-history", "--history-item-type", kind,
-                                "--start-date", iso(self.since), "--end-date", iso(self.now))
-                return [{**i, "_region": region} for i in out.get("AlarmHistoryItems", [])
-                        if (region, i["AlarmName"]) in mine]
+                items = self.listed(region, "cloudwatch", "describe_alarm_history", "AlarmHistoryItems",
+                                    HistoryItemType=kind, StartDate=self.since.replace(microsecond=0),
+                                    EndDate=self.now.replace(microsecond=0))
+                return [{**i, "_region": region} for i in items if (region, i["AlarmName"]) in mine]
             queries = [(region, kind) for region in (REGION, EDGE_REGION) for kind in ("StateUpdate", "Action")]
             return [item for items in side_by_side(one, queries) for item in items]
         return self.once("history", read)
@@ -363,7 +449,7 @@ class State(str):
 
 def check_versions(ctx: Ctx):
     """Prod must serve origin/main's tip. Gamma drifting from origin/gamma is a note, not a prod failure."""
-    main, gamma = ctx.process(ctx.git_tip, "main"), ctx.process(ctx.git_tip, "gamma")
+    main, gamma = ctx.git_tip("main"), ctx.git_tip("gamma")
     notes, prod_bad, drift, unreadable = [], [], [], []
     for stage, tip, branch in (("prod", main, "origin/main"), ("gamma", gamma, "origin/gamma")):
         try:
@@ -460,7 +546,7 @@ def check_alarm_history(ctx: Ctx):
 
 
 def alert_topics(ctx: Ctx) -> list[tuple[str, str]]:
-    out = ctx.read(REGION, "sns", "list-topics").get("Topics", [])
+    out = ctx.listed(REGION, "sns", "list_topics", "Topics")
     names = [t["TopicArn"].rsplit(":", 1)[-1] for t in out]
     rx = re.compile(rf"^{re.escape(PROD_PREFIX)}AlertTopic[0-9A-F]{{8}}-[A-Za-z0-9]+$")
     return [(REGION, n) for n in names if rx.match(n)]
@@ -471,9 +557,9 @@ def check_sns(ctx: Ctx):
     if len(topics) != 1:
         return FAIL, f"expected exactly one prod AlertTopic, found {len(topics)}", [State("AlertTopic missing or duplicated")]
     region, name = topics[0]
-    (published, p_points), (failed_n, f_points) = side_by_side(
-        lambda m: ctx.metric(region, "AWS/SNS", m, ("TopicName", name)),
-        ["NumberOfMessagesPublished", "NumberOfNotificationsFailed"])
+    (published, p_points), (failed_n, f_points) = ctx.metrics(
+        region, [("AWS/SNS", m, ("TopicName", name))
+                 for m in ("NumberOfMessagesPublished", "NumberOfNotificationsFailed")])
     to_alarm, sent, _ = history_findings(ctx)
     line = (f"published {int(published)}{'' if p_points else ' (no datapoints)'}, failed {int(failed_n)}"
             f"{'' if f_points else ' (no datapoints)'}; expected-alarm history: {len(to_alarm)} ALARM, {len(sent)} sns sends")
@@ -487,8 +573,8 @@ def check_sns(ctx: Ctx):
 
 
 def lambda_names(ctx: Ctx) -> list[str]:
-    return ctx.once("fns", lambda: sorted(
-        f["FunctionName"] for f in ctx.read(REGION, "lambda", "list-functions").get("Functions", [])))
+    return ctx.once("fns", lambda: sorted(f["FunctionName"] for f in ctx.listed(
+        REGION, "lambda", "list_functions", "Functions", token="Marker", next_token="NextMarker")))
 
 
 def check_lambda(ctx: Ctx):
@@ -501,7 +587,7 @@ def check_lambda(ctx: Ctx):
     fns = [fn for fn in lambda_names(ctx) if stage_of(fn) != "other"]
     queries = [("AWS/Lambda", what, ("FunctionName", fn)) for fn in fns for what in ("Errors", "Throttles")]
     queries.append((METRIC_NAMESPACE, PROD_ERRORS_METRIC, None))
-    answers = side_by_side(lambda q: ctx.metric(REGION, *q), queries)
+    answers = ctx.metrics(REGION, queries)
     for i, fn in enumerate(fns):
         stage = stage_of(fn)
         (errs, e_pts), (thr, t_pts) = answers[2 * i], answers[2 * i + 1]
@@ -630,7 +716,7 @@ def check_uploads(ctx: Ctx):
 
 def check_build_watch(ctx: Ctx):
     try:
-        info = ctx.process(ctx.task_info)
+        info = ctx.task_info()
     except LookupError as e:
         return SKIP, f"build watch task '{TASK_NAME}' not found on this machine ({e})"
     last = parse_ts(info["last"])
@@ -773,10 +859,19 @@ def main(argv=None) -> int:
     window.add_argument("--since", default="24h", help="Nh, Nm, Nd or an ISO time (default 24h)")
     window.add_argument("--against", metavar="BEFORE_JSON", help="report only what is new since that --json report")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    # Ends the window at a past time, to compare two readers on the same window. Retention is judged from that
+    # time, not from today, so it is not for judging prod.
+    ap.add_argument("--until", metavar="ISO", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     now = dt.datetime.now(dt.timezone.utc)
+    now = parse_ts(args.until) if args.until else now
     before = load_report(args.against) if args.against else None
     since = parse_ts(before["now"]) if _usable(before) else parse_since(args.since, now)
+    try:
+        connect()
+    except ImportError:
+        print("prod_check needs boto3: run it with infra\\.venv\\Scripts\\python.exe", file=sys.stderr)
+        return 2
     report = run_checks(Ctx(since=since, now=now))
     if not args.against:
         print(json.dumps(report, indent=2) if args.json else render(report))
