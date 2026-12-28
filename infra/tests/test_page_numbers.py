@@ -43,23 +43,23 @@ const ascColumns = () => [], ascColumnKey = () => "x", runAsc = r => r.asc, shar
 
 
 @unittest.skipUnless(NODE, "node is not installed")
-class FinalBoss(unittest.TestCase):
-    def helpers(self):
-        return (STUBS + cut("render-helpers.js", "const ACT3_BOSS_IDS", r"^\);") + "\n"
-                + cut("render-helpers.js", "const act3BossCache", r";$") + "\n"
-                + function("render-helpers.js", "act3BossFights"))
+class BossActs(unittest.TestCase):
+    def helpers(self, stubs=STUBS):
+        return (stubs + cut("render-helpers.js", "const BOSS_ACT_BY_ID", r"^\);") + "\n"
+                + cut("render-helpers.js", "const bossFightsCache", r";$") + "\n"
+                + function("render-helpers.js", "bossFightsInAct") + "\n"
+                + cut("render-helpers.js", "let bossWinAct", r";.*?$") + "\n"
+                + cut("render-helpers.js", "const A10_STAGE_KEYS", r";$") + "\n"
+                + function("render-helpers.js", "aggregateBossWins") + "\n")
 
-    def test_only_an_act_3_boss_is_the_final_boss(self):
-        runs = [run("A", [1]), run("A", [1, 2], hp_won=[True, False]), run("A", [1, 2, 3], won=True),
-                run("A", [1, 2, 3], hp_won=[True, True, False])]
-        got = node(self.helpers() + cut("render-helpers.js", "const A10_STAGE_KEYS", r";$") + "\n" + function("render-helpers.js", "aggregateFinalBossWins")
-                   + f"console.log(JSON.stringify(aggregateFinalBossWins({json.dumps(runs)}).ALL.ALL));")
-        self.assertEqual(got, {"reached": 2, "won": 1})
+    def won_by_act(self, runs, stubs=STUBS):
+        """{act: the table's "all characters, all ascensions" bucket} with the switch on each act."""
+        return node(self.helpers(stubs) + f"""const runs = {json.dumps(runs)};
+console.log(JSON.stringify(Object.fromEntries([1, 2, 3].map(a => {{ bossWinAct = a; return [a, aggregateBossWins(runs).ALL.ALL]; }}))));""")
 
-    def test_personal_bests_count_act_3_deaths_and_print_thousands(self):
-        runs = ([run("A", [1], hp_won=[False]), run("A", [1, 2, 3], hp_won=[True, True, False])]
-                + [run("A", [1, 2, 3], won=True)] * 1200)
-        html = node(self.helpers() + function("render-helpers.js", "renderPersonalBests") + f"""
+    def bests(self, runs, stubs=STUBS):
+        """(the Overview run statistics table, {row label: its cell for the one character}) for `runs`."""
+        html = node(self.helpers(stubs) + function("render-helpers.js", "renderPersonalBests") + f"""
 const el = {{ innerHTML: "", querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {{}}, setAttribute: () => {{}}, appendChild: () => {{}} }};
 const document = {{ getElementById: () => el, querySelectorAll: () => [], createElement: () => el, body: {{ appendChild: () => {{}} }}, addEventListener: () => {{}}, setAttribute: () => {{}}, appendChild: () => {{}} }};
 const window = {{ addEventListener: () => {{}}, setAttribute: () => {{}}, appendChild: () => {{}} }};
@@ -71,9 +71,79 @@ const charColor = () => "", charTextColor = () => "", charIconUrl = () => "", fm
 const median = v => v[0], fmtHrsMin = v => v, ascHtml = () => "", escapeHtml = v => v;
 renderPersonalBests();
 console.log(JSON.stringify(el.innerHTML));""")
+        rows = re.findall(r'<th>((?:Act \d|Final) boss deaths)</th>.*?data-col="[^"]*">(.*?)</td>', html)
+        return html, {label: re.search(r'data-tip="([^"]*)"', cell)[1] for label, cell in rows}
+
+    def check(self, runs, reached_won, deaths, stubs=STUBS):
+        self.assertEqual(self.won_by_act(runs, stubs),
+                         {str(a): {"reached": r, "won": w} for a, (r, w) in zip((1, 2, 3), reached_won)})
+        tips = self.bests(runs, stubs)[1]
+        self.assertEqual(tips, {label: f"{n} of {len(runs)} run{'s' if len(runs) != 1 else ''}" for label, n in
+                                zip(("Act 1 boss deaths", "Act 2 boss deaths", "Final boss deaths"), deaths)})
+
+    def test_each_act_counts_its_own_bosses(self):
+        runs = [run("A", [1], hp_won=[False]), run("A", [1, 2], hp_won=[True, False]),
+                run("A", [1, 2, 3], hp_won=[True, True, False]), run("A", [1, 2, 3], won=True)]
+        self.check(runs, [(4, 3), (3, 2), (2, 1)], [1, 1, 1])
+
+    def test_a10_dying_to_the_second_act_3_boss_is_one_final_boss_death(self):
+        self.check([run("A", [1, 2, 3, 3], asc=10, hp_won=[True, True, True, False])],
+                   [(1, 1), (1, 1), (1, 0)], [0, 0, 1])
+
+    def test_a_boss_node_with_no_act_falls_back_to_the_name_list(self):
+        stubs = STUBS.replace("encGroups: []", """encGroups: [
+            { label: "Act 1: Somewhere — Bosses", ids: ["ENCOUNTER.NEW_1_BOSS"] },
+            { label: "Act 2 — Bosses", ids: ["ENCOUNTER.NEW_2_BOSS"] },
+            { label: "Act 3 — Bosses", ids: ["ENCOUNTER.NEW_3_BOSS"] }]""")
+        old = run("A", [1, 2, 3], hp_won=[True, True, False])
+        old["timeline"] = [{"type": "boss"} for _ in old["timeline"]]
+        self.check([old], [(1, 1), (1, 1), (1, 0)], [0, 0, 1], stubs)
+
+    def test_the_switch_leaves_no_trace_and_only_final_splits_a10(self):
+        runs = [run("A", [1, 2, 3, 3], asc=10, hp_won=[True, True, True, False])]
+        got = node(self.helpers() + f"""const runs = {json.dumps(runs)};
+const fresh = aggregateBossWins(runs);
+bossWinAct = 1; const act1 = aggregateBossWins(runs).ALL;
+bossWinAct = 2; aggregateBossWins(runs); bossWinAct = 3;
+console.log(JSON.stringify([fresh, aggregateBossWins(runs), act1["10-1"].reached + act1["10-2"].reached]));""")
+        self.assertEqual(got[0], got[1])
+        self.assertEqual((got[0]["ALL"]["10-1"], got[0]["ALL"]["10-2"], got[2]),
+                         ({"reached": 1, "won": 1}, {"reached": 1, "won": 0}, 0))
+
+    def test_the_switch_redraws_the_table_and_marks_the_chosen_act(self):
+        got = node(STUBS.replace("ascColumns = () => []", 'ascColumns = () => [{ key: "x", ascs: [10] }]')
+                   + cut("render-helpers.js", "const BOSS_ACT_BY_ID", r"^\);") + "\n"
+                   + cut("render-helpers.js", "const bossFightsCache", r";$") + "\n"
+                   + function("render-helpers.js", "bossFightsInAct") + "\n"
+                   + cut("render-helpers.js", "let bossWinAct", r";.*?$") + "\n"
+                   + cut("render-helpers.js", "const A10_STAGE_KEYS", r";$") + "\n"
+                   + function("render-helpers.js", "aggregateBossWins") + "\n"
+                   + function("render-helpers.js", "renderBossWinPivot") + "\n" + """
+const buttons = [1, 2, 3].map(act => ({ dataset: { act: String(act) }, pressed: null,
+  setAttribute(name, value) { this.pressed = value; }, closest() { return this; } }));
+const els = { "final-boss-win-table": {}, "final-boss-a10-note": {},
+  "boss-win-act": { addEventListener: (type, fn) => { els.click = fn; } } };
+const document = { getElementById: id => els[id], querySelectorAll: () => buttons };
+const overviewRuns = () => [], charNameCell = () => "", bossWinCell = () => "", COLORS = {};
+""" + cut("render-helpers.js", 'document.getElementById("boss-win-act")', r"^}\);") + """
+const seen = () => [buttons.map(b => b.pressed), els["final-boss-win-table"].innerHTML.includes("2nd Boss"),
+  els["final-boss-a10-note"].hidden];
+renderBossWinPivot([]);
+const out = [seen()];
+els.click({ target: buttons[0] }); out.push(seen());
+renderBossWinPivot([]); out.push(seen());
+console.log(JSON.stringify(out));""")
+        final = [["false", "false", "true"], True, False]
+        act1 = [["true", "false", "false"], False, True]
+        self.assertEqual(got, [final, act1, act1])
+
+    def test_personal_bests_print_thousands(self):
+        runs = ([run("A", [1], hp_won=[False]), run("A", [1, 2, 3], hp_won=[True, True, False])]
+                + [run("A", [1, 2, 3], won=True)] * 1200)
+        html, tips = self.bests(runs)
         self.assertIn("1,200W / 2L", html)
         self.assertNotIn("NaN", html)
-        self.assertIn('data-tip="1 of 1,202 runs"', html)  # the one death: at the Act 3 boss
+        self.assertEqual(tips["Final boss deaths"], "1 of 1,202 runs")
 
 
 @unittest.skipUnless(NODE, "node is not installed")
