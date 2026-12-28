@@ -275,8 +275,7 @@ Profiles in EXCLUDE_PROFILES (case-insensitive; "rightneow", a local copy of the
 are skipped when files are found and listed in meta as `excluded_profiles`.
 
 Not loaded: partySeats, maps, measured (beyond measured_removed), records, mods / modifiers detail (only the flags and
-counts), eventCardsGained (cards an event added with no offer on record; cardsOffered leaves
-them out, so they are not in card_choices or anywhere else here), per-floor timeline
+counts), eventCardsGained (already in card_choices via cardsOffered), per-floor timeline
 fields `cardPicked` / `relicPicked` beyond the card / relic id kept in timeline.
 
 Example queries:
